@@ -28,6 +28,7 @@ interface Session {
   client: MdbaseClient;
   token: { value: string };
   idle: ReturnType<typeof setTimeout> | null;
+  activeCalls: number;
   keyHandle: string | null;
   /** Served by the hosted replica (cloud copy), not a user device. */
   hosted: boolean;
@@ -98,6 +99,11 @@ export class NextGateway {
     for (let retry = 0; ; retry++) {
       const session = await this.session(connection, accessToken, signal);
       if (session === LEGACY) return LEGACY;
+      if (session.idle) {
+        clearTimeout(session.idle);
+        session.idle = null;
+      }
+      session.activeCalls++;
       try {
         return await execute(session.client, connection, operation, input, requestId, memo, signal);
       } catch (error) {
@@ -108,7 +114,8 @@ export class NextGateway {
         const again = closed && rerunnable(operation, input) && retry < HOSTED_RETRIES && !signal?.aborted && this.now() - started < HOSTED_RERUN_WITHIN_MS;
         if (!again) throw gatewayError(error);
       } finally {
-        this.touch(connection.id, session);
+        session.activeCalls--;
+        if (session.activeCalls === 0) this.startIdleTimer(connection.id, session);
       }
     }
   }
@@ -178,13 +185,13 @@ export class NextGateway {
           throw refused ?? error;
         }
       });
-      return { client, token, idle: null, keyHandle: connection.key_handle, hosted, ended: false } satisfies Session;
+      return { client, token, idle: null, activeCalls: 0, keyHandle: connection.key_handle, hosted, ended: false } satisfies Session;
     })();
     this.sessions.set(connection.id, opening);
     // Callers share the open; one that gives up leaves it running for the others, so
     // the session's idle timer starts here and not with the first call that uses it.
     opening.then(
-      (session) => this.touch(connection.id, session),
+      (session) => this.startIdleTimer(connection.id, session),
       () => { if (this.sessions.get(connection.id) === opening) this.sessions.delete(connection.id); }
     );
     let session: Session;
@@ -269,9 +276,8 @@ export class NextGateway {
     return response?.ok === true;
   }
 
-  private touch(id: string, session: Session): void {
+  private startIdleTimer(id: string, session: Session): void {
     if (session.ended) return;
-    if (session.idle) clearTimeout(session.idle);
     session.idle = setTimeout(() => this.end(id, session), IDLE_MS);
     session.idle.unref?.();
   }

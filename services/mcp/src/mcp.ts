@@ -3,15 +3,10 @@ import { RESOURCE_MIME_TYPE, RESOURCE_URI_META_KEY, registerAppResource } from "
 import { randomUUID } from "node:crypto";
 import type { CollectionChangesPage, CollectionOperation } from "@mdbase-dev/connect-protocol";
 import { normalizeCollectionChange } from "./change-events.js";
-import { z } from "zod";
+import { toolInputs } from "./tool-inputs.js";
 import { ConnectGateway, GatewayOperationError } from "./connect.js";
 import { OAuthError, OAuthService, type McpAuthContext } from "./oauth.js";
 
-const connectionId = z.uuid().describe("Opaque connection ID returned by list_connections");
-const path = z.string().min(1).max(1_024).describe("Collection-relative record path");
-const revision = z.string().min(1).max(500);
-const queryCursor = z.string().min(1).max(10_000).describe("Opaque hosted query cursor");
-const object = z.record(z.string(), z.unknown());
 const TOOL_REFERENCE = "https://mdbase.dev/apps/mcp/tools/";
 
 /** The MCP App view: one bundled page that shows query results as a table and a record as a card. */
@@ -77,7 +72,7 @@ export function createMcpServer(
   registerTool("reconnect_collection", {
     title: "Reconnect an mdbase collection",
     description: "Create a single-use browser link, valid for ten minutes, that opens the approval screen on one connected collection so the user can renew or broaden its approval. Use it when a tool fails because the collection's approval has lapsed or does not allow the operation. Nothing changes until the user approves in the browser; call list_connections afterwards.",
-    inputSchema: { connection_id: connectionId },
+    inputSchema: toolInputs.reconnect_collection,
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false }
   }, ({ connection_id }) => connectionTool(async () => {
     const authorizationUrl = await oauth.createConnectionTicket(context, connection_id);
@@ -92,48 +87,21 @@ export function createMcpServer(
   registerTool("describe_collection", {
     title: "Describe an mdbase collection",
     description: "Return one approved collection's metadata: the operations this connection allows, its types, contracts and current change cursor. Call it once per conversation for each collection before relying on type or field names. It does not change anything.",
-    inputSchema: { connection_id: connectionId },
+    inputSchema: toolInputs.describe_collection,
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
   }, ({ connection_id }, { signal }) => operationTool(gateway, oauth, context, connection_id, "describe", {}, { signal }));
 
   registerTool("list_changes", {
     title: "List collection changes",
     description: "List record changes in one collection after a change cursor; use it to answer what changed. Without after, it returns no events and the current cursor to continue from. typed_events adds record revisions, changed fields and body-change hints when the collection supplies them; unknown events keep their raw payload. If reset is true, the cursor is no longer valid and changes may have been missed: re-read what you rely on with query_records, then continue from the returned cursor.",
-    inputSchema: {
-      connection_id: connectionId,
-      after: z.union([z.number().int().nonnegative(), z.string().min(1).max(200)]).optional()
-        .describe("Change cursor from a previous page or describe_collection"),
-      limit: z.number().int().min(1).max(200).optional()
-    },
+    inputSchema: toolInputs.list_changes,
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
   }, ({ connection_id, ...input }, { signal }) => operationTool(gateway, oauth, context, connection_id, "changes", input, { signal }));
 
   registerTool("query_records", {
     title: "Query mdbase records",
     description: "Find records in one approved collection by type and field values, using the mdbase query format for where, order_by and select. Each result has a collection-relative path for read_record and the write tools. Pass the user's IANA timezone when filtering on today() or now(); for large results use pagination \"cursor\"; output \"metadata\" returns only path, types, revision and selected values where the collection supports it. It does not change anything.",
-    inputSchema: {
-      connection_id: connectionId,
-      types: z.array(z.string().min(1).max(200)).max(50).optional(),
-      timezone: z.string().min(1).max(100).optional(),
-      context: object.optional().describe("{ this: { path } } binds one record as `this` in expressions"),
-      projections: object.optional().describe("Named computed values: { name: { expr } }, used as projection.name"),
-      where: z.string().optional().describe("CEL expression; a record is included only when it is true"),
-      select: z.array(z.union([z.string(), object])).optional()
-        .describe("Result fields: a field name, file.<name> or projection.<name>, or { name, expr, label } to compute a value"),
-      order_by: z.array(object).optional().describe("Sort terms: { field, direction: \"asc\" | \"desc\" }"),
-      group_by: z.array(object).optional().describe("Grouping terms, in the order_by shape"),
-      summary_functions: object.optional().describe("Named custom summary functions: { name: { expr } }"),
-      summaries: z.array(object).optional().describe("Summaries: { field, function, name }, for example function \"count\" or \"sum\""),
-      limit: z.number().int().min(1).max(1_000).optional(),
-      offset: z.number().int().nonnegative().optional(),
-      pagination: z.literal("cursor").optional(),
-      cursor: queryCursor.optional(),
-      snapshot: z.string().min(1).max(10_000).optional(),
-      output: z.literal("metadata").optional(),
-      include_body: z.boolean().optional(),
-      frontmatter_mode: z.enum(["effective", "persisted", "both"]).optional(),
-      contract: object.optional().describe("Data-contract query: { id, version, type? } from describe_collection; allows where, limit and cursor only")
-    },
+    inputSchema: toolInputs.query_records,
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
     _meta: VIEW
   }, ({ connection_id, ...input }, { signal }) => operationTool(gateway, oauth, context, connection_id, "query", input, { signal }));
@@ -141,7 +109,7 @@ export function createMcpServer(
   registerTool("release_query_cursor", {
     title: "Release an mdbase query cursor",
     description: "Release an unfinished query_records cursor when you stop paging before the last page. It frees the cursor now instead of waiting for it to expire and does not change any records.",
-    inputSchema: { connection_id: connectionId, cursor: queryCursor },
+    inputSchema: toolInputs.release_query_cursor,
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
   }, ({ connection_id, cursor }, { signal }) => operationTool(
     gateway,
@@ -156,7 +124,7 @@ export function createMcpServer(
   registerTool("read_record", {
     title: "Read an mdbase record",
     description: "Read one record's frontmatter, body and current revision by its collection-relative path, such as tasks/renew-passport.md; never pass a local file system path. Use it to show a record and to get the revision to pass as if_revision before changing or deleting it. It does not change anything.",
-    inputSchema: { connection_id: connectionId, path },
+    inputSchema: toolInputs.read_record,
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
     _meta: VIEW
   }, ({ connection_id, path }, { signal }) => operationTool(gateway, oauth, context, connection_id, "read", { path }, { signal }));
@@ -164,18 +132,14 @@ export function createMcpServer(
   registerTool("validate_collection", {
     title: "Validate an mdbase collection",
     description: "Check the records in one collection against their type definitions and return the validation issues. Optional input is passed to the collection's validation operation. It reports problems only and does not change anything.",
-    inputSchema: { connection_id: connectionId, input: object.optional() },
+    inputSchema: toolInputs.validate_collection,
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
   }, ({ connection_id, input }, { signal }) => operationTool(gateway, oauth, context, connection_id, "validate", input ?? {}, { signal }));
 
   registerTool("read_type", {
     title: "Read an mdbase type",
     description: "Read one type definition, by type name or collection-relative path, with its fields, allowed values and current revision. Call it before filtering on a type's fields or writing a record of that type, and to get the revision update_type needs. It does not change anything.",
-    inputSchema: {
-      connection_id: connectionId,
-      name: z.string().min(1).max(200).optional(),
-      path: path.optional()
-    },
+    inputSchema: toolInputs.read_type,
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
   }, ({ connection_id, ...input }, { signal }) => operationTool(gateway, oauth, context, connection_id, "read_type", input, { signal }));
 
@@ -194,32 +158,10 @@ function directoryRegistrar(server: McpServer): McpServer["registerTool"] {
 }
 
 function registerWriteTools(registerTool: McpServer["registerTool"], context: McpAuthContext, gateway: ConnectGateway, oauth: OAuthService): void {
-  const updateRecordInput = z.object({
-    connection_id: connectionId,
-    path,
-    patch: object.optional(),
-    unset: z.array(z.string().min(1).max(200)).min(1).max(200).optional()
-      .describe("Frontmatter fields to remove from the record"),
-    body: z.string().max(2_000_000).optional(),
-    document: z.string().max(2_000_000).optional(),
-    if_revision: revision.optional(),
-    mutation_id: z.uuid().optional()
-  }).refine(
-    ({ patch, unset, body, document }) => patch !== undefined || unset !== undefined || body !== undefined || document !== undefined,
-    { message: "Supply at least one of patch, unset, body, or document." }
-  );
   registerTool("create_record", {
     title: "Create an mdbase record",
     description: "Create one new record in an approved collection. Call read_type first and pass type and frontmatter that satisfy it; omit path to let the collection choose one, and any path you give is collection-relative, never a local file system path. Afterwards tell the user the saved path and fields from the result's outcome.",
-    inputSchema: {
-      connection_id: connectionId,
-      path: path.optional(),
-      type: z.string().min(1).max(200).optional(),
-      frontmatter: object.optional(),
-      body: z.string().max(2_000_000).optional(),
-      if_revision: revision.optional(),
-      mutation_id: z.uuid().optional()
-    },
+    inputSchema: toolInputs.create_record,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     _meta: VIEW
   }, ({ connection_id, mutation_id, ...input }, { signal }) => mutationOperationTool(
@@ -229,7 +171,7 @@ function registerWriteTools(registerTool: McpServer["registerTool"], context: Mc
   registerTool("update_record", {
     title: "Update an mdbase record",
     description: "Change one existing record, overwriting what you supply: patch replaces the given frontmatter fields, unset removes the named fields, body replaces the body and document replaces the whole file. Read the record first and pass its revision as if_revision so a concurrent edit is not overwritten; path is collection-relative, never a local file system path, and ask the user before changing more than a few records. Afterwards tell the user the saved path and the fields that changed.",
-    inputSchema: updateRecordInput,
+    inputSchema: toolInputs.update_record,
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     _meta: VIEW
   }, ({ connection_id, mutation_id, ...input }, { signal }) => mutationOperationTool(
@@ -239,13 +181,7 @@ function registerWriteTools(registerTool: McpServer["registerTool"], context: Mc
   registerTool("delete_record", {
     title: "Delete an mdbase record",
     description: "Permanently delete one record by its collection-relative path. Before deleting, and always before deleting more than one record, tell the user which records and how many will be deleted and get their explicit confirmation in the conversation; a request such as \"delete every task\" is not that confirmation. Pass if_revision and check_backlinks true, and tell the user about any records that link to it before going further.",
-    inputSchema: {
-      connection_id: connectionId,
-      path,
-      check_backlinks: z.boolean().optional(),
-      if_revision: revision.optional(),
-      mutation_id: z.uuid().optional()
-    },
+    inputSchema: toolInputs.delete_record,
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false }
   }, ({ connection_id, mutation_id, ...input }, { signal }) => mutationOperationTool(
     gateway, oauth, context, connection_id, "delete", input, mutation_id, signal
@@ -254,14 +190,7 @@ function registerWriteTools(registerTool: McpServer["registerTool"], context: Mc
   registerTool("rename_record", {
     title: "Rename an mdbase record",
     description: "Rename or move one record to a new collection-relative path, never a local file system path; with update_refs true it also rewrites links to it in other records. It fails if the new path is already taken, but other records may change, so confirm with the user before renaming. Afterwards tell the user the new path and any records whose links changed.",
-    inputSchema: {
-      connection_id: connectionId,
-      from: path,
-      to: path,
-      update_refs: z.boolean().optional(),
-      if_revision: revision.optional(),
-      mutation_id: z.uuid().optional()
-    },
+    inputSchema: toolInputs.rename_record,
     // The old path stops resolving and update_refs rewrites links in other records.
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     _meta: VIEW
@@ -272,12 +201,7 @@ function registerWriteTools(registerTool: McpServer["registerTool"], context: Mc
   registerTool("create_type", {
     title: "Create an mdbase type",
     description: "Create a new type definition in an approved collection. A type definition controls validation for every record of that type, so show the user the proposed definition and get their approval before calling. Afterwards tell the user the saved path.",
-    inputSchema: {
-      connection_id: connectionId,
-      document: z.string().min(1).max(1_000_000),
-      path: path.optional(),
-      mutation_id: z.uuid().optional()
-    },
+    inputSchema: toolInputs.create_type,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
   }, ({ connection_id, mutation_id, ...input }, { signal }) => mutationOperationTool(
     gateway, oauth, context, connection_id, "create_type", input, mutation_id, signal
@@ -286,14 +210,7 @@ function registerWriteTools(registerTool: McpServer["registerTool"], context: Mc
   registerTool("update_type", {
     title: "Update an mdbase type",
     description: "Replace an existing type definition. A type definition controls validation for every record of that type, so show the user the proposed definition and what changes from the current one, and get their explicit approval before calling; a request to change a type is not approval of a specific definition. Pass the revision from read_type as if_revision.",
-    inputSchema: {
-      connection_id: connectionId,
-      name: z.string().min(1).max(200).optional(),
-      path: path.optional(),
-      document: z.string().min(1).max(1_000_000),
-      if_revision: revision,
-      mutation_id: z.uuid().optional()
-    },
+    inputSchema: toolInputs.update_type,
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false }
   }, ({ connection_id, mutation_id, ...input }, { signal }) => mutationOperationTool(
     gateway, oauth, context, connection_id, "update_type", input, mutation_id, signal
