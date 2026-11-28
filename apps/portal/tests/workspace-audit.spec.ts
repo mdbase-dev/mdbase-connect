@@ -200,6 +200,49 @@ for (const width of [360, 768, 1280]) {
   }
 }
 
+for (const width of [360, 1280]) {
+  for (const colorScheme of ["light", "dark"] as const) {
+    test(`1,000 collections pass axe at ${width}px in ${colorScheme}`, async ({ page }) => {
+      test.setTimeout(120_000);
+      await page.setViewportSize({ width, height: 812 });
+      await page.emulateMedia({ colorScheme });
+      await openScenario(page, "performance-1000");
+      const rows = page.locator(".connect-collections-list [data-list-item]");
+      await expect(rows).toHaveCount(1000);
+      await auditPage(page, "1,000 collections", width);
+
+      const filter = page.getByRole("searchbox", { name: "Filter collections" });
+      await filter.fill("  RESEARCH  computer rig-25 ");
+      await expect(rows).toHaveCount(39);
+      await auditPage(page, "filtered collections", width);
+      await filter.press("ArrowDown");
+      await expect(rows.first().locator(".connect-collection-link")).toBeFocused();
+      await filter.fill("unmatched collection");
+      await page.getByRole("button", { name: "Clear filter" }).press("Enter");
+      await expect(filter).toBeFocused();
+      await expect(rows).toHaveCount(1000);
+
+      await page.getByRole("heading", { name: "Collections", exact: true }).focus();
+      await page.keyboard.press("k");
+      await expect(rows.last().locator(".connect-collection-link")).toBeFocused();
+      await expect(rows.last()).toBeInViewport();
+      await page.keyboard.press("Control+k");
+      const command = page.getByRole("combobox");
+      await command.fill("Workshop recipes");
+      await expect(page.getByRole("option", { name: /Workshop recipes/ }).first()).toBeVisible();
+      await command.press("Escape");
+      await expect(rows.last().locator(".connect-collection-link")).toBeFocused();
+
+      for (const [shortcut, title] of [["a", "Apps"], ["o", "Computers"], ["u", "Account"], ["c", "Collections"]]) {
+        await page.keyboard.press("g");
+        await page.keyboard.press(shortcut);
+        await expect(page.getByRole("heading", { name: title, exact: true })).toBeFocused();
+      }
+      await expect(rows).toHaveCount(1000);
+    });
+  }
+}
+
 test("keyboard navigation focuses the destination and Escape returns to the mobile menu button", async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 812 });
   await openScenario(page, "typical-account");

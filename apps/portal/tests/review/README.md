@@ -19,6 +19,21 @@ Screenshot comparisons are opt-in: `MDBASE_VISUAL_GOLDENS=1 pnpm test:portal-rev
 No golden images are included. After UI polish, use Playwright's `--update-snapshots`
 to accept the intended baselines explicitly.
 
+Compare production Portal builds with the same fake accounts in Chromium:
+
+```sh
+node apps/portal/tests/review/collection-performance.mjs /path/to/base/dist /path/to/candidate/dist 21
+```
+
+Build each revision with `pnpm --filter '@mdbase/connect-portal...' run build`
+using Node 24 and install Chromium with `pnpm exec playwright install chromium`.
+The benchmark uses fresh browser contexts, zero artificial API delay and
+alternating run order for each account size. It reports nearest-rank p50 and p95
+plus raw samples. Initial paint is measured from the end of the overview
+response to the first frame with collection rows. Filter and navigation timings
+end at the first frame with the expected results or destination. The display
+window count reports rows whose contents Chromium lays out in the first frame.
+
 `provider-unavailable` uses the existing sharing-provider error surface.
 Pending onboarding stays pending; failed onboarding can
 be retried successfully. These fixtures do not claim to implement sync or custody.

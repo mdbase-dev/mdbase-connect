@@ -1,5 +1,5 @@
 import { test as base, expect, type Page } from "@playwright/test";
-import { clock, scenarios } from "./scenarios.mjs";
+import { clock, reviewScenario } from "./scenarios.mjs";
 
 export { expect };
 export const test = base.extend<{ reviewChecks: void }>({
@@ -16,7 +16,7 @@ export const test = base.extend<{ reviewChecks: void }>({
 });
 
 export async function openScenario(page: Page, name: string) {
-  const scenario = scenarios.find(scenario => scenario.name === name)!;
+  const scenario = reviewScenario(name)!;
   await page.goto("about:blank");
   await page.goto(`/__review/scenario/${name}?latency=60`);
   await expect(page.getByText(scenario.ready, { exact: false }).filter({ visible: true }).first()).toBeVisible();

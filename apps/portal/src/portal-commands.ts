@@ -1,5 +1,5 @@
 import { navigationShortcuts, useConnectKeyboard } from "@mdbase/connect-ui/keyboard";
-import { createElement, useEffect, useRef } from "react";
+import { createElement, useCallback, useEffect, useMemo, useRef } from "react";
 import { flushSync } from "react-dom";
 import { type Command } from "@mdbase-dev/ui/command-palette";
 import { t } from "@lingui/core/macro";
@@ -13,22 +13,10 @@ import { CloudIcon, DesktopIcon, SquaresFourIcon } from "@phosphor-icons/react";
 
 type CommandCollection = { id: string; name: string; detail: string } & ({ kind: "hosted"; source: HostedCollection } | { kind: "native"; source: NativeCollection } | { kind: "local" });
 
-export function usePortalCommands({ data, collections, applications, sessions, computerCollectionCounts, selectedCollectionId, navigate, viewLabel, enabled, openEditor, reviewRequest }: {
-  data: ManagementOverview | undefined;
-  collections: readonly CommandCollection[];
-  applications: ReturnType<typeof applicationGroups>;
-  sessions: readonly AccountSession[] | undefined;
-  computerCollectionCounts: ReadonlyMap<string, number>;
-  selectedCollectionId: string | undefined;
-  navigate(view: ConnectView, collectionId?: string): void;
-  viewLabel(view: ConnectView): string;
-  enabled: boolean;
-  openEditor: (() => void) | undefined;
-  reviewRequest: (() => void) | undefined;
-}) {
+export function usePortalCommandActivation() {
   const pending = useRef<MutationObserver | null>(null);
-  const cancel = () => { pending.current?.disconnect(); pending.current = null; };
-  const activate = (navigate: () => void, selectors: readonly string[], click = false) => {
+  const cancel = useCallback(() => { pending.current?.disconnect(); pending.current = null; }, []);
+  const activate = useCallback((navigate: () => void, selectors: readonly string[], click = false) => {
     cancel();
     flushSync(navigate);
     let next = 0;
@@ -48,21 +36,45 @@ export function usePortalCommands({ data, collections, applications, sessions, c
     pending.current = new MutationObserver(advance);
     pending.current.observe(document.querySelector(".connect-main")!, { childList: true, subtree: true });
     advance();
-  };
+  }, [cancel]);
+  useEffect(() => cancel, [cancel]);
+  return { activate, cancel };
+}
+
+export function usePortalCommands({ data, collections, applications, sessions, computerCollectionCounts, selectedCollectionId, navigate, viewLabel, enabled, openEditor, reviewRequest, activate, cancel }: {
+  data: ManagementOverview | undefined;
+  collections: readonly CommandCollection[];
+  applications: ReturnType<typeof applicationGroups>;
+  sessions: readonly AccountSession[] | undefined;
+  computerCollectionCounts: ReadonlyMap<string, number>;
+  selectedCollectionId: string | undefined;
+  navigate(view: ConnectView, collectionId?: string): void;
+  viewLabel(view: ConnectView): string;
+  enabled: boolean;
+  openEditor: (() => void) | undefined;
+  reviewRequest: (() => void) | undefined;
+  activate: ReturnType<typeof usePortalCommandActivation>["activate"];
+  cancel(): void;
+}) {
+  const manageableCollections = useMemo(() => collections.filter(collection => collection.kind !== "local"), [collections]);
   const commands: Command[] = [];
   const keyboard = useConnectKeyboard({ commands, enabled, root: ".connect-main", filter: ".connect-list-filter input", listFocus: ".connect-collection-link, summary", onShow: cancel });
-  const focusedItem = (keyboard.open ? keyboard.invoker.current : document.activeElement)?.closest("[data-list-item]")?.getAttribute("data-command");
+  const focusedItem = keyboard.open ? keyboard.invoker.current?.closest("[data-list-item]")?.getAttribute("data-command") : undefined;
   const target = (id: string) => `[data-command=${JSON.stringify(id)}]`;
   const reveal = (view: ConnectView, selectors: readonly string[], click = false) => activate(() => navigate(view, selectedCollectionId), selectors, click);
   const groupLabels: Record<string, string> = { collections: viewLabel("collections"), apps: viewLabel("applications"), computers: viewLabel("computers"), sessions: t(i18n)`Browser sessions`, navigation: t(i18n)`Navigation`, commands: t(i18n)`Actions` };
   commands.push(
-    ...(["overview", "storage", "access"] as const).flatMap(view => collections.map(collection => ({ id: view === "overview" ? `collection:${collection.id}` : `${view}:${collection.id}`, label: view === "overview" ? collection.name : `${collection.name} · ${viewLabel(view)}`, detail: collection.detail, icon: createElement(collection.kind === "hosted" || collection.kind === "native" && collection.source.sync === "cloud_copy" ? CloudIcon : DesktopIcon), group: "collections", run: () => navigate(view, collection.id) }))),
-    ...applications.map(application => ({ id: `app:${application.applicationId}`, label: application.applicationName, detail: countLabel(application.collectionCount, "collection"), keywords: [...application.grants.map(grant => grant.collection_name), ...application.installations.map(entry => entry.collection_name)].filter(Boolean).join(" "), icon: createElement(SquaresFourIcon), group: "apps", run: () => reveal("applications", [`${target(`app:${application.applicationId}`)} > summary`], true) })),
-    ...(data?.connectors ?? []).map(computer => ({ id: `computer:${computer.id}`, label: computer.name, detail: countLabel(computerCollectionCounts.get(computer.id) ?? 0, "collection"), icon: createElement(DesktopIcon), group: "computers", run: () => reveal("computers", [target(`computer:${computer.id}`)]) })),
-    ...(sessions ?? []).map(session => ({ id: `session:${session.id}`, label: session.client_name, detail: session.current ? t(i18n)`This browser, active now` : t(i18n)`Last used ${relativeTime(session.last_seen_at)}`, group: "sessions", run: () => reveal("account", [target(`session:${session.id}`)]) })),
+    // Search entries have no global shortcuts. Build them when the palette opens.
+    ...(keyboard.open ? (["overview", "storage", "access"] as const).flatMap(view => {
+      const label = viewLabel(view);
+      return collections.map(collection => ({ id: view === "overview" ? `collection:${collection.id}` : `${view}:${collection.id}`, label: view === "overview" ? collection.name : `${collection.name} · ${label}`, detail: collection.detail, icon: createElement(collection.kind === "hosted" || collection.kind === "native" && collection.source.sync === "cloud_copy" ? CloudIcon : DesktopIcon), group: "collections", run: () => navigate(view, collection.id) }));
+    }) : []),
+    ...(keyboard.open ? applications.map(application => ({ id: `app:${application.applicationId}`, label: application.applicationName, detail: countLabel(application.collectionCount, "collection"), keywords: [...application.grants.map(grant => grant.collection_name), ...application.installations.map(entry => entry.collection_name)].filter(Boolean).join(" "), icon: createElement(SquaresFourIcon), group: "apps", run: () => reveal("applications", [`${target(`app:${application.applicationId}`)} > summary`], true) })) : []),
+    ...(keyboard.open ? (data?.connectors ?? []).map(computer => ({ id: `computer:${computer.id}`, label: computer.name, detail: countLabel(computerCollectionCounts.get(computer.id) ?? 0, "collection"), icon: createElement(DesktopIcon), group: "computers", run: () => reveal("computers", [target(`computer:${computer.id}`)]) })) : []),
+    ...(keyboard.open ? (sessions ?? []).map(session => ({ id: `session:${session.id}`, label: session.client_name, detail: session.current ? t(i18n)`This browser, active now` : t(i18n)`Last used ${relativeTime(session.last_seen_at)}`, group: "sessions", run: () => reveal("account", [target(`session:${session.id}`)]) })) : []),
     ...(["home", "collections", "applications", "computers", "account", ...(selectedCollectionId ? ["overview", "storage", "access"] as const : [])] as const).map(view => ({ id: view, label: t(i18n)`Go to ${viewLabel(view)}`, shortcut: navigationShortcuts[view], group: "navigation", run: () => navigate(view, view === "home" ? undefined : selectedCollectionId) })),
     { id: "create", label: t(i18n)`Add collection`, shortcut: "c", group: "commands", run: () => reveal("collections", [target("create")], true) },
-    ...collections.flatMap(collection => {
+    ...manageableCollections.flatMap(collection => {
       const row = target(`collection:${collection.id}`);
       const canDelete = collection.kind === "hosted"
         ? collection.source.access.can_delete_collection
@@ -87,7 +99,7 @@ export function usePortalCommands({ data, collections, applications, sessions, c
   );
   if (openEditor) commands.push({ id: "editor", label: t(i18n)({ message: "Open in editor", context: "Connect interface" }), group: "commands", run: openEditor });
   if (reviewRequest) commands.push({ id: "review", label: t(i18n)({ message: "Review request", context: "Connect interface" }), group: "commands", run: reviewRequest });
-  const contextItem = focusedItem ?? (selectedCollectionId ? `collection:${selectedCollectionId}` : undefined);
+  const contextItem = keyboard.open ? focusedItem ?? (selectedCollectionId ? `collection:${selectedCollectionId}` : undefined) : undefined;
   const contextCommand = commands.find(command => command.id === contextItem);
   if (contextCommand && contextItem) {
     const [kind, id] = contextItem.split(":");
@@ -96,6 +108,5 @@ export function usePortalCommands({ data, collections, applications, sessions, c
       : kind === "app" ? [`revoke-app:${id}`] : [`revoke-session:${id}`];
     commands.forEach((command, index) => { if (actions.includes(command.id)) commands[index] = { ...command, context: contextCommand.label }; });
   }
-  useEffect(() => () => pending.current?.disconnect(), []);
-  return { commands, groupLabels, ...keyboard, cancel };
+  return { commands, groupLabels, ...keyboard };
 }

@@ -14,7 +14,7 @@ import {
   type ManagementRequestOptions
 } from "@mdbase/connect-management";
 import { AppAccess, applicationGroups } from "./ApplicationAccess";
-import { useCallback, useEffect, useMemo, useRef, useState, Component, type FormEvent, type ReactNode, type RefObject } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, Component, type FormEvent, type ReactNode, type RefObject } from "react";
 import { AccountManagement, DeletedAccount } from "./AccountManagement";
 import {readCollectionCreation, keepCollectionCreation, finishCollectionCreation, type CollectionCreationIntent} from "./collection-creation-intent";
 import { Brand, ThemeMenu } from "./portal-ui";
@@ -66,7 +66,7 @@ import "./connect.css";
 import "@mdbase-dev/ui/feedback.css";
 import { Select } from "@mdbase-dev/ui/select";
 import { literal } from "./literal";
-import { usePortalCommands } from "./portal-commands";
+import { usePortalCommandActivation, usePortalCommands } from "./portal-commands";
 import { announceCollectionDeletion, NativeStorageReads, useOverviewRefresh } from "./overview-refresh";
 
 type MemberRole = "viewer" | "editor";
@@ -225,13 +225,7 @@ function ConnectWorkspace({ onFeedbackContext }: { onFeedbackContext(view: Conne
     return () => window.removeEventListener("popstate", update);
   }, []);
 
-  function perform(id: string, action: (options: ManagementRequestOptions) => Promise<void>, inlineErrors = false, optimistic?: OptimisticAction, receipt?: string): Promise<boolean> {
-    if (busyRef.current.has(id)) return Promise.resolve(false);
-    const result = performRequest(id, action, inlineErrors, optimistic, receipt);
-    return optimistic ? Promise.resolve(true) : result;
-  }
-
-  const performRequest: PerformOperation = async (id, action, inlineErrors = false, optimistic, receipt) => {
+  const performRequest = useCallback<PerformOperation>(async function run(id, action, inlineErrors = false, optimistic, receipt) {
     if (busyRef.current.has(id)) return false;
     const lifecycle = lifecycleRef.current?.signal;
     if (!lifecycle || lifecycle.aborted) return false;
@@ -256,7 +250,7 @@ function ConnectWorkspace({ onFeedbackContext }: { onFeedbackContext(view: Conne
       if (!lifecycle.aborted && receipt) toast(receipt, optimistic ? () => {
         if (actionVersionsRef.current.get(id) !== version || busyRef.current.has(id)) { toast(t(i18n)`The value has changed again. Undo is no longer available.`); return; }
         const inverse = { ...optimistic, name: optimistic.previous, previous: optimistic.name };
-        void perform(id, options => inverse.kind === "rename-computer"
+        void run(id, options => inverse.kind === "rename-computer"
           ? management.renameConnector(inverse.id, inverse.name, options)
           : management.renameHostedCollection(inverse.id, inverse.name, options), false, inverse, t(i18n)`Restored ${inverse.name}.`);
       } : undefined);
@@ -284,7 +278,13 @@ function ConnectWorkspace({ onFeedbackContext }: { onFeedbackContext(view: Conne
       }
     }
     return succeeded;
-  };
+  }, [refreshAfterMutation, reportError]);
+
+  const perform = useCallback<PerformOperation>((id, action, inlineErrors, optimistic, receipt) => {
+    if (busyRef.current.has(id)) return Promise.resolve(false);
+    const result = performRequest(id, action, inlineErrors, optimistic, receipt);
+    return optimistic ? Promise.resolve(true) : result;
+  }, [performRequest]);
 
   async function acceptSharedCollection() {
     if (!invitationToken) return;
@@ -304,8 +304,9 @@ function ConnectWorkspace({ onFeedbackContext }: { onFeedbackContext(view: Conne
     setInvitationToken(null);
   }
 
-  function navigate(next: ConnectView, collectionId?: string) {
-    keyboard.cancel();
+  const { activate, cancel } = usePortalCommandActivation();
+  const navigate = useCallback((next: ConnectView, collectionId?: string) => {
+    cancel();
     const path = next === "overview" || next === "home" ? "/" : `/${next}`;
     const url = new URL(location.href);
     url.pathname = path;
@@ -317,7 +318,7 @@ function ConnectWorkspace({ onFeedbackContext }: { onFeedbackContext(view: Conne
     history.pushState(null, "", `${url.pathname}${url.search}${url.hash}`);
     setView(next);
     setNavigationOpen(false);
-  }
+  }, [cancel]);
 
   const locale = i18n.locale;
   const collections = useMemo(() => data ? collectionRows(data) : [], [data, locale]);
@@ -372,12 +373,14 @@ function ConnectWorkspace({ onFeedbackContext }: { onFeedbackContext(view: Conne
   const installations = data?.installation_access;
   const applications = useMemo(() => applicationGroups(activeGrants, installations ?? []), [activeGrants, installations]);
   // Home lists active grants and installations holding a collection.
-  const homeApplications = useMemo(() => applicationGroups(
+  const showingHome = activeView === "home";
+  const showingCollectionApps = activeView === "overview" || activeView === "access";
+  const homeApplications = useMemo(() => showingHome ? applicationGroups(
     activeGrants.filter(grant => grant.revocation_status === "active"), installations?.filter(entry => entry.collection_id) ?? []
-  ), [activeGrants, installations]);
-  const selectedApplications = useMemo(() => applicationGroups(
+  ) : [], [activeGrants, installations, showingHome]);
+  const selectedApplications = useMemo(() => showingCollectionApps && selectedCollectionId ? applicationGroups(
     activeGrants.filter(grant => grant.collection_id === selectedCollectionId), installations?.filter(entry => entry.collection_id === selectedCollectionId) ?? []
-  ), [activeGrants, installations, selectedCollectionId]);
+  ) : [], [activeGrants, installations, selectedCollectionId, showingCollectionApps]);
   const now = Date.now();
   const pendingRequests = refreshError ? [] : data?.pending_authorizations.filter(request => Date.parse(request.expires_at) > now) ?? [];
   const pendingRequest = pendingRequests[0];
@@ -385,7 +388,7 @@ function ConnectWorkspace({ onFeedbackContext }: { onFeedbackContext(view: Conne
     ? collections.find((collection) => collection.id === pendingRequest.collection_id)
     : undefined;
   const keyboard = usePortalCommands({
-    data, collections, applications, sessions, computerCollectionCounts, selectedCollectionId, navigate, viewLabel,
+    data, collections, applications, sessions, computerCollectionCounts, selectedCollectionId, navigate, viewLabel, activate, cancel,
     enabled: Boolean(data) && !accountDeleted && !refreshError,
     openEditor: selectedCollection && editorOrigin && (selectedCollection.kind !== "local" || selectedCollection.available) ? () => location.assign(editorCollectionUrl(selectedCollection.id, editorOrigin)) : undefined,
     reviewRequest: pendingRequest ? () => location.assign(new URL(`/authorize/${pendingRequest.id}`, management.baseUrl).href) : undefined
@@ -727,7 +730,7 @@ function Storage({ error, collection, data, busy, perform, editorOrigin, onRefre
   </Page>;
 }
 
-function Collections({ error, data, rows, busy, perform, navigate, editorOrigin }: {
+const Collections = memo(function Collections({ error, data, rows, busy, perform, navigate, editorOrigin }: {
   editorOrigin?: string;
   data: ManagementOverview;
   rows: CollectionRow[];
@@ -748,15 +751,15 @@ function Collections({ error, data, rows, busy, perform, navigate, editorOrigin 
   const cloud = location === "cloud";
   const [initialIds] = useState(() => new Set(rows.map(collection => collection.id)));
   const locale = i18n.locale;
-  // Opening the form and editing its fields shouldn't render all the collection rows again.
+  const searchableRows = useMemo(() => rows.map(collection => ({
+    collection,
+    text: `${collection.name} ${collection.detail}`.toLocaleLowerCase(locale)
+  })), [rows, locale]);
   const visibleRows = useMemo(() => {
     const terms = query.trim().toLocaleLowerCase(locale).split(/\s+/u).filter(Boolean);
-    const visible = terms.length ? rows.filter(collection => {
-      const searchable = `${collection.name} ${collection.detail}`.toLocaleLowerCase(locale);
-      return terms.every(term => searchable.includes(term));
-    }) : rows;
-    return visible.map(collection => <CollectionSummary error={error} key={collection.id} className={initialIds.has(collection.id) ? "" : "is-new"} collection={collection} navigate={navigate} editorOrigin={editorOrigin} busy={busy} perform={perform} />);
-  }, [rows, query, locale, initialIds, error, navigate, editorOrigin, busy, perform]);
+    const visible = terms.length ? searchableRows.filter(({ text }) => terms.every(term => text.includes(term))) : searchableRows;
+    return visible.map(({ collection }) => <CollectionSummary error={error} key={collection.id} className={initialIds.has(collection.id) ? "" : "is-new"} collection={collection} navigate={navigate} editorOrigin={editorOrigin} busy={busy} perform={perform} />);
+  }, [searchableRows, query, locale, initialIds, error, navigate, editorOrigin, busy, perform]);
   const canCreate = data.collection_creation_available === true;
   function choose(location: "" | "cloud" | "native" = "") {
     const pending = readCollectionCreation(data.user.id);
@@ -811,7 +814,7 @@ function Collections({ error, data, rows, busy, perform, navigate, editorOrigin 
     <button data-command={!rows.length && !canCreate ? "create" : undefined} data-autofocus={!canCreate || undefined} className="connect-location-choice" onClick={() => choose("native")}><Computer aria-hidden="true" /><span><strong><Trans>A folder on this computer</Trans></strong><small><Trans>Choose a Markdown folder in the desktop app. It syncs from there.</Trans></small></span></button>
   </div>;
   return <Page title={t(i18n)({ message: "Collections", context: "Connect interface" })} intro={rows.length ? t(i18n)({ message: "Open a collection in the editor or manage how it syncs." }) : undefined} action={rows.length > 0 && <button data-command="create" className="mdbase-button is-secondary" onClick={() => choose()}><Plus aria-hidden="true" /><Trans>Add collection</Trans></button>}>
-    <section className="connect-collections-list" aria-label={t(i18n)({ message: "Collections", context: "Connect interface" })}>
+    <section className={rows.length >= 100 ? "connect-collections-list is-large" : "connect-collections-list"} aria-label={t(i18n)({ message: "Collections", context: "Connect interface" })}>
       {(rows.length >= 10 || query) && <ListFilter label={t(i18n)`Filter collections`} value={query} onChange={setQuery} inputRef={filter} />}
       {visibleRows}
       {rows.length > 0 && visibleRows.length === 0 && <Empty title={t(i18n)`No collections match`} body={t(i18n)`Try another collection or computer name.`} action={<button className="mdbase-button is-tertiary" onClick={() => { setQuery(""); filter.current?.focus(); }}><Trans>Clear filter</Trans></button>} />}
@@ -836,7 +839,7 @@ function Collections({ error, data, rows, busy, perform, navigate, editorOrigin 
       {location === "native" && <div className="connect-edit-form"><p><Trans>Choose or create a folder in the desktop app. Collection files stay on this computer.</Trans></p><DesktopLink href="mdbase-connect://open"><Trans>Open desktop app</Trans></DesktopLink></div>}
     </Dialog>
   </Page>;
-}
+});
 
 function CollectionQuotaNotice({ data, message }: { data: ManagementOverview; message: string | null }) {
   const limit = data.subscription?.limits.max_hosted_collections;
@@ -1004,7 +1007,7 @@ function DeleteCollectionDialog({ open, error, collection, busy, returnFocusRef,
   }}>{error && <p role="alert">{error}</p>}<label><span><Trans>Type {target.name} to confirm</Trans></span><input className="mdbase-field" data-autofocus value={name} autoComplete="off" spellCheck={false} onChange={event => setName(event.target.value)} /></label></ConfirmDialog>;
 }
 
-function CollectionSummary({ error, className = "", collection, navigate, editorOrigin, busy, perform }: {
+const CollectionSummary = memo(function CollectionSummary({ error, className = "", collection, navigate, editorOrigin, busy, perform }: {
   className?: string;
   editorOrigin?: string;
   collection: CollectionRow;
@@ -1051,7 +1054,7 @@ function CollectionSummary({ error, className = "", collection, navigate, editor
     }}><label><span><Trans>Collection name</Trans></span><input className="mdbase-field" aria-label={t(i18n)`Rename ${collection.name}`} data-autofocus onFocus={event => event.currentTarget.select()} maxLength={200} value={name} onChange={event => setName(event.target.value)} /></label><footer className="mdbase-dialog-actions"><button type="button" className="mdbase-button is-tertiary" onClick={() => setEditing(null)} disabled={working}><Trans>Cancel</Trans></button><button className="mdbase-button is-primary" disabled={working || !name.trim() || name.trim() === collection.name}>{working ? t(i18n)`Saving…` : t(i18n)`Save`}</button></footer></form></Dialog>}
     {menuOpen !== null && canDelete && <DeleteCollectionDialog open={editing === "delete"} error={error} collection={collection} busy={working} returnFocusRef={trigger} perform={perform} onClose={() => setEditing(null)} />}
   </div>;
-}
+});
 
 function connectionDescription(collection: CollectionRow): string {
   if (collection.kind === "native") return t(i18n)({ message: "Management access does not give apps access to collection content. Each app needs its own collection approval." });

@@ -4,7 +4,7 @@ import { resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { account, authentication, authorizationId, clock, hostedCollection, scenarios } from "./scenarios.mjs";
+import { account, authentication, authorizationId, clock, hostedCollection, reviewScenario, scenarios } from "./scenarios.mjs";
 
 const root = fileURLToPath(new URL("../../../../", import.meta.url));
 const dist = resolve(root, "apps/portal/dist");
@@ -22,7 +22,7 @@ const google = `window.google = { accounts: { id: {
   }
 } } };`;
 
-export function reviewServer({ editorUrl = process.env.REVIEW_EDITOR_URL ?? "http://127.0.0.1:4802/?demo=300" } = {}) {
+export function reviewServer({ assets = dist, editorUrl = process.env.REVIEW_EDITOR_URL ?? "http://127.0.0.1:4802/?demo=300" } = {}) {
   const sessions = new Map();
   const feedback = [];
   return createServer(async (request, response) => {
@@ -39,7 +39,8 @@ export function reviewServer({ editorUrl = process.env.REVIEW_EDITOR_URL ?? "htt
         <h1>Connect portal review</h1><p>Local fake data only. Each selection resets this browser's state. Add ?latency=300 to slow API responses.</p>
         <ul>${scenarios.map(scenario => `<li><a href="/__review/scenario/${scenario.name}">${scenario.name}</a></li>`).join("")}</ul></html>`, 200, "text/html");
       if (path.startsWith("/__review/scenario/")) {
-        const scenario = scenarios.find(scenario => path === `/__review/scenario/${scenario.name}`);
+        const name = path.slice("/__review/scenario/".length);
+        const scenario = reviewScenario(name);
         if (!scenario) return send(error("Unknown review scenario"), 404);
         const latency = Number(url.searchParams.get("latency") ?? 60);
         if (!Number.isInteger(latency) || latency < 0 || latency > 10000) return send(error("Latency must be an integer between 0 and 10000 ms"), 400);
@@ -249,11 +250,11 @@ export function reviewServer({ editorUrl = process.env.REVIEW_EDITOR_URL ?? "htt
         return send(error(`Unmocked review endpoint: ${method} ${path}`), 501);
       }
       if (!state && path === "/") return redirect("/__review");
-      const file = resolve(dist, `.${decodeURIComponent(path)}`);
-      if (!file.startsWith(`${dist}${sep}`) && file !== dist) return send(error("Invalid path"), 400);
+      const file = resolve(assets, `.${decodeURIComponent(path)}`);
+      if (!file.startsWith(`${assets}${sep}`) && file !== assets) return send(error("Invalid path"), 400);
       let target = file;
-      try { if (!(await stat(target)).isFile()) target = resolve(dist, "index.html"); }
-      catch { if (path.startsWith("/assets/")) return send(error("Asset not found"), 404); target = resolve(dist, "index.html"); }
+      try { if (!(await stat(target)).isFile()) target = resolve(assets, "index.html"); }
+      catch { if (path.startsWith("/assets/")) return send(error("Asset not found"), 404); target = resolve(assets, "index.html"); }
       let bytes = await readFile(target);
       const extension = target.split(".").at(-1);
       const mime = { html: "text/html", js: "application/javascript", css: "text/css", json: "application/json", svg: "image/svg+xml", png: "image/png", woff2: "font/woff2", ico: "image/x-icon" }[extension] ?? "application/octet-stream";
