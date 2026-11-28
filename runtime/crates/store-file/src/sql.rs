@@ -44,8 +44,12 @@ use crate::index::{
     Batch, BatchMode, IndexError, IndexErrorKind, IndexStorage, SqlValue, Stmt, StmtResult,
 };
 
-const RECORD_TABLE: &str = "CREATE TABLE IF NOT EXISTS st_rec(id BLOB PRIMARY KEY, path_key TEXT NOT NULL, bucket INTEGER NOT NULL, row BLOB NOT NULL) WITHOUT ROWID";
-const RECORD_PATH_INDEX: &str = "CREATE INDEX IF NOT EXISTS st_rec_pk ON st_rec(path_key)";
+// A rowid table keeps large record blobs in table leaves. WITHOUT ROWID stores
+// them in index pages with a much smaller inline payload, spilling ordinary
+// notes onto overflow pages. Both layouts have the same named columns and
+// non-null ID key; existing stores keep their layout until a snapshot swap.
+const RECORD_TABLE: &str = "CREATE TABLE IF NOT EXISTS st_rec(id BLOB PRIMARY KEY NOT NULL, path_key TEXT NOT NULL, bucket INTEGER NOT NULL, row BLOB NOT NULL)";
+const RECORD_PATH_INDEX: &str = "CREATE INDEX IF NOT EXISTS st_rec_pk ON st_rec(path_key,id)";
 const RECORD_BUCKET_INDEX: &str = "CREATE INDEX IF NOT EXISTS st_rec_b ON st_rec(bucket, id)";
 
 const SCHEMA: &[&str] = &[
@@ -234,54 +238,6 @@ fn st(sql: &str, params: Vec<SqlValue>) -> Stmt {
     Stmt::new(sql, params)
 }
 
-/// `st_link` rows per multi-row insert: two parameters each, within the
-/// 100-parameter limit of the hosted and app index codecs (`CodecLimits`).
-const LINK_ROWS_PER_STMT: usize = 50;
-
-/// Insert a record's link keys. Full chunks share one multi-row statement and
-/// the remainder uses the single-row one, so backends see two statement texts
-/// and a link-dense note (a map of content, a long index) costs one statement
-/// per 50 keys instead of one per key: a batch of such notes no longer
-/// overflows the 16,384-statement transaction budget.
-fn link_stmts(id: &Uuid, links: &[String], out: &mut Vec<Stmt>) {
-    let keys: Vec<&String> = links.iter().collect::<BTreeSet<_>>().into_iter().collect();
-    let mut chunks = keys.chunks_exact(LINK_ROWS_PER_STMT);
-    for chunk in chunks.by_ref() {
-        let mut sql = String::from("INSERT OR IGNORE INTO st_link(k, id) VALUES (?, ?)");
-        let mut params = Vec::with_capacity(2 * LINK_ROWS_PER_STMT);
-        for (i, k) in chunk.iter().enumerate() {
-            if i > 0 {
-                sql.push_str(", (?, ?)");
-            }
-            params.push(t(k));
-            params.push(b(id));
-        }
-        out.push(Stmt::new(sql, params));
-    }
-    for k in chunks.remainder() {
-        out.push(st(
-            "INSERT OR IGNORE INTO st_link(k, id) VALUES (?, ?)",
-            vec![t(k), b(id)],
-        ));
-    }
-}
-
-/// Bind complete rows within the hosted and app index codecs' parameter limit.
-fn insert_rows<const N: usize>(
-    insert: &str,
-    rows: impl IntoIterator<Item = [SqlValue; N]>,
-    out: &mut Vec<Stmt>,
-) {
-    let mut rows = rows.into_iter().peekable();
-    let tuple = format!("({})", ["?"; N].join(","));
-    let capacity = crate::index_codec::CodecLimits::HOSTED.max_parameters / N;
-    while rows.peek().is_some() {
-        let params: Vec<_> = rows.by_ref().take(capacity).flatten().collect();
-        let values = vec![tuple.as_str(); params.len() / N].join(",");
-        out.push(Stmt::new(format!("{insert} VALUES{values}"), params));
-    }
-}
-
 fn record_params(r: &RecordRow) -> StoreResult<[SqlValue; 4]> {
     Ok([
         b(&r.id),
@@ -291,36 +247,37 @@ fn record_params(r: &RecordRow) -> StoreResult<[SqlValue; 4]> {
     ])
 }
 
-/// Replace a snapshot chunk's records and their lookup keys in staging. A
-/// Stage::Put can replace a previously staged ID. For repeated puts within
-/// the chunk, SQLite keeps the final record and only its keys should remain.
-fn stage_records(records: &[RecordRow], out: &mut Vec<Stmt>) -> StoreResult<()> {
-    use crate::index_codec::CodecLimits;
+/// Delete before put, with the last put for each ID supplying its lookup
+/// keys. Encode every input record before the batch reaches SQLite.
+fn record_stmts(tx: &Tx, out: &mut Vec<Stmt>, projections: bool) -> StoreResult<()> {
+    use crate::sql_fields::{delete_ids, insert_rows};
     let mut latest = std::collections::BTreeMap::new();
-    for chunk in records.chunks(CodecLimits::HOSTED.max_parameters / 4) {
+    let deleted: Vec<_> = tx.records_del.iter().map(|id| id.0.as_slice()).collect();
+    delete_ids(&["st_rec"], &deleted, out);
+    for chunk in tx
+        .records_put
+        .chunks(crate::index_codec::CodecLimits::HOSTED.max_parameters / 4)
+    {
         let mut values = Vec::with_capacity(chunk.len());
         for r in chunk {
             values.push(record_params(r)?);
             latest.insert(r.id, r);
         }
         insert_rows(
-            "INSERT OR REPLACE INTO sg_rec(id,path_key,bucket,row)",
+            "INSERT OR REPLACE INTO st_rec(id,path_key,bucket,row)",
             values,
             out,
         );
     }
-    let ids: Vec<_> = latest.keys().collect();
-    for chunk in ids.chunks(CodecLimits::HOSTED.max_parameters) {
-        let marks = vec!["?"; chunk.len()].join(",");
-        for table in ["sg_link", "sg_uniq"] {
-            out.push(st(
-                &format!("DELETE FROM {table} WHERE id IN ({marks})"),
-                chunk.iter().map(|id| b(id)).collect(),
-            ));
-        }
+    let mut touched = deleted;
+    touched.extend(latest.keys().map(|id| id.0.as_slice()));
+    delete_ids(&["st_link", "st_uniq"], &touched, out);
+    if projections {
+        crate::sql_fields::delete_rows(&touched, out);
+        crate::sql_bases::delete_rows(&touched, out);
     }
     insert_rows(
-        "INSERT OR IGNORE INTO sg_link(k,id)",
+        "INSERT OR IGNORE INTO st_link(k,id)",
         latest.values().flat_map(|r| {
             r.meta
                 .links
@@ -332,7 +289,7 @@ fn stage_records(records: &[RecordRow], out: &mut Vec<Stmt>) -> StoreResult<()> 
         out,
     );
     insert_rows(
-        "INSERT OR IGNORE INTO sg_uniq(f,v,id)",
+        "INSERT OR IGNORE INTO st_uniq(f,v,id)",
         latest.values().flat_map(|r| {
             r.meta
                 .unique
@@ -960,23 +917,7 @@ impl<I: IndexStorage> SqlStore<I> {
 
     /// Statements putting and removing a transaction's confirmed-state rows.
     fn confirmed_stmts(tx: &Tx, s: &mut Vec<Stmt>, projections: bool) -> StoreResult<()> {
-        for id in &tx.records_del {
-            Self::del_record_stmts(id, s, projections);
-        }
-        for r in &tx.records_put {
-            Self::del_record_stmts(&r.id, s, projections);
-            s.push(st(
-                "INSERT INTO st_rec(id, path_key, bucket, row) VALUES (?, ?, ?, ?)",
-                record_params(r)?.into(),
-            ));
-            link_stmts(&r.id, &r.meta.links, s);
-            for (f, v) in &r.meta.unique {
-                s.push(st(
-                    "INSERT OR IGNORE INTO st_uniq(f, v, id) VALUES (?, ?, ?)",
-                    vec![t(f), t(v), b(&r.id)],
-                ));
-            }
-        }
+        record_stmts(tx, s, projections)?;
         for id in &tx.files_del {
             s.push(st("DELETE FROM st_file WHERE id = ?", vec![b(id)]));
         }
@@ -1040,16 +981,6 @@ impl<I: IndexStorage> SqlStore<I> {
             ));
         }
         Ok(())
-    }
-
-    fn del_record_stmts(id: &Uuid, out: &mut Vec<Stmt>, projections: bool) {
-        out.push(st("DELETE FROM st_rec WHERE id = ?", vec![b(id)]));
-        out.push(st("DELETE FROM st_link WHERE id = ?", vec![b(id)]));
-        out.push(st("DELETE FROM st_uniq WHERE id = ?", vec![b(id)]));
-        if projections {
-            crate::sql_fields::delete_row(&id.0, out);
-            crate::sql_bases::delete_row(&id.0, out);
-        }
     }
 }
 
@@ -1760,12 +1691,10 @@ impl<I: IndexStorage> SqlStore<I> {
         match tx.stage {
             Stage::None => {}
             Stage::Put => {
-                let mut rows = tx.take_confirmed_rows();
-                let records = std::mem::take(&mut rows.records_put);
+                let rows = tx.take_confirmed_rows();
                 let mut staged = Vec::new();
                 Self::confirmed_stmts(&rows, &mut staged, false)?;
                 s.extend(staged_stmts(staged)?);
-                stage_records(&records, &mut s)?;
             }
             Stage::Swap => {
                 // Confirmed state becomes the staging area, which ends empty.

@@ -88,6 +88,43 @@ fn fresh_database_gets_schema_and_derived_versions_and_warm_open_does_not_reinde
 }
 
 #[test]
+fn snapshot_swap_can_promote_a_legacy_staging_table_and_reuse_its_replacement() {
+    use r::store::Stage;
+    let path = scratch("schema-legacy-staging").join("state.db");
+    let idx = index(&path);
+    // IF NOT EXISTS adopts the prior layout on open. In particular an
+    // interrupted install must still be able to promote its staged rows.
+    sql(
+        &idx,
+        &[
+            "CREATE TABLE sg_rec(id BLOB PRIMARY KEY, path_key TEXT NOT NULL, bucket INTEGER NOT NULL, row BLOB NOT NULL) WITHOUT ROWID",
+        ],
+    );
+    let mut store = SqlStore::open(idx).unwrap();
+    for n in [1, 2] {
+        let row = r::conformance::record(n, "note.md", "body");
+        store
+            .commit(Tx {
+                stage: Stage::Put,
+                records_put: vec![row.clone()],
+                ..Tx::default()
+            })
+            .unwrap();
+        drop(store);
+        store = SqlStore::open(index(&path)).unwrap();
+        store
+            .commit(Tx {
+                stage: Stage::Swap,
+                ..Tx::default()
+            })
+            .unwrap();
+        assert_eq!(store.record_at(&row.path_key).unwrap(), Some(row.id));
+        assert_eq!(store.record(&row.id).unwrap(), Some(row));
+        assert_eq!(store.record_count().unwrap(), 1);
+    }
+}
+
+#[test]
 fn unversioned_database_is_adopted_without_losing_any_durable_row_family() {
     let path = scratch("schema-legacy").join("state.db");
     let idx = index(&path);
@@ -340,7 +377,7 @@ impl IndexStorage for FailIndex {
         if batch
             .stmts
             .iter()
-            .any(|s| s.sql.starts_with("INSERT INTO st_rec("))
+            .any(|s| s.sql.starts_with("INSERT OR REPLACE INTO st_rec("))
         {
             self.writes += 1;
         }
@@ -354,7 +391,7 @@ impl IndexStorage for FailIndex {
                 && batch
                     .stmts
                     .iter()
-                    .any(|s| s.sql.starts_with("INSERT INTO st_rec("))
+                    .any(|s| s.sql.starts_with("INSERT OR REPLACE INTO st_rec("))
         };
         if fail {
             let mut broken = batch.clone();

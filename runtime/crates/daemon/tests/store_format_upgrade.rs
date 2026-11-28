@@ -5,12 +5,13 @@
 //! (`store-file/src/sql_schema.rs`); rows are canonical CBOR blobs. The dumps
 //! here hold the schema and rows, not that number.
 //!
-//! - `fixtures/store-format-v4.sql` is a dump of the current on-disk format
+//! - `fixtures/store-format-v5.sql` is a dump of the current on-disk format
 //!   (schema and rows), pinned. [`current_writer_still_produces_the_pinned_format`]
 //!   fails as soon as the schema or any row encoding changes. Whoever changes
 //!   it must keep this file as the N-1 fixture (with an open test like the one
 //!   below pointing at it, so the upgrade path is proven), and pin a new one.
 //!   A virtual table's shadow tables are left out: SQLite creates and owns them.
+//! - `fixtures/store-format-v4.sql` uses WITHOUT ROWID for record tables.
 //! - `fixtures/store-format-v3.sql` is the format before the `file.mtime` index
 //!   (store schema version 2, which the derived mtime table does not change).
 //! - `fixtures/store-format-v2.sql` is the format before the body search
@@ -46,8 +47,9 @@ use mdbn_wire::intent::{Delete, Mutation, Op, OpClock, Source};
 use mdbn_wire::snapshot::EntityKind;
 
 /// The format the current code writes.
-const PINNED: &str = include_str!("fixtures/store-format-v4.sql");
+const PINNED: &str = include_str!("fixtures/store-format-v5.sql");
 /// The format before it (N-1).
+const V4: &str = include_str!("fixtures/store-format-v4.sql");
 const V3: &str = include_str!("fixtures/store-format-v3.sql");
 /// The format before that.
 const V2: &str = include_str!("fixtures/store-format-v2.sql");
@@ -55,7 +57,7 @@ const V2: &str = include_str!("fixtures/store-format-v2.sql");
 const V1: &str = include_str!("fixtures/store-format-v1.sql");
 
 /// Tables (and their indexes) the first `SqlStore` schema created
-/// (`git show 8a99c23ae:crates/store-file/src/sql.rs`). Their DDL is unchanged.
+/// (`git show 8a99c23ae:crates/store-file/src/sql.rs`).
 const FIRST_FORMAT_TABLES: &[&str] = &[
     "st_kv",
     "st_meta",
@@ -377,18 +379,25 @@ fn current_writer_still_produces_the_pinned_format() {
         );
         panic!(
             "the on-disk store format changed (schema or row encoding). Do not just \
-             re-pin: keep tests/fixtures/store-format-v4.sql as the N-1 fixture with \
+             re-pin: keep tests/fixtures/store-format-v5.sql as the N-1 fixture with \
              a test proving the current code opens it and keeps its data and head \
-             (an upgrade path), then pin the new format as store-format-v5.sql. The \
+             (an upgrade path), then pin the new format as store-format-v6.sql. The \
              current dump is printed above."
         );
     }
 }
 
+fn legacy_schema() -> String {
+    statements(V4)
+        .filter(|s| s.starts_with("CREATE "))
+        .map(|s| format!("{s}\n"))
+        .collect()
+}
+
 #[test]
 fn pinned_earlier_states_open_with_data_and_sync_position() {
     // The v1 schema exists unversioned and as store schema version 1.
-    for (fixture, version) in [(V1, 0), (V1, 1), (V2, 2), (V3, 2)] {
+    for (fixture, version) in [(V1, 0), (V1, 1), (V2, 2), (V3, 2), (V4, 2)] {
         let dir = scratch("earlier");
         let path = dir.join("index.sqlite");
         load(&path, statements(fixture));
@@ -402,8 +411,9 @@ fn pinned_earlier_states_open_with_data_and_sync_position() {
             assert_eq!(store.tail(0, 10).unwrap(), vec![tail()]);
             assert_eq!(store.tail_stats().unwrap().count, 1);
         }
-        // Opening converged the schema to the current one.
-        assert_eq!(dump(&path, false), fresh_dump(false), "from {version}");
+        // Opening keeps both existing record B-trees in place. All other DDL
+        // matches the last pinned format that used WITHOUT ROWID.
+        assert_eq!(dump(&path, false), legacy_schema(), "from {version}");
         assert_writable(&path);
     }
 }
@@ -444,10 +454,18 @@ fn first_format_state_upgrades_in_place() {
         let store = open(&path);
         assert_fixture_content(&store);
     }
-    assert_eq!(
-        dump(&path, false),
-        fresh_dump(false),
-        "opening added every table created since the first format"
-    );
+    // Existing records retain their layout. The original format had no
+    // staging table or staging path index, so those use the fresh layout.
+    let mut expected = legacy_schema();
+    for prefix in ["CREATE TABLE sg_rec(", "CREATE INDEX sg_rec_pk "] {
+        let old = statements(V4)
+            .find(|line| line.starts_with(prefix))
+            .unwrap();
+        let new = statements(PINNED)
+            .find(|line| line.starts_with(prefix))
+            .unwrap();
+        expected = expected.replace(old, new);
+    }
+    assert_eq!(dump(&path, false), expected);
     assert_writable(&path);
 }
