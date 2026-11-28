@@ -677,10 +677,10 @@ export class RecordSessionImpl {
                 "native receipt belongs to another mutation",
                 "mutation_identity_mismatch",
             );
-        const linked =
-            receipt.records?.some(
-                (record) => record.id === original.recordId,
-            ) ?? false;
+        const linkedRecord = receipt.records?.find(
+            (record) => record.id === original.recordId,
+        );
+        const linked = linkedRecord !== undefined;
         if (
             (receipt.records?.length && !linked) ||
             (!captured.bound && receipt.state === "confirmed" && !linked)
@@ -735,7 +735,17 @@ export class RecordSessionImpl {
         const sameBody = this.body === captured.body;
         // More typing was based on the submitted text. If a peer changed it
         // after confirmation, the next save needs an explicit choice of body.
-        const conflict = !kept && !sameBody && current.body !== captured.body && current.body !== this.body;
+        // If current is the exact revision our own receipt confirmed, a
+        // normalized body (such as a trailing newline) is our own write.
+        const acknowledgedOwnRevision =
+            linkedRecord?.revision !== undefined &&
+            current.revision === linkedRecord.revision;
+        const conflict =
+            !kept &&
+            !sameBody &&
+            !acknowledgedOwnRevision &&
+            current.body !== captured.body &&
+            current.body !== this.body;
         this.charge(this.body, this.patch, current, conflict ? current : null, receipt, null, edits);
         this.pendingEdits = edits;
         for (const [key, value] of captured.patch) {
