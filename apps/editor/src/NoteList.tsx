@@ -197,7 +197,8 @@ export function NoteList({ entries, selection, onSelection, selecting = false, o
     estimateSize: (index) => listItems[index].kind === "header" ? 34 : compact ? 36 : 56,
     overscan: 8,
     rangeExtractor,
-    getItemKey: (index) => listItems[index].key
+    // TanStack keys its measurement cache on this callback. Compact mode also changes row heights.
+    getItemKey: useCallback((index: number) => listItems[index].key, [listItems, compact])
   });
   const selectedEntryIndex = useMemo(() => entries.findIndex((entry) => entry.kind === "note"
     ? entry.path === focusedPath && !selectedFilePath
@@ -362,7 +363,7 @@ export function NoteList({ entries, selection, onSelection, selecting = false, o
         // The type is named once, at the end of the row; a list already scoped to one type does not repeat it.
         const typed = note.types.length > 0 && filter?.kind !== "type";
         const icon = typed ? noteTypeIcon(note, types) : undefined;
-        return <ContextMenu key={note.path} className="note-row-context" showTrigger={false} label={t`${title} note actions`} items={rowActions(note.path)} style={{ transform: `translateY(${virtualRow.start}px)`, height: virtualRow.size }}><button id={`note-entry-${virtualRow.index}`} tabIndex={-1} role="option" aria-selected={selectedPaths.has(note.path)} aria-busy={status?.busy || undefined} aria-disabled={status?.disabled || undefined} aria-describedby={!compact && secondLine?.kind === "excerpt" ? `note-excerpt-${virtualRow.index}` : undefined} className={`note-row${note.path === arrivingPath ? " note-row-arrival" : ""}${selectedPaths.has(note.path) ? " selected" : ""}${note.path === focusedPath ? " list-focused" : ""}${status ? ` ${status.tone}` : ""}`} draggable={!status?.disabled && !coarsePointer()} onDragStart={(event) => { event.dataTransfer.setData(NOTE_PATHS_MIME, JSON.stringify(selectedPaths.has(note.path) ? currentSelection.paths : [note.path])); event.dataTransfer.effectAllowed = "move"; }} onClick={(event) => {
+        return <ContextMenu key={note.path} className="note-row-context" showTrigger={false} label={t`${title} note actions`} getItems={() => rowActions(note.path)} style={{ transform: `translateY(${virtualRow.start}px)`, height: virtualRow.size }}><button id={`note-entry-${virtualRow.index}`} tabIndex={-1} role="option" aria-selected={selectedPaths.has(note.path)} aria-busy={status?.busy || undefined} aria-disabled={status?.disabled || undefined} aria-describedby={!compact && secondLine?.kind === "excerpt" ? `note-excerpt-${virtualRow.index}` : undefined} className={`note-row${note.path === arrivingPath ? " note-row-arrival" : ""}${selectedPaths.has(note.path) ? " selected" : ""}${note.path === focusedPath ? " list-focused" : ""}${status ? ` ${status.tone}` : ""}`} draggable={!status?.disabled && !coarsePointer()} onDragStart={(event) => { event.dataTransfer.setData(NOTE_PATHS_MIME, JSON.stringify(selectedPaths.has(note.path) ? currentSelection.paths : [note.path])); event.dataTransfer.effectAllowed = "move"; }} onClick={(event) => {
             if (status?.disabled) return;
             if (selecting) onSelection?.(selectNote(currentSelection, note.path, selectablePaths(), "toggle"));
             else if ((event.metaKey || event.ctrlKey) && !event.shiftKey && onOpenInNewTab && currentSelection.paths.length <= 1) {

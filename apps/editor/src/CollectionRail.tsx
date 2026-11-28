@@ -234,7 +234,7 @@ function FolderTreeRow({ node, expanded, activeFilter, loading, onFilter, onTogg
     <RailDropTarget folder={node.path} onMoveNotes={folderActions.onMoveNotes} onMoveFolder={folderActions.onMoveFolder} onRename={folderActions.onRename ? () => folderActions.onRename?.(node.path) : undefined} onExpand={hasChildren && !isExpanded ? () => onToggle(node.path) : undefined}><ContextMenu
       className="rail-tree-row"
       label={t`${node.path} folder actions`}
-      items={[
+      getItems={() => [
         { label: t`New note here`, disabled: !onCreateNote, icon: <FilePlus2 aria-hidden="true" />, onSelect: () => onCreateNote?.(node.path) },
         { label: t`New subfolder`, disabled: !onCreateSubfolder, icon: <FolderPlus aria-hidden="true" />, onSelect: () => onCreateSubfolder?.(node.path) },
         { label: t`Rename folder…`, disabled: !folderActions.onRename, icon: <Folder aria-hidden="true" />, onSelect: () => folderActions.onRename?.(node.path) },

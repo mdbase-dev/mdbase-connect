@@ -143,6 +143,7 @@ export class NativeNoteObservation implements NoteObservation {
       let complete = false;
       let total: number | undefined;
       let nextProgress = 0;
+      let nextProgressCount = 0;
       let markFirstPage = first;
       const onReset = () => {
         this.check(signal);
@@ -150,7 +151,7 @@ export class NativeNoteObservation implements NoteObservation {
         paths.clear();
         asOf = total = undefined;
         complete = false;
-        nextProgress = 0;
+        nextProgress = nextProgressCount = 0;
         if (first) this.publish({ total: 0 }, "page");
       };
       for await (const page of this.client.pages({ limit: PAGE_SIZE }, {
@@ -178,7 +179,10 @@ export class NativeNoteObservation implements NoteObservation {
           // Nothing else writes the confirmed index while a load runs, so the
           // first load grows it in place instead of copying it per page.
           this.confirmed = next;
-          if (performance.now() >= nextProgress) {
+          // Publishing rebuilds the entire visible list. Doubling the published count
+          // bounds that work across a scan even when each page arrives slowly.
+          if (next.size >= nextProgressCount && performance.now() >= nextProgress) {
+            nextProgressCount = next.size * 2;
             this.publish({ total }, "page");
             nextProgress = performance.now() + PROGRESS_INTERVAL_MS;
           }

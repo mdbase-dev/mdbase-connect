@@ -24,9 +24,9 @@ interface MenuPosition {
   top: number;
 }
 
-export function ContextMenu({ label, items, children, className = "", style, showTrigger = true }: {
+export function ContextMenu({ label, getItems, children, className = "", style, showTrigger = true }: {
   label: string;
-  items: ActionMenuItem[];
+  getItems: () => ActionMenuItem[];
   children: ReactNode;
   className?: string;
   style?: CSSProperties;
@@ -68,7 +68,7 @@ export function ContextMenu({ label, items, children, className = "", style, sho
     onPointerDown={(event) => {
       if (press.current) clearTimeout(press.current.timer);
       press.current = undefined;
-      if (event.pointerType !== "touch" || !items.length) return;
+      if (event.pointerType !== "touch" || !getItems().length) return;
       const { clientX: x, clientY: y } = event;
       const target = event.target instanceof Element ? event.target.closest<HTMLElement>("button") : null;
       press.current = { x, y, opened: false, timer: window.setTimeout(() => {
@@ -126,17 +126,23 @@ export function ContextMenu({ label, items, children, className = "", style, sho
       onClick={() => position ? close(true) : openBeside(trigger.current!)}
     ><MoreHorizontal aria-hidden="true" /></button>}
     <Menu open={Boolean(position)} id={id} label={label} triggerRef={root} point={position} onClose={close}>
-        {items.map((item) => <button
-          key={item.label}
-          role="menuitem"
-          disabled={item.disabled}
-          title={item.title}
-          className={`mdbase-menu-item${item.tone === "danger" ? " is-danger" : ""}`}
-          onClick={() => {
-            close();
-            item.onSelect();
-          }}
-        >{item.icon}{item.label}{item.shortcut && <kbd className="menu-item-shortcut" aria-hidden="true">{item.shortcut}</kbd>}</button>)}
+      <ContextMenuItems getItems={getItems} close={close} />
     </Menu>
   </div>;
+}
+
+// Menu mounts its children for the open and closing frames only. Build the
+// actions there so typing in the editor does no work for each row's menu.
+function ContextMenuItems({ getItems, close }: { getItems: () => ActionMenuItem[]; close: () => void }) {
+  return getItems().map((item) => <button
+    key={item.label}
+    role="menuitem"
+    disabled={item.disabled}
+    title={item.title}
+    className={`mdbase-menu-item${item.tone === "danger" ? " is-danger" : ""}`}
+    onClick={() => {
+      close();
+      item.onSelect();
+    }}
+  >{item.icon}{item.label}{item.shortcut && <kbd className="menu-item-shortcut" aria-hidden="true">{item.shortcut}</kbd>}</button>);
 }
