@@ -785,6 +785,10 @@ msgstr "Apps, die Sie freigeben, erscheinen hier."
 msgid "Authentication"
 msgstr "Authentifizierung"
 
+#: src/ConnectApp.tsx
+msgid "Back to collections"
+msgstr "Zurück zu den Sammlungen"
+
 #: src/AccountManagement.tsx
 msgctxt "Account management"
 msgid "Beta"
@@ -3507,6 +3511,10 @@ msgstr "Diese Sammlung ist nicht mehr verfügbar. Wählen Sie erneut eine Sammlu
 #: src/authority-workflows.tsx
 msgid "This collection stays on your computer. It can connect when a computer signed in to this account is available."
 msgstr "Diese Sammlung bleibt auf Ihrem Computer. Sie kann verbunden werden, wenn ein bei diesem Konto angemeldeter Computer verfügbar ist."
+
+#: src/ConnectApp.tsx
+msgid "This creation request can't be retried. Check your collections before starting another."
+msgstr "Diese Anfrage zum Erstellen einer Sammlung kann nicht wiederholt werden. Prüfe deine Sammlungen, bevor du eine neue Anfrage startest."
 
 #: src/ConnectApp.tsx
 msgid "This deployment has not configured a feedback destination."

@@ -1486,17 +1486,22 @@ describe("ConnectApp", () => {
   });
 
   it.each([
-    { plan: "beta", limit: 3, plusLimit: 3, upgrade: false },
-    { plan: "entitled", limit: 1, plusLimit: 10, upgrade: true },
-    { plan: "entitled", limit: 10, plusLimit: 10, upgrade: false }
-  ] as const)("shows the $plan collection allowance of $limit after a refusal", async ({ plan, limit, plusLimit, upgrade }) => {
+    { plan: "beta", limit: 3, used: 3, upgrade: false },
+    { plan: "free_v1", limit: 1, used: 1, upgrade: true },
+    { plan: "free_v1", limit: 1, used: 10, upgrade: false },
+    { plan: "plus_v1", limit: 10, used: 10, upgrade: false },
+    { plan: "custom_pro", limit: 25, used: null, upgrade: false },
+    { plan: "custom_team", limit: 250, used: 253, upgrade: false }
+  ] as const)("shows the effective collection allowance for $plan with $used synced after a refusal", async ({ plan, limit, used, upgrade }) => {
     history.replaceState(null, "", "/collections");
-    overview.subscription!.kind = plan;
+    overview.subscription!.kind = plan === "beta" ? "beta" : "entitled";
+    overview.subscription!.profiles = plan === "beta" ? [] : [plan];
     overview.subscription!.limits.max_hosted_collections = limit;
-    overview.subscription!.usage!.hosted_collections = limit;
+    if (used === null) overview.subscription!.usage = null;
+    else overview.subscription!.usage!.hosted_collections = used;
     overview.billing = {
       available: true, plus: null,
-      plus_limits: { max_hosted_collections: plusLimit, hosted_storage_bytes: 0, max_single_file_bytes: 0, max_collection_member_seats: 0 }
+      plus_limits: { max_hosted_collections: plan === "beta" ? limit : 10, hosted_storage_bytes: 0, max_single_file_bytes: 0, max_collection_member_seats: 0 }
     };
     const user = userEvent.setup();
     render(<ConnectApp />);
@@ -1509,21 +1514,26 @@ describe("ConnectApp", () => {
 
     const dialog = within(screen.getByRole("dialog", { name: "Add collection" }));
     const alert = await dialog.findByRole("alert");
-    expect(alert).toHaveTextContent(`Your plan allows ${limit} ${limit === 1 ? "collection" : "collections"} to sync. You're using ${limit}.`);
+    expect(alert).toHaveTextContent(`Your plan allows ${limit} ${limit === 1 ? "collection" : "collections"} to sync.`);
+    if (used === null) expect(alert).not.toHaveTextContent("You're using");
+    else expect(alert).toHaveTextContent(`You're using ${used}.`);
     expect(alert).toHaveTextContent("delete a synced collection you own if Delete is available.");
     expect(Boolean(dialog.queryByRole("link", { name: "Upgrade to Plus" }))).toBe(upgrade);
     expect(dialog.queryByText(/couldn't confirm whether/)).not.toBeInTheDocument();
     expect(dialog.queryByRole("button", { name: "Retry creation" })).not.toBeInTheDocument();
-    await user.click(dialog.getByRole("button", { name: "Close" }));
+    await user.click(dialog.getByRole("button", { name: "Back to collections" }));
     await user.click(add);
     await user.click(screen.getByRole("button", { name: /New collection/ }));
     expect(screen.getByLabelText("Collection name")).toHaveValue("");
   });
 
   it.each([
-    [503, "unavailable", "Something went wrong on mdbase. Try again."],
-    [429, "rate_limited", "Try again later."]
-  ] as const)("keeps the original creation for retry after HTTP %s (%s)", async (status, code, expected) => {
+    ["server failure", Response.json({ error: { code: "unavailable" } }, { status: 503 }), "Something went wrong on mdbase. Try again."],
+    ["rate limit", Response.json({ error: { code: "rate_limited", message: "Try again later." } }, { status: 429 }), "Try again later."],
+    ["account not ready", Response.json({ error: { code: "account_not_ready", message: "Try again later." } }, { status: 409 }), "Try again later."],
+    ["network failure", new TypeError("Failed to fetch"), "Check your connection and try again."],
+    ["timeout after dispatch", new ManagementApiError(0, "outcome_unknown", "Refresh before trying again."), null]
+  ] as const)("keeps the original creation for retry after %s", async (_name, failure, expected) => {
     const user = userEvent.setup();
     render(<ConnectApp />);
     await screen.findByRole("heading", { name: "Garden notes" });
@@ -1532,11 +1542,14 @@ describe("ConnectApp", () => {
     await user.click(screen.getByRole("button", { name: /New collection/ }));
 
     const originalFetch = vi.mocked(fetch).getMockImplementation()!;
-    const responses: Array<(response: Response) => void> = [];
+    const responses: Array<(result: Response | Error) => void> = [];
     vi.mocked(fetch).mockImplementation((input, init) => {
       const path = new URL(String(input)).pathname;
       if (path === "/v1/account/collections" && init?.method === "POST") {
-        return new Promise(resolve => responses.push(resolve));
+        return new Promise((resolve, reject) => responses.push(result => {
+          if (result instanceof Error) reject(result);
+          else resolve(result);
+        }));
       }
       return originalFetch(input, init);
     });
@@ -1549,9 +1562,10 @@ describe("ConnectApp", () => {
     expect(dialog.getByRole("status")).toHaveTextContent("Creating your collection. This can take a moment.");
     expect(dialog.queryByRole("alert")).not.toBeInTheDocument();
     expect(dialog.getByRole("button", { name: "Creating…" })).toBeDisabled();
-    await act(async () => responses[0]!(Response.json({ error: { code, message: "Try again later." } }, { status })));
+    await act(async () => responses[0]!(failure));
 
-    expect(await screen.findByRole("alert")).toHaveTextContent(expected);
+    if (expected) expect(dialog.getByRole("alert")).toHaveTextContent(expected);
+    else expect(dialog.queryByRole("alert")).not.toBeInTheDocument();
     expect(dialog.getByRole("status")).toHaveTextContent("We couldn't confirm whether the collection was created. Retrying won't create a second copy.");
     expect(input).toHaveValue("Field notes");
     expect(input).toBeDisabled();
@@ -1568,6 +1582,26 @@ describe("ConnectApp", () => {
     await waitFor(() => expect(screen.queryByLabelText("Collection name")).not.toBeInTheDocument());
     expect(screen.queryByRole("combobox", { name: "Location" })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Open desktop app" })).not.toBeInTheDocument();
+  });
+
+  it.each(["creation_intent_mismatch", "creation_backend_changed"])("returns to collections when the saved request gets %s", async code => {
+    history.replaceState(null, "", "/collections");
+    const user = userEvent.setup();
+    render(<ConnectApp />);
+    const add = await screen.findByRole("button", { name: "Add collection" });
+    await user.click(add);
+    await user.click(screen.getByRole("button", { name: /New collection/ }));
+    await user.type(screen.getByLabelText("Collection name"), "Field notes");
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ error: { code, message: "Retry this same request." } }, { status: 409 }));
+    await user.click(screen.getByRole("button", { name: "Create" }));
+
+    const dialog = within(screen.getByRole("dialog", { name: "Add collection" }));
+    expect(await dialog.findByRole("alert")).toHaveTextContent("This creation request can't be retried. Check your collections before starting another.");
+    expect(dialog.queryByRole("status")).not.toBeInTheDocument();
+    expect(dialog.queryByRole("button", { name: "Retry creation" })).not.toBeInTheDocument();
+    await user.click(dialog.getByRole("button", { name: "Back to collections" }));
+    expect(vi.mocked(fetch).mock.calls.filter(([url, init]) => new URL(String(url)).pathname === "/v1/account/collections" && init?.method === "POST")).toHaveLength(1);
+    expect(localStorage.getItem(`mdbase.connect.collection-creation:${overview.user.id}`)).toBeNull();
   });
 
   it("restores an uncertain original creation after reload and has one Add action even without creation availability",async()=>{
@@ -1877,7 +1911,8 @@ describe("ConnectApp", () => {
     fireEvent(document, new Event("visibilitychange"));
 
     await waitFor(() => expect(screen.queryByText("Reauthorization required")).not.toBeInTheDocument());
-    expect(screen.getByText("Entire collection")).toBeInTheDocument();
+    await user.click(screen.getByText("Permissions", { exact: true }));
+    expect(await screen.findByText("Entire collection")).toBeInTheDocument();
   });
 
   it.each(["local", "hosted", "private", "cloud_copy"] as const)("keeps %s pending revocations visible without claiming success", async (kind) => {
@@ -1918,13 +1953,16 @@ describe("ConnectApp", () => {
     await user.click(screen.getByRole("link", { name: "Apps" }));
     await user.click(screen.getByText("Reading list"));
     await screen.findByText(/4 permissions · lab\.tasknotes-app/);
-    const grants = [...container.querySelectorAll("details.connect-grant")];
+    const grants = [...container.querySelectorAll<HTMLDetailsElement>("details.connect-grant")];
     expect(grants).toHaveLength(2);
     expect(grants.map(grant => grant.querySelector("summary")?.textContent)).toEqual(expect.arrayContaining([
       "New collection4 permissions · lab.tasknotes-app.pages.devPermissions",
       "New collection4 permissions · Local development (127.0.0.1:48220)Permissions"
     ]));
-    expect(grants.every(grant => grant.textContent?.includes("Collection ID"))).toBe(true);
+    for (const grant of grants) {
+      await user.click(within(grant).getByText("Permissions", { exact: true }));
+      expect(await within(grant).findByText("Collection ID")).toBeInTheDocument();
+    }
     expect(grants.map(grant => grant.querySelector(".connect-grant-meta strong")?.textContent).sort()).toEqual(["collection", "collection-two"]);
     for (const grant of grants) {
       expect(grant.textContent).toContain("View record types");

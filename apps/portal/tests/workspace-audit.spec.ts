@@ -228,6 +228,27 @@ test("clearing a filter from its empty state returns keyboard focus to search", 
   await expect(page.locator(".connect-collections-list [data-list-item]")).toHaveCount(66);
 });
 
+test("app permissions mount on first expansion and keep a draft across collapse", async ({ page }) => {
+  await openScenario(page, "applications");
+  const app = page.locator('[data-command="app:app-0"]');
+  const appSummary = app.locator(":scope > summary");
+  await appSummary.press("Enter");
+  const grant = app.locator("details.connect-grant").first();
+  const summary = grant.locator(":scope > summary");
+  await expect(summary).toBeVisible();
+  await expect(grant.locator(".connect-grant-body")).toHaveCount(0);
+  await summary.press("Enter");
+  const firstPermission = grant.getByRole("checkbox").first();
+  await expect(firstPermission).toBeChecked();
+  await firstPermission.uncheck();
+  await summary.press("Enter");
+  await appSummary.press("Enter");
+  await appSummary.press("Enter");
+  await summary.press("Enter");
+  await expect(firstPermission).not.toBeChecked();
+  await expect(grant.getByRole("button", { name: "Save narrower access" })).toBeEnabled();
+});
+
 test("an open Apps view updates after another tab deletes a collection during a refresh", async ({ page, context }) => {
   await openScenario(page, "applications");
   const deletingTab = await context.newPage();
