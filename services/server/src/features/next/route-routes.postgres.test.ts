@@ -5,6 +5,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDatabase, type DatabasePool } from "../../db.js";
 import { registerErrorHandler } from "../../platform/error-handler.js";
 import { tokenHash } from "../../security.js";
+import { exactEnrolment } from "./bootstrap-common.js";
+import { nativeDevicesByCollection } from "./native-grant-target.js";
 import { localGrantFixture } from "./next-fixtures.test-helper.js";
 import { registerNextRouteRoutes } from "./route-routes.js";
 import { LocalRelayBroker } from "../relay/relay-broker.js";
@@ -145,6 +147,60 @@ describePostgres("mdbase-next route endpoint", () => {
     await db.query("INSERT INTO next_devices(id, connector_id, user_id, kind, sign_pk, kem_pk, noise_pk) VALUES($1,$2,$3,'desktop',$4,$5,$6)",
       [randomUUID(), id, stranger, randomBytes(32), randomBytes(32), randomBytes(32)]);
     expect((await route()).json()).toMatchObject({ targets: [], reason: "no_device_registered" });
+  });
+
+  it("preserves exact native enrolment, historical revocations and ordering across collections", async () => {
+    const account = await localGrantFixture(db);
+    const previousAccount = await localGrantFixture(db);
+    const first = randomUUID();
+    const second = randomUUID();
+    const empty = randomUUID();
+    await db.query(`INSERT INTO next_collections(collection_id,owner_user_id,runtime,sync,root_key_id)
+      SELECT id,$2,'next','private',$3 FROM unnest($1::uuid[]) AS ids(id)`, [[first, second, empty], account, Buffer.alloc(16)]);
+    const keys = { kind: "desktop" as const, sign_pk: Buffer.alloc(32, 1), kem_pk: Buffer.alloc(32, 2), noise_pk: Buffer.alloc(32, 3) };
+    const devices = ["10000000", "20000000", "30000000", "40000000", "50000000", "60000000", "70000000"]
+      .map(prefix => `${prefix}${randomUUID().slice(8)}`);
+    const [live, alsoLive, revoked, historicallyRemoved, unacked, wrongKey, lost] = devices;
+    for (const device of devices) {
+      await db.query("INSERT INTO connectors(id,user_id,name,token_hash) VALUES($1,$2,'Route device',$1::uuid::text)", [device, account]);
+      await db.query(`INSERT INTO next_devices(id,connector_id,user_id,kind,sign_pk,kem_pk,noise_pk)
+        VALUES($1,$1,$2,$3,$4,$5,$6)`, [device, account, keys.kind, keys.sign_pk, keys.kem_pk, keys.noise_pk]);
+    }
+    const enrolled = (device: string, owner = account, noise_pk = keys.noise_pk): unknown =>
+      JSON.parse(exactEnrolment(device, owner, { ...keys, noise_pk }))[0];
+    const queue = (collection: string, ops: unknown[], batch: string | null = null) => db.query(
+      "INSERT INTO next_policy_outbox(collection_id,batch_id,ops) VALUES($1,$2,$3)", [collection, batch, JSON.stringify({ version: 1, ops })]
+    );
+    const batch = async (collection: string, seq = 1) => (await db.query<{ id: string }>(`INSERT INTO next_policy_batches
+      (collection_id,seq,prev,item,issued_at,state) VALUES($1,$2,$3,$3,1,'appended') RETURNING id`,
+      [collection, seq, Buffer.alloc(32)])).rows[0].id;
+    const firstBatch = await batch(first);
+    const secondBatch = await batch(second);
+    const lostBatch = await batch(first, 2);
+    await db.query("UPDATE next_policy_batches SET lost_at = now() WHERE id = $1", [lostBatch]);
+
+    // Earlier removal in the same row permits subsequent enrolments. A removal
+    // after a historical enrolment denies the device even after its keys/account change.
+    await queue(first, [enrolled(historicallyRemoved, previousAccount, Buffer.alloc(32, 4)),
+      { op: "member-remove", account: previousAccount }]);
+    await queue(first, [{ op: "member-remove", account }, enrolled(live), enrolled(alsoLive),
+      enrolled(revoked), enrolled(historicallyRemoved), enrolled(wrongKey, account, Buffer.alloc(32, 4))], firstBatch);
+    await queue(first, [enrolled(unacked)]);
+    await queue(first, [enrolled(lost)], lostBatch);
+    // A queued revoke denies immediately. Repeating an enrolment cannot revive
+    // a revoked device or supersede an unacknowledged first enrolment.
+    await queue(first, [{ op: "device-revoke", device: revoked }]);
+    await queue(first, [enrolled(revoked), enrolled(live), enrolled(unacked), enrolled(lost)], firstBatch);
+    // The same ID is independently eligible in another collection.
+    await queue(second, [enrolled(revoked), enrolled(live), { op: "device-revoke", device: live }], secondBatch);
+
+    const get = async (only?: string) => Object.fromEntries([...(await nativeDevicesByCollection(
+      db, [second.toUpperCase(), first, empty, first.toUpperCase()], account, only
+    ))].map(([id, rows]) => [id, rows.map(row => row.device_id)]));
+    expect(await get()).toEqual({ [second]: [revoked], [first]: [live, alsoLive], [empty]: [] });
+    expect(await get(live.toUpperCase())).toEqual({ [second]: [], [first]: [live], [empty]: [] });
+    expect(await get(randomUUID())).toEqual({ [second]: [], [first]: [], [empty]: [] });
+    expect(await nativeDevicesByCollection(db, [], account)).toEqual(new Map());
   });
 
   it("refuses grants without a client key, other collections, and revoked grants or tokens", async () => {

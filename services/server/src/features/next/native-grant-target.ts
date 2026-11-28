@@ -105,6 +105,8 @@ export async function nativeDevicesByCollection(db: DatabaseQueryable, collectio
   const ids = [...new Set(collections.map(id => id.toLowerCase()))];
   const current = new Map(ids.map(id => [id, [] as NativeDevice[]]));
   if (ids.length === 0) return current;
+  // Prefilter outbox rows before expanding their ops. Keep every member removal
+  // and each candidate's historical enrolments, including old accounts and keys.
   const devices = await db.query<NativeDevice & { collection_id: string }>(
     `WITH devices AS (
        SELECT d.id AS device_id,d.kind,d.sign_pk,d.kem_pk,d.noise_pk,
@@ -117,6 +119,9 @@ export async function nativeDevicesByCollection(db: DatabaseQueryable, collectio
        SELECT o.collection_id,o.id AS outbox_id,e.ord,e.value FROM next_policy_outbox o
        CROSS JOIN LATERAL jsonb_array_elements(o.ops->'ops') WITH ORDINALITY AS e(value,ord)
        WHERE o.collection_id=ANY($1::uuid[])
+         AND o.ops->'ops' @> ANY(array_prepend('[{"op":"member-remove"}]'::jsonb, ARRAY(
+           SELECT jsonb_build_array(jsonb_build_object('device',d.device_id::text)) FROM devices d
+         )))
      ), first_enrolment AS (
        SELECT DISTINCT ON (p.collection_id,d.device_id) p.collection_id,d.device_id,p.outbox_id
        FROM policy_ops p JOIN devices d ON p.value @> jsonb_build_object(
