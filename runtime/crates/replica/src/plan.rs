@@ -186,12 +186,14 @@ pub fn record_meta(catalog: &Catalog, path: &str, doc: &str) -> RecordMeta {
     let membership = catalog.membership(path, fm);
     let values = catalog.record_values(path, &membership.types, fm);
     let fm = &values;
-    let mut links: Vec<String> = mdbn_core::links::index_keys(catalog, path, doc)
+    let (outgoing, targets) =
+        mdbn_core::links::record_index_keys(catalog, path, &membership.types, fm, parsed.body());
+    let mut links: Vec<String> = outgoing
         .into_iter()
         .map(|k| format!("{LINK_PREFIX}{}", k.0))
         .collect();
     links.extend(
-        mdbn_core::links::target_keys(catalog, path, Some(doc))
+        targets
             .into_iter()
             .map(|k| format!("{TARGET_PREFIX}{}", k.0)),
     );
@@ -210,7 +212,7 @@ pub fn record_meta(catalog: &Catalog, path: &str, doc: &str) -> RecordMeta {
     unique.sort();
     unique.dedup();
     RecordMeta {
-        types: membership.types.clone(),
+        types: membership.types,
         effective: convert::wmap(fm),
         links,
         tags: Vec::new(),

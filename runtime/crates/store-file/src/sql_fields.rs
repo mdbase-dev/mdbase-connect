@@ -416,29 +416,38 @@ pub(crate) fn maintenance<I: IndexStorage>(
     if update.replace_specs.is_none() {
         delete_fields(&row_ids, &mut out);
     }
-    for r in &update.rows {
-        out.push(Stmt::new(
-            "INSERT INTO st_qrecord(id,path) VALUES(?,?)",
-            vec![blob(&r.id.0), blob(r.path.as_bytes())],
-        ));
-        out.push(Stmt::new(
-            "INSERT INTO st_qmtime(id,kind,sort,path) VALUES(?,?,?,?)",
-            vec![
+    insert_rows(
+        "INSERT INTO st_qrecord(id,path)",
+        update
+            .rows
+            .iter()
+            .map(|r| [blob(&r.id.0), blob(r.path.as_bytes())]),
+        &mut out,
+    );
+    insert_rows(
+        "INSERT INTO st_qmtime(id,kind,sort,path)",
+        update.rows.iter().map(|r| {
+            [
                 blob(&r.id.0),
                 SqlValue::Integer(i64::from(r.mtime.kind)),
                 blob(&r.mtime.key),
                 blob(r.path.as_bytes()),
-            ],
-        ));
-        // Core's closed profile resolves query spelling to these exact canonical
-        // catalogue membership names; the backend invents no folding semantics.
-        for name in r.types.iter().cloned().collect::<BTreeSet<_>>() {
-            out.push(Stmt::new(
-                "INSERT INTO st_qtype(name,id) VALUES(?,?)",
-                vec![SqlValue::Text(name), blob(&r.id.0)],
-            ));
-        }
-    }
+            ]
+        }),
+        &mut out,
+    );
+    // Membership names retain Core's exact spelling and are unique per record.
+    insert_rows(
+        "INSERT INTO st_qtype(name,id)",
+        update.rows.iter().flat_map(|r| {
+            r.types
+                .iter()
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .map(move |name| [SqlValue::Text(name.clone()), blob(&r.id.0)])
+        }),
+        &mut out,
+    );
     insert_rows(
         "INSERT INTO st_field(id,source,field,kind,sort,hint,path)",
         update.rows.iter().flat_map(|r| {
