@@ -47,6 +47,7 @@ for (const { profile, limit, used, upgrade } of [
     if (upgrade) expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
     await back.press("Enter");
     await expect(page.getByRole("button", { name: "Add collection", exact: true })).toBeFocused();
+    await page.unrouteAll({ behavior: "wait" });
   });
 }
 
