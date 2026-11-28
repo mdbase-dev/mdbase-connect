@@ -279,6 +279,34 @@ describe("NextGateway", () => {
       }
     });
 
+    it("counts idle time from the last overlapping call to finish", async () => {
+      vi.useFakeTimers();
+      try {
+        const setup = await fixture([routed], 200, true);
+        const close = vi.fn();
+        const page = { records: [], complete: true, asOf: 1 };
+        let finish!: (result: typeof page) => void;
+        const pending = new Promise<typeof page>(resolve => { finish = resolve; });
+        const query = vi.fn().mockResolvedValueOnce(page).mockReturnValueOnce(pending).mockResolvedValue(page);
+        setup.open.mockResolvedValue({ query, close } as unknown as MdbaseClient);
+        await setup.gateway.run(connection, "access", "query", {}, "first");
+        await vi.advanceTimersByTimeAsync(299_000);
+        const slow = setup.gateway.run(connection, "access", "query", {}, "slow");
+        await vi.waitFor(() => expect(query).toHaveBeenCalledTimes(2));
+        await setup.gateway.run(connection, "access", "query", {}, "fast");
+        await vi.advanceTimersByTimeAsync(300_000);
+        expect(close).not.toHaveBeenCalled();
+        finish(page);
+        await slow;
+        await vi.advanceTimersByTimeAsync(299_999);
+        expect(close).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(close).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("is opened again for a caller whose open was dropped under it", async () => {
       // A device target: nothing but the reopen can save the call.
       const device = { status: 200, body: { ...routed.body, targets: [{ kind: "desktop" }] } };
