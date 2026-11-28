@@ -17,7 +17,7 @@ export function Menu({ open, triggerRef, onClose, id, label, className = "mdbase
   const { ref, present } = useOverlay<HTMLDivElement>(open);
   useMenuPopover(ref, triggerRef, onClose, { align, open, point });
   return present ? <div ref={ref} id={id} className={`${className} mdbase-overlay`} data-open={open}
-    popover="manual" role="menu" aria-label={label} tabIndex={-1}
+    popover="manual" role="menu" aria-label={label} inert={!open} tabIndex={-1}
     onKeyDown={(event) => moveMenuFocus(event, ref.current)}
     onPointerMove={focusMenuItemUnderPointer}>{children}</div> : null;
 }
@@ -36,7 +36,7 @@ export function useMenuTrigger() {
   const trigger = useRef<HTMLButtonElement>(null);
   const close = (refocus: boolean) => {
     setOpen(false);
-    if (refocus) trigger.current?.focus();
+    if (refocus) trigger.current?.focus({ preventScroll: true });
   };
   return { id, open, close, trigger, triggerProps: {
     ref: trigger,

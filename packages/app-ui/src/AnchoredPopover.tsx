@@ -49,19 +49,22 @@ export function AnchoredPopover({ anchor, label, onClose, className, children }:
 
   useLayoutEffect(() => {
     const popover = ref.current;
-    if (!popover) return undefined;
     // Browsers without the Popover API (and jsdom) keep it a fixed element where it is mounted.
-    if (typeof popover.showPopover === "function") popover.showPopover();
-    place();
+    popover?.showPopover?.();
+  }, []);
+
+  // The anchor moves when the content around it changes.
+  useLayoutEffect(() => place());
+
+  useLayoutEffect(() => {
+    const popover = ref.current;
+    if (!popover) return;
     (popover.querySelector<HTMLElement>("[data-autofocus]") ?? popover.querySelector<HTMLElement>(FOCUSABLE))?.focus({ preventScroll: true });
     // Its own content changes size, as a step or a checklist changes.
     const resized = typeof ResizeObserver === "function" ? new ResizeObserver(() => place()) : undefined;
     resized?.observe(popover);
     return () => resized?.disconnect();
   }, []);
-
-  // The anchor moves when the content around it changes.
-  useLayoutEffect(() => place());
 
   useEffect(() => {
     const inside = (target: EventTarget | null): boolean => Boolean(target instanceof Node && ref.current?.contains(target));

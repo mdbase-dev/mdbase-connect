@@ -186,15 +186,17 @@ export interface MenuPopoverOptions {
   readonly busy?: boolean | undefined;
 }
 
+const MENU_ITEM = '[role^="menuitem"]:not(:disabled):not([aria-disabled="true"])';
+
 /**
  * Keeps a mounted menu in the top layer beside its trigger. It closes on an outside press,
- * Escape (returning focus to the trigger), Tab or a resize.
+ * Escape, Tab or a resize. Tab continues from the trigger in the page's tab order.
  */
 export function useMenuPopover(
   menuRef: RefObject<HTMLElement | null>,
   triggerRef: RefObject<HTMLElement | null>,
   onClose: (refocus: boolean) => void,
-  { open = true, width, align = "start", focus = '[aria-checked="true"], [role^="menuitem"]:not(:disabled)', busy = false, point }: MenuPopoverOptions
+  { open = true, width, align = "start", focus, busy = false, point }: MenuPopoverOptions
 ): void {
   const close = useEffectEvent(onClose);
   const locked = useEffectEvent(() => busy);
@@ -210,7 +212,10 @@ export function useMenuPopover(
       menu.style.top = `${Math.max(8, Math.min(point.top, window.innerHeight - bounds.height - 8))}px`;
       menu.style.setProperty("--overlay-origin", "top left");
     } else place(trigger, menu, { gap: 6, align, matchWidth: false });
-    (menu.querySelector<HTMLElement>(focus) ?? menu).focus({ preventScroll: true });
+    const target = focus === undefined
+      ? menu.querySelector<HTMLElement>(`${MENU_ITEM}[aria-checked="true"]`) ?? menu.querySelector<HTMLElement>(MENU_ITEM)
+      : menu.querySelector<HTMLElement>(focus);
+    (target ?? menu).focus({ preventScroll: true });
   }, [menuRef, triggerRef, width, align, focus, open, point]);
   useEffect(() => {
     if (!open) return;
@@ -221,12 +226,12 @@ export function useMenuPopover(
       }
     };
     const onKeyDown = (event: globalThis.KeyboardEvent): void => {
-      if ((event.key === "Escape" || event.key === "Tab") && !locked()) {
+      if ((event.key === "Escape" || event.key === "Tab") && !locked() && menuRef.current?.contains(event.target as Node)) {
         if (event.key === "Escape") {
           event.preventDefault();
           event.stopPropagation();
         }
-        close(event.key === "Escape");
+        close(true);
       }
     };
     const onResize = (): void => close(false);
@@ -251,7 +256,7 @@ export function useMenuPopover(
  */
 export function moveMenuFocus(event: KeyboardEvent, menu: HTMLElement | null): void {
   if (!menu || !["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
-  const items = [...menu.querySelectorAll<HTMLElement>('[role^="menuitem"]:not(:disabled):not([aria-disabled="true"])')]
+  const items = [...menu.querySelectorAll<HTMLElement>(MENU_ITEM)]
     .filter((item) => {
       const owner = item.parentElement?.closest('[role="menu"]');
       return !owner || owner === menu || !menu.contains(owner);
@@ -264,8 +269,8 @@ export function moveMenuFocus(event: KeyboardEvent, menu: HTMLElement | null): v
     ? 0
     : event.key === "End"
       ? items.length - 1
-      : inField
-        ? 0
+      : current === -1
+        ? event.key === "ArrowUp" && !inField ? items.length - 1 : 0
         : (current + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
   items[next]?.focus({ preventScroll: true });
   items[next]?.scrollIntoView?.({ block: "nearest" });

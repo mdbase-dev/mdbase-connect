@@ -1,6 +1,6 @@
-import { useId, useRef, useState, type CSSProperties, type JSX, type ReactNode } from "react";
+import type { CSSProperties, JSX, ReactNode } from "react";
 
-import { Menu } from "../Menu.js";
+import { Menu, useMenuTrigger } from "../Menu.js";
 import type { CollectionCopy } from "./copy.js";
 import type { CollectionNotice, CollectionRow, ProblemControl } from "./model.js";
 import type { CollectionSectionItem, CollectionSectionItemActionContext, CollectionUi, CollectionUiOptions, DeleteCollectionOutcome } from "./use-collection-ui.js";
@@ -125,9 +125,13 @@ export function RowMore({ row, copy, say, allowDelete, onDialog, tabbable = true
   readonly onDialog: (dialog: NonNullable<RowDialog>) => void;
   readonly tabbable?: boolean;
 }): JSX.Element {
-  const canDelete = allowDelete === true && row.role === "owner";
-  const entries: MenuEntry[] = [{ id: "forget", label: copy.removeFromList, onSelect: () => onDialog({ kind: "forget", row }) }];
-  if (canDelete) entries.push({ id: "delete", label: copy.deleteCollection, danger: !row.private, onSelect: () => onDialog({ kind: "delete", row }) });
+  const entries = (): MenuEntry[] => {
+    const actions: MenuEntry[] = [{ id: "forget", label: copy.removeFromList, onSelect: () => onDialog({ kind: "forget", row }) }];
+    if (allowDelete === true && row.role === "owner") {
+      actions.push({ id: "delete", label: copy.deleteCollection, danger: !row.private, onSelect: () => onDialog({ kind: "delete", row }) });
+    }
+    return actions;
+  };
   return <RowMenuButton label={say("moreFor", { collection: row.name })} entries={entries} tabbable={tabbable} />;
 }
 
@@ -140,14 +144,16 @@ export function ItemMore({ item, ui, onDialog, tabbable = true }: {
 }): JSX.Element | null {
   const actions = item.actions ?? [];
   if (actions.length === 0) return null;
-  const context: CollectionSectionItemActionContext = {
-    confirmDelete: (onClose) => onDialog({ kind: "delete", row: item, onClose }),
+  const entries = (): MenuEntry[] => {
+    const context: CollectionSectionItemActionContext = {
+      confirmDelete: (onClose) => onDialog({ kind: "delete", row: item, onClose }),
+    };
+    return actions.map((action) => ({
+      id: action.id, label: action.label, danger: action.danger, disabled: action.disabled,
+      onSelect: () => action.onSelect(item, context),
+    }));
   };
-  const entries = actions.map((action): MenuEntry => ({
-    id: action.id, label: action.label, danger: action.danger, disabled: action.disabled,
-    onSelect: () => action.onSelect(item, context),
-  }));
-  return <RowMenuButton label={ui.say("moreFor", { collection: item.name })} entries={entries} tabbable={tabbable} refocus />;
+  return <RowMenuButton label={ui.say("moreFor", { collection: item.name })} entries={entries} tabbable={tabbable} />;
 }
 
 interface MenuEntry {
@@ -160,44 +166,37 @@ interface MenuEntry {
 
 /**
  * A row's "…" button and its menu. Arrow keys move between enabled entries,
- * Escape closes it and returns focus to the button; with `refocus`, choosing an
- * entry returns focus there too, so a dialog it opens hands focus back to it.
+ * Escape and choosing an entry return focus to the button, so a dialog
+ * opened by an entry can hand focus back to it.
  */
-function RowMenuButton({ label, entries, tabbable, refocus = false }: {
+function RowMenuButton({ label, entries, tabbable }: {
   label: string;
-  entries: readonly MenuEntry[];
+  entries: () => readonly MenuEntry[];
   tabbable: boolean;
-  refocus?: boolean;
 }): JSX.Element {
-  const [open, setOpen] = useState(false);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const menuId = useId();
-  const close = (focus: boolean): void => {
-    setOpen(false);
-    if (focus) trigger.current?.focus();
-  };
+  const menu = useMenuTrigger();
   return <>
     <button
-      ref={trigger}
+      {...menu.triggerProps}
       type="button"
       className="mdbase-collections-more"
       aria-label={label}
-      aria-haspopup="menu"
-      aria-expanded={open}
-      aria-controls={open ? menuId : undefined}
       tabIndex={tabbable ? 0 : -1}
-      onClick={() => setOpen((value) => !value)}
     >
       <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.5" cy="8" r="1.3" /><circle cx="8" cy="8" r="1.3" /><circle cx="12.5" cy="8" r="1.3" /></svg>
     </button>
-    <Menu open={open} className="mdbase-collections-menu" id={menuId} triggerRef={trigger} onClose={close}>
-      {entries.map((entry) => <button key={entry.id} type="button" role="menuitem" disabled={entry.disabled}
-        className={entry.danger ? "mdbase-collections-menu-item is-danger" : "mdbase-collections-menu-item"}
-        onClick={() => { if (entry.disabled) return; close(refocus); entry.onSelect(); }}>
-        {entry.label}
-      </button>)}
+    <Menu open={menu.open} className="mdbase-collections-menu" id={menu.id} label={label} triggerRef={menu.trigger} onClose={menu.close}>
+      <RowMenuEntries entries={entries} close={menu.close} />
     </Menu>
   </>;
+}
+
+function RowMenuEntries({ entries, close }: { entries: () => readonly MenuEntry[]; close: (refocus: boolean) => void }): JSX.Element {
+  return <>{entries().map((entry) => <button key={entry.id} type="button" role="menuitem" disabled={entry.disabled}
+    className={entry.danger ? "mdbase-collections-menu-item is-danger" : "mdbase-collections-menu-item"}
+    onClick={() => { close(true); entry.onSelect(); }}>
+    {entry.label}
+  </button>)}</>;
 }
 
 /** The app's actions, Choose a different collection, Manage access, the account and Sign out: never under an error. */

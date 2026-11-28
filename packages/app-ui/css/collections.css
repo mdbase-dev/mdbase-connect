@@ -339,7 +339,6 @@
 }
 
 .mdbase-collections-list {
-  display: grid;
   margin: 0;
   padding: 0;
   overflow: hidden;
@@ -641,8 +640,6 @@
 }
 
 .mdbase-collections-setup-list {
-  display: grid;
-  gap: 4px;
   max-height: 40vh;
   margin: 0;
   padding: 8px 12px 8px 28px;
@@ -650,6 +647,29 @@
   border: 1px solid var(--_border);
   border-radius: var(--_radius);
   overflow-wrap: anywhere;
+}
+
+.mdbase-collections-setup-list > li + li {
+  margin-block-start: 4px;
+}
+
+/* Leave the full lists available to Find and assistive technology. The browser
+   can skip laying out the contents of rows far from the scrollport. */
+.mdbase-collections-setup-list > li {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 2.75em;
+}
+
+/* A row's fixed menu needs the top layer to escape the row's containment. */
+@supports selector(:popover-open) {
+  :is(.mdbase-collections-list, .mdbase-collections-switcher-list) > .mdbase-collections-item {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto calc(var(--_control) + 12px);
+  }
+
+  .mdbase-collections-item :is(.mdbase-collections-row, .mdbase-collections-more):focus-visible {
+    outline-offset: -2px;
+  }
 }
 
 .mdbase-collections-setup-target {
