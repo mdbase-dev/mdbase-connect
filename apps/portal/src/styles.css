@@ -5,6 +5,15 @@ body,
   min-height: 100%;
 }
 
+:root {
+  --color-placeholder: var(--color-text-muted);
+  --portal-control-border: color-mix(in oklch, var(--color-text-muted) 80%, var(--color-surface));
+}
+
+:where(.mdbase-field, .mdbase-select, .mdbase-checkbox, .mdbase-switch) {
+  --color-border-strong: var(--portal-control-border);
+}
+
 .page-brand {
   display: flex;
   align-items: center;

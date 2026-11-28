@@ -127,6 +127,8 @@ const definitions = [
   ["signup-agreements", "/signup#verification=review-email", "Create an account", 0, state => { state.signedIn = false; }],
   ["forgot-password", "/forgot-password", "Reset your password", 0, state => { state.signedIn = false; }],
   ["reset-password", "/reset-password#reset=review-reset", "Choose a new password", 0, state => { state.signedIn = false; }],
+  ["unsubscribe", "/unsubscribe#unsubscribe=review-email", "Unsubscribe from mdbase email", 0, state => { state.signedIn = false; }],
+  ["device-approval", "/device", "Approval code", 0],
   ["onboarding-pending", "/getting-started", "Creating your first collection", 0, state => { state.onboarding = "pending"; }],
   ["onboarding-failed", "/getting-started", "We couldn't create your collection", 0, state => { state.onboarding = "failed"; }],
   ["empty-account", "/collections", "No collections", 0],
@@ -154,9 +156,26 @@ const definitions = [
   ["collection-overview", "/?collection=hosted-0", "Shared research library", 5],
   ["collection-storage", "/storage?collection=hosted-0", "Storage", 5],
   ["collection-access", "/access?collection=hosted-0", "Sam Okafor", 5],
+  ["collection-invitation", "/access?collection=hosted-0", "researcher@example.com", 5, state => {
+    state.invitations["hosted-0"] = [{ id: "invite-researcher", collection_id: "hosted-0", target_mode: "email",
+      submitted_email: "researcher@example.com", role: "viewer", state: "pending", created_at: clock, expires_at: expires }];
+  }],
   ["applications", "/applications", "Apps", 5],
+  ["app-installations", "/applications", "TaskNotes", 5, state => {
+    state.overview.installation_access = [{ application_id: "app-0", application_family_id: "app-0", application_name: "TaskNotes",
+      icon: null, application_origin: "https://tasknotes.mdbase.dev", device_kind: "app-runtime", created_at: clock,
+      connector_id: "connector-tasknotes", installation_id: "installation-tasknotes", create_collections: false,
+      collection_id: "collection-0", collection_name: "Field research", sync: "cloud_copy", available: true,
+      role: "owner", approved_optional_file_actions: [] }];
+  }],
   ["computers", "/computers", "Computers", 5],
   ["account-sessions", "/account", "Travel Safari", 5],
+  ["account-deleted", "/account-deleted", "Your account has been deleted", 0, state => { state.signedIn = false; }],
+  ["account-billing", "/account", "Manage billing", 5, state => {
+    state.account.backend = "next";
+    state.overview.billing = { available: true, plus: { status: "canceled", current_period_end: expires,
+      cancels_at: null, access_ends_at: expires } };
+  }],
   ["feedback", "/feedback", "Send feedback", 5],
   ["computer-offline", "/storage?collection=collection-2", "Storage", 5],
   ["revoking", "/storage?collection=hosted-0", "Disconnecting…", 5, state => { state.overview.hosted_collections[0].replicas[0].revocation_status = "revoking"; state.overview.grants[0].revocation_status = "revoking"; }],
