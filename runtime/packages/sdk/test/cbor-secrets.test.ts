@@ -12,7 +12,7 @@ describe("secret-bearing CBOR scratch lifetime", () => {
       temporary.push(bytes);
       return bytes;
     });
-    const input = new Map([["key", "value"]]);
+    const input = new Map([["clé", "valeur privée"]]);
     const output = encodeSecret(input);
     expect(decode(output)).toEqual(input);
     expect(temporary).toHaveLength(2);
