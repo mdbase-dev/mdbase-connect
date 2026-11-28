@@ -30,7 +30,7 @@ function read(storage,sql,params=[]){
 }
 export class Probe extends DurableObject {
  async fetch(request){
-  const sql=this.ctx.storage.sql, trace=[];sql.exec("CREATE TABLE st_res(path TEXT PRIMARY KEY,doc TEXT)");
+  const sql=this.ctx.storage.sql, trace=[];sql.exec("CREATE TABLE st_res(path TEXT PRIMARY KEY,doc TEXT NOT NULL) WITHOUT ROWID");
   this.ctx.storage.transactionSync(()=>{for(let i=0;i<80;i++)sql.exec("INSERT INTO st_res VALUES(?,?)",'r'+String(i).padStart(3,'0'),'x'.repeat(60000));});
   const inventory=read(this.ctx.storage,metadata,[null,256]);trace.push("metadata");
   // Earliest possible same-owner writer: queued BEFORE any range SELECT.
@@ -45,7 +45,12 @@ export class Probe extends DurableObject {
   }
   const writtenBeforeReturn=written;trace.push("read-return");await writer;
   const after=read(this.ctx.storage,metadata,[null,256]);
-  return Response.json({matched,groups,writtenBeforeReturn,trace,after:after.every(([,n])=>n===60001)});
+  const cursors=[];
+  const measured={sql:{exec(...args){const cursor=sql.exec(...args);cursors.push(cursor);return cursor;}}};
+  const next=read(measured,metadata,['r078',256]);
+  const rowsRead=cursors[0].rowsRead;
+  const done=read(this.ctx.storage,metadata,['r079',256]);
+  return Response.json({matched,groups,writtenBeforeReturn,trace,after:after.every(([,n])=>n===60001),next,rowsRead,done});
  }
 }
 export default{fetch(r,e){return e.PROBE.getByName(new URL(r.url).pathname).fetch(r);}};
@@ -64,10 +69,12 @@ test("resource groups share one DO synchronous view; a queued writer cannot inte
   try {
     const call = async path => { const r = await mf.dispatchFetch("http://fixture.test" + path); assert.equal(r.status, 200, await r.clone().text()); return r.json(); };
     assert.deepEqual(await call("/safe"), { matched: true, groups: 3, writtenBeforeReturn: false,
-      trace: ["metadata", "group", "group", "group", "read-return", "write"], after: true });
+      trace: ["metadata", "group", "group", "group", "read-return", "write"], after: true,
+      next: [["r079", 60001]], rowsRead: 1, done: [] });
     // Meaningful negative control: inserting a yield breaks the read view.
     assert.deepEqual(await call("/unsafe?yield"), { matched: false, groups: 3, writtenBeforeReturn: true,
-      trace: ["metadata", "write", "group", "group", "group", "read-return"], after: true });
+      trace: ["metadata", "write", "group", "group", "group", "read-return"], after: true,
+      next: [["r079", 60001]], rowsRead: 1, done: [] });
     passed = true;
   } finally {
     await mf.dispose();
