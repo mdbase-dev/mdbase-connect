@@ -148,6 +148,32 @@ async function run() {
     };
   }
   const sqlite = await initialize({ wasmBinary: await load("/sqlite3.wasm") });
+  // One diagnostic run only. Attribute SQLite stepping (including VFS I/O)
+  // to the statement itself, even inside multi-statement rebuild transactions.
+  if (params.get("profile") === "true") {
+    const { DB, Stmt } = sqlite.oo1;
+    const prepare = DB.prototype.prepare,
+      step = Stmt.prototype.step;
+    const names = new WeakMap();
+    DB.prototype.prepare = function (sql) {
+      const stmt = prepare.call(this, sql);
+      const verb = sql.split(" ", 1)[0],
+        table = sql.match(/\b(?:st|sg)_\w+/)?.[0] ?? "";
+      names.set(stmt, (verb + " " + table).trim());
+      return stmt;
+    };
+    Stmt.prototype.step = function (...args) {
+      const name = names.get(this);
+      if (!name) return step.apply(this, args);
+      const start = performance.now();
+      try {
+        return step.apply(this, args);
+      } finally {
+        const times = (m.stepMs ??= {});
+        times[name] = (times[name] ?? 0) + (performance.now() - start);
+      }
+    };
+  }
   const collection = id(7),
     deviceId = id(101);
   const { index, pool } = await openAppSahpoolIndex(sqlite, {
