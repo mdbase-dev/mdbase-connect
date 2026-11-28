@@ -70,7 +70,7 @@ export class NextGateway {
   private readonly sessions = new Map<string, Promise<Session>>();
   /** Opens that were dropped before they finished: their sessions are not handed out. */
   private readonly dropped = new WeakSet<Promise<Session>>();
-  private readonly legacy = new Map<string, number>();
+  private readonly legacy = new Map<string, { keyHandle: string | null; expires: number }>();
   /** Connections whose last hosted open used up its grace without opening. */
   private readonly hostedSpent = new Set<string>();
   /** By connection and mutation ID; in insertion order, so the oldest entry comes first. */
@@ -93,7 +93,8 @@ export class NextGateway {
 
   /** Run one tool operation on next, or return LEGACY. */
   async run(connection: NextConnection, accessToken: string, operation: string, input: Record<string, unknown>, requestId: string, signal?: AbortSignal): Promise<unknown> {
-    if (!connection.native && (this.legacy.get(connection.id) ?? 0) > this.now()) return LEGACY;
+    const cached = this.legacy.get(connection.id);
+    if (!connection.native && cached && cached.keyHandle === connection.key_handle && cached.expires > this.now()) return LEGACY;
     const started = this.now();
     const memo = operation === "create" || operation === "rename" ? this.memo(`${connection.id}:${requestId}`) : NO_MEMO;
     for (let retry = 0; ; retry++) {
@@ -150,7 +151,7 @@ export class NextGateway {
     }
     const route = await this.route(connection, accessToken, true, signal);
     if (route === LEGACY) {
-      this.legacy.set(connection.id, this.now() + LEGACY_TTL_MS);
+      this.legacy.set(connection.id, { keyHandle: connection.key_handle, expires: this.now() + LEGACY_TTL_MS });
       return LEGACY;
     }
     // Another call may have opened one while Connect answered.
@@ -294,6 +295,7 @@ export class NextGateway {
 
   /** Close whatever session the connection has. */
   drop(id: string): void {
+    this.legacy.delete(id);
     const session = this.sessions.get(id);
     if (!session) return;
     this.sessions.delete(id);

@@ -68,7 +68,10 @@ export async function buildApp(options: BuildOptions) {
     oauth.pruneExpiredState().catch((error) => app.log.error({ err: error }, "MCP OAuth state pruning failed"));
   }, 5 * 60_000);
   pruning.unref();
-  app.addHook("onClose", async () => clearInterval(pruning));
+  app.addHook("onClose", async () => {
+    clearInterval(pruning);
+    gateway.next.close();
+  });
   const resourceMetadataUrl = `${config.publicUrl}/.well-known/oauth-protected-resource/mcp`;
   const view = { html: viewPage(options.view, config.publicUrl), origin: config.publicUrl };
 

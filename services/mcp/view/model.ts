@@ -158,8 +158,8 @@ export function rowOf(record: RecordDocument, columns: readonly Column[]): Row {
 export function typeOfResults(args: Json, rows: readonly Row[]): string | undefined {
   const asked = stringList(args.types);
   if (asked.length) return asked.length === 1 ? asked[0] : undefined;
-  const held = unique(rows.flatMap((row) => row.types));
-  return held.length === 1 && rows.every((row) => row.types.length === 1) ? held[0] : undefined;
+  const first = rows[0]?.types[0];
+  return rows.every((row) => row.types.length === 1 && row.types[0] === first) ? first : undefined;
 }
 
 /** A task line's text, without its bullet and box. */
@@ -184,23 +184,28 @@ function queryResult(results: unknown[], meta: Json, args: Json): Records | Grou
     const keys = unique(groups.flatMap((group) => [...Object.keys(group.values), ...Object.keys(group.summaries)]));
     return { kind: "groups", groups, columns: keys.map((key) => ({ key, label: key, field: false })) };
   }
-  const rows = results.filter(isObject).flatMap((result): Row[] => {
-    if (typeof result.path !== "string") return [];
+  const rows: Row[] = [];
+  const implicit = new Set<string>();
+  for (const result of results) {
+    if (!isObject(result) || typeof result.path !== "string") continue;
     const frontmatter = isObject(result.frontmatter) ? result.frontmatter : {};
     const values = isObject(result.values) ? result.values : {};
-    return [{
+    if (!selected && implicit.size < IMPLICIT_COLUMNS) {
+      for (const key of Object.keys(frontmatter)) {
+        if (key !== "title") implicit.add(key);
+        if (implicit.size === IMPLICIT_COLUMNS) break;
+      }
+    }
+    rows.push({
       path: result.path,
       revision: typeof result.revision === "string" ? result.revision : undefined,
       name: fileName(result),
       types: stringList(result.types),
       frontmatter,
       cells: selected ? Object.fromEntries(selected.map((column) => [column.key, values[column.key] ?? frontmatter[column.key]])) : frontmatter,
-    }];
-  });
-  const columns = selected ?? unique(rows.flatMap((row) => Object.keys(row.frontmatter)))
-    .filter((key) => key !== "title")
-    .slice(0, IMPLICIT_COLUMNS)
-    .map((key) => ({ key, label: key, field: true }));
+    });
+  }
+  const columns = selected ?? Array.from(implicit, (key) => ({ key, label: key, field: true }));
   return {
     kind: "records",
     rows,

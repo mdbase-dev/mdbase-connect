@@ -207,6 +207,40 @@ describe("feedback Worker", () => {
     expect(await oversized.json()).toMatchObject({ error: { code: "invalid_screenshot" } });
   });
 
+  it("delivers a screenshot at the three MiB limit and rejects one extra byte", async () => {
+    const jpeg = atob(ONE_PIXEL_JPEG_BASE64);
+    const provider = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => Response.json({ id: "email" }));
+    const worker = createFeedbackWorker(provider);
+    for (const extra of [0, 1]) {
+      // JPEG permits fill bytes before a marker. The empty comment is stripped on delivery.
+      const comment = "\xff".repeat(3 * 1024 * 1024 + extra - jpeg.length - 3) + "\xfe\x00\x02";
+      const content = btoa(jpeg.slice(0, 2) + comment + jpeg.slice(2));
+      const response = await worker.fetch(request(submission({
+        screenshot: { media_type: "image/jpeg", filename: "screenshot.jpg", content_base64: content }
+      })), env);
+      expect(response.status).toBe(extra === 0 ? 202 : 400);
+      if (extra) expect(await response.json()).toMatchObject({ error: { code: "invalid_screenshot" } });
+    }
+    expect(provider).toHaveBeenCalledOnce();
+    const email = JSON.parse(String(provider.mock.calls[0][1]?.body));
+    expect(email.attachments[0].content).toBe(ONE_PIXEL_JPEG_BASE64);
+  });
+
+  it.each([
+    { source_view: ["applications"] },
+    { build_revision: 123 },
+    { environment: ["production"] },
+    { viewport: ["wide"] },
+    { events: [{ ...submission().diagnostics.events[0], code: ["http_error"] }] }
+  ])("rejects non-string legacy diagnostic fields before delivery (%j)", async (fields) => {
+    const provider = vi.fn();
+    const diagnostics = { ...submission().diagnostics, ...fields };
+    const response = await createFeedbackWorker(provider).fetch(request(submission({ diagnostics })), env);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: { code: "invalid_diagnostics" } });
+    expect(provider).not.toHaveBeenCalled();
+  });
+
   it("does not expose provider response details", async () => {
     const provider = vi.fn(async () => new Response("mailbox and provider details", { status: 500 }));
     const response = await createFeedbackWorker(provider).fetch(request(), env);

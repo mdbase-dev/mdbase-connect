@@ -35,6 +35,15 @@ const secondGrantId = "30000000-0000-4000-8000-000000000002";
 afterEach(() => vi.restoreAllMocks());
 
 describe("mdbase MCP gateway", () => {
+  it("closes replica sessions when the app shuts down", async () => {
+    const db = await createDatabase("memory");
+    const { app, gateway } = await buildApp({ db, config: testConfig(), view: TEST_VIEW });
+    const close = vi.spyOn(gateway.next, "close");
+    await app.close();
+    expect(close).toHaveBeenCalledOnce();
+    await db.end();
+  });
+
   it("publishes OAuth metadata and challenges unauthenticated MCP requests", async () => {
     const db = await createDatabase("memory");
     const { app } = await buildApp({ db, config: testConfig(), view: TEST_VIEW });
