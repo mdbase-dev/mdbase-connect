@@ -107,9 +107,10 @@ export async function backupCases({ base, token, transport, encode, decode, map,
   assert.equal((await fetch(`${base}/__test/age-objects`, { method: 'POST', body: JSON.stringify({ actor }) })).status, 200);
   const compacted = process.env.LOGSVC_COMPACTED_RESTORE === '1';
   const seqId = seq => { const b=Buffer.alloc(16); b.writeUInt32BE(seq,12); return b; };
-  const entry = (seq, prev) => signed(map([[0, 1], [1, 1], [2, c], [3, seq], [4, prev], [5, 0],
-    [6, device], [7, seqId(seq)], [8, seqId(seq)], [9, [address]], [11, Buffer.alloc(64, seq)]]), deviceKey);
-  const first = entry(3, chain(enrol));
+  const entry = (seq, prev, refs = [address]) => signed(map([[0, 1], [1, 1], [2, c], [3, seq], [4, prev], [5, 0],
+    [6, device], [7, seqId(seq)], [8, seqId(seq)], [9, refs], [11, Buffer.alloc(64, seq)]]), deviceKey);
+  // Repeat a first-chunk address in the second statement of a signed append.
+  const first = entry(3, chain(enrol), [...indexedParts, address]);
   ok(await call('set_quota', map([[0, c], [1, [64*1024*1024, 100000, 100000000, 100000]]])));
   ok(await call('append', map([[0, c], [1, 3], [2, chain(enrol)], [3, [first]]]), true));
   const H = compacted ? 10035 : 35;
@@ -194,6 +195,8 @@ export async function backupCases({ base, token, transport, encode, decode, map,
   }
   assert.deepEqual([...sections], [1, 2, 3, 4, 5, 6]);
   assert.equal(objects.length, objectCount);
+  const firstRefs = refs.filter(row => row[2] === 0 && row[3] === 3).map(row => row[1]);
+  assert.deepEqual(firstRefs.sort(Buffer.compare), compacted ? [] : [...indexedParts].sort(Buffer.compare));
   if (indexed) {
     const closure=refs.filter(r=>r[2]===1 && r[3]===2).map(r=>r[1]);
     assert.equal(closure.length,105,'overlapping ref-indices and direct duplicate produce unique complete closure');
