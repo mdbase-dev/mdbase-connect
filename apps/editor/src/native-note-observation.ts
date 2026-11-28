@@ -19,6 +19,12 @@ interface Overlay { upserts: readonly Note[]; removed: readonly string[]; commit
 const PAGE_SIZE = 500;
 const PROGRESS_INTERVAL_MS = 100;
 
+// These tab-local marks delimit the Editor's first metadata scan after SDK readiness.
+function markInventory(stage: "start" | "first-page" | "complete" | "failed" | "cancelled", records: number): void {
+  try { performance.mark(`mdbase:editor:inventory:${stage}`, { detail: { records } }); }
+  catch { /* Timing diagnostics must never interrupt a read. */ }
+}
+
 /** Native note index over the borrowed public client. It owns no second record
  * engine: complete `pages()` snapshots, the SDK change watch, and exact `find()`
  * rereads by record ID. Optimistic overlays are presentation only. */
@@ -45,7 +51,12 @@ export class NativeNoteObservation implements NoteObservation {
     // Registered before the first page so no change between pages is missed.
     this.watch = client.watchChanges(batch => this.accept(batch));
     this.stopWatchState = this.watch.subscribe((state, error) => this.watchChanged(state, error));
-    this.ready = this.load(false);
+    markInventory("start", 0);
+    this.ready = this.load(false).then(outcome => {
+      if (outcome.ok) markInventory("complete", this.confirmed.size);
+      else markInventory(outcome.problem.code === "cancelled" ? "cancelled" : "failed", this.confirmed.size);
+      return outcome;
+    });
   }
 
   getSnapshot(): NoteObservationSnapshot { return this.snapshot; }
@@ -132,6 +143,7 @@ export class NativeNoteObservation implements NoteObservation {
       let complete = false;
       let total: number | undefined;
       let nextProgress = 0;
+      let markFirstPage = first;
       const onReset = () => {
         this.check(signal);
         next.clear();
@@ -157,6 +169,10 @@ export class NativeNoteObservation implements NoteObservation {
           paths.add(record.path);
         }
         for (const record of page.records) next.set(record.id, noteRecord(record));
+        if (markFirstPage) {
+          markFirstPage = false;
+          markInventory("first-page", next.size);
+        }
         complete = page.complete && !page.cursor;
         if (first && !complete) {
           // Nothing else writes the confirmed index while a load runs, so the
