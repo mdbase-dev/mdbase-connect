@@ -24,6 +24,9 @@ const MAX_STATEMENTS = 16_384;
 const MAX_VALUES = 131_072;
 const MAX_COLUMNS = 100;
 const STATEMENT_HEADER_BYTES = 4 + 8 + 8 + 4;
+const RESOURCE_METADATA = "SELECT path, length(CAST(doc AS BLOB)) FROM st_res WHERE (?1 IS NULL OR path > ?1) ORDER BY path LIMIT ?2";
+const RESOURCE_METADATA_FIRST = "SELECT path, octet_length(doc) FROM st_res WHERE ?1 IS NULL ORDER BY path LIMIT ?2";
+const RESOURCE_METADATA_AFTER = "SELECT path, octet_length(doc) FROM st_res WHERE path > ?1 ORDER BY path LIMIT ?2";
 
 type Ex = { memory: WebAssembly.Memory; alloc(n: number): number };
 type Val = null | number | string | ArrayBuffer;
@@ -176,6 +179,15 @@ function execIndexStatement(storage: DurableObjectStorage, stmt: { sql: string; 
       return storage.sql.exec("INSERT INTO st_schema(k,v) VALUES(0,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", value);
     };
     return transactional ? stamp() : storage.transactionSync(stamp);
+  }
+  // SqlStore::resources sends one statement shape for both pages. With a
+  // bound cursor, the optional OR makes SQLite scan the skipped prefix again.
+  // Specialize just this statement so SQLite can seek the path primary key.
+  // octet_length reads the byte length directly from the stored column metadata.
+  if (stmt.sql === RESOURCE_METADATA && stmt.params.length === 2) {
+    const [after, limit] = stmt.params;
+    if (after === null) return storage.sql.exec(RESOURCE_METADATA_FIRST, after, limit);
+    if (typeof after === "string") return storage.sql.exec(RESOURCE_METADATA_AFTER, after, limit);
   }
   return storage.sql.exec(stmt.sql, ...stmt.params);
 }

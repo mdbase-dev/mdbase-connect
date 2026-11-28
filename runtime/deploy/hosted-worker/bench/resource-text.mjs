@@ -57,21 +57,43 @@ function probe(before, after) {
         }
         return new Response("ready");
       }
-      if (action === "allocations") {
+      if (action === "counters") {
         const counts = {};
         const encode = TextEncoder.prototype.encode;
+        const Uint8 = Uint8Array;
         try {
           for (const [arm, run] of Object.entries({ before, after })) {
-            counts[arm] = 0;
+            const metrics = counts[arm] = { sql_calls: 0, rows_read: 0, temporary_text_arrays: 0,
+              reply_buffers: 0, reply_buffer_bytes: 0 };
+            const cursors = [];
+            const storage = { sql: { exec: (...args) => {
+              const cursor = this.storage.sql.exec(...args);
+              cursors.push(cursor);
+              return cursor;
+            } } };
             TextEncoder.prototype.encode = function(text) {
-              counts[arm]++;
+              metrics.temporary_text_arrays++;
               return encode.call(this, text);
             };
+            // The adapter constructs reply backing stores with numeric sizes.
+            // Views over existing buffers do not allocate backing storage.
+            globalThis.Uint8Array = new Proxy(Uint8, { construct(target, args) {
+              if (typeof args[0] === "number") {
+                metrics.reply_buffers++;
+                metrics.reply_buffer_bytes += args[0];
+              }
+              return Reflect.construct(target, args);
+            } });
             for (const r of this.requests) {
-              if (run(this.storage, r)[8] !== 2) throw Error("inventory failed");
+              if (run(storage, r)[8] !== 2) throw Error("inventory failed");
             }
+            metrics.sql_calls = cursors.length;
+            metrics.rows_read = cursors.reduce((total, cursor) => total + cursor.rowsRead, 0);
           }
-        } finally { TextEncoder.prototype.encode = encode; }
+        } finally {
+          TextEncoder.prototype.encode = encode;
+          globalThis.Uint8Array = Uint8;
+        }
         return Response.json(counts);
       }
       const run = action === "before" ? before : after;
@@ -118,7 +140,7 @@ function cpuClock() {
 }
 try {
   const results = [];
-  for (const [rows, repeats] of [[1, 3000], [8, 1200], [4096, 5]]) {
+  for (const [rows, repeats] of [[1, 3000], [8, 1200], [10000, 5]]) {
     await call(`seed/${rows}`);
     const cpuMs = cpuClock();
     const samples = { before: {wall: [], cpu: []}, after: {wall: [], cpu: []} };
@@ -147,8 +169,8 @@ try {
   }
   // Instrumentation runs after timing, once per fixture.
   for (const rows of new Set(results.map(r => r.rows))) {
-    const counts = JSON.parse(await call(`allocations/${rows}`));
-    for (const r of results.filter(r => r.rows === rows)) r.temporary_text_arrays = counts[r.arm];
+    const counts = JSON.parse(await call(`counters/${rows}`));
+    for (const r of results.filter(r => r.rows === rows)) Object.assign(r, counts[r.arm]);
   }
   console.table(results);
 } finally { await mf.dispose(); }
