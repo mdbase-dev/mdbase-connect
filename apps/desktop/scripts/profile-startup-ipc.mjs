@@ -74,6 +74,7 @@ async function measure(variant, index) {
   `);
   const started = performance.now();
   const app = await electron.launch({
+    chromiumSandbox: true,
     args: [join(profile, "main.cjs"), "--ozone-platform=x11", `--user-data-dir=${profile}`],
     env: {
       ...process.env,
@@ -122,18 +123,18 @@ case "$*" in
 esac
 `, { mode: 0o700 });
   await new Promise((done, fail) => { server.once("error", fail); server.listen(endpoint, done); });
-  for (let run = 0; run < 14; run++) {
+  for (let run = 0; run < 16; run++) {
     for (const variant of run % 2 === 0 ? variants : variants.toReversed()) {
       const sample = await measure(variant, run);
       if (run >= 4) variant.samples.push(sample);
     }
   }
   for (const { name, entry, preload, samples } of variants) {
-    assert.equal(samples.length, 10);
+    assert.equal(samples.length, 12);
     const summary = {};
     for (const key of Object.keys(samples[0])) {
       const values = samples.map((sample) => sample[key]).sort((a, b) => a - b);
-      summary[key] = { median: (values[4] + values[5]) / 2, p95: values[9] };
+      summary[key] = { median: (values[5] + values[6]) / 2, p95: values[11] };
     }
     console.log(JSON.stringify({ name, entryBytes: (await readFile(entry)).length,
       preloadBytes: (await readFile(preload)).length, samples, summary }));
