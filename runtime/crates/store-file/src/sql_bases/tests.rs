@@ -20,7 +20,7 @@ fn record(doc: &str) -> RecordRow {
 }
 fn capture(row: &RecordRow) -> Option<Payload> {
     let mut remaining = MAX_TX_TAG_STEPS;
-    super::capture(row, &mut remaining)
+    super::capture(row, &mut remaining, &mut candidate::Facts::default())
 }
 fn fields(payload: &Payload) -> mdbn_core::value::Map {
     convert::map(&DataMap::<WireValue>::from_cbor(&cbor::decode(&payload.fields).unwrap()).unwrap())
@@ -67,10 +67,10 @@ fn raw_values_are_not_temporal_atoms_or_effective_defaults() {
 fn cumulative_tag_work_never_resets_at_a_row_boundary() {
     let row = record("#task\n");
     let mut remaining = 100;
-    assert!(super::capture(&row, &mut remaining).is_some());
+    assert!(super::capture(&row, &mut remaining, &mut candidate::Facts::default()).is_some());
     assert!(remaining < 100);
     let mut none = 0;
-    assert!(super::capture(&row, &mut none).is_none());
+    assert!(super::capture(&row, &mut none, &mut candidate::Facts::default()).is_none());
     assert_eq!(none, 0);
 }
 
@@ -103,14 +103,14 @@ fn unavailable_and_known_empty_are_distinct() {
         cbor::decode(&bound.tags).unwrap(),
         Cbor::Map(entries) if entries.len() == 1
     ));
-    assert!(bound.facts.iter().any(|stmt| {
+    let stmts = maintenance(&probe(false), &tx(record("**#task**"))).unwrap();
+    assert!(stmts.iter().any(|stmt| {
         stmt.sql.contains("st_qraw_fact(")
             && matches!(stmt.params.as_slice(), [_, SqlValue::Integer(0)])
     }));
     // Unreadable frontmatter is a skipped row, not missing coverage.
     let unreadable = capture(&record("---\na: [\n---\n")).unwrap();
-    assert!(unreadable.is_unreadable() && unreadable.tags.is_empty());
-    assert!(unreadable.facts.is_empty());
+    assert!(unreadable.fields.is_empty() && unreadable.tags.is_empty());
     let mut bad = record("plain body");
     bad.revision = B32([0; 32]);
     assert!(capture(&bad).is_none());
@@ -227,6 +227,49 @@ fn ready_commits_only_capture_and_certify_touched_rows() {
             SqlValue::Integer(r.doc.len() as i64)
         ]
     );
+}
+
+#[test]
+fn bulk_raw_inserts_preserve_every_tuple_across_binding_boundaries() {
+    let mut batch = Tx::default();
+    let mut update = tx(record("")).query_index.unwrap();
+    update.rows.clear();
+    for n in 1..=51 {
+        let mut row = record("---\nstatus: open\n---\n#task");
+        row.id = B16([n; 16]);
+        let one = tx(row);
+        batch.records_put.extend(one.records_put);
+        update.rows.extend(one.query_index.unwrap().rows);
+    }
+    batch.query_index = Some(update);
+    let stmts = maintenance(&probe(false), &batch).unwrap();
+    for (table, width, statements) in [
+        ("st_qraw(", 6, 4),
+        ("st_qraw_fact(", 2, 2),
+        ("st_qraw_atom(", 4, 3),
+        ("st_qraw_tag(", 2, 2),
+    ] {
+        let inserts: Vec<_> = stmts
+            .iter()
+            .filter(|stmt| stmt.sql.starts_with("INSERT") && stmt.sql.contains(table))
+            .collect();
+        assert_eq!(inserts.len(), statements, "{table}");
+        let ids: Vec<_> = inserts
+            .iter()
+            .flat_map(|stmt| {
+                assert!(
+                    stmt.params.len() <= crate::index_codec::CodecLimits::HOSTED.max_parameters
+                );
+                assert_eq!(stmt.params.len() % width, 0);
+                stmt.params.chunks_exact(width).map(|row| row[0].clone())
+            })
+            .collect();
+        assert_eq!(
+            ids,
+            (1..=51).map(|n| blob(&[n; 16])).collect::<Vec<_>>(),
+            "{table}"
+        );
+    }
 }
 
 #[test]

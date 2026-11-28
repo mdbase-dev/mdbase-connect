@@ -16,36 +16,48 @@ pub(super) fn clear(out: &mut Vec<Stmt>) {
         out.push(Stmt::new(format!("DELETE FROM {table}"), vec![]));
     }
 }
-pub(super) fn capture(
-    row: &RecordRow,
-    document: &Document,
-    tags: Option<&SourceTags>,
-    out: &mut Vec<Stmt>,
-) -> usize {
-    let map = document.frontmatter();
-    // A bound cannot decide a match, so its row stays a candidate for evaluation.
-    let exact = tags.is_none_or(SourceTags::is_exact);
-    let tags = tags.map(SourceTags::spellings);
-    let size = map
-        .iter()
-        .map(|(k, v)| k.len() + v.as_str().map_or(0, str::len) + 64)
-        .sum::<usize>()
-        + tags.map_or(0, |ts| ts.iter().map(|t| t.len() + 64).sum::<usize>());
-    let known = exact
-        && map.len() <= MAX_FACTS
-        && tags.is_none_or(|ts| ts.len() <= MAX_FACTS)
-        && size <= MAX_FACT_BYTES
-        && mdbn_core::paths::check_path(&row.path).is_ok();
-    out.push(Stmt::new(
-        "INSERT INTO st_qraw_fact(id,known) VALUES(?,?)",
-        vec![blob(&row.id.0), SqlValue::Integer(i64::from(known))],
-    ));
-    if !known {
-        return 64;
-    }
-    crate::sql_fields::insert_rows(
-        "INSERT INTO st_qraw_atom(id,name,kind,text)",
-        map.iter().map(|(name, value)| {
+/// Candidate rows share their projection page's transaction and byte budget.
+#[derive(Default)]
+pub(super) struct Facts {
+    bytes: usize,
+    known: Vec<[SqlValue; 2]>,
+    atoms: Vec<[SqlValue; 4]>,
+    tags: Vec<[SqlValue; 2]>,
+}
+
+impl Facts {
+    pub(super) fn capture(
+        &mut self,
+        row: &RecordRow,
+        document: &Document,
+        tags: Option<&SourceTags>,
+    ) {
+        let map = document.frontmatter();
+        // A bound cannot decide a match, so its row stays a candidate for evaluation.
+        let exact = tags.is_none_or(SourceTags::is_exact);
+        let tags = tags.map(SourceTags::spellings);
+        let size = map
+            .iter()
+            .map(|(k, v)| k.len() + v.as_str().map_or(0, str::len) + 64)
+            .sum::<usize>()
+            + tags.map_or(0, |ts| ts.iter().map(|t| t.len() + 64).sum::<usize>());
+        let known = exact
+            && map.len() <= MAX_FACTS
+            && tags.is_none_or(|ts| ts.len() <= MAX_FACTS)
+            && size <= MAX_FACT_BYTES
+            && mdbn_core::paths::check_path(&row.path).is_ok();
+        let cost = if known { size } else { 64 };
+        let fits = cost <= MAX_TX_BYTES - self.bytes;
+        if fits {
+            self.bytes += cost;
+        }
+        let known = known && fits;
+        self.known
+            .push([blob(&row.id.0), SqlValue::Integer(i64::from(known))]);
+        if !known {
+            return;
+        }
+        self.atoms.extend(map.iter().map(|(name, value)| {
             let (kind, text) = match BasesCandidateAtom::capture(value) {
                 BasesCandidateAtom::Null => (0, ""),
                 BasesCandidateAtom::Scalar => (1, ""),
@@ -60,22 +72,29 @@ pub(super) fn capture(
                 SqlValue::Integer(kind),
                 blob(text.as_bytes()),
             ]
-        }),
-        out,
-    );
-    if let Some(tags) = tags {
-        for tag in tags {
-            out.push(Stmt::new(
-                "INSERT OR IGNORE INTO st_qraw_tag(id,tag) VALUES(?,?)",
-                vec![
+        }));
+        if let Some(tags) = tags {
+            self.tags.extend(tags.iter().map(|tag| {
+                [
                     blob(&row.id.0),
                     blob(tag.trim_start_matches('#').as_bytes()),
-                ],
-            ));
+                ]
+            }));
         }
     }
-    size
+
+    pub(super) fn insert(self, out: &mut Vec<Stmt>) {
+        use crate::sql_fields::insert_rows;
+        insert_rows("INSERT INTO st_qraw_fact(id,known)", self.known, out);
+        insert_rows(
+            "INSERT INTO st_qraw_atom(id,name,kind,text)",
+            self.atoms,
+            out,
+        );
+        insert_rows("INSERT OR IGNORE INTO st_qraw_tag(id,tag)", self.tags, out);
+    }
 }
+
 struct Builder {
     params: Vec<SqlValue>,
 }
