@@ -149,6 +149,7 @@ async function initializeDaemon(): Promise<void> {
     env: process.env
   });
   profile = await DaemonCli.discover(runtime.binary, runtime.isolatedStateDir);
+  if (quitting) return;
   if (process.platform === "linux" && profile.target === "installed_service") {
     directDaemon = new DirectDaemon(profile.control);
   }
@@ -726,6 +727,7 @@ app.whenReady().then(async () => {
   nativeLocale = createNativeLocale(app.getPath("userData"), app.getPreferredSystemLanguages());
   try { await nativeLocale.initialize(); }
   catch (error) { dialog.showErrorBox(t(i18n)`The language could not be loaded. Choose it again in Settings.`, String(error)); }
+  if (quitting) return;
   app.on("web-contents-created", (_event, contents) => {
     contents.session.setPermissionRequestHandler((_webContents, _permission, callback) => {
       callback(false);
@@ -760,10 +762,11 @@ app.whenReady().then(async () => {
     initialize: async () => { await updater.initialize(); },
     start: async () => {
       await daemonInitialization;
+      if (quitting) return;
       // Attach after ensuring the daemon for this profile is running.
       await daemonSession().start();
     },
-    blockedReason: () => null
+    blockedReason: () => quitting ? "Desktop is quitting." : null
   });
   // Update checks need only the boot gate's initialization, not the daemon: the
   // first one is due 30 seconds after launch however long daemon startup takes.
@@ -778,6 +781,7 @@ app.whenReady().then(async () => {
   try {
     await daemonInitialization;
   } catch (error) {
+    if (quitting) return;
     dialog.showErrorBox(
       t(i18n)({ message: "mdbase connect could not initialize", context: "Desktop application" }),
       error instanceof Error ? error.message : String(error)
@@ -788,6 +792,7 @@ app.whenReady().then(async () => {
   try {
     await bootGate.ready();
   } catch (error) {
+    if (quitting) return;
     startupFailed = true;
     refreshTrayMenu();
     dialog.showErrorBox(
@@ -830,7 +835,9 @@ app.on("before-quit", (event) => {
   if (stopped) {
     event.preventDefault();
     stoppingDirectDaemon = true;
-    void stopped.finally(() => {
+    void stopped.catch((error) => {
+      console.warn("Could not stop the Desktop-owned daemon:", error);
+    }).finally(() => {
       stoppingDirectDaemon = false;
       app.quit();
     });

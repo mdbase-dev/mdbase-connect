@@ -26,6 +26,7 @@ await build({
     "src/main/update-coordinator.ts",
     "src/main/update-download.ts",
     "src/main/update-policy.ts",
+    "src/main/update-signature.ts",
     "src/main/update-state.ts",
     "src/main/next-daemon.ts",
     "src/main/direct-daemon.ts",
@@ -51,7 +52,8 @@ await build({
   target: "node22",
   format: "cjs",
   outdir: "dist/main",
-  external: ["electron", "original-fs"],
+  // Keep the bundled verifier off the startup path. Release verification loads it by filename.
+  external: ["electron", "original-fs", "./update-signature"],
   sourcemap: false,
   logLevel: "info"
 });
