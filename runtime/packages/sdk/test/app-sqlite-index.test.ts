@@ -73,6 +73,7 @@ describe("app SQLite namespaces and fences", () => {
     const db = new sqlite3.oo1.DB(":memory:");
     const candidate = SqliteIndex.open(sqlite3, db, { synchronous: "FULL" });
     expect(db.selectValue("PRAGMA synchronous")).toBe(2);
+    expect(db.selectValue("PRAGMA page_size")).toBe(32768);
     expect(candidate.info.durability).toBe("Disposable");
     candidate.close();
     const other = new sqlite3.oo1.DB(":memory:");
@@ -81,7 +82,9 @@ describe("app SQLite namespaces and fences", () => {
   });
   it("legacy index still selects NORMAL and rejects unknown profile text", () => {
     const db = new sqlite3.oo1.DB(":memory:");
+    db.exec("PRAGMA page_size=4096; CREATE TABLE existing(id INTEGER PRIMARY KEY)");
     const index = SqliteIndex.open(sqlite3, db);
+    expect(db.selectValue("PRAGMA page_size")).toBe(4096);
     expect(db.selectValue("PRAGMA synchronous")).toBe(1);
     expect(() => SqliteIndex.open(sqlite3, db, { synchronous: "OFF; DROP TABLE pending" as never })).toThrow("unsupported synchronous profile");
     index.close();
