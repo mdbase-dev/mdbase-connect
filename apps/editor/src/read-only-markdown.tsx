@@ -42,6 +42,7 @@ function renderExcerpt(source: string, previewTitle?: string): { content: ReactN
   }
   const tree = markdownLanguage.parser.parse(excerpt);
   const cursor = tree.cursor();
+  const firstBlock = tree.topNode.firstChild?.from;
   let remaining = MAX_NODES;
   let truncated = end < source.length;
 
@@ -52,7 +53,7 @@ function renderExcerpt(source: string, previewTitle?: string): { content: ReactN
     }
     const { name, from, to } = cursor;
     if (marks.has(name)) return null;
-    if (previewTitle && from === tree.topNode.firstChild?.from && (name === "ATXHeading1" || name === "SetextHeading1")) {
+    if (previewTitle && from === firstBlock && (name === "ATXHeading1" || name === "SetextHeading1")) {
       const heading = excerpt.slice(from, to).replace(/^ {0,3}#\s+/, "").replace(/\s+#+\s*$|\r?\n {0,3}=+\s*$/, "").trim();
       if (heading === previewTitle) return null;
     }

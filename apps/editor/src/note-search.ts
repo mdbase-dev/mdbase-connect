@@ -225,10 +225,12 @@ function fuzzyScore(value: string, token: SearchToken): number {
   const query = token.text;
   if (value === query) return 0;
   if (value.startsWith(query)) return 0.4;
-  const wordIndex = value.search(token.wordStart);
-  if (wordIndex >= 0) return 0.8 + wordIndex / 1_000;
+  if (query.length > value.length) return Number.POSITIVE_INFINITY;
   const substring = value.indexOf(query);
-  if (substring >= 0) return 1.4 + substring / 1_000;
+  if (substring >= 0) {
+    const wordIndex = value.search(token.wordStart);
+    return wordIndex >= 0 ? 0.8 + wordIndex / 1_000 : 1.4 + substring / 1_000;
+  }
   if (token.exact) return Number.POSITIVE_INFINITY;
 
   let queryIndex = 0;
