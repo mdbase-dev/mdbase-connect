@@ -868,48 +868,57 @@ function Computers({ error, data, collectionCounts, busy, perform }: {
 }) {
   useLocaleRevision();
   const [search, setSearch] = useState("");
-  const [selection, setSelection] = useState<{ id: string; kind: "menu" | "rename" | "revoke" } | null>(null);
-  const [name, setName] = useState("");
-  const trigger = useRef<HTMLButtonElement>(null);
   const query = search.trim().toLocaleLowerCase(i18n.locale);
-  const renameReturn = useRef<HTMLElement | null>(null);
   const visible = query ? data.connectors.filter(connector => connector.name.toLocaleLowerCase(i18n.locale).includes(query)) : data.connectors;
   return <Page title={t(i18n)({ message: "Computers", context: "Connect interface" })} intro={t(i18n)({ message: "Registered computers stay listed when offline. Revoking one also invalidates grants routed through it." })}>
     <section>
       <SectionTitle title={t(i18n)({ message: "Registered computers", context: "Connect interface" })} count={data.connectors.length} />
       {(data.connectors.length >= 10 || search) && <ListFilter label={t(i18n)`Filter computers`} value={search} onChange={setSearch} />}
-      {visible.map((connector) => {
-        const working = busy.has(`computer-${connector.id}`) || busy.has(`rename-computer-${connector.id}`);
-        const upgradeRequired = connector.compatibility === "upgrade_required";
-        const updateRecommended = connector.update_recommended === true;
-        const online = !upgradeRequired && isConnectorOnline(connector.last_seen_at);
-        const collectionCount = collectionCounts.get(connector.id) ?? 0;
-        return <div className="connect-collection-row connect-computer-row" key={connector.id} data-list-item data-command={`computer:${connector.id}`} tabIndex={-1}>
-          <span className="connect-location-glyph"><Computer aria-hidden="true" /></span>
-          <div className="connect-collection-name"><strong>{connector.name}</strong><small>{countLabel(collectionCount, "collection")} · {connector.last_seen_at ? t(i18n)`Seen ${relativeTime(connector.last_seen_at)}` : t(i18n)({ message: "Not connected yet", context: "Connect interface" })}</small></div>
-          <span className="connect-status"><StatusGlyph state={upgradeRequired ? "attention" : online ? "online" : connector.last_seen_at ? "offline" : "idle"} />{upgradeRequired ? t(i18n)({ message: "Update required", context: "Connect interface" }) : online ? t(i18n)({ message: "Connected", context: "Connect interface" }) : connector.last_seen_at ? t(i18n)({ message: "Offline", context: "Connect interface" }) : t(i18n)({ message: "Not connected yet", context: "Connect interface" })}</span>
-          {upgradeRequired && <a href={connector.update_url ?? desktopReleaseUrl} target="_blank" rel="noreferrer"><Trans>Install {connector.minimum_connector_version ? t(i18n)`version ${connector.minimum_connector_version} or later` : t(i18n)({ message: "the latest release", context: "Connect interface" })}</Trans></a>}
-          {!upgradeRequired && updateRecommended && <a href={connector.update_url ?? desktopReleaseUrl} target="_blank" rel="noreferrer"><Trans>Update recommended for current policy protection</Trans></a>}
-          <span className="connect-collection-menu"><Tooltip label={t(i18n)`Actions for ${connector.name}`}><button className="mdbase-icon-button" aria-haspopup="menu" aria-expanded={selection?.id === connector.id && selection.kind === "menu"} disabled={working} onClick={event => { trigger.current = event.currentTarget; setSelection({ id: connector.id, kind: "menu" }); }}><DotsThree aria-hidden="true" /></button></Tooltip>
-            <Menu open={selection?.id === connector.id && selection.kind === "menu"} triggerRef={trigger} id={`computer-menu-${connector.id}`} label={connector.name} onClose={refocus => { setSelection(null); if (refocus) trigger.current?.focus(); }}>
-              <button role="menuitem" className="mdbase-menu-item" data-action="rename" onClick={() => { renameReturn.current = trigger.current!.closest<HTMLElement>("[data-list-item]"); setName(connector.name); setSelection({ id: connector.id, kind: "rename" }); }}><Trans>Rename</Trans></button>
-              <button role="menuitem" className="mdbase-menu-item is-danger" data-action="revoke" onClick={() => setSelection({ id: connector.id, kind: "revoke" })}>{t(i18n)({ message: "Revoke", context: "Connect interface" })}</button>
-            </Menu>
-          </span>
-          <Dialog open={selection?.id === connector.id && selection.kind === "rename"} title={t(i18n)`Rename ${connector.name}`} returnFocusRef={renameReturn} closeDisabled={working} onClose={() => setSelection(null)}><form className="connect-edit-form" onSubmit={async event => {
-            event.preventDefault();
-            if (await perform(`rename-computer-${connector.id}`, options => management.renameConnector(connector.id, name.trim(), options), false, { kind: "rename-computer", id: connector.id, name: name.trim(), previous: connector.name }, t(i18n)`Renamed ${connector.name} to ${name.trim()}`)) setSelection(null);
-          }}><label><span className="mdbase-visually-hidden"><Trans>Rename {connector.name}</Trans></span><input className="mdbase-field" data-autofocus maxLength={200} value={name} onFocus={event => event.currentTarget.select()} onChange={event => setName(event.target.value)} /></label><footer className="mdbase-dialog-actions"><button type="button" className="mdbase-button is-tertiary" disabled={working} onClick={() => setSelection(null)}><Trans>Cancel</Trans></button><button className="mdbase-button is-primary" disabled={working || !name.trim() || name.trim() === connector.name}>{working ? t(i18n)`Saving…` : t(i18n)`Save`}</button></footer></form></Dialog>
-          <ConfirmDialog open={selection?.id === connector.id && selection.kind === "revoke"} title={t(i18n)`Revoke ${connector.name}?`} consequence={t(i18n)`Apps will lose access through this computer. Your local files will not be deleted.`} confirmLabel={t(i18n)({ message: "Revoke computer", context: "Connect interface" })} pendingLabel={t(i18n)`Revoking access…`} busy={working} returnFocusRef={trigger} onClose={() => setSelection(null)} onConfirm={async () => {
-            if (await perform(`computer-${connector.id}`, options => management.revokeConnector(connector.id, options), false, undefined, t(i18n)`Revoked ${connector.name}`)) setSelection(null);
-          }}>{error && <p role="alert">{error}</p>}</ConfirmDialog>
-        </div>;
-      })}
+      {visible.map(connector => <ComputerRow key={connector.id} connector={connector} collectionCount={collectionCounts.get(connector.id) ?? 0}
+        working={busy.has(`computer-${connector.id}`) || busy.has(`rename-computer-${connector.id}`)} error={error} perform={perform} />)}
       {data.connectors.length > 0 && visible.length === 0 && <Empty title={t(i18n)({ message: "No computers match", context: "Connect interface" })} body={t(i18n)({ message: "Try a different computer name. Filtering does not revoke access." })} />}
       {data.connectors.length === 0 && <Empty title={t(i18n)({ message: "No computers connected", context: "Connect interface" })} body={t(i18n)({ message: "Open the mdbase Connect desktop app and choose Connect this computer." })} action={<span className="connect-empty-actions"><a href="mdbase-connect://open"><Trans>Open desktop app</Trans></a><a href={desktopReleaseUrl} target="_blank" rel="noreferrer"><Trans>Install the latest release</Trans></a></span>} />}
     </section>
   </Page>;
 }
+function ComputerRow({ connector, collectionCount, working, error, perform }: {
+  connector: ManagementOverview["connectors"][number];
+  collectionCount: number;
+  working: boolean;
+  error?: string;
+  perform: PerformOperation;
+}) {
+  useLocaleRevision();
+  // After the first interaction, keep overlays mounted for exit animation and focus return.
+  const [action, setAction] = useState<"menu" | "rename" | "revoke" | "closed" | null>(null);
+  const [name, setName] = useState("");
+  const trigger = useRef<HTMLButtonElement>(null);
+  const renameReturn = useRef<HTMLElement | null>(null);
+  const upgradeRequired = connector.compatibility === "upgrade_required";
+  const updateRecommended = connector.update_recommended === true;
+  const online = !upgradeRequired && isConnectorOnline(connector.last_seen_at);
+  return <div className="connect-collection-row connect-computer-row" data-list-item data-command={`computer:${connector.id}`} tabIndex={-1}>
+    <span className="connect-location-glyph"><Computer aria-hidden="true" /></span>
+    <div className="connect-collection-name"><strong>{connector.name}</strong><small>{countLabel(collectionCount, "collection")} · {connector.last_seen_at ? t(i18n)`Seen ${relativeTime(connector.last_seen_at)}` : t(i18n)({ message: "Not connected yet", context: "Connect interface" })}</small></div>
+    <span className="connect-status"><StatusGlyph state={upgradeRequired ? "attention" : online ? "online" : connector.last_seen_at ? "offline" : "idle"} />{upgradeRequired ? t(i18n)({ message: "Update required", context: "Connect interface" }) : online ? t(i18n)({ message: "Connected", context: "Connect interface" }) : connector.last_seen_at ? t(i18n)({ message: "Offline", context: "Connect interface" }) : t(i18n)({ message: "Not connected yet", context: "Connect interface" })}</span>
+    {upgradeRequired && <a href={connector.update_url ?? desktopReleaseUrl} target="_blank" rel="noreferrer"><Trans>Install {connector.minimum_connector_version ? t(i18n)`version ${connector.minimum_connector_version} or later` : t(i18n)({ message: "the latest release", context: "Connect interface" })}</Trans></a>}
+    {!upgradeRequired && updateRecommended && <a href={connector.update_url ?? desktopReleaseUrl} target="_blank" rel="noreferrer"><Trans>Update recommended for current policy protection</Trans></a>}
+    <span className="connect-collection-menu"><Tooltip label={t(i18n)`Actions for ${connector.name}`}><button className="mdbase-icon-button" aria-haspopup="menu" aria-expanded={action === "menu"} disabled={working} ref={trigger} onClick={() => setAction("menu")}><DotsThree aria-hidden="true" /></button></Tooltip>
+      {action !== null && <Menu open={action === "menu"} triggerRef={trigger} id={`computer-menu-${connector.id}`} label={connector.name} onClose={refocus => { setAction("closed"); if (refocus) trigger.current?.focus(); }}>
+        <button role="menuitem" className="mdbase-menu-item" data-action="rename" onClick={() => { renameReturn.current = trigger.current!.closest<HTMLElement>("[data-list-item]"); setName(connector.name); setAction("rename"); }}><Trans>Rename</Trans></button>
+        <button role="menuitem" className="mdbase-menu-item is-danger" data-action="revoke" onClick={() => setAction("revoke")}>{t(i18n)({ message: "Revoke", context: "Connect interface" })}</button>
+      </Menu>}
+    </span>
+    {action !== null && <Dialog open={action === "rename"} title={t(i18n)`Rename ${connector.name}`} returnFocusRef={renameReturn} closeDisabled={working} onClose={() => setAction("closed")}><form className="connect-edit-form" onSubmit={async event => {
+      event.preventDefault();
+      if (await perform(`rename-computer-${connector.id}`, options => management.renameConnector(connector.id, name.trim(), options), false, { kind: "rename-computer", id: connector.id, name: name.trim(), previous: connector.name }, t(i18n)`Renamed ${connector.name} to ${name.trim()}`)) setAction("closed");
+    }}><label><span className="mdbase-visually-hidden"><Trans>Rename {connector.name}</Trans></span><input className="mdbase-field" data-autofocus maxLength={200} value={name} onFocus={event => event.currentTarget.select()} onChange={event => setName(event.target.value)} /></label><footer className="mdbase-dialog-actions"><button type="button" className="mdbase-button is-tertiary" disabled={working} onClick={() => setAction("closed")}><Trans>Cancel</Trans></button><button className="mdbase-button is-primary" disabled={working || !name.trim() || name.trim() === connector.name}>{working ? t(i18n)`Saving…` : t(i18n)`Save`}</button></footer></form></Dialog>}
+    {action !== null && <ConfirmDialog open={action === "revoke"} title={t(i18n)`Revoke ${connector.name}?`} consequence={t(i18n)`Apps will lose access through this computer. Your local files will not be deleted.`} confirmLabel={t(i18n)({ message: "Revoke computer", context: "Connect interface" })} pendingLabel={t(i18n)`Revoking access…`} busy={working} returnFocusRef={trigger} onClose={() => setAction("closed")} onConfirm={async () => {
+      if (await perform(`computer-${connector.id}`, options => management.revokeConnector(connector.id, options), false, undefined, t(i18n)`Revoked ${connector.name}`)) setAction("closed");
+    }}>{error && <p role="alert">{error}</p>}</ConfirmDialog>}
+  </div>;
+}
+
 interface CollectionRowBase {
   glyph: StatusGlyphState;
   id: string;

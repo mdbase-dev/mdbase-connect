@@ -87,7 +87,7 @@ async function auditDialogs(page: Page, width: number) {
   };
 
   await openScenario(page, "typical-account");
-  if (width === 360) {
+  if (width <= 390) {
     await button("Open menu").click();
     await auditDialog("Navigation");
   }
@@ -168,11 +168,13 @@ async function auditDialogs(page: Page, width: number) {
   }
 }
 
-for (const width of [360, 768, 1280]) {
+const auditViewport = (width: number) => ({ width, height: width === 390 ? 844 : width === 1280 ? 800 : 812 });
+
+for (const width of [360, 390, 768, 1280]) {
   for (const colorScheme of ["light", "dark"] as const) {
     test(`Portal routes pass axe at ${width}px in ${colorScheme}`, async ({ page }) => {
       test.setTimeout(180_000);
-      await page.setViewportSize({ width, height: 812 });
+      await page.setViewportSize(auditViewport(width));
       await page.emulateMedia({ colorScheme });
       for (const scenario of width === 768 ? managementStates : scenarios.map(({ name }) => name)) {
         await openScenario(page, scenario);
@@ -193,18 +195,18 @@ for (const width of [360, 768, 1280]) {
     });
     if (width !== 768) test(`Portal dialogs pass axe at ${width}px in ${colorScheme}`, async ({ page }) => {
       test.setTimeout(120_000);
-      await page.setViewportSize({ width, height: 812 });
+      await page.setViewportSize(auditViewport(width));
       await page.emulateMedia({ colorScheme });
       await auditDialogs(page, width);
     });
   }
 }
 
-for (const width of [360, 1280]) {
+for (const width of [360, 390, 1280]) {
   for (const colorScheme of ["light", "dark"] as const) {
     test(`large approval picker keeps offscreen choices reachable at ${width}px in ${colorScheme}`, async ({ page }) => {
       test.setTimeout(120_000);
-      await page.setViewportSize({ width, height: 812 });
+      await page.setViewportSize(auditViewport(width));
       await page.emulateMedia({ colorScheme });
       await openScenario(page, "performance-1000");
       await page.goto(`/authorize/${authorizationId}`);
@@ -224,7 +226,7 @@ for (const width of [360, 1280]) {
 
     test(`1,000 collections pass axe at ${width}px in ${colorScheme}`, async ({ page }) => {
       test.setTimeout(120_000);
-      await page.setViewportSize({ width, height: 812 });
+      await page.setViewportSize(auditViewport(width));
       await page.emulateMedia({ colorScheme });
       await openScenario(page, "performance-1000");
       const rows = page.locator(".connect-collections-list [data-list-item]");
@@ -258,6 +260,39 @@ for (const width of [360, 1280]) {
         await page.keyboard.press(shortcut);
         await expect(page.getByRole("heading", { name: title, exact: true })).toBeFocused();
       }
+      await expect(rows).toHaveCount(1000);
+    });
+  }
+}
+
+for (const width of [390, 1280]) {
+  for (const colorScheme of ["light", "dark"] as const) {
+    test(`last computer actions keep their target and focus at ${width}px in ${colorScheme}`, async ({ page }) => {
+      test.setTimeout(120_000);
+      await page.setViewportSize(auditViewport(width));
+      await page.emulateMedia({ colorScheme });
+      await openScenario(page, "computers-1000");
+      const rows = page.locator(".connect-computer-row");
+      await expect(rows).toHaveCount(1000);
+      await auditPage(page, "1,000 computers", width);
+      const row = rows.last();
+      const trigger = row.getByRole("button", { name: "Actions for Research computer rig-1000" });
+      await trigger.focus();
+      const bounds = await trigger.boundingBox();
+      expect(bounds!.width).toBeGreaterThanOrEqual(44);
+      expect(bounds!.height).toBeGreaterThanOrEqual(44);
+      await trigger.press("Enter");
+      await page.getByRole("menuitem", { name: "Rename" }).press("Enter");
+      const dialog = page.getByRole("dialog", { name: "Rename Research computer rig-1000" });
+      await expect(dialog.getByRole("textbox")).toBeFocused();
+      await dialog.getByRole("textbox").fill("Draft");
+      await dialog.press("Escape");
+      await expect(row).toBeFocused();
+      await expect(trigger).toBeVisible();
+      await trigger.press("Enter");
+      await page.getByRole("menuitem", { name: "Revoke" }).press("Enter");
+      await page.getByRole("dialog", { name: "Revoke Research computer rig-1000?" }).press("Escape");
+      await expect(trigger).toBeFocused();
       await expect(rows).toHaveCount(1000);
     });
   }

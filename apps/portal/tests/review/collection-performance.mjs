@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { resolve } from "node:path";
 import { chromium } from "@playwright/test";
-import { authorizationId, clock, performanceScenarios } from "./scenarios.mjs";
+import { sampleComputerActions } from "./computer-performance.mjs";
+import { authorizationId, clock, computerScenarios, performanceScenarios } from "./scenarios.mjs";
 import { reviewServer } from "./server.mjs";
 
-const [baseline, candidate, pairCount = "15"] = process.argv.slice(2);
-assert(baseline && candidate && Number.isInteger(Number(pairCount)) && Number(pairCount) > 0,
-  "Usage: node apps/portal/tests/review/collection-performance.mjs BASE_DIST CANDIDATE_DIST [PAIRS]");
+const [baseline, candidate, pairCount = "15", suite = "collections"] = process.argv.slice(2);
+assert(["collections", "computers"].includes(suite) && baseline && candidate && Number.isInteger(Number(pairCount)) && Number(pairCount) > 0,
+  "Usage: node apps/portal/tests/review/collection-performance.mjs BASE_DIST CANDIDATE_DIST [PAIRS] [collections|computers]");
 
 const row = ".connect-collections-list [data-list-item]";
 const servers = [];
@@ -161,14 +162,15 @@ try {
   const browser = await chromium.launch({ chromiumSandbox: true, args: ["--proxy-server=http://127.0.0.1:9", "--proxy-bypass-list=127.0.0.1;localhost;[::1]"] });
   try {
     const results = {};
-    for (const scenario of performanceScenarios) {
+    const measure = suite === "computers" ? sampleComputerActions : sample;
+    for (const scenario of suite === "computers" ? computerScenarios : performanceScenarios) {
       const samples = [[], []];
       results[scenario.name] = samples;
-      for (const version of [0, 1]) await sample(browser, origins[version], scenario);
+      for (const version of [0, 1]) await measure(browser, origins[version], scenario);
       for (let pair = 0; pair < Number(pairCount); pair++) {
         const first = pair % 2;
         for (const version of [first, 1 - first]) {
-          samples[version].push(await sample(browser, origins[version], scenario));
+          samples[version].push(await measure(browser, origins[version], scenario));
         }
         console.error(`${scenario.name}: pair ${pair + 1}/${pairCount}`);
       }

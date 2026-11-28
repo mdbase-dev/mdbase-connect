@@ -56,3 +56,15 @@ the end of the authorization response to the first frame with choices.
 `pickerArrow` measures one ArrowDown to the next frame and checks the active
 option, input focus and committed choice. Run the benchmark as a non-root
 user on a host with the Chromium sandbox enabled.
+
+For computer actions, pass the optional suite name:
+
+```sh
+node apps/portal/tests/review/collection-performance.mjs /path/to/base/dist /path/to/candidate/dist 21 computers
+```
+
+The computer fixtures have 12 or 1,000 registered computers, with one action
+button per row. Each sample opens the last computer’s menu, opens Rename and
+changes the draft. Timings start on an animation frame and end when the expected
+menu, focused input or enabled Save button has a layout box. Escape must return
+focus to the same row with its original name.
