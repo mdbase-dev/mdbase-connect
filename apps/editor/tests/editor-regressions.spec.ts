@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type BrowserContext } from "@playwright/test";
 
 const fixture = "tests/fixtures/editor-regressions.html";
 
@@ -11,6 +11,31 @@ for (const folder of ["_types", "_mdbase/types", "Schemas/custom", null]) {
     await expect(page.locator(".fact-row").filter({ hasText: "Types folder" })).toContainText(folder ?? "Not reported");
   });
 }
+
+for (const folder of ["_mdbase/types", null]) {
+  test(`Settings shows the types folder on the bundled browser replica (${folder ?? "default"})`, async ({ context, page }) => {
+    await registerEditor(context);
+    const query = new URLSearchParams({ scenario: "bundled-settings" });
+    if (folder) query.set("typesFolder", folder);
+    await page.goto(`${fixture}?${query}`);
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const collection = page.locator("section").filter({ has: page.getByRole("heading", { name: "Collection", exact: true }) });
+    await collection.getByText("Details", { exact: true }).click();
+    await expect(collection.locator(".fact-row").filter({ hasText: "Types folder" })).toContainText(folder ?? "_types");
+  });
+}
+
+test("an open Private collection guides its owner to delete on the owning computer", async ({ page }) => {
+  await page.goto(`${fixture}?scenario=private-delete`);
+  await expect(page.getByRole("textbox", { name: "Note title" })).toHaveValue("review");
+  await page.getByRole("button", { name: "Test notes", exact: true }).click();
+  await page.getByRole("button", { name: "More for Test notes" }).click();
+  await page.getByRole("menuitem", { name: "Delete collection…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Delete on the owning computer" });
+  await expect(dialog.getByText(/use the mdbase CLI on the computer that holds it/)).toBeVisible();
+  await expect(dialog.getByRole("textbox")).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "Delete collection", exact: true })).toHaveCount(0);
+});
 
 test("a Private collection waiting to open explains that it will continue", async ({ page }) => {
   await page.goto(`${fixture}?scenario=private-wait`);
@@ -33,7 +58,7 @@ test("an open Private collection explains a disconnect and keeps the same note o
   await expect(title).toHaveValue("review");
 });
 
-test("two tabs of the same Editor build share their workspace across reloads", async ({ context, page }) => {
+async function registerEditor(context: BrowserContext) {
   await context.route("https://connect.mdbase.dev/v1/apps/register", async (route) => {
     const { manifest } = route.request().postDataJSON();
     const digest = "cc".repeat(32);
@@ -47,6 +72,10 @@ test("two tabs of the same Editor build share their workspace across reloads", a
       application_declaration: manifest
     } } });
   });
+}
+
+test("two tabs of the same Editor build share their workspace across reloads", async ({ context, page }) => {
+  await registerEditor(context);
   const workspace = (tab: typeof page) => tab.getByText("Saved only in this browser", { exact: true });
   const url = `${fixture}?scenario=tabs`;
   await page.goto(url);

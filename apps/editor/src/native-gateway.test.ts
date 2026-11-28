@@ -265,6 +265,20 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
       implementations: [{ typeName: "person", typePath: "_types/person.md", typeVersion: 0, digest: "", fields: {} }] }] })).toBeUndefined();
   });
 
+  it("reads the types folder from mdbase.yaml when describe reports null settings", async () => {
+    const f = await fixture({}, (replica) => replica.seedResource("mdbase.yaml",
+      "spec_version: '0.3.0'\nx-types: &types /_mdbase/types/\nsettings:\n  types_folder: *types\n"));
+    const describe = f.client.describe.bind(f.client);
+    vi.spyOn(f.client, "describe").mockImplementation(async (options) => ({
+      ...await describe(options), specVersion: "0.3.0", settings: null,
+    }));
+    await expect(f.gateway.describe()).resolves.toMatchObject({ configuration: { settings: { types_folder: "_mdbase/types" } } });
+    f.replica.seedResource("mdbase.yaml", "spec_version: '0.3.0'\n");
+    await expect(f.gateway.describe()).resolves.toMatchObject({ configuration: { settings: { types_folder: "_types" } } });
+    vi.spyOn(f.client.resources, "get").mockRejectedValue(new MdbaseError({ code: "forbidden", recovery: "reauthorize", message: "Collection-wide read required" }));
+    await expect(f.gateway.describe()).resolves.toMatchObject({ configuration: { settings: null } });
+  });
+
   it("indexes complete native pages and reports exact record changes from the SDK watch", async () => {
     const f = await fixture({}, seedNotes);
     const observation = f.gateway.observe();

@@ -1,4 +1,5 @@
 import { t } from "@lingui/core/macro";
+import { isAlias, isMap, isScalar, parseDocument } from "yaml";
 import {
   effectiveCapabilities,
   isMdbaseError,
@@ -221,6 +222,11 @@ export class NativeEditorGateway implements CollectionGateway {
     this.check();
     const described = full ?? await this.client.describe({ signal });
     this.check();
+    let { settings } = described;
+    if (settings === null) {
+      settings = await this.describeLegacyTypesFolder(described, signal);
+      this.check();
+    }
     const versions = new Map(described.types.map((type) => [type.name, type.version]));
     return {
       protocolVersion: 1,
@@ -230,7 +236,7 @@ export class NativeEditorGateway implements CollectionGateway {
       operations: this.operations(),
       // Native change cursors are opaque; observe() owns the watch position.
       changeCursor: 0,
-      configuration: { settings: described.settings },
+      configuration: { settings },
       ...(full ? {} : { typing: "names_only" as const }),
       types: described.types.map(typeDescriptor),
       contracts: described.contracts.map((contract) => {
@@ -257,6 +263,28 @@ export class NativeEditorGateway implements CollectionGateway {
         };
       })
     };
+  }
+
+  /** Older replicas report null settings even though they validate mdbase.yaml.
+   * Read only the field the Editor needs to display from that same resource. */
+  private async describeLegacyTypesFolder(described: Awaited<ReturnType<MdbaseClient["describe"]>>, signal: AbortSignal) {
+    if (!described.specVersion || described.issues.some(({ code }) => code === "invalid_config" || code === "invalid_timezone")) return null;
+    const resource = await this.client.resources.get("mdbase.yaml", { signal }).catch((error: unknown) => {
+      if (!isMdbaseError(error)) throw error;
+      return null;
+    });
+    if (resource?.text === undefined) return null;
+    const config = parseDocument(resource.text);
+    if (config.errors.length || !isMap(config.contents)) return null;
+    const node = config.get("settings", true);
+    if (node === undefined) return { types_folder: "_types" };
+    const settings = isAlias(node) ? node.resolve(config) : node;
+    if (!isMap(settings)) return null;
+    const folder = settings.get("types_folder", true);
+    if (folder === undefined) return { types_folder: "_types" };
+    const value = isAlias(folder) ? folder.resolve(config) : folder;
+    if (!isScalar(value) || typeof value.value !== "string") return null;
+    return { types_folder: value.value.replace(/^\/+|\/+$/g, "") };
   }
 
   async queryContract(contract: DataContractSelector, options: { signal?: AbortSignal } = {}): Promise<Array<{ path: string; values: JsonObject }>> {

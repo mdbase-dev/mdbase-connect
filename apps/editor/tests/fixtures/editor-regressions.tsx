@@ -94,11 +94,20 @@ async function start() {
     render(<main><DirectEditor allowed={allow} signal={life.signal} /></main>);
     return;
   }
-  if (scenario === "tabs") {
+  if (scenario === "tabs" || scenario === "bundled-settings") {
     const origin = location.origin;
     const sdk = createMdbase({ id: manifest.id, name: manifest.name, origin, environment: "production",
       manifest: { ...manifest, homepage: origin, redirect_uris: [origin + "/"] }
     }, { privateCollections: true, unsynced: true });
+    if (scenario === "bundled-settings") {
+      await sdk.start();
+      await sdk.unsynced.open();
+      const phase = sdk.getSnapshot().phase;
+      if (phase.kind !== "unsynced") throw Error("Expected the browser replica to be open");
+      const folder = params.get("typesFolder");
+      const source = "spec_version: '0.3.0'\n" + (folder ? `settings:\n  types_folder: ${JSON.stringify(folder)}\n` : "");
+      await (await phase.connection.records.resources.put("mdbase.yaml", source)).confirmed;
+    }
     render(<SdkEditorRoot sdk={sdk} />);
     return;
   }
@@ -144,6 +153,13 @@ async function start() {
     { ...common, time: now - 30 * 60_000, seq: 18, source: "external", deviceKind: "cli" }
   ];
   client.history.list = async () => ({ versions, from: 1, fromTime: now - 90 * 60_000 });
+  if (scenario === "private-delete") {
+    const collections = snapshot.collections.map((entry) => ({ ...entry, kind: "private" as const, role: "owner" as const }));
+    fixture.controls.publishSnapshot({ ...fixture.mdbase.getSnapshot(), collections });
+    fixture.controls.setHandler("deleteCollection", () => {
+      throw mdbaseError("not_found", "Private collections are outside the installation catalog", "collection_delete_not_found");
+    });
+  }
   if (waitingToOpen || scenario === "private-reconnect") {
     const collections = snapshot.collections.map((entry) => ({ ...entry, kind: "private" as const, availability: { state: "available" as const } }));
     fixture.controls.publishSnapshot({ ...fixture.mdbase.getSnapshot(), collections });
