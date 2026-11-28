@@ -131,6 +131,29 @@ describe("ConnectManagementClient", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it("rejects an invalid timeout before subscribing or dispatching", async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    const { signal } = new AbortController();
+    const subscribe = vi.spyOn(signal, "addEventListener");
+    const client = new ConnectManagementClient("https://connect.example");
+
+    await expect(client.overview({ signal, timeoutMs: 0 })).rejects.toThrow(TypeError);
+    expect(subscribe).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("cleans up the subscribed signal when the caller reuses its options", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({})));
+    const { signal } = new AbortController();
+    const unsubscribe = vi.spyOn(signal, "removeEventListener");
+    const options = { signal };
+    const pending = new ConnectManagementClient("https://connect.example").overview(options);
+    options.signal = new AbortController().signal;
+    await pending;
+    expect(unsubscribe).toHaveBeenCalledWith("abort", expect.any(Function));
+  });
+
   it("reports a black-holed mutation as outcome unknown", async () => {
     vi.useFakeTimers();
     vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => undefined)));
