@@ -231,10 +231,12 @@ function validateSerializedSize(
   value: unknown,
   maxBytes: number
 ): ManifestValidationIssue | undefined {
-  const jsonIssue = validateJsonValue(value, "", new WeakSet<object>());
-  if (jsonIssue) return jsonIssue;
+  const jsonIssue = validateJsonValue(value, new WeakSet<object>());
+  if (jsonIssue) return { ...jsonIssue, path: jsonIssue.path || "/" };
   try {
     const serialized = JSON.stringify(value);
+    // Each UTF-16 code unit needs at most three UTF-8 bytes.
+    if (serialized.length * 3 <= maxBytes) return undefined;
     const bytes = new TextEncoder().encode(serialized).byteLength;
     return bytes <= maxBytes
       ? undefined
@@ -251,7 +253,6 @@ function validateSerializedSize(
 
 function validateJsonValue(
   value: unknown,
-  path: string,
   ancestors: WeakSet<object>
 ): ManifestValidationIssue | undefined {
   if (
@@ -261,22 +262,25 @@ function validateJsonValue(
     || (typeof value === "number" && Number.isFinite(value))
   ) return undefined;
   if (typeof value !== "object") {
-    return issue(path || "/", "json", "must be a JSON value");
+    return issue("", "json", "must be a JSON value");
   }
   if (ancestors.has(value)) {
-    return issue(path || "/", "json", "must not contain circular references");
+    return issue("", "json", "must not contain circular references");
   }
   const prototype = Object.getPrototypeOf(value);
   if (!Array.isArray(value) && prototype !== Object.prototype && prototype !== null) {
-    return issue(path || "/", "json", "must be a plain JSON object");
+    return issue("", "json", "must be a plain JSON object");
   }
   ancestors.add(value);
   const entries = Array.isArray(value)
-    ? value.map((item, index) => [String(index), item] as const)
+    ? Array.prototype.entries.call(value)
     : Object.entries(value);
   for (const [key, child] of entries) {
-    const childIssue = validateJsonValue(child, joinPointer(path, key), ancestors);
-    if (childIssue) return childIssue;
+    const childIssue = validateJsonValue(child, ancestors);
+    if (childIssue) {
+      childIssue.path = joinPointer("", String(key)) + childIssue.path;
+      return childIssue;
+    }
   }
   ancestors.delete(value);
   return undefined;

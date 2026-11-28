@@ -273,6 +273,25 @@ test("the complete declaration has one shared UTF-8 size bound", () => {
   assert.equal(result.issues[0].path, "/");
 });
 
+test("sparse arrays return a JSON issue at the escaped index path", () => {
+  const value = manifest();
+  value.provisions.type_packs[0].manifest["x-example"] = { "a~/b": Array(1) };
+  const result = validateAppManifest(value);
+  assert.equal(result.valid, false);
+  assert.equal(result.issues[0].keyword, "json");
+  assert.equal(result.issues[0].path, "/provisions/type_packs/0/manifest/x-example/a~0~1b/0");
+  assert.throws(() => parseAppManifest(value), AppManifestValidationError);
+});
+
+test("manifest limits use exact UTF-8 bytes near the boundary", () => {
+  const value = manifest();
+  value.name = "日本語😀";
+  const bytes = Buffer.byteLength(JSON.stringify(value));
+  assert.equal(validateAppManifest(value, { maxBytes: bytes }).valid, true);
+  assert.deepEqual(validateAppManifest(value, { maxBytes: bytes - 1 }).issues[0].params,
+    { maxBytes: bytes - 1, actualBytes: bytes });
+});
+
 test("runtime callers cannot smuggle non-JSON values through extension fields", () => {
   const invalid = manifest();
   invalid.provisions.type_packs[0].manifest["x-example"] = () => "omitted";

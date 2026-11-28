@@ -794,15 +794,16 @@ function managementDeadline(options: ManagementRequestOptions): {
   wait<T>(promise: Promise<T>): Promise<T>;
   dispose(): void;
 } {
-  const controller = new AbortController();
-  let timeout = false;
-  const abort = () => controller.abort(options.signal?.reason);
-  if (options.signal?.aborted) abort();
-  else options.signal?.addEventListener("abort", abort, { once: true });
   const timeoutMs = options.timeoutMs === null ? null : options.timeoutMs ?? 30_000;
   if (timeoutMs !== null && (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0)) {
     throw new TypeError("timeoutMs must be a positive safe integer or null.");
   }
+  const signal = options.signal;
+  const controller = new AbortController();
+  let timeout = false;
+  const abort = () => controller.abort(signal?.reason);
+  if (signal?.aborted) abort();
+  else signal?.addEventListener("abort", abort, { once: true });
   const timer = timeoutMs === null ? undefined : setTimeout(() => {
     timeout = true;
     controller.abort();
@@ -823,7 +824,7 @@ function managementDeadline(options: ManagementRequestOptions): {
     wait,
     dispose: () => {
       if (timer !== undefined) clearTimeout(timer);
-      options.signal?.removeEventListener("abort", abort);
+      signal?.removeEventListener("abort", abort);
     }
   };
 }
