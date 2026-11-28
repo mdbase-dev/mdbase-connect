@@ -67,6 +67,40 @@ test("two tabs of the same Editor build share their workspace across reloads", a
   expect(leaders).toBe(1);
 });
 
+test("an already-open second Editor tab resumes editing after re-approval", async ({ context, page }) => {
+  const other = await context.newPage();
+  await page.goto(`${fixture}?scenario=reauth-leader`);
+  await other.goto(`${fixture}?scenario=reauth-follower`);
+  const note = (tab: typeof page) => tab.getByRole("textbox", { name: "Note body" });
+  await expect(note(page)).toBeEditable();
+  await expect(note(other)).toHaveText("Before re-approval");
+  const navigations: string[] = [];
+  const errors: string[] = [];
+  other.on("framenavigated", frame => { if (frame === other.mainFrame()) navigations.push(frame.url()); });
+  other.on("pageerror", error => errors.push(error.message));
+
+  await page.evaluate(() => {
+    const channel = new BroadcastChannel("editor-reapproval-fixture");
+    channel.postMessage("removed");
+    channel.close();
+  });
+  await expect(note(other)).toHaveCount(0);
+  const popup = other.waitForEvent("popup");
+  await other.getByRole("button", { name: "Request access again" }).click();
+  const portal = await popup;
+  await portal.getByRole("button", { name: "Approve access" }).click();
+  await expect(note(other)).toBeEditable();
+  await expect(note(page)).toBeEditable();
+  await note(other).fill("Saved after re-approval");
+  type FixtureWindow = Window & { reapprovalFixture: import("@mdbase-dev/sdk/testing").TestApp };
+  await expect.poll(() => other.evaluate(() =>
+    (window as FixtureWindow).reapprovalFixture.replica().allRecords[0].body)).toBe("Saved after re-approval");
+  expect(await other.evaluate(() => (window as FixtureWindow).reapprovalFixture.controls.observedActions()
+    .filter(call => call.action === "assess").length)).toBe(1);
+  expect(navigations).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
 test("history recognizes this Editor and describes the earliest external version", async ({ page }) => {
   await page.goto(fixture);
   await page.getByRole("button", { name: "Version history", exact: true }).click();
