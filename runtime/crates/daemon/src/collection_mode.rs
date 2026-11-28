@@ -169,6 +169,17 @@ impl ModeDriver {
         self.slots.lock().unwrap().remove(id).is_some()
     }
 
+    fn retire_request(&self, id: &str, dir: &Path) -> Result<(), ControlError> {
+        // Serialize journal removal with notice readers. Keep the slot until
+        // the terminal step has finished local reconciliation.
+        let mut slots = self.slots.lock().unwrap();
+        Request::clear(dir)?;
+        if let Some(slot) = slots.get_mut(id) {
+            slot.notice = None;
+        }
+        Ok(())
+    }
+
     pub(crate) fn wake(&self) {
         self.wake.notify_one();
     }
@@ -933,13 +944,13 @@ impl Daemon {
                             .finish_mode_request(ctx, &op, gone, prepare_refusal)
                             .await;
                     }
-                    Request::clear(&ctx.dir)?;
+                    self.mode_driver.retire_request(id, &ctx.dir)?;
                     return Ok(Outcome::terminal(Ok(json!({"phase":"cancelled"}))));
                 }
                 Err(error @ CloudError::Server(400 | 403 | 404, _))
                     if action == Action::Reserve =>
                 {
-                    Request::clear(&ctx.dir)?;
+                    self.mode_driver.retire_request(id, &ctx.dir)?;
                     return Ok(Outcome::terminal(Err(mode_refusal(error))));
                 }
                 Err(CloudError::Server(409, code))
@@ -952,7 +963,7 @@ impl Daemon {
                                 | "mode_already_current"
                         ) =>
                 {
-                    Request::clear(&ctx.dir)?;
+                    self.mode_driver.retire_request(id, &ctx.dir)?;
                     return Ok(Outcome::terminal(Err(mode_refusal(CloudError::Server(
                         409, code,
                     )))));
@@ -996,7 +1007,7 @@ impl Daemon {
                     if op.cancel_requested && (cancel_refused || phase == "finishing") =>
                 {
                     if !op.confirmed && !op.native_started {
-                        Request::clear(&ctx.dir)?;
+                        self.mode_driver.retire_request(id, &ctx.dir)?;
                         return Ok(Outcome::terminal(Err(cancel_refusal())));
                     }
                     op.cancel_requested = false;
@@ -1258,7 +1269,7 @@ impl Daemon {
         ctx.link
             .current()
             .map_err(|_| ControlError::unavailable("account_changed", "Account changed."))?;
-        Request::clear(&ctx.dir)?;
+        self.mode_driver.retire_request(&ctx.entry.id, &ctx.dir)?;
         if let Some(kind) = kind {
             let mut entry = crate::activity::ActivityEntry::now(kind);
             entry.collection = Some(ctx.entry.id.clone());

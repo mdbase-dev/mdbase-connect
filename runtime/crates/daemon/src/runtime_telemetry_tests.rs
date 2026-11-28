@@ -122,3 +122,125 @@ fn old_counter_json_remains_readable() {
     assert!(out.last_error.is_none());
     assert!(!out.resyncing);
 }
+
+fn digest_benchmark_store(
+    dir: &crate::testutil::TestDir,
+    records: u64,
+) -> crate::keyring_store::KeychainKeyring<
+    mdbn_store_file::SqlStore<mdbn_platform_native::SqliteIndex>,
+> {
+    use mdbn_replica::store::{RecordRow, Store as _, Tx};
+    use mdbn_wire::common::{B16, B32};
+    let index = mdbn_platform_native::SqliteIndex::open(
+        dir.path().join("index.sqlite"),
+        mdbn_store_file::index::IndexDurability::Durable,
+    )
+    .unwrap();
+    let sql = mdbn_store_file::SqlStore::open_with_limits(
+        std::rc::Rc::new(std::cell::RefCell::new(index)),
+        mdbn_store_file::SqlStoreLimits::DESKTOP,
+    )
+    .unwrap();
+    let mut store = crate::keyring_store::KeychainKeyring::new(sql, None, &B16([1; 16])).unwrap();
+    store
+        .commit(Tx {
+            records_put: (1..=records)
+                .map(|i| {
+                    let mut id = [0; 16];
+                    id[..8].copy_from_slice(&i.to_be_bytes());
+                    let path = format!("notes/{i:05}.md");
+                    RecordRow {
+                        id: B16(id),
+                        path_key: path.clone(),
+                        path,
+                        doc: format!("---\ntitle: Note {i}\n---\n{}", "body ".repeat(80)),
+                        revision: B32([7; 32]),
+                        modified_seq: i,
+                        mtime: None,
+                        bucket: 0,
+                        meta: Default::default(),
+                    }
+                })
+                .collect(),
+            ..Tx::default()
+        })
+        .unwrap();
+    store
+}
+
+#[test]
+fn telemetry_digest_refreshes_after_record_changes_at_the_same_head() {
+    use mdbn_replica::store::{Page, Store as _, Tx};
+    let dir = crate::testutil::TestDir::new("digest-invalidation");
+    let mut store = digest_benchmark_store(&dir, 2);
+    let head = store.head().unwrap();
+    let initial = store.telemetry_record_digest().unwrap();
+
+    let mut row = store
+        .records(Page {
+            after: None,
+            limit: 1,
+        })
+        .unwrap()
+        .remove(0);
+    row.path = "renamed.md".into();
+    row.path_key = row.path.clone();
+    store
+        .commit(Tx {
+            records_put: vec![row],
+            ..Tx::default()
+        })
+        .unwrap();
+    assert_eq!(store.head().unwrap(), head);
+    let renamed = store.telemetry_record_digest().unwrap();
+    assert_ne!(renamed, initial);
+    assert_eq!(Some(renamed), confirmed_store_digest(&store));
+
+    store
+        .commit(Tx {
+            clear_confirmed: true,
+            ..Tx::default()
+        })
+        .unwrap();
+    assert_eq!(store.telemetry_record_digest().unwrap().0, 0);
+    assert_eq!(
+        store.telemetry_record_digest(),
+        confirmed_store_digest(&store)
+    );
+}
+
+#[test]
+#[ignore = "manual timing of the confirmed-record portion of status polling"]
+fn benchmark_unchanged_status_digest() {
+    use std::{hint::black_box, time::Instant};
+
+    for count in [10, 10_000] {
+        let dir = crate::testutil::TestDir::new("status-digest-benchmark");
+        let store = digest_benchmark_store(&dir, count);
+        let expected = confirmed_store_digest(&store).unwrap();
+        assert_eq!(expected.0, count);
+        assert_eq!(store.telemetry_record_digest(), Some(expected));
+
+        let mut samples: [Vec<_>; 2] = Default::default();
+        for pair in 0..40 {
+            for variant in [pair % 2, 1 - pair % 2] {
+                let started = Instant::now();
+                let actual = if variant == 0 {
+                    black_box(confirmed_store_digest(black_box(&store)))
+                } else {
+                    black_box(store.telemetry_record_digest())
+                };
+                samples[variant].push(started.elapsed());
+                assert_eq!(actual, Some(expected));
+            }
+        }
+        for (label, times) in ["baseline", "candidate"].into_iter().zip(&mut samples) {
+            times.sort_unstable();
+            let median = (times[19].as_nanos() + times[20].as_nanos()) / 2;
+            println!(
+                "{count} records {label}: median {median} ns, p95 {} ns",
+                times[37].as_nanos()
+            );
+        }
+    }
+}
