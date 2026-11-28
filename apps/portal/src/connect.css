@@ -435,7 +435,8 @@ section:has(> .connect-row:nth-child(8)) > .connect-row {
 .connect-collection-open .mdbase-button { white-space: nowrap; padding-inline: 6px; font-size: var(--font-size-caption); }
 .connect-collection-menu .mdbase-icon-button { width: 32px; height: 32px; }
 .connect-collection-menu { display: flex; align-items: center; justify-content: center; }
-.connect-computer-row { grid-template-columns: 20px minmax(0, 1fr) 112px 32px; }
+.connect-computer-row { grid-template-columns: 20px minmax(0, 1fr) 112px 44px; }
+.connect-computer-row .mdbase-icon-button { width: 44px; height: 44px; }
 .connect-computer-row > a { grid-column: 2; grid-row: 2; justify-self: start; padding: 0 0 8px; }
 .connect-collection-row > .connect-status { white-space: normal; }
 .connect-computer-row > .connect-collection-menu { grid-column: 4; grid-row: 1; }

@@ -191,7 +191,7 @@ export const scenarios = definitions.map(([name, path, ready, count, change]) =>
 });
 
 const performanceSizes = [[12, 4, 3], [250, 60, 25], [1000, 60, 25]];
-export const performanceScenarios = performanceSizes.map(([count, installations, computers]) => {
+function performanceScenario([count, installations, computers]) {
   const initial = state(count - 2);
   const data = initial.overview;
   data.connectors = Array.from({ length: computers }, (_, index) => ({
@@ -222,8 +222,15 @@ export const performanceScenarios = performanceSizes.map(([count, installations,
   data.pending_authorizations = [];
   initial.account = account(data);
   return { name: `performance-${count}`, path: "/collections", ready: "Collections", state: initial };
+}
+
+export const performanceScenarios = performanceSizes.map(performanceScenario);
+export const computerScenarios = [12, 1000].map(count => {
+  const { state } = performanceScenario([count, 4, count]);
+  return { name: `computers-${count}`, path: "/computers", ready: "Registered computers", state };
 });
 
 export function reviewScenario(name) {
-  return scenarios.find(scenario => scenario.name === name) ?? performanceScenarios.find(scenario => scenario.name === name);
+  return scenarios.find(scenario => scenario.name === name) ?? performanceScenarios.find(scenario => scenario.name === name)
+    ?? computerScenarios.find(scenario => scenario.name === name);
 }
