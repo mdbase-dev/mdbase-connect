@@ -65,6 +65,50 @@ test("the complete reply fits at exactly 4 MiB and refuses the next byte", () =>
   assert.equal(errKind(over), 2);
 });
 
+test("text cells carry their UTF-8 byte lengths across growth and spare capacity", () => {
+  // The initial 64-byte buffer has 22 bytes left for the first cell. Its
+  // surrogate pair must move together to the next buffer.
+  const cells = ["x".repeat(20) + "🔑", "中", "", "\uFEFFdoc", "\uD800", "a".repeat(1100), "end"];
+  const reply = runIndex(storage([cells]), req([["SELECT", []]]));
+  assert.equal(op(reply), 2);
+  const view = new DataView(reply.buffer, reply.byteOffset, reply.byteLength);
+  let at = 37;
+  for (const cell of cells) {
+    assert.equal(reply[at++], 3);
+    const expected = new TextEncoder().encode(cell);
+    assert.equal(view.getUint32(at, true), expected.length);
+    at += 4;
+    assert.deepEqual(reply.subarray(at, at + expected.length), expected);
+    at += expected.length;
+  }
+  assert.equal(at, reply.length);
+});
+
+test("a multibyte suffix can fill the last reply byte, and the next byte is refused", () => {
+  const capacity = (4 << 20) - 42;
+  const fits = "a".repeat(capacity - 4) + "🔑";
+  assert.equal(runIndex(storage([[fits]]), req([["SELECT", []]])).length, 4 << 20);
+  const overflow = runIndex(storage([[fits + "a"]]), req([["SELECT", []]]));
+  assert.equal(op(overflow), 3);
+  assert.equal(errKind(overflow), 2);
+});
+
+test("a malformed request string leaves the next UTF-8 decode independent", () => {
+  const bad = req([["SELECT", ["x"]]]);
+  bad[bad.length - 1] = 0xc3; // truncated UTF-8 sequence
+  const s = storage([]);
+  assert.equal(op(runIndex(s, bad)), 3);
+  assert.equal(s.execs(), 0);
+  let bound;
+  const realExec = s.sql.exec;
+  s.sql.exec = (sql, ...params) => {
+    if (sql === "SELECT") bound = params;
+    return realExec(sql, ...params);
+  };
+  assert.equal(op(runIndex(s, req([["SELECT", ["\uFEFF文", "📝"]]]))), 2);
+  assert.deepEqual(bound, ["\uFEFF文", "📝"]);
+});
+
 test("a REAL parameter or unsafe integer is refused before any SQL", () => {
   const s = storage([[1]]);
   assert.equal(op(runIndex(s, req([["SELECT", [1.5]]]))), 3);
