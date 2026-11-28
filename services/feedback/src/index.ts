@@ -18,7 +18,6 @@ interface FeedbackScreenshot {
   media_type: "image/png" | "image/jpeg";
   filename: "screenshot.png" | "screenshot.jpg";
   content_base64: string;
-  bytes: Uint8Array;
 }
 
 interface FeedbackApplication {
@@ -189,18 +188,18 @@ function validateDiagnostics(value: unknown): Record<string, unknown> {
   if (input.schema_version !== 1 || input.product !== "mdbase editor" || input.surface !== "connect") {
     throw new RequestError(400, "invalid_diagnostics", "The diagnostic format is invalid.");
   }
-  if (!["overview", "storage", "access", "collections", "applications", "computers", "account", "feedback"].includes(String(input.source_view))) {
+  if (typeof input.source_view !== "string" || !["overview", "storage", "access", "collections", "applications", "computers", "account", "feedback"].includes(input.source_view)) {
     throw new RequestError(400, "invalid_diagnostics", "The diagnostic source is invalid.");
   }
-  if (input.build_revision !== null && input.build_revision !== undefined && !/^[a-zA-Z0-9._-]{1,64}$/u.test(String(input.build_revision))) {
+  if (input.build_revision !== null && input.build_revision !== undefined && (typeof input.build_revision !== "string" || !/^[a-zA-Z0-9._-]{1,64}$/u.test(input.build_revision))) {
     throw new RequestError(400, "invalid_diagnostics", "The diagnostic revision is invalid.");
   }
-  if (!["production", "staging", "development"].includes(String(input.environment))) throw new RequestError(400, "invalid_diagnostics", "The diagnostic environment is invalid.");
+  if (typeof input.environment !== "string" || !["production", "staging", "development"].includes(input.environment)) throw new RequestError(400, "invalid_diagnostics", "The diagnostic environment is invalid.");
   const browser = text(input.browser, "browser", 40);
   const operatingSystem = text(input.operating_system, "operating_system", 20);
   if (!/^(?:Edge|Firefox|Chrome|Safari) (?:\d+|unknown)$|^Other$/u.test(browser)) throw new RequestError(400, "invalid_diagnostics", "The diagnostic browser is invalid.");
   if (!["Windows", "macOS", "Android", "iOS", "Linux", "Other"].includes(operatingSystem)) throw new RequestError(400, "invalid_diagnostics", "The diagnostic operating system is invalid.");
-  if (!["compact", "medium", "wide"].includes(String(input.viewport))) throw new RequestError(400, "invalid_diagnostics", "The diagnostic viewport is invalid.");
+  if (typeof input.viewport !== "string" || !["compact", "medium", "wide"].includes(input.viewport)) throw new RequestError(400, "invalid_diagnostics", "The diagnostic viewport is invalid.");
   if (!Array.isArray(input.events) || input.events.length > MAX_DIAGNOSTIC_EVENTS) throw new RequestError(400, "invalid_diagnostics", "The diagnostic events are invalid.");
   const events = input.events.map(validateDiagnosticEvent);
   return { ...input, browser, operating_system: operatingSystem, events };
@@ -212,7 +211,7 @@ function validateDiagnosticEvent(value: unknown): Record<string, unknown> {
   const at = text(event.at, "diagnostic event time", 40);
   if (!Number.isFinite(Date.parse(at))) throw new RequestError(400, "invalid_diagnostics", "A diagnostic event time is invalid.");
   if (event.event !== "management_request_failed" && event.event !== "management_refresh_failed") throw new RequestError(400, "invalid_diagnostics", "A diagnostic event name is invalid.");
-  if (!["cancelled", "http_error", "invalid_response", "outcome_unknown", "partial_failure", "timeout", "network_error", "unknown_error"].includes(String(event.code))) {
+  if (typeof event.code !== "string" || !["cancelled", "http_error", "invalid_response", "outcome_unknown", "partial_failure", "timeout", "network_error", "unknown_error"].includes(event.code)) {
     throw new RequestError(400, "invalid_diagnostics", "A diagnostic event code is invalid.");
   }
   if (event.status !== undefined && (!Number.isInteger(event.status) || Number(event.status) < 0 || Number(event.status) > 599)) {
@@ -228,20 +227,20 @@ function validateScreenshot(value: unknown): FeedbackScreenshot {
   const expectedFilename = input.media_type === "image/png" ? "screenshot.png" : "screenshot.jpg";
   if (input.filename !== expectedFilename) throw new RequestError(400, "invalid_screenshot", "The screenshot filename is invalid.");
   if (typeof input.content_base64 !== "string") throw new RequestError(400, "invalid_screenshot", "The screenshot encoding is invalid.");
-  if (input.content_base64.length > 4_200_000) throw new RequestError(400, "invalid_screenshot", "The screenshot is invalid or too large.");
+  if (input.content_base64.length > 4 * Math.ceil(MAX_SCREENSHOT_BYTES / 3)) throw new RequestError(400, "invalid_screenshot", "The screenshot is invalid or too large.");
   const content = input.content_base64;
   if (!/^[a-zA-Z0-9+/]*={0,2}$/u.test(content)) throw new RequestError(400, "invalid_screenshot", "The screenshot encoding is invalid.");
-  let bytes: Uint8Array;
-  try { bytes = Uint8Array.from(atob(content), (character) => character.charCodeAt(0)); } catch { throw new RequestError(400, "invalid_screenshot", "The screenshot encoding is invalid."); }
-  if (bytes.byteLength > MAX_SCREENSHOT_BYTES) {
-    throw new RequestError(400, "invalid_screenshot", "The screenshot is invalid or too large.");
-  }
+  let binary: string;
+  try { binary = atob(content); } catch { throw new RequestError(400, "invalid_screenshot", "The screenshot encoding is invalid."); }
+  if (binary.length > MAX_SCREENSHOT_BYTES) throw new RequestError(400, "invalid_screenshot", "The screenshot is invalid or too large.");
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
   const sanitized = sanitizeRaster(bytes, input.media_type);
   if (!sanitized) {
     throw new RequestError(400, "invalid_screenshot", "The screenshot is invalid or too large.");
   }
   const contentBase64 = sanitized === bytes ? content : bytesToBase64(sanitized);
-  return { media_type: input.media_type, filename: expectedFilename, content_base64: contentBase64, bytes: sanitized };
+  return { media_type: input.media_type, filename: expectedFilename, content_base64: contentBase64 };
 }
 
 async function verifyTurnstile(fetchImpl: typeof fetch, secret: string, token: string | undefined, origin: string): Promise<void> {

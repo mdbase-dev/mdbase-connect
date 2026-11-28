@@ -53,6 +53,28 @@ describe("NextGateway", () => {
     expect(setup.open).not.toHaveBeenCalled();
   });
 
+  it("discovers a replacement connection immediately after dropping its legacy route", async () => {
+    const setup = await fixture([{ status: 404, body: {} }, routed], 200, true);
+    expect(await setup.gateway.run(connection, "access", "query", {}, "first")).toBe(LEGACY);
+    setup.gateway.drop(connection.id);
+    await expect(setup.gateway.run(connection, "renewed", "query", {}, "second"))
+      .resolves.toEqual({ results: [], meta: { has_more: false } });
+    expect(setup.open).toHaveBeenCalledOnce();
+    setup.gateway.close();
+  });
+
+  it("ignores a legacy lookup that completed after a key replacement", async () => {
+    const setup = await fixture([{ status: 404, body: {} }, routed], 200, true);
+    const old = setup.gateway.run(connection, "access", "query", {}, "first");
+    setup.gateway.drop(connection.id);
+    expect(await old).toBe(LEGACY);
+    const renewed = { ...connection, key_handle: "gk-2" };
+    await expect(setup.gateway.run(renewed, "renewed", "query", {}, "second"))
+      .resolves.toEqual({ results: [], meta: { has_more: false } });
+    expect(setup.calls).toHaveLength(2);
+    setup.gateway.close();
+  });
+
   it("ignores cached legacy routing for a native connection", async () => {
     const setup = await fixture([{ status: 404, body: {} }, { status: 200, body: { collection: "col-1", grant: grantId, targets: [] } }]);
     expect(await setup.gateway.run(connection, "access", "query", {}, "req-1")).toBe(LEGACY);

@@ -7,6 +7,11 @@ import { createDatabase } from "../src/db.ts";
 import { SecretBox, tokenHash } from "../src/security.ts";
 import { PostgresGrantKeyStore } from "../src/key-store.ts";
 
+// --view-sample measures the host consuming the query result as well as the gateway.
+import { shownResult, typeOfResults } from "../view/model.ts";
+const viewSample = process.argv.includes("--view-sample");
+let viewMs = 0;
+
 const db = await createDatabase("memory");
 const masterKey = new SecretBox(Buffer.alloc(32, 7));
 const resource = "https://mcp.example/mcp";
@@ -35,7 +40,7 @@ globalThis.fetch = async (url, options) => {
   const { input, request_id, protocol_version } = JSON.parse(options.body);
   let result;
   if (path.endsWith("/query")) {
-    result = { results: queryRows.slice(input.offset, input.offset + input.limit) };
+    result = { results: queryRows.slice(input.offset, input.offset + input.limit), ...(viewSample ? { meta: { total_count: queryRows.length } } : {}) };
   } else if (path.endsWith("/create")) {
     assert.ok(!records.has(input.path));
     result = { path: input.path, frontmatter: input.frontmatter };
@@ -92,7 +97,18 @@ async function call(client, name, args, { status = 200, errorCode } = {}) {
     return;
   }
   assert.ok(rpc.result && !rpc.result.isError, response.body.slice(0, 200));
-  if (name === "query_records") assert.equal(rpc.result.structuredContent.results.length, Math.min(args.limit, queryRows.length - args.offset));
+  if (name === "query_records") {
+    assert.equal(rpc.result.structuredContent.results.length, Math.min(args.limit, queryRows.length - args.offset));
+    if (viewSample) {
+      const start = performance.now();
+      const shown = shownResult(rpc.result, args);
+      const type = typeOfResults(args, shown.rows);
+      viewMs += performance.now() - start;
+      assert.equal(type, "note");
+      assert.equal(shown.rows.length, rpc.result.structuredContent.results.length);
+      assert.equal(shown.columns.length, 6);
+    }
+  }
 }
 
 async function mixed() {
@@ -132,7 +148,9 @@ try {
   for (const size of [32, 10_000]) {
     queryRows = Array.from({ length: size }, (_, i) => ({
       path: `notes/${i}.md`, revision: `rev-${i}`, types: ["note"],
-      frontmatter: { title: `Sample note ${i}`, tags: ["work", "benchmark"] }, body: "Collection record. ".repeat(8)
+      frontmatter: { title: `Sample note ${i}`, tags: ["work", "benchmark"], ...(viewSample ? {
+        status: "open", priority: 2, owner: "team", project: "notes", category: "work", order: i
+      } : {}) }, body: "Collection record. ".repeat(8)
     }));
     records.clear();
     for (const row of queryRows) records.set(row.path, row);
@@ -140,13 +158,16 @@ try {
       for (let i = 0; i < 3; i++) await run();
       const times = [];
       const allocations = [];
-      for (let i = 0; i < 21; i++) {
+      let timedViewMs;
+      for (let i = 0; i < (viewSample ? 1 : 21); i++) {
+        viewMs = 0;
         const start = performance.now();
         await run();
         times.push(performance.now() - start);
+        timedViewMs = viewMs;
       }
-      for (let i = 0; i < 11; i++) allocations.push(await sampleAllocation(run));
-      console.log(JSON.stringify({ size, workload: run.name, batchMs: summary(times), sampledMiB: summary(allocations) }));
+      for (let i = 0; i < (viewSample ? 1 : 11); i++) allocations.push(await sampleAllocation(run));
+      console.log(JSON.stringify({ size, workload: run.name, batchMs: summary(times), sampledMiB: summary(allocations), ...(viewSample ? { viewMs: timedViewMs } : {}) }));
     }
   }
   await db.query("UPDATE mcp_access_tokens SET revoked_at = now() WHERE token_hash = $1", [tokenHash(clients[0].bearer)]);

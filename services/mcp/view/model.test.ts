@@ -41,6 +41,18 @@ describe("what a tool result shows", () => {
     expect((shown as Records).rows.map((row) => [row.name, row.cells.status])).toEqual([["renew-passport", "open"], ["b", "done"]]);
   });
 
+  it("keeps the first six distinct implicit fields across valid rows", () => {
+    const rows = [
+      null, { frontmatter: { ignored: true } },
+      { path: "one.md", frontmatter: { title: "One", a: 1, b: 2 } },
+      { path: "two.md", frontmatter: { b: 3, c: 4, d: 5, e: 6, f: 7, g: 8 } },
+      { path: "three.md", frontmatter: { h: 9 } }
+    ];
+    const shown = shownResult({ structuredContent: { results: rows, meta: {} } }) as Records;
+    expect(shown.rows.map(row => row.path)).toEqual(["one.md", "two.md", "three.md"]);
+    expect(shown.columns.map(column => column.key)).toEqual(["a", "b", "c", "d", "e", "f"]);
+  });
+
   it("takes selected columns' values from the query's values, labelled as the query labels them", () => {
     const shown = shownResult({
       structuredContent: {
