@@ -1,8 +1,9 @@
 import { useId, useRef, useState, type CSSProperties, type JSX, type ReactNode } from "react";
 
 import { Menu } from "../Menu.js";
+import type { CollectionCopy } from "./copy.js";
 import type { CollectionNotice, CollectionRow, ProblemControl } from "./model.js";
-import type { CollectionSectionItem, CollectionSectionItemActionContext, CollectionUi, DeleteCollectionOutcome } from "./use-collection-ui.js";
+import type { CollectionSectionItem, CollectionSectionItemActionContext, CollectionUi, CollectionUiOptions, DeleteCollectionOutcome } from "./use-collection-ui.js";
 
 /** Which row dialog is open, shared by the gate and the switcher. `onClose` hears a delete's outcome. */
 export type RowDialog = {
@@ -76,20 +77,21 @@ export function CollectionMark({ row }: { readonly row: Pick<CollectionRow, "id"
 }
 
 /** The name (wrapping, never truncated), the app's optional second line, then one line of role and availability. */
-export function RowCopy({ row, ui, detailId, current = row.current }: {
+export function RowCopy({ row, copy, rowDetail, detailId, current = row.current }: {
   readonly row: CollectionRow;
-  readonly ui: CollectionUi;
+  readonly copy: CollectionCopy;
+  readonly rowDetail: CollectionUiOptions["rowDetail"];
   readonly detailId?: string;
   /** Overrides `row.current` (an app section item is open instead). */
   readonly current?: boolean;
 }): JSX.Element {
-  const meta = [current ? ui.copy.openNow : null, row.roleLabel, row.status].filter(Boolean).join(" · ");
-  const secondary = ui.options.rowDetail?.(row);
+  const meta = [current ? copy.openNow : null, row.roleLabel, row.status].filter(Boolean).join(" · ");
+  const secondary = rowDetail?.(row);
   return <span className="mdbase-collections-row-copy">
     <span className="mdbase-collections-row-name">
       {row.name}
       {row.disambiguator && <span className="mdbase-collections-row-hint"> {row.disambiguator}</span>}
-      {row.private && <> <PrivateMark ui={ui} /></>}
+      {row.private && <> <PrivateMark copy={copy} /></>}
     </span>
     {secondary && <span className="mdbase-collections-row-secondary">{secondary}</span>}
     <span className="mdbase-collections-row-meta">{meta}</span>
@@ -98,10 +100,10 @@ export function RowCopy({ row, ui, detailId, current = row.current }: {
 }
 
 /** Marks a Private collection: a visible label, read with the row's name. */
-export function PrivateMark({ ui }: { readonly ui: CollectionUi }): JSX.Element {
-  return <span className="mdbase-collections-chip mdbase-collections-private" title={ui.copy.privateCollectionHint}>
+export function PrivateMark({ copy }: { readonly copy: CollectionCopy }): JSX.Element {
+  return <span className="mdbase-collections-chip mdbase-collections-private" title={copy.privateCollectionHint}>
     <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 7.5h7v5.5h-7zM6 7.5V5.5a2 2 0 0 1 4 0v2" /></svg>
-    {ui.copy.privateCollection}
+    {copy.privateCollection}
   </span>;
 }
 
@@ -115,16 +117,18 @@ export function ItemCopy({ item, ui }: { readonly item: CollectionSectionItem; r
 }
 
 /** "Remove from this list" and, for owners when allowed, "Delete collection…". */
-export function RowMore({ row, ui, onDialog, tabbable = true }: {
+export function RowMore({ row, copy, say, allowDelete, onDialog, tabbable = true }: {
   readonly row: CollectionRow;
-  readonly ui: CollectionUi;
+  readonly copy: CollectionCopy;
+  readonly say: CollectionUi["say"];
+  readonly allowDelete: CollectionUiOptions["allowDelete"];
   readonly onDialog: (dialog: NonNullable<RowDialog>) => void;
   readonly tabbable?: boolean;
 }): JSX.Element {
-  const canDelete = ui.options.allowDelete === true && row.role === "owner";
-  const entries: MenuEntry[] = [{ id: "forget", label: ui.copy.removeFromList, onSelect: () => onDialog({ kind: "forget", row }) }];
-  if (canDelete) entries.push({ id: "delete", label: ui.copy.deleteCollection, danger: !row.private, onSelect: () => onDialog({ kind: "delete", row }) });
-  return <RowMenuButton label={ui.say("moreFor", { collection: row.name })} entries={entries} tabbable={tabbable} />;
+  const canDelete = allowDelete === true && row.role === "owner";
+  const entries: MenuEntry[] = [{ id: "forget", label: copy.removeFromList, onSelect: () => onDialog({ kind: "forget", row }) }];
+  if (canDelete) entries.push({ id: "delete", label: copy.deleteCollection, danger: !row.private, onSelect: () => onDialog({ kind: "delete", row }) });
+  return <RowMenuButton label={say("moreFor", { collection: row.name })} entries={entries} tabbable={tabbable} />;
 }
 
 /** An app section item's own actions, in the same row menu as an SDK collection's. */

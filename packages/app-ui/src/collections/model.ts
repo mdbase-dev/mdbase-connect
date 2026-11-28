@@ -106,10 +106,19 @@ type Snapshot = Pick<MdbaseSnapshot, "phase" | "collections" | "signIn" | "selec
 /** Map an SDK snapshot to the screen to show. */
 export function collectionView(snapshot: Snapshot, options: CollectionViewOptions): CollectionView {
   const copy = { ...defaultCollectionCopy, ...options.copy };
-  const app = options.appName;
+  const currentId = currentCollectionId(snapshot.phase);
+  return viewWithCollectionRows(snapshot, options.appName, copy, currentId, collectionRows(snapshot.collections, currentId, copy));
+}
+
+/** The React subscription can reuse rows across unrelated SDK updates. */
+export function viewWithCollectionRows(
+  snapshot: Snapshot,
+  app: string,
+  copy: CollectionCopy,
+  currentId: string | null,
+  collections: readonly CollectionRow[],
+): CollectionView {
   const shown = snapshot.phase;
-  const currentId = currentCollectionId(shown);
-  const collections = collectionRows(snapshot.collections, currentId, copy);
   const current = collections.find((row) => row.current) ?? null;
   const nameOf = (id: string | null, fallback: string | null = null): string | null =>
     (id && collections.find((row) => row.id === id)?.name) || fallback;
@@ -274,7 +283,7 @@ function lockedPhase(phase: MdbasePhase): LockedPhase | null {
     displayName: typeof value.displayName === "string" ? value.displayName : null, problem: value.problem ?? null };
 }
 
-function currentCollectionId(phase: MdbasePhase): string | null {
+export function currentCollectionId(phase: MdbasePhase): string | null {
   const locked = lockedPhase(phase);
   if (locked) return locked.collectionId;
   switch (phase.kind) {
@@ -306,22 +315,26 @@ export function collectionRows(
   copy: CollectionCopy = defaultCollectionCopy
 ): CollectionRow[] {
   const counts = new Map<string, number>();
-  for (const c of collections) counts.set(c.displayName.trim().toLocaleLowerCase(), (counts.get(c.displayName.trim().toLocaleLowerCase()) ?? 0) + 1);
+  const names = collections.map((collection) => {
+    const name = collection.displayName.trim().toLocaleLowerCase();
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+    return name;
+  });
   const roles = roleLabels(copy);
-  const rows = collections.map((c): CollectionRow => {
-    const availability = c.availability ?? { state: "available" as const };
-    const unavailable = availability.state === "unavailable";
+  const rows = collections.map((c, index): CollectionRow => {
+    const availability = c.availability;
+    const unavailable = availability?.state === "unavailable";
     const described = unavailable ? describeError(availability) : null;
     return {
       id: c.collectionId,
       name: c.displayName,
-      disambiguator: (counts.get(c.displayName.trim().toLocaleLowerCase()) ?? 0) > 1 ? fill(copy.idHint, { id: c.collectionId.slice(0, 8) }) : null,
+      disambiguator: counts.get(names[index]!)! > 1 ? fill(copy.idHint, { id: c.collectionId.slice(0, 8) }) : null,
       role: c.role,
       roleLabel: roles[c.role],
       private: (c as { readonly kind?: unknown }).kind === "private",
       current: c.collectionId === currentId,
       available: !unavailable,
-      status: availability.state === "opening" ? copy.rowOpening : described?.title ?? null,
+      status: availability?.state === "opening" ? copy.rowOpening : described?.title ?? null,
       statusDetail: described?.message ?? null,
       entry: c,
     };

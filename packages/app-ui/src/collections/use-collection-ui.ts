@@ -4,7 +4,7 @@ import { describeError } from "@mdbase-dev/sdk/describe";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 
 import { defaultCollectionCopy, fill, type CollectionCopy } from "./copy.js";
-import { actionNotice, collectionView, type CollectionNotice, type CollectionRow, type CollectionView, type ProblemControl } from "./model.js";
+import { actionNotice, collectionRows, currentCollectionId, viewWithCollectionRows, type CollectionNotice, type CollectionRow, type CollectionView, type ProblemControl } from "./model.js";
 import { planNeedsReview, unsyncedApi, type UnsyncedPlan, type UnsyncedResult, type UnsyncedTransferMap } from "./unsynced.js";
 
 /** The only app-specific input: what the app is called, and its mark. */
@@ -221,7 +221,9 @@ export function useCollectionUi(options: CollectionUiOptions): CollectionUi {
   const snapshot = useSyncExternalStore(mdbase.subscribe, mdbase.getSnapshot, mdbase.getSnapshot);
   const localeRevision = useLocaleRevision();
   const copy = useMemo(() => ({ ...defaultCollectionCopy, ...options.copy }), [options.copy, localeRevision]);
-  const view = useMemo(() => collectionView(snapshot, { appName: app.name, copy }), [snapshot, app.name, copy]);
+  const currentId = currentCollectionId(snapshot.phase);
+  const rows = useMemo(() => collectionRows(snapshot.collections, currentId, copy), [snapshot.collections, currentId, copy]);
+  const view = useMemo(() => viewWithCollectionRows(snapshot, app.name, copy, currentId, rows), [snapshot, app.name, copy, currentId, rows]);
   const [busy, setBusy] = useState<CollectionActionName | null>(null);
   const [error, setError] = useState<ActionError | null>(null);
   useEffect(() => {

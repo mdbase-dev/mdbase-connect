@@ -1,6 +1,6 @@
 import type { MdbaseSetupChange, MdbaseSetupPlan, MdbaseSetupPlanOptions } from "@mdbase-dev/sdk";
 import { describeError } from "@mdbase-dev/sdk/describe";
-import { useEffect, useRef, useState, useSyncExternalStore, type JSX } from "react";
+import { memo, useEffect, useId, useRef, useState, useSyncExternalStore, type JSX, type ReactNode } from "react";
 
 import { actionNotice, problemControl, type CollectionNotice } from "./model.js";
 import { ActionButton, NoticeBlock } from "./parts.js";
@@ -24,6 +24,39 @@ type State =
 
 /** Quiet re-plans after a transient refusal (about a minute in all). */
 const TRANSIENT_REPLANS = 15;
+
+const SetupLists = memo(function SetupLists({ plan, changesTitle, conflictsTitle, heading }: {
+  plan: MdbaseSetupPlan;
+  changesTitle: string;
+  conflictsTitle: string;
+  heading: "h2" | "h3";
+}): JSX.Element {
+  return <>
+    {plan.changes.length > 0 && <SetupList heading={heading} title={changesTitle}>
+      {groupSetupChanges(plan.changes).map((change) =>
+        <li key={change.key}>{change.count > 1 ? `${change.message} (×${change.count})` : change.message}</li>
+      )}
+    </SetupList>}
+    {plan.conflicts.length > 0 && <SetupList heading={heading} title={conflictsTitle}>
+      {plan.conflicts.map((conflict) => <li key={conflict.target}>
+        {conflict.message}
+        {conflict.target && <code className="mdbase-collections-setup-target">{conflict.target}</code>}
+      </li>)}
+    </SetupList>}
+  </>;
+});
+
+function SetupList({ heading: Heading, title, children }: {
+  heading: "h2" | "h3";
+  title: string;
+  children: ReactNode;
+}): JSX.Element {
+  const id = useId();
+  return <section className="mdbase-collections-setup-section">
+    <Heading id={id}>{title}</Heading>
+    <ul className="mdbase-collections-setup-list" tabIndex={0} aria-labelledby={id}>{children}</ul>
+  </section>;
+}
 
 interface PlanRequest {
   readonly options: MdbaseSetupPlanOptions;
@@ -133,7 +166,7 @@ export function SetupReview({ ui, layout = "panel" }: { readonly ui: CollectionU
   const nothing = plan.status === "current" || (plan.changes.length === 0 && plan.conflicts.length === 0);
   const adoptable = Object.keys(plan.adoptable).length > 0;
   const applicable = !refusal && plan.canApply;
-  const Heading = layout === "page" ? "h2" : "h3";
+  const heading = layout === "page" ? "h2" : "h3";
   // NoticeBlock shows a refusal's own control, except `set_up` (this is setup).
   const refusalActs = !!refusalNotice?.control && refusalNotice.control.kind !== "set_up";
   // Never leave the review without a way forward.
@@ -141,19 +174,7 @@ export function SetupReview({ ui, layout = "panel" }: { readonly ui: CollectionU
   return <div className="mdbase-collections-setup">
     {state.notice && <NoticeBlock notice={state.notice} ui={ui} variant="inline" />}
     {refusalNotice ? <NoticeBlock notice={refusalNotice} ui={ui} /> : <p className="mdbase-collections-setup-summary">{nothing ? ui.copy.setupNothing : plan.summary}</p>}
-    {plan.changes.length > 0 && <section className="mdbase-collections-setup-section">
-      <Heading>{ui.copy.setupChanges}</Heading>
-      <ul className="mdbase-collections-setup-list">{groupSetupChanges(plan.changes).map((change) => (
-        <li key={change.key}>{change.count > 1 ? `${change.message} (×${change.count})` : change.message}</li>
-      ))}</ul>
-    </section>}
-    {plan.conflicts.length > 0 && <section className="mdbase-collections-setup-section">
-      <Heading>{ui.copy.setupConflicts}</Heading>
-      <ul className="mdbase-collections-setup-list">{plan.conflicts.map((conflict) => <li key={conflict.target}>
-        {conflict.message}
-        {conflict.target && <code className="mdbase-collections-setup-target">{conflict.target}</code>}
-      </li>)}</ul>
-    </section>}
+    <SetupLists plan={plan} heading={heading} changesTitle={ui.copy.setupChanges} conflictsTitle={ui.copy.setupConflicts} />
     <div className="mdbase-collections-actions">
       {applicable && <ActionButton tone="primary" progress={applying ? ui.copy.setupApplying : null} onClick={() => apply(plan)}>
         {nothing ? ui.copy.setupContinue : ui.copy.setupApply}

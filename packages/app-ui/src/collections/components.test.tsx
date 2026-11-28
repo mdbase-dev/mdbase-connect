@@ -642,6 +642,25 @@ describe("switcher signed-out extra", () => {
 });
 
 describe("switcher keyboard", () => {
+  it("keeps arrow and End navigation inside an open collection row menu", () => {
+    const { entry } = fakeMdbase({ kind: "choosing", lastApproval: null });
+    render(<CollectionSwitcher mdbase={entry} app={app} allowDelete />);
+    act(() => button("Choose a collection").click());
+    const row = document.querySelector<HTMLElement>("[role=radio]")!;
+    key(row, "ArrowRight");
+    const more = document.activeElement as HTMLButtonElement;
+    expect(more.className).toBe("mdbase-collections-more");
+    act(() => more.click());
+    const items = [...document.querySelectorAll<HTMLElement>("[role=menuitem]")];
+    expect(document.activeElement).toBe(items[0]);
+    key(items[0]!, "ArrowDown");
+    expect(document.activeElement).toBe(items[1]);
+    key(items[1]!, "Home");
+    expect(document.activeElement).toBe(items[0]);
+    key(items[0]!, "End");
+    expect(document.activeElement).toBe(items[1]);
+  });
+
   it("opens on the current collection, moves with arrows, switches on Enter-click and closes on Escape", () => {
     const { mdbase, entry } = fakeMdbase({ kind: "ready", collectionId: B, collection: { collectionId: B, displayName: "Beta", role: "editor" }, connection: {} as never, rechecking: false, problem: null, unavailableTypes: [] },
       { status: "ready", selectedCollectionId: B });
