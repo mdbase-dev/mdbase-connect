@@ -55,8 +55,8 @@ export async function registryOffAppendCases({ base, token, transport, encode, d
     const deviceToken = `${claims.toString('hex')}.${sign(null, h('mdbase/v1/ls-token', claims), issuer).toString('hex')}`;
     const policy = (seq, prev, ops) => signed(map([[0, 1], [1, 2], [2, c], [3, seq], [4, prev],
       [6, sha(pk(transport)).subarray(0, 16)], [11, encode(map([[0, 1], [1, cert], [2, seq], [3, ops]]))]]), transport);
-    const entry = (seq, prev) => signed(map([[0, 1], [1, 1], [2, c], [3, seq], [4, prev], [5, 0],
-      [6, device], [7, seqId(seq)], [8, seqId(seq)], [11, Buffer.alloc(32, seq)]]), deviceKey);
+    const entry = (seq, prev, idem) => signed(map([[0, 1], [1, 1], [2, c], [3, seq], [4, prev], [5, 0],
+      [6, device], [7, seqId(seq)], [8, idem], [11, Buffer.alloc(32, seq)]]), deviceKey);
     async function call(method, params, isDevice, timeout = 10000) {
       if (!isDevice) return cp(method, params);
       const r = await fetch(`${base}/v1/rpc`, { method: 'POST', ...await request(method, params, deviceToken, deviceKey),
@@ -96,11 +96,16 @@ export async function registryOffAppendCases({ base, token, transport, encode, d
       [4, pk(deviceKey)], [5, Buffer.alloc(32, 7)], [6, Buffer.alloc(32, 8)]])]);
     ok(await call('append', map([[0, c], [1, 2], [2, chain(genesis)], [3, [enrol]]])));
     const log = { c, call, seamed, harness, until, seq: 3, prev: chain(enrol) };
-    // The next entry's append params; `commit` advances the head after success.
-    log.next = () => {
-      const item = entry(log.seq, log.prev);
-      return { params: map([[0, c], [1, log.seq], [2, log.prev], [3, [item]]]),
-        commit: () => { log.seq += 1; log.prev = chain(item); } };
+    // Build the next append; `commit` advances the fixture head after success.
+    log.next = (tokens = [seqId(log.seq)]) => {
+      let prev = log.prev;
+      const items = tokens.map((idem, index) => {
+        const item = entry(log.seq + index, prev, idem);
+        prev = chain(item);
+        return item;
+      });
+      return { params: map([[0, c], [1, log.seq], [2, log.prev], [3, items]]),
+        commit: () => { log.seq += items.length; log.prev = prev; } };
     };
     log.append = async timeout => {
       const n = log.next();
@@ -188,4 +193,17 @@ export async function registryOffAppendCases({ base, token, transport, encode, d
   assert.deepEqual(refusal(await d.call('append', d.next().params, true)), unknownFloor);
   assert.deepEqual(refusal(await d.call('set_quota', quota(d.c))), unknownFloor);
   console.log('PASS: Closing on a warm actor refuses its next publication');
+
+  const batch = await open('token-batch');
+  const freshTokens = () => Array.from({ length: 64 }, (_, i) => seqId(batch.seq + i));
+  const first = batch.next(freshTokens());
+  assert.equal(ok(await batch.call('append', first.params, true)).get(0), 0, 'all 64 new tokens append');
+  first.commit();
+  const replay = freshTokens();
+  replay[60] = seqId(51);
+  replay[63] = seqId(3);
+  const duplicate = ok(await batch.call('append', batch.next(replay).params, true));
+  assert.deepEqual([...duplicate], [[0, 2], [1, 60], [2, 51]], 'first duplicate by batch position');
+  assert.equal(ok(await batch.call('append', batch.next(freshTokens()).params, true)).get(0), 0, 'the duplicate did not advance the head');
+  console.log('PASS: a full append batch preserves token order, misses and the head on duplicate');
 }
