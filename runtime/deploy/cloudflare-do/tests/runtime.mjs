@@ -318,6 +318,8 @@ try {
   let store = nonceStore(nonce);
   assert.equal(store.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name = 'used_http_nonces_expiry'").get().n, 0);
   store.exec('CREATE INDEX used_http_nonces_expiry ON used_http_nonces (expires_at)');
+  // This actor also predates the sparse index used for control-only reads.
+  store.exec('DROP INDEX items_control_seq');
   const stale = store.prepare('INSERT INTO used_http_nonces (nonce, expires_at) VALUES (?, ?)');
   for (let i = 0; i < 3; i++) stale.run(Buffer.alloc(32, 0xe0 + i), Date.now() - 120000);
   store.close();
@@ -339,6 +341,8 @@ try {
   try {
     assert.equal(store.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name = 'used_http_nonces_expiry'").get().n, 0,
       'actor startup drops the old expiry index');
+    const plan = store.prepare('EXPLAIN QUERY PLAN SELECT seq FROM items WHERE seq > ? AND kind <> 1 ORDER BY seq').all(0);
+    assert.ok(plan.some(row => row.detail.startsWith('SEARCH items') && row.detail.includes('items_control_seq')), 'upgraded actor seeks control items by sequence');
     assert.equal(store.prepare('SELECT count(*) AS n FROM used_http_nonces WHERE nonce IN (?, ?, ?)')
       .get(...[0, 1, 2].map(i => Buffer.alloc(32, 0xe0 + i))).n, 0, 'expired nonces are pruned without the index');
     assert.equal(store.prepare('SELECT count(*) AS n FROM used_http_nonces WHERE nonce IN (?, ?)').get(nonce, freshNonce).n, 2,

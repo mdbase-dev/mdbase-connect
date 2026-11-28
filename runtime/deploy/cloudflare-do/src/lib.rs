@@ -252,6 +252,8 @@ const SCHEMA: &[&str] = &[
     "INSERT OR IGNORE INTO actor_route (k, id) SELECT 0, id FROM meta WHERE k = 0",
     "CREATE TABLE IF NOT EXISTS acl (device BLOB PRIMARY KEY, account BLOB NOT NULL, kind INTEGER NOT NULL, sign_pk BLOB NOT NULL, active INTEGER NOT NULL)",
     "CREATE TABLE IF NOT EXISTS items (seq INTEGER PRIMARY KEY, kind INTEGER NOT NULL, bytes BLOB NOT NULL, appended_at INTEGER NOT NULL)",
+    // Control-only readers seek past ordinary entries without indexing their payloads.
+    "CREATE INDEX IF NOT EXISTS items_control_seq ON items(seq) WHERE kind <> 1",
     "CREATE TABLE IF NOT EXISTS tokens (token BLOB PRIMARY KEY, seq INTEGER NOT NULL, expires_at INTEGER NOT NULL)",
     "CREATE TABLE IF NOT EXISTS snapshots (seq INTEGER PRIMARY KEY, manifest BLOB NOT NULL, author BLOB NOT NULL, created_at INTEGER NOT NULL, endorsed INTEGER NOT NULL)",
     "CREATE TABLE IF NOT EXISTS objects (address BLOB PRIMARY KEY, kind INTEGER NOT NULL, size INTEGER NOT NULL, checksum BLOB NOT NULL, committed INTEGER NOT NULL, created_at INTEGER NOT NULL)",
