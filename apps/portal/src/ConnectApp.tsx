@@ -67,7 +67,7 @@ import "@mdbase-dev/ui/feedback.css";
 import { Select } from "@mdbase-dev/ui/select";
 import { literal } from "./literal";
 import { usePortalCommands } from "./portal-commands";
-import { NativeStorageReads, useOverviewRefresh } from "./overview-refresh";
+import { announceCollectionDeletion, NativeStorageReads, useOverviewRefresh } from "./overview-refresh";
 
 type MemberRole = "viewer" | "editor";
 
@@ -118,7 +118,7 @@ function ConnectWorkspace({ onFeedbackContext }: { onFeedbackContext(view: Conne
   const [busy, setBusy] = useState<ReadonlySet<string>>(() => new Set());
   const busyRef = useRef(new Set<string>());
   const refreshGenerationRef = useRef(0);
-  const refreshInFlightRef = useRef<{ promise: Promise<void>; signal: AbortSignal; nativeStorage: boolean } | null>(null);
+  const refreshInFlightRef = useRef<{ promise: Promise<void>; signal: AbortSignal; nativeStorage: boolean; mutationRevision: number } | null>(null);
   const nativeStorageRef = useRef(new NativeStorageReads());
   const mutationRevisionRef = useRef(0);
   const optimisticRef = useRef(new Map<string, OptimisticAction>());
@@ -148,14 +148,14 @@ function ConnectWorkspace({ onFeedbackContext }: { onFeedbackContext(view: Conne
   const refresh = useCallback((signal = lifecycleRef.current?.signal, animate = false, storageAgeMs?: number): Promise<void> => {
     if (accountDeleted || !signal || signal.aborted) return Promise.resolve();
     const nativeStorage = nativeStorageRef.current.due(storageAgeMs);
+    const mutationRevision = mutationRevisionRef.current;
     const pending = refreshInFlightRef.current;
     if (pending && !pending.signal.aborted) {
-      if (pending.nativeStorage || !nativeStorage) return pending.promise;
+      if (pending.mutationRevision === mutationRevision && (pending.nativeStorage || !nativeStorage)) return pending.promise;
       return pending.promise.then(() => refresh(signal, animate, storageAgeMs));
     }
     setRefreshing(true);
     const generation = ++refreshGenerationRef.current;
-    const mutationRevision = mutationRevisionRef.current;
     const isCurrent = () => !signal.aborted && !lifecycleRef.current?.signal.aborted
       && generation === refreshGenerationRef.current && mutationRevision === mutationRevisionRef.current;
     const failed = (reason: unknown) => {
@@ -201,7 +201,7 @@ function ConnectWorkspace({ onFeedbackContext }: { onFeedbackContext(view: Conne
         });
       }
     })().catch(failed);
-    refreshInFlightRef.current = { promise: request, signal, nativeStorage };
+    refreshInFlightRef.current = { promise: request, signal, nativeStorage, mutationRevision };
     const settled = () => {
       if (refreshInFlightRef.current?.promise === request) {
         refreshInFlightRef.current = null;
@@ -212,13 +212,12 @@ function ConnectWorkspace({ onFeedbackContext }: { onFeedbackContext(view: Conne
     return request;
   }, [accountDeleted]);
 
-  useOverviewRefresh(refresh, view);
-
-  function refreshAfterMutation(animate = false): Promise<void> {
+  const refreshAfterMutation = useCallback((animate = false): Promise<void> => {
     mutationRevisionRef.current++;
-    const lifecycle = lifecycleRef.current?.signal;
-    return (refreshInFlightRef.current?.promise ?? Promise.resolve()).then(() => refresh(lifecycle, animate));
-  }
+    return refresh(undefined, animate);
+  }, [refresh]);
+
+  useOverviewRefresh(refresh, refreshAfterMutation, view);
 
   useEffect(() => {
     const update = () => setView(viewFromPath());
@@ -978,6 +977,7 @@ function DeleteCollectionDialog({ open, error, collection, busy, returnFocusRef,
       async options => {
         if (native) await management.deleteNativeCollection(collection.id, target.name, options);
         else await management.deleteHostedCollection(collection.id, options);
+        announceCollectionDeletion();
       },
       false,
       undefined,

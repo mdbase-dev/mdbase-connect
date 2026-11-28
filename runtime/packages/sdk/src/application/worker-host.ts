@@ -429,7 +429,11 @@ export class ApplicationWorkerHost {
       const frame=event.data;
       if(Array.isArray(frame)&&frame.length===5&&frame[0]===APPLICATION_WORKER_PROTOCOL&&frame[1]===client.binding&&frame[2]==="nativeAuthorizationReply"){
         const reply=nativeAuthorizationReply(frame[4]),slot=this.nativeWait;
+        if(!Number.isInteger(frame[3])||frame[3]<1||frame[3]>client.lastId||reply.rpc<1)throw new ApplicationWorkerError("application_worker_binding");
         if(!slot){if(reply.rpc>this.nativeRpc)throw new ApplicationWorkerError("application_worker_binding");return;}
+        // A cancelled approval can reply after the next tab or request has
+        // started waiting. RPCs are never reused, so it cannot settle this wait.
+        if(reply.rpc<slot.rpc)return;
         if(slot.client!==client||slot.id!==frame[3]||slot.rpc!==reply.rpc)throw new ApplicationWorkerError("application_worker_binding");
         this.nativeWait=null;
         if(reply.ok)slot.resolve(reply.value!);else slot.reject(new ApplicationWorkerError("application_worker_unavailable"));

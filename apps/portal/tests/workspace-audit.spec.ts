@@ -1,26 +1,201 @@
 import { createRequire } from "node:module";
+import type { Page } from "@playwright/test";
 import { expect, openScenario, test } from "./review/fixture";
 import { clock, scenarios } from "./review/scenarios.mjs";
 
 // Use the workspace's existing axe installation for browser checks.
 const { AxeBuilder } = createRequire(new URL("../../editor/package.json", import.meta.url))("@axe-core/playwright");
+test.describe.configure({ mode: "parallel" });
+
+async function auditPage(page: Page, state: string, width: number) {
+  await page.evaluate(() => new Promise<void>(resolve => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  }));
+  const audit = await new AxeBuilder({ page }).analyze();
+  expect.soft(audit.violations.map(rule => ({ id: rule.id, nodes: rule.nodes.map(node => ({ target: node.target, summary: node.failureSummary })) })), state).toEqual([]);
+  // Axe's text checks do not cover placeholder pseudo-elements or control borders.
+  const controlContrast = await page.evaluate(() => {
+    const ctx = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!;
+    const paint = (color: string) => { ctx.fillStyle = color; ctx.fillRect(0, 0, 1, 1); };
+    const luminance = () => {
+      const channels = ctx.getImageData(0, 0, 1, 1).data.slice(0, 3);
+      const linear = Array.from(channels, channel => {
+        const value = channel / 255;
+        return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+    };
+    const contrast = (foreground: number, background: number) =>
+      (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05);
+    const results: { control: string; feature: string; ratio: number }[] = [];
+    const modal = document.querySelector("dialog:modal");
+    // Language selectors use a visible value and chevron in the borderless footer.
+    const bordered = ".mdbase-field, .mdbase-select:not(.theme-select), .mdbase-checkbox, .mdbase-switch";
+    const selector = `${bordered}, input:placeholder-shown, textarea:placeholder-shown`;
+    for (const control of (modal ?? document).querySelectorAll<HTMLElement>(selector)) {
+      if (!control.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) || control.matches(":disabled, [aria-disabled=true]")) continue;
+      const layers: string[] = [];
+      for (let node = control.parentElement; node; node = node.parentElement) layers.unshift(getComputedStyle(node).backgroundColor);
+      const paintBackdrop = () => {
+        paint(getComputedStyle(document.documentElement).colorScheme === "dark" ? "#000" : "#fff");
+        layers.forEach(paint);
+      };
+      const style = getComputedStyle(control);
+      const record = (feature: string, ratio: number, minimum: number) => {
+        if (ratio < minimum) results.push({ control: control.getAttribute("aria-label") ?? control.className, feature, ratio });
+      };
+      if (control.matches(bordered)) {
+        paintBackdrop();
+        const adjacent = luminance();
+        paint(style.backgroundColor);
+        paint(style.borderTopColor);
+        record("border", contrast(luminance(), adjacent), 3);
+      }
+      if (control.matches(":placeholder-shown")) {
+        paintBackdrop();
+        paint(style.backgroundColor);
+        const background = luminance();
+        const placeholder = getComputedStyle(control, "::placeholder");
+        ctx.globalAlpha = Number(placeholder.opacity);
+        paint(placeholder.color);
+        ctx.globalAlpha = 1;
+        record("placeholder", contrast(luminance(), background), 4.5);
+      }
+    }
+    return results;
+  });
+  expect.soft(controlContrast, `${state} control contrast`).toEqual([]);
+  expect.soft(await page.evaluate(() => document.documentElement.scrollWidth), state).toBeLessThanOrEqual(width);
+}
+
+const managementStates = ["heavy-account", "applications", "computers", "account-sessions", "collection-access", "authorization-review"];
+
+async function auditDialogs(page: Page, width: number) {
+  const dialog = page.getByRole("dialog");
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const auditDialog = async (name: string) => {
+    await expect(page.getByRole("dialog", { name, exact: true })).toBeVisible();
+    await auditPage(page, name, width);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+  };
+  const menuAction = async (trigger: string, action: string, name: string) => {
+    await button(trigger).click();
+    await auditPage(page, trigger, width);
+    await page.getByRole("menuitem", { name: action, exact: true }).click();
+    await auditDialog(name);
+  };
+
+  await openScenario(page, "typical-account");
+  if (width === 360) {
+    await button("Open menu").click();
+    await auditDialog("Navigation");
+  }
+  await page.keyboard.press("Control+k");
+  await auditDialog("Commands");
+  await page.keyboard.press("?");
+  await auditDialog("Keyboard shortcuts");
+  await page.keyboard.press("c");
+  await auditDialog("Add collection");
+  await page.keyboard.press("c");
+  await dialog.getByRole("button", { name: /^New collection/ }).click();
+  await dialog.getByRole("textbox").focus();
+  await page.keyboard.press("Tab");
+  await expect(dialog.getByRole("alert")).toBeVisible();
+  await auditDialog("Add collection");
+  await page.keyboard.press("c");
+  await dialog.getByRole("button", { name: /^A folder on this computer/ }).click();
+  await auditDialog("Add collection");
+
+  await openScenario(page, "collection-storage");
+  await menuAction("Actions for Shared research library", "Rename", "Rename Shared research library");
+  await button("Actions for Shared research library").click();
+  await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
+  await dialog.getByRole("textbox").fill("Shared research library");
+  await auditDialog("Delete Shared research library?");
+  await button("Disconnect").click();
+  await auditDialog("Disconnect Studio Markdown folder?");
+
+  await openScenario(page, "new-cloud-copy");
+  await page.route("**/v1/next/collections/native-cloud/mode", route => route.fulfill({ json: {
+    collection_id: "native-cloud", current_mode: "cloud_copy", execution_available: true,
+    change: { request_id: "mode-change", source_mode: "cloud_copy", target_mode: "private", phase: "finishing" }
+  } }));
+  await page.goto("/storage?collection=native-cloud");
+  await button("Stop this switch").click();
+  await auditDialog("Stop this switch to Private?");
+
+  await openScenario(page, "collection-invitation");
+  await button("Remove").first().click();
+  await auditDialog("Remove Sam Okafor from Shared research library?");
+  await button("Cancel").click();
+  await auditDialog("Cancel this collection invitation?");
+  await button("Invite person").click();
+  await expect(page.getByRole("textbox", { name: "Email address" })).toBeVisible();
+  await auditPage(page, "collection invitation form", width);
+
+  await openScenario(page, "app-installations");
+  const app = page.locator('[data-command="app:app-0"]');
+  await app.locator(":scope > summary").press("Enter");
+  await expect(button("Remove installation")).toBeVisible();
+  await auditPage(page, "expanded installation details", width);
+  await button("Remove installation").click();
+  await auditDialog("Remove installation asknotes of TaskNotes?");
+  await button("Revoke collection access").click();
+  await auditDialog("Revoke TaskNotes access to Field research?");
+  await app.locator(".connect-grant > summary").first().press("Enter");
+  await app.getByRole("button", { name: "Revoke", exact: true }).first().click();
+  await auditDialog("Revoke access to Coastal restoration?");
+  await button("Revoke app").click();
+  await auditDialog("Revoke TaskNotes?");
+
+  await openScenario(page, "computers");
+  await menuAction("Actions for Studio MacBook", "Rename", "Rename Studio MacBook");
+  await button("Actions for Studio MacBook").click();
+  await page.getByRole("menuitem", { name: "Revoke", exact: true }).click();
+  await auditDialog("Revoke Studio MacBook?");
+
+  await openScenario(page, "account-sessions");
+  for (const [action, name] of [
+    [button("Sign out other sessions"), "Sign out other sessions?"],
+    [page.locator("[data-list-item]").filter({ hasText: "Travel Safari" }).getByRole("button", { name: "Sign out", exact: true }), "Sign out Travel Safari?"],
+    [button("Sign out of this browser"), "Sign out of this browser?"],
+    [button("Delete account…"), "Delete account"],
+  ] as const) {
+    await expect(action).toBeVisible();
+    await action.click();
+    await auditDialog(name);
+  }
+}
 
 for (const width of [360, 768, 1280]) {
   for (const colorScheme of ["light", "dark"] as const) {
-    test(`management and consent pass axe at ${width}px in ${colorScheme}`, async ({ page }) => {
-      test.setTimeout(90_000);
+    test(`Portal routes pass axe at ${width}px in ${colorScheme}`, async ({ page }) => {
+      test.setTimeout(180_000);
       await page.setViewportSize({ width, height: 812 });
       await page.emulateMedia({ colorScheme });
-      for (const scenario of ["heavy-account", "applications", "computers", "account-sessions", "collection-access", "authorization-review"]) {
+      for (const scenario of width === 768 ? managementStates : scenarios.map(({ name }) => name)) {
         await openScenario(page, scenario);
+        await expect(page.locator("html")).toHaveCSS("color-scheme", colorScheme);
+        await auditPage(page, scenario, width);
         if (scenario === "applications") {
           await page.locator(".connect-application > summary").first().press("Enter");
           await expect(page.getByRole("button", { name: "Revoke app" })).toBeVisible();
+          await auditPage(page, "expanded app access", width);
         }
-        const audit = await new AxeBuilder({ page }).analyze();
-        expect(audit.violations.map(rule => ({ id: rule.id, nodes: rule.nodes.map(node => ({ target: node.target, summary: node.failureSummary })) })), scenario).toEqual([]);
-        expect(await page.evaluate(() => document.documentElement.scrollWidth), scenario).toBeLessThanOrEqual(width);
+        if (scenario === "feedback") {
+          const dialog = page.getByRole("dialog");
+          await dialog.getByText("What gets sent", { exact: true }).click();
+          await dialog.getByRole("textbox").first().fill("Collection picker feedback");
+          await auditPage(page, "expanded feedback details", width);
+        }
       }
+    });
+    if (width !== 768) test(`Portal dialogs pass axe at ${width}px in ${colorScheme}`, async ({ page }) => {
+      test.setTimeout(120_000);
+      await page.setViewportSize({ width, height: 812 });
+      await page.emulateMedia({ colorScheme });
+      await auditDialogs(page, width);
     });
   }
 }
@@ -51,6 +226,45 @@ test("clearing a filter from its empty state returns keyboard focus to search", 
   await expect(filter).toBeFocused();
   await expect(filter).toHaveValue("");
   await expect(page.locator(".connect-collections-list [data-list-item]")).toHaveCount(66);
+});
+
+test("an open Apps view updates after another tab deletes a collection during a refresh", async ({ page, context }) => {
+  await openScenario(page, "applications");
+  const deletingTab = await context.newPage();
+  await deletingTab.goto("/storage?collection=hosted-0");
+  const reader = page.locator('[data-command="app:app-1"]');
+  const summary = reader.locator(":scope > summary");
+  await expect(summary).toContainText("2 collections");
+  await summary.press("Enter");
+  await expect(reader.getByRole("button", { name: "Revoke app" })).toBeVisible();
+
+  const { promise: hold, resolve: release } = Promise.withResolvers<void>();
+  const { promise: captured, resolve: capture } = Promise.withResolvers<void>();
+  let reads = 0;
+  await page.route(url => url.pathname === "/v1/me", async route => {
+    if (++reads !== 1) return route.continue();
+    const oldOverview = await route.fetch();
+    capture();
+    await hold;
+    await route.fulfill({ response: oldOverview });
+  });
+  try {
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await captured;
+    await expect(page.locator("main")).toHaveAttribute("aria-busy", "true");
+    await deletingTab.getByRole("button", { name: "Actions for Shared research library" }).click();
+    await deletingTab.getByRole("menuitem", { name: "Delete", exact: true }).click();
+    const dialog = deletingTab.getByRole("dialog", { name: "Delete Shared research library?" });
+    await dialog.getByRole("textbox").fill("Shared research library");
+    await dialog.getByRole("button", { name: "Delete permanently" }).click();
+    await expect(dialog).toHaveCount(0);
+    expect(reads).toBe(1);
+  } finally {
+    release();
+  }
+  await expect(summary.getByText("1 collection", { exact: true })).toBeVisible({ timeout: 3_000 });
+  await expect(reader.getByRole("button", { name: "Revoke app" })).toBeVisible();
+  expect(reads).toBe(2);
 });
 
 test("mounts permission and installation controls only after their app is expanded", async ({ page }) => {
