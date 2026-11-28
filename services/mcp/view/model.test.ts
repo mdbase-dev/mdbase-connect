@@ -66,6 +66,22 @@ describe("what a tool result shows", () => {
     expect(shown.cursor).toBeUndefined();
   });
 
+  it("keeps each row's selected cells independent, including unusual field names and null fallbacks", () => {
+    const first = {
+      path: "one.md", values: { ["__proto__"]: "own value", score: 0, status: null },
+      frontmatter: { score: 4, status: "open", hidden: true },
+    };
+    const second = { path: "two.md", values: { ["__proto__"]: "second", score: false } };
+    const shown = shownResult({ structuredContent: { results: [first, second], meta: {} } }, {
+      select: ["__proto__", "score", "status", "missing", "score"],
+    }) as Records;
+    expect(shown.rows.map((row) => row.cells)).toStrictEqual([
+      { ["__proto__"]: "own value", score: 0, status: "open", missing: undefined },
+      { ["__proto__"]: "second", score: false, status: undefined, missing: undefined },
+    ]);
+    expect(Object.getPrototypeOf(shown.rows[0]!.cells)).toBe(Object.prototype);
+  });
+
   it("shows grouped results that carry no records as their groups", () => {
     expect(shownResult({
       structuredContent: { results: [], meta: { has_more: false, groups: [{ values: { status: "open" }, count: 3, summaries: { hours: 5 } }] } }
