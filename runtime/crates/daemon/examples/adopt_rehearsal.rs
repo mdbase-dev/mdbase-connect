@@ -3,15 +3,18 @@
 //! can kill -9 the adopter at any point and check that a rerun converges.
 //!
 //! ```text
-//! logsvc --listen 127.0.0.1:7741 --testkit-cp conformance --insecure-test-keys &
+//! mdbn-log-server --listen 127.0.0.1:7741 --testkit-cp conformance --insecure-test-keys &
 //! export MDBASE_ENV=test MDBASE_SECRET_BACKEND=insecure-test-file
 //! adopt_rehearsal setup  --log http://127.0.0.1:7741 --dir <run> --docs 3000 [--cloud]
+//! adopt_rehearsal read   --dir <run>   # time the inventory and bucket read passes
 //! adopt_rehearsal adopt  --dir <run> [--exit-when-done]   # kill -9 it, run again
 //! adopt_rehearsal verify --dir <run>
 //! ```
 //!
 //! Secrets live in the insecure test file store under `<run>`; the example refuses
-//! to run without both test variables (never the OS keychain).
+//! to use the OS keychain. For optimized measurements, build the example with
+//! `--release --config 'profile.release.package.mdbn-daemon.debug-assertions=true'`
+//! so its test secret backend is available.
 #![allow(clippy::disallowed_methods, clippy::disallowed_types)]
 
 use std::collections::BTreeMap;
@@ -93,6 +96,40 @@ async fn main() {
                 mdbn_wire::common::B16(p.collection).to_uuid_string(),
                 before.len(),
                 p.private
+            );
+        }
+        "read" => {
+            use mdbn_daemon::adopt::FolderSource;
+            use mdbn_platform_native::{NativePlatform, OpenOptions};
+            use mdbn_replica::AdoptSource;
+            use mdbn_replica::replica::gen0::{Gen0Writer, bucket_bits};
+            use mdbn_wire::common::B16;
+            let p = plan(&dir);
+            let platform = NativePlatform::open(dir.join("a"), &OpenOptions::default()).unwrap();
+            let mut source = FolderSource::new(std::rc::Rc::new(platform), Default::default());
+            let start = Instant::now();
+            let mut read = |path: &str| source.read(path).unwrap().expect("seeded Markdown file");
+            let bytes = p
+                .records
+                .iter()
+                .map(|(_, path)| read(path).len() as u64)
+                .sum();
+            let inventory_ms = ms(start);
+            let writer = Gen0Writer::new(B16(p.collection), bucket_bits(bytes), false, false);
+            let mut records = p.adopt().records;
+            records.sort_unstable_by_key(|(id, _)| (writer.bucket_of(id), *id));
+            let start = Instant::now();
+            let mut max_capacity = 0u64;
+            for bucket in records.chunk_by(|a, b| writer.bucket_of(&a.0) == writer.bucket_of(&b.0))
+            {
+                let docs: Vec<_> = bucket.iter().map(|(_, path)| read(path)).collect();
+                let capacity = docs.iter().map(|doc| doc.capacity() as u64).sum();
+                max_capacity = max_capacity.max(capacity);
+            }
+            println!(
+                "READ inventory_ms={inventory_ms} buckets_ms={} records={} bytes={bytes} max_bucket_capacity={max_capacity}",
+                ms(start),
+                p.records.len()
             );
         }
         "adopt" => {
@@ -198,6 +235,6 @@ async fn main() {
             assert_eq!((st.holds, st.unresolved), (0, 0));
             rt.stop().await;
         }
-        _ => panic!("usage: adopt_rehearsal setup|adopt|verify --dir <run> ..."),
+        _ => panic!("usage: adopt_rehearsal setup|read|adopt|verify --dir <run> ..."),
     }
 }
