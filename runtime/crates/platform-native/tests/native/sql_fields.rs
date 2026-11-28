@@ -922,6 +922,88 @@ fn coverage_publication_and_real_sql_failure_are_not_fake_ready_or_ack() {
     );
 }
 
+#[test]
+fn later_projection_row_constraint_rolls_back_the_store_batch() {
+    for deferred in [false, true] {
+        let (mut store, index, _, _, refs) = open(
+            &format!("query_index_late_constraint_{deferred}"),
+            vec![],
+            &["priority"],
+        );
+        // Both projected rows have the same sort key. The first insert succeeds
+        // and the second hits this index in the same multi-row statement.
+        index
+            .borrow_mut()
+            .run(&Batch {
+                mode: BatchMode::Transaction,
+                stmts: vec![Stmt::new(
+                    "CREATE UNIQUE INDEX unique_sort ON st_field(sort)",
+                    vec![],
+                )],
+            })
+            .unwrap();
+        if deferred {
+            assert!(index.borrow_mut().inner.defer_sync(true).unwrap());
+        }
+        store
+            .commit(Tx {
+                meta: vec![("prior".into(), Some(vec![1]))],
+                ..Tx::default()
+            })
+            .unwrap();
+        let rows = vec![row(1, "priority: 10"), row(2, "priority: 10")];
+        let c = catalog();
+        let projected = rows
+            .iter()
+            .map(|r| project_record_query_index_row(&c, r, &refs, 8192).unwrap())
+            .collect();
+        let captured = CapturedSql::default();
+        index.borrow_mut().captured = Some(captured.clone());
+        let err = store
+            .commit(Tx {
+                records_put: rows,
+                query_index: Some(QueryIndexTx {
+                    generation: [7; 32],
+                    replace_specs: None,
+                    rows: projected,
+                    publish_at: None,
+                    completes_backfill: false,
+                }),
+                ..Tx::default()
+            })
+            .unwrap_err();
+        assert!(
+            matches!(&err, StoreError::Io(detail) if detail.contains("UNIQUE constraint failed: st_field.sort")),
+            "{err:?}"
+        );
+        assert_eq!(
+            captured
+                .borrow()
+                .iter()
+                .filter(|(sql, _)| sql.contains("INTO st_field("))
+                .count(),
+            1,
+            "both field rows must share the failing statement"
+        );
+        if deferred {
+            assert!(index.borrow_mut().inner.defer_sync(false).unwrap());
+        }
+        assert_eq!(store.meta("prior").unwrap(), Some(vec![1]));
+        assert_eq!(store.record_count().unwrap(), 0);
+        let counts = index
+            .borrow_mut()
+            .run(&Batch {
+                mode: BatchMode::Autocommit,
+                stmts: vec![Stmt::new(
+                    "SELECT (SELECT count(*) FROM st_qrecord), (SELECT count(*) FROM st_field)",
+                    vec![],
+                )],
+            })
+            .unwrap();
+        assert_eq!(counts[0].values, vec![SqlValue::Integer(0); 2]);
+    }
+}
+
 /// A local edit under a ready index verifies only the records it touches:
 /// before, every commit re-proved coverage with whole-table counts and joins
 /// (75 ms of an 85 ms edit at 3k notes, perf baseline 2026-10-08). Coverage

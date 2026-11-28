@@ -313,7 +313,14 @@ fn code_span_len(line: &str, at: usize) -> usize {
 /// are skipped (spec 08).
 pub fn parse_body(body: &str) -> Vec<Link> {
     let mut out = Vec::new();
-    for_each_text_line(body, |line, offset| scan_line(line, offset, &mut out));
+    // Neither link syntax can start beyond the last opening bracket. Finish
+    // its line so a target or closing delimiter on that line stays visible.
+    if let Some(last) = body.rfind('[') {
+        let end = body[last..].find('\n').map_or(body.len(), |n| last + n + 1);
+        for_each_text_line(&body[..end], |line, offset| {
+            scan_line(line, offset, &mut out)
+        });
+    }
     out
 }
 

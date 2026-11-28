@@ -252,8 +252,7 @@ fn record_params(r: &RecordRow) -> StoreResult<[SqlValue; 4]> {
 fn record_stmts(tx: &Tx, out: &mut Vec<Stmt>, projections: bool) -> StoreResult<()> {
     use crate::sql_fields::{delete_ids, insert_rows};
     let mut latest = std::collections::BTreeMap::new();
-    let deleted: Vec<_> = tx.records_del.iter().map(|id| id.0.as_slice()).collect();
-    delete_ids(&["st_rec"], &deleted, out);
+    delete_ids(&["st_rec"], &tx.records_del, out);
     for chunk in tx
         .records_put
         .chunks(crate::index_codec::CodecLimits::HOSTED.max_parameters / 4)
@@ -269,8 +268,8 @@ fn record_stmts(tx: &Tx, out: &mut Vec<Stmt>, projections: bool) -> StoreResult<
             out,
         );
     }
-    let mut touched = deleted;
-    touched.extend(latest.keys().map(|id| id.0.as_slice()));
+    let mut touched = tx.records_del.clone();
+    touched.extend(latest.keys().copied());
     delete_ids(&["st_link", "st_uniq"], &touched, out);
     if projections {
         crate::sql_fields::delete_rows(&touched, out);

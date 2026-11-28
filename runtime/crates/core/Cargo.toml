@@ -19,6 +19,10 @@ regex-lite.workspace = true
 # Decode the embedded, pinned tzdb. Pure Rust; same features as replica/sim.
 miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
 
+# The scalar round loop avoids emulating the vector-shaped software rounds on WASM.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+sha2 = { version = "0.10", default-features = false, features = ["force-soft-compact"] }
+
 [lints]
 workspace = true
 
