@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { test as base, type Page } from "@playwright/test";
 // Sibling Portal specs must share this runner instance under hoistingLimits.
@@ -34,32 +33,19 @@ export const googleFixture = `window.google = { accounts: { id: {
   }
 } } };`;
 
-// Shared by auth acceptance and visual tests. Each parallel slot has its own
-// portal; retries reuse that slot, rather than racing for a hard-coded port.
+// Each worker starts its own preview. The OS picks the port so a replacement
+// worker can start while the previous worker is still shutting down.
 export const test = base.extend<{}, { authPortal: string }>({
-  authPortal: [async ({}, use, workerInfo) => {
-    const port = Number(process.env.MDBASE_EDITOR_E2E_PORT ?? 42_873) + 1 + workerInfo.parallelIndex;
-    const origin = `http://127.0.0.1:${port}`;
-    const portal = spawn(process.execPath, [
-      fileURLToPath(new URL("../../portal/node_modules/vite/bin/vite.js", import.meta.url)),
-      "preview", "--host", "127.0.0.1", "--port", String(port), "--strictPort"
-    ], { cwd: fileURLToPath(new URL("../../portal", import.meta.url)), stdio: ["ignore", "ignore", "inherit"] });
+  authPortal: [async ({}, use) => {
+    const root = fileURLToPath(new URL("../../portal", import.meta.url));
+    const { preview } = await import("../../portal/node_modules/vite/dist/node/index.js");
+    const portal = await preview({ root, preview: { host: "127.0.0.1", port: 0 } });
     try {
-      let ready = false;
-      for (let attempt = 0; attempt < 100; attempt++) {
-        if (portal.exitCode !== null) throw new Error(`Local auth portal exited before becoming ready (exit ${portal.exitCode}).`);
-        try { ready = (await fetch(origin)).ok; } catch { /* wait for Vite */ }
-        if (ready) break;
-        await new Promise((resolve) => setTimeout(resolve, 100));
-      }
-      if (!ready) throw new Error("Local auth portal did not become ready.");
-      await use(origin);
+      const address = portal.httpServer.address();
+      if (!address || typeof address === "string") throw new Error("Local auth portal did not bind a TCP port.");
+      await use(`http://127.0.0.1:${address.port}`);
     } finally {
-      if (portal.exitCode === null) {
-        const stopped = new Promise((resolve) => portal.once("exit", resolve));
-        portal.kill("SIGTERM");
-        await stopped;
-      }
+      await portal.close();
     }
   }, { scope: "worker" }]
 });

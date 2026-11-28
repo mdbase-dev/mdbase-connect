@@ -1264,13 +1264,14 @@ describe("ConnectApp", () => {
       expect(calls("/v1/ui-configuration")).toBe(1);
     });
 
-    it("uses one overview read when a visibility refresh settles before the paired focus event", async () => {
+    it.each(["visibilitychange", "focus"] as const)("uses one overview read after %s and its paired event", async first => {
       render(<ConnectApp />);
       await settle();
-      fireEvent(document, new Event("visibilitychange"));
-      await settle();
-      fireEvent(window, new Event("focus"));
-      await settle();
+      const events = first === "focus" ? ["focus", "visibilitychange"] : ["visibilitychange", "focus"];
+      for (const event of events) {
+        fireEvent(event === "focus" ? window : document, new Event(event));
+        await settle();
+      }
       expect(overviewReads()).toEqual(["", omitted]);
     });
 
@@ -1419,7 +1420,7 @@ describe("ConnectApp", () => {
     const older = structuredClone(overview);
     let resolveOlder: ((response: Response) => void) | undefined;
     let overviewCall = 0;
-    vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
     vi.mocked(fetch).mockImplementation(async (input) => {
       const path = new URL(String(input)).pathname;
       if (path === "/v1/account/sessions") return Response.json({ sessions: [] });
@@ -1442,6 +1443,9 @@ describe("ConnectApp", () => {
     await act(async () => resolveOlder?.(Response.json(older)));
     expect(await screen.findByRole("heading", { name: "Garden notes" })).toBeInTheDocument();
 
+    visibility.mockReturnValue("hidden");
+    fireEvent(document, new Event("visibilitychange"));
+    visibility.mockReturnValue("visible");
     fireEvent(document, new Event("visibilitychange"));
     expect(await screen.findByRole("heading", { name: "Newest collection" })).toBeInTheDocument();
     expect(overviewCall).toBe(2);

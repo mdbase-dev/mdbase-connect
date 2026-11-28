@@ -119,7 +119,7 @@ export function reviewServer({ editorUrl = process.env.REVIEW_EDITOR_URL ?? "htt
         if (path === "/v1/account/sessions" && method === "GET") return send({ sessions: state.sessions });
         if (path === "/v1/account/sessions/revoke-others" && method === "POST") { state.sessions = state.sessions.filter(session => session.current); return send({ ok: true }); }
         if (path.startsWith("/v1/account/sessions/") && method === "DELETE") { state.sessions = state.sessions.filter(session => session.id !== path.split("/").at(-1)); return send({ ok: true }); }
-        if (path === "/v1/account" && method === "GET") return send({ ...account(data), authentication: state.account.authentication, email_preferences: state.account.email_preferences });
+        if (path === "/v1/account" && method === "GET") return send({ ...account(data), backend: state.account.backend, authentication: state.account.authentication, email_preferences: state.account.email_preferences });
         if (path === "/v1/account/email-preferences" && method === "PATCH") { Object.assign(state.account.email_preferences, body); return send({ email_preferences: state.account.email_preferences }); }
         if (path === "/v1/account/password" && method === "PATCH") {
           state.account.authentication.password.configured = true;

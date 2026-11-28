@@ -30,6 +30,7 @@ pub const SCHEMA_VERSION: u32 = 1;
 /// Larger files are left to ordinary ingest after the base (the replica's own
 /// record-size admission is far below this).
 const MAX_READ: u32 = 16 * 1024 * 1024;
+const FIRST_READ: u32 = 16 * 1024;
 
 /// The mode adopt creates the log in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -155,17 +156,26 @@ impl<P: FilePlatform> AdoptSource for FolderSource<P> {
         if rel.is_root() {
             return Ok(None);
         }
-        // One bounded read of the opened regular file: a file larger than the
-        // cap is refused by what was read, not by an earlier stat.
-        match now(self.platform.read_range(&rel, 0, MAX_READ + 1)) {
-            Ok(b) if b.len() as u64 <= u64::from(MAX_READ) => Ok(String::from_utf8(b).ok()),
-            Ok(_) => Ok(None),
-            Err(e) if e.kind == FsErrorKind::Other || e.kind == FsErrorKind::Busy => {
-                Err(format!("read: {:?}", e.kind))
+        // A range reader can reserve the entire requested length. Start small;
+        // a short read proves EOF on that one confined file handle. Each retry
+        // rereads from zero so replacements cannot splice two files together.
+        // 16 KiB, 256 KiB, 4 MiB, then the admission limit plus its EOF probe.
+        let mut limit = FIRST_READ;
+        loop {
+            match now(self.platform.read_range(&rel, 0, limit)) {
+                Ok(mut bytes) if bytes.len() < limit as usize => {
+                    // The sealer retains a bucket of documents at once.
+                    bytes.shrink_to_fit();
+                    return Ok(String::from_utf8(bytes).ok());
+                }
+                Ok(_) if limit < MAX_READ + 1 => limit = (limit * 16).min(MAX_READ + 1),
+                Ok(_) => return Ok(None),
+                Err(e) if e.kind == FsErrorKind::Other || e.kind == FsErrorKind::Busy => {
+                    return Err(format!("read: {:?}", e.kind));
+                }
+                // Gone, a link or unreadable: left to ordinary ingest after the base.
+                Err(_) => return Ok(None),
             }
-            // Gone, not a regular file, a link, or not ours to read: left to
-            // ordinary ingest after the base.
-            Err(_) => Ok(None),
         }
     }
 }
@@ -219,6 +229,33 @@ mod tests {
         assert_eq!(s.read("gone.md").unwrap(), None);
         assert_eq!(s.read("n").unwrap(), None);
         assert!(p.fs.log().iter().any(|l| l.contains("read_range n/a.md")));
+    }
+
+    #[test]
+    fn filled_ranges_reread_the_current_file_from_zero_and_enforce_the_cap() {
+        use mdbn_store_file::platform::{CaseSensitivity, ReplaceStrategy};
+        use mdbn_store_file::testing::MemPlatform;
+        for size in [1, FIRST_READ, FIRST_READ + 1, MAX_READ, MAX_READ + 1] {
+            let p = Rc::new(MemPlatform::new(
+                ReplaceStrategy::Exchange,
+                CaseSensitivity::Sensitive,
+            ));
+            p.fs.write_in_place("note.md", &vec![b'x'; FIRST_READ as usize])
+                .unwrap();
+            p.fs.before_op(1, move |fs| {
+                fs.write_in_place("note.md", &vec![b'y'; size as usize])
+                    .unwrap();
+            });
+            let mut source = FolderSource::new(p, AdoptRecords::default());
+            let doc = source.read("note.md").unwrap();
+            if size <= MAX_READ {
+                let doc = doc.unwrap();
+                assert_eq!(doc.len(), size as usize);
+                assert!(doc.bytes().all(|b| b == b'y'));
+            } else {
+                assert_eq!(doc, None);
+            }
+        }
     }
 
     #[cfg(unix)]

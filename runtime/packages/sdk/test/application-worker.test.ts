@@ -27,7 +27,8 @@ function fixture(){
       await new Promise<void>((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error(`missing ${kind}:${requestId}`)),1000);waiters.push(()=>{clearTimeout(timer);resolve();});});
     }
   }
-  return{host,events,event,send:(requestId:number,action:ApplicationWorkerAction,payload:string|boolean|null=null)=>channel.port2.postMessage([schema,binding,requestId,action,payload])};
+  return{host,events,event,send:(requestId:number,action:ApplicationWorkerAction,payload:string|boolean|null=null)=>channel.port2.postMessage([schema,binding,requestId,action,payload]),
+    nativeReply:(requestId:number,rpc:number)=>channel.port2.postMessage([schema,binding,"nativeAuthorizationReply",requestId,{rpc,ok:true,value:{applicationId:id,authorizationId:id,manifestDigest:"ab".repeat(32)}}])};
 }
 function deferred<T>(){let resolve!:(value:T)=>void;const promise=new Promise<T>(r=>{resolve=r;});return{promise,resolve};}
 afterEach(async()=>{for(const host of active.splice(0))await host.stop().catch(()=>{});for(const port of ports.splice(0))port.close();vi.restoreAllMocks();});
@@ -97,6 +98,36 @@ describe("private SDK Worker bounded lifecycle",()=>{
   it("repeated/stale IDs fail-stop instead of replaying original operation",async()=>{
     const f=fixture(),start=vi.spyOn(f.host.session,"start").mockResolvedValue(f.host.session.getSnapshot());f.send(1,"start");await f.event("reply",1);f.send(1,"start");
     expect((await f.event("fatal",0))[4]).toEqual({code:"application_worker_binding"});await vi.waitFor(()=>expect(f.host.session.getSnapshot().status).toBe("closed"));expect(start).toHaveBeenCalledTimes(1);
+  });
+  it.each(["cancelled reply","wrong request ID"] as const)("handles a Native authorization %s while a newer approval waits",async scenario=>{
+    let callbacks:ApplicationWorkerSessionHost|undefined;
+    const compose=WorkerSession.applicationWorkerSession;
+    vi.spyOn(WorkerSession,"applicationWorkerSession").mockImplementation((declaration,packaged,host)=>{callbacks=host;return compose(declaration,packaged,host);});
+    const f=fixture(),first=new AbortController(),second=new AbortController();
+    const prepare=async(signal:AbortSignal)=>{
+      const portal=callbacks!.openPortal(),native=portal.nativeAuthorization!;
+      try{await native.prepare({requestId:id,accountId:id,appId:id,challenge:"ab".repeat(32)},signal);}
+      finally{native.cancel();portal.close();}
+      return f.host.session.getSnapshot();
+    };
+    vi.spyOn(f.host.session,"authorize").mockImplementationOnce(()=>prepare(first.signal)).mockImplementationOnce(()=>prepare(second.signal));
+    f.send(1,"authorize");
+    const oldCall=await f.event("nativeAuthorization",1);
+    if(oldCall[2]!=="nativeAuthorization")throw new Error("missing cancelled approval call");
+    first.abort();
+    expect((await f.event("reply",1))[4]).toMatchObject({ok:false,problem:{code:"application_worker_fenced"}});
+    f.send(2,"authorize");
+    const currentCall=await f.event("nativeAuthorization",2);
+    if(currentCall[2]!=="nativeAuthorization")throw new Error("missing current approval call");
+    if(scenario==="wrong request ID"){
+      f.nativeReply(1,currentCall[4].rpc);
+      expect((await f.event("fatal",0))[4]).toEqual({code:"application_worker_binding"});
+      return;
+    }
+    f.nativeReply(1,oldCall[4].rpc);
+    f.nativeReply(2,currentCall[4].rpc);
+    expect((await f.event("reply",2))[4]).toMatchObject({ok:true});
+    expect(f.events.some(value=>value[2]==="fatal")).toBe(false);
   });
   it("scopes original portal ownership and transfers all present original data/control/timer ports",async()=>{
     let callbacks:ApplicationWorkerSessionHost|undefined;

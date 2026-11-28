@@ -30,7 +30,6 @@ export default defineConfig({
     // (for example the auth portal's Vite dev server compiling on demand) never
     // shares the CPU with the measurement. Budgets are unchanged.
     { name: "performance", workers: 1, use: { ...devices["Desktop Chrome"] }, grep: /@performance/, dependencies: ["chromium", "portal"] },
-    // Management lives on Portal; keep its migrated coverage in the existing CI browser gate.
     // Phones run Safari's engine; keep a small smoke of the mobile layout on it.
     // WebKit takes no Chromium flags, so the same no-egress rule is a proxy option.
     {
@@ -43,6 +42,8 @@ export default defineConfig({
         proxy: { server: "http://127.0.0.1:9", bypass: "127.0.0.1,localhost,[::1]" }
       }
     },
-    { name: "portal", testDir: "../portal/tests", testIgnore: ["visual.spec.ts", "review-*.spec.ts", "interaction-budget.spec.ts"], use: { ...devices["Desktop Chrome"] } }
+    // These Portal specs share Editor's auth fixture and Playwright instance.
+    // The Portal review suite has its own runner and fixture server.
+    { name: "portal", testDir: "../portal/tests", testMatch: ["approval-chooser.spec.ts", "management.spec.ts"], use: { ...devices["Desktop Chrome"] } }
   ]
 });

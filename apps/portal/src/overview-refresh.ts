@@ -4,6 +4,14 @@ import type { ConnectView } from "./ConnectPrimitives";
 
 /** `storageAgeMs`: include storage when the last successful storage read is at least this old. */
 type Refresh = (signal?: AbortSignal, animate?: boolean, storageAgeMs?: number) => Promise<void>;
+const collectionDeletionChannel = "mdbase-connect:collection-deleted";
+
+export function announceCollectionDeletion(): void {
+  if (typeof BroadcastChannel === "undefined") return;
+  const channel = new BroadcastChannel(collectionDeletionChannel);
+  channel.postMessage(null);
+  channel.close();
+}
 
 /**
  * Each native storage read wakes every held collection's log, so reads are
@@ -30,7 +38,7 @@ export class NativeStorageReads {
 }
 
 /** Refreshes on load, while visible, and when Account or Apps opens. */
-export function useOverviewRefresh(refresh: Refresh, view: ConnectView): void {
+export function useOverviewRefresh(refresh: Refresh, invalidate: () => Promise<void>, view: ConnectView): void {
   useEffect(() => {
     const controller = new AbortController();
     void refresh(controller.signal, false, 0);
@@ -39,24 +47,25 @@ export function useOverviewRefresh(refresh: Refresh, view: ConnectView): void {
     };
     const refreshWhenVisible = whenVisible();
     const refreshStorageWhenVisible = whenVisible(30_000);
-    let visibleAt = -Infinity;
-    const onVisibility = () => {
-      if (document.visibilityState !== "visible") return;
-      visibleAt = performance.now();
+    let resumedAt = -Infinity;
+    // Browsers can dispatch focus and visibility in either order on return.
+    const onResume = () => {
+      if (document.visibilityState !== "visible" || performance.now() - resumedAt < 250) return;
+      resumedAt = performance.now();
       refreshStorageWhenVisible();
     };
-    // Browsers often dispatch both events when returning to a tab.
-    const onFocus = () => {
-      if (performance.now() - visibleAt >= 250) refreshStorageWhenVisible();
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") resumedAt = -Infinity;
+      else onResume();
     };
     const timer = window.setInterval(refreshWhenVisible, 15_000);
     document.addEventListener("visibilitychange", onVisibility);
-    window.addEventListener("focus", onFocus);
+    window.addEventListener("focus", onResume);
     window.addEventListener("online", refreshWhenVisible);
     return () => {
       controller.abort();
       document.removeEventListener("visibilitychange", onVisibility);
-      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("focus", onResume);
       window.removeEventListener("online", refreshWhenVisible);
       window.clearInterval(timer);
     };
@@ -66,4 +75,11 @@ export function useOverviewRefresh(refresh: Refresh, view: ConnectView): void {
     if (view === "account") void refresh(undefined, false, 0);
     if (view === "applications") void refresh();
   }, [view, refresh]);
+
+  useEffect(() => {
+    if (view !== "applications" || typeof BroadcastChannel === "undefined") return;
+    const channel = new BroadcastChannel(collectionDeletionChannel);
+    channel.onmessage = () => { void invalidate(); };
+    return () => channel.close();
+  }, [view, invalidate]);
 }
