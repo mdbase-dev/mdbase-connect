@@ -4,6 +4,7 @@ import { rename, rm, stat } from "node:fs/promises";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { UpdateArtifact } from "./update-policy";
+import { temporaryServiceStatus, transportFailure, UpdateServiceUnavailable } from "./update-service-error";
 
 const DEFAULT_DOWNLOAD_TIMEOUT_MS = 60_000;
 const responseTimeouts = new WeakMap<Response, ReturnType<typeof setTimeout>>();
@@ -116,11 +117,16 @@ async function secureFetch(
     signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal
   }).catch((error) => {
     clearTimeout(timeout);
-    throw error;
+    signal?.throwIfAborted();
+    if (controller.signal.aborted) throw new UpdateServiceUnavailable("Update download timed out.", { cause: error });
+    if (!transportFailure(error) && !(error instanceof TypeError && error.message === "fetch failed" && !error.cause)) throw error;
+    throw new UpdateServiceUnavailable("The update download did not start.", { cause: error });
   });
   if (!response.ok) {
     clearTimeout(timeout);
-    throw new Error(`Update download returned HTTP ${response.status}.`);
+    await response.body?.cancel().catch(() => undefined);
+    const detail = `Update download returned HTTP ${response.status}.`;
+    throw temporaryServiceStatus(response.status) ? new UpdateServiceUnavailable(detail) : new Error(detail);
   }
   if (!response.url.startsWith("https://")) {
     clearTimeout(timeout);

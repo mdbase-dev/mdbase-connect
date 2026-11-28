@@ -5,13 +5,14 @@ import { createServer } from "node:net";
 import { setImmediate } from "node:timers/promises";
 import { Worker } from "node:worker_threads";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createRequire } from "node:module";
 import test from "node:test";
 
 const require = createRequire(import.meta.url);
 const { UpdateCoordinator } = require("../dist/main/update-coordinator.js");
 const { findLatestRelease } = require("../dist/main/release-source.js");
+const { downloadBytes } = require("../dist/main/update-download.js");
 const { parseUpdateManifest } = require("../dist/main/update-policy.js");
 const { UpdateStateStore } = require("../dist/main/update-state.js");
 
@@ -102,6 +103,33 @@ test("an offline discovery reports an unreachable service and permits another ch
   assert.equal(offline.can_check, true);
   assert.equal(offline.can_install, false);
   runtime.findLatest = async () => ({ manifest: signedManifest() });
+  assert.equal((await coordinator.check(true)).phase, "ready");
+});
+
+test("a cut proxy during staging permits retry while verification errors keep their own message", async (context) => {
+  const { path, store } = await fixture();
+  context.after(() => rm(dirname(path), { recursive: true, force: true }));
+  const proxyFailure = new TypeError("fetch failed", { cause: new Error("Request was cancelled.", {
+    cause: Object.assign(new Error("Proxy response (503) !== 200 when HTTP Tunneling"), { name: "AbortError", code: "UND_ERR_ABORTED" })
+  }) });
+  const runtime = backend({
+    async stageAutomatic(_manifest, _target, _progress, signal) {
+      await downloadBytes("https://example.com/update.sigstore.json", 100, async () => { throw proxyFailure; }, 5_000, signal);
+    }
+  });
+  const coordinator = new UpdateCoordinator(store, runtime);
+  await coordinator.initialize();
+  const offline = await coordinator.check(true);
+  assert.equal(offline.phase, "failed");
+  assert.equal(offline.message, "Could not reach the update service. Check your connection and try again.");
+  assert.equal(offline.can_check, true);
+  assert.equal(offline.can_install, false);
+  runtime.stageAutomatic = async () => { throw new Error("Signature verification failed"); };
+  const unverified = await coordinator.check(true);
+  assert.equal(unverified.phase, "failed");
+  assert.equal(unverified.message, "Could not verify updates: Signature verification failed");
+  assert.equal(unverified.can_install, false);
+  runtime.stageAutomatic = async () => {};
   assert.equal((await coordinator.check(true)).phase, "ready");
 });
 

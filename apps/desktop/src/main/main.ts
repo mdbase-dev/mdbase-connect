@@ -18,7 +18,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { hostname } from "node:os";
 import { launchUrl, linuxDefaultBrowser, openApp, startDetached, type DefaultBrowser } from "./app-launcher";
-import { checkApprovalUrl } from "./approval-url";
+import { checkApprovalUrl, startBrowserSignIn } from "./approval-url";
 import { BootGate } from "./boot-gate";
 import { DaemonCli, type DaemonProfile } from "./daemon-cli";
 import { DaemonControlError } from "./daemon-client";
@@ -442,11 +442,10 @@ function registerIpc(): void {
   // returns the approval page without opening it, and the app opens it here.
   ipcMain.handle("connect:account:sign-in", async (event) => {
     trustedIpc(event);
-    const result = await bootGate.request(() => daemonCli().run<{ verification_uri?: string; expires_in?: number }>(
-      ["account", "sign-in"], 30_000
-    ));
-    const verificationUri = await openSignInPage(result.verification_uri);
-    return { verificationUri, expiresIn: result.expires_in ?? null };
+    return startBrowserSignIn(
+      () => bootGate.request(() => daemonCli().run(["account", "sign-in"], 30_000)),
+      openSignInPage
+    );
   });
   ipcMain.handle("connect:account:reopen-sign-in", async (event) => {
     trustedIpc(event);

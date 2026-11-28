@@ -3,7 +3,26 @@ import { createRequire } from "node:module";
 import test from "node:test";
 
 const require = createRequire(import.meta.url);
-const { checkApprovalUrl } = require("../dist/main/approval-url.js");
+const { checkApprovalUrl, startBrowserSignIn } = require("../dist/main/approval-url.js");
+const { DaemonCli } = require("../dist/main/daemon-cli.js");
+
+test("credential-store failure is actionable and stops before the browser", async () => {
+  let reason = "credential_store_unavailable";
+  const cli = new DaemonCli(() => "mdbase", "installed_service", null, async () => ({
+    exitCode: 3,
+    value: { error: { code: "unavailable", reason, message: "no control key in the keychain yet" } }
+  }));
+  const start = () => startBrowserSignIn(() => cli.run(["account", "sign-in"]), () => {
+    assert.fail("A failed CLI sign-in must never open a browser");
+  });
+  await assert.rejects(start(), error => {
+    assert.match(error.message, /secure storage.*usual system account.*contact support/);
+    assert.doesNotMatch(error.message, /control key/);
+    return error.cause?.reason === reason;
+  });
+  reason = "daemon_unavailable";
+  await assert.rejects(start(), { reason });
+});
 
 test("sign-in pages open only on the build environment's control plane, as issued", () => {
   const prod = { environment: "production", allowLoopback: false };

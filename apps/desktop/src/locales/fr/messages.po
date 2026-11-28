@@ -1049,6 +1049,10 @@ msgstr "Navigation de mdbase connect"
 msgid "mdbase connect will start at login."
 msgstr "mdbase connect démarrera à la connexion."
 
+#: src/main/approval-url.ts
+msgid "mdbase could not access this computer's secure storage. Restart mdbase Connect from your usual system account and try again. If it still fails, contact support."
+msgstr "mdbase n’a pas pu accéder au stockage sécurisé de cet ordinateur. Redémarrez mdbase Connect depuis votre compte système habituel, puis réessayez. Si le problème persiste, contactez l’assistance."
+
 #: src/renderer/daemon-view.mts
 msgid "mdbase could not connect this computer to your account. It keeps trying while mdbase is running."
 msgstr "mdbase n’a pas pu relier cet ordinateur à votre compte. Les tentatives continuent tant que mdbase est ouvert."
@@ -1192,6 +1196,10 @@ msgstr "Nouvelle collection"
 #: src/renderer/collections-view.tsx
 msgid "Next page"
 msgstr "Page suivante"
+
+#: src/renderer/activity-view.tsx
+msgid "No activity matches your filter."
+msgstr "Aucune activité ne correspond à votre filtre."
 
 #: src/renderer/activity-view.tsx
 msgctxt "Connect interface"
@@ -1918,6 +1926,10 @@ msgstr "Fuseau horaire"
 #: src/renderer/collections-view.tsx
 msgid "Times without an offset will be read in the new time zone."
 msgstr "Les heures sans décalage seront interprétées dans le nouveau fuseau horaire."
+
+#: src/renderer/collections-view.tsx
+msgid "Try again"
+msgstr "Réessayer"
 
 #: src/main/confirmation.ts
 msgctxt "Confirmation dialog"

@@ -491,7 +491,7 @@ function UpdateRow({ status, busy, onAct }: {
   return (
     <div className="setting-row">
       <span><Trans>Application</Trans></span>
-      <div><strong>{status?.current_version ? t(i18n)`Version ${status.current_version}` : t(i18n)`Checking version…`}</strong><small>{status?.message ?? t(i18n)({ message: "Reading update status…", context: "Connect interface" })}</small></div>
+      <div><strong>{status?.current_version ? t(i18n)`Version ${status.current_version}` : t(i18n)`Checking version…`}</strong><small role="status">{status?.message ?? t(i18n)({ message: "Reading update status…", context: "Connect interface" })}</small></div>
       {status && status.phase !== "unavailable" ? (
         <div className="update-actions">
           {actions.map((option) => (

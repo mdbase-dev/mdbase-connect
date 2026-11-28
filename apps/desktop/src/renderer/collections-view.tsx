@@ -54,10 +54,11 @@ export function CollectionsView({ collections, devices, computerName, busy, onAd
   }, []);
   const syncCollection = lastSyncTarget && (collections.find(collection => collection.id === lastSyncTarget.id) ?? lastSyncTarget);
   const sorted = useMemo(() => [...collections].sort((a, b) => a.name.localeCompare(b.name, i18n.locale)), [collections, localeRevision]);
+  const searchable = useMemo(() => sorted.map(collection => `${collection.name} ${collection.root}`.toLocaleLowerCase(i18n.locale)), [sorted, localeRevision]);
   const matching = useMemo(() => {
     const filter = query.trim().toLocaleLowerCase(i18n.locale);
-    return filter ? sorted.filter((collection) => `${collection.name} ${collection.root}`.toLocaleLowerCase(i18n.locale).includes(filter)) : sorted;
-  }, [sorted, query, localeRevision]);
+    return filter ? sorted.filter((_, index) => searchable[index].includes(filter)) : sorted;
+  }, [sorted, searchable, query, localeRevision]);
   const pages = Math.ceil(matching.length / COLLECTIONS_PER_PAGE);
   const currentPage = Math.min(page, Math.max(0, pages - 1));
   const start = currentPage * COLLECTIONS_PER_PAGE;
@@ -452,25 +453,36 @@ function Holds({ collection, busy, onAct, onCountChange }: {
   useLocaleRevision();
   const [holds, setHolds] = useState<HoldSummary[] | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
-  const load = () => window.mdbaseConnect.listHolds(collection.id)
-    .then((list) => {
+  const request = useRef(0);
+  const load = useCallback(async () => {
+    const id = ++request.current;
+    setFailure(null);
+    onCountChange?.(null);
+    try {
+      const list = await window.mdbaseConnect.listHolds(collection.id);
+      if (id !== request.current) return;
       setHolds(list);
-      setFailure(null);
       onCountChange?.(list.length);
-    })
-    .catch((reason) => {
+    } catch (reason) {
+      if (id !== request.current) return;
+      setHolds(null);
       setFailure(message(reason));
-      onCountChange?.(null);
-    });
-  React.useEffect(() => { void load(); }, [collection.id, collection.sync?.holds]);
+    }
+  }, [collection.id, onCountChange]);
+  useEffect(() => {
+    void load();
+    return () => { request.current++; };
+  }, [load, collection.sync?.holds]);
   const resolve = (hold: HoldSummary, how: "keep_mine" | "take_theirs" | "keep_both") => {
     void onAct(async () => { await window.mdbaseConnect.resolveHold(collection.id, hold.id, how); await load(); });
   };
   return (
     <div className="collection-holds">
       <p><Trans>mdbase kept these files instead of overwriting them. Choose which version to keep.</Trans></p>
-      {failure && <p className="mdbase-message is-error" role="alert">{failure}</p>}
-      {holds === null ? <small><Trans>Loading…</Trans></small> : holds.length === 0 ? <small><Trans>Nothing is waiting.</Trans></small> : (
+      {failure ? <div>
+        <p className="mdbase-message is-error" role="alert">{failure}</p>
+        <button className="mdbase-button" disabled={busy} onClick={() => void load()}><Trans>Try again</Trans></button>
+      </div> : holds === null ? <small><Trans>Loading…</Trans></small> : holds.length === 0 ? <small><Trans>Nothing is waiting.</Trans></small> : (
         <ul>{holds.map((hold) => (
           <li key={hold.id}>
             <div>
