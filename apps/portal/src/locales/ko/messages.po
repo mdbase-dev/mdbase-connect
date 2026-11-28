@@ -785,6 +785,10 @@ msgstr "승인한 앱이 여기에 표시됩니다."
 msgid "Authentication"
 msgstr "인증"
 
+#: src/ConnectApp.tsx
+msgid "Back to collections"
+msgstr "컬렉션으로 돌아가기"
+
 #: src/AccountManagement.tsx
 msgctxt "Account management"
 msgid "Beta"
@@ -3507,6 +3511,10 @@ msgstr "이 컬렉션을 더 이상 사용할 수 없습니다. 컬렉션을 다
 #: src/authority-workflows.tsx
 msgid "This collection stays on your computer. It can connect when a computer signed in to this account is available."
 msgstr "이 컬렉션은 내 컴퓨터에 남습니다. 이 계정에 로그인한 컴퓨터를 사용할 수 있으면 연결할 수 있습니다."
+
+#: src/ConnectApp.tsx
+msgid "This creation request can't be retried. Check your collections before starting another."
+msgstr "이 생성 요청은 다시 시도할 수 없습니다. 새 요청을 시작하기 전에 컬렉션을 확인하세요."
 
 #: src/ConnectApp.tsx
 msgid "This deployment has not configured a feedback destination."

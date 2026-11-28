@@ -785,6 +785,10 @@ msgstr "Las apps que apruebes aparecen aquí."
 msgid "Authentication"
 msgstr "Autenticación"
 
+#: src/ConnectApp.tsx
+msgid "Back to collections"
+msgstr "Volver a Colecciones"
+
 #: src/AccountManagement.tsx
 msgctxt "Account management"
 msgid "Beta"
@@ -3507,6 +3511,10 @@ msgstr "Esta colección ya no está disponible. Elige una colección de nuevo."
 #: src/authority-workflows.tsx
 msgid "This collection stays on your computer. It can connect when a computer signed in to this account is available."
 msgstr "Esta colección permanece en tu ordenador. Puede conectarse cuando esté disponible un ordenador con una sesión iniciada en esta cuenta."
+
+#: src/ConnectApp.tsx
+msgid "This creation request can't be retried. Check your collections before starting another."
+msgstr "No puedes volver a intentar esta solicitud de creación. Revisa tus colecciones antes de iniciar otra solicitud."
 
 #: src/ConnectApp.tsx
 msgid "This deployment has not configured a feedback destination."

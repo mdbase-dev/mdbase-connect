@@ -785,6 +785,10 @@ msgstr "你批准的应用会显示在这里。"
 msgid "Authentication"
 msgstr "身份验证"
 
+#: src/ConnectApp.tsx
+msgid "Back to collections"
+msgstr "返回集合"
+
 #: src/AccountManagement.tsx
 msgctxt "Account management"
 msgid "Beta"
@@ -3507,6 +3511,10 @@ msgstr "此集合已不可用。请重新选择集合。"
 #: src/authority-workflows.tsx
 msgid "This collection stays on your computer. It can connect when a computer signed in to this account is available."
 msgstr "此集合保留在你的电脑上。只要有一台登录此账户的电脑可用，就可以连接。"
+
+#: src/ConnectApp.tsx
+msgid "This creation request can't be retried. Check your collections before starting another."
+msgstr "无法重试此创建请求。发起新请求前，请先检查你的集合。"
 
 #: src/ConnectApp.tsx
 msgid "This deployment has not configured a feedback destination."

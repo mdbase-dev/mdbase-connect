@@ -742,18 +742,23 @@ function Collections({ error, data, rows, busy, perform, navigate, editorOrigin 
   const [name, setName] = useState(() => readCollectionCreation(data.user.id)?.displayName ?? "");
   const [creationError, setCreationError] = useState<string | null>(null);
   const [creationConfirmed, setCreationConfirmed] = useState(false);
-  const [location, setLocation] = useState("");
+  const [location, setLocation] = useState<"" | "cloud" | "native" | "quota" | "conflict">("");
   const [query, setQuery] = useState("");
   const filter = useRef<HTMLInputElement>(null);
   const cloud = location === "cloud";
   const [initialIds] = useState(() => new Set(rows.map(collection => collection.id)));
-  const terms = query.trim().toLocaleLowerCase(i18n.locale).split(/\s+/u).filter(Boolean);
-  const visible = terms.length ? rows.filter(collection => {
-    const searchable = `${collection.name} ${collection.detail}`.toLocaleLowerCase(i18n.locale);
-    return terms.every(term => searchable.includes(term));
-  }) : rows;
+  const locale = i18n.locale;
+  // Opening the form and editing its fields shouldn't render all the collection rows again.
+  const visibleRows = useMemo(() => {
+    const terms = query.trim().toLocaleLowerCase(locale).split(/\s+/u).filter(Boolean);
+    const visible = terms.length ? rows.filter(collection => {
+      const searchable = `${collection.name} ${collection.detail}`.toLocaleLowerCase(locale);
+      return terms.every(term => searchable.includes(term));
+    }) : rows;
+    return visible.map(collection => <CollectionSummary error={error} key={collection.id} className={initialIds.has(collection.id) ? "" : "is-new"} collection={collection} navigate={navigate} editorOrigin={editorOrigin} busy={busy} perform={perform} />);
+  }, [rows, query, locale, initialIds, error, navigate, editorOrigin, busy, perform]);
   const canCreate = data.collection_creation_available === true;
-  function choose(location = "") {
+  function choose(location: "" | "cloud" | "native" = "") {
     const pending = readCollectionCreation(data.user.id);
     setIntent(pending);
     setName(pending?.displayName ?? "");
@@ -781,11 +786,18 @@ function Collections({ error, data, rows, busy, perform, navigate, editorOrigin 
     await perform("create-collection", async options => {
       try {await management.createCollection(original, options);}
       catch (error) {
-        setCreationError(errorMessage(error));
-        if (isCollectionQuotaRefusal(error)) {
-          setLocation("quota");
+        const quota = isCollectionQuotaRefusal(error);
+        const conflict = error instanceof ManagementApiError && error.status === 409
+          && (error.details as { code?: string } | undefined)?.code;
+        if (quota || conflict === "creation_intent_mismatch" || conflict === "creation_backend_changed") {
+          setLocation(quota ? "quota" : "conflict");
+          setCreationError(quota ? errorMessage(error) : t(i18n)`This creation request can't be retried. Check your collections before starting another.`);
           finishCollectionCreation(original);
           setIntent(null);
+        } else {
+          // The generic unknown-outcome guidance tells users to refresh before
+          // retrying. Here the saved request makes retry safe even after a timeout.
+          setCreationError(error instanceof ManagementApiError && error.code === "outcome_unknown" ? null : errorMessage(error));
         }
         throw error;
       }
@@ -801,13 +813,17 @@ function Collections({ error, data, rows, busy, perform, navigate, editorOrigin 
   return <Page title={t(i18n)({ message: "Collections", context: "Connect interface" })} intro={rows.length ? t(i18n)({ message: "Open a collection in the editor or manage how it syncs." }) : undefined} action={rows.length > 0 && <button data-command="create" className="mdbase-button is-secondary" onClick={() => choose()}><Plus aria-hidden="true" /><Trans>Add collection</Trans></button>}>
     <section className="connect-collections-list" aria-label={t(i18n)({ message: "Collections", context: "Connect interface" })}>
       {(rows.length >= 10 || query) && <ListFilter label={t(i18n)`Filter collections`} value={query} onChange={setQuery} inputRef={filter} />}
-      {visible.map(collection => <CollectionSummary error={error} key={collection.id} className={initialIds.has(collection.id) ? "" : "is-new"} collection={collection} navigate={navigate} editorOrigin={editorOrigin} busy={busy} perform={perform} />)}
-      {rows.length > 0 && visible.length === 0 && <Empty title={t(i18n)`No collections match`} body={t(i18n)`Try another collection or computer name.`} action={<button className="mdbase-button is-tertiary" onClick={() => { setQuery(""); filter.current?.focus(); }}><Trans>Clear filter</Trans></button>} />}
+      {visibleRows}
+      {rows.length > 0 && visibleRows.length === 0 && <Empty title={t(i18n)`No collections match`} body={t(i18n)`Try another collection or computer name.`} action={<button className="mdbase-button is-tertiary" onClick={() => { setQuery(""); filter.current?.focus(); }}><Trans>Clear filter</Trans></button>} />}
       {rows.length === 0 && <><Empty icon={false} title={t(i18n)({ message: "No collections", context: "Connect interface" })} body={t(i18n)`Choose where your first collection lives.`} />{choices}</>}
     </section>
     <Dialog open={creating} title={t(i18n)({ message: "Add collection", context: "Connect interface" })} closeDisabled={busy.has("create-collection")} onClose={() => setCreating(false)}>
       {!location && choices}
       {location === "quota" && <CollectionQuotaNotice data={data} message={creationError} />}
+      {location === "conflict" && <p role="alert">{creationError}</p>}
+      {(location === "quota" || location === "conflict") && <footer className="mdbase-dialog-actions">
+        <button className="mdbase-button is-primary" type="button" data-autofocus onClick={() => setCreating(false)}><Trans>Back to collections</Trans></button>
+      </footer>}
       {cloud && <form className="connect-edit-form" noValidate onSubmit={event => void create(event)}>
         <p className="connect-muted"><Trans>Starts with a cloud copy</Trans></p>
         <label><span><Trans>Collection name</Trans></span><input className="mdbase-field" autoFocus maxLength={200} value={name} disabled={intent !== null || busy.has("create-collection")} aria-invalid={Boolean(creationError)} aria-describedby="collection-create-error" onBlur={validateName} onChange={event => setName(event.target.value)} /></label>
@@ -815,7 +831,7 @@ function Collections({ error, data, rows, busy, perform, navigate, editorOrigin 
         {!canCreate && <p><Trans>Creating collections is unavailable on this server.</Trans></p>}
         {busy.has("create-collection") ? <p role="status"><Trans>Creating your collection. This can take a moment.</Trans></p>
           : intent && !creationConfirmed && <p role="status"><Trans>We couldn't confirm whether the collection was created. Retrying won't create a second copy.</Trans></p>}
-        <footer className="mdbase-dialog-actions"><button className="mdbase-button is-tertiary" type="button" disabled={busy.has("create-collection")} onClick={() => setCreating(false)}><Trans>Cancel</Trans></button><button className="mdbase-button is-primary" disabled={!canCreate || busy.has("create-collection")}>{busy.has("create-collection") ? t(i18n)({ message: "Creating…", context: "Connect interface" }) : intent ? t(i18n)({ message: "Retry creation", context: "Connect interface" }) : t(i18n)({ message: "Create", context: "Connect interface" })}</button></footer>
+        <footer className="mdbase-dialog-actions"><button className="mdbase-button is-tertiary" type="button" disabled={busy.has("create-collection")} onClick={() => setCreating(false)}><Trans>Cancel</Trans></button><button className="mdbase-button is-primary" data-autofocus={intent !== null || undefined} disabled={!canCreate || busy.has("create-collection")}>{busy.has("create-collection") ? t(i18n)({ message: "Creating…", context: "Connect interface" }) : intent ? t(i18n)({ message: "Retry creation", context: "Connect interface" }) : t(i18n)({ message: "Create", context: "Connect interface" })}</button></footer>
       </form>}
       {location === "native" && <div className="connect-edit-form"><p><Trans>Choose or create a folder in the desktop app. Collection files stay on this computer.</Trans></p><DesktopLink href="mdbase-connect://open"><Trans>Open desktop app</Trans></DesktopLink></div>}
     </Dialog>
@@ -826,8 +842,10 @@ function CollectionQuotaNotice({ data, message }: { data: ManagementOverview; me
   const limit = data.subscription?.limits.max_hosted_collections;
   const used = data.subscription?.usage?.hosted_collections;
   const billing = data.billing;
-  const canUpgrade = limit !== undefined && billing?.available && billing.plus_limits
-    && billing.plus_limits.max_hosted_collections > limit && (!billing.plus || billing.plus.status === "canceled");
+  const plusLimit = billing?.plus_limits?.max_hosted_collections;
+  const canUpgrade = limit !== undefined && plusLimit !== undefined && billing?.available
+    && plusLimit > limit && (used === undefined || used < plusLimit)
+    && (!billing.plus || billing.plus.status === "canceled");
   return <div role="alert">
     <p>{message}</p>
     {limit !== undefined && <p>{used === undefined
@@ -996,7 +1014,9 @@ function CollectionSummary({ error, className = "", collection, navigate, editor
   perform: PerformOperation;
 }) {
   useLocaleRevision();
-  const [menuOpen, setMenuOpen] = useState(false);
+  // The row's menu is the only entry point to its dialogs. Mount them after
+  // the first interaction so their close animations and focus handling still run.
+  const [menuOpen, setMenuOpen] = useState<boolean | null>(null);
   const [editing, setEditing] = useState<"rename" | "delete" | null>(null);
   const renameReturn = useRef<HTMLElement | null>(null);
   const [name, setName] = useState("");
@@ -1017,19 +1037,19 @@ function CollectionSummary({ error, className = "", collection, navigate, editor
     <div className="connect-collection-name">{navigate ? <RouteLink className="connect-collection-link" view="overview" collectionId={collection.id} navigate={navigate}><strong>{collection.name}</strong></RouteLink> : <strong>{collection.name}</strong>}<small>{collection.detail}{folders > 0 && <> · {countLabel(folders, "folder")}</>}</small></div>
     <span className="connect-status">{collection.glyph !== "idle" && !hosted && <StatusGlyph state={collection.glyph} />}{hosted && active ? "" : collection.status}</span>
     <span className="connect-collection-open">{editorOrigin && editorId && (collection.kind !== "local" || collection.available) && <a className="mdbase-button is-tertiary" aria-label={t(i18n)`Open in editor: ${collection.name}`} href={editorCollectionUrl(editorId, editorOrigin)}><Trans>Open in editor</Trans></a>}</span>
-    <span className="connect-collection-menu">{hasActions && <><Tooltip label={t(i18n)`Actions for ${collection.name}`}><button ref={trigger} className="mdbase-icon-button" aria-haspopup="menu" aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)}><DotsThree aria-hidden="true" /></button></Tooltip>
-      <Menu open={menuOpen} triggerRef={trigger} id={`collection-menu-${collection.id}`} label={collection.name} onClose={refocus => { setMenuOpen(false); if (refocus) trigger.current?.focus(); }}>
+    <span className="connect-collection-menu">{hasActions && <><Tooltip label={t(i18n)`Actions for ${collection.name}`}><button ref={trigger} className="mdbase-icon-button" aria-haspopup="menu" aria-expanded={menuOpen ?? false} onClick={() => setMenuOpen(open => !open)}><DotsThree aria-hidden="true" /></button></Tooltip>
+      {menuOpen !== null && <Menu open={menuOpen} triggerRef={trigger} id={`collection-menu-${collection.id}`} label={collection.name} onClose={refocus => { setMenuOpen(false); if (refocus) trigger.current?.focus(); }}>
         {navigate && <button role="menuitem" className="mdbase-menu-item" onClick={() => { setMenuOpen(false); navigate("overview", collection.id); }}>{t(i18n)({ message: "Overview", context: "Connect interface" })}</button>}
         {!hosted && <DesktopLink role="menuitem" href="mdbase-connect://open"><Trans>Open desktop app</Trans></DesktopLink>}
         {canRename && <button role="menuitem" className="mdbase-menu-item" data-action="rename" onClick={() => { renameReturn.current = trigger.current!.closest("[data-list-item]")!.querySelector<HTMLElement>(".connect-collection-link") ?? trigger.current; setMenuOpen(false); setName(collection.name); setEditing("rename"); }}><Trans>Rename</Trans></button>}
         {canDelete && <button role="menuitem" data-action="delete" className="mdbase-menu-item is-danger" onClick={() => { setMenuOpen(false); setName(""); setEditing("delete"); }}><Trans>Delete</Trans></button>}
-      </Menu></>}
+      </Menu>}</>}
     </span>
-    {hosted && <Dialog open={editing === "rename"} title={t(i18n)`Rename ${collection.name}`} returnFocusRef={renameReturn} closeDisabled={working} onClose={() => setEditing(null)}><form className="connect-edit-form" onSubmit={async event => {
+    {menuOpen !== null && hosted && <Dialog open={editing === "rename"} title={t(i18n)`Rename ${collection.name}`} returnFocusRef={renameReturn} closeDisabled={working} onClose={() => setEditing(null)}><form className="connect-edit-form" onSubmit={async event => {
       event.preventDefault();
       if (await perform(`collection-${collection.id}`, options => management.renameHostedCollection(collection.id, name.trim(), options), false, {kind: "rename-collection", id: collection.id, name: name.trim(), previous: collection.name}, t(i18n)`Renamed ${collection.name} to ${name.trim()}`)) setEditing(null);
     }}><label><span><Trans>Collection name</Trans></span><input className="mdbase-field" aria-label={t(i18n)`Rename ${collection.name}`} data-autofocus onFocus={event => event.currentTarget.select()} maxLength={200} value={name} onChange={event => setName(event.target.value)} /></label><footer className="mdbase-dialog-actions"><button type="button" className="mdbase-button is-tertiary" onClick={() => setEditing(null)} disabled={working}><Trans>Cancel</Trans></button><button className="mdbase-button is-primary" disabled={working || !name.trim() || name.trim() === collection.name}>{working ? t(i18n)`Saving…` : t(i18n)`Save`}</button></footer></form></Dialog>}
-    {canDelete && <DeleteCollectionDialog open={editing === "delete"} error={error} collection={collection} busy={working} returnFocusRef={trigger} perform={perform} onClose={() => setEditing(null)} />}
+    {menuOpen !== null && canDelete && <DeleteCollectionDialog open={editing === "delete"} error={error} collection={collection} busy={working} returnFocusRef={trigger} perform={perform} onClose={() => setEditing(null)} />}
   </div>;
 }
 

@@ -785,6 +785,10 @@ msgstr "Здесь появятся одобренные вами приложе
 msgid "Authentication"
 msgstr "Аутентификация"
 
+#: src/ConnectApp.tsx
+msgid "Back to collections"
+msgstr "Вернуться к коллекциям"
+
 #: src/AccountManagement.tsx
 msgctxt "Account management"
 msgid "Beta"
@@ -3507,6 +3511,10 @@ msgstr "Эта коллекция больше недоступна. Выбер�
 #: src/authority-workflows.tsx
 msgid "This collection stays on your computer. It can connect when a computer signed in to this account is available."
 msgstr "Эта коллекция остаётся на вашем компьютере. Она сможет подключиться, когда будет доступен компьютер, вошедший в вашу учётную запись."
+
+#: src/ConnectApp.tsx
+msgid "This creation request can't be retried. Check your collections before starting another."
+msgstr "Этот запрос на создание нельзя повторить. Проверьте свои коллекции, прежде чем отправлять новый запрос."
 
 #: src/ConnectApp.tsx
 msgid "This deployment has not configured a feedback destination."
