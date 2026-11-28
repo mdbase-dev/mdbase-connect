@@ -1,4 +1,4 @@
-import {AppWebSignInSession, type AppWebSignInSessionOptions, type AppWebSignInSnapshot} from "./web-sign-in-session.js";
+import {AppWebSignInSession, authorizeAppWebInstallation, type AppWebSignInSessionOptions, type AppWebSignInSnapshot} from "./web-sign-in-session.js";
 import {AppInstallationSignInError, type AppFileAction} from "./installation-sign-in.js";
 import type {AppAccountKeySecret} from "./account-key-host.js";
 import {createAppSignInRootGuard} from "./owner.js";
@@ -99,7 +99,11 @@ export class AppScopedSignInSession<Connection> {
     const context = this.original.scopeRecoveryContext(), actor = id === null ? undefined : this.scoped.get(id);
     if (id === null || !context || (!Object.hasOwn(context.references, id) && !this.removed(this.original, id))) {
       this.approvalOwner = this.original;
-      await this.original.authorize(options); this.check(); return this.getSnapshot();
+      // Keep explicit collection recovery for a collection validated this run or a root
+      // that still owns references to independent scoped installations.
+      const recoverScope = id !== null && ((!this.original.collectionListCached() && this.original.connection(id) !== null) ||
+        Object.values(context?.references ?? {}).some(reference => reference !== null));
+      await authorizeAppWebInstallation(this.original, options, recoverScope); this.check(); return this.getSnapshot();
     }
     this.focus = id;
     if (this.quarantined.has(id)) throw new AppInstallationSignInError("recovery_required");

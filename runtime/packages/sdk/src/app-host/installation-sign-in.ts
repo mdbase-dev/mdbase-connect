@@ -299,10 +299,13 @@ function collectionHint(options: AppInstallationStartOptions): string | null {
 function verificationUri(value: unknown, base: string, hint: string | null): string | null {
   return value === base || (hint !== null && value === `${base}?collection_hint=${hint}`) ? value as string : null;
 }
+export let replaceRefusedAppInstallation: (flow: AppProtectedInstallationSignIn, stop: () => Promise<void>) => Promise<void>;
 export class AppProtectedInstallationSignIn {
+  static { replaceRefusedAppInstallation = (flow, stop) => flow.replaceRefusedInstallation(stop); }
   private closed = false;
   private busy = false;
   private nativeAcknowledged = false;
+  private credentialRefused = false;
   private closedPairing: {requestId: string; reason: "expired" | "refused"} | null = null;
   /** Definite authenticated pre-proof refusal only, never an HTTP unknown. */
   private wrongAccountRequestId: string | null = null;
@@ -338,16 +341,19 @@ export class AppProtectedInstallationSignIn {
       // The application supplies its exact origin; the origin-bound store and
       // CP registry authorize it. No brand-specific client allowlist.
       opened = await AppInstallationStore.open({...p, allowLoopbackHttp: selection?.allowLoopbackHttp ?? p.allowLoopbackHttp}, () => {
-        const bytes = crypto.getRandomValues(new Uint8Array(32));
-        try {
-          const secret = `pair_${btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")}`;
-          return new TextEncoder().encode(JSON.stringify({version: 3, renewal: null, requestedCreateCollections: p.requestedCreateCollections ?? p.freshRequestedCreateCollections ?? false, collectionIds: [], createCollections: false, consentRequest: null, ...(p.freshRequestedPrivateDevice === true ? {requestedPrivateDevice: true as const} : {}), requestId: crypto.randomUUID(), installationId: crypto.randomUUID(), deviceId: crypto.randomUUID(), secret, appId: p.appId, ...(p.owner === undefined ? {} : {owner: p.owner}), kind: p.installationKind ?? "app-runtime", origin: p.origin, cpOrigin: p.cpOrigin, environment: p.environment, selection: null, confirmed: false, nativeStarted: false, proof: null, token: null, ...(p.recoveryFor ? {recoveryFor: p.recoveryFor} : {})} satisfies State));
-        } finally { bytes.fill(0); }
+        return new TextEncoder().encode(JSON.stringify(this.freshState(p)));
       });
       const state = this.decode(opened.plaintext, p);
       return new AppProtectedInstallationSignIn(opened.store, state, p);
     } catch (e) { await opened?.store.close(); if (e instanceof AppInstallationSignInError) throw e; if (e instanceof AppInstallationStorageError && e.reason === "busy") throw fail("open_in_another_tab"); throw fail("recovery_required"); }
     finally { opened?.plaintext.fill(0); }
+  }
+  private static freshState(p: Readonly<AppInstallationSignInOptions>): State {
+    const bytes = crypto.getRandomValues(new Uint8Array(32));
+    try {
+      const secret = `pair_${btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")}`;
+      return {version: 3, renewal: null, requestedCreateCollections: p.requestedCreateCollections ?? p.freshRequestedCreateCollections ?? false, collectionIds: [], createCollections: false, consentRequest: null, ...(p.freshRequestedPrivateDevice === true ? {requestedPrivateDevice: true as const} : {}), requestId: crypto.randomUUID(), installationId: crypto.randomUUID(), deviceId: crypto.randomUUID(), secret, appId: p.appId, ...(p.owner === undefined ? {} : {owner: p.owner}), kind: p.installationKind ?? "app-runtime", origin: p.origin, cpOrigin: p.cpOrigin, environment: p.environment, selection: null, confirmed: false, nativeStarted: false, proof: null, token: null, ...(p.recoveryFor ? {recoveryFor: p.recoveryFor} : {})};
+    } finally { bytes.fill(0); }
   }
   private static decode(bytes: Uint8Array, p: Readonly<AppInstallationSignInOptions>): State {
     const parsed = JSON.parse(new TextDecoder("utf-8", {fatal: true}).decode(bytes));
@@ -513,6 +519,8 @@ export class AppProtectedInstallationSignIn {
           throw fail(reason);
         }
         const server = appServerProblem(response.status, value, response.headers);
+        if (this.state.token && auth?.bearer === this.state.token &&
+            server.status === 401 && server.code === "invalid_connector") this.credentialRefused = true;
         const refusal = new AppInstallationSignInError(appServerOutcome(server) ?? "refused", server);
         if (path === "/v1/pairing-requests" && unknownPrivateDeviceField(response.status, error)) privateDeviceFieldRefused.add(refusal);
         throw refusal;
@@ -534,6 +542,21 @@ export class AppProtectedInstallationSignIn {
     let hint: string | null; try { hint = collectionHint(options); } catch (error) { return Promise.reject(error); }
     return this.exclusive(() => this.startRequest(hint));
   }
+  /** Replace the protected identity in place under the sign-in ledger lease.
+   * The old replica and custody stores remain under the original IDs.
+   */
+  private replaceRefusedInstallation(stop: () => Promise<void>): Promise<void> {
+    return this.exclusive(async () => {
+      if (!this.credentialRefused || !this.state.token ||
+          Object.values(this.state.collectionRecoveries ?? {}).some(reference => reference !== null)) throw fail("recovery_required");
+      await stop();
+      await this.save(AppProtectedInstallationSignIn.freshState(this.options));
+      this.credentialRefused = false;
+      this.nativeAcknowledged = false;
+      this.closedPairing = null;
+    });
+  }
+
   /** Explicit user retry after an exact typed expiry. Renew ONLY the pairing
    * window; installation/device/account/challenge/keys/proof remain original.
    * Persist the new request and its parent capability BEFORE HTTP. Unknown
