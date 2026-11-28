@@ -184,6 +184,8 @@ function queryResult(results: unknown[], meta: Json, args: Json): Records | Grou
     const keys = unique(groups.flatMap((group) => [...Object.keys(group.values), ...Object.keys(group.summaries)]));
     return { kind: "groups", groups, columns: keys.map((key) => ({ key, label: key, field: false })) };
   }
+  // Define every selected key once, including own data properties such as "__proto__".
+  const cellTemplate = selected && Object.fromEntries(selected.map(({ key }) => [key, undefined]));
   const rows: Row[] = [];
   const implicit = new Set<string>();
   for (const result of results) {
@@ -196,13 +198,17 @@ function queryResult(results: unknown[], meta: Json, args: Json): Records | Grou
         if (implicit.size === IMPLICIT_COLUMNS) break;
       }
     }
+    const cells: Json = cellTemplate ? { ...cellTemplate } : frontmatter;
+    if (selected) {
+      for (const { key } of selected) cells[key] = values[key] ?? frontmatter[key];
+    }
     rows.push({
       path: result.path,
       revision: typeof result.revision === "string" ? result.revision : undefined,
       name: fileName(result),
       types: stringList(result.types),
       frontmatter,
-      cells: selected ? Object.fromEntries(selected.map((column) => [column.key, values[column.key] ?? frontmatter[column.key]])) : frontmatter,
+      cells,
     });
   }
   const columns = selected ?? Array.from(implicit, (key) => ({ key, label: key, field: true }));
