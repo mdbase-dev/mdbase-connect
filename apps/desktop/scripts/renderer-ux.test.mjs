@@ -27,7 +27,8 @@ before(async () => {
   // Port 0: a fixed port in the ephemeral range can already be held by an outbound socket.
   await new Promise((ready, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", ready); });
   origin = `http://127.0.0.1:${server.address().port}`;
-  browser = await chromium.launch({ headless: true });
+  const executablePath = process.env.DESKTOP_CHROMIUM_PATH;
+  browser = await chromium.launch({ headless: true, executablePath, chromiumSandbox: !!executablePath });
 });
 after(async () => {
   await browser?.close();
@@ -1738,7 +1739,7 @@ for (const colorScheme of ["light", "dark"]) {
 
 test("profile collection and activity filters", { skip: !process.env.DESKTOP_PROFILE, timeout: 120_000 }, async () => {
   const scenarios = [
-    ...[10, 5_000].map((size) => ({ route: "Collections", label: "Filter collections", row: ".collection-card", size, options: {
+    ...[12, 5_000].map((size) => ({ route: "Collections", label: "Filter collections", row: ".collection-card", size, options: {
       collections: Array.from({ length: size }, (_, index) => collection({ id: `c-${index}`, name: `Notes ${String(index).padStart(4, "0")}` }))
     } })),
     ...[10, 100].map((size) => ({ route: "Activity", label: "Filter activity", row: ".activity-list li", size, options: {
@@ -1785,17 +1786,17 @@ test("profile collection and activity filters", { skip: !process.env.DESKTOP_PRO
         }, { row, size, all: route === "Collections" ? Math.min(40, size) : size });
       }
       // Alternate revision order to limit scheduling and warm-up bias.
-      for (let run = 0; run < 14; run++) {
+      for (let run = 0; run < 16; run++) {
         for (const variant of run % 2 === 0 ? variants : variants.toReversed()) {
           const elapsed = await measure(variant.search);
           if (run >= 4) variant.samples.push(elapsed);
         }
       }
-      for (const { revision, samples } of variants) {
+      for (const { revision, page, samples } of variants) {
         const sorted = [...samples].sort((a, b) => a - b);
         const middle = Math.floor(sorted.length / 2);
         const median = (sorted[middle - 1] + sorted[middle]) / 2;
-        console.log(JSON.stringify({ route, size, revision, samples, median, p95: sorted[Math.ceil(sorted.length * 0.95) - 1] }));
+        console.log(JSON.stringify({ route, size, revision, elements: await page.locator("*").count(), renderedRows: await page.locator(row).count(), samples, median, p95: sorted[Math.ceil(sorted.length * 0.95) - 1] }));
       }
     } finally { await Promise.all(variants.map(({ page }) => page.close())); }
   }
