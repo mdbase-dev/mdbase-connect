@@ -50,3 +50,9 @@ Before either server, run `pnpm install --frozen-lockfile`, then build
 `@mdbase-dev/i18n`, `@mdbase-dev/connect-protocol`, `@mdbase-dev/connect`, and
 `@mdbase-dev/ui`. The Editor intentionally uses its exact published UI pin;
 reviewing portal workspace UI does not silently substitute it in the Editor.
+
+The same account then opens the approval picker. `pickerPaint` measures from
+the end of the authorization response to the first frame with choices.
+`pickerArrow` measures one ArrowDown to the next frame and checks the active
+option, input focus and committed choice. Run the benchmark as a non-root
+user on a host with the Chromium sandbox enabled.

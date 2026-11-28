@@ -12,7 +12,7 @@ import {
   type SetupContract,
   type SetupType
 } from "@mdbase/connect-ui/contract-setup";
-import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Brand } from "./portal-ui";
 import { SignedOutFooter } from "./auth-view";
 import { initials, readRememberedCollection, scheduleAtDeadline } from "./portal-model";
@@ -49,12 +49,20 @@ export function CollectionPicker({ label, labelledBy, collections, value, onChoo
   const [highlighted, setHighlighted] = useState<string | null>(null);
   // Reuse the portal's existing last-used preference as a ranking hint only.
   const [recent] = useState(readRememberedCollection);
-  const sorted = useMemo(() => [...collections].sort((a, b) =>
-    Number(b.id === recent) - Number(a.id === recent)
-      || a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) || a.id.localeCompare(b.id)
-  ), [collections, recent]);
-  const terms = query.trim().toLocaleLowerCase(i18n.locale).split(/\s+/u).filter(Boolean);
-  const filtered = sorted.filter(collection => terms.every(term => collection.name.toLocaleLowerCase(i18n.locale).includes(term)));
+  const sorted = useMemo(() => {
+    const collator = new Intl.Collator(undefined, { sensitivity: "base" });
+    return [...collections].sort((a, b) => Number(b.id === recent) - Number(a.id === recent)
+      || collator.compare(a.name, b.name) || a.id.localeCompare(b.id));
+  }, [collections, recent]);
+  const locale = i18n.locale;
+  const filtered = useMemo(() => {
+    const terms = query.trim().toLocaleLowerCase(locale).split(/\s+/u).filter(Boolean);
+    if (!terms.length) return sorted;
+    return sorted.filter(collection => {
+      const name = collection.name.toLocaleLowerCase(locale);
+      return terms.every(term => name.includes(term));
+    });
+  }, [sorted, query, locale]);
   const active = filtered.findIndex(collection => collection.id === highlighted);
   const selected = collections.find(collection => collection.id === value);
 
@@ -94,7 +102,7 @@ export function CollectionPicker({ label, labelledBy, collections, value, onChoo
       }}
     />
     <span id={`${id}-help`} className="mdbase-visually-hidden"><Trans>Type to filter. Arrow keys highlight; Enter chooses. Typing does not change your choice.</Trans></span>
-    <div ref={list} id={`${id}-list`} role="listbox" aria-labelledby={labelledBy ?? `${id}-label`} aria-disabled={disabled} className="collection-picker-list">
+    <div ref={list} id={`${id}-list`} role="listbox" aria-labelledby={labelledBy ?? `${id}-label`} aria-disabled={disabled} className={filtered.length >= 100 ? "collection-picker-list is-large" : "collection-picker-list"}>
       {filtered.map((collection, index) => <div
         key={collection.id} id={`${id}-option-${index}`} role="option" aria-label={collection.name} data-value={collection.id}
         aria-selected={collection.id === value} aria-disabled={disabled}
@@ -145,7 +153,7 @@ export function RequestShell({ children, busy = false }: { children: React.React
   </div>;
 }
 
-export function CollectionIdentity({ name, location, kind }: { name: string; location: string; kind?: string }) {
+export const CollectionIdentity = memo(function CollectionIdentity({ name, location, kind }: { name: string; location: string; kind?: string }) {
   const suffixStart = Math.max(0, name.length - 12);
   return <span className="collection-identity">
     {kind === "hosted" || kind === "cloud_copy" ? <CloudIcon size={18} aria-hidden="true" /> : <DesktopIcon size={18} aria-hidden="true" />}
@@ -157,7 +165,7 @@ export function CollectionIdentity({ name, location, kind }: { name: string; loc
       <small>{location}</small>
     </span>
   </span>;
-}
+});
 
 export function GrantMoment({ applicationName, collectionName, collectionKind }: { applicationName: string; collectionName: string; collectionKind?: "local" | "hosted" | "private" | "cloud_copy" }) {
   return <div className="grant-moment">

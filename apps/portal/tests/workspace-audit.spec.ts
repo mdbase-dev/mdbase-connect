@@ -1,7 +1,7 @@
 import { createRequire } from "node:module";
 import type { Page } from "@playwright/test";
 import { expect, openScenario, test } from "./review/fixture";
-import { clock, scenarios } from "./review/scenarios.mjs";
+import { authorizationId, clock, scenarios } from "./review/scenarios.mjs";
 
 // Use the workspace's existing axe installation for browser checks.
 const { AxeBuilder } = createRequire(new URL("../../editor/package.json", import.meta.url))("@axe-core/playwright");
@@ -202,6 +202,26 @@ for (const width of [360, 768, 1280]) {
 
 for (const width of [360, 1280]) {
   for (const colorScheme of ["light", "dark"] as const) {
+    test(`large approval picker keeps offscreen choices reachable at ${width}px in ${colorScheme}`, async ({ page }) => {
+      test.setTimeout(120_000);
+      await page.setViewportSize({ width, height: 812 });
+      await page.emulateMedia({ colorScheme });
+      await openScenario(page, "performance-1000");
+      await page.goto(`/authorize/${authorizationId}`);
+      const picker = page.getByRole("combobox", { name: "Choose a collection" });
+      const choices = page.locator(".collection-picker-option");
+      await expect(choices).toHaveCount(1000);
+      await picker.press("ArrowUp");
+      await expect(choices.last()).toBeInViewport();
+      await expect(picker).toHaveAttribute("aria-activedescendant", (await choices.last().getAttribute("id"))!);
+      await expect(picker).toBeFocused();
+      await expect(page.getByRole("option", { selected: true })).toHaveCount(0);
+      await auditPage(page, "approval picker", width);
+      await picker.fill("coastal survey");
+      await expect(choices).toHaveCount(1);
+      await expect(picker).not.toHaveAttribute("aria-activedescendant");
+    });
+
     test(`1,000 collections pass axe at ${width}px in ${colorScheme}`, async ({ page }) => {
       test.setTimeout(120_000);
       await page.setViewportSize({ width, height: 812 });

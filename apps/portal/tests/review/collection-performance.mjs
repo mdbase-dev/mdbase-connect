@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { resolve } from "node:path";
 import { chromium } from "@playwright/test";
-import { clock, performanceScenarios } from "./scenarios.mjs";
+import { authorizationId, clock, performanceScenarios } from "./scenarios.mjs";
 import { reviewServer } from "./server.mjs";
 
 const [baseline, candidate, pairCount = "15"] = process.argv.slice(2);
@@ -28,6 +28,7 @@ async function sample(browser, origin, scenario) {
   try {
     await page.addInitScript(({ row, now }) => {
       Date.now = () => now;
+      if (location.pathname.startsWith("/authorize/")) return;
       window.firstCollectionFrame = new Promise((resolve, reject) => {
         const timeout = setTimeout(() => reject(new Error("Collections did not render")), 10_000);
         const observer = new MutationObserver(() => {
@@ -111,6 +112,39 @@ async function sample(browser, origin, scenario) {
       await refreshed?.then(response => response.finished());
       await page.waitForFunction(() => document.querySelector(".connect-main").getAttribute("aria-busy") === "false");
     }
+    // The same account also opens the real consent picker. Stop at the first
+    // frame containing every choice and verify arrow navigation leaves consent untouched.
+    await page.addInitScript(() => {
+      window.pickerFrame = new Promise(resolve => {
+        const observer = new MutationObserver(() => {
+          if (!document.querySelector(".collection-picker-option")) return;
+          observer.disconnect();
+          requestAnimationFrame(() => setTimeout(() => resolve(performance.now()), 0));
+        });
+        observer.observe(document, { childList: true, subtree: true });
+      });
+    });
+    await page.goto(`${origin}/authorize/${authorizationId}`, { waitUntil: "domcontentloaded" });
+    const picker = page.locator(".collection-picker input");
+    await picker.waitFor();
+    const frame = await page.evaluate(() => window.pickerFrame);
+    const responseEnd = await page.evaluate(id => performance.getEntriesByType("resource")
+      .find(entry => new URL(entry.name).pathname === `/v1/authorization-requests/${id}`)?.responseEnd, authorizationId);
+    assert(responseEnd > 0, "Missing authorization resource timing");
+    assert.equal(await page.locator(".collection-picker-option").count(), count);
+    result.pickerPaint = frame - responseEnd;
+    await picker.focus();
+    result.pickerArrow = await picker.evaluate(async input => {
+      const selected = input.dataset.value;
+      const start = performance.now();
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+      await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
+      const end = performance.now();
+      const active = document.getElementById(input.getAttribute("aria-activedescendant"));
+      if (active !== document.querySelector(".collection-picker-option") || input.dataset.value !== selected
+        || document.activeElement !== input) throw new Error("Picker highlight, choice or focus changed unexpectedly");
+      return end - start;
+    });
     assert.deepEqual(errors, []);
     return result;
   } catch (error) {
@@ -124,7 +158,7 @@ const percentile = (values, fraction) => [...values].sort((a, b) => a - b)[Math.
 const summary = (samples, key) => [0.5, 0.95].map(p => percentile(samples.map(sample => sample[key]), p).toFixed(2)).join(" / ");
 try {
   const origins = [await serve(baseline), await serve(candidate)];
-  const browser = await chromium.launch({ args: ["--proxy-server=http://127.0.0.1:9", "--proxy-bypass-list=127.0.0.1;localhost;[::1]"] });
+  const browser = await chromium.launch({ chromiumSandbox: true, args: ["--proxy-server=http://127.0.0.1:9", "--proxy-bypass-list=127.0.0.1;localhost;[::1]"] });
   try {
     const results = {};
     for (const scenario of performanceScenarios) {
