@@ -570,15 +570,20 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
     observation.close();
   });
 
-  it("shows each complete page of the first load and refuses a page that repeats a note without showing any of it", async () => {
+  it("shows early progress on the first load and refuses a page that repeats a note without showing any of it", async () => {
     const f = await fixture({}, replica => {
-      for (let index = 0; index < 1100; index += 1) replica.seed({ path: `notes/${String(index).padStart(4, "0")}.md`, types: ["note"], frontmatter: {}, body: "" });
+      for (let index = 0; index < 10_000; index += 1) replica.seed({ path: `notes/${String(index).padStart(4, "0")}.md`, types: ["note"], frontmatter: {}, body: "" });
     });
     const shown: Array<{ state: string; count: number }> = [];
     const observation = f.gateway.observe();
     observation.subscribe((snapshot, delta) => { if (delta.reason !== "status") shown.push({ state: snapshot.state, count: snapshot.records.length }); });
-    expect(await observation.ready).toEqual({ ok: true });
-    expect(shown).toEqual([{ state: "loading", count: 500 }, { state: "loading", count: 1000 }, { state: "ready", count: 1100 }]);
+    const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+    try {
+      expect(await observation.ready).toEqual({ ok: true });
+    } finally {
+      clock.mockRestore();
+    }
+    expect(shown).toEqual([{ state: "loading", count: 500 }, { state: "ready", count: 10_000 }]);
     observation.close();
 
     const [first, second, third] = await Promise.all(["notes/0000.md", "notes/0001.md", "notes/0002.md"].map(async (path) => (await f.client.find({ path }, { include: { effective: true } }))!));
@@ -592,6 +597,42 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
     expect(refused.getSnapshot()).toMatchObject({ state: "error", records: [expect.objectContaining({ path: "notes/0000.md" })] });
     expect(refused.getSnapshot().records).toHaveLength(1);
     refused.close();
+  });
+
+  it.each(["cursor_stale", "cursor_expired"])("replaces partial inventory after %s", async (reason) => {
+    const f = await fixture({}, seedNotes);
+    const realQuery = f.client.query.bind(f.client);
+    const query = vi.spyOn(f.client, "query").mockImplementationOnce(async () => {
+      const page = await realQuery({ limit: 1 });
+      return { ...page, records: [{ ...page.records[0], path: "retired.md" }], cursor: "old", hasMore: true, totalCount: 100 };
+    }).mockRejectedValueOnce(new MdbaseError({
+      code: "invalid_request", reason, recovery: "fix_request", message: "Restart the query"
+    }));
+    const observation = f.gateway.observe();
+    const progress: string[][] = [];
+    observation.subscribe((snapshot, delta) => {
+      if (delta.reason === "page") progress.push(snapshot.records.map(record => record.path));
+    });
+
+    expect(await observation.ready).toEqual({ ok: true });
+    expect(progress).toEqual([["retired.md"], [], ["notes/ideas.md", "notes/plan.md"]]);
+    expect(observation.getSnapshot()).toMatchObject({ state: "ready", total: 2, problem: null });
+    expect(query.mock.calls.map(([request]) => request.cursor)).toEqual([undefined, "old", undefined]);
+    observation.close();
+  });
+
+  it("keeps complete metadata when the optional body upgrade fails", async () => {
+    const f = await fixture({}, seedNotes);
+    const observation = f.gateway.observe();
+    expect(await observation.ready).toEqual({ ok: true });
+    const metadata = observation.getSnapshot().records;
+    vi.spyOn(f.client, "query").mockRejectedValueOnce(new Error("Body page unavailable"));
+
+    expect(await observation.hydrate()).toMatchObject({ ok: false });
+    expect(observation.getSnapshot()).toMatchObject({ state: "ready", total: 2, problem: null, records: metadata });
+    expect(await observation.hydrate()).toEqual({ ok: true });
+    expect(observation.getSnapshot().records.every(record => record.body !== undefined)).toBe(true);
+    observation.close();
   });
 
   it("a retired connection stops reads, observation and recovery at the next await", async () => {

@@ -7,13 +7,12 @@ if (!before || !after || !Number.isSafeInteger(pairs) || pairs < 1) {
 }
 
 const READY = '.cm-content[aria-label="Note body"][contenteditable="true"] .cm-line';
-const COUNTS = [10_000, 100];
+const COUNTS = [10_000, 60];
 const LARGE_BODY = Array.from({ length: 480 }, (_, i) => [
   `## Section ${i + 1}`,
   ...Array.from({ length: 6 }, () => "A short paragraph with **emphasis**, `code`, and [a link](https://example.com). Another sentence."),
   "```text\nA code block with # syntax\n```", "- [ ] A task in the section.", ""
 ].join("\n\n")).join("\n");
-const SMALL_BODY = "## Section 1\n\nA short paragraph with **emphasis** and `code`.";
 
 // Measure from the input event through the first frame with the requested
 // result. The message task includes that frame's layout and paint work.
@@ -50,38 +49,43 @@ async function profile(browser, base, count) {
     page.setDefaultTimeout(15_000);
     const cdp = await context.newCDPSession(page);
     await cdp.send("Emulation.setCPUThrottlingRate", { rate: 4 });
-    await page.addInitScript(({ editor }) => {
+    const allCount = `${(count + 1).toLocaleString("en-US")} notes`;
+    await page.addInitScript(({ editor, allCount }) => {
       const marks = {};
       const observer = new MutationObserver(() => {
         if (marks.shell === undefined && document.querySelector(".app-shell .note-row")) marks.shell = performance.now();
-        if (document.querySelector(editor)?.textContent) {
-          observer.disconnect();
+        const countLabel = document.querySelector(".list-header p")?.textContent;
+        if (marks.inventory === undefined && countLabel?.startsWith(allCount) && !countLabel.includes("incomplete")) {
+          marks.inventory = performance.now();
+        }
+        if (marks.editor === undefined && document.querySelector(editor)?.textContent) {
+          marks.editor = 0;
           requestAnimationFrame(() => {
             const channel = new MessageChannel();
             channel.port1.onmessage = () => { marks.editor = performance.now(); };
             channel.port2.postMessage(null);
           });
         }
+        if (marks.editor !== undefined && marks.inventory !== undefined) observer.disconnect();
       });
       observer.observe(document, { childList: true, subtree: true });
       window.workspaceStartup = marks;
-    }, { editor: READY });
+    }, { editor: READY, allCount });
     const url = new URL(base);
     url.searchParams.set("demo", String(count));
     const startup = async () => {
-      const marks = await page.waitForFunction(() => window.workspaceStartup.editor && window.workspaceStartup, undefined, { polling: "raf" });
+      const marks = await page.waitForFunction(() => window.workspaceStartup.editor && window.workspaceStartup.inventory && window.workspaceStartup, undefined, { polling: "raf" });
       return marks.jsonValue();
     };
     await page.goto(url.href, { waitUntil: "commit" });
     const cold = await startup();
     await page.reload({ waitUntil: "commit" });
     const warm = await startup();
-    const timings = { coldShell: cold.shell, coldFirstUsable: cold.editor, warmShell: warm.shell, warmFirstUsable: warm.editor };
+    const timings = { coldShell: cold.shell, coldFirstUsable: cold.editor, warmShell: warm.shell, warmFirstUsable: warm.editor, warmInventory: warm.inventory };
     const title = page.getByRole("textbox", { name: "Note title", exact: true });
     const allNotes = page.getByRole("button", { name: /^All notes,/ });
     const archive = page.locator('[data-folder-path="Archive"]');
     const header = page.locator(".list-header p");
-    const allCount = `${(count + 1).toLocaleString("en-US")} notes`;
     await expect(header).toContainText(allCount);
     timings.folder = await sample(page, "click", () => archive.click(), ".list-header p", `${(count / 5).toLocaleString("en-US")} notes`);
     timings.allNotes = await sample(page, "click", () => allNotes.click(), ".list-header p", allCount);
@@ -107,6 +111,7 @@ async function profile(browser, base, count) {
     timings.quickOpen = await sample(page, "keydown", () => page.keyboard.press("Control+p"), 'dialog[open] [role="option"][id$=".md"]');
     const paletteSearch = palette.getByRole("combobox");
     timings.quickFilter = await sample(page, "input", () => paletteSearch.fill("Ideas"), 'dialog [role="option"]', "Ideas for Sunday");
+    timings.quickOpenAndFilter = timings.quickOpen + timings.quickFilter;
     timings.quickRefine = await sample(page, "input", () => paletteSearch.fill("Ideas for Sunday 12"), 'dialog[open] [role="option"]', "Ideas for Sunday 12");
     await paletteSearch.press("Escape");
     await page.reload({ waitUntil: "commit" });
@@ -122,7 +127,7 @@ async function profile(browser, base, count) {
     timings.properties = await sample(page, "click", () => properties.click(), ".property-fields", "ideas");
     await page.getByRole("button", { name: "Close properties" }).click();
 
-    const body = count === 10_000 ? LARGE_BODY : SMALL_BODY;
+    const body = LARGE_BODY;
     await page.locator(".body-editor .cm-content").evaluate((element, text) => {
       const view = element.cmTile.root.view;
       const end = view.state.doc.length;
@@ -140,7 +145,7 @@ async function profile(browser, base, count) {
     await expect(page.getByRole("main", { name: "Note editor" })).toHaveAttribute("data-save-state", "saved");
     await page.getByRole("button", { name: "More note actions" }).click();
     const outline = page.getByRole("menuitem", { name: /outline/i });
-    timings.outline = await sample(page, "click", () => outline.click(), ".outline-panel button", count === 10_000 ? "Section 480" : "Section 1");
+    timings.outline = await sample(page, "click", () => outline.click(), ".outline-panel button", "Section 480");
     await page.keyboard.press("Escape");
 
     const list = page.locator(".note-scroll");
@@ -154,7 +159,7 @@ async function profile(browser, base, count) {
   }
 }
 
-const browser = await chromium.launch({ args: ["--proxy-server=http://127.0.0.1:9", "--proxy-bypass-list=127.0.0.1;localhost;[::1]"] });
+const browser = await chromium.launch({ chromiumSandbox: true, args: ["--proxy-server=http://127.0.0.1:9", "--proxy-bypass-list=127.0.0.1;localhost;[::1]"] });
 console.error(`Chromium ${browser.version()}, 4× CPU, large note ${LARGE_BODY.length} bytes`);
 const samples = [];
 try {

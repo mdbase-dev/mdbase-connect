@@ -139,6 +139,22 @@ describe("note search", () => {
     expect(searchNotes(entries, "alpha omega")).toEqual([mixed]);
   });
 
+  it("preserves ranked results and tie order when quick open limits the results", () => {
+    const entries = buildNoteSearchIndex([
+      summary("a/Alpha.md", {}, [], "omega"), summary("b/Alpha.md", {}, [], "omega"),
+      summary("c/Alpha.md", {}, [], "omega"), summary("elsewhere.md", { value: "alpha omega" }, [], ""),
+      summary("Alpha omega.md", {}, [], ""), summary("another.md", {}, [], "alpha omega")
+    ]);
+    const bonus = ({ path }: { path: string }) => path === "c/Alpha.md" ? 0.3 : 0;
+    for (const query of ["alpha", "alpha omega", '"alpha omega"', "omega"]) {
+      const all = searchNoteResults(entries, query, undefined, bonus);
+      for (const limit of [1, 2, 3]) {
+        expect(searchNoteResults(entries, query, limit, bonus).map(result => result.note))
+          .toEqual(all.slice(0, limit).map(result => result.note));
+      }
+    }
+  });
+
   it("compiles matching expressions once per query, including lazy contexts", () => {
     const entries = buildNoteSearchIndex(Array.from({ length: 100 }, (_, i) =>
       summary(`Notes/${i}.md`, {}, [], "needle body")));

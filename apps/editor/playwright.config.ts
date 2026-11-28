@@ -15,7 +15,7 @@ export default defineConfig({
     baseURL,
     // Fixture tests never contact real services. Page-level mocks still fulfill
     // synthetic external URLs, while Chromium cannot send unmatched traffic out.
-    launchOptions: { args: ["--proxy-server=http://127.0.0.1:9", "--proxy-bypass-list=127.0.0.1;localhost;[::1]"] },
+    launchOptions: { chromiumSandbox: process.env.MDBASE_EDITOR_E2E_CHROMIUM_SANDBOX === "1", args: ["--proxy-server=http://127.0.0.1:9", "--proxy-bypass-list=127.0.0.1;localhost;[::1]"] },
     trace: "retain-on-failure"
   },
   webServer: {

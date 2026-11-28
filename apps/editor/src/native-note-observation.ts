@@ -17,6 +17,7 @@ type Note = QueryRecord<NoteFrontmatter>;
 interface Overlay { upserts: readonly Note[]; removed: readonly string[]; committed: boolean }
 
 const PAGE_SIZE = 500;
+const PROGRESS_INTERVAL_MS = 100;
 
 /** Native note index over the borrowed public client. It owns no second record
  * engine: complete `pages()` snapshots, the SDK change watch, and exact `find()`
@@ -107,13 +108,20 @@ export class NativeNoteObservation implements NoteObservation {
     const first = this.snapshot.generation === 1 && this.snapshot.state === "loading" && !this.loading;
     const run = this.loadSnapshot(includeBody, first);
     this.loading = run;
-    void run.finally(() => { if (this.loading === run) this.loading = undefined; });
+    void run.then(outcome => {
+      this.loading = undefined;
+      // Page reads own the index until they settle. A batch queued during
+      // pagination still needs its exact rereads when no new event arrives.
+      if (outcome.ok || this.snapshot.state === "ready") void this.drain();
+    });
     return run;
   }
 
   private async loadSnapshot(includeBody: boolean, first: boolean): Promise<ObservationOutcome> {
     const signal = this.lifetime.signal;
     const generation = first ? 1 : this.snapshot.generation + 1;
+    const optionalHydration = includeBody && !this.includeBody
+      && this.snapshot.state === "ready" && this.snapshot.problem === null;
     if (!first) this.publish({ state: "loading", generation, problem: null }, "reload");
     try {
       await this.watch.ready;
@@ -123,7 +131,19 @@ export class NativeNoteObservation implements NoteObservation {
       let asOf: number | undefined;
       let complete = false;
       let total: number | undefined;
-      for await (const page of this.client.pages({ limit: PAGE_SIZE }, { include: { effective: true, ...(includeBody ? { body: true } : {}) }, signal })) {
+      let nextProgress = 0;
+      const onReset = () => {
+        this.check(signal);
+        next.clear();
+        paths.clear();
+        asOf = total = undefined;
+        complete = false;
+        nextProgress = 0;
+        if (first) this.publish({ total: 0 }, "page");
+      };
+      for await (const page of this.client.pages({ limit: PAGE_SIZE }, {
+        include: { effective: true, ...(includeBody ? { body: true } : {}) }, signal, onReset
+      })) {
         this.check(signal);
         if (asOf !== undefined && asOf !== page.asOf) throw nativeFailure(t`The collection changed while its notes were loading. Reload to try again.`);
         asOf = page.asOf;
@@ -142,7 +162,10 @@ export class NativeNoteObservation implements NoteObservation {
           // Nothing else writes the confirmed index while a load runs, so the
           // first load grows it in place instead of copying it per page.
           this.confirmed = next;
-          this.publish({ total }, "page");
+          if (performance.now() >= nextProgress) {
+            this.publish({ total }, "page");
+            nextProgress = performance.now() + PROGRESS_INTERVAL_MS;
+          }
         }
       }
       if (!complete) throw nativeFailure(t`The collection did not return a complete list of notes.`);
@@ -152,12 +175,14 @@ export class NativeNoteObservation implements NoteObservation {
       // A complete reread retires committed overlays; staged ones stay until settled.
       this.overlays = this.overlays.filter(overlay => !overlay.committed);
       this.publish({ state: "ready", generation, total: total ?? next.size, problem: null }, first ? "page" : "reload");
-      void this.drain();
       return { ok: true };
     } catch (error) {
       if (this.closed || signal.aborted || isMdbaseError(error, "cancelled")) return cancelled();
       const problem = nativeProblem(error);
-      this.publish({ state: "error", problem }, "reload");
+      // A failed body upgrade leaves the last complete metadata inventory
+      // usable. The hydration caller still receives the failure for retry.
+      if (optionalHydration && this.snapshot.state === "loading") this.publish({ state: "ready" }, "reload");
+      else this.publish({ state: "error", problem }, "reload");
       return { ok: false, problem };
     }
   }

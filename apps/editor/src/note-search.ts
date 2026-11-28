@@ -76,18 +76,24 @@ export function buildNoteSearchIndex(
 }
 
 function buildNoteSearchEntry(note: NoteSummary, types: CollectionTypeDescriptor[]): NoteSearchEntry {
-  const metadata: string[] = [...note.types, ...noteTags(note)];
-  collectSearchValues(note.effectiveFrontmatter, metadata);
+  let metadata: string | undefined;
+  let body: string | undefined;
+  let aliases: string[] | undefined;
   let metadataText: string | undefined;
   const titleText = noteTitle(note, types);
   return {
     note,
     title: normalize(titleText),
-    aliases: noteAliases(note).map(normalize),
+    get aliases() { return aliases ??= noteAliases(note).map(normalize); },
     filename: normalize(basename(note.path)),
     path: normalize(note.path),
-    metadata: normalize(metadata.join("\n")),
-    body: normalize(note.body ?? ""),
+    get metadata() {
+      if (metadata !== undefined) return metadata;
+      const values = [...note.types, ...noteTags(note)];
+      collectSearchValues(note.effectiveFrontmatter, values);
+      return metadata = normalize(values.join("\n"));
+    },
+    get body() { return body ??= normalize(note.body ?? ""); },
     get metadataText() { return metadataText ??= readableMetadata(note); },
     bodyText: note.body ?? ""
   };
@@ -134,30 +140,44 @@ export function searchNoteResults(
       };
     });
   }
-  return candidates
-    .map((entry, order) => ({ entry, order, score: noteScore(entry, tokens, bodies) - (bonus?.(entry.note) ?? 0) }))
-    .filter((candidate) => Number.isFinite(candidate.score))
-    .sort((left, right) => left.score - right.score || left.order - right.order)
-    .slice(0, limit)
-    .map(({ entry }) => {
-      let context: NoteSearchContext | undefined;
-      let excerptBody: string | undefined;
-      return {
-        note: entry.note,
-        get context() {
-          context ??= bestSearchContext(entry, contextTokens, tokens, bodies);
-          // A newly cached excerpt can change this row's text without reranking the list.
-          if (context.kind === "body" && entry.note.body === undefined && bodies) {
-            const next = bodies.text(entry.note);
-            if (next !== excerptBody) {
-              excerptBody = next;
-              context = searchContext(next ?? "", contextTokens, "body", true);
-            }
+  const ranked: { entry: NoteSearchEntry; score: number }[] = [];
+  // For quick open, keep just the best few scores. Ties retain input order.
+  const bounded = Number.isSafeInteger(limit) && limit > 0 && limit < candidates.length;
+  for (const entry of candidates) {
+    const cutoff = bounded && ranked.length === limit ? ranked[limit - 1].score : Number.POSITIVE_INFINITY;
+    const penalty = Math.min(entry.path.length / 1_000, 0.25);
+    const boost = bonus?.(entry.note) ?? 0;
+    const score = noteScore(entry, tokens, bodies, cutoff, penalty, boost);
+    if (!Number.isFinite(score) || score >= cutoff) continue;
+    const candidate = { entry, score };
+    if (!bounded) ranked.push(candidate);
+    else {
+      const worse = ranked.findIndex(item => item.score > score);
+      if (worse < 0) ranked.push(candidate);
+      else ranked.splice(worse, 0, candidate);
+      if (ranked.length > limit) ranked.pop();
+    }
+  }
+  if (!bounded) ranked.sort((left, right) => left.score - right.score);
+  return ranked.slice(0, limit).map(({ entry }) => {
+    let context: NoteSearchContext | undefined;
+    let excerptBody: string | undefined;
+    return {
+      note: entry.note,
+      get context() {
+        context ??= bestSearchContext(entry, contextTokens, tokens, bodies);
+        // A newly cached excerpt can change this row's text without reranking the list.
+        if (context.kind === "body" && entry.note.body === undefined && bodies) {
+          const next = bodies.text(entry.note);
+          if (next !== excerptBody) {
+            excerptBody = next;
+            context = searchContext(next ?? "", contextTokens, "body", true);
           }
-          return context;
         }
-      };
-    });
+        return context;
+      }
+    };
+  });
 }
 
 interface SearchToken {
@@ -169,21 +189,25 @@ interface SearchToken {
   wordStart: RegExp;
 }
 
-function noteScore(entry: NoteSearchEntry, tokens: SearchToken[], bodies?: IndexedBodies): number {
+function noteScore(
+  entry: NoteSearchEntry, tokens: SearchToken[], bodies: IndexedBodies | undefined,
+  cutoff: number, penalty: number, boost: number
+): number {
   let score = 0;
   for (const token of tokens) {
     let tokenScore = fuzzyScore(entry.title, token);
-    if (tokenScore > 0.1 && entry.aliases.length) tokenScore = Math.min(tokenScore, aliasScore(entry, token));
+    if (tokenScore > 0.1) tokenScore = Math.min(tokenScore, aliasScore(entry, token));
     if (tokenScore > 0.35) tokenScore = Math.min(tokenScore, fuzzyScore(entry.filename, token) + 0.35);
     if (tokenScore > 0.75) tokenScore = Math.min(tokenScore, fuzzyScore(entry.path, token) + 0.75);
-    // Substring positions are nonnegative: these fields cannot improve a
-    // score already at or below their minimum weight.
+    // No remaining field can score under 2, and later tokens add nonnegative
+    // scores. Skip metadata and bodies when even that bound cannot rank.
+    if (score + Math.min(tokenScore, 2) + penalty - boost >= cutoff) return Number.POSITIVE_INFINITY;
     if (tokenScore > 2) tokenScore = Math.min(tokenScore, substringScore(entry.metadata, token) + 2);
     if (tokenScore > 4) tokenScore = Math.min(tokenScore, (bodies ? indexedBodyScore(entry, token, bodies) : bodyScore(entry, token)) + 4);
     if (!Number.isFinite(tokenScore)) return Number.POSITIVE_INFINITY;
     score += tokenScore;
   }
-  return score + Math.min(entry.path.length / 1_000, 0.25);
+  return score + penalty - boost;
 }
 
 /** An alias is another name for the note, so it ranks just behind the title. */
@@ -279,7 +303,8 @@ function textRanges(text: string, tokens: string[]): SearchTextRange[] {
     let at = folded.text.indexOf(token);
     while (at >= 0) {
       // Report the original characters, so "cafe" highlights all of "Café".
-      const from = folded.start[at], to = folded.end[at + token.length - 1];
+      const from = folded.start?.[at] ?? at;
+      const to = folded.end?.[at + token.length - 1] ?? at + token.length;
       if (!ranges.some((range) => from < range.to && to > range.from)) ranges.push({ from, to });
       at = folded.text.indexOf(token, at + Math.max(token.length, 1));
     }
@@ -335,7 +360,7 @@ function searchExcerpt(value: string, query: string[], maximumLength = 104): str
   const folded = foldWithOffsets(text);
   const matches = query.map((token) => folded.text.indexOf(token))
     .filter((index) => index >= 0)
-    .map((index) => folded.start[index]);
+    .map((index) => folded.start?.[index] ?? index);
   const anchor = matches.length ? Math.min(...matches) : 0;
   let from = Math.max(0, anchor - Math.floor(maximumLength * 0.34));
   let to = Math.min(text.length, from + maximumLength);
@@ -384,7 +409,9 @@ function normalize(value: string): string {
 }
 
 /** The normalized text, with the original range each of its UTF-16 units came from. */
-function foldWithOffsets(value: string): { text: string; start: number[]; end: number[] } {
+function foldWithOffsets(value: string): { text: string; start?: number[]; end?: number[] } {
+  // ASCII folding preserves offsets and can process the whole string at once.
+  if (asciiCaseMatchesLocale && ascii.test(value)) return { text: value.toLowerCase() };
   let text = "", offset = 0;
   const start: number[] = [], end: number[] = [];
   for (const character of value) {
