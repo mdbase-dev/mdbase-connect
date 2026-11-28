@@ -81,6 +81,86 @@ fn relative(root: &Path, p: &Path) -> Option<String> {
     Some(parts.join("/"))
 }
 
+impl Queue {
+    fn record(&mut self, bases: &[PathBuf], res: &notify::Result<notify::Event>) -> bool {
+        let was_empty = self.paths.is_empty() && !self.overflow;
+        match res {
+            Err(_) => self.overflow = true,
+            Ok(ev) if ev.need_rescan() => self.overflow = true,
+            Ok(ev) => {
+                use notify::event::{CreateKind, RemoveKind};
+                let kind = match ev.kind {
+                    EventKind::Access(_) => return false,
+                    // Directories, unknown and catch-all kinds: one full rescan.
+                    EventKind::Create(CreateKind::Folder)
+                    | EventKind::Remove(RemoveKind::Folder)
+                    | EventKind::Any
+                    | EventKind::Other => {
+                        self.overflow = true;
+                        FileEventKind::Rescan
+                    }
+                    EventKind::Create(_) => FileEventKind::Created,
+                    EventKind::Remove(_) => FileEventKind::Removed,
+                    // Renames carry both the old and the new path: both dirty.
+                    _ => FileEventKind::Changed,
+                };
+                let paths = if kind == FileEventKind::Rescan {
+                    &[][..]
+                } else {
+                    &ev.paths[..]
+                };
+                for p in paths {
+                    let Some(rel) = bases.iter().find_map(|b| relative(b, p)) else {
+                        if bases.iter().any(|base| p != base && p.starts_with(base)) {
+                            self.overflow = true;
+                        }
+                        continue;
+                    };
+                    if rel
+                        .split('/')
+                        .any(|part| part.starts_with('.') || part == "Icon\r")
+                    {
+                        continue;
+                    }
+                    if RelPath::new(rel.clone()).is_err() {
+                        self.overflow = true;
+                        continue;
+                    }
+                    if self.paths.len() >= MAX_QUEUED {
+                        self.overflow = true;
+                        break;
+                    }
+                    self.paths.insert((rel, kind_code(kind)));
+                }
+            }
+        }
+        let now_empty = self.paths.is_empty() && !self.overflow;
+        was_empty && !now_empty
+    }
+
+    fn into_events(self) -> Vec<FileEvent> {
+        if self.overflow {
+            return vec![FileEvent {
+                kind: FileEventKind::Rescan,
+                path: RelPath::ROOT,
+                id: None,
+                cookie: None,
+            }];
+        }
+        self.paths
+            .into_iter()
+            .filter_map(|(p, k)| {
+                Some(FileEvent {
+                    kind: kind_of(k),
+                    path: RelPath::new(p).ok()?,
+                    id: None,
+                    cookie: None,
+                })
+            })
+            .collect()
+    }
+}
+
 impl Watcher {
     /// Watch `root` recursively. `wake` is called (from `notify`'s thread) when a
     /// batch becomes available; it must not block.
@@ -105,60 +185,9 @@ impl Watcher {
         let mut inner = notify::RecommendedWatcher::new(
             move |res: notify::Result<notify::Event>| {
                 let Ok(mut q) = q.lock() else { return };
-                let was_empty = q.paths.is_empty() && !q.overflow;
-                match res {
-                    Err(_) => q.overflow = true,
-                    Ok(ev) if ev.need_rescan() => q.overflow = true,
-                    Ok(ev) => {
-                        use notify::event::{CreateKind, RemoveKind};
-                        let kind = match ev.kind {
-                            EventKind::Access(_) => return,
-                            // Directories, unknown and catch-all kinds: one full rescan.
-                            EventKind::Create(CreateKind::Folder)
-                            | EventKind::Remove(RemoveKind::Folder)
-                            | EventKind::Any
-                            | EventKind::Other => {
-                                q.overflow = true;
-                                FileEventKind::Rescan
-                            }
-                            EventKind::Create(_) => FileEventKind::Created,
-                            EventKind::Remove(_) => FileEventKind::Removed,
-                            // Renames carry both the old and the new path: both dirty.
-                            _ => FileEventKind::Changed,
-                        };
-                        let paths = if kind == FileEventKind::Rescan {
-                            &[][..]
-                        } else {
-                            &ev.paths[..]
-                        };
-                        for p in paths {
-                            let Some(rel) = bases.iter().find_map(|b| relative(b, p)) else {
-                                if bases.iter().any(|base| p != base && p.starts_with(base)) {
-                                    q.overflow = true;
-                                }
-                                continue;
-                            };
-                            if rel
-                                .split('/')
-                                .any(|part| part.starts_with('.') || part == "Icon\r")
-                            {
-                                continue;
-                            }
-                            if RelPath::new(rel.clone()).is_err() {
-                                q.overflow = true;
-                                continue;
-                            }
-                            if q.paths.len() >= MAX_QUEUED {
-                                q.overflow = true;
-                                break;
-                            }
-                            q.paths.insert((rel, kind_code(kind)));
-                        }
-                    }
-                }
-                let now_empty = q.paths.is_empty() && !q.overflow;
+                let wake_needed = q.record(&bases, &res);
                 drop(q);
-                if was_empty && !now_empty {
+                if wake_needed {
                     wake();
                 }
             },
@@ -177,25 +206,7 @@ impl Watcher {
             return Vec::new();
         };
         let q = std::mem::take(&mut *q);
-        if q.overflow {
-            return vec![FileEvent {
-                kind: FileEventKind::Rescan,
-                path: RelPath::ROOT,
-                id: None,
-                cookie: None,
-            }];
-        }
-        q.paths
-            .into_iter()
-            .filter_map(|(p, k)| {
-                Some(FileEvent {
-                    kind: kind_of(k),
-                    path: RelPath::new(p).ok()?,
-                    id: None,
-                    cookie: None,
-                })
-            })
-            .collect()
+        q.into_events()
     }
 }
 
