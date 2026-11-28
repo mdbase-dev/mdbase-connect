@@ -48,6 +48,14 @@ describe("mdb-cbor/1", () => {
     expect(() => encode("\ud800")).toThrow(CborError);
   });
 
+  it("uses the UTF-8 byte count at the short-text boundary", () => {
+    for (const text of ["", "\0\x7f", "x".repeat(23), "x".repeat(24), "x".repeat(22) + "é", "😀"]) {
+      const utf8 = new TextEncoder().encode(text);
+      const header = utf8.length < 24 ? [0x60 + utf8.length] : [0x78, utf8.length];
+      expect(encode(text)).toEqual(Uint8Array.from([...header, ...utf8]));
+    }
+  });
+
   it("bounds depth", () => {
     const b = new Uint8Array(130).fill(0x81);
     b[129] = 0;

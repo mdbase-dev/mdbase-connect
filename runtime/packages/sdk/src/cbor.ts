@@ -103,6 +103,13 @@ class Writer {
     this.len += b.length;
   }
 
+  /** For short ASCII text, the UTF-8 length fits in the initial CBOR byte. */
+  shortAscii(s: string): void {
+    this.ensure(1 + s.length);
+    this.buf[this.len++] = 0x60 | s.length;
+    for (let i = 0; i < s.length; i++) this.buf[this.len++] = s.charCodeAt(i);
+  }
+
   head(major: number, arg: number | bigint): void {
     const m = major << 5;
     if (typeof arg === "number" && arg < 24) {
@@ -189,6 +196,7 @@ function encodeMap(w: Writer, m: CborMap, depth: number): void {
 }
 
 function encodeText(w: Writer, s: string): void {
+  if (s.length < 24 && !/[^\x00-\x7f]/u.test(s)) return w.shortAscii(s);
   if (!isWellFormed(s)) throw new CborError("utf8", "text is not well-formed UTF-16");
   const b = textEncoder.encode(s);
   try {
