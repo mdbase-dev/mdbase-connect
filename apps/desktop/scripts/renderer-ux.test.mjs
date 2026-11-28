@@ -1738,12 +1738,13 @@ for (const colorScheme of ["light", "dark"]) {
 }
 
 test("profile collection and activity filters", { skip: !process.env.DESKTOP_PROFILE, timeout: 120_000 }, async () => {
+  const now = Date.UTC(2026, 0, 1, 12);
   const scenarios = [
-    ...[12, 5_000].map((size) => ({ route: "Collections", label: "Filter collections", row: ".collection-card", size, options: {
+    ...[12, 5_000, 10_000].map((size) => ({ route: "Collections", label: "Filter collections", row: ".collection-card", size, options: {
       collections: Array.from({ length: size }, (_, index) => collection({ id: `c-${index}`, name: `Notes ${String(index).padStart(4, "0")}` }))
     } })),
-    ...[10, 100].map((size) => ({ route: "Activity", label: "Filter activity", row: ".activity-list li", size, options: {
-      activity: Array.from({ length: size }, (_, index) => ({ at_ms: Date.now() - index * 1_000, kind: "collection_added", collection_name: `Notes ${String(index).padStart(4, "0")}` }))
+    ...[10, 100, 200].map((size) => ({ route: "Activity", label: "Filter activity", row: ".activity-list li", size, options: {
+      activity: Array.from({ length: size }, (_, index) => ({ at_ms: now - index * 1_000, kind: "collection_added", collection_name: `Notes ${String(index).padStart(4, "0")}` }))
     } }))
   ];
   for (const { route, label, row, size, options } of scenarios) {
@@ -1751,11 +1752,15 @@ test("profile collection and activity filters", { skip: !process.env.DESKTOP_PRO
     try {
       for (const revision of baselineRoot ? ["baseline", "candidate"] : ["candidate"]) {
         const { page } = await desktop({ ...options, mockClock: false, url: revision === "baseline" ? `${origin}/baseline/` : origin });
+        await page.evaluate(now => { Date.now = () => now; }, now);
         const search = page.getByRole("searchbox", { name: label });
         variants.push({ revision, page, search, samples: [] });
         await nav(page, route).click();
         await search.waitFor();
-        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        await page.evaluate(async () => {
+          await document.fonts.ready;
+          window.fixture.setVisibility("hidden");
+        });
       }
       async function measure(search) {
         return search.evaluate(async (input, { row, size, all }) => {
@@ -1786,8 +1791,9 @@ test("profile collection and activity filters", { skip: !process.env.DESKTOP_PRO
         }, { row, size, all: route === "Collections" ? Math.min(40, size) : size });
       }
       // Alternate revision order to limit scheduling and warm-up bias.
-      for (let run = 0; run < 16; run++) {
+      for (let run = 0; run < 28; run++) {
         for (const variant of run % 2 === 0 ? variants : variants.toReversed()) {
+          await variant.page.bringToFront();
           const elapsed = await measure(variant.search);
           if (run >= 4) variant.samples.push(elapsed);
         }

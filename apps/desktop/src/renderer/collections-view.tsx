@@ -53,7 +53,10 @@ export function CollectionsView({ collections, devices, computerName, busy, onAd
     if (collection) setLastSyncTarget(collection);
   }, []);
   const syncCollection = lastSyncTarget && (collections.find(collection => collection.id === lastSyncTarget.id) ?? lastSyncTarget);
-  const sorted = useMemo(() => [...collections].sort((a, b) => a.name.localeCompare(b.name, i18n.locale)), [collections, localeRevision]);
+  const sorted = useMemo(() => {
+    const compare = new Intl.Collator(i18n.locale).compare;
+    return [...collections].sort((a, b) => compare(a.name, b.name));
+  }, [collections, localeRevision]);
   const searchable = useMemo(() => sorted.map(collection => `${collection.name} ${collection.root}`.toLocaleLowerCase(i18n.locale)), [sorted, localeRevision]);
   const matching = useMemo(() => {
     const filter = query.trim().toLocaleLowerCase(i18n.locale);
@@ -127,8 +130,9 @@ const CollectionCard = memo(function CollectionCard({ collection, deviceNames, c
   const [filesOpen, setFilesOpen] = useState(false);
   const [modeOpen, setModeOpen] = useState(false);
   const [modeStatus, setModeStatus] = useState<CollectionModeStatus | null>(null);
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [removeOpen, setRemoveOpen] = useState(false);
+  // Mount each overlay on first use, then let it handle its own exit and focus.
+  const [menuOpen, setMenuOpen] = useState<boolean>();
+  const [removeOpen, setRemoveOpen] = useState<boolean>();
   const menuId = useId();
   const card = useRef<HTMLElement>(null);
   const menuTrigger = useRef<HTMLButtonElement>(null);
@@ -185,7 +189,7 @@ const CollectionCard = memo(function CollectionCard({ collection, deviceNames, c
         </div>
       </div>
       <div className="collection-card-status"><span>{view.status}</span><small title={view.mode}>{view.mode}</small></div>
-      <button ref={menuTrigger} className="mdbase-button is-tertiary collection-menu-trigger" aria-label={t(i18n)`Actions for ${collection.name}`} aria-haspopup="menu" aria-expanded={menuOpen} aria-controls={menuOpen ? menuId : undefined} disabled={busy} onClick={() => setMenuOpen((open) => !open)}>
+      <button ref={menuTrigger} className="mdbase-button is-tertiary collection-menu-trigger" aria-label={t(i18n)`Actions for ${collection.name}`} aria-haspopup="menu" aria-expanded={menuOpen === true} aria-controls={menuOpen ? menuId : undefined} disabled={busy} onClick={() => setMenuOpen((open) => !open)}>
         <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="3" cy="8" r="1" /><circle cx="8" cy="8" r="1" /><circle cx="13" cy="8" r="1" /></svg>
       </button>
       {view.detail && <p className="collection-status-detail">{view.detail}</p>}
@@ -216,7 +220,7 @@ const CollectionCard = memo(function CollectionCard({ collection, deviceNames, c
         <p><Trans>From the last sync attempt, not a current file check.</Trans></p>
         <ul>{previousSyncNotices.map((notice, index) => <li key={`${notice.code}:${notice.path ?? index}`}>{notice.path && <><code>{notice.path}</code>{": "}</>}{notice.message}</li>)}</ul>
       </details>}
-      <Menu open={menuOpen} triggerRef={menuTrigger} onClose={closeMenu} id={menuId} label={collection.name}>
+      {menuOpen !== undefined && <Menu open={menuOpen} triggerRef={menuTrigger} onClose={closeMenu} id={menuId} label={collection.name}>
         <button role="menuitem" className="mdbase-menu-item" disabled={busy} onClick={() => { closeMenu(true); void onAct(() => window.mdbaseConnect.openCollectionFolder(collection.id)); }}><Trans>Open folder</Trans></button>
         <button role="menuitem" className="mdbase-menu-item" onClick={() => { closeMenu(true); setDetailsOpen((open) => !open); }}><Trans>Details</Trans></button>
         <button role="menuitem" className="mdbase-menu-item" onClick={() => { closeMenu(true); setSettingsOpen((open) => !open); }}><Trans>Collection settings</Trans></button>
@@ -226,14 +230,14 @@ const CollectionCard = memo(function CollectionCard({ collection, deviceNames, c
         {view.canEnableSync && <button role="menuitem" className="mdbase-menu-item" disabled={busy} onClick={() => { closeMenu(true); onTurnOnSync(collection); }}><Trans>Turn on sync</Trans></button>}
         {!view.paused && <button role="menuitem" className="mdbase-menu-item" disabled={busy || collection.state === "opening"} onClick={() => { closeMenu(true); void onAct(() => window.mdbaseConnect.setCollectionEnabled(collection.id, false)); }}>{t(i18n)({ message: "Pause", context: "Local collection management" })}</button>}
         <button role="menuitem" className="mdbase-menu-item collection-remove" disabled={busy} onClick={() => { closeMenu(false); setRemoveOpen(true); }}><Trans context="Remove a local collection connection">Remove</Trans></button>
-      </Menu>
-      <ConfirmDialog open={removeOpen} returnFocusRef={menuTrigger} busy={busy} title={t(i18n)`Remove ${collection.name} from mdbase? Apps stop using it. The folder and its files stay where they are.`} confirmLabel={t(i18n)({ message: "Remove", context: "Remove a local collection connection" })} pendingLabel={t(i18n)`Removing…`} onClose={() => setRemoveOpen(false)} onConfirm={async () => {
+      </Menu>}
+      {removeOpen !== undefined && <ConfirmDialog open={removeOpen} returnFocusRef={menuTrigger} busy={busy} title={t(i18n)`Remove ${collection.name} from mdbase? Apps stop using it. The folder and its files stay where they are.`} confirmLabel={t(i18n)({ message: "Remove", context: "Remove a local collection connection" })} pendingLabel={t(i18n)`Removing…`} onClose={() => setRemoveOpen(false)} onConfirm={async () => {
         await onAct(async () => {
           await window.mdbaseConnect.removeCollection(collection.id);
           onNotice(t(i18n)`${collection.name} was removed. Its files were not touched.`);
         });
         setRemoveOpen(false);
-      }} />
+      }} />}
       {detailsOpen && <Details collection={collection} onDone={(saved) => { setDetailsOpen(false); if (saved) onNotice(t(i18n)`${saved.name} was saved.`); }} />}
       {settingsOpen && <CollectionSettings collectionId={collection.id} onClose={() => setSettingsOpen(false)} />}
       {modeOpen && isSynced && (
