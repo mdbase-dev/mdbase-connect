@@ -159,6 +159,7 @@ impl IndexStorage for Probe {
             assert!(statement.sql.contains("CASE WHEN length(row)<=?"));
             Ok(vec![StmtResult {
                 columns: 1,
+                values: vec![SqlValue::Null; statement.params.len() - 2],
                 ..StmtResult::default()
             }])
         }

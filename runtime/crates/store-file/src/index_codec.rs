@@ -279,26 +279,25 @@ impl<'a> Reader<'a> {
 
 /// Encode a complete bounded request, preserving each SQLite value type.
 pub fn encode_request(request: &IndexRequest, limits: CodecLimits) -> Result<Vec<u8>> {
-    let mut w = Writer::new(
-        limits,
-        if matches!(request, IndexRequest::Reset) {
-            1
-        } else {
-            0
-        },
-    )?;
-    if let IndexRequest::Run(batch) = request {
-        w.byte(match batch.mode {
-            BatchMode::Transaction => 0,
-            BatchMode::Autocommit => 1,
-        })?;
-        w.count(batch.stmts.len(), limits.max_statements, "statements")?;
-        for st in &batch.stmts {
-            w.data(st.sql.as_bytes(), limits.max_sql_bytes, "SQL bytes")?;
-            w.count(st.params.len(), limits.max_parameters, "parameters")?;
-            for v in &st.params {
-                w.value(v)?;
-            }
+    match request {
+        IndexRequest::Reset => Ok(Writer::new(limits, 1)?.bytes),
+        IndexRequest::Run(batch) => encode_batch(batch.mode, &batch.stmts, limits),
+    }
+}
+
+/// Encode borrowed statements in their host transaction mode.
+pub fn encode_batch(mode: BatchMode, stmts: &[Stmt], limits: CodecLimits) -> Result<Vec<u8>> {
+    let mut w = Writer::new(limits, 0)?;
+    w.byte(match mode {
+        BatchMode::Transaction => 0,
+        BatchMode::Autocommit => 1,
+    })?;
+    w.count(stmts.len(), limits.max_statements, "statements")?;
+    for st in stmts {
+        w.data(st.sql.as_bytes(), limits.max_sql_bytes, "SQL bytes")?;
+        w.count(st.params.len(), limits.max_parameters, "parameters")?;
+        for v in &st.params {
+            w.value(v)?;
         }
     }
     Ok(w.bytes)

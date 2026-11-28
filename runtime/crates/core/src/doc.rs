@@ -104,7 +104,6 @@ pub struct Document {
     block: Option<FrontmatterBlock>,
     parsed: Option<Parsed>,
     problem: Option<FrontmatterProblem>,
-    frontmatter: Map,
     body: Range<usize>,
     eol: LineEnding,
 }
@@ -141,20 +140,8 @@ impl Document {
             }
             _ => first_line_ending(&source[start..]),
         };
-        let (parsed, problem, frontmatter) = match &block {
-            None => (None, None, Map::new()),
-            Some(b) => match Parsed::new(&source[b.yaml.clone()]) {
-                Err(e) => (None, Some(FrontmatterProblem::Syntax(e)), Map::new()),
-                Ok(p) => match &p.value {
-                    None => (Some(p), None, Map::new()),
-                    Some(Value::Map(m)) => {
-                        let m = m.clone();
-                        (Some(p), None, m)
-                    }
-                    Some(_) => (Some(p), Some(FrontmatterProblem::NotMapping), Map::new()),
-                },
-            },
-        };
+        let (parsed, problem) =
+            parse_frontmatter(block.as_ref(), |b| Parsed::new(&source[b.yaml.clone()]));
         Document {
             source,
             format,
@@ -162,7 +149,6 @@ impl Document {
             block,
             parsed,
             problem,
-            frontmatter,
             body,
             eol,
         }
@@ -209,7 +195,6 @@ impl Document {
                 block: parts.block,
                 parsed: parts.parsed,
                 problem: parts.problem,
-                frontmatter: parts.frontmatter,
                 body,
                 eol,
             },
@@ -246,7 +231,12 @@ impl Document {
 
     /// The persisted frontmatter mapping (`{}` when absent or invalid).
     pub fn frontmatter(&self) -> &Map {
-        &self.frontmatter
+        static EMPTY: Map = Map::new();
+        self.parsed
+            .as_ref()
+            .and_then(|p| p.value.as_ref())
+            .and_then(Value::as_map)
+            .unwrap_or(&EMPTY)
     }
 
     /// Why the frontmatter block could not be read as a mapping, if it could not.
@@ -303,7 +293,7 @@ impl Document {
 }
 
 /// Preflight a borrowed source before caller cloning/planning/index hydration.
-/// Includes the document's final frontmatter clone in the conservative estimate.
+/// Includes a frontmatter copy in the conservative admission estimate.
 pub fn check_frontmatter_at(
     path: &str,
     source: &str,
@@ -315,7 +305,6 @@ struct BoundedFrontmatter {
     block: Option<FrontmatterBlock>,
     parsed: Option<Parsed>,
     problem: Option<FrontmatterProblem>,
-    frontmatter: Map,
     footprint: crate::yaml::budget::Footprint,
 }
 fn bounded_frontmatter(
@@ -336,32 +325,43 @@ fn bounded_frontmatter(
         RecordFormat::Markdown => find_frontmatter(source, start),
     };
     let mut budget = crate::yaml::budget::Budget::new();
-    let (parsed, problem, frontmatter) = match &block {
-        None => (None, None, Map::new()),
-        Some(b) => match Parsed::with_budget(&source[b.yaml.clone()], &mut budget) {
-            Err(YamlError {
-                kind: crate::yaml::ErrorKind::ResourceLimit(e),
-                ..
-            }) => return Err(e),
-            Err(e) => (None, Some(FrontmatterProblem::Syntax(e)), Map::new()),
-            Ok(p) => match &p.value {
-                None => (Some(p), None, Map::new()),
-                Some(value @ Value::Map(m)) => {
-                    budget.copy_value(value, 1, false)?;
-                    let frontmatter = m.clone();
-                    (Some(p), None, frontmatter)
-                }
-                Some(_) => (Some(p), Some(FrontmatterProblem::NotMapping), Map::new()),
-            },
-        },
-    };
+    let (parsed, problem) = parse_frontmatter(block.as_ref(), |b| {
+        Parsed::with_budget(&source[b.yaml.clone()], &mut budget)
+    });
+    if let Some(FrontmatterProblem::Syntax(YamlError {
+        kind: crate::yaml::ErrorKind::ResourceLimit(e),
+        ..
+    })) = problem
+    {
+        return Err(e);
+    }
+    if let Some(value @ Value::Map(_)) = parsed.as_ref().and_then(|p| p.value.as_ref()) {
+        // Keep the established admission footprint for consumers that copy the mapping.
+        budget.copy_value(value, 1, false)?;
+    }
     Ok(BoundedFrontmatter {
         block,
         parsed,
         problem,
-        frontmatter,
         footprint: budget.footprint,
     })
+}
+
+fn parse_frontmatter(
+    block: Option<&FrontmatterBlock>,
+    parse: impl FnOnce(&FrontmatterBlock) -> Result<Parsed, YamlError>,
+) -> (Option<Parsed>, Option<FrontmatterProblem>) {
+    let Some(block) = block else {
+        return (None, None);
+    };
+    match parse(block) {
+        Err(e) => (None, Some(FrontmatterProblem::Syntax(e))),
+        Ok(parsed) => {
+            let problem = matches!(parsed.value, Some(ref v) if v.as_map().is_none())
+                .then_some(FrontmatterProblem::NotMapping);
+            (Some(parsed), problem)
+        }
+    }
 }
 
 /// The line ending of the first line break in `s` (`\n` when there is none).

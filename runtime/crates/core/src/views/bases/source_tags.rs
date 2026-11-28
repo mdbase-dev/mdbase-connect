@@ -160,6 +160,16 @@ pub fn capture_source_tags(
                 Unsure::Rest => body.len(),
             });
         }
+        // Ordinary text cannot open or close any of the spans below. Stop at
+        // line boundaries so block classification and code-work charges stay exact.
+        let plain = tail
+            .bytes()
+            .take_while(|b| !matches!(b, b'\n' | b'`' | b'[' | b']' | b'<' | b'$' | b'#'))
+            .count();
+        if plain != 0 {
+            cursor += plain;
+            continue;
+        }
         let settled = cursor >= unsure_until;
         if tail.starts_with('`') {
             if settled
