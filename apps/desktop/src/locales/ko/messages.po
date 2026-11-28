@@ -38,7 +38,7 @@ msgid "{0, select, desktop {Another computer} mobile {Another phone} other {Anot
 msgstr "{0, select, desktop {다른 컴퓨터} mobile {다른 휴대폰} other {다른 기기}}"
 
 #. placeholder {0}: HOLD_REASONS[hold.reason] ?? hold.reason
-#. placeholder {1}: relativeTime(new Date(hold.since).toISOString())
+#. placeholder {1}: relativeTime(hold.since)
 #: src/renderer/collections-view.tsx
 msgid "{0} · since {1}"
 msgstr "{0} · {1}부터"
@@ -830,6 +830,10 @@ msgstr "업데이트 먼저 받기"
 msgid "Go to {label}"
 msgstr "{label}(으)로 이동"
 
+#: src/renderer/collections-view.tsx
+msgid "Held file pages"
+msgstr "보류된 파일 페이지"
+
 #. placeholder {0}: view.holds
 #: src/renderer/collections-view.tsx
 msgid "Hide {0, plural, one {# file} other {# files}}"
@@ -1346,7 +1350,7 @@ msgctxt "File types that sync"
 msgid "Other files"
 msgstr "기타 파일"
 
-#. placeholder {0}: currentPage + 1
+#. placeholder {0}: current + 1
 #: src/renderer/collections-view.tsx
 msgid "Page {0} of {pages}"
 msgstr "전체 {pages}페이지 중 {0}페이지"

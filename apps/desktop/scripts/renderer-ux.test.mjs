@@ -1073,6 +1073,45 @@ test("a failed hold check can be retried without leaving sync setup", async () =
   } finally { await page.close(); }
 });
 
+test("held file pages work in both review surfaces and resolve the focused file in sync setup", async () => {
+  const { page, errors, calls } = await desktop({ collections: [collection({ sync: { holds: 61 } })], colorScheme: "dark" });
+  try {
+    await page.evaluate(holds => { window.fixture.holds = holds; }, heldFiles(61, Date.now()));
+    await nav(page, "Collections").click();
+    await collectionAction(page, "Review 61 files");
+    const inline = page.locator(".collection-card .collection-holds");
+    assert.equal(await inline.getByRole("listitem").count(), 60);
+    await inline.getByRole("button", { name: "Next page" }).click();
+    await inline.getByText("Inbox/plan-60.md", { exact: true }).waitFor();
+    await collectionAction(page, "Hide 61 files");
+
+    await collectionAction(page, "Turn on sync");
+    const dialog = page.getByRole("dialog");
+    const sync = dialog.getByRole("button", { name: "Turn on sync" });
+    const pagination = dialog.getByRole("navigation", { name: "Held file pages" });
+    const next = pagination.getByRole("button", { name: "Next page" });
+    const target = await next.boundingBox();
+    assert.ok(target.width >= 44 && target.height >= 44);
+    await next.focus();
+    await page.keyboard.press("Enter");
+    await pagination.getByRole("status").filter({ hasText: "Page 2 of 2" }).waitFor();
+    const last = dialog.getByRole("listitem");
+    assert.match(await last.innerText(), /Inbox\/plan-60\.md/);
+    assert.equal(await last.evaluate(row => document.activeElement === row && row.matches(":focus-visible")), true);
+    assert.equal(await sync.isDisabled(), true);
+    await page.keyboard.press("Tab");
+    const keep = last.getByRole("button", { name: "Keep this computer's" });
+    assert.equal(await keep.evaluate(button => document.activeElement === button), true);
+    await page.keyboard.press("Enter");
+    await pagination.waitFor({ state: "detached" });
+    assert.equal(await dialog.getByRole("listitem").count(), 60);
+    assert.equal(await sync.isDisabled(), true);
+    assert.deepEqual(await calls("resolveHold"), [["c-notes", "hold-60", "keep_mine"]]);
+    assert.deepEqual(await calls("enableSync"), []);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
 test("a stale hold read cannot enable sync after a newer read found a hold", async () => {
   const { page, errors, calls } = await desktop({ collections: [collection()] });
   try {
@@ -1551,7 +1590,7 @@ for (const colorScheme of ["light", "dark"]) {
       const viewport = { width, height: 900 };
       const { page, errors } = await desktop({
         viewport, colorScheme,
-        collections: [collection({ sync: { holds: 1 } }), collection({ id: "c-work", name: "Work", mode: "synced", log: "hosted" })],
+        collections: [collection({ sync: { holds: 61 } }), collection({ id: "c-work", name: "Work", mode: "synced", log: "hosted" })],
         access: [entry({ acknowledged: false }), entry({ grant: "pending", app_id: "planner", app_name: "Planner", state: "pending_approval", terms_unavailable: true })],
         devices: [{ collection: "c-notes", device: "d-laptop", name: "Laptop", kind: "desktop", sas: "012345" }],
         activity: Array.from({ length: 12 }, (_, index) => ({ at_ms: Date.now() - index * 60_000, kind: "collection_added", collection_name: "Notes" })),
@@ -1600,13 +1639,14 @@ for (const colorScheme of ["light", "dark"]) {
         page.setDefaultTimeout(5_000);
         const axeSource = await readFile(axePath, "utf8");
         await page.evaluate(axeSource);
-        await page.evaluate(() => {
-          window.fixture.holds = [{ id: "hold", path: "new.md", reason: "read_only", since: Date.now(), saves: 1, has_theirs: false, binary: false }];
+        await page.evaluate(holds => {
+          holds[0] = { ...holds[0], path: "new.md", reason: "read_only", has_theirs: false };
+          window.fixture.holds = holds;
           window.fixture.modeStatus = {
             current_mode: "cloud_copy", execution_available: true,
             change: { request_id: "mode", source_mode: "cloud_copy", target_mode: "private", phase: "waiting_for_device" }
           };
-        });
+        }, heldFiles(61, Date.now()));
         await audit("Home");
         await page.locator(".sidebar-search").click();
         await page.getByRole("dialog", { name: "Commands" }).waitFor();
@@ -1647,7 +1687,9 @@ for (const colorScheme of ["light", "dark"]) {
         await audit("Turn on sync and review holds");
         await auditControlContrast("Private sync checkbox", page.getByRole("dialog").getByRole("checkbox"));
         await closeDialog();
-        await collectionAction(page, "Review 1 file", notes);
+        await collectionAction(page, "Review 61 files", notes);
+        await notes.getByRole("navigation", { name: "Held file pages" }).waitFor();
+        await audit("Held file pages");
         await notes.getByRole("button", { name: "Discard local changes" }).click();
         await page.getByRole("dialog").waitFor();
         await audit("Discard held changes");
@@ -1840,7 +1882,7 @@ test("profile device requests, held files and visible polling", { skip: !process
           started = performance.now();
           await collectionAction(page, "Turn on sync");
           const dialog = page.getByRole("dialog");
-          await dialog.getByText(`Inbox/plan-${size - 1}.md`, { exact: true }).waitFor();
+          await dialog.getByText("Inbox/plan-0.md", { exact: true }).waitFor();
           const holdsMs = performance.now() - started;
           await page.keyboard.press("Escape");
           await dialog.waitFor({ state: "hidden" });
@@ -1872,5 +1914,90 @@ test("profile device requests, held files and visible polling", { skip: !process
         console.log(JSON.stringify({ revision, size, samples, summary }));
       }
     } finally { await Promise.all(variants.map(({ page }) => page.close())); }
+  }
+});
+
+function heldFiles(size, now) {
+  return Array.from({ length: size }, (_, index) => ({
+    id: `hold-${index}`, path: `Inbox/plan-${index}.md`, reason: "conflict",
+    since: now - index * 1_000, saves: 1, has_theirs: index % 2 === 0, binary: false
+  }));
+}
+
+test("profile held file review", { skip: !process.env.DESKTOP_HOLDS_PROFILE, timeout: 360_000 }, async () => {
+  const now = Date.UTC(2026, 0, 1, 12);
+  for (const [collectionCount, holdCount] of [[12, 60], [5_000, 5_000], [10_000, 10_000]]) {
+    const variants = [];
+    try {
+      for (const revision of baselineRoot ? ["baseline", "candidate"] : ["candidate"]) {
+        const { page, errors } = await desktop({
+          collections: [collection(), ...Array.from({ length: collectionCount - 1 }, (_, index) =>
+            collection({ id: `other-${index}`, name: `Other ${index}` }))],
+          url: baselineRoot && revision === "baseline" ? `${origin}/baseline/` : origin,
+          colorScheme: "light", mockClock: false
+        });
+        const variant = { revision, page, errors, samples: [] };
+        variants.push(variant);
+        await page.evaluate(({ now, holds }) => {
+          Date.now = () => now;
+          window.fixture.holds = holds;
+          // The real preload transfers a fresh array to the renderer.
+          window.mdbaseConnect.listHolds = async () => structuredClone(holds);
+          window.fixture.setVisibility("hidden");
+        }, { now, holds: heldFiles(holdCount, now) });
+        await nav(page, "Collections").click();
+        await page.evaluate(() => document.fonts.ready);
+        variant.card = page.locator(".collection-card").filter({ has: page.getByRole("heading", { name: "Notes", exact: true }) });
+      }
+      const row = "dialog[open] .collection-holds li";
+      for (let pair = 0; pair < 28; pair++) {
+        for (const variant of pair % 2 ? variants.toReversed() : variants) {
+          const { page, card, revision, samples } = variant;
+          await page.bringToFront();
+          await card.getByRole("button", { name: "Actions for Notes" }).click();
+          const measured = await page.getByRole("menuitem", { name: "Turn on sync" }).evaluate(async (item, row) => {
+            return new Promise(resolve => {
+              const observer = new MutationObserver(() => {
+                const first = document.querySelector(row);
+                if (!first) return;
+                observer.disconnect();
+                first.getBoundingClientRect();
+                resolve(performance.now() - start);
+              });
+              observer.observe(document.body, { childList: true, subtree: true });
+              const start = performance.now();
+              item.click();
+            });
+          }, row);
+          if (pair >= 4) samples.push(measured);
+          if (pair === 4) {
+            variant.rows = await page.locator(row).count();
+            variant.output = await page.evaluate(({ row, holdCount }) => {
+              const output = [];
+              const nextPage = document.querySelector(".collection-holds nav button:last-child");
+              do {
+                output.push(...Array.from(document.querySelectorAll(row), item => item.textContent));
+                if (!nextPage || nextPage.disabled) break;
+                nextPage.click();
+              } while (output.length < holdCount);
+              return output;
+            }, { row, holdCount });
+            assert.equal(variant.output.length, holdCount, revision);
+          }
+          await page.locator("dialog[open] .mdbase-dialog-header button").evaluate(button => button.click());
+          await page.locator("dialog.modal").waitFor({ state: "detached" });
+        }
+      }
+      for (const { revision, rows, output, samples, errors } of variants) {
+        assert.deepEqual(errors, []);
+        assert.deepEqual(output, variants[0].output, `${revision} changed held-file order, copy or actions`);
+        const sorted = samples.toSorted((a, b) => a - b);
+        const middle = Math.floor(sorted.length / 2);
+        const median = sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+        console.log(JSON.stringify({ collectionCount, holdCount, revision, rows, samples, median, p95: sorted[Math.ceil(sorted.length * 0.95) - 1] }));
+      }
+    } finally {
+      await Promise.all(variants.map(({ page }) => page.close()));
+    }
   }
 });

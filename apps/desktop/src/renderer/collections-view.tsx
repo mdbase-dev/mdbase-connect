@@ -16,6 +16,20 @@ type Act = (action: () => Promise<unknown>) => Promise<void>;
 
 const MODE_CHECK_COOLDOWN_MS = 15_000;
 const COLLECTIONS_PER_PAGE = 40;
+const HOLDS_PER_PAGE = 60;
+
+function PageControls({ label, current, pages, onChange }: {
+  label: string;
+  current: number;
+  pages: number;
+  onChange(page: number): void;
+}) {
+  return <nav className="collection-pagination" aria-label={label}>
+    <button className="mdbase-button" disabled={current === 0} onClick={() => onChange(current - 1)}><Trans>Previous page</Trans></button>
+    <span role="status">{t(i18n)`Page ${current + 1} of ${pages}`}</span>
+    <button className="mdbase-button" disabled={current === pages - 1} onClick={() => onChange(current + 1)}><Trans>Next page</Trans></button>
+  </nav>;
+}
 
 function readModeStatus(value: unknown): CollectionModeStatus | null {
   if (!value || typeof value !== "object") return null;
@@ -86,11 +100,7 @@ export function CollectionsView({ collections, devices, computerName, busy, onAd
             : <div ref={list} className="collection-list">{matching.slice(start, start + COLLECTIONS_PER_PAGE).map((collection) => (
               <CollectionCard key={collection.id} collection={collection} deviceNames={deviceNames} computerName={computerName} busy={busy} onAct={onAct} onNotice={onNotice} onRefresh={onRefresh} onTurnOnSync={openSync} />
             ))}</div>}
-        {pages > 1 && <nav className="collection-pagination" aria-label={t(i18n)`Collection pages`}>
-          <button className="mdbase-button" disabled={currentPage === 0} onClick={() => changePage(currentPage - 1)}><Trans>Previous page</Trans></button>
-          <span role="status">{t(i18n)`Page ${currentPage + 1} of ${pages}`}</span>
-          <button className="mdbase-button" disabled={currentPage === pages - 1} onClick={() => changePage(currentPage + 1)}><Trans>Next page</Trans></button>
-        </nav>}
+        {pages > 1 && <PageControls label={t(i18n)`Collection pages`} current={currentPage} pages={pages} onChange={changePage} />}
       </section>
       {syncCollection && <TurnOnSyncDialog key={syncCollection.id} open={syncTarget !== null} collection={syncCollection} busy={busy} error={syncFailure} onAct={onAct} onClose={() => openSync(null)} onConfirm={(mode) => onAct(async () => {
         setSyncFailure(null);
@@ -457,6 +467,18 @@ function Holds({ collection, busy, onAct, onCountChange }: {
   useLocaleRevision();
   const [holds, setHolds] = useState<HoldSummary[] | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
+  const [page, setPage] = useState(0);
+  const list = useRef<HTMLUListElement>(null);
+  const pages = Math.ceil((holds?.length ?? 0) / HOLDS_PER_PAGE);
+  const currentPage = Math.min(page, Math.max(0, pages - 1));
+  const start = currentPage * HOLDS_PER_PAGE;
+  useEffect(() => { if (holds && page !== currentPage) setPage(currentPage); }, [holds, currentPage, page]);
+  function changePage(next: number) {
+    flushSync(() => setPage(next));
+    const first = list.current?.querySelector("li");
+    first?.focus({ preventScroll: true });
+    first?.scrollIntoView({ block: "nearest" });
+  }
   const request = useRef(0);
   const load = useCallback(async () => {
     const id = ++request.current;
@@ -480,23 +502,27 @@ function Holds({ collection, busy, onAct, onCountChange }: {
   const resolve = (hold: HoldSummary, how: "keep_mine" | "take_theirs" | "keep_both") => {
     void onAct(async () => { await window.mdbaseConnect.resolveHold(collection.id, hold.id, how); await load(); });
   };
+  const keepComputer = t(i18n)`Keep this computer's`;
+  const keepBoth = t(i18n)`Keep both`;
+  const takeOther = t(i18n)`Take the other version`;
   return (
     <div className="collection-holds">
       <p><Trans>mdbase kept these files instead of overwriting them. Choose which version to keep.</Trans></p>
       {failure ? <div>
         <p className="mdbase-message is-error" role="alert">{failure}</p>
         <button className="mdbase-button" disabled={busy} onClick={() => void load()}><Trans>Try again</Trans></button>
-      </div> : holds === null ? <small><Trans>Loading…</Trans></small> : holds.length === 0 ? <small><Trans>Nothing is waiting.</Trans></small> : (
-        <ul>{holds.map((hold) => (
-          <li key={hold.id}>
+      </div> : holds === null ? <small><Trans>Loading…</Trans></small> : holds.length === 0 ? <small><Trans>Nothing is waiting.</Trans></small> : <>
+        {pages > 1 && <PageControls label={t(i18n)`Held file pages`} current={currentPage} pages={pages} onChange={changePage} />}
+        <ul ref={list} role="list">{(pages > 1 ? holds.slice(start, start + HOLDS_PER_PAGE) : holds).map((hold) => (
+          <li key={hold.id} tabIndex={pages > 1 ? -1 : undefined}>
             <div>
               <code>{hold.path}</code>
-              <small><Trans>{HOLD_REASONS[hold.reason] ?? hold.reason} · since {relativeTime(new Date(hold.since).toISOString())}</Trans></small>
+              <small>{t(i18n)`${HOLD_REASONS[hold.reason] ?? hold.reason} · since ${relativeTime(hold.since)}`}</small>
               {hold.reason === "unknown_provenance" && !hold.binary && <small><Trans>This hold exists only on this computer. If another computer edited the file, it won’t show this hold. Choose Keep both here to preserve both versions. Once the computers agree, move the preserved edit to the intended folder if it is still in the old folder.</Trans></small>}
             </div>
             {hold.binary && hold.reason === "taken_over"
               ? <div className="row-actions">
-                <button className="mdbase-button is-tertiary" disabled={busy} onClick={() => resolve(hold, "keep_mine")}><Trans>Keep this computer's</Trans></button>
+                <button className="mdbase-button is-tertiary" disabled={busy} onClick={() => resolve(hold, "keep_mine")}>{keepComputer}</button>
                 <small><Trans>This file is not a note: restore the other version by hand if you need it.</Trans></small>
               </div>
               : hold.binary
@@ -505,22 +531,22 @@ function Holds({ collection, busy, onAct, onCountChange }: {
               ? <div className="row-actions">
                 <button className="mdbase-button is-tertiary" disabled={busy} onClick={() => resolve(hold, "keep_mine")}><Trans>Keep current</Trans></button>
                 <button className="mdbase-button is-tertiary" disabled={busy} onClick={() => resolve(hold, "take_theirs")}><Trans>Use my unsent edit</Trans></button>
-                <button className="mdbase-button is-tertiary" disabled={busy} onClick={() => resolve(hold, "keep_both")}><Trans>Keep both</Trans></button>
+                <button className="mdbase-button is-tertiary" disabled={busy} onClick={() => resolve(hold, "keep_both")}>{keepBoth}</button>
               </div>
               : hold.reason === "read_only"
               ? <div className="row-actions">
-                <button className="mdbase-button is-tertiary" disabled={busy} onClick={() => resolve(hold, "keep_mine")}><Trans>Keep this computer's</Trans></button>
+                <button className="mdbase-button is-tertiary" disabled={busy} onClick={() => resolve(hold, "keep_mine")}>{keepComputer}</button>
                 <ConfirmAction className="mdbase-button is-tertiary" busy={busy} label={t(i18n)({ message: "Discard local changes" })} confirmLabel={t(i18n)({ message: "Discard" })} question={t(i18n)`Discard local changes to ${hold.path}? They haven't been synced. Copy the file first if you want to keep them.`} onConfirm={() => resolve(hold, "take_theirs")} />
-                <button className="mdbase-button is-tertiary" disabled={busy} onClick={() => resolve(hold, "keep_both")}><Trans>Keep both</Trans></button>
+                <button className="mdbase-button is-tertiary" disabled={busy} onClick={() => resolve(hold, "keep_both")}>{keepBoth}</button>
               </div>
               : <div className="row-actions">
-                <button className="mdbase-button is-tertiary" disabled={busy} onClick={() => resolve(hold, "keep_mine")}><Trans>Keep this computer's</Trans></button>
-                {hold.has_theirs && <button className="mdbase-button is-tertiary" disabled={busy} onClick={() => resolve(hold, "take_theirs")}><Trans>Take the other version</Trans></button>}
-                <button className="mdbase-button is-tertiary" disabled={busy} onClick={() => resolve(hold, "keep_both")}><Trans>Keep both</Trans></button>
+                <button className="mdbase-button is-tertiary" disabled={busy} onClick={() => resolve(hold, "keep_mine")}>{keepComputer}</button>
+                {hold.has_theirs && <button className="mdbase-button is-tertiary" disabled={busy} onClick={() => resolve(hold, "take_theirs")}>{takeOther}</button>}
+                <button className="mdbase-button is-tertiary" disabled={busy} onClick={() => resolve(hold, "keep_both")}>{keepBoth}</button>
               </div>}
           </li>
         ))}</ul>
-      )}
+      </>}
     </div>
   );
 }
