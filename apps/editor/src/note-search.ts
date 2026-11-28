@@ -46,25 +46,26 @@ export interface SearchTextRange {
 
 /** Reuses normalized entries for records whose object identity has not changed. */
 export class IncrementalNoteSearchIndex {
-  private entries = new Map<string, { note: NoteSummary; typeKey: string; entry: NoteSearchEntry }>();
+  private entries = new WeakMap<NoteSummary, NoteSearchEntry>();
+  private typeKey?: string;
 
   build(notes: NoteSummary[], types: CollectionTypeDescriptor[] = []): NoteSearchEntry[] {
     const typeKey = JSON.stringify(types.map((type) => [type.name, type.collection]));
-    const currentPaths = new Set(notes.map((note) => note.path));
-    for (const path of this.entries.keys()) {
-      if (!currentPaths.has(path)) this.entries.delete(path);
+    if (this.typeKey !== typeKey) {
+      this.clear();
+      this.typeKey = typeKey;
     }
     return notes.map((note) => {
-      const cached = this.entries.get(note.path);
-      if (cached?.note === note && cached.typeKey === typeKey) return cached.entry;
-      const entry = buildNoteSearchEntry(note, types);
-      this.entries.set(note.path, { note, typeKey, entry });
+      const cached = this.entries.get(note);
+      if (cached) return cached;
+      const entry = new IndexedNote(note, types);
+      this.entries.set(note, entry);
       return entry;
     });
   }
 
   clear(): void {
-    this.entries.clear();
+    this.entries = new WeakMap();
   }
 }
 
@@ -72,31 +73,34 @@ export function buildNoteSearchIndex(
   notes: NoteSummary[],
   types: CollectionTypeDescriptor[] = []
 ): NoteSearchEntry[] {
-  return notes.map((note) => buildNoteSearchEntry(note, types));
+  return notes.map((note) => new IndexedNote(note, types));
 }
 
-function buildNoteSearchEntry(note: NoteSummary, types: CollectionTypeDescriptor[]): NoteSearchEntry {
-  let metadata: string | undefined;
-  let body: string | undefined;
-  let aliases: string[] | undefined;
-  let metadataText: string | undefined;
-  const titleText = noteTitle(note, types);
-  return {
-    note,
-    title: normalize(titleText),
-    get aliases() { return aliases ??= noteAliases(note).map(normalize); },
-    filename: normalize(basename(note.path)),
-    path: normalize(note.path),
-    get metadata() {
-      if (metadata !== undefined) return metadata;
-      const values = [...note.types, ...noteTags(note)];
-      collectSearchValues(note.effectiveFrontmatter, values);
-      return metadata = normalize(values.join("\n"));
-    },
-    get body() { return body ??= normalize(note.body ?? ""); },
-    get metadataText() { return metadataText ??= readableMetadata(note); },
-    bodyText: note.body ?? ""
-  };
+class IndexedNote implements NoteSearchEntry {
+  readonly title: string;
+  readonly filename: string;
+  readonly path: string;
+  private normalizedAliases?: string[];
+  private normalizedMetadata?: string;
+  private normalizedBody?: string;
+  private readable?: string;
+
+  constructor(readonly note: NoteSummary, types: CollectionTypeDescriptor[]) {
+    this.title = normalize(noteTitle(note, types));
+    this.filename = normalize(basename(note.path));
+    this.path = normalize(note.path);
+  }
+
+  get aliases() { return this.normalizedAliases ??= noteAliases(this.note).map(normalize); }
+  get bodyText() { return this.note.body ?? ""; }
+  get body() { return this.normalizedBody ??= normalize(this.note.body ?? ""); }
+  get metadataText() { return this.readable ??= readableMetadata(this.note); }
+  get metadata() {
+    if (this.normalizedMetadata !== undefined) return this.normalizedMetadata;
+    const values = [...this.note.types, ...noteTags(this.note)];
+    collectSearchValues(this.note.effectiveFrontmatter, values);
+    return this.normalizedMetadata = normalize(values.join("\n"));
+  }
 }
 
 export function searchNotes(index: NoteSearchEntry[], query: string, limit = Number.POSITIVE_INFINITY): NoteSummary[] {

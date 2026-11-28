@@ -42,6 +42,25 @@ async function sample(page, event, action, selector, content) {
   return page.evaluate(() => window.workspaceSample);
 }
 
+// Time the native gateway's paginated scan against the retained SDK test replica.
+// Its marks start after collection readiness and end after the final page is accepted.
+async function nativeInventory(page, base) {
+  await page.goto(new URL("tests/fixtures/editor-regressions.html?scenario=large-inventory", base).href);
+  const element = await page.waitForSelector('iframe[title="Editor"]');
+  const frame = await element.contentFrame();
+  async function scan() {
+    const duration = await frame.waitForFunction(() => {
+      const mark = name => performance.getEntriesByName(`mdbase:editor:inventory:${name}`)[0];
+      const complete = mark("complete");
+      if (complete?.detail.records === 10_000) return complete.startTime - mark("start").startTime;
+    }, undefined, { timeout: 60_000 });
+    return duration.jsonValue();
+  }
+  const coldNativeScan = await scan();
+  await Promise.all([frame.waitForNavigation(), frame.evaluate(() => location.reload())]);
+  return { coldNativeScan, warmNativeScan: await scan() };
+}
+
 async function profile(browser, base, count) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: "block", reducedMotion: "reduce" });
   try {
@@ -153,6 +172,7 @@ async function profile(browser, base, count) {
     timings.preview = await sample(page, "keydown", () => page.keyboard.press("Space"), ".note-peek", "Section 1");
     timings.previewClose = await sample(page, "keydown", () => page.keyboard.press("Space"), 'body:not(:has(.note-peek[data-open="true"]))');
     await expect(page.locator(".note-peek")).toBeHidden();
+    if (count === 10_000) Object.assign(timings, await nativeInventory(page, base));
     return timings;
   } finally {
     await context.close();
@@ -186,7 +206,7 @@ function stats(values) {
   return [median, values[Math.ceil(values.length * 0.95) - 1]].map(value => Number(value.toFixed(1)));
 }
 
-const summary = Object.fromEntries(COUNTS.map(count => [count, Object.fromEntries(Object.keys(samples[0].timings).map(metric => [metric,
+const summary = Object.fromEntries(COUNTS.map(count => [count, Object.fromEntries(Object.keys(samples.find(sample => sample.count === count).timings).map(metric => [metric,
   Object.fromEntries(["before", "after"].map(variant => [variant,
     stats(samples.filter(sample => sample.count === count && sample.variant === variant).map(sample => sample.timings[metric]))]))]))]));
 console.log(JSON.stringify({ summary, samples }, null, 2));

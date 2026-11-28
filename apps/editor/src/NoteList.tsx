@@ -197,7 +197,8 @@ export function NoteList({ entries, selection, onSelection, selecting = false, o
     estimateSize: (index) => listItems[index].kind === "header" ? 34 : compact ? 36 : 56,
     overscan: 8,
     rangeExtractor,
-    getItemKey: (index) => listItems[index].key
+    // TanStack keys its measurement cache on this callback. Compact mode also changes row heights.
+    getItemKey: useCallback((index: number) => listItems[index].key, [listItems, compact])
   });
   const selectedEntryIndex = useMemo(() => entries.findIndex((entry) => entry.kind === "note"
     ? entry.path === focusedPath && !selectedFilePath

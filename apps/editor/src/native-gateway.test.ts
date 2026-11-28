@@ -584,6 +584,19 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
     expect(shown).toEqual([{ state: "loading", count: 500 }, { state: "ready", count: 10_000 }]);
     observation.close();
 
+    // Even when each page arrives outside the throttle window, the total
+    // number of rows handed to the UI stays linear in collection size.
+    let elapsed = 0;
+    vi.stubGlobal("performance", { now: () => elapsed += 150, mark });
+    const slow = f.gateway.observe();
+    const slowCounts: number[] = [];
+    slow.subscribe((snapshot, delta) => {
+      if (delta.reason === "page") slowCounts.push(snapshot.records.length);
+    });
+    expect(await slow.ready).toEqual({ ok: true });
+    expect(slowCounts).toEqual([500, 1000, 2000, 4000, 8000, 10_000]);
+    slow.close();
+
     const [first, second, third] = await Promise.all(["notes/0000.md", "notes/0001.md", "notes/0002.md"].map(async (path) => (await f.client.find({ path }, { include: { effective: true } }))!));
     vi.spyOn(f.client, "pages").mockImplementation(async function* () {
       yield { records: [first], cursor: "next", complete: false, asOf: 1, totalCount: 3 };
