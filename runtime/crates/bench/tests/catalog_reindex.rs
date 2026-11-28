@@ -108,13 +108,15 @@ impl IndexStorage for Profiled {
     fn run(&mut self, batch: &Batch) -> Result<Vec<StmtResult>, IndexError> {
         let out = self.timed_run(batch)?;
         for (stmt, result) in batch.stmts.iter().zip(&out) {
-            if stmt.sql.starts_with("INSERT INTO st_qrecord(") {
-                self.stats
-                    .borrow_mut()
-                    .entry("records projected".into())
-                    .or_default()
-                    .0 += u32::try_from(result.changes).unwrap();
-            }
+            let key = if stmt.sql.starts_with("INSERT INTO st_qrecord(") {
+                "records projected"
+            } else if stmt.sql.starts_with("INSERT OR REPLACE INTO st_rec(") {
+                "records written"
+            } else {
+                continue;
+            };
+            self.stats.borrow_mut().entry(key.into()).or_default().0 +=
+                u32::try_from(result.changes).unwrap();
         }
         Ok(out)
     }
@@ -1129,7 +1131,7 @@ fn a_catalog_change_writes_back_only_the_records_it_changes() {
         &stats,
         batch_type("tasks/t001*.md"),
     );
-    assert_eq!(ran(&stats, "insert:st_rec"), 100, "{stats:?}");
+    assert_eq!(ran(&stats, "records written"), 100, "{stats:?}");
     assert_eq!(ran(&stats, "coverage:st_qstate"), 2, "{stats:?}");
     assert_eq!(device.r.stats.reindexed, u64::from(TASKS) + 50);
     assert_index_ready(&device);

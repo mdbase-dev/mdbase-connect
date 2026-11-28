@@ -171,9 +171,9 @@ pub fn state<I: IndexStorage>(index: &Rc<RefCell<I>>) -> StoreResult<Option<Quer
 /// has none.
 const TOUCHED_COVERAGE: &str = "UPDATE st_qstate SET ready=0 WHERE slot=0 AND (EXISTS(SELECT 1 FROM st_rec WHERE id=?) IS NOT EXISTS(SELECT 1 FROM st_qrecord WHERE id=?) OR EXISTS(SELECT 1 FROM st_rec WHERE id=?) IS NOT EXISTS(SELECT 1 FROM st_qmtime WHERE id=?) OR (SELECT count(*) FROM st_field WHERE id=?) IS NOT CASE WHEN EXISTS(SELECT 1 FROM st_rec WHERE id=?) THEN (SELECT count(*) FROM st_qspec) ELSE 0 END OR EXISTS(SELECT 1 FROM st_field f LEFT JOIN st_qspec s ON s.source=f.source AND s.field=f.field WHERE f.id=? AND s.field IS NULL) OR (SELECT count(*) FROM st_qrecord WHERE id=?) > 1)";
 
-pub(crate) fn delete_row(id: &[u8], stmts: &mut Vec<Stmt>) {
-    delete_fields(&[id], stmts);
-    delete_bodies(&[id], stmts);
+pub(crate) fn delete_rows(ids: &[&[u8]], stmts: &mut Vec<Stmt>) {
+    delete_fields(ids, stmts);
+    delete_bodies(ids, stmts);
 }
 const MAX_BINDINGS: usize = crate::index_codec::CodecLimits::HOSTED.max_parameters;
 

@@ -1175,6 +1175,29 @@ fn staged_record_batches_replace_old_lookup_keys() {
         assert_eq!(links.contains(&final_row.id), key == "final");
         assert_eq!(holders.contains(&final_row.id), key == "final");
     }
+    // Confirmed replay uses the same grouped writes. Delete then replace one
+    // ID twice in one batch, dropping another ID and both sets of stale keys.
+    store
+        .commit(Tx {
+            records_del: vec![final_row.id, row(2, "shared").id],
+            records_put: vec![row(1, "transient"), row(1, "current")],
+            ..Tx::default()
+        })
+        .unwrap();
+    assert_eq!(store.record_count().unwrap(), 100);
+    assert_eq!(
+        store.record(&final_row.id).unwrap(),
+        Some(row(1, "current"))
+    );
+    for (key, count) in [
+        ("final", 0),
+        ("transient", 0),
+        ("shared", 99),
+        ("current", 1),
+    ] {
+        assert_eq!(store.referrers(&[key.into()]).unwrap().len(), count);
+        assert_eq!(store.unique_holders("slug", key).unwrap().len(), count);
+    }
 }
 
 /// The app-local tentative store over a Disposable SQLite index (as OPFS

@@ -129,9 +129,9 @@ const SETTLED_KEY: &str = "qraw_settled";
 const UNSETTLE: &str = "DELETE FROM st_kv WHERE k='qraw_settled'";
 const SETTLE: &str = "INSERT OR REPLACE INTO st_kv(k,v) SELECT 'qraw_settled',generation FROM st_qraw_state WHERE slot=0 AND generation=? AND version=?";
 
-pub(crate) fn delete_row(id: &[u8], out: &mut Vec<Stmt>) {
-    out.push(Stmt::new("DELETE FROM st_qraw WHERE id=?", vec![blob(id)]));
-    candidate::delete(&[id], out);
+pub(crate) fn delete_rows(ids: &[&[u8]], out: &mut Vec<Stmt>) {
+    crate::sql_fields::delete_ids(&["st_qraw"], ids, out);
+    candidate::delete(ids, out);
 }
 
 fn state<I: IndexStorage>(index: &Rc<RefCell<I>>) -> StoreResult<Option<([u8; 32], bool)>> {
