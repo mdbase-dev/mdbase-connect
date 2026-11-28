@@ -53,7 +53,8 @@ export class BootGate {
     try {
       await this.initialize();
       // Never race the CLI startup already admitted before installation began.
-      await this.startup;
+      // Its caller sees any startup failure. The updater can repair a broken daemon.
+      await this.startup?.catch(() => undefined);
       const reason = this.options.blockedReason();
       if (reason) throw new Error(reason);
       return await operation();

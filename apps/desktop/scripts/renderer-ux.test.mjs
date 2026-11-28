@@ -1256,16 +1256,22 @@ test("a computer of another account is named generically", async () => {
 });
 
 test("a stopped daemon never leaves a stale connected indicator, and recovery is automatic", async () => {
-  const { page, errors } = await desktop();
+  const { page, errors } = await desktop({ collections: [collection()] });
   try {
+    await page.getByText("Connected securely", { exact: true }).first().waitFor();
     await page.evaluate(() => { window.mdbaseConnect.status = async () => { throw new Error("Error invoking remote method 'connect:status': Error: connect ECONNREFUSED"); }; });
     await page.clock.runFor(5_000);
     await page.getByRole("status").filter({ hasText: "mdbase is not running on this computer." }).waitFor();
     assert.equal(await page.getByText("Connected securely", { exact: true }).count(), 0);
     assert.equal(await page.locator(".product-sidebar-status .status-glyph").getAttribute("data-state"), "attention");
+    await nav(page, "Settings").click();
+    await page.getByText("Saved app access still works on this computer", { exact: true }).waitFor();
     await page.evaluate(() => { window.mdbaseConnect.status = async () => window.fixture.status(); });
     await page.clock.runFor(5_000);
     await page.getByText("Connected securely", { exact: true }).first().waitFor();
+    assert.equal(await page.getByText("Saved app access still works on this computer", { exact: true }).count(), 0);
+    await nav(page, "Collections").click();
+    await page.locator(".collection-card").first().waitFor();
     assert.equal(await page.getByText("mdbase is not running on this computer.").count(), 0);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
@@ -1732,12 +1738,12 @@ for (const colorScheme of ["light", "dark"]) {
 
 test("profile collection and activity filters", { skip: !process.env.DESKTOP_PROFILE, timeout: 120_000 }, async () => {
   const scenarios = [
-    { route: "Collections", label: "Filter collections", row: ".collection-card", size: 5_000, options: {
-      collections: Array.from({ length: 5_000 }, (_, index) => collection({ id: `c-${index}`, name: `Notes ${String(index).padStart(4, "0")}` }))
-    } },
-    { route: "Activity", label: "Filter activity", row: ".activity-list li", size: 200, options: {
-      activity: Array.from({ length: 200 }, (_, index) => ({ at_ms: Date.now() - index * 1_000, kind: "collection_added", collection_name: `Notes ${String(index).padStart(4, "0")}` }))
-    } }
+    ...[10, 5_000].map((size) => ({ route: "Collections", label: "Filter collections", row: ".collection-card", size, options: {
+      collections: Array.from({ length: size }, (_, index) => collection({ id: `c-${index}`, name: `Notes ${String(index).padStart(4, "0")}` }))
+    } })),
+    ...[10, 100].map((size) => ({ route: "Activity", label: "Filter activity", row: ".activity-list li", size, options: {
+      activity: Array.from({ length: size }, (_, index) => ({ at_ms: Date.now() - index * 1_000, kind: "collection_added", collection_name: `Notes ${String(index).padStart(4, "0")}` }))
+    } }))
   ];
   for (const { route, label, row, size, options } of scenarios) {
     const variants = [];
@@ -1776,7 +1782,7 @@ test("profile collection and activity filters", { skip: !process.env.DESKTOP_PRO
             total += await inputToLayout("", all);
           }
           return total;
-        }, { row, size, all: route === "Collections" ? 40 : size });
+        }, { row, size, all: route === "Collections" ? Math.min(40, size) : size });
       }
       // Alternate revision order to limit scheduling and warm-up bias.
       for (let run = 0; run < 14; run++) {
@@ -1790,6 +1796,73 @@ test("profile collection and activity filters", { skip: !process.env.DESKTOP_PRO
         const middle = Math.floor(sorted.length / 2);
         const median = (sorted[middle - 1] + sorted[middle]) / 2;
         console.log(JSON.stringify({ route, size, revision, samples, median, p95: sorted[Math.ceil(sorted.length * 0.95) - 1] }));
+      }
+    } finally { await Promise.all(variants.map(({ page }) => page.close())); }
+  }
+});
+
+test("profile device requests, held files and visible polling", { skip: !process.env.DESKTOP_PROFILE, timeout: 180_000 }, async () => {
+  for (const size of [5, 100]) {
+    const variants = [];
+    try {
+      for (const revision of baselineRoot ? ["baseline", "candidate"] : ["candidate"]) {
+        const { page } = await desktop({
+          collections: [collection()],
+          devices: Array.from({ length: size }, (_, index) => ({
+            collection: "c-notes", device: `d-${index}`, name: `Computer ${index}`, kind: "desktop", sas: "012345"
+          })),
+          url: revision === "baseline" ? `${origin}/baseline/` : origin
+        });
+        await page.evaluate((size) => {
+          window.fixture.holds = Array.from({ length: size }, (_, index) => ({
+            id: `held:${index}`, path: `Inbox/plan-${index}.md`, reason: "conflict",
+            since: Date.now(), saves: 0, has_theirs: true, binary: false
+          }));
+        }, size);
+        await page.getByText("Connected securely", { exact: true }).first().waitFor();
+        await page.clock.runFor(5_000);
+        const cdp = await page.context().newCDPSession(page);
+        variants.push({ revision, page, cdp, samples: [] });
+      }
+      for (let run = 0; run < 14; run++) {
+        for (const { page, cdp, samples } of run % 2 === 0 ? variants : variants.toReversed()) {
+          let started = performance.now();
+          await nav(page, "Collections").click();
+          await page.getByText(`Computer ${size - 1} wants to open Notes`, { exact: true }).waitFor();
+          const devicesMs = performance.now() - started;
+          started = performance.now();
+          await collectionAction(page, "Turn on sync");
+          const dialog = page.getByRole("dialog");
+          await dialog.getByText(`Inbox/plan-${size - 1}.md`, { exact: true }).waitFor();
+          const holdsMs = performance.now() - started;
+          await page.keyboard.press("Escape");
+          await dialog.waitFor({ state: "hidden" });
+          await nav(page, "Home").click();
+          const readMemory = async () => {
+            await cdp.send("HeapProfiler.collectGarbage");
+            return {
+              heap: (await cdp.send("Runtime.getHeapUsage")).usedSize,
+              listeners: (await cdp.send("Memory.getDOMCounters")).jsEventListeners
+            };
+          };
+          const before = await readMemory();
+          const statusCount = () => page.evaluate(() => window.fixture.counts.status);
+          const calls = await statusCount();
+          // Five virtual minutes of visible polling in each sample.
+          await page.clock.runFor(300_000);
+          assert.equal((await statusCount()) - calls, 60);
+          const after = await readMemory();
+          if (run >= 4) samples.push({ devicesMs, holdsMs, heapDeltaKiB: (after.heap - before.heap) / 1024,
+            listenerDelta: after.listeners - before.listeners });
+        }
+      }
+      for (const { revision, samples } of variants) {
+        const summary = {};
+        for (const key of Object.keys(samples[0])) {
+          const values = samples.map((sample) => sample[key]).sort((a, b) => a - b);
+          summary[key] = { median: (values[4] + values[5]) / 2, p95: values[9] };
+        }
+        console.log(JSON.stringify({ revision, size, samples, summary }));
       }
     } finally { await Promise.all(variants.map(({ page }) => page.close())); }
   }

@@ -104,6 +104,7 @@ function App() {
       }, () => {
         // The connection indicator is live. The collection list keeps its last value.
         setStatus(null);
+        setCloud((previous) => previous?.online ? { ...previous, online: false } : previous);
         setChecked(true);
       }),
       api.listAccess().then((next) => setAccess((previous) => retainSnapshot(previous, next))),

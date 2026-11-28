@@ -13,8 +13,13 @@ const electron = require("electron");
 // against the dependency tree the main-process bundle is built from.
 const script = `
 const crypto = require("node:crypto");
+const assert = require("node:assert/strict");
 const { Key } = require(${JSON.stringify(require.resolve("@tufjs/models"))});
 const { crypto: core } = require(${JSON.stringify(require.resolve("@sigstore/core"))});
+const bundledVerifier = ${JSON.stringify(require.resolve("../dist/main/update-signature.js"))};
+require(${JSON.stringify(require.resolve("../dist/main/release-source.js"))});
+assert.equal(require.cache[bundledVerifier], undefined);
+assert.equal(typeof require(bundledVerifier).verify, "function");
 
 const data = { a: 1, b: "signed" };
 const bytes = Buffer.from(JSON.stringify(data));

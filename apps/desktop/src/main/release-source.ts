@@ -294,7 +294,8 @@ async function verifyReleaseBundle(
   signal?: AbortSignal
 ): Promise<void> {
   // Initializing Sigstore and TUF is only needed for an actual update check.
-  const { verify } = await import("sigstore");
+  signal?.throwIfAborted();
+  const { verify } = require("./update-signature") as typeof import("./update-signature");
   const verifyAt = async (cachePath: string): Promise<void> => {
     signal?.throwIfAborted();
     await verify(bundle as Bundle, payload, {

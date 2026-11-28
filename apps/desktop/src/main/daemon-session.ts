@@ -99,13 +99,17 @@ export class DaemonSession {
 
   /** Unprivileged request on the session's connection (or a fresh one). */
   async request<T = unknown>(method: string, params: unknown = {}, timeoutMs?: number): Promise<T> {
-    if (this.connection && !this.connection.isClosed) return this.connection.request<T>(method, params, timeoutMs);
+    this.assertRunning();
+    if (this.connection && !this.connection.isClosed && !this.connecting) {
+      return this.connection.request<T>(method, params, timeoutMs);
+    }
     return requestDaemon<T>(this.options.profile.control, method, params, timeoutMs);
   }
 
   stop(): void {
     this.stopped = true;
     if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
     this.connection?.close();
     this.connection = null;
   }
@@ -122,46 +126,64 @@ export class DaemonSession {
     } catch (error) {
       if (!daemonNotRunning(error)) throw error;
     }
+    this.assertRunning();
     // `daemon start` waits until ready and exits 3 when it is not.
     await this.options.cli.run(["daemon", "start"], READY_WAIT_MS + 5_000);
   }
 
-  private connect(): Promise<void> {
-    if (this.connection && !this.connection.isClosed) return Promise.resolve();
-    this.connecting ??= this.ensureRunning()
+  private async connect(): Promise<void> {
+    this.assertRunning();
+    if (this.connecting) return this.connecting;
+    if (this.connection && !this.connection.isClosed) return;
+    this.connecting = this.ensureRunning()
       .then(() => this.attach())
       .finally(() => { this.connecting = null; });
     return this.connecting;
   }
 
   private async attach(): Promise<void> {
+    this.assertRunning();
     const connection = await DaemonConnection.connect(this.options.profile.control);
-    connection.onPush((type, payload) => {
-      if (type === "status") this.publish(payload as DaemonStatus);
-    });
-    let status: DaemonStatus;
     try {
+      this.assertRunning();
+      this.connection = connection;
+      let subscribed = false;
+      let latest: DaemonStatus | undefined;
+      connection.onPush((type, payload) => {
+        if (type !== "status" || !isStatus(payload)) return;
+        const status = payload;
+        if (subscribed) this.publish(status);
+        else latest = status;
+      });
       // `status.subscribe` answers with the current status and pushes every change.
-      status = await connection.request<DaemonStatus>("status.subscribe");
+      const status = await connection.request<DaemonStatus>("status.subscribe");
+      if (connection.isClosed) {
+        throw new DaemonControlError("unavailable", "The connection to mdbase closed.");
+      }
+      connection.onClose(() => {
+        this.connection = null;
+        if (!this.stopped) this.scheduleReconnect("The connection to mdbase closed.");
+      });
+      subscribed = true;
+      this.attempt = 0;
+      // A following push may have arrived in the same socket read as the response.
+      this.publish(latest ?? status);
+      latest = undefined;
     } catch (error) {
+      if (this.connection === connection) this.connection = null;
       connection.close();
       throw error;
     }
-    if (connection.isClosed || this.stopped) {
-      connection.close();
-      throw new DaemonControlError("unavailable", "The connection to mdbase closed.");
-    }
-    this.connection = connection;
-    connection.onClose(() => {
-      if (this.connection === connection) this.connection = null;
-      if (!this.stopped) this.scheduleReconnect("The connection to mdbase closed.");
-    });
-    this.publish(status);
-    this.attempt = 0;
+  }
+
+  private assertRunning(): void {
+    if (this.stopped) throw new DaemonControlError("unavailable", "Desktop is quitting.");
   }
 
   private scheduleReconnect(error: string): void {
     this.setState({ phase: "disconnected", error });
+    if (this.stopped) return;
+    if (this.timer) clearTimeout(this.timer);
     const delays = this.options.reconnectDelaysMs ?? RECONNECT_DELAYS_MS;
     const delay = delays[Math.min(this.attempt, delays.length - 1)];
     this.attempt += 1;
@@ -177,7 +199,7 @@ export class DaemonSession {
   }
 
   private publish(status: DaemonStatus): void {
-    if (!status || typeof status !== "object" || !status.readiness) return;
+    if (!isStatus(status)) return;
     this.setState(status.readiness.ready ? { phase: "ready", status } : { phase: "not_ready", status });
   }
 
@@ -185,4 +207,8 @@ export class DaemonSession {
     this.state = state;
     for (const listener of this.listeners) listener(state);
   }
+}
+
+function isStatus(value: unknown): value is DaemonStatus {
+  return !!(value as DaemonStatus | null)?.readiness;
 }

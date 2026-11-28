@@ -88,3 +88,33 @@ test("a subscription that fails is closed instead of being left open", async () 
   subject.stop();
   await daemon.close();
 });
+
+test("a status push coalesced with the subscription reply takes precedence", async (t) => {
+  const newer = { ...STATUS, account: { ...STATUS.account, online: false } };
+  const daemon = await fakeDaemon((request, send) => {
+    send(Buffer.concat([
+      encodeFrame({ v: 1, id: request.id, result: STATUS }),
+      encodeFrame({ v: 1, push: "status", payload: newer })
+    ]));
+  });
+  const subject = session(daemon);
+  t.after(async () => { subject.stop(); await daemon.close(); });
+  const states = [];
+  subject.subscribe((state) => states.push(state));
+  await subject.start();
+  assert.deepEqual(states, [{ phase: "starting" }, { phase: "ready", status: newer }]);
+});
+
+test("quitting while status.subscribe is pending closes it and refuses new work", async (t) => {
+  const subscribeReceived = Promise.withResolvers();
+  const daemon = await fakeDaemon((request) => subscribeReceived.resolve(request.method));
+  const subject = session(daemon);
+  t.after(async () => { subject.stop(); await daemon.close(); });
+  const starting = assert.rejects(subject.start(), (error) => error.code === "unavailable");
+  assert.equal(await subscribeReceived.promise, "status.subscribe");
+  subject.stop();
+  await starting;
+  await assert.rejects(subject.start(), /Desktop is quitting/);
+  await assert.rejects(subject.request("status"), /Desktop is quitting/);
+  assert.deepEqual(subject.current, { phase: "starting" });
+});

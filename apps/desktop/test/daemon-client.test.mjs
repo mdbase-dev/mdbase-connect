@@ -62,3 +62,18 @@ test("an oversized frame fails pending requests instead of buffering without bou
   assert.equal(connection.isClosed, true);
   await daemon.close();
 });
+
+test("fragmented headers and UTF-8 bodies preserve coalesced frames", () => {
+  const first = { v: 1, id: 1, result: "メモ 📝".repeat(8_000) };
+  const second = { v: 1, id: 2, result: "second" };
+  const third = { v: 1, id: 3, result: "third" };
+  const stream = Buffer.concat([encodeFrame(first), encodeFrame(second), encodeFrame(third)]);
+  for (const chunkSize of [1, 3, 4, 7, 4096, stream.length]) {
+    const decoder = new FrameDecoder();
+    const decoded = [];
+    for (let offset = 0; offset < stream.length; offset += chunkSize) {
+      decoded.push(...decoder.push(stream.subarray(offset, offset + chunkSize)));
+    }
+    assert.deepEqual(decoded, [first, second, third]);
+  }
+});

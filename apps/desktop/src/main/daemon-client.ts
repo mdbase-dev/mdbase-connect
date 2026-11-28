@@ -56,20 +56,47 @@ export function encodeFrame(value: unknown): Buffer {
 
 /** Incremental decoder; throws on an oversized or malformed frame. */
 export class FrameDecoder {
-  private buffer: Buffer = Buffer.alloc(0);
+  private readonly header = Buffer.alloc(4);
+  private headerRead = 0;
+  private body: Buffer | null = null;
+  private bodyRead = 0;
 
   push(chunk: Buffer): unknown[] {
-    this.buffer = this.buffer.length ? Buffer.concat([this.buffer, chunk]) : chunk;
     const frames: unknown[] = [];
-    while (this.buffer.length >= 4) {
-      const length = this.buffer.readUInt32BE(0);
-      if (length > MAX_FRAME_BYTES) {
-        throw new DaemonControlError("protocol", "The mdbase daemon sent an oversized frame.");
+    while (chunk.length > 0) {
+      if (this.body) {
+        const copied = chunk.copy(this.body, this.bodyRead);
+        this.bodyRead += copied;
+        if (this.bodyRead < this.body.length) break;
+        frames.push(JSON.parse(this.body.toString("utf8")));
+        this.body = null;
+        this.bodyRead = 0;
+        chunk = chunk.subarray(copied);
+        continue;
       }
-      if (this.buffer.length < 4 + length) break;
-      const body = this.buffer.subarray(4, 4 + length);
-      this.buffer = this.buffer.subarray(4 + length);
-      frames.push(JSON.parse(body.toString("utf8")));
+
+      let length: number;
+      if (this.headerRead === 0 && chunk.length >= 4) {
+        length = chunk.readUInt32BE(0);
+        chunk = chunk.subarray(4);
+      } else {
+        const copied = chunk.copy(this.header, this.headerRead);
+        this.headerRead += copied;
+        if (this.headerRead < 4) break;
+        length = this.header.readUInt32BE(0);
+        this.headerRead = 0;
+        chunk = chunk.subarray(copied);
+      }
+      if (length > MAX_FRAME_BYTES) throw new DaemonControlError("protocol", "The mdbase daemon sent an oversized frame.");
+      if (length <= chunk.length) {
+        frames.push(JSON.parse(chunk.toString("utf8", 0, length)));
+        chunk = chunk.subarray(length);
+      } else {
+        // Allocate once after validating the header. Each arriving byte is copied at most once.
+        this.body = Buffer.allocUnsafe(length);
+        this.bodyRead = chunk.copy(this.body);
+        break;
+      }
     }
     return frames;
   }

@@ -5,8 +5,9 @@ const { BootGate } = createRequire(import.meta.url)("../dist/main/boot-gate.js")
 
 function deferred() {
   let resolve;
-  const promise = new Promise((done) => { resolve = done; });
-  return { promise, resolve };
+  let reject;
+  const promise = new Promise((done, fail) => { resolve = done; reject = fail; });
+  return { promise, resolve, reject };
 }
 
 test("all IPC waits for one recovery and one concurrent startup", async () => {
@@ -96,4 +97,23 @@ test("verified recovery after failed installation permits ordinary IPC", async (
   const gate = new BootGate({ async initialize() {}, async start() {}, blockedReason: () => null });
   await assert.rejects(gate.install(async () => { throw new Error("restored old runtime"); }), /restored/);
   assert.equal(await gate.request(async () => "ok"), "ok");
+});
+
+test("a ready update can install after the in-flight daemon startup fails", async () => {
+  const start = deferred();
+  const gate = new BootGate({
+    async initialize() {},
+    start: () => start.promise,
+    blockedReason: () => null
+  });
+  const reading = assert.rejects(gate.ready(), /daemon failed/);
+  await new Promise(setImmediate);
+  let applied = false;
+  const installing = gate.install(async () => { applied = true; });
+  await new Promise(setImmediate);
+  assert.equal(applied, false);
+  start.reject(new Error("daemon failed"));
+  await reading;
+  await installing;
+  assert.equal(applied, true);
 });
