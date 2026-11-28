@@ -888,4 +888,41 @@ describe("shared native record leases", () => {
         expect(lease.session.getSnapshot().body).toBe("safe draft");
         lease.release();
     });
+    it("accepts a normalized acknowledgement of its own write without conflicting with newer typing", async () => {
+        const f = await fixture(),
+            lease = await f.client.records.open(f.record.id, { autosave: false }),
+            original = f.client.update.bind(f.client);
+        let release!: () => void;
+        const held = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        const update = vi
+            .spyOn(f.client, "update")
+            .mockImplementationOnce(async (target, input, options) => {
+                const write = await original(
+                    target,
+                    { ...input, body: `${input.body ?? ""}\n` },
+                    options,
+                );
+                await held;
+                return write;
+            });
+        lease.session.setBody("First");
+        const first = lease.session.flush();
+        await vi.waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+        lease.session.setBody("Second");
+        release();
+        expect(await first).toMatchObject({ ok: true });
+        expect(update).toHaveBeenCalledTimes(2);
+        expect(lease.session.getSnapshot()).toMatchObject({
+            state: "saved",
+            body: "Second",
+            remote: null,
+            dirty: false,
+        });
+        expect(
+            (await f.client.get(f.record.id, { include: { body: true } })).body,
+        ).toBe("Second");
+        lease.release();
+    });
 });
