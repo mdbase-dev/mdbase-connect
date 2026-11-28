@@ -33,7 +33,7 @@ pub const MAX_QUEUED: usize = 4096;
 
 #[derive(Default)]
 struct Queue {
-    paths: BTreeSet<(String, u8)>,
+    paths: BTreeSet<(RelPath, u8)>,
     overflow: bool,
 }
 
@@ -68,22 +68,25 @@ fn kind_of(code: u8) -> FileEventKind {
 /// The root-relative `/`-separated path of `p`, or `None` outside `root`.
 fn relative(root: &Path, p: &Path) -> Option<String> {
     let rel = p.strip_prefix(root).ok()?;
-    let mut parts = Vec::new();
-    for c in rel.components() {
-        match c {
-            std::path::Component::Normal(s) => parts.push(s.to_str()?.to_string()),
-            _ => return None,
+    let mut path = String::with_capacity(rel.as_os_str().len());
+    for component in rel.components() {
+        let std::path::Component::Normal(part) = component else {
+            return None;
+        };
+        if !path.is_empty() {
+            path.push('/');
         }
+        path.push_str(part.to_str()?);
     }
-    if parts.is_empty() {
-        return None;
-    }
-    Some(parts.join("/"))
+    (!path.is_empty()).then_some(path)
 }
 
 impl Queue {
     fn record(&mut self, bases: &[PathBuf], res: &notify::Result<notify::Event>) -> bool {
-        let was_empty = self.paths.is_empty() && !self.overflow;
+        if self.overflow {
+            return false; // Already queued a root rescan for this batch.
+        }
+        let was_empty = self.paths.is_empty();
         match res {
             Err(_) => self.overflow = true,
             Ok(ev) if ev.need_rescan() => self.overflow = true,
@@ -113,6 +116,7 @@ impl Queue {
                     let Some(rel) = bases.iter().find_map(|b| relative(b, p)) else {
                         if bases.iter().any(|base| p != base && p.starts_with(base)) {
                             self.overflow = true;
+                            break;
                         }
                         continue;
                     };
@@ -122,10 +126,10 @@ impl Queue {
                     {
                         continue;
                     }
-                    if RelPath::new(rel.clone()).is_err() {
+                    let Ok(rel) = RelPath::new(rel) else {
                         self.overflow = true;
-                        continue;
-                    }
+                        break;
+                    };
                     if self.paths.len() >= MAX_QUEUED {
                         self.overflow = true;
                         break;
@@ -134,8 +138,7 @@ impl Queue {
                 }
             }
         }
-        let now_empty = self.paths.is_empty() && !self.overflow;
-        was_empty && !now_empty
+        was_empty && (self.overflow || !self.paths.is_empty())
     }
 
     fn into_events(self) -> Vec<FileEvent> {
@@ -149,13 +152,11 @@ impl Queue {
         }
         self.paths
             .into_iter()
-            .filter_map(|(p, k)| {
-                Some(FileEvent {
-                    kind: kind_of(k),
-                    path: RelPath::new(p).ok()?,
-                    id: None,
-                    cookie: None,
-                })
+            .map(|(path, k)| FileEvent {
+                kind: kind_of(k),
+                path,
+                id: None,
+                cookie: None,
             })
             .collect()
     }
@@ -205,8 +206,9 @@ impl Watcher {
         let Ok(mut q) = self.queue.lock() else {
             return Vec::new();
         };
-        let q = std::mem::take(&mut *q);
-        q.into_events()
+        let batch = std::mem::take(&mut *q);
+        drop(q);
+        batch.into_events()
     }
 }
 
@@ -282,6 +284,34 @@ mod tests {
         wait_for(&w, "note.md");
         drop(w);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn overflow_wakes_once_and_the_next_batch_accepts_paths() {
+        let base = PathBuf::from("vault");
+        let bases = std::slice::from_ref(&base);
+        let mut queue = Queue::default();
+        let change = |name: &str| {
+            Ok(
+                notify::Event::new(EventKind::Modify(notify::event::ModifyKind::Any))
+                    .add_path(base.join(name)),
+            )
+        };
+        for i in 0..MAX_QUEUED {
+            assert_eq!(queue.record(bases, &change(&format!("{i}.md"))), i == 0);
+        }
+        assert!(!queue.record(bases, &change("overflow.md")));
+        assert!(!queue.record(bases, &change("later.md")));
+        let events = std::mem::take(&mut queue).into_events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, FileEventKind::Rescan);
+        assert!(events[0].path.is_root());
+        assert!(queue.record(bases, &change("next.md")));
+        assert!(!queue.record(bases, &change("next.md")));
+        let events = queue.into_events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].path.as_str(), "next.md");
+        assert_eq!(events[0].kind, FileEventKind::Changed);
     }
 
     #[test]
