@@ -100,7 +100,7 @@ fn snapshot_swap_can_promote_a_legacy_staging_table_and_reuse_its_replacement() 
             "CREATE TABLE sg_rec(id BLOB PRIMARY KEY, path_key TEXT NOT NULL, bucket INTEGER NOT NULL, row BLOB NOT NULL) WITHOUT ROWID",
         ],
     );
-    let mut store = SqlStore::open(idx.clone()).unwrap();
+    let mut store = SqlStore::open(idx).unwrap();
     for n in [1, 2] {
         let row = r::conformance::record(n, "note.md", "body");
         store
