@@ -29,6 +29,7 @@ import { registerNextDeviceRoutes } from "../next/device-routes.js";
 import { registerApplicationManifest } from "../../manifest.js";
 import { upsertApplication } from "../applications/store.js";
 import { registerConnectorPairingRoutes } from "./pairing-routes.js";
+import { registerConnectorControlRoutes } from "./control-routes.js";
 import { registerInstallationSignOutRoute } from "./installation-signout.js";
 import { backgroundTimerGrantResolver, dataPermitted } from "../next/timers/grants.js";
 import { registerTimerRoutes } from "../next/timers/routes.js";
@@ -85,6 +86,7 @@ describePg("installation device sign-in on daemon pairing", () => {
     registerErrorHandler(app);
     registerApplicationRoutes(app,{db});
     registerAccountOverviewRoute(app,{db,relay:new RelayHub(db),publicUrl:"https://connect.test",authenticationPolicy:new AuthenticationPolicyStore(db,"open")});
+    registerConnectorControlRoutes(app, { db });
     registerConnectorPairingRoutes(app, { db, publicUrl: "https://connect.test", installationDevices: true, installationEnvironment: "lab", relay:{pushPolicy:async(connector)=>{
       const snapshot=await buildPolicySnapshot(db,connector,55_000,undefined,()=>true,"lease_v1",true,true,true) as LeasePolicySnapshot;
       nativePushes.push({connector,grants:snapshot.grants.map(g=>String(g.id))});
@@ -731,13 +733,35 @@ describePg("installation device sign-in on daemon pairing", () => {
     expect(state).toMatchObject({completed:true,denied:false});expect(state.grant_id).not.toBeNull();
     expect(await closureAudits(n.id)).toEqual([]);
   });
-  it("lists ordinary pending app requests in the portal but not linked Native companions",async()=>{
-    const p=await privatePrepared(), linked=await nativeCompanion(p), ordinary=await nativeCompanion(p,{user:p.owner.user});
+  it("lists pending app requests in expiry order for the account, hiding linked Native requests from the Portal", async () => {
+    const p = await privatePrepared(), foreign = await account();
+    const linked = await nativeCompanion(p);
+    const ordinary = () => nativeCompanion(p, { user: p.owner.user });
+    const early = await ordinary(), late = await ordinary(), expired = await ordinary();
+    const completed = await ordinary(), denied = await ordinary();
+    await nativeCompanion(p, { user: foreign.user });
     expect((await linked.attach()).statusCode).toBe(200);
-    expect(await companionState(linked.id)).toEqual({completed:false,denied:false,grant_id:null});
-    const pending=await pendingInPortal(p.owner);
-    expect(pending).toContain(ordinary.id);
-    expect(pending).not.toContain(linked.id);
+    expect(await companionState(linked.id)).toEqual({ completed: false, denied: false, grant_id: null });
+    await db.query("UPDATE authorization_requests SET expires_at=now()+interval '2 minutes' WHERE id=$1", [early.id]);
+    await db.query("UPDATE authorization_requests SET expires_at=now()+interval '30 minutes' WHERE id=$1", [late.id]);
+    await db.query("UPDATE authorization_requests SET expires_at=now()-interval '1 minute' WHERE id=$1", [expired.id]);
+    await db.query("UPDATE authorization_requests SET completed_at=now() WHERE id=$1", [completed.id]);
+    await db.query("UPDATE authorization_requests SET denied_at=now() WHERE id=$1", [denied.id]);
+
+    const token = randomToken("connector");
+    await db.query("INSERT INTO connectors(id,user_id,name,token_hash) VALUES($1,$2,'Computer',$3)",
+      [randomUUID(), p.owner.user, tokenHash(token)]);
+    const connectorPending = async () => {
+      const response = await app.inject({ url: "/v1/connectors/control", headers: { authorization: `Bearer ${token}` } });
+      expect(response.statusCode, response.body).toBe(200);
+      return response.json().pending_authorizations.map((request: { id:string }) => request.id);
+    };
+    expect(await pendingInPortal(p.owner)).toEqual([early.id, late.id]);
+    expect(await connectorPending()).toEqual([early.id, linked.id, late.id]);
+
+    await db.query("UPDATE authorization_requests SET completed_at=now() WHERE id=$1", [early.id]);
+    expect(await pendingInPortal(p.owner)).toEqual([late.id]);
+    expect(await connectorPending()).toEqual([linked.id, late.id]);
   });
   it("rolls back Native grant and choice if account-only installation approval fails",async()=>{
     const p=await privatePrepared(), collection=await scopeCollection(p.owner.user,p.owner.user,"private"), n=await nativeCompanion(p);

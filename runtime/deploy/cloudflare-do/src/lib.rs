@@ -588,16 +588,35 @@ impl Txn for DoTxn<'_> {
     }
 
     async fn tokens(&mut self, tokens: &[B16], now: i64) -> LsResult<Vec<Option<u64>>> {
-        tokens
-            .iter()
-            .map(|t| {
-                let r = self.be.exec(
+        match tokens {
+            [] => Ok(vec![]),
+            [token] => {
+                let rows = self.be.exec(
                     "SELECT seq FROM tokens WHERE token = ? AND expires_at > ?",
-                    vec![blob(&t.0), int(now)],
+                    vec![blob(&token.0), int(now)],
                 )?;
-                Ok(r.first().map(|r| as_i64(&r[0]) as u64))
-            })
-            .collect()
+                Ok(vec![rows.first().map(|r| as_i64(&r[0]) as u64)])
+            }
+            _ => {
+                // An append has at most 64 items, within the DO's 100-binding limit.
+                let lookup = "(SELECT seq FROM tokens WHERE expires_at > ?1 AND token = ?)";
+                let query = format!("SELECT {}", vec![lookup; tokens.len()].join(", "));
+                let bindings = std::iter::once(int(now))
+                    .chain(tokens.iter().map(|t| blob(&t.0)))
+                    .collect();
+                // One column per input token, including NULL for an expired or absent token.
+                Ok(self
+                    .be
+                    .exec(&query, bindings)?
+                    .iter()
+                    .flatten()
+                    .map(|seq| match seq {
+                        SqlStorageValue::Null => None,
+                        seq => Some(as_i64(seq) as u64),
+                    })
+                    .collect())
+            }
+        }
     }
 
     async fn objects(&mut self, addresses: &[B32]) -> LsResult<Vec<Option<ObjectMeta>>> {
