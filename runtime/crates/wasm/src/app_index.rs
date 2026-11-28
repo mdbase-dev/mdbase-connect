@@ -13,9 +13,7 @@ use mdbn_store_file::index::{
     Batch, BatchMode, IndexDurability, IndexError, IndexErrorKind, IndexInfo, IndexStorage,
     OpenState, Stmt, StmtResult,
 };
-use mdbn_store_file::index_codec::{
-    CodecLimits, IndexReply, IndexRequest, decode_reply, encode_request,
-};
+use mdbn_store_file::index_codec::{CodecLimits, IndexReply, decode_reply, encode_batch};
 
 /// Must equal the optional TS app-storage bridge's envelope.
 pub const LIMITS: CodecLimits = CodecLimits {
@@ -66,12 +64,10 @@ impl AppIndex {
             "app index fenced; reopen and reconcile",
         )
     }
-    fn execute(&mut self, batch: Batch) -> Result<Vec<StmtResult>, IndexError> {
-        let stmts = batch.stmts.len();
-        let request =
-            encode_request(&IndexRequest::Run(batch), LIMITS).map_err(|_| self.failure())?;
+    fn execute(&mut self, mode: BatchMode, stmts: &[Stmt]) -> Result<Vec<StmtResult>, IndexError> {
+        let request = encode_batch(mode, stmts, LIMITS).map_err(|_| self.failure())?;
         let reply = self.host.run(&request).ok_or_else(|| self.failure())?;
-        match decode_reply(&reply, LIMITS, Some(stmts)).map_err(|_| self.failure())? {
+        match decode_reply(&reply, LIMITS, Some(stmts.len())).map_err(|_| self.failure())? {
             IndexReply::Results(results) => Ok(results),
             IndexReply::Error(error) => {
                 self.fenced = true;
@@ -85,11 +81,8 @@ impl AppIndex {
     }
     /// One transaction-control statement on the host connection.
     fn control(&mut self, sql: &str) -> Result<(), IndexError> {
-        self.execute(Batch {
-            mode: BatchMode::Autocommit,
-            stmts: vec![Stmt::new(sql, Vec::new())],
-        })
-        .map(|_| ())
+        self.execute(BatchMode::Autocommit, &[Stmt::new(sql, Vec::new())])
+            .map(|_| ())
     }
 }
 /// Every statement is a `SELECT`: it cannot write, so inside a window it
@@ -115,23 +108,20 @@ impl IndexStorage for AppIndex {
             return Err(self.failure());
         }
         if !self.deferred {
-            return self.execute(batch.clone());
+            return self.execute(batch.mode, &batch.stmts);
         }
         match batch.mode {
             // Inside the window's transaction. It needs no savepoint to stay
             // atomic: a statement that fails fences this handle for good, so
             // the window holding the cut-short batch is never committed.
-            BatchMode::Transaction => self.execute(Batch {
-                mode: BatchMode::Autocommit,
-                stmts: batch.stmts.clone(),
-            }),
+            BatchMode::Transaction => self.execute(BatchMode::Autocommit, &batch.stmts),
             BatchMode::Autocommit => {
                 // Statements outside a transaction that may write keep their
                 // own commit: the window closes first.
                 if !plain_reads(batch) {
                     self.defer_sync(false)?;
                 }
-                self.execute(batch.clone())
+                self.execute(batch.mode, &batch.stmts)
             }
         }
     }
@@ -159,7 +149,7 @@ impl IndexStorage for AppIndex {
 mod tests {
     use super::*;
     use mdbn_store_file::index::{BatchMode, SqlValue, Stmt};
-    use mdbn_store_file::index_codec::{decode_request, encode_reply};
+    use mdbn_store_file::index_codec::{IndexRequest, decode_request, encode_reply};
     use std::{cell::Cell, rc::Rc};
     struct Echo;
     impl AppSqlHost for Echo {

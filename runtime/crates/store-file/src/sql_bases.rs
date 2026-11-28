@@ -15,9 +15,7 @@ use mdbn_replica::store::{RecordRow, Stage, StoreError, StoreResult, Tx};
 use mdbn_wire::cbor::{self, Cbor};
 use mdbn_wire::schema::Wire;
 
-use crate::index::{
-    Batch, BatchMode, IndexError, IndexErrorKind, IndexStorage, SqlValue, Stmt, StmtResult,
-};
+use crate::index::{Batch, BatchMode, IndexError, IndexErrorKind, IndexStorage, SqlValue, Stmt};
 
 pub(crate) const SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS st_qraw_state(slot INTEGER PRIMARY KEY CHECK(slot=0),generation BLOB NOT NULL,ready INTEGER NOT NULL CHECK(ready IN (0,1)),version INTEGER NOT NULL)",
@@ -174,7 +172,7 @@ fn state<I: IndexStorage>(index: &Rc<RefCell<I>>) -> StoreResult<Option<([u8; 32
 fn backfill_sources<I: IndexStorage>(
     index: &Rc<RefCell<I>>,
     ids: &[&[u8]],
-) -> StoreResult<std::vec::IntoIter<StmtResult>> {
+) -> StoreResult<std::vec::IntoIter<SqlValue>> {
     if ids.is_empty() {
         return Ok(Vec::new().into_iter());
     }
@@ -183,10 +181,24 @@ fn backfill_sources<I: IndexStorage>(
     } else {
         (2 << 20) / ids.len() as i64
     };
-    let stmts = ids.iter().map(|id| Stmt::new(
-        "SELECT CASE WHEN length(row)<=? THEN row WHEN length(row)<=? THEN length(row) END FROM st_rec WHERE id=?",
-        vec![SqlValue::Integer(per_row), SqlValue::Integer(MAX_RECORD_BLOB), blob(id)],
-    )).collect();
+    // A left join keeps the slot of a missing or over-bound source. The
+    // ordinal also preserves caller order for ordinary, unsorted write batches.
+    let mut stmts = Vec::new();
+    let max_ids = crate::index_codec::CodecLimits::HOSTED.max_parameters - 2;
+    for chunk in ids.chunks(max_ids) {
+        let slots = (0..chunk.len())
+            .map(|i| format!("(?,{i})"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let mut params = vec![
+            SqlValue::Integer(per_row),
+            SqlValue::Integer(MAX_RECORD_BLOB),
+        ];
+        params.extend(chunk.iter().map(|id| blob(id)));
+        stmts.push(Stmt::new(format!(
+            "SELECT CASE WHEN length(row)<=? THEN row WHEN length(row)<=? THEN length(row) END FROM (VALUES {slots}) LEFT JOIN st_rec ON id=column1 ORDER BY column2"
+        ), params));
+    }
     let results = index
         .borrow_mut()
         .run(&Batch {
@@ -194,25 +206,32 @@ fn backfill_sources<I: IndexStorage>(
             stmts,
         })
         .map_err(error)?;
-    if results.len() != ids.len() || results.iter().any(|r| r.columns != 1 || r.values.len() > 1) {
+    if results.len() != ids.len().div_ceil(max_ids)
+        || results
+            .iter()
+            .zip(ids.chunks(max_ids))
+            .any(|(result, chunk)| result.columns != 1 || result.values.len() != chunk.len())
+    {
         return Err(corrupt());
     }
-    Ok(results.into_iter())
+    Ok(results
+        .into_iter()
+        .flat_map(|result| result.values)
+        .collect::<Vec<_>>()
+        .into_iter())
 }
 
 fn backfill_row<I: IndexStorage>(
     index: &Rc<RefCell<I>>,
     id: &[u8],
-    mut source: StmtResult,
+    mut source: SqlValue,
 ) -> StoreResult<Option<RecordRow>> {
-    if matches!(source.values.as_slice(), [SqlValue::Integer(size)] if (1..=MAX_RECORD_BLOB).contains(size))
-    {
+    if matches!(source, SqlValue::Integer(size) if (1..=MAX_RECORD_BLOB).contains(&size)) {
         source = backfill_sources(index, &[id])?.next().ok_or_else(corrupt)?;
     }
-    match source.values.as_slice() {
-        [] | [SqlValue::Null] => Ok(None),
-        [value] => crate::sql::record_d(value).map(Some),
-        _ => Err(corrupt()),
+    match source {
+        SqlValue::Null => Ok(None),
+        value => crate::sql::record_d(&value).map(Some),
     }
 }
 

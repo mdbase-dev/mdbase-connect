@@ -1102,6 +1102,13 @@ fn staged_record_batches_replace_old_lookup_keys() {
         r.meta.unique = vec![("slug".into(), key.into())];
         r
     };
+    let old = row(200, "old");
+    store
+        .commit(Tx {
+            records_put: vec![old.clone()],
+            ..Tx::default()
+        })
+        .unwrap();
     let mut put = |rows| {
         store
             .commit(Tx {
@@ -1115,7 +1122,39 @@ fn staged_record_batches_replace_old_lookup_keys() {
     let mut rows: Vec<_> = (1..=101).map(|n| row(n, "shared")).collect();
     rows.push(row(1, "final"));
     put(rows);
-    assert_eq!(store.record_count().unwrap(), 0);
+    let ddl = |sql| {
+        store
+            .index()
+            .borrow_mut()
+            .run(&Batch {
+                mode: BatchMode::Transaction,
+                stmts: vec![Stmt::new(sql, vec![])],
+            })
+            .unwrap()
+    };
+    // Refuse a later table in the same swap, after the staged record table
+    // and its indexes have been renamed/recreated.
+    ddl(
+        "CREATE TRIGGER refuse_links BEFORE INSERT ON st_link BEGIN SELECT RAISE(ABORT,'swap fault'); END",
+    );
+    assert!(
+        store
+            .commit(Tx {
+                stage: Stage::Swap,
+                ..Tx::default()
+            })
+            .is_err()
+    );
+    assert_eq!(store.record_count().unwrap(), 1);
+    assert_eq!(store.record(&old.id).unwrap(), Some(old));
+    store
+        .index()
+        .borrow_mut()
+        .run(&Batch {
+            mode: BatchMode::Transaction,
+            stmts: vec![Stmt::new("DROP TRIGGER refuse_links", vec![])],
+        })
+        .unwrap();
     store
         .commit(Tx {
             stage: Stage::Swap,

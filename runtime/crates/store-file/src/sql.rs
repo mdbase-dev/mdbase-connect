@@ -44,12 +44,16 @@ use crate::index::{
     Batch, BatchMode, IndexError, IndexErrorKind, IndexStorage, SqlValue, Stmt, StmtResult,
 };
 
+const RECORD_TABLE: &str = "CREATE TABLE IF NOT EXISTS st_rec(id BLOB PRIMARY KEY, path_key TEXT NOT NULL, bucket INTEGER NOT NULL, row BLOB NOT NULL) WITHOUT ROWID";
+const RECORD_PATH_INDEX: &str = "CREATE INDEX IF NOT EXISTS st_rec_pk ON st_rec(path_key)";
+const RECORD_BUCKET_INDEX: &str = "CREATE INDEX IF NOT EXISTS st_rec_b ON st_rec(bucket, id)";
+
 const SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS st_kv(k TEXT PRIMARY KEY, v BLOB NOT NULL) WITHOUT ROWID",
     "CREATE TABLE IF NOT EXISTS st_meta(k TEXT PRIMARY KEY, v BLOB NOT NULL) WITHOUT ROWID",
-    "CREATE TABLE IF NOT EXISTS st_rec(id BLOB PRIMARY KEY, path_key TEXT NOT NULL, bucket INTEGER NOT NULL, row BLOB NOT NULL) WITHOUT ROWID",
-    "CREATE INDEX IF NOT EXISTS st_rec_pk ON st_rec(path_key)",
-    "CREATE INDEX IF NOT EXISTS st_rec_b ON st_rec(bucket, id)",
+    RECORD_TABLE,
+    RECORD_PATH_INDEX,
+    RECORD_BUCKET_INDEX,
     "CREATE TABLE IF NOT EXISTS st_link(k TEXT NOT NULL, id BLOB NOT NULL, PRIMARY KEY(k, id)) WITHOUT ROWID",
     "CREATE INDEX IF NOT EXISTS st_link_id ON st_link(id)",
     "CREATE TABLE IF NOT EXISTS st_uniq(f TEXT NOT NULL, v TEXT NOT NULL, id BLOB NOT NULL, PRIMARY KEY(f, v, id)) WITHOUT ROWID",
@@ -338,6 +342,26 @@ fn stage_records(records: &[RecordRow], out: &mut Vec<Stmt>) -> StoreResult<()> 
         out,
     );
     Ok(())
+}
+
+/// Promote the staged document B-tree in the swap transaction. Copying its
+/// overflow pages into a second table dominates the browser's OPFS writes.
+/// SQLite keeps index names on rename, so rebuild both pairs under their
+/// canonical names before publishing the head.
+fn promote_staged_records(out: &mut Vec<Stmt>) {
+    for sql in [
+        "DROP TABLE st_rec",
+        "DROP INDEX sg_rec_pk",
+        "DROP INDEX sg_rec_b",
+        "ALTER TABLE sg_rec RENAME TO st_rec",
+        RECORD_PATH_INDEX,
+        RECORD_BUCKET_INDEX,
+    ] {
+        out.push(st(sql, vec![]));
+    }
+    for sql in [RECORD_TABLE, RECORD_PATH_INDEX, RECORD_BUCKET_INDEX] {
+        out.push(st(&sql.replace("st_", "sg_"), vec![]));
+    }
 }
 
 fn enc(c: Cbor) -> StoreResult<Vec<u8>> {
@@ -1746,6 +1770,10 @@ impl<I: IndexStorage> SqlStore<I> {
             Stage::Swap => {
                 // Confirmed state becomes the staging area, which ends empty.
                 for t in CONFIRMED {
+                    if *t == "rec" {
+                        promote_staged_records(&mut s);
+                        continue;
+                    }
                     s.push(st(&format!("DELETE FROM st_{t}"), vec![]));
                     s.push(st(
                         &format!("INSERT INTO st_{t} SELECT * FROM sg_{t}"),

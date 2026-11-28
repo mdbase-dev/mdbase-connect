@@ -429,8 +429,11 @@ pub struct Map {
 
 impl Map {
     /// An empty map.
-    pub fn new() -> Map {
-        Map::default()
+    pub const fn new() -> Map {
+        Map {
+            entries: Vec::new(),
+            index: BTreeMap::new(),
+        }
     }
 
     /// Number of entries.

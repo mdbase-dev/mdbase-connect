@@ -94,6 +94,7 @@ fn index_only_backfill_reads_small_and_large_sources_in_order() {
         .unwrap();
     let projected = rows
         .iter()
+        .rev()
         .map(|r| {
             let mut entry = project_record_query_index_row(&catalog(), r, &refs, 8192).unwrap();
             entry.body = None;
