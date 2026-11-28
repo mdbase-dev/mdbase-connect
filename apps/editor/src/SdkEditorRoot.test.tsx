@@ -88,6 +88,44 @@ describe("SdkEditorRoot behind the shared collection gate", () => {
     } finally { error.mockRestore(); }
   });
 
+  it("rechecks the approved connection when its readiness is missing after access is restored", async () => {
+    const h = await readyFixture();
+    const ready = h.mdbase.getSnapshot();
+    const missing = { ...ready, status: "blocked" as const, problem: "application_readiness_unavailable",
+      readiness: { ...ready.readiness, assessment: null } };
+    let completeAssessment!: (value: typeof ready) => void;
+    const assessment = new Promise<typeof ready>((resolve) => { completeAssessment = resolve; });
+    h.controls.setHandler("assess", () => assessment);
+    render(<StrictMode><AppErrorBoundary><SdkEditorRoot sdk={h.mdbase}
+      renderNative={() => <p>Workspace ready</p>} /></AppErrorBoundary></StrictMode>);
+    await screen.findByText("Workspace ready");
+
+    act(() => h.controls.publishSnapshot({ ...ready, status: "blocked", problem: "installation_scope_removed", selectedCollectionId: null }));
+    expect(screen.getByRole("button", { name: "Request access again" })).toBeInTheDocument();
+    expect(h.calls("assess")).toHaveLength(0);
+
+    act(() => h.controls.publishSnapshot(missing));
+    expect(screen.getByText("Opening collection")).toBeInTheDocument();
+    expect(screen.queryByText("Workspace ready")).not.toBeInTheDocument();
+    expect(h.calls("assess")).toHaveLength(1);
+    await act(async () => completeAssessment(ready));
+    expect(await screen.findByText("Workspace ready")).toBeInTheDocument();
+    expect(h.calls("assess")).toHaveLength(1);
+    expect(h.calls("start")).toHaveLength(0);
+    expect(h.calls("close")).toHaveLength(0);
+  });
+
+  it("offers the SDK's reload action if the readiness recheck still fails", async () => {
+    const h = await readyFixture();
+    const ready = h.mdbase.getSnapshot();
+    h.controls.setHandler("assess", () => Promise.reject(new Error("Fixture readiness recheck failed")));
+    render(<AppErrorBoundary><SdkEditorRoot sdk={h.mdbase} renderNative={() => <p>Workspace ready</p>} /></AppErrorBoundary>);
+    act(() => h.controls.publishSnapshot({ ...ready, status: "blocked", problem: "application_readiness_unavailable" }));
+    expect(await screen.findByRole("button", { name: /reload/i })).toBeInTheDocument();
+    expect(screen.queryByText("mdbase editor needs to restart")).not.toBeInTheDocument();
+    expect(h.calls("assess")).toHaveLength(1);
+  });
+
   it("StrictMode unmounting releases its subscriptions and never closes the SDK", async () => {
     const h = await testApp({ phase: "signed_out" });
     const { sdk, subscriptions } = observed(h.mdbase);

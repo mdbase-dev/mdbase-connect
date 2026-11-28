@@ -13,6 +13,7 @@ import { DirectEditor } from "../../direct/DirectEditor";
 import { SdkEditorRoot } from "../../src/SdkEditorRoot";
 import { editorLocaleRuntime } from "../../src/i18n/runtime";
 import type { NoteVersion } from "../../src/model";
+import { AppErrorBoundary } from "../../src/AppErrorBoundary";
 import manifest from "../../public/.well-known/mdbase-app.json";
 
 const params = new URLSearchParams(location.search);
@@ -23,6 +24,47 @@ const allow = async () => true;
 
 function render(content: React.ReactNode) {
   root.render(<LocaleProvider runtime={editorLocaleRuntime}>{content}</LocaleProvider>);
+}
+
+async function reapprovalFixture() {
+  // Exercise the mounted Editor boundary with the SDK's public test front door.
+  // The fixture controls the Portal outcome and the order of tab snapshots.
+  const channel = new BroadcastChannel("editor-reapproval-fixture");
+  if (scenario === "reauth-portal") {
+    render(<button onClick={() => channel.postMessage("approved")}>Approve access</button>);
+    return;
+  }
+  const fixture = await createTestApp({ collections: [{ id: "55555555-5555-4555-8555-555555555555", name: "Shared notes",
+    records: [{ path: "note.md", body: "Before re-approval" }] }] });
+  Object.assign(window, { reapprovalFixture: fixture });
+  const ready = fixture.mdbase.getSnapshot();
+  if (ready.phase.kind !== "ready" || ready.signIn?.state !== "paired") throw new Error("Expected a paired open collection");
+  const previous = ready.phase.connection;
+  const replacement = { ...previous, generation: crypto.randomUUID(),
+    scope: { ...previous.scope, installation: "replacement-installation" }, isCurrent: () => true };
+  const reapproved = { ...ready, signIn: { ...ready.signIn, installationId: replacement.scope.installation } };
+  let completeApproval!: () => void;
+  const approval = new Promise<void>((resolve) => { completeApproval = resolve; });
+  fixture.controls.setHandler("approve", () => {
+    window.open("?scenario=reauth-portal", "reauth-portal");
+    fixture.controls.publishSnapshot({ ...fixture.mdbase.getSnapshot(), status: "authorizing", problem: null });
+    return approval;
+  });
+  fixture.controls.setHandler("assess", () => reapproved);
+  channel.onmessage = ({ data }) => {
+    if (data === "removed") {
+      fixture.controls.publishSnapshot({ ...ready, status: "blocked", problem: "installation_scope_removed",
+        selectedCollectionId: null, collections: [] });
+    }
+    if (data === "approved") {
+      fixture.controls.setConnections([replacement]);
+      fixture.controls.publishSnapshot(scenario === "reauth-follower" ? { ...reapproved, status: "blocked",
+        problem: "application_readiness_unavailable",
+        readiness: { ...reapproved.readiness, assessment: null } } : reapproved);
+      completeApproval();
+    }
+  };
+  render(<AppErrorBoundary><SdkEditorRoot sdk={fixture.mdbase} /></AppErrorBoundary>);
 }
 
 async function start() {
@@ -58,6 +100,10 @@ async function start() {
       manifest: { ...manifest, homepage: origin, redirect_uris: [origin + "/"] }
     }, { privateCollections: true, unsynced: true });
     render(<SdkEditorRoot sdk={sdk} />);
+    return;
+  }
+  if (scenario === "reauth-leader" || scenario === "reauth-follower" || scenario === "reauth-portal") {
+    await reapprovalFixture();
     return;
   }
   const waitingToOpen = scenario === "private-wait";

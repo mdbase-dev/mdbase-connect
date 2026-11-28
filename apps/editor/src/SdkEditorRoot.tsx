@@ -75,6 +75,10 @@ export function SdkEditorRoot({ sdk, renderNative, onFeedbackContext, privateCol
   const snapshot = useSyncExternalStore((listener) => sdk.subscribe(listener), () => sdk.getSnapshot(), () => sdk.getSnapshot());
   // Developer-only detail (e.g. which manifest fields a registration refusal named): logs, never the screen.
   const problem = snapshot.status === "blocked" ? describeError(snapshot) : null;
+  const readinessMissing = snapshot.status === "blocked" && snapshot.problem === "application_readiness_unavailable";
+  const readinessConnection = readinessMissing && snapshot.phase.kind === "problem" && snapshot.phase.problem.key === "application_failed"
+    && snapshot.selectedCollectionId ? sdk.connection(snapshot.selectedCollectionId) : null;
+  const recheckingReadiness = useReadinessRecheck(sdk, readinessConnection);
   const waiting = snapshot.phase.kind === "problem" && privateWaitReason(snapshot.phase.problem.key);
   const waitingHeading = waiting ? t`Waiting for your computer to serve this collection` : undefined;
   const developerMessage = problem?.developerMessage ?? null;
@@ -103,7 +107,8 @@ export function SdkEditorRoot({ sdk, renderNative, onFeedbackContext, privateCol
   if (declaration && snapshot.links && editorPortalUrl() !== new URL(snapshot.links.account).origin) return <EditorEntryPage title={t`This collection link is invalid`}>
     <Trans>Return to Collections and open the collection again.</Trans>
   </EditorEntryPage>;
-  if (problem?.key === "application_failed") throw new Error(`Editor SDK invariant failed: ${snapshot.problem}`);
+  if (recheckingReadiness) return <OpeningScreen />;
+  if (problem?.key === "application_failed" && !readinessMissing) throw new Error(`Editor SDK invariant failed: ${snapshot.problem}`);
   // Before connecting, the gate shows where the work is kept above the editor;
   // once a collection is open, it offers to bring that work in. The frame stacks
   // those lines above the editor without pushing it past the viewport.
@@ -123,6 +128,22 @@ export function SdkEditorRoot({ sdk, renderNative, onFeedbackContext, privateCol
       }}
     </CollectionGate>
   </div>;
+}
+
+function useReadinessRecheck(sdk: Mdbase, connection: EditorConnection | null) {
+  const attempted = useRef<EditorConnection | null>(null);
+  const [settled, setSettled] = useState<EditorConnection | null>(null);
+  useEffect(() => {
+    if (!connection?.isCurrent() || attempted.current === connection) return;
+    // An attached tab can have ports for the newly approved collection before
+    // it has a settled readiness assessment. Recheck that scope once. If it
+    // still can't open, the shared gate shows the SDK's reload action.
+    attempted.current = connection;
+    void sdk.assess().catch(() => {}).finally(() => {
+      if (attempted.current === connection) setSettled(connection);
+    });
+  }, [sdk, connection]);
+  return connection !== settled && Boolean(connection?.isCurrent());
 }
 
 function privateWaitReason(key?: string) {
