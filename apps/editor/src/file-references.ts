@@ -1,5 +1,5 @@
 import type { LinkTargets } from "./collection-links";
-import { markdownReferences, type MarkdownReferenceFormat } from "./markdown-references";
+import { markdownEmbeds, type MarkdownReferenceFormat } from "./markdown-references";
 import type { CollectionFile } from "./model";
 
 export {
@@ -30,8 +30,8 @@ export function fileReferences(
   files: readonly CollectionFile[],
   linkTargets: LinkTargets | undefined
 ): FileReference[] {
-  return markdownReferences(source)
-    .filter((reference) => reference.kind === "embed" && reference.target)
+  return markdownEmbeds(source)
+    .filter((reference) => reference.target)
     .map(({ kind: _kind, ...reference }) => {
       const raw = source.slice(reference.from, reference.to);
       const target = linkTargets?.get(raw);

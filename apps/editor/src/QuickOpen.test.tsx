@@ -10,13 +10,15 @@ function QuickOpen({ initialCommandMode, onClose, ...options }: Parameters<typeo
 
 describe("keyboard discovery", () => {
   it("carries the actual action context into shared palette results", () => {
-    const results = quickOpenResults({ index: [], recentPaths: [], types: [], onSelect: vi.fn(), commands: [
+    const getSearchIndex = vi.fn(() => []);
+    const results = quickOpenResults({ notes: [], getSearchIndex, recentPaths: [], types: [], onSelect: vi.fn(), commands: [
       { id: "rename", label: "Rename", context: "Garden notes", run: vi.fn() }
     ] }, ">");
     expect(results[0]).toMatchObject({ id: "rename", context: "Garden notes" });
+    expect(getSearchIndex).not.toHaveBeenCalled();
   });
   it("keeps explicit search relevance ahead of contextual fuzzy matches", () => {
-    const results = quickOpenResults({ index: [], recentPaths: [], types: [], onSelect: vi.fn(), commands: [
+    const results = quickOpenResults({ notes: [], getSearchIndex: vi.fn(() => []), recentPaths: [], types: [], onSelect: vi.fn(), commands: [
       { id: "pin", label: "Pin", run: vi.fn() }, { id: "unpin", label: "Unpin", context: "Garden notes", run: vi.fn() }
     ] }, ">pin");
     expect(results[0].id).toBe("pin");
@@ -31,20 +33,27 @@ describe("keyboard discovery", () => {
     expect(screen.getByText("Menu", { selector: "kbd" })).toBeInTheDocument();
   });
   it("puts recent notes first without hiding other notes and highlights typed matches", () => {
-    const index = buildNoteSearchIndex(["First", "Recent", "Last"].map(title => ({
+    const index = buildNoteSearchIndex(["First", "Recent note", "Last"].map(title => ({
       path: `${title}.md`, frontmatter: {}, effectiveFrontmatter: {}, types: [], body: title,
       file: { path: `${title}.md`, name: `${title}.md`, folder: "", size: title.length, mtime: "" }
     })));
-    render(<QuickOpen index={index} recentPaths={["Recent.md"]} types={[]} commands={[]} onSelect={() => {}} onClose={() => {}} />);
+    const getSearchIndex = vi.fn(() => index);
+    render(<QuickOpen notes={index.map(entry => entry.note)} getSearchIndex={getSearchIndex} recentPaths={["Recent note.md"]} types={[]} commands={[]} onSelect={() => {}} onClose={() => {}} />);
     expect(screen.getAllByRole("option").map(option => option.textContent)).toEqual([
-      "RecentRecent.md", "FirstFirst.md", "LastLast.md"
+      "Recent noteRecent note.md", "FirstFirst.md", "LastLast.md"
     ]);
-    fireEvent.change(screen.getByRole("combobox"), { target: { value: "Recent" } });
+    const input = screen.getByRole("combobox");
+    const activeId = input.getAttribute("aria-activedescendant")!;
+    expect(activeId).not.toMatch(/\s/);
+    expect(document.getElementById(activeId)).toHaveTextContent("Recent note");
+    expect(getSearchIndex).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: "Recent" } });
     expect(screen.getByRole("option").querySelector("mark")).toHaveTextContent("Recent");
+    expect(getSearchIndex).toHaveBeenCalledOnce();
   });
   it("offers the trimmed empty-search title for creation by Enter, not in command mode", () => {
     const create = vi.fn(), close = vi.fn();
-    render(<QuickOpen index={[]} recentPaths={[]} types={[]} commands={[]} onSelect={() => {}} onCreate={create} onClose={close} />);
+    render(<QuickOpen notes={[]} getSearchIndex={() => []} recentPaths={[]} types={[]} commands={[]} onSelect={() => {}} onCreate={create} onClose={close} />);
     const input = screen.getByRole("combobox");
     expect(screen.queryByRole("option")).not.toBeInTheDocument();
     fireEvent.change(input, { target: { value: "  New idea  " } });
@@ -64,7 +73,7 @@ describe("keyboard discovery", () => {
       path: `${title}.md`, frontmatter: {}, effectiveFrontmatter: {}, types: [], body: title,
       file: { path: `${title}.md`, name: `${title}.md`, folder: "", size: title.length, mtime: "" }
     })));
-    render(<QuickOpen index={index} recentPaths={[]} types={[]} commands={[]} onSelect={() => {}} onCreate={create} onClose={() => {}} />);
+    render(<QuickOpen notes={index.map(entry => entry.note)} getSearchIndex={() => index} recentPaths={[]} types={[]} commands={[]} onSelect={() => {}} onCreate={create} onClose={() => {}} />);
     const input = screen.getByRole("combobox");
     fireEvent.change(input, { target: { value: "Garden n" } });
     const options = screen.getAllByRole("option");
@@ -77,7 +86,7 @@ describe("keyboard discovery", () => {
   });
 
   it("does not offer creation without create permission", () => {
-    render(<QuickOpen index={[]} recentPaths={[]} types={[]} commands={[]} onSelect={() => {}} onClose={() => {}} />);
+    render(<QuickOpen notes={[]} getSearchIndex={() => []} recentPaths={[]} types={[]} commands={[]} onSelect={() => {}} onClose={() => {}} />);
     fireEvent.change(screen.getByRole("combobox"), { target: { value: "New idea" } });
     expect(screen.getByText("Nothing matches")).toBeInTheDocument();
     expect(screen.queryByRole("option")).not.toBeInTheDocument();
@@ -96,7 +105,7 @@ describe("keyboard discovery", () => {
 
   it("opens command mode directly, fuzzy matches actions and displays shortcut chips", () => {
     const run = vi.fn(), close = vi.fn();
-    render(<QuickOpen index={[]} recentPaths={[]} types={[]} initialCommandMode commands={[{ id: "focus", label: "Focus mode", hint: "Keep the note visible", shortcut: "mod+shift+F", run }, { id: "copy-path", label: "Copy path", run }]} onSelect={() => {}} onClose={close} />);
+    render(<QuickOpen notes={[]} getSearchIndex={() => []} recentPaths={[]} types={[]} initialCommandMode commands={[{ id: "focus", label: "Focus mode", hint: "Keep the note visible", shortcut: "mod+shift+F", run }, { id: "copy-path", label: "Copy path", run }]} onSelect={() => {}} onClose={close} />);
     const input = screen.getByRole("combobox");
     expect(input).toHaveValue(">");
     expect(screen.getByText("Keep the note visible", { selector: "small" })).toBeInTheDocument();
@@ -114,7 +123,7 @@ describe("keyboard discovery", () => {
     Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: scrollIntoView });
     const run = vi.fn();
     const commands = Array.from({ length: 20 }, (_, index) => ({ id: `${index}`, label: `Action ${index}`, run }));
-    render(<QuickOpen index={[]} recentPaths={[]} types={[]} commands={commands} onSelect={() => {}} onClose={() => {}} />);
+    render(<QuickOpen notes={[]} getSearchIndex={() => []} recentPaths={[]} types={[]} commands={commands} onSelect={() => {}} onClose={() => {}} />);
     const input = screen.getByRole("combobox");
     fireEvent.keyDown(input, { key: "End" });
     expect(document.getElementById(input.getAttribute("aria-activedescendant")!)).toHaveTextContent("Action 19");

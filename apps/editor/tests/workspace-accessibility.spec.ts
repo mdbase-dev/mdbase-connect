@@ -32,6 +32,21 @@ for (const colorScheme of ["light", "dark"] as const) {
       await expect(body).toBeVisible();
       await audit(page, testInfo, "workspace");
 
+      await page.keyboard.press("Control+p");
+      const palette = page.getByRole("dialog", { name: "Quick open" });
+      await expect(palette.getByRole("combobox")).toBeFocused();
+      await audit(page, testInfo, "quick-open");
+      await page.keyboard.press("Escape");
+      await expect(palette).toBeHidden();
+
+      await page.getByRole("button", { name: "More note actions" }).click();
+      await page.getByRole("menuitem", { name: "Document outline" }).click();
+      const outline = page.getByRole("dialog", { name: "Document outline" });
+      await expect(outline).toBeVisible();
+      await audit(page, testInfo, "outline");
+      await page.keyboard.press("Escape");
+      await expect(outline).toBeHidden();
+
       await page.getByRole("button", { name: "Note properties", exact: true }).click();
       const rating = page.getByRole("textbox", { name: "rating" });
       await rating.fill("9");

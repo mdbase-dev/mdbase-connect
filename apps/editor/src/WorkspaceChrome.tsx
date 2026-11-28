@@ -1,7 +1,7 @@
 import { Trans } from "@lingui/react/macro";
 import { t } from "@lingui/core/macro";
 import { useLingui } from "@lingui/react";
-import { useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Dialog } from "@mdbase-dev/ui/dialog";
 import type { CollectionTypeDescriptor } from "./connect-types";
 import {
@@ -14,7 +14,7 @@ import {
   WarningCircleIcon as CircleAlert,
 } from "./icons";
 import { backlinkGroups, type LinkingNote } from "./collection-links";
-import { noteTitle, typeDisplayName, type NoteHeading } from "./note";
+import { noteTitle, typeDisplayName, noteHeadings } from "./note";
 import { TypeIcon } from "./TypeIcon";
 import type { NoteActivity, SaveState } from "./note-session";
 import { SaveNotice, type SaveTone } from "@mdbase-dev/ui/save-notice";
@@ -137,11 +137,12 @@ export function PaneSkeleton({ label, leadingActions, variant = "document" }: { 
   return <section role="group" className="editor-pane" aria-label={label}><NoteSkeleton leadingActions={leadingActions} /></section>;
 }
 
-export function OutlinePanel({ headings, onReveal, onClose }: { headings: NoteHeading[]; onReveal: (line: number) => void; onClose: () => void }) {
+export function OutlinePanel({ body, onReveal, onClose }: { body: string; onReveal: (line: number) => void; onClose: () => void }) {
   useLingui();
+  const headings = useMemo(() => noteHeadings(body), [body]);
   return <Dialog open title={t`Document outline`} className="outline-panel" onClose={onClose}>
     <nav aria-label={t`Document outline`}>
-      {headings.length ? headings.map((heading, index) => <button key={`${heading.line}:${index}`} className={`outline-level-${heading.level}`} onClick={() => { onClose(); onReveal(heading.line); }}><span className="outline-hash">{"#".repeat(heading.level)}</span><span className="outline-text">{heading.text}</span></button>) : <p className="outline-empty"><Trans>No headings yet.</Trans></p>}
+      {headings.length ? headings.map((heading, index) => <button key={`${heading.line}:${index}`} className={`outline-level-${heading.level}`} onClick={() => { onClose(); onReveal(heading.line); }}><span className="outline-hash" aria-hidden="true">{"#".repeat(heading.level)}</span><span className="outline-text">{heading.text}</span></button>) : <p className="outline-empty"><Trans>No headings yet.</Trans></p>}
     </nav>
   </Dialog>;
 }

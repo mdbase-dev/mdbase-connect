@@ -68,12 +68,12 @@ export function useEmbeddedNoteReferences(
   const { references } = parsed;
   useEffect(() => {
     let active = true;
-    void import("./markdown-references").then(({ markdownReferences }) => {
+    void import("./markdown-references").then(({ markdownEmbeds }) => {
       if (active) setParsed({
         source,
         // An image from a URL embeds no note; the Editor does not load external images.
-        references: markdownReferences(source).filter((reference) => (
-          reference.kind === "embed" && reference.block && internalLink(reference.target)
+        references: markdownEmbeds(source).filter((reference) => (
+          reference.block && internalLink(reference.target)
         ))
       });
     });
