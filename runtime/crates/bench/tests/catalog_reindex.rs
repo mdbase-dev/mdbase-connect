@@ -69,11 +69,8 @@ fn kind(sql: &str) -> String {
     format!("{verb}:{table}")
 }
 
-impl IndexStorage for Profiled {
-    fn info(&self) -> IndexInfo {
-        self.inner.info()
-    }
-    fn run(&mut self, batch: &Batch) -> Result<Vec<StmtResult>, IndexError> {
+impl Profiled {
+    fn timed_run(&mut self, batch: &Batch) -> Result<Vec<StmtResult>, IndexError> {
         if !self.split
             || !self.window
             || batch.mode != BatchMode::Transaction
@@ -99,6 +96,25 @@ impl IndexStorage for Profiled {
             let e = stats.entry(kind(&stmt.sql)).or_default();
             e.0 += 1;
             e.1 += start.elapsed();
+        }
+        Ok(out)
+    }
+}
+
+impl IndexStorage for Profiled {
+    fn info(&self) -> IndexInfo {
+        self.inner.info()
+    }
+    fn run(&mut self, batch: &Batch) -> Result<Vec<StmtResult>, IndexError> {
+        let out = self.timed_run(batch)?;
+        for (stmt, result) in batch.stmts.iter().zip(&out) {
+            if stmt.sql.starts_with("INSERT INTO st_qrecord(") {
+                self.stats
+                    .borrow_mut()
+                    .entry("records projected".into())
+                    .or_default()
+                    .0 += u32::try_from(result.changes).unwrap();
+            }
         }
         Ok(out)
     }
@@ -404,9 +420,12 @@ fn report(label: &str, elapsed: Duration, stats: &Stats) {
         sql.as_secs_f64() * 1e3,
         elapsed.saturating_sub(sql).as_secs_f64() * 1e3
     );
-    let statements: u32 = stats.values().map(|(n, _)| *n).sum();
+    let mut rows: Vec<_> = stats
+        .iter()
+        .filter(|(key, _)| key.as_str() != "records projected")
+        .collect();
+    let statements: u32 = rows.iter().map(|(_, (n, _))| n).sum();
     eprintln!("    {statements} statements");
-    let mut rows: Vec<_> = stats.iter().collect();
     rows.sort_by_key(|(_, (_, d))| std::cmp::Reverse(*d));
     for (k, (n, d)) in rows.into_iter().take(14) {
         eprintln!("    {k:<26} {n:>7} stmts {:>9.1} ms", d.as_secs_f64() * 1e3);
@@ -554,7 +573,7 @@ fn device_cold_open_after_a_snapshot_at_10k() {
             eprintln!(
                 "    st_qstate inserts {}, records projected {}, fts delete-all {}",
                 count("insert:st_qstate"),
-                count("insert:st_qrecord"),
+                count("records projected"),
                 count("fts-delete-all:st_qbody")
             );
             if let Some((n, d)) = stats.get("fts-delete-all:st_qbody") {
@@ -597,6 +616,17 @@ fn device_cold_open_after_a_snapshot_at_10k() {
 #[test]
 #[ignore = "manual release timing (#1648)"]
 fn seven_cold_opens_at_10k() {
+    seven_cold_opens(10_000, "cold-open")
+}
+
+/// Small control with the same note shape, snapshot and catalog-changing tail.
+#[test]
+#[ignore = "manual release timing (#1648)"]
+fn seven_cold_opens_at_100() {
+    seven_cold_opens(100, "cold-open-small")
+}
+
+fn seven_cold_opens(tasks: u32, fixture: &str) {
     let svc = FakeLogService::new();
     let device_id = B16([101; 16]);
     let state = mdbn_wire::policy::CState::E2e;
@@ -612,10 +642,10 @@ fn seven_cold_opens_at_10k() {
             )),
         )
     };
-    let (writer_store, _) = store("seven_cold_writer", false);
+    let (writer_store, _) = store(&format!("{fixture}_writer"), false);
     let mut writer = open_device(writer_store);
     writer.sync(&svc);
-    seed_docs(&mut writer, &svc, 10_000, |n| {
+    seed_docs(&mut writer, &svc, tasks, |n| {
         use std::fmt::Write;
         let mut doc = task(n);
         for line in 0..24 {
@@ -623,10 +653,20 @@ fn seven_cold_opens_at_10k() {
         }
         doc
     });
-    let snapshot = compact_then_tail(&svc, &mut writer, 10_000, 10, "tasks/t01*.md");
-    write_browser_fixture(&svc, snapshot);
+    let snapshot = compact_then_tail(
+        &svc,
+        &mut writer,
+        tasks,
+        10,
+        if tasks < 1000 {
+            "tasks/t000*.md"
+        } else {
+            "tasks/t01*.md"
+        },
+    );
+    write_browser_fixture(&svc, snapshot, fixture);
     for run in 1..=7 {
-        let (device_store, stats) = store("seven_cold_device", false);
+        let (device_store, stats) = store(&format!("{fixture}_device"), false);
         let mut device = open_device(device_store);
         stats.borrow_mut().clear();
         let started = Instant::now();
@@ -640,7 +680,10 @@ fn seven_cold_opens_at_10k() {
         report(&format!("run {run} replay"), started.elapsed(), &stats);
         assert_eq!(device.r.stats.snapshots_installed, 1);
         assert_index_ready(&device);
-        assert_eq!(device.r.store().record_count().unwrap(), 10_080);
+        assert_eq!(
+            device.r.store().record_count().unwrap(),
+            u64::from(tasks) + 80
+        );
         assert_eq!(
             type_page(&mut device, "batch", 50, None)
                 .unwrap()
@@ -653,7 +696,7 @@ fn seven_cold_opens_at_10k() {
 
 /// Export only the synthetic service's public replies and sealed objects. The
 /// browser opens with the same enrolled fixture device in a fresh database.
-fn write_browser_fixture(svc: &FakeLogService, snapshot: u64) {
+fn write_browser_fixture(svc: &FakeLogService, snapshot: u64, fixture_name: &str) {
     use mdbn_replica::log::LogResponse;
     use mdbn_wire::{
         cbor::Cbor,
@@ -693,7 +736,8 @@ fn write_browser_fixture(svc: &FakeLogService, snapshot: u64) {
         read(&mut client, snapshot, None),
         Cbor::Array(objects),
     ]);
-    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("cold-open.cbor");
+    let path =
+        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{fixture_name}.cbor"));
     std::fs::write(path, mdbn_wire::cbor::encode(&fixture).unwrap()).unwrap();
 }
 
@@ -786,13 +830,15 @@ fn a_cold_open_builds_the_index_once_after_the_tail() {
     let records = device.r.store().record_count().unwrap();
     let projected = stats
         .borrow()
-        .get("insert:st_qrecord")
+        .get("records projected")
         .map_or(0, |(n, _)| *n);
     assert_eq!(
         u64::from(projected),
         records,
         "every record is projected once"
     );
+    let inserts = stats.borrow()["insert:st_qrecord"].0;
+    assert!(inserts < projected, "projection inserts are batched");
     assert_caught_up(&svc, &mut device);
 }
 
@@ -950,7 +996,7 @@ fn device_behind_one_catalog_change_at_10k() {
         );
         let projected = stats
             .borrow()
-            .get("insert:st_qrecord")
+            .get("records projected")
             .map_or(0, |(n, _)| *n);
         eprintln!("    records projected {projected}");
         assert_index_ready(&device);
@@ -1113,7 +1159,7 @@ fn ordinary_entries_are_projected_as_they_apply() {
     device.sync(&svc);
     let projected = stats
         .borrow()
-        .get("insert:st_qrecord")
+        .get("records projected")
         .map_or(0, |(n, _)| *n);
     assert_eq!(projected, 2, "one projection per created record");
     assert_index_ready(&device);
@@ -1154,7 +1200,7 @@ fn a_device_not_deferred_applies_a_catalog_change_in_one_combined_pass() {
     // The combined pass projects the 450 records it rederives; the 3 creates
     // are projected in their own commits.
     assert_eq!(
-        ran(&stats, "insert:st_qrecord"),
+        ran(&stats, "records projected"),
         TASKS + 50 + 3,
         "{stats:?}"
     );

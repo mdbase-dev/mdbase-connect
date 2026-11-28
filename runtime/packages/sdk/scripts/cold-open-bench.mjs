@@ -1,6 +1,10 @@
 // Run the synthetic Rust fixture in seven fresh on-disk Chromium profiles.
 // From runtime: rcargo --pull tmp/cold-open.cbor test --release -p mdbn-bench --test catalog_reindex seven_cold_opens_at_10k -- --ignored --nocapture
-// node packages/sdk/scripts/cold-open-bench.mjs target/wasm/app-runtime.wasm [comparison.wasm]
+// The small fixture uses seven_cold_opens_at_100 and tmp/cold-open-small.cbor.
+// node packages/sdk/scripts/cold-open-bench.mjs [--small] [--verify|--profile] baseline.wasm candidate.wasm
+// Set TMPDIR to a disk-backed directory for on-disk profiles; --verify compares
+// both phases separately from the timings. COLD_OPEN_CHROMIUM selects system Chrome.
+import assert from "node:assert/strict";
 import { build } from "esbuild";
 import { createServer } from "node:http";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -12,6 +16,10 @@ import { readPackagedSqlite } from "./build-application-assets.mjs";
 const { chromium } = createRequire(
   new URL("../../../../apps/editor/package.json", import.meta.url),
 )("@playwright/test");
+const args = process.argv.slice(2);
+const small = args.includes("--small");
+const verify = args.includes("--verify");
+const profile = args.includes("--profile");
 const sqlite = readPackagedSqlite();
 const worker = await build({
   entryPoints: [new URL("cold-open-worker.mjs", import.meta.url).pathname],
@@ -30,20 +38,27 @@ const routes = new Map([
     [
       "application/cbor",
       await readFile(
-        new URL("../../../target/tmp/cold-open.cbor", import.meta.url),
+        new URL(
+          small
+            ? "../../../target/tmp/cold-open-small.cbor"
+            : "../../../target/tmp/cold-open.cbor",
+          import.meta.url,
+        ),
       ),
     ],
   ],
 ]);
 const variants = await Promise.all(
-  process.argv.slice(2).map(async (path) => ({
-    path,
-    bytes: await readFile(path),
-  })),
+  args
+    .filter((arg) => !["--small", "--verify", "--profile"].includes(arg))
+    .map(async (path) => ({
+      path,
+      bytes: await readFile(path),
+    })),
 );
 if (!variants.length) throw Error("Pass at least one app-runtime WASM path");
 const server = createServer((req, res) => {
-  const asset = routes.get(req.url);
+  const asset = routes.get(req.url.split("?")[0]);
   res.writeHead(asset ? 200 : 404, {
     "content-type": asset?.[0] ?? "text/plain",
     "cross-origin-opener-policy": "same-origin",
@@ -53,13 +68,15 @@ const server = createServer((req, res) => {
 });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 try {
-  for (let run = 1; run <= 7; run++) {
+  let reference;
+  for (let run = 1; run <= (verify || profile ? 1 : 7); run++) {
     for (const variant of run % 2 ? variants : [...variants].reverse()) {
       routes.set("/runtime.wasm", ["application/wasm", variant.bytes]);
-      const profile = await mkdtemp(join(tmpdir(), "mdbase-cold-open-"));
+      const directory = await mkdtemp(join(tmpdir(), "mdbase-cold-open-"));
       try {
-        const context = await chromium.launchPersistentContext(profile, {
+        const context = await chromium.launchPersistentContext(directory, {
           headless: true,
+          executablePath: process.env.COLD_OPEN_CHROMIUM,
         });
         try {
           const page = await context.newPage();
@@ -68,9 +85,9 @@ try {
           });
           await page.goto("http://127.0.0.1:" + server.address().port);
           const result = await page.evaluate(
-            () =>
+            (workerUrl) =>
               new Promise((resolve, reject) => {
-                const worker = new Worker("/worker.js", { type: "module" });
+                const worker = new Worker(workerUrl, { type: "module" });
                 const timeout = setTimeout(() => {
                   worker.terminate();
                   reject(Error("cold open timed out"));
@@ -85,7 +102,12 @@ try {
                   data.error ? reject(Error(data.error)) : resolve(data.value);
                 };
               }),
+            `/worker.js?records=${small ? 180 : 10080}&verify=${verify}&profile=${profile}`,
           );
+          if (verify) {
+            reference ??= result.digests;
+            assert.deepEqual(result.digests, reference);
+          }
           console.log(
             JSON.stringify({ run, variant: variant.path, ...result }),
           );
@@ -93,7 +115,7 @@ try {
           await context.close();
         }
       } finally {
-        await rm(profile, { recursive: true, force: true });
+        await rm(directory, { recursive: true, force: true });
       }
     }
   }

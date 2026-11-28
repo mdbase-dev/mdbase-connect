@@ -397,8 +397,12 @@ pub fn record_links(catalog: &Catalog, path: &str, source: &str) -> Vec<Link> {
     let doc = Document::parse_at(path, source);
     let types = catalog.membership(path, doc.frontmatter()).types;
     let values = catalog.record_values(path, &types, doc.frontmatter());
-    let mut out = frontmatter_links(catalog, &types, &values);
-    out.extend(parse_body(doc.body()));
+    parsed_links(catalog, &types, &values, doc.body())
+}
+
+fn parsed_links(catalog: &Catalog, types: &[String], values: &Map, body: &str) -> Vec<Link> {
+    let mut out = frontmatter_links(catalog, types, values);
+    out.extend(parse_body(body));
     out
 }
 
@@ -597,8 +601,27 @@ fn id_key(id: &str) -> LinkKey {
 /// Index keys of the outgoing links of a record (for the link index): the
 /// path key of each target's final segment without a record extension.
 pub fn index_keys(catalog: &Catalog, path: &str, source: &str) -> Vec<LinkKey> {
+    outgoing_keys(catalog, path, record_links(catalog, path, source))
+}
+
+/// Both sides of the link index for a record whose membership and path-derived
+/// values have already been computed under this catalog.
+pub fn record_index_keys(
+    catalog: &Catalog,
+    path: &str,
+    types: &[String],
+    values: &Map,
+    body: &str,
+) -> (Vec<LinkKey>, Vec<LinkKey>) {
+    (
+        outgoing_keys(catalog, path, parsed_links(catalog, types, values, body)),
+        target_keys_with_values(catalog, path, Some(values)),
+    )
+}
+
+fn outgoing_keys(catalog: &Catalog, path: &str, links: Vec<Link>) -> Vec<LinkKey> {
     let mut keys: BTreeSet<LinkKey> = BTreeSet::new();
-    for l in record_links(catalog, path, source) {
+    for l in links {
         // Keep the raw key for compatibility with previously materialized
         // indexes, but also index the resolver's normalized path basename.
         keys.insert(name_index_key(catalog, &l.target));
@@ -622,21 +645,27 @@ pub fn name_index_key(catalog: &Catalog, target: &str) -> LinkKey {
 /// Keys under which a record or file at `path` is found: its name key, and,
 /// when an ID field is configured, its ID key.
 pub fn target_keys(catalog: &Catalog, path: &str, source: Option<&str>) -> Vec<LinkKey> {
-    let mut keys = vec![name_key(&path_key(strip_record_ext(
-        catalog,
-        basename(path),
-    )))];
-    if let (Some(field), Some(src)) = (&catalog.settings().id_field, source) {
-        let doc = Document::parse_at(path, src);
-        let types = catalog.membership(path, doc.frontmatter()).types;
-        let values = catalog.record_values(path, &types, doc.frontmatter());
-        if let Some(id) = values
-            .get(field)
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-        {
-            keys.push(id_key(id));
-        }
+    let values = source
+        .filter(|_| catalog.settings().id_field.is_some())
+        .map(|src| {
+            let doc = Document::parse_at(path, src);
+            let types = catalog.membership(path, doc.frontmatter()).types;
+            catalog.record_values(path, &types, doc.frontmatter())
+        });
+    target_keys_with_values(catalog, path, values.as_ref())
+}
+
+fn target_keys_with_values(catalog: &Catalog, path: &str, values: Option<&Map>) -> Vec<LinkKey> {
+    let mut keys = vec![name_index_key(catalog, path)];
+    if let Some(id) = catalog
+        .settings()
+        .id_field
+        .as_ref()
+        .and_then(|field| values?.get(field))
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+    {
+        keys.push(id_key(id));
     }
     keys.sort();
     keys

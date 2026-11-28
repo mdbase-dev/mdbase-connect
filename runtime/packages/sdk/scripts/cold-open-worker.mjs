@@ -87,7 +87,41 @@ const metrics = () => ({
   calls: 0,
   requestBytes: 0,
 });
+// Outside timed runs. Hash typed, length-delimited row values in primary-key
+// order, including serialized record bytes and the contentless FTS shadow tables.
+function indexDigest(index) {
+  const query = (sql) =>
+    index.run({ mode: "Autocommit", stmts: [{ sql, params: [] }] })[0];
+  const hash = sha256.create();
+  const tables = query(
+    "SELECT name FROM sqlite_schema WHERE type='table' AND (name IN ('st_rec','st_res','st_link','st_uniq','st_field') OR name GLOB 'st_q*') AND name != 'st_qbody' ORDER BY name",
+  ).values;
+  for (const { value: table } of tables) {
+    if (!/^st_[a-z_]+$/.test(table)) throw Error("unexpected table " + table);
+    const keys = query(
+      `SELECT name FROM pragma_table_info('${table}') WHERE pk>0 ORDER BY pk`,
+    ).values;
+    const order = keys.map((k) => '"' + k.value + '"').join(",") || "rowid";
+    hash.update(encode(table));
+    for (let offset = 0; ; offset += 500) {
+      const result = query(
+        `SELECT * FROM "${table}" ORDER BY ${order} LIMIT 500 OFFSET ${offset}`,
+      );
+      for (let at = 0; at < result.values.length; at += result.columns) {
+        const row = result.values.slice(at, at + result.columns);
+        hash.update(encode(row.map((v) => [v.kind, v.value ?? null])));
+      }
+      if (result.values.length < 500 * result.columns) break;
+    }
+  }
+  return hex(hash.digest());
+}
+
 async function run() {
+  const params = new URL(location.href).searchParams;
+  const records = Number(params.get("records"));
+  const verify = params.get("verify") === "true";
+  const digests = {};
   const log = fixtureLog(decode(await load("/fixture")));
   const runtimeBytes = await load("/runtime.wasm");
   const { default: initialize } = await import(
@@ -114,6 +148,32 @@ async function run() {
     };
   }
   const sqlite = await initialize({ wasmBinary: await load("/sqlite3.wasm") });
+  // One diagnostic run only. Attribute SQLite stepping (including VFS I/O)
+  // to the statement itself, even inside multi-statement rebuild transactions.
+  if (params.get("profile") === "true") {
+    const { DB, Stmt } = sqlite.oo1;
+    const prepare = DB.prototype.prepare,
+      step = Stmt.prototype.step;
+    const names = new WeakMap();
+    DB.prototype.prepare = function (sql) {
+      const stmt = prepare.call(this, sql);
+      const verb = sql.split(" ", 1)[0],
+        table = sql.match(/\b(?:st|sg)_\w+/)?.[0] ?? "";
+      names.set(stmt, (verb + " " + table).trim());
+      return stmt;
+    };
+    Stmt.prototype.step = function (...args) {
+      const name = names.get(this);
+      if (!name) return step.apply(this, args);
+      const start = performance.now();
+      try {
+        return step.apply(this, args);
+      } finally {
+        const times = (m.stepMs ??= {});
+        times[name] = (times[name] ?? 0) + (performance.now() - start);
+      }
+    };
+  }
   const collection = id(7),
     deviceId = id(101);
   const { index, pool } = await openAppSahpoolIndex(sqlite, {
@@ -198,6 +258,7 @@ async function run() {
       const status = runtime.observations().status;
       if (!install && status.confirmedThrough === log.snapshot) {
         install = { ...m, wallMs: performance.now() - start };
+        if (verify) digests.install = indexDigest(index);
         m = metrics();
         start = performance.now();
       }
@@ -216,11 +277,12 @@ async function run() {
         });
         if (
           rows[0].values.map((v) => String(v.value)).join(",") !==
-          "10080,10080,1,1"
+          `${records},${records},1,1`
         )
           throw Error("incomplete index");
+        if (verify) digests.replay = indexDigest(index);
         if (!(await runtime.close())) throw Error("unclean close");
-        return { install, replay };
+        return { install, replay, ...(verify && { digests }) };
       }
       if (round === 1999)
         throw Error("did not catch up " + JSON.stringify(status));
