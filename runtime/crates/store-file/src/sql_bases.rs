@@ -52,8 +52,6 @@ fn corrupt() -> StoreError {
 struct Payload {
     fields: Vec<u8>,
     tags: Vec<u8>,
-    facts: Vec<Stmt>,
-    fact_bytes: usize,
 }
 impl Payload {
     /// A record whose frontmatter cannot be read: a row with empty payloads.
@@ -64,12 +62,7 @@ impl Payload {
         Payload {
             fields: Vec::new(),
             tags: Vec::new(),
-            facts: Vec::new(),
-            fact_bytes: 0,
         }
-    }
-    fn is_unreadable(&self) -> bool {
-        self.fields.is_empty()
     }
 }
 /// The SQL condition for a served `st_qraw` row (alias `q`): not a skipped,
@@ -77,7 +70,11 @@ impl Payload {
 pub(crate) const READABLE: &str = "length(q.fields)>0";
 
 /// None means unavailable, not empty frontmatter or known-empty tags.
-fn capture(row: &RecordRow, tag_steps_left: &mut u64) -> Option<Payload> {
+fn capture(
+    row: &RecordRow,
+    tag_steps_left: &mut u64,
+    facts: &mut candidate::Facts,
+) -> Option<Payload> {
     if *tag_steps_left == 0
         || row.doc.len() > MAX_SOURCE
         || row.path.len() > 4096
@@ -98,14 +95,14 @@ fn capture(row: &RecordRow, tag_steps_left: &mut u64) -> Option<Payload> {
     let tags = capture_source_tags(&document, &mut budget);
     *tag_steps_left -= initial_steps - budget.remaining_steps();
     let tags = tags.ok()?;
-    let mut facts = Vec::new();
-    let fact_bytes = candidate::capture(row, &document, tags.as_ref(), &mut facts);
-    let tags = cbor::encode(&paging::encode_tags(tags.as_ref())).ok()?;
-    (fields.len().checked_add(tags.len())? <= MAX_PAYLOAD).then_some(Payload {
+    let encoded_tags = cbor::encode(&paging::encode_tags(tags.as_ref())).ok()?;
+    if fields.len().checked_add(encoded_tags.len())? > MAX_PAYLOAD {
+        return None;
+    }
+    facts.capture(row, &document, tags.as_ref());
+    Some(Payload {
         fields,
-        tags,
-        facts,
-        fact_bytes,
+        tags: encoded_tags,
     })
 }
 
@@ -285,7 +282,8 @@ pub(crate) fn maintenance<I: IndexStorage>(
     let mut ids = BTreeSet::new();
     let mut bytes = 0usize;
     let mut source_bytes = 0usize;
-    let mut fact_bytes = 0usize;
+    let mut facts = candidate::Facts::default();
+    let mut raw_rows = Vec::with_capacity(update.rows.len());
     let mut tag_steps_left = MAX_TX_TAG_STEPS;
     let mut out = Vec::new();
     if reset {
@@ -335,7 +333,7 @@ pub(crate) fn maintenance<I: IndexStorage>(
             Some(n) if n <= MAX_TX_BYTES => n,
             _ => return Ok(invalidate()),
         };
-        let Some(payload) = capture(row, &mut tag_steps_left) else {
+        let Some(payload) = capture(row, &mut tag_steps_left, &mut facts) else {
             unavailable = true;
             out.push(Stmt::new(
                 "DELETE FROM st_qraw WHERE id=?",
@@ -351,19 +349,21 @@ pub(crate) fn maintenance<I: IndexStorage>(
             Some(n) if n <= MAX_TX_BYTES => n,
             _ => return Ok(invalidate()),
         };
-        if fact_bytes.saturating_add(payload.fact_bytes) <= MAX_TX_BYTES {
-            fact_bytes += payload.fact_bytes;
-            out.extend(payload.facts);
-        } else if !payload.is_unreadable() {
-            // Optional facts that cannot fit remain UNKNOWN, never a partial
-            // field/tag inventory certified as complete.
-            out.push(Stmt::new(
-                "INSERT INTO st_qraw_fact(id,known) VALUES(?,0)",
-                vec![blob(&row.id.0)],
-            ));
-        }
-        out.push(Stmt::new("INSERT OR REPLACE INTO st_qraw(id,path,source_sha,source_bytes,fields,tags) VALUES(?,?,?,?,?,?)",vec![blob(&row.id.0),blob(row.path.as_bytes()),blob(&row.revision.0),SqlValue::Integer(i64::try_from(row.doc.len()).map_err(|_| StoreError::Full)?),SqlValue::Blob(payload.fields),SqlValue::Blob(payload.tags)]));
+        raw_rows.push([
+            blob(&row.id.0),
+            blob(row.path.as_bytes()),
+            blob(&row.revision.0),
+            SqlValue::Integer(i64::try_from(row.doc.len()).map_err(|_| StoreError::Full)?),
+            SqlValue::Blob(payload.fields),
+            SqlValue::Blob(payload.tags),
+        ]);
     }
+    facts.insert(&mut out);
+    crate::sql_fields::insert_rows(
+        "INSERT OR REPLACE INTO st_qraw(id,path,source_sha,source_bytes,fields,tags)",
+        raw_rows,
+        &mut out,
+    );
     if put.keys().any(|id| !ids.contains(id)) {
         return Ok(invalidate());
     }
