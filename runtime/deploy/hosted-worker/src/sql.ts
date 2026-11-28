@@ -34,6 +34,7 @@ class Fail extends Error {
   }
 }
 const SQL = 0, FULL = 2, OTHER = 4;
+const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 class Reader {
   private off = 0;
@@ -51,7 +52,7 @@ class Reader {
   str(max: number) {
     const n = this.u32();
     if (n > max) throw new Fail(FULL, "string over budget");
-    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(this.bytes(n));
+    return decoder.decode(this.bytes(n));
   }
   end() { if (this.off !== this.b.length) throw new Fail(OTHER, "trailing bytes"); }
 }
@@ -102,7 +103,22 @@ class Writer {
       this.u8(1);
       return this.i64(BigInt(v));
     }
-    if (typeof v === "string") { this.u8(3); return this.bytes(utf8.encode(v)); }
+    if (typeof v === "string") {
+      this.u8(3);
+      const prefix = this.reserve(4);
+      // One byte per UTF-16 code unit is a lower bound. Use all spare
+      // capacity before growing for a multibyte suffix.
+      const start = this.reserve(v.length);
+      const { read, written } = utf8.encodeInto(v, this.buffer.subarray(start));
+      this.length = start + written;
+      if (read < v.length) {
+        const suffix = utf8.encode(v.slice(read));
+        const at = this.reserve(suffix.length);
+        this.buffer.set(suffix, at);
+      }
+      this.view.setUint32(prefix, this.length - start, true);
+      return;
+    }
     this.u8(4);
     this.bytes(new Uint8Array(v));
   }
