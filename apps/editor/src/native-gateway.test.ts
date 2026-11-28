@@ -574,15 +574,13 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
     const f = await fixture({}, replica => {
       for (let index = 0; index < 10_000; index += 1) replica.seed({ path: `notes/${String(index).padStart(4, "0")}.md`, types: ["note"], frontmatter: {}, body: "" });
     });
+    const mark = vi.fn();
+    vi.stubGlobal("performance", { now: () => 0, mark });
     const shown: Array<{ state: string; count: number }> = [];
     const observation = f.gateway.observe();
     observation.subscribe((snapshot, delta) => { if (delta.reason !== "status") shown.push({ state: snapshot.state, count: snapshot.records.length }); });
-    const clock = vi.spyOn(performance, "now").mockReturnValue(0);
-    try {
-      expect(await observation.ready).toEqual({ ok: true });
-    } finally {
-      clock.mockRestore();
-    }
+    expect(await observation.ready).toEqual({ ok: true });
+    expect(mark).toHaveBeenCalledWith("mdbase:editor:inventory:complete", { detail: { records: 10_000 } });
     expect(shown).toEqual([{ state: "loading", count: 500 }, { state: "ready", count: 10_000 }]);
     observation.close();
 
@@ -591,11 +589,17 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
       yield { records: [first], cursor: "next", complete: false, asOf: 1, totalCount: 3 };
       yield { records: [second, first, third], complete: true, asOf: 1, totalCount: 3 };
     });
+    mark.mockClear();
     const refused = f.gateway.observe();
     const outcome = await refused.ready;
     expect(outcome.ok).toBe(false);
     expect(refused.getSnapshot()).toMatchObject({ state: "error", records: [expect.objectContaining({ path: "notes/0000.md" })] });
     expect(refused.getSnapshot().records).toHaveLength(1);
+    expect(mark.mock.calls.filter(([name]) => name.startsWith("mdbase:editor:inventory:"))).toEqual([
+      ["mdbase:editor:inventory:start", { detail: { records: 0 } }],
+      ["mdbase:editor:inventory:first-page", { detail: { records: 1 } }],
+      ["mdbase:editor:inventory:failed", { detail: { records: 1 } }]
+    ]);
     refused.close();
   });
 

@@ -75,10 +75,12 @@ async function start() {
     render(<SdkEditorRoot sdk={sdk} />);
     return;
   }
-  if (scenario === "offline-replica") {
+  if (scenario === "offline-replica" || scenario === "large-inventory") {
     // Keep the SDK test replica in the parent while the iframe reloads Editor.
     const fixture = await createTestApp({ collections: [{ name: "Offline notes",
-      records: [{ path: "note.md", body: "Base text" }] }] });
+      records: scenario === "large-inventory" ? Array.from({ length: 10_000 }, (_, index) => ({
+        path: `note-${index}.md`, frontmatter: { title: `Note ${index}` }
+      })) : [{ path: "note.md", body: "Base text" }] }] });
     Object.assign(window, { offlineFixture: fixture });
     render(<iframe title="Editor" style={{ width: "100%", height: "90vh" }}
       src="?scenario=offline-editor" />);

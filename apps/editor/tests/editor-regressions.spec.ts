@@ -198,6 +198,23 @@ test("the self-hosted form reports invalid codes and sends a full pasted code", 
   await expect.poll(() => submitted).toEqual(["12345678"]);
 });
 
+test("the initial and reloaded 10k inventories each report a first page and a complete scan", async ({ page }) => {
+  await page.goto(`${fixture}?scenario=large-inventory`);
+  const editor = page.frameLocator('iframe[title="Editor"]');
+  const marks = () => editor.locator("body").evaluate(() =>
+    performance.getEntriesByType("mark").filter(mark => mark.name.startsWith("mdbase:editor:inventory:"))
+      .map(mark => [mark.name, (mark as PerformanceMark).detail]));
+  const expected = [
+    ["mdbase:editor:inventory:start", { records: 0 }],
+    ["mdbase:editor:inventory:first-page", { records: 500 }],
+    ["mdbase:editor:inventory:complete", { records: 10_000 }]
+  ];
+  await expect.poll(marks, { timeout: 20_000 }).toEqual(expected);
+  const frame = page.frames().find(frame => frame.url().includes("scenario=offline-editor"))!;
+  await Promise.all([frame.waitForNavigation(), frame.evaluate(() => location.reload())]);
+  await expect.poll(marks, { timeout: 20_000 }).toEqual(expected);
+});
+
 for (const reload of [true, false]) {
   test(`an offline edit survives a rejected write in Chromium (reload ${reload})`, async ({ page, context }) => {
     type ReplicaWindow = Window & { offlineFixture: import("@mdbase-dev/sdk/testing").TestApp };
