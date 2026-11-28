@@ -53,6 +53,12 @@ export function markdownReferences(source: string, tree?: Tree): readonly Markdo
   return parse.references ??= collectReferences(source, parse.tree);
 }
 
+/** Both supported embed syntaxes start with `![`. Prose with only links
+ * needs no whole-document scan to answer either embed reader. */
+export function markdownEmbeds(source: string): readonly MarkdownReference[] {
+  return source.includes("![") ? markdownReferences(source).filter(reference => reference.kind === "embed") : [];
+}
+
 function collectReferences(source: string, tree: Tree): MarkdownReference[] {
   return subtreeReferences(source, tree, 0).map((reference) => ({
     ...reference,

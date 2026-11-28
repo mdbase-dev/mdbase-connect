@@ -98,7 +98,7 @@ import {
   LARGE_NOTE_LENGTH,
   createdBody,
   editableNote,
-  noteHeadings,
+  notesByPath,
   noteHasType,
   noteTitle,
   noteNeedsBodyTitle,
@@ -200,12 +200,13 @@ import {
   PathLabel,
   TypeAccessPrompt
 } from "./WorkspaceChrome";
+import { noteProperties } from "./workspace-chunks";
+
 const BulkNoteProperties = lazy(() => import("./BulkNoteProperties").then((module) => ({ default: module.BulkNoteProperties })));
 const TypeList = lazy(() => import("./TypeBrowser").then((module) => ({ default: module.TypeList })));
 const TypeInspector = lazy(() => import("./TypeBrowser").then((module) => ({ default: module.TypeInspector })));
 const TypePackBrowser = lazy(() => import("./TypeBrowser").then((module) => ({ default: module.TypePackBrowser })));
 const NoteCommentsPanel = lazy(() => import("./NoteCommentsPanel").then((module) => ({ default: module.NoteCommentsPanel })));
-const PropertiesPanel = lazy(() => import("./PropertiesPanel").then((module) => ({ default: module.PropertiesPanel })));
 const NoteHistoryPanel = lazy(() => import("./NoteHistoryPanel").then((module) => ({ default: module.NoteHistoryPanel })));
 const FileViewer = lazy(() => import("./FileViewer").then((module) => ({ default: module.FileViewer })));
 const FileWorkspace = lazy(() => import("./FileViewer").then((module) => ({ default: module.FileWorkspace })));
@@ -1119,12 +1120,14 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     }
   }, [newNotes]);
 
-  const searchIndexNeeded = Boolean(deferredSearch.trim()) || (quickOpen && paletteMode !== "new-note");
-  const searchIndex = useMemo(() => searchIndexNeeded ? searchIndexCache.current.build(allNotes, typeDescriptors) : [],
-    [searchIndexNeeded, allNotes, typeDescriptors, i18n.locale]);
+  const getSearchIndex = useMemo(() => {
+    // Browsing recent notes and invoking commands need no search index.
+    let index: ReturnType<IncrementalNoteSearchIndex["build"]> | undefined;
+    return () => index ??= searchIndexCache.current.build(allNotes, typeDescriptors);
+  }, [allNotes, typeDescriptors, i18n.locale]);
   const searchedResults = useMemo(() => {
-    return deferredSearch.trim() ? searchNoteResults(searchIndex, deferredSearch, undefined, undefined, bodySearch) : undefined;
-  }, [bodySearch, bodySearchState.matchesVersion, deferredSearch, searchIndex, i18n.locale]);
+    return deferredSearch.trim() ? searchNoteResults(getSearchIndex(), deferredSearch, undefined, undefined, bodySearch) : undefined;
+  }, [bodySearch, bodySearchState.matchesVersion, deferredSearch, getSearchIndex, i18n.locale]);
   // Leading body matches show an excerpt, so their text is read when the page lacks it.
   useEffect(() => {
     if (searchedResults) bodySearch.readTexts(searchedResults.slice(0, EXCERPT_READS).filter((result) => result.context.kind === "body").map((result) => result.note));
@@ -1162,6 +1165,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     for (const entry of visibleBrowserEntries) if (entry.kind === "note") paths.add(entry.path);
     return paths;
   }, [visibleBrowserEntries]);
+  const noteOrder = useMemo(() => [...visibleNotePaths], [visibleNotePaths]);
   const listSelection = useMemo(() => selectedCollectionFile || openNew ? { paths: [] } : selection ? { ...selection, paths: selection.paths.filter((path) => visibleNotePaths.has(path)) } : { paths: selectedPath && visibleNotePaths.has(selectedPath) ? [selectedPath] : [], anchor: selectedPath, focus: selectedPath }, [openNew, selectedCollectionFile, selectedPath, selection, visibleNotePaths, i18n.locale]);
   // Selection mode ends with its selection: after a bulk action, or when the last note is deselected.
   const selectionEmpty = listSelection.paths.length === 0;
@@ -1239,7 +1243,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     bulkBusy, recoveryAction, setRecoveryAction, recoveryBusy, setRecoveryBusy, linkingMention,
     clearRenameRequest, resetNoteActions } = useNoteActions({
     gateway, mutationScope, noteSessions, indexController, allNotes, files: fileInventory.files,
-    noteOrder: visibleBrowserEntries.filter((entry) => entry.kind === "note").map((entry) => entry.path),
+    noteOrder,
     typeDescriptors, document, pathDraft, canCreateNotes, canEditNotes, canRenameNotes, canDeleteNotes,
     createSession, flushSession, runNoteOperation, touchSession, updateNoteSummary, refreshCachedNote,
     openNote, navigateToNote, changeWorkspace, remapPin, setPin, pinnedPaths, onRestore: setArrivingNotePath,
@@ -2152,6 +2156,18 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   const usable = phase === "ready" && Boolean(description);
   // First usable render: only now may the offline shell install and precache.
   useEffect(() => { if (usable) offlineShell.ready(); }, [usable]);
+  const hasOpenNote = usable && surface === "notes" && Boolean(document);
+  useEffect(() => {
+    if (!hasOpenNote) return;
+    const preload = () => { void noteProperties.preload().catch(() => {}); };
+    // Keep the optional panel off the opening frame and ready for its first click.
+    if (typeof window.requestIdleCallback === "function") {
+      const idle = window.requestIdleCallback(preload, { timeout: 1000 });
+      return () => window.cancelIdleCallback(idle);
+    }
+    const timer = window.setTimeout(preload, 200);
+    return () => window.clearTimeout(timer);
+  }, [hasOpenNote]);
   const dismissToast = useCallback((id: string) => {
     if (id === "notice") setNoticeState(undefined);
     else if (id === "note-open") setNoteOpenFailure(undefined);
@@ -2282,7 +2298,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   paletteCommands.current = quickOpenCommands;
   if (liveUndo && !liveUndo.busy) quickOpenCommands.unshift({ ...command("undo", liveUndo.onAction, liveUndo.label), context: recoveryAction?.kind === "pin" ? recoveryAction.path : recoveryAction?.kind === "delete" ? noteTitle(recoveryAction.document, typeDescriptors) : recoveryMessage });
   const pendingNoteMutations = gateway.pendingNoteMutations();
-  const peekNote = peekPath === undefined ? undefined : allNotes.find((note) => note.path === peekPath);
+  const peekNote = peekPath === undefined ? undefined : notesByPath(allNotes).get(peekPath);
   const peekTitle = peekNote ? noteTitle(peekNote, typeDescriptors) : undefined;
   activeToasts.push(...pendingNoteToasts(pendingNoteMutations, activePendingRename?.requestId, recoveryBusy, recoverPendingNote));
   if (noteOpenFailure && document) activeToasts.push({
@@ -2545,7 +2561,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
             onCreateLink={createLinkedNote} onPreviewLink={notePreviewController.request}
             onDismissLinkPreview={notePreviewController.dismiss} onOpenFile={setOpenFileAsset} onOpenFileLink={navigateToFile}
             onVisibleFileEmbeds={around.updateVisibleFiles} onVisibleNoteEmbeds={around.updateVisibleNotes} {...(focused && !isNew ? noteComments.editor : {})} />
-          {focused && outlineOpen && <OutlinePanel headings={noteHeadings(shown.body)} onClose={() => setOutlineOpen(false)} onReveal={(line) => revealMarkdownLine(paneDocumentId(pane, shown.key), line)} />}
+          {focused && outlineOpen && <OutlinePanel body={shown.body} onClose={() => setOutlineOpen(false)} onReveal={(line) => revealMarkdownLine(paneDocumentId(pane, shown.key), line)} />}
         </> : focused ? <EmptyEditor
           leadingActions={leadingActions}
           notice={noteOpenFailure?.message ?? (activeRemoteDocument ? undefined : notice?.message)}
@@ -2741,7 +2757,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
           path={document.path} title={draft?.title || t`Untitled`} current={document.document ?? composeRecordSource(document.frontmatter, document.body ?? "")}
           onRestore={noteReadOnly ? undefined : (source) => restoreVersion(document.path, source)}
           onAuthorize={() => void connectCollection()} onClose={() => setInspector(undefined)} />
-        : <PropertiesPanel
+        : <noteProperties.Component
           key={document.path}
           note={document}
           body={draft?.body}
@@ -2869,8 +2885,8 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
       {...paletteMode === "tab" ? { label: t`Open in new tab`, inputLabel: t`Find a note to open in a new tab`, placeholder: t`Find a note by title or path` }
         : { label: t`Quick open`, inputLabel: t`Find a note or action`, placeholder: t`Find a note by title or path, or type > for actions` }}
       getResults={query => paletteMode === "tab"
-        ? quickOpenResults({ index: searchIndex, recentPaths, types: typeDescriptors, commands: [], onSelect: openInNewTab }, query)
-        : quickOpenResults({ index: searchIndex,
+        ? quickOpenResults({ notes: allNotes, getSearchIndex, recentPaths, types: typeDescriptors, commands: [], onSelect: openInNewTab }, query)
+        : quickOpenResults({ notes: allNotes, getSearchIndex,
           recentPaths, types: typeDescriptors, commands: quickOpenCommands,
           onCreate: canCreateNotes && !mutationsFrozen ? title => openNewNote({ ...newNoteContext(noteFilter, typeDescriptors), title }) : undefined,
           onSelect: path => { setSearch(""); setNoteFilter(undefined); setSurface("notes"); navigateToNote(path); },

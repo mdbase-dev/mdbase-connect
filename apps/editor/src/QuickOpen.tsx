@@ -3,13 +3,15 @@ import { useLingui } from "@lingui/react";
 import type { CollectionTypeDescriptor } from "./connect-types";
 import { Dialog } from "@mdbase-dev/ui/dialog";
 import { shortcutLabel, type Command } from "@mdbase-dev/ui/command-palette";
-import { noteTitle } from "./note";
+import { noteTitle, notesByPath } from "./note";
+import type { NoteSummary } from "./model";
 import { searchNoteResults, searchTextRanges, type NoteSearchEntry, type NoteSearchResult } from "./note-search";
 import { SearchMatchText } from "./SearchMatchText";
 import { commandDefinitions, commandShortcuts, filterCommands, rememberCommand, useShortcuts, type CommandDefinition, type CommandId, type EditorCommand } from "./editor-commands";
 
-export function quickOpenResults({ index, recentPaths, types, commands, onSelect, onOpenInNewTab, onCreate }: {
-  index: NoteSearchEntry[];
+export function quickOpenResults({ notes, getSearchIndex, recentPaths, types, commands, onSelect, onOpenInNewTab, onCreate }: {
+  notes: NoteSummary[];
+  getSearchIndex: () => NoteSearchEntry[];
   recentPaths: string[];
   types: CollectionTypeDescriptor[];
   commands: EditorCommand[];
@@ -20,11 +22,13 @@ export function quickOpenResults({ index, recentPaths, types, commands, onSelect
 }, query: string): Command[] {
   const commandMode = query.trimStart().startsWith(">");
   const commandQuery = (commandMode ? query.trimStart().slice(1) : query).trim();
-  const results = commandMode ? [] : commandQuery ? searchNoteResults(index, commandQuery, 12, recentBonus(recentPaths)) : recentNotes(index, recentPaths).slice(0, 12);
+  const results = commandMode ? [] : commandQuery
+    ? searchNoteResults(getSearchIndex(), commandQuery, RESULT_LIMIT, recentBonus(recentPaths))
+    : recentNotes(notes, recentPaths);
   const entries: Command[] = results.map(result => {
     const title = noteTitle(result.note, types);
     return {
-      id: result.note.path, label: title, group: t`Notes`, detail: result.context.text,
+      id: encodeURIComponent(result.note.path), label: title, group: t`Notes`, detail: result.context.text,
       content: <><strong><SearchMatchText text={title} ranges={searchTextRanges(title, commandQuery)} /></strong>
         {result.context.kind === "title"
           ? <small className="search-result-context path"><SearchMatchText text={result.note.path} ranges={searchTextRanges(result.note.path, commandQuery)} /></small>
@@ -54,16 +58,24 @@ function recentBonus(paths: string[]): (note: NoteSearchEntry["note"]) => number
   };
 }
 
-function recentNotes(index: NoteSearchEntry[], paths: string[]): NoteSearchResult[] {
-  const byPath = new Map(index.map((entry) => [entry.note.path, entry.note]));
-  const recent = paths.flatMap((path) => {
-    const note = byPath.get(path);
-    return note ? [{ note, context: { kind: "path" as const, text: note.path, ranges: [] } }] : [];
-  });
-  return [...recent, ...index.filter(entry => !paths.includes(entry.note.path)).slice(0, 12).map((entry) => ({
-    note: entry.note,
-    context: { kind: "path" as const, text: entry.note.path, ranges: [] }
-  }))];
+const RESULT_LIMIT = 12;
+
+function recentNotes(notes: NoteSummary[], paths: string[]): NoteSearchResult[] {
+  const byPath = paths.length ? notesByPath(notes) : undefined;
+  const recent = new Set<NoteSummary>();
+  for (const path of paths) {
+    const note = byPath?.get(path);
+    if (note) recent.add(note);
+    if (recent.size === RESULT_LIMIT) break;
+  }
+  for (const note of notes) {
+    if (recent.size === RESULT_LIMIT) break;
+    recent.add(note);
+  }
+  return [...recent].map(note => ({
+    note,
+    context: { kind: "path", text: note.path, ranges: [] }
+  }));
 }
 
 export function ShortcutHelp({ onClose, onCustomize, canRename }: { onClose: () => void; onCustomize: () => void; canRename: boolean }) {

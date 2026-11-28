@@ -19,7 +19,6 @@ export interface IndexedBodies {
 export interface NoteSearchEntry {
   note: NoteSummary;
   title: string;
-  titleText: string;
   aliases: string[];
   filename: string;
   path: string;
@@ -79,18 +78,17 @@ export function buildNoteSearchIndex(
 function buildNoteSearchEntry(note: NoteSummary, types: CollectionTypeDescriptor[]): NoteSearchEntry {
   const metadata: string[] = [...note.types, ...noteTags(note)];
   collectSearchValues(note.effectiveFrontmatter, metadata);
-  const metadataText = readableMetadata(note);
+  let metadataText: string | undefined;
   const titleText = noteTitle(note, types);
   return {
     note,
     title: normalize(titleText),
-    titleText,
     aliases: noteAliases(note).map(normalize),
     filename: normalize(basename(note.path)),
     path: normalize(note.path),
     metadata: normalize(metadata.join("\n")),
     body: normalize(note.body ?? ""),
-    metadataText,
+    get metadataText() { return metadataText ??= readableMetadata(note); },
     bodyText: note.body ?? ""
   };
 }
@@ -174,12 +172,10 @@ interface SearchToken {
 function noteScore(entry: NoteSearchEntry, tokens: SearchToken[], bodies?: IndexedBodies): number {
   let score = 0;
   for (const token of tokens) {
-    let tokenScore = Math.min(
-      fuzzyScore(entry.title, token),
-      aliasScore(entry, token),
-      fuzzyScore(entry.filename, token) + 0.35,
-      fuzzyScore(entry.path, token) + 0.75
-    );
+    let tokenScore = fuzzyScore(entry.title, token);
+    if (tokenScore > 0.1 && entry.aliases.length) tokenScore = Math.min(tokenScore, aliasScore(entry, token));
+    if (tokenScore > 0.35) tokenScore = Math.min(tokenScore, fuzzyScore(entry.filename, token) + 0.35);
+    if (tokenScore > 0.75) tokenScore = Math.min(tokenScore, fuzzyScore(entry.path, token) + 0.75);
     // Substring positions are nonnegative: these fields cannot improve a
     // score already at or below their minimum weight.
     if (tokenScore > 2) tokenScore = Math.min(tokenScore, substringScore(entry.metadata, token) + 2);
@@ -276,6 +272,7 @@ export function searchTextRanges(text: string, query: string): SearchTextRange[]
 }
 
 function textRanges(text: string, tokens: string[]): SearchTextRange[] {
+  if (!tokens.length) return [];
   const folded = foldWithOffsets(text);
   const ranges: SearchTextRange[] = [];
   for (const token of tokens) {
@@ -378,7 +375,11 @@ function collectReadableMetadata(value: unknown, values: string[], key?: string)
 }
 
 /** Case- and accent-insensitive form: "Café" and "cafe" both become "cafe". */
+const asciiCaseMatchesLocale = "I".toLocaleLowerCase() === "i";
+const ascii = /^[\x00-\x7F]*$/u;
+
 function normalize(value: string): string {
+  if (asciiCaseMatchesLocale && ascii.test(value)) return value.toLowerCase();
   return value.normalize("NFKD").replace(/\p{M}/gu, "").toLocaleLowerCase();
 }
 

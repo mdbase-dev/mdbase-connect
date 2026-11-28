@@ -301,6 +301,33 @@ export function CodeEditor({
 
   useEffect(() => { onChangeRef.current = onChange; }, [onChange]);
 
+  const markdownWriter = variant === "writer" && language === "markdown";
+  const completionExtension = useMemo(() => markdownWriter ? writerAutocomplete(
+    () => linkSuggestionsRef.current,
+    () => linkTypesRef.current,
+    () => currentPathRef.current,
+    () => recentPathsRef.current,
+    () => filesRef.current,
+    () => notesRef.current,
+    () => linkTargetsRef.current,
+    () => createLinkedRef.current
+  ) : [], [markdownWriter]);
+  // These inputs can change the verdict without touching the document.
+  const lintExtension = useMemo(() => markdownWriter ? referenceDiagnostics(
+    () => linkTargetsRef.current,
+    () => linkSuggestionsRef.current,
+    () => notesRef.current
+  ) : [], [markdownWriter, currentPath, linkSuggestions, linkTargets, notes]);
+  const presentationExtension = useMemo(() => writerPresentationFor(variant, quietMarkdown), [variant, quietMarkdown, i18n.locale]);
+  const fileEmbedExtension = useMemo(() => markdownWriter ? fileEmbedPresentation(
+    () => onOpenFileRef.current ? openEmbeddedFile : undefined,
+    () => onVisibleFileEmbedsRef.current
+  ) : [], [markdownWriter, canOpenEmbeddedFile, openEmbeddedFile, i18n.locale]);
+  const noteEmbedExtension = useMemo(() => markdownWriter ? noteEmbedPresentation(
+    () => onOpenLinkRef.current ? openEmbeddedNote : undefined,
+    () => onVisibleNoteEmbedsRef.current
+  ) : [], [markdownWriter, canOpenEmbeddedNote, openEmbeddedNote, i18n.locale]);
+
   // A layout effect keeps the title and body in one paint when notes change.
   useLayoutEffect(() => {
     if (!parentRef.current) return;
@@ -322,30 +349,11 @@ export function CodeEditor({
       languageMode.current.of(language === "markdown" ? markdownMode : noLanguage),
       wrapping.current.of(lineWrapping ? EditorView.lineWrapping : []),
       typewriterMode.current.of([]),
-      completions.current.of(variant === "writer" && language === "markdown" ? writerAutocomplete(
-        () => linkSuggestionsRef.current,
-        () => linkTypesRef.current,
-        () => currentPathRef.current,
-        () => recentPathsRef.current,
-        () => filesRef.current,
-        () => notesRef.current,
-        () => linkTargetsRef.current,
-        () => createLinkedRef.current
-      ) : []),
-      writerLint.current.of(variant === "writer" && language === "markdown" ? referenceDiagnostics(
-        () => linkTargetsRef.current,
-        () => linkSuggestionsRef.current,
-        () => notesRef.current
-      ) : []),
-      writerPresentation.current.of(writerPresentationFor(variant, quietMarkdown)),
-      fileEmbeds.current.of(variant === "writer" && language === "markdown" ? fileEmbedPresentation(
-        () => onOpenFileRef.current ? openEmbeddedFile : undefined,
-        () => onVisibleFileEmbedsRef.current
-      ) : []),
-      noteEmbeds.current.of(variant === "writer" && language === "markdown" ? noteEmbedPresentation(
-        () => onOpenLinkRef.current ? openEmbeddedNote : undefined,
-        () => onVisibleNoteEmbedsRef.current
-      ) : []),
+      completions.current.of(completionExtension),
+      writerLint.current.of(lintExtension),
+      writerPresentation.current.of(presentationExtension),
+      fileEmbeds.current.of(fileEmbedExtension),
+      noteEmbeds.current.of(noteEmbedExtension),
       variant === "writer" ? writerInteractions(
         () => linkTargetsRef.current,
         () => filesRef.current,
@@ -473,65 +481,19 @@ export function CodeEditor({
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
-    view.dispatch({
-      effects: completions.current.reconfigure(variant === "writer" && language === "markdown" ? writerAutocomplete(
-        () => linkSuggestionsRef.current,
-        () => linkTypesRef.current,
-        () => currentPathRef.current,
-        () => recentPathsRef.current,
-        () => filesRef.current,
-        () => notesRef.current,
-        () => linkTargetsRef.current,
-        () => createLinkedRef.current
-      ) : [])
-    });
-  }, [language, variant]);
-
-  useEffect(() => {
-    const view = viewRef.current;
-    if (!view) return;
-    view.dispatch({ effects: writerLint.current.reconfigure(
-      variant === "writer" && language === "markdown" ? referenceDiagnostics(
-        () => linkTargetsRef.current,
-        () => linkSuggestionsRef.current,
-        () => notesRef.current
-      ) : []
-    ) });
-  }, [currentPath, language, linkSuggestions, linkTargets, notes, variant]);
-
-  useEffect(() => {
-    const view = viewRef.current;
-    if (!view) return;
-    view.dispatch({
-      effects: writerPresentation.current.reconfigure(writerPresentationFor(variant, quietMarkdown))
-    });
-  }, [quietMarkdown, variant, i18n.locale]);
-
-  useEffect(() => {
-    const view = viewRef.current;
-    if (!view) return;
-    view.dispatch({
-      effects: fileEmbeds.current.reconfigure(
-        variant === "writer" && language === "markdown" ? fileEmbedPresentation(
-          () => onOpenFileRef.current ? openEmbeddedFile : undefined,
-          () => onVisibleFileEmbedsRef.current
-        ) : []
-      )
-    });
-  }, [language, canOpenEmbeddedFile, variant, i18n.locale]);
-
-  useEffect(() => {
-    const view = viewRef.current;
-    if (!view) return;
-    view.dispatch({
-      effects: noteEmbeds.current.reconfigure(
-        variant === "writer" && language === "markdown" ? noteEmbedPresentation(
-          () => onOpenLinkRef.current ? openEmbeddedNote : undefined,
-          () => onVisibleNoteEmbedsRef.current
-        ) : []
-      )
-    });
-  }, [language, canOpenEmbeddedNote, variant, i18n.locale]);
+    // The editor already has these extensions on mount. Reconfigure only
+    // the compartments that changed, together in one transaction.
+    const configurations: [Compartment, Extension][] = [
+      [completions.current, completionExtension],
+      [writerLint.current, lintExtension],
+      [writerPresentation.current, presentationExtension],
+      [fileEmbeds.current, fileEmbedExtension],
+      [noteEmbeds.current, noteEmbedExtension]
+    ];
+    const effects = configurations.flatMap(([compartment, extension]) =>
+      compartment.get(view.state) === extension ? [] : [compartment.reconfigure(extension)]);
+    if (effects.length) view.dispatch({ effects });
+  }, [completionExtension, lintExtension, presentationExtension, fileEmbedExtension, noteEmbedExtension]);
 
   useEffect(() => {
     const view = viewRef.current;

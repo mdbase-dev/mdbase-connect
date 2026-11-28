@@ -29,6 +29,7 @@ import { configuredConnectServerUrl, editorPortalUrl } from "./connect-endpoint"
 import { editorEnvironment as environment } from "./environment";
 import { OpeningScreen } from "./LoadingScreens";
 import { captureRequestedNote } from "./requested-note";
+import { noteWriter } from "./workspace-chunks";
 
 function reportLocaleLoadError(error: unknown) {
   console.warn("Editor language could not be loaded; keeping the current language.", error);
@@ -76,7 +77,7 @@ if (nativeEntry) captureRequestedNote();
 const appChunk = nativeEntry || demoEntry ? import("./App") : undefined;
 if (appChunk) {
   void appChunk.catch(() => {});
-  void import("./CodeEditor").catch(() => {});
+  void noteWriter.preload().catch(() => {});
 }
 type WorkspaceProps = { onFeedbackContext(surface: Surface, collectionName?: string): void };
 const loadWorkspace = () => {

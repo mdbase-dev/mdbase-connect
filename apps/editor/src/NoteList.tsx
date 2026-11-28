@@ -162,7 +162,7 @@ export function NoteList({ entries, selection, onSelection, selecting = false, o
   // Read by handlers only: a render must not walk every entry.
   const selectablePaths = () => entries.filter((entry) => entry.kind === "note" && !statuses.get(entry.path)?.disabled).map((entry) => entry.path);
   const chooseNote = (path: string, mode: "single" | "toggle" | "range", keyboard = false) => {
-    const selectable = selectablePaths();
+    const selectable = mode === "single" ? [] : selectablePaths();
     const next = selectNote(currentSelection, path, selectable, mode);
     onSelection?.(next);
     if (mode === "single" || !currentSelection.anchor || !selectable.includes(currentSelection.anchor)) onSelect(next.anchor!, { keyboard });

@@ -28,7 +28,7 @@ function renderExcerpt(source: string, previewTitle?: string): { content: ReactN
   let end = Math.min(source.length, MAX_EXCERPT_CHARACTERS);
   if (end < source.length && /[\uD800-\uDBFF]/.test(source[end - 1])) end -= 1;
   let excerpt = source.slice(0, end);
-  if (previewTitle) {
+  if (previewTitle && (excerpt.includes("[[") || excerpt.includes("!["))) {
     const parts: string[] = [];
     let position = 0;
     markdownLanguage.parser.parse(excerpt).iterate({ enter(node) {
