@@ -263,8 +263,8 @@ const SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS revoked_devices (device BLOB PRIMARY KEY, revoked_at INTEGER NOT NULL)",
     // Single-use HTTPS proofs must survive hibernation and Worker updates.
     // Replay refusal is the primary key alone. The table holds at most one TTL
-    // of nonces, so pruning scans it instead of keeping an `expires_at` index,
-    // which doubled the rows written by every signed RPC.
+    // of nonces. Pruning seeks by the timestamp prefix of the primary key, so
+    // signed RPCs do not need to maintain a separate expiry index.
     "CREATE TABLE IF NOT EXISTS used_http_nonces (nonce BLOB PRIMARY KEY, expires_at INTEGER NOT NULL)",
     "DROP INDEX IF EXISTS used_http_nonces_expiry",
 ];
@@ -346,16 +346,26 @@ impl DoBackend {
     /// A replay is the `INSERT OR IGNORE` conflict on the primary key; it never
     /// depends on `expires_at`, which only bounds the table.
     fn consume_http_nonce(&self, nonce: &[u8; 32], now: i64) -> LsResult<()> {
-        self.exec(
-            "DELETE FROM used_http_nonces WHERE expires_at < ?",
-            vec![int(now)],
-        )?;
+        let ttl = mdbn_log_service::auth::HTTP_NONCE_TTL_MS;
+        // http_nonce stores the issuance time as u64 big-endian. A nonce
+        // issued at the cutoff sorts after the shorter prefix and stays live.
+        let cutoff = (now.saturating_sub(ttl).max(0) as u64).to_be_bytes();
+        self.sql
+            .exec_raw(
+                "DELETE FROM used_http_nonces WHERE nonce < ? AND expires_at < ?",
+                vec![blob(&cutoff), int(now)],
+            )
+            .map_err(ls_err)?;
         let issued = u64::from_be_bytes(nonce[..8].try_into().unwrap()) as i64;
-        let rows = self.exec(
-            "INSERT OR IGNORE INTO used_http_nonces (nonce, expires_at) VALUES (?, ?) RETURNING nonce",
-            vec![blob(nonce), int(issued + mdbn_log_service::auth::HTTP_NONCE_TTL_MS)],
-        )?;
-        if rows.is_empty() {
+        let cursor = self
+            .sql
+            .exec_raw(
+                "INSERT OR IGNORE INTO used_http_nonces (nonce, expires_at) VALUES (?, ?)",
+                vec![blob(nonce), int(issued + ttl)],
+            )
+            .map_err(ls_err)?;
+        // The insert has no result rows to drain. A primary-key conflict writes zero rows.
+        if cursor.rows_written() == 0 {
             return Err(ServiceError::reason(
                 mdbn_log_service::Code::Unauthenticated,
                 "replay",
@@ -1842,6 +1852,8 @@ impl LogActor {
                 let Ok(LsFrame::Request(rq)) = &decoded else {
                     return Err(ServiceError::invalid("shape"));
                 };
+                // Use the same instant for freshness and pruning, including at the TTL boundary.
+                let now = now_ms();
                 let caller = verify_http_verified_token(
                     &token,
                     &get("x-mdbase-nonce"),
@@ -1855,13 +1867,13 @@ impl LogActor {
                     // Verify authentication first; SQLite, not this temporary
                     // cache, owns single-use state across actor lifetimes.
                     &NonceCache::default(),
-                    now_ms(),
+                    now,
                 )?;
                 let p = caller.principal();
                 let nonce: [u8; 32] = unhex(&get("x-mdbase-nonce"))
                     .and_then(|v| v.try_into().ok())
                     .expect("verify_http checked nonce shape");
-                self.svc.backend.consume_http_nonce(&nonce, now_ms())?;
+                self.svc.backend.consume_http_nonce(&nonce, now)?;
                 if !destination_denial::transport_matches(&path, &rq.method)
                     || !collection_closing::transport_matches(&path, &rq.method)
                 {
