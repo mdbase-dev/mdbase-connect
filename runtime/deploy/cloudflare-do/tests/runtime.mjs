@@ -321,7 +321,17 @@ try {
   // This actor also predates the sparse index used for control-only reads.
   store.exec('DROP INDEX items_control_seq');
   const stale = store.prepare('INSERT INTO used_http_nonces (nonce, expires_at) VALUES (?, ?)');
-  for (let i = 0; i < 3; i++) stale.run(Buffer.alloc(32, 0xe0 + i), Date.now() - 120000);
+  const expiredAt = Date.now() - 120_000;
+  const expiredNonces = [0, 1, 2].map(i => {
+    const expired = Buffer.alloc(32, 0xe0 + i);
+    expired.writeBigUInt64BE(BigInt(expiredAt - 60_000));
+    return expired;
+  });
+  for (const expired of expiredNonces) stale.run(expired, expiredAt);
+  // The seek alone must never discard a row whose persisted expiry is still live.
+  const retained = Buffer.from(expiredNonces[0]);
+  retained[31] ^= 1;
+  stale.run(retained, Date.now() + 60_000);
   store.close();
   await start();
   assert.equal((await fetch(`${base}/ready`)).status, 200, 'readiness after restart');
@@ -344,7 +354,8 @@ try {
     const plan = store.prepare('EXPLAIN QUERY PLAN SELECT seq FROM items WHERE seq > ? AND kind <> 1 ORDER BY seq').all(0);
     assert.ok(plan.some(row => row.detail.startsWith('SEARCH items') && row.detail.includes('items_control_seq')), 'upgraded actor seeks control items by sequence');
     assert.equal(store.prepare('SELECT count(*) AS n FROM used_http_nonces WHERE nonce IN (?, ?, ?)')
-      .get(...[0, 1, 2].map(i => Buffer.alloc(32, 0xe0 + i))).n, 0, 'expired nonces are pruned without the index');
+      .get(...expiredNonces).n, 0, 'expired nonces are pruned without the index');
+    assert.ok(store.prepare('SELECT 1 FROM used_http_nonces WHERE nonce = ?').get(retained), 'persisted expiry still guards pruning');
     assert.equal(store.prepare('SELECT count(*) AS n FROM used_http_nonces WHERE nonce IN (?, ?)').get(nonce, freshNonce).n, 2,
       'unexpired used nonces are kept');
   } finally { store.close(); }
