@@ -101,6 +101,33 @@ suite("current next-device people without legacy authority (isolated PostgreSQL)
     expect(removed.statusCode,removed.body).toBe(200);
     expect(removed.json().members.map((m:{account_id:string})=>m.account_id)).not.toContain(f.member);
   });
+  it("projects only the last acknowledged membership operation in native append order", async () => {
+    const f = await fixture("cloud_copy", true);
+    const set = { op: "member-set", account: f.member, role: "editor" };
+    const remove = { op: "member-remove", account: f.member };
+    const write = async (seq: number, ops: object[], state = "appended", lost = false) => {
+      const batch = seq === 0 ? null : (await db.query<{ id: string }>(`INSERT INTO next_policy_batches
+        (collection_id,seq,prev,item,issued_at,state,lost_at) VALUES($1,$2,$3,$3,$2,$4,CASE WHEN $5 THEN now() END)
+        RETURNING id`, [f.collection, seq, Buffer.alloc(0), state, lost])).rows[0]!.id;
+      await db.query(`INSERT INTO next_policy_outbox (collection_id,batch_id,ops) VALUES($1,$2,$3)`,
+        [f.collection, batch, JSON.stringify({ version: 1, ops })]);
+      return batch;
+    };
+    const memberRole = async () => {
+      const response = await f.get("members");
+      expect(response.statusCode, response.body).toBe(200);
+      return response.json().members.find((m: { account_id: string }) => m.account_id === f.member)?.role;
+    };
+    const batch = await write(11, [remove, set, { ...set, account: "invalid-account-id" }]);
+    await write(10, [remove]); // A later outbox row with an earlier native sequence.
+    await write(12, [remove], "appended", true);
+    await write(13, [remove], "sending");
+    await write(0, [remove]);
+    expect(await memberRole()).toBe("editor");
+    await db.query(`INSERT INTO next_policy_outbox (collection_id,batch_id,ops) VALUES($1,$2,$3)`,
+      [f.collection, batch, JSON.stringify({ version: 1, ops: [set, remove] })]);
+    expect(await memberRole()).toBeUndefined();
+  });
   it("queued removal denies immediately; re-addition cannot restore historical device metadata",async()=>{
     const f=await fixture();await f.queue([{op:"member-remove",account:f.member}]);
     expect((await f.get("identity")).json().error.code).toBe("not_member");

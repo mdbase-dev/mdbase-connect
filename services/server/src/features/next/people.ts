@@ -27,17 +27,20 @@ export async function nextDevicePeople(client: DatabaseConnection, connector: Co
  * tell the owner that native removal has completed before it reaches the log. */
 export async function nativeCollectionMembers(client: DatabaseQueryable, collection: string, issuer: string) {
   const profile = (row:{id:string;public_subject:string;name:string}) => ({issuer,subject:row.public_subject,name:row.name,account_id:row.id});
+  // Rank removals alongside additions before joining the winning operations to users.
   const members = await client.query<{id:string;public_subject:string;name:string;role:"owner"|"editor"|"viewer"}>(
-    `SELECT u.id,u.public_subject,u.name,m.role FROM users u
-     JOIN LATERAL (
-       SELECT e.value->>'op' AS op,e.value->>'role' AS role
-       FROM next_policy_outbox o LEFT JOIN next_policy_batches b ON b.id=o.batch_id
+    `SELECT u.id,u.public_subject,u.name,m.role
+     FROM (
+       SELECT DISTINCT ON (e.value->>'account')
+         e.value->>'account' AS account,e.value->>'op' AS op,e.value->>'role' AS role
+       FROM next_policy_outbox o JOIN next_policy_batches b ON b.id=o.batch_id
        CROSS JOIN LATERAL jsonb_array_elements(o.ops->'ops') WITH ORDINALITY e(value,ord)
-       WHERE o.collection_id=$1 AND e.value->>'account'=u.id::text
+       WHERE o.collection_id=$1
          AND e.value->>'op' IN ('member-remove','member-set')
          AND b.state='appended' AND b.lost_at IS NULL
-       ORDER BY b.seq DESC,o.id DESC,e.ord DESC LIMIT 1
-     ) m ON m.op='member-set' WHERE u.suspended_at IS NULL ORDER BY u.id LIMIT 1001`, [collection]
+       ORDER BY e.value->>'account',b.seq DESC,o.id DESC,e.ord DESC
+     ) m JOIN users u ON u.id::text=m.account
+     WHERE m.op='member-set' AND u.suspended_at IS NULL ORDER BY u.id LIMIT 1001`, [collection]
   );
   if (members.rows.length>1000) throw new CreateError(409,"people_member_limit");
   return {members:members.rows.map(row=>({...profile(row),role:row.role}))};
