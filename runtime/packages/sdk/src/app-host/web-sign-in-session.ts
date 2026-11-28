@@ -3,7 +3,7 @@
  * Collection adapters run in the trusted owner Worker, never in a redirect. */
 import type { AppNativeAuthorizationPort, AppNativeAuthorizationContext, AppNativePreparation } from "./native-sign-in.js";
 import { appServerOutcome, isAppServerProblem, sanitizeAppServerProblem, MIN_SERVER_RETRY_MS, MAX_SERVER_RETRY_MS, type AppServerProblem } from "./cp-problem.js";
-import { AppProtectedInstallationSignIn, AppInstallationSignInError, type AppInstallationSignInOptions, type AppInstallationSignInView, type AppInstallationCollection, type AppFileAction, type AppInstallationFileAccessRequest, type AppInstallationFileAccessOutcome } from "./installation-sign-in.js";
+import { AppProtectedInstallationSignIn, replaceRefusedAppInstallation, AppInstallationSignInError, type AppInstallationSignInOptions, type AppInstallationSignInView, type AppInstallationCollection, type AppFileAction, type AppInstallationFileAccessRequest, type AppInstallationFileAccessOutcome } from "./installation-sign-in.js";
 import { AppWebCloudCopyHost } from "./cloud-copy-host.js";
 import { AppCollectionDeleteError, collectionDeleteError } from "./collection-delete.js";
 import { webSignInProblem, type AppWebSignInProblemDetail } from "./web-sign-in-problem.js";
@@ -213,7 +213,9 @@ type ReceiptRead = Readonly<{
   acknowledged: boolean;
 }>;
 
+export let authorizeAppWebInstallation: <Connection>(session: AppWebSignInSession<Connection>, options: {readonly collectionHint?: string | null}, recoverScope: boolean) => Promise<AppWebSignInSnapshot>;
 export class AppWebSignInSession<Connection> {
+  static { authorizeAppWebInstallation = (session, options, recoverScope) => session.authorizeInstallation(options, recoverScope); }
   private readonly lifetime = new AbortController();
   // Origin store closes only AFTER native shutdown, not on the host abort.
   // Replaced by signOut, so Sign in works again in the same session.
@@ -438,13 +440,15 @@ export class AppWebSignInSession<Connection> {
   /** Call from the app's single sign-in user gesture after start(). No manual
    * exchange, confirmation or attestation controls are needed by consumers. */
   authorize(options: {readonly collectionHint?: string | null} = {}): Promise<AppWebSignInSnapshot> {
+    return this.authorizeInstallation(options, false);
+  }
+  private authorizeInstallation(options: {readonly collectionHint?: string | null}, recoverScope: boolean): Promise<AppWebSignInSnapshot> {
     this.check();
-    if (this.base.problem === "installation_removed") return Promise.reject(failure("refused"));
     if (this.authorizationRateLimit && Date.now() < this.authorizationRetryAt) return Promise.reject(this.authorizationRateLimit);
     const poll = this.pending !== null && this.pending === this.polling ? this.pending : null;
     if (!this.flow || (this.pending && !poll)) return Promise.reject(failure("busy"));
     const portal = this.options.openPortal();
-    if (!poll) return this.beginAuthorization(portal, options);
+    if (!poll) return this.beginAuthorization(portal, options, recoverScope);
     // A background approval poll holds the session: let it settle, then use
     // this gesture's window. Only a session still waiting for approval restarts.
     return poll.catch(() => {}).then(() => {
@@ -452,33 +456,36 @@ export class AppWebSignInSession<Connection> {
       if (this.pending) { portal.close(); throw failure("busy"); }
       const status = this.base.status;
       if (status !== "authorizing" && status !== "signed_out") { portal.close(); return this.getSnapshot(); }
-      return this.beginAuthorization(portal, options);
+      return this.beginAuthorization(portal, options, recoverScope);
     });
   }
-  private beginAuthorization(portal: AppWebSignInPortal, options: {readonly collectionHint?: string | null}): Promise<AppWebSignInSnapshot> {
+  private beginAuthorization(portal: AppWebSignInPortal, options: {readonly collectionHint?: string | null}, recoverScope: boolean): Promise<AppWebSignInSnapshot> {
     const hint = {collectionHint: options.collectionHint ?? null};
-    const view = this.flow!.view();
     this.restoredPending = false;
     this.authorizationStartedAt = performance.now();
     this.publish({timing: Object.freeze({firstScreenMs: null, readyMs: null}), approval: null});
     return this.operation(async () => {
       try {
-        if (view.state === "paired") {
+        if (this.base.problem === "installation_removed") await this.replaceRemovedInstallation();
+        let verificationUri: string | null = null;
+        if (this.flow!.view().state === "paired") {
           await this.openDevice(); this.check();
           await this.abandonUnfinishedNativeChoice();
-          let consent;
           try {
-            consent = await this.flow!.startCollectionConsent(this.installation!, this.options.requestedCreateCollections ?? this.options.freshRequestedCreateCollections ?? false, hint, this.options.freshRequestedPrivateDevice === true);
+            const consent = await this.flow!.startCollectionConsent(this.installation!, this.options.requestedCreateCollections ?? this.options.freshRequestedCreateCollections ?? false, hint, this.options.freshRequestedPrivateDevice === true);
+            this.consentPending = true;
+            verificationUri = consent.verificationUri;
           } catch (error) {
             if (!await this.handleRemovedInstallation(error)) throw error;
-            portal.close();
-            return this.getSnapshot();
+            if (recoverScope) { portal.close(); return this.getSnapshot(); }
+            await this.replaceRemovedInstallation();
           }
-          this.check();
-          this.consentPending = true; portal.navigate(consent.verificationUri);
-        } else {
-          const started = await this.flow!.start(hint).catch(error => this.renewFromGesture(error)); this.check(); portal.navigate(started.verificationUri);
         }
+        if (verificationUri === null) {
+          const started = await this.flow!.start(hint).catch(error => this.renewFromGesture(error));
+          verificationUri = started.verificationUri;
+        }
+        this.check(); portal.navigate(verificationUri);
         this.holdApprovalWindow(portal);
         this.publish({status: "authorizing", problem: null});
         await this.advance(); return this.getSnapshot();
@@ -754,7 +761,8 @@ export class AppWebSignInSession<Connection> {
       const selected = this.flow!.confirmedSelection();
       const scope = Object.freeze({account: selected.accountId, installation: selected.installationId});
       this.installationLease = await acquireAppInstallationLease(this.options.locks, scope, this.lifetime.signal); this.check();
-      this.installation = Object.freeze({scope, isCurrent: () => !this.closing && !this.options.signal.aborted && !this.lifetime.signal.aborted && this.installationLease !== null});
+      const lease = this.installationLease;
+      this.installation = Object.freeze({scope, isCurrent: () => !this.closing && !this.options.signal.aborted && !this.lifetime.signal.aborted && this.installationLease === lease});
     }
     if (metadataOnly) return;
     if (!this.host && !forCollection && this.acknowledged && this.flow!.view().state === "paired" && [...this.slots.values()].some(slot => slot.host !== null)) return;
@@ -814,6 +822,24 @@ export class AppWebSignInSession<Connection> {
     this.publish({status: "blocked", problem: "installation_removed", problemDetail: webSignInProblem(error).detail, collections: Object.freeze([])});
     await this.closeSlots(); this.check(); this.changed();
     return true;
+  }
+  private async replaceRemovedInstallation(): Promise<void> {
+    const flow = this.flow!;
+    try {
+      await replaceRefusedAppInstallation(flow, async () => {
+        await this.closeSlots(); this.check();
+        await this.installationLease?.release();
+        this.installationLease = null; this.installation = null; this.check();
+      });
+    }
+    catch (error) {
+      if (!flow.isCurrent()) this.flow = null;
+      throw error;
+    }
+    this.check();
+    this.attested = false; this.acknowledged = false; this.freshApproval = false;
+    this.fileAccess = null; this.forgotten.clear(); this.removedScopes.clear();
+    this.publish({status: "signed_out", problem: null, fileAccess: undefined});
   }
   private schedulePoll(): void {
     if (this.pending && !this.closing && !this.options.signal.aborted) return; // Keep ONE original occupied slot.
@@ -1113,7 +1139,7 @@ export class AppWebSignInSession<Connection> {
   /** Close every open collection, in order; the first failure stops (quarantined). */
   private async closeSlots(): Promise<void> {
     for (const slot of [...this.slots.values()]) { await this.closeSlot(slot); this.deleteSlot(slot); }
-    const host = this.host; this.host = null; await host?.close();
+    await this.host?.close(); this.host = null;
   }
   clearSelection(): Promise<AppWebSignInSnapshot> {
     return this.operation(async () => { await this.closeSlots(); this.focus = null; this.publish({status: "unselected", problem: null}); return this.getSnapshot(); });
