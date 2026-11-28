@@ -34,6 +34,18 @@ describe("SqliteIndex (IndexStorage)", () => {
     expect(q[0]!.values).toEqual([I(2n ** 62n), T("héllo"), { kind: "Blob", value: new Uint8Array([1, 2, 3]) }, { kind: "Real", value: 1.5 }, I(-7), T("x"), { kind: "Null" }, { kind: "Null" }]);
   });
 
+  it("clears borrowed text and blob bindings on reuse and after a failed bind", () => {
+    const { index } = mem();
+    const blob = (values: number[]): SqlValue => ({ kind: "Blob", value: Uint8Array.from(values) });
+    const sql = "SELECT ?, ?, ?";
+    const run = (params: SqlValue[]) => index.run({ mode: "Autocommit", stmts: [{ sql, params }] })[0]!.values;
+    expect(run([blob([1, 2]), blob([]), blob([3])])).toEqual([blob([1, 2]), blob([]), blob([3])]);
+    expect(run([T(""), blob([]), T("𝄞雪")])).toEqual([T(""), blob([]), T("𝄞雪")]);
+    expect(() => run([blob([]), blob([4]), blob([]), blob([5])])).toThrow(IndexError);
+    expect(run([blob([6])])).toEqual([blob([6]), { kind: "Null" }, { kind: "Null" }]);
+    index.close();
+  });
+
   it("rolls the whole transaction back on a failing statement and names it", () => {
     const { index } = mem();
     index.run({ mode: "Transaction", stmts: [{ sql: "CREATE TABLE u(k INTEGER PRIMARY KEY)", params: [] }] });

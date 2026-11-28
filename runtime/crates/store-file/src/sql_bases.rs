@@ -243,6 +243,7 @@ const TOUCHED: &str = "UPDATE st_qraw_state SET ready=0 WHERE slot=0 AND (EXISTS
 pub(crate) fn maintenance<I: IndexStorage>(
     index: &Rc<RefCell<I>>,
     tx: &Tx,
+    fresh_page: bool,
 ) -> StoreResult<Vec<Stmt>> {
     if matches!(tx.stage, Stage::Put | Stage::Discard) {
         return Ok(vec![]);
@@ -296,7 +297,7 @@ pub(crate) fn maintenance<I: IndexStorage>(
             vec![blob(&update.generation), SqlValue::Integer(VERSION)],
         ));
     }
-    if !reset {
+    if !fresh_page && !reset {
         let projected_ids: Vec<_> = update.rows.iter().map(|row| row.id).collect();
         candidate::delete(&projected_ids, &mut out);
     }

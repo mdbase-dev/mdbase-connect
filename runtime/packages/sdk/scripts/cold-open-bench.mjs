@@ -2,14 +2,16 @@
 // From runtime: rcargo --pull tmp/cold-open.cbor test --release -p mdbn-bench --test catalog_reindex seven_cold_opens_at_10k -- --ignored --nocapture
 // The small fixture uses seven_cold_opens_at_100 and tmp/cold-open-small.cbor.
 // node packages/sdk/scripts/cold-open-bench.mjs [--small] [--verify|--profile] baseline.wasm candidate.wasm
+// COLD_OPEN_BASELINE_SDK can select the first variant's SDK checkout (with its npm dependencies installed).
 // Set TMPDIR to a disk-backed directory for on-disk profiles; --verify compares
-// both phases separately from the timings. COLD_OPEN_CHROMIUM selects system Chrome.
+// install, replay and query digests separately from the timings. COLD_OPEN_CHROMIUM selects system Chrome.
 import assert from "node:assert/strict";
 import { build } from "esbuild";
 import { createServer } from "node:http";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { readPackagedSqlite } from "./build-application-assets.mjs";
 
@@ -21,16 +23,21 @@ const small = args.includes("--small");
 const verify = args.includes("--verify");
 const profile = args.includes("--profile");
 const sqlite = readPackagedSqlite();
-const worker = await build({
-  entryPoints: [new URL("cold-open-worker.mjs", import.meta.url).pathname],
-  bundle: true,
-  platform: "browser",
-  format: "esm",
-  write: false,
-});
+// Build the same driver against each SDK checkout when comparing host changes.
+const workerSource = await readFile(new URL("cold-open-worker.mjs", import.meta.url), "utf8");
+const candidateSdk = fileURLToPath(new URL("..", import.meta.url));
+async function buildWorker(sdk) {
+  const worker = await build({
+    stdin: { contents: workerSource, resolveDir: join(sdk, "scripts"), loader: "js" },
+    bundle: true,
+    platform: "browser",
+    format: "esm",
+    write: false,
+  });
+  return worker.outputFiles[0].contents;
+}
 const routes = new Map([
   ["/", ["text/html", "<!doctype html><title>cold open</title>"]],
-  ["/worker.js", ["text/javascript", worker.outputFiles[0].contents]],
   ["/sqlite3.js", ["text/javascript", sqlite.initializer]],
   ["/sqlite3.wasm", ["application/wasm", sqlite.wasm]],
   [
@@ -51,7 +58,12 @@ const routes = new Map([
 const variants = await Promise.all(
   args
     .filter((arg) => !["--small", "--verify", "--profile"].includes(arg))
-    .map(async (path) => ({
+    .map(async (path, i) => ({
+      worker: await buildWorker(
+        i === 0 && process.env.COLD_OPEN_BASELINE_SDK
+          ? resolve(process.env.COLD_OPEN_BASELINE_SDK)
+          : candidateSdk,
+      ),
       path,
       bytes: await readFile(path),
     })),
@@ -71,11 +83,13 @@ try {
   let reference;
   for (let run = 1; run <= (verify || profile ? 1 : 7); run++) {
     for (const variant of run % 2 ? variants : [...variants].reverse()) {
+      routes.set("/worker.js", ["text/javascript", variant.worker]);
       routes.set("/runtime.wasm", ["application/wasm", variant.bytes]);
       const directory = await mkdtemp(join(tmpdir(), "mdbase-cold-open-"));
       try {
         const context = await chromium.launchPersistentContext(directory, {
           headless: true,
+          chromiumSandbox: true,
           executablePath: process.env.COLD_OPEN_CHROMIUM,
         });
         try {

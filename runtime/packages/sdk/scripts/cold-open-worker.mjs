@@ -1,3 +1,5 @@
+import { MdbaseClient } from "../src/client.ts";
+import { inProcessConnector } from "../src/transport/inprocess.ts";
 // Synthetic encrypted log from mdbn-bench. AppWasmRuntime verifies and applies
 // each reply. Only the fixture transport is in memory.
 import { AppWasmRuntime } from "../src/app-host/wasm-runtime.ts";
@@ -281,6 +283,24 @@ async function run() {
         )
           throw Error("incomplete index");
         if (verify) digests.replay = indexDigest(index);
+        if (verify) {
+          const client = await MdbaseClient.connect({
+            connector: inProcessConnector(runtime, { collection }),
+            app: { name: "cold-open-bench", version: "1" },
+            timezone: "UTC",
+            reconnect: false,
+          });
+          try {
+            const page = await client.query({
+              types: ["task"], where: "priority >= 2",
+              order_by: [{ field: "priority", direction: "desc" }], limit: 50,
+            });
+            if (page.records.length !== 50) throw Error("incomplete query page");
+            digests.query = hex(sha256(encode(page.records.map(r => [r.id, r.path, r.revision]))));
+          } finally {
+            client.close();
+          }
+        }
         if (!(await runtime.close())) throw Error("unclean close");
         return { install, replay, ...(verify && { digests }) };
       }

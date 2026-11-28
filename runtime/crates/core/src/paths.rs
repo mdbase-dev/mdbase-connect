@@ -16,6 +16,9 @@ pub mod fields;
 /// `Notes/Café.md` (precomposed or combining) and `NOTES/CAFÉ.md` share a key,
 /// and so do `Straße.md` and `STRASSE.md`.
 pub fn path_key(path: &str) -> String {
+    if path.is_ascii() {
+        return path.to_ascii_lowercase();
+    }
     nfc(&case_fold(&nfc(path)))
 }
 
@@ -670,27 +673,21 @@ fn is_reserved_device(segment: &str) -> bool {
         .unwrap_or(segment)
         .trim_end_matches(' ');
     // The longest device stem is `CONOUT$` (7 bytes; `COM¹` is 5): most
-    // segments are longer, so skip the allocations below.
+    // segments are longer, so skip the comparisons below.
     if stem.len() > 7 {
         return false;
     }
-    let upper = stem.to_ascii_uppercase();
-    if matches!(
-        upper.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" | "CLOCK$"
-    ) {
+    if ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "CLOCK$"]
+        .iter()
+        .any(|name| stem.eq_ignore_ascii_case(name))
+    {
         return true;
     }
-    let mut chars = stem.chars();
-    let prefix: String = chars
-        .by_ref()
-        .take(3)
-        .collect::<String>()
-        .to_ascii_uppercase();
-    let rest: Vec<char> = chars.collect();
-    (prefix == "COM" || prefix == "LPT")
-        && rest.len() == 1
-        && matches!(rest[0], '0'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}')
+    let Some((prefix, digit)) = stem.split_at_checked(3) else {
+        return false;
+    };
+    (prefix.eq_ignore_ascii_case("COM") || prefix.eq_ignore_ascii_case("LPT"))
+        && (matches!(digit.as_bytes(), [b'0'..=b'9']) || matches!(digit, "¹" | "²" | "³"))
 }
 
 /// A segment shaped like an NTFS 8.3 short name: up to six characters, `~`,

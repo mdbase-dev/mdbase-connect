@@ -285,6 +285,7 @@ fn body_statements(n: usize) -> usize {
 pub(crate) fn maintenance<I: IndexStorage>(
     index: &Rc<RefCell<I>>,
     tx: &Tx,
+    fresh_page: bool,
 ) -> StoreResult<Vec<Stmt>> {
     let changed = tx.stage == mdbn_replica::store::Stage::Swap
         || tx.clear_confirmed
@@ -433,7 +434,7 @@ pub(crate) fn maintenance<I: IndexStorage>(
         return Ok(invalidate());
     }
     let row_ids: Vec<_> = update.rows.iter().map(|r| r.id).collect();
-    if update.replace_specs.is_none() {
+    if !fresh_page && update.replace_specs.is_none() {
         delete_fields(&row_ids, &mut out);
     }
     // The enclosing store batch rolls back (or fences its open transaction)
