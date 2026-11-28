@@ -108,7 +108,7 @@ impl IndexStorage for Profiled {
     fn run(&mut self, batch: &Batch) -> Result<Vec<StmtResult>, IndexError> {
         let out = self.timed_run(batch)?;
         for (stmt, result) in batch.stmts.iter().zip(&out) {
-            let key = if stmt.sql.starts_with("INSERT INTO st_qrecord(") {
+            let key = if stmt.sql.starts_with("INSERT OR FAIL INTO st_qrecord(") {
                 "records projected"
             } else if stmt.sql.starts_with("INSERT OR REPLACE INTO st_rec(") {
                 "records written"

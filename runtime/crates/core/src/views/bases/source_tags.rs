@@ -138,7 +138,10 @@ pub fn capture_source_tags(
     };
     // A run directly after a tag starts a tag without a space: `#a#b`.
     let mut last_tag = None;
-    let mut cursor = 0;
+    // Without a hash only code blocks and spans can charge further scan work.
+    // A code block needs a fence or four columns of indentation.
+    let scan = body.contains(['#', '\t', '`']) || body.contains("~~~") || body.contains("    ");
+    let mut cursor = if scan { 0 } else { body.len() };
     while cursor < body.len() {
         let tail = &body[cursor..];
         if cursor == 0 || body.as_bytes()[cursor - 1] == b'\n' {

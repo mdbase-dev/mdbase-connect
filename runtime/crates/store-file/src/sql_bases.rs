@@ -13,6 +13,7 @@ use mdbn_core::views::bases::{
 use mdbn_replica::convert;
 use mdbn_replica::store::{RecordRow, Stage, StoreError, StoreResult, Tx};
 use mdbn_wire::cbor::{self, Cbor};
+use mdbn_wire::common::Uuid;
 use mdbn_wire::schema::Wire;
 
 use crate::index::{Batch, BatchMode, IndexError, IndexErrorKind, IndexStorage, SqlValue, Stmt};
@@ -126,7 +127,7 @@ const SETTLED_KEY: &str = "qraw_settled";
 const UNSETTLE: &str = "DELETE FROM st_kv WHERE k='qraw_settled'";
 const SETTLE: &str = "INSERT OR REPLACE INTO st_kv(k,v) SELECT 'qraw_settled',generation FROM st_qraw_state WHERE slot=0 AND generation=? AND version=?";
 
-pub(crate) fn delete_rows(ids: &[&[u8]], out: &mut Vec<Stmt>) {
+pub(crate) fn delete_rows(ids: &[Uuid], out: &mut Vec<Stmt>) {
     crate::sql_fields::delete_ids(&["st_qraw"], ids, out);
     candidate::delete(ids, out);
 }
@@ -296,7 +297,7 @@ pub(crate) fn maintenance<I: IndexStorage>(
         ));
     }
     if !reset {
-        let projected_ids: Vec<_> = update.rows.iter().map(|row| row.id.0.as_slice()).collect();
+        let projected_ids: Vec<_> = update.rows.iter().map(|row| row.id).collect();
         candidate::delete(&projected_ids, &mut out);
     }
     let missing_sources: Vec<_> = update

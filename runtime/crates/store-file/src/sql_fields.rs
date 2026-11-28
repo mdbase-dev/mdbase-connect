@@ -11,6 +11,7 @@ use mdbn_replica::store::{Head, StoreError, StoreResult, Tx};
 use mdbn_replica::store_query::{
     MAX_ROW_BODY_BYTES, MAX_TX_BODY_BYTES, QueryField, QueryIndexState,
 };
+use mdbn_wire::common::Uuid;
 
 pub(crate) const SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS st_qstate(slot INTEGER PRIMARY KEY CHECK(slot=0), generation BLOB NOT NULL, ready INTEGER NOT NULL CHECK(ready IN (0,1)))",
@@ -171,13 +172,13 @@ pub fn state<I: IndexStorage>(index: &Rc<RefCell<I>>) -> StoreResult<Option<Quer
 /// has none.
 const TOUCHED_COVERAGE: &str = "UPDATE st_qstate SET ready=0 WHERE slot=0 AND (EXISTS(SELECT 1 FROM st_rec WHERE id=?) IS NOT EXISTS(SELECT 1 FROM st_qrecord WHERE id=?) OR EXISTS(SELECT 1 FROM st_rec WHERE id=?) IS NOT EXISTS(SELECT 1 FROM st_qmtime WHERE id=?) OR (SELECT count(*) FROM st_field WHERE id=?) IS NOT CASE WHEN EXISTS(SELECT 1 FROM st_rec WHERE id=?) THEN (SELECT count(*) FROM st_qspec) ELSE 0 END OR EXISTS(SELECT 1 FROM st_field f LEFT JOIN st_qspec s ON s.source=f.source AND s.field=f.field WHERE f.id=? AND s.field IS NULL) OR (SELECT count(*) FROM st_qrecord WHERE id=?) > 1)";
 
-pub(crate) fn delete_rows(ids: &[&[u8]], stmts: &mut Vec<Stmt>) {
+pub(crate) fn delete_rows(ids: &[Uuid], stmts: &mut Vec<Stmt>) {
     delete_fields(ids, stmts);
     delete_bodies(ids, stmts);
 }
 const MAX_BINDINGS: usize = crate::index_codec::CodecLimits::HOSTED.max_parameters;
 
-fn delete_fields(ids: &[&[u8]], stmts: &mut Vec<Stmt>) {
+fn delete_fields(ids: &[Uuid], stmts: &mut Vec<Stmt>) {
     delete_ids(
         &["st_field", "st_qrecord", "st_qmtime", "st_qtype"],
         ids,
@@ -185,15 +186,32 @@ fn delete_fields(ids: &[&[u8]], stmts: &mut Vec<Stmt>) {
     );
 }
 
+/// Bind a page of fixed-width UUIDs once. Only the number of offsets changes
+/// the SQL text, so prepared statements can be reused across pages.
+fn id_list(ids: &[Uuid]) -> (String, SqlValue) {
+    if let [only] = ids {
+        return ("?".into(), blob(&only.0));
+    }
+    let offsets = (0..ids.len())
+        .map(|i| format!("({})", 1 + 16 * i))
+        .collect::<Vec<_>>()
+        .join(",");
+    let packed = ids.iter().flat_map(|id| id.0).collect();
+    (
+        format!("SELECT substr(?1,column1,16) FROM (VALUES {offsets})"),
+        SqlValue::Blob(packed),
+    )
+}
+
 /// A projection page contains distinct record IDs. Replace old rows for a
 /// whole page in the same transaction, including memberships it has lost.
-pub(crate) fn delete_ids(tables: &[&str], ids: &[&[u8]], stmts: &mut Vec<Stmt>) {
+pub(crate) fn delete_ids(tables: &[&str], ids: &[Uuid], stmts: &mut Vec<Stmt>) {
     for chunk in ids.chunks(MAX_BINDINGS) {
-        let marks = vec!["?"; chunk.len()].join(",");
+        let (marks, ids) = id_list(chunk);
         for table in tables {
             stmts.push(Stmt::new(
                 format!("DELETE FROM {table} WHERE id IN ({marks})"),
-                chunk.iter().map(|id| blob(id)).collect(),
+                vec![ids.clone()],
             ));
         }
     }
@@ -214,10 +232,10 @@ pub(crate) fn insert_rows<const N: usize>(
         out.push(Stmt::new(format!("{insert} VALUES{values}"), params));
     }
 }
-fn delete_bodies(ids: &[&[u8]], stmts: &mut Vec<Stmt>) {
+fn delete_bodies(ids: &[Uuid], stmts: &mut Vec<Stmt>) {
     for chunk in ids.chunks(MAX_BINDINGS) {
-        let marks = vec!["?"; chunk.len()].join(",");
-        let params: Vec<_> = chunk.iter().map(|id| blob(id)).collect();
+        let (marks, ids) = id_list(chunk);
+        let params = vec![ids];
         stmts.push(Stmt::new(
             format!("DELETE FROM st_qbody WHERE rowid IN (SELECT n FROM st_qbody_n WHERE id IN ({marks}))"),
             params.clone(),
@@ -414,12 +432,15 @@ pub(crate) fn maintenance<I: IndexStorage>(
         // Old catalogue projection cannot survive a resource change.
         return Ok(invalidate());
     }
-    let row_ids: Vec<_> = update.rows.iter().map(|r| r.id.0.as_slice()).collect();
+    let row_ids: Vec<_> = update.rows.iter().map(|r| r.id).collect();
     if update.replace_specs.is_none() {
         delete_fields(&row_ids, &mut out);
     }
+    // The enclosing store batch rolls back (or fences its open transaction)
+    // on any error. FAIL avoids a second rollback journal for each multi-row
+    // insert while still reporting a constraint violation to that boundary.
     insert_rows(
-        "INSERT INTO st_qrecord(id,path)",
+        "INSERT OR FAIL INTO st_qrecord(id,path)",
         update
             .rows
             .iter()
@@ -427,7 +448,7 @@ pub(crate) fn maintenance<I: IndexStorage>(
         &mut out,
     );
     insert_rows(
-        "INSERT INTO st_qmtime(id,kind,sort,path)",
+        "INSERT OR FAIL INTO st_qmtime(id,kind,sort,path)",
         update.rows.iter().map(|r| {
             [
                 blob(&r.id.0),
@@ -440,7 +461,7 @@ pub(crate) fn maintenance<I: IndexStorage>(
     );
     // Membership names retain Core's exact spelling and are unique per record.
     insert_rows(
-        "INSERT INTO st_qtype(name,id)",
+        "INSERT OR FAIL INTO st_qtype(name,id)",
         update.rows.iter().flat_map(|r| {
             r.types
                 .iter()
@@ -450,23 +471,37 @@ pub(crate) fn maintenance<I: IndexStorage>(
         }),
         &mut out,
     );
-    insert_rows(
-        "INSERT INTO st_field(id,source,field,kind,sort,hint,path)",
-        update.rows.iter().flat_map(|r| {
-            r.fields.iter().map(move |v| {
-                [
-                    blob(&r.id.0),
-                    SqlValue::Integer(i64::from(v.field.source)),
-                    blob(&v.field.path_key),
-                    SqlValue::Integer(i64::from(v.atom.kind)),
-                    blob(&v.atom.key),
-                    SqlValue::Integer(i64::from(v.temporal_hint)),
-                    blob(r.path.as_bytes()),
-                ]
-            })
-        }),
-        &mut out,
-    );
+    // Fields of the same kind share their spec and temporal interpretation.
+    // Reuse the path just written to st_qrecord. Bind the UUIDs together
+    // and one variable-length sort key for each record.
+    let mut by_field = BTreeMap::new();
+    for row in &update.rows {
+        for value in &row.fields {
+            by_field
+                .entry((&value.field, value.atom.kind, value.temporal_hint))
+                .or_insert_with(Vec::new)
+                .push((row.id, &value.atom.key));
+        }
+    }
+    for ((field, kind, hint), rows) in by_field {
+        for chunk in rows.chunks(MAX_BINDINGS - 5) {
+            let mut params = vec![
+                SqlValue::Integer(i64::from(field.source)),
+                blob(&field.path_key),
+                SqlValue::Integer(i64::from(kind)),
+                SqlValue::Integer(i64::from(hint)),
+                SqlValue::Blob(chunk.iter().flat_map(|(id, _)| id.0).collect()),
+            ];
+            params.extend(chunk.iter().map(|(_, key)| blob(key)));
+            let values = (0..chunk.len())
+                .map(|i| format!("({},?{})", 16 * i + 1, i + 6))
+                .collect::<Vec<_>>()
+                .join(",");
+            out.push(Stmt::new(format!(
+                "INSERT OR FAIL INTO st_field(id,source,field,kind,sort,hint,path) SELECT q.id,?1,?2,?3,column2,?4,q.path FROM (VALUES {values}) JOIN st_qrecord q ON q.id=substr(?5,column1,16)"
+            ), params));
+        }
+    }
     let bodies: Vec<(&[u8], &str)> = update
         .rows
         .iter()

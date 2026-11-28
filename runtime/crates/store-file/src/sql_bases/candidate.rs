@@ -8,7 +8,7 @@ use mdbn_core::views::bases::{
 const MAX_FACTS: usize = 64;
 const MAX_FACT_BYTES: usize = 65_536;
 
-pub(super) fn delete(ids: &[&[u8]], out: &mut Vec<Stmt>) {
+pub(super) fn delete(ids: &[Uuid], out: &mut Vec<Stmt>) {
     crate::sql_fields::delete_ids(&["st_qraw_fact", "st_qraw_atom", "st_qraw_tag"], ids, out);
 }
 pub(super) fn clear(out: &mut Vec<Stmt>) {
@@ -85,9 +85,13 @@ impl Facts {
 
     pub(super) fn insert(self, out: &mut Vec<Stmt>) {
         use crate::sql_fields::insert_rows;
-        insert_rows("INSERT INTO st_qraw_fact(id,known)", self.known, out);
         insert_rows(
-            "INSERT INTO st_qraw_atom(id,name,kind,text)",
+            "INSERT OR FAIL INTO st_qraw_fact(id,known)",
+            self.known,
+            out,
+        );
+        insert_rows(
+            "INSERT OR FAIL INTO st_qraw_atom(id,name,kind,text)",
             self.atoms,
             out,
         );

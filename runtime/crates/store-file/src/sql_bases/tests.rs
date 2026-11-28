@@ -423,7 +423,7 @@ fn an_unreadable_record_is_covered_but_never_served() {
     assert!(
         statements
             .iter()
-            .all(|s| !s.sql.starts_with("INSERT INTO st_qraw_fact"))
+            .all(|s| !s.sql.starts_with("INSERT OR FAIL INTO st_qraw_fact"))
     );
     assert_eq!(statements.last().unwrap().sql, COVERAGE);
     assert!(

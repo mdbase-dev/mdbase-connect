@@ -79,7 +79,7 @@ impl IndexStorage for ProfiledIndex {
             && batch
                 .stmts
                 .iter()
-                .any(|s| s.sql.starts_with("INSERT INTO st_qrecord"))
+                .any(|s| s.sql.starts_with("INSERT OR FAIL INTO st_qrecord"))
         {
             if *left == 0 {
                 return Err(IndexError::new(IndexErrorKind::Full, "request over budget"));
