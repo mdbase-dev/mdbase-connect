@@ -1049,6 +1049,10 @@ msgstr "mdbase connect 탐색"
 msgid "mdbase connect will start at login."
 msgstr "로그인할 때 mdbase connect가 시작됩니다."
 
+#: src/main/approval-url.ts
+msgid "mdbase could not access this computer's secure storage. Restart mdbase Connect from your usual system account and try again. If it still fails, contact support."
+msgstr "mdbase가 이 컴퓨터의 보안 저장소에 접근하지 못했습니다. 평소 사용하는 시스템 계정에서 mdbase Connect를 다시 시작한 뒤 재시도하세요. 문제가 계속되면 지원팀에 문의하세요."
+
 #: src/renderer/daemon-view.mts
 msgid "mdbase could not connect this computer to your account. It keeps trying while mdbase is running."
 msgstr "이 컴퓨터를 계정에 연결하지 못했습니다. mdbase가 실행 중인 동안 계속 재시도합니다."
@@ -1192,6 +1196,10 @@ msgstr "새 컬렉션"
 #: src/renderer/collections-view.tsx
 msgid "Next page"
 msgstr "다음 페이지"
+
+#: src/renderer/activity-view.tsx
+msgid "No activity matches your filter."
+msgstr "필터에 일치하는 활동이 없습니다."
 
 #: src/renderer/activity-view.tsx
 msgctxt "Connect interface"
@@ -1918,6 +1926,10 @@ msgstr "시간대"
 #: src/renderer/collections-view.tsx
 msgid "Times without an offset will be read in the new time zone."
 msgstr "오프셋이 없는 시간은 새 시간대를 기준으로 해석됩니다."
+
+#: src/renderer/collections-view.tsx
+msgid "Try again"
+msgstr "다시 시도"
 
 #: src/main/confirmation.ts
 msgctxt "Confirmation dialog"

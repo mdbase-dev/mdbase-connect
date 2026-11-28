@@ -58,10 +58,17 @@ export function syncEnableMessage(error: unknown): string {
   return t(i18n)`Sync could not be turned on: ${/[.!?]$/.test(sentence) ? sentence : `${sentence}.`} ${unchanged}`;
 }
 
+let formatter: Intl.RelativeTimeFormat | undefined;
+let formatterLocale: string | undefined;
+
 export function relativeTime(value: string) {
   const date = new Date(value.includes("T") ? value : `${value.replace(" ", "T")}Z`);
   const seconds = Math.round((date.getTime() - Date.now()) / 1_000);
-  const formatter = new Intl.RelativeTimeFormat(i18n.locale === "pt" ? "pt-BR" : i18n.locale === "zh" ? "zh-CN" : i18n.locale, { numeric: "auto" });
+  const locale = i18n.locale === "pt" ? "pt-BR" : i18n.locale === "zh" ? "zh-CN" : i18n.locale;
+  if (!formatter || locale !== formatterLocale) {
+    formatter = new Intl.RelativeTimeFormat(locale, { numeric: "auto" });
+    formatterLocale = locale;
+  }
   if (Math.abs(seconds) < 60) return formatter.format(seconds, "second");
   const minutes = Math.round(seconds / 60);
   if (Math.abs(minutes) < 60) return formatter.format(minutes, "minute");

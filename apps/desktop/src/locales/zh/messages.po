@@ -1049,6 +1049,10 @@ msgstr "mdbase connect 导航"
 msgid "mdbase connect will start at login."
 msgstr "mdbase connect 将在登录时启动。"
 
+#: src/main/approval-url.ts
+msgid "mdbase could not access this computer's secure storage. Restart mdbase Connect from your usual system account and try again. If it still fails, contact support."
+msgstr "mdbase 无法访问此计算机的安全存储。请使用平时的系统账户重启 mdbase Connect，然后重试。如果问题仍然存在，请联系支持团队。"
+
 #: src/renderer/daemon-view.mts
 msgid "mdbase could not connect this computer to your account. It keeps trying while mdbase is running."
 msgstr "mdbase 无法将此电脑连接到你的账号。运行期间将持续重试。"
@@ -1192,6 +1196,10 @@ msgstr "新集合"
 #: src/renderer/collections-view.tsx
 msgid "Next page"
 msgstr "下一页"
+
+#: src/renderer/activity-view.tsx
+msgid "No activity matches your filter."
+msgstr "没有符合筛选条件的活动。"
 
 #: src/renderer/activity-view.tsx
 msgctxt "Connect interface"
@@ -1918,6 +1926,10 @@ msgstr "时区"
 #: src/renderer/collections-view.tsx
 msgid "Times without an offset will be read in the new time zone."
 msgstr "不带偏移量的时间将按新时区解读。"
+
+#: src/renderer/collections-view.tsx
+msgid "Try again"
+msgstr "重试"
 
 #: src/main/confirmation.ts
 msgctxt "Confirmation dialog"

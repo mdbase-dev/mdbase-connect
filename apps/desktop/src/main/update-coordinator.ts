@@ -1,7 +1,7 @@
 import { t, msg } from "@lingui/core/macro";
 import type { MessageDescriptor } from "@lingui/core";
 import { i18n } from "@mdbase-dev/ui/i18n";
-import { isUpdateServiceUnavailable, UpdateServiceUnavailable } from "./update-service-error";
+import { transportFailure, UpdateServiceUnavailable } from "./update-service-error";
 import {
   compareVersions,
   decideUpdate,
@@ -275,7 +275,7 @@ export class UpdateCoordinator {
         const downloading = msg`Downloading verified version ${manifest.version}…`;
         this.setStatus({ phase: "downloading", ...shown, progress: 0, message: downloading, can_check: false, can_install: false });
         signal.throwIfAborted();
-        deadline(STAGE_TIMEOUT_MS, new Error("Update download timed out after 15 minutes."));
+        deadline(STAGE_TIMEOUT_MS, new UpdateServiceUnavailable("Update download timed out after 15 minutes."));
         await this.duringCheck(this.backend.stageAutomatic(manifest, decision.target, (progress) => {
           if (signal.aborted) return;
           this.setStatus({ phase: "downloading", progress, message: downloading, can_check: false, can_install: false });
@@ -314,7 +314,7 @@ export class UpdateCoordinator {
       this.candidate = null;
       this.setStatus({
         phase: "failed",
-        message: isUpdateServiceUnavailable(error)
+        message: transportFailure(error)
           ? msg`Could not reach the update service. Check your connection and try again.`
           : msg`Could not verify updates: ${message(error)}`,
         can_check: true,
