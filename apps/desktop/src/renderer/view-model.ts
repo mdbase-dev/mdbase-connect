@@ -61,9 +61,9 @@ export function syncEnableMessage(error: unknown): string {
 let formatter: Intl.RelativeTimeFormat | undefined;
 let formatterLocale: string | undefined;
 
-export function relativeTime(value: string) {
-  const date = new Date(value.includes("T") ? value : `${value.replace(" ", "T")}Z`);
-  const seconds = Math.round((date.getTime() - Date.now()) / 1_000);
+export function relativeTime(value: string | number) {
+  const timestamp = typeof value === "number" ? value : Date.parse(value.includes("T") ? value : `${value.replace(" ", "T")}Z`);
+  const seconds = Math.round((timestamp - Date.now()) / 1_000);
   const locale = i18n.locale === "pt" ? "pt-BR" : i18n.locale === "zh" ? "zh-CN" : i18n.locale;
   if (!formatter || locale !== formatterLocale) {
     formatter = new Intl.RelativeTimeFormat(locale, { numeric: "auto" });
