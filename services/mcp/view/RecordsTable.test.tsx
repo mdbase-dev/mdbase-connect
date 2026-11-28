@@ -97,6 +97,16 @@ describe("query results", () => {
     expect(screen.getAllByRole("switch", { name: "done" })[1]!.getAttribute("aria-checked")).toBe("true");
   });
 
+  it("shows field and computed values as text on a read-only connection", async () => {
+    render(<Table view={host(vi.fn(), ["describe", "read"])} args={{}} />);
+    await act(async () => undefined);
+    const rows = screen.getAllByRole("row");
+    expect(rows.slice(1).map((row) => Array.from(row.querySelectorAll("td"), (cell) => cell.textContent))).toEqual([
+      ["Sam", "no", "yes"], ["Alex", "yes", "no"],
+    ]);
+    expect(screen.queryByRole("switch")).toBeNull();
+  });
+
   it("offers a new record of the one type the results show, when the connection may create records", async () => {
     const onCreate = vi.fn();
     render(<Table view={host(vi.fn())} args={{}} onCreate={onCreate} />);

@@ -3,10 +3,10 @@ import { useLingui } from "@lingui/react";
 import {
   mergeTypeSchemas, PropertyKindIcon, propertiesFromSchema, propertiesInUse, propertyKind, propertyLabels, PropertyValue, valueLine, type PropertyInfo, type PropertyKind
 } from "@mdbase-dev/ui/properties";
-import { useMemo, useRef, useState, type JSX } from "react";
+import { useCallback, useMemo, useRef, useState, type JSX } from "react";
 import { schemasOf, useCollection, type Collection } from "./collection";
 import type { Host } from "./host";
-import { recordTitle, rowAfter, sortOf, typeOfResults, type Column, type Groups, type Json, type Records, type Row } from "./model";
+import { recordTitle, rowAfter, sortOf, typeOfResults, type Groups, type Json, type Records, type Row } from "./model";
 
 /** The name column sorts by the file name. */
 const NAME_FIELD = "file.name";
@@ -36,31 +36,28 @@ export function RecordsTable({ host, connectionId, args, shown, onOpen, onMore, 
   const collection = useCollection(host, connectionId);
   const [loading, setLoading] = useState<"more" | "sort" | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  const { rows, columns } = shown;
   /** Each row as last shown or saved, for the revision the next change is made against. */
   const latest = useRef(new Map<string, Row>());
-  for (const row of shown.rows) latest.current.set(row.path, row);
+  for (const row of rows) latest.current.set(row.path, row);
   const saving = useRef<Promise<unknown>>(Promise.resolve());
-  const inUse = useMemo(() => new Map(propertiesInUse(shown.rows.map((row) => row.cells)).map((info) => [info.name, info])), [shown.rows]);
-  const declared = useDeclared(collection);
-  const words = propertyLabels();
-  const sort = sortOf(args);
-  const type = collection?.creatable ? typeOfResults(args, shown.rows) : undefined;
+  const inUse = useMemo(() => new Map(propertiesInUse(rows.map((row) => row.cells)).map((info) => [info.name, info])), [rows]);
   const editable = collection?.editable === true;
+  const declared = useDeclared(editable ? collection : null);
+  const { yes, no } = propertyLabels();
+  const sort = sortOf(args);
+  const type = collection?.creatable ? typeOfResults(args, rows) : undefined;
 
   function busy(kind: "more" | "sort", work: Promise<void>): void {
     setLoading(kind);
     void work.finally(() => setLoading(null));
   }
 
-  function info(row: Row, key: string): PropertyInfo | undefined {
-    return declared(row.types).find((field) => field.name === key) ?? inUse.get(key);
-  }
-
   /**
    * One value saved after the changes before it, against the row's latest revision. A refusal puts
    * back only this value.
    */
-  function save(row: Row, key: string, value: unknown): void {
+  const save = useCallback((row: Row, key: string, value: unknown): void => {
     setProblem(null);
     const was = row.cells[key];
     onRow({ ...row, cells: { ...row.cells, [key]: value ?? undefined } });
@@ -76,16 +73,45 @@ export function RecordsTable({ host, connectionId, args, shown, onOpen, onMore, 
         setProblem(result.kind === "error" && result.message ? result.message : t`The change could not be saved.`);
         return;
       }
-      const after = rowAfter(before, shown.columns, result.record);
+      const after = rowAfter(before, columns, result.record);
       latest.current.set(row.path, after);
       onRow(after);
       host.tell(value === null
         ? `In the mdbase view the user removed "${key}" from ${result.record.path}; its revision is now ${result.record.revision}.`
         : `In the mdbase view the user set "${key}" on ${result.record.path} to ${JSON.stringify(value)}; its revision is now ${result.record.revision}.`);
     });
-  }
+  }, [host, connectionId, columns, onRow]);
 
-  const count = shown.rows.length;
+  // Pending sorts and page requests change the controls without changing the rows.
+  const body = useMemo(() => {
+    const words = { yes, no };
+    return <tbody>
+      {rows.map((row) => {
+        const fields = editable && row.revision !== undefined ? declared(row.types) : undefined;
+        return <tr key={row.path}>
+          <th scope="row">
+            <button type="button" className="view-open" title={row.path} onClick={() => onOpen(row)}>
+              {recordTitle(row)}
+            </button>
+          </th>
+          {columns.map((column) => {
+            const value = row.cells[column.key];
+            if (!fields || !column.field) return <td key={column.key}>{line(value, words)}</td>;
+            return <EditableCell
+              key={column.key}
+              value={value}
+              label={column.label}
+              info={fields.find((field) => field.name === column.key) ?? inUse.get(column.key)}
+              words={words}
+              onChange={(value) => save(row, column.key, value)}
+            />;
+          })}
+        </tr>;
+      })}
+    </tbody>;
+  }, [rows, columns, editable, declared, inUse, onOpen, save, yes, no]);
+
+  const count = rows.length;
   const total = shown.total;
   return <section className="view-records" aria-label={t({ message: "Records", context: "Label of the query results table" })} aria-busy={loading === "sort"}>
     {problem && <div className="view-problem" role="alert"><span>{problem}</span></div>}
@@ -98,7 +124,7 @@ export function RecordsTable({ host, connectionId, args, shown, onOpen, onMore, 
               <SortHeader field={NAME_FIELD} sort={sort} disabled={loading !== null} onSort={(field) => busy("sort", onSort(field))}>
                 {t({ message: "Name", context: "Column of record names" })}
               </SortHeader>
-              {shown.columns.map((column) => <SortHeader
+              {columns.map((column) => <SortHeader
                 key={column.key}
                 field={column.field ? column.key : undefined}
                 sort={sort}
@@ -106,30 +132,13 @@ export function RecordsTable({ host, connectionId, args, shown, onOpen, onMore, 
                 onSort={(field) => busy("sort", onSort(field))}
               >
                 <span className="view-column">
-                  <ColumnIcon info={inUse.get(column.key)} rows={shown.rows} column={column.key} />
+                  <ColumnIcon info={inUse.get(column.key)} rows={rows} column={column.key} />
                   {column.label}
                 </span>
               </SortHeader>)}
             </tr>
           </thead>
-          <tbody>
-            {shown.rows.map((row) => <tr key={row.path}>
-              <th scope="row">
-                <button type="button" className="view-open" title={row.path} onClick={() => onOpen(row)}>
-                  {recordTitle({ frontmatter: row.frontmatter, name: row.name })}
-                </button>
-              </th>
-              {shown.columns.map((column) => <Cell
-                key={column.key}
-                row={row}
-                column={column}
-                info={info(row, column.key)}
-                words={words}
-                editable={editable && column.field && row.revision !== undefined}
-                onChange={(value) => save(row, column.key, value)}
-              />)}
-            </tr>)}
-          </tbody>
+          {body}
         </table>
       </div>}
     <footer className="view-records-foot">
@@ -177,20 +186,18 @@ const INLINE = new Set<PropertyKind>(["choice", "boolean", "date", "datetime", "
  * A value on one line. A field the connection may change holds the property list's own control,
  * which reads as text until it is used.
  */
-function Cell({ row, column, info, words, editable, onChange }: {
-  readonly row: Row;
-  readonly column: Column;
+function EditableCell({ value, label, info, words, onChange }: {
+  readonly value: unknown;
+  readonly label: string;
   readonly info: PropertyInfo | undefined;
   readonly words: { readonly yes: string; readonly no: string };
-  readonly editable: boolean;
   readonly onChange: (value: unknown) => void;
 }): JSX.Element {
-  const value = row.cells[column.key];
   const kind = propertyKind(value, info);
-  if (!editable || !INLINE.has(kind)) return <td>{line(value, words)}</td>;
+  if (!INLINE.has(kind)) return <td>{line(value, words)}</td>;
   return <td className="view-edit-cell">
     <div className="mdbase-property-value">
-      <PropertyValue name={column.label} value={value} info={info} kind={kind} onChange={onChange} />
+      <PropertyValue name={label} value={value} info={info} kind={kind} onChange={onChange} />
     </div>
   </td>;
 }
