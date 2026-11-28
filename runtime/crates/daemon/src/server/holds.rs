@@ -5,15 +5,10 @@ use super::*;
 impl Daemon {
     /// `collection.holds`: the replica's holds, content-free.
     pub(super) async fn holds(&self, id: &str) -> Result<Value, ControlError> {
-        use mdbn_wire::Wire;
-        use mdbn_wire::client::Hold;
         let id = &self.registered_collection(id).await?;
         let rt = self.runtime_of(id).await?;
         let result = host_call(&rt, "list_holds", mdbn_wire::cbor::Cbor::Null).await?;
-        let holds: Vec<Hold> = Wire::from_cbor(&result)
-            .map_err(|_| ControlError::internal("the replica's holds do not decode"))?;
-        let out: Vec<_> = holds.iter().map(hold_summary).collect();
-        Ok(json!(out))
+        holds_json(&result)
     }
 
     /// `collection.conflicts`: the replica's unresolved conflicts, content-free.
@@ -283,8 +278,21 @@ impl Daemon {
     }
 }
 
+/// Decode with the replica schema, retaining only the control projection of each row.
+fn holds_json(result: &mdbn_wire::cbor::Cbor) -> Result<Value, ControlError> {
+    use mdbn_wire::{Wire, client::Hold, schema::array};
+    let bad = |_| ControlError::internal("the replica's holds do not decode");
+    let rows = array(result, "array").map_err(bad)?;
+    let mut summaries = Vec::with_capacity(rows.len());
+    for row in rows {
+        let hold = Hold::from_cbor(row).map_err(bad)?;
+        summaries.push(json!(hold_summary(hold)));
+    }
+    Ok(Value::Array(summaries))
+}
+
 /// A content-free projection of one hold.
-pub(super) fn hold_summary(h: &mdbn_wire::client::Hold) -> HoldSummary {
+pub(super) fn hold_summary(h: mdbn_wire::client::Hold) -> HoldSummary {
     use mdbn_wire::client::HoldReason;
     use mdbn_wire::snapshot::TextOrBlob;
     let reason = match h.reason {
@@ -296,8 +304,8 @@ pub(super) fn hold_summary(h: &mdbn_wire::client::Hold) -> HoldSummary {
         HoldReason::SuspectWrite => "suspect_write",
     };
     HoldSummary {
-        id: secrets::uuid_string(&h.id.0),
-        path: h.path.clone(),
+        id: h.id.to_uuid_string(),
+        path: h.path,
         reason: reason.into(),
         since: h.since,
         saves: h.saves,
@@ -321,3 +329,6 @@ fn file_class(m: mdbn_wire::intent::MediaClass) -> crate::control::FileClass {
         MediaClass::Other => FileClass::Other,
     }
 }
+
+#[cfg(test)]
+mod projection_tests;
