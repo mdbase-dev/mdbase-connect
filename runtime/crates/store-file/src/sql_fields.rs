@@ -242,7 +242,9 @@ fn put_bodies(rows: &[(&[u8], &str)], stmts: &mut Vec<Stmt>) {
             chunk.iter().map(|(id, _)| blob(id)).collect(),
         ));
     }
-    for chunk in rows.chunks(MAX_BINDINGS / 2) {
+    // FTS5 stores segment identifiers in its contentless-delete index. Keep
+    // the historical backfill statement width as relational pages grow.
+    for chunk in rows.chunks(16) {
         stmts.push(Stmt::new(
             format!(
                 "INSERT OR REPLACE INTO st_qbody(rowid,t) VALUES {}",

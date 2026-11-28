@@ -2787,7 +2787,7 @@ fn populated_v3_store_backfills_st_qmtime_and_interrupted_reopen_recovers() {
     };
 
     // 1) Seed 40 manuscripts: 20 with known mtime and 20 with unknown mtime
-    //    (exceeds BACKFILL_PAGE=16 so backfill spans multiple transactions).
+    //    (exceeds BACKFILL_PAGE=32 so backfill spans multiple transactions).
     let v4_generation = {
         let (st, _) = open_raw(None);
         let mut node = open(&svc, st);
@@ -2927,7 +2927,7 @@ fn populated_v3_store_backfills_st_qmtime_and_interrupted_reopen_recovers() {
             .clone();
         assert_eq!(
             partial_rows,
-            vec![SqlValue::Integer(16)],
+            vec![SqlValue::Integer(32)],
             "first page committed before interruption"
         );
     }

@@ -121,6 +121,7 @@ export class SqliteIndex {
       const synchronous = opts.synchronous ?? "NORMAL";
       if (synchronous !== "NORMAL" && synchronous !== "FULL") throw new IndexError("Other", "unsupported synchronous profile");
       if (opts.pragmas !== false) {
+        db.exec("PRAGMA page_size=32768");
         db.exec("PRAGMA locking_mode=EXCLUSIVE");
         db.exec("PRAGMA journal_mode=WAL");
         db.exec(`PRAGMA synchronous=${synchronous}`);
