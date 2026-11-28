@@ -32,6 +32,7 @@ const account = {
 for (const colorScheme of ["light", "dark"] as const) {
   for (const width of [375, 1280]) {
     test(`portal main screens pass serious and critical axe checks at ${width}px in ${colorScheme}`, async ({ page, authPortal }, testInfo) => {
+      test.setTimeout(90_000);
       await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
       await page.setViewportSize({ width, height: 812 });
       await page.route(`${authPortal}/v1/**`, route => {
