@@ -1,6 +1,7 @@
 import { t } from "@lingui/core/macro";
 import {
   useEffect,
+  useEffectEvent,
   useId,
   useLayoutEffect,
   useRef,
@@ -16,7 +17,12 @@ import { useOverlay } from "./overlay.js";
 import { Tooltip } from "./Tooltip.js";
 
 const FOCUSABLE =
-  'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex="0"]';
+  'a[href], button, input:not([type="hidden"]), select, textarea, [tabindex]';
+
+function canTabTo(element: HTMLElement): boolean {
+  return element.tabIndex >= 0 && !element.matches(":disabled") && !element.closest("[inert]")
+    && element.checkVisibility({ visibilityProperty: true });
+}
 
 export interface DialogProps {
   readonly open: boolean;
@@ -55,9 +61,9 @@ export function Dialog({
   const { ref, present } = useOverlay<HTMLDialogElement>(open);
   const invoker = useRef<HTMLElement | null>(null);
   const titleId = useId();
-  const returnFocus = (): void => {
+  const returnFocus = useEffectEvent((): void => {
     (returnFocusRef?.current ?? invoker.current)?.focus({ preventScroll: true });
-  };
+  });
 
   // Open: show the dialog and focus its first control. A region named by initialFocusRef may
   // render its controls late, so the dialog holds focus until one arrives.
@@ -66,23 +72,30 @@ export function Dialog({
     if (!dialog || !open || dialog.open) return;
     invoker.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     dialog.showModal();
-    const firstControl = (): HTMLElement | null =>
-      initialFocusRef
-        ? (initialFocusRef.current ?? dialog).querySelector<HTMLElement>(FOCUSABLE)
-        : dialog.querySelector<HTMLElement>("[data-autofocus]");
+    const firstControl = (): HTMLElement | undefined =>
+      initialFocusRef?.current
+        ? Array.from(initialFocusRef.current.querySelectorAll<HTMLElement>(FOCUSABLE)).find(canTabTo)
+        : undefined;
+    if (!initialFocusRef) {
+      dialog.querySelector<HTMLElement>("[data-autofocus]")?.focus({ preventScroll: true });
+      return;
+    }
     const first = firstControl();
-    if (first) first.focus({ preventScroll: true });
-    else if (initialFocusRef) dialog.focus({ preventScroll: true });
-    if (!initialFocusRef || first) return;
+    (first ?? dialog).focus({ preventScroll: true });
+    if (first) return;
     const observer = new MutationObserver(() => {
-      if (document.activeElement !== dialog) return;
+      if (document.activeElement !== dialog) {
+        observer.disconnect();
+        return;
+      }
       const control = firstControl();
       if (control) {
         control.focus({ preventScroll: true });
         observer.disconnect();
       }
     });
-    observer.observe(dialog, { childList: true, subtree: true });
+    observer.observe(dialog, { childList: true, subtree: true, attributes: true,
+      attributeFilter: ["disabled", "hidden", "inert", "tabindex", "class", "style"] });
     return () => observer.disconnect();
   }, [open, ref, initialFocusRef]);
 
@@ -109,7 +122,7 @@ export function Dialog({
     const ownedFocus = dialog.contains(document.activeElement) || document.activeElement === document.body;
     if (dialog.open) dialog.close();
     if (ownedFocus) returnFocus();
-  }, [open, ref, returnFocusRef]);
+  }, [open, ref]);
 
   // Unmounted while open (its owner went away): close and return focus all the same.
   useEffect(() => {
@@ -119,21 +132,22 @@ export function Dialog({
       dialog?.close();
       if (wasOpen) returnFocus();
     };
-  }, [present, ref, returnFocusRef]);
+  }, [present, ref]);
 
   if (!present) return null;
 
   const onKeyDown = (event: KeyboardEvent<HTMLDialogElement>): void => {
     // An exiting dialog no longer owns the keyboard, so app shortcuts still work.
-    if (open) event.stopPropagation();
+    if (!open) return;
+    event.stopPropagation();
+    if (event.defaultPrevented) return;
     if (event.key === "Escape") {
       event.preventDefault();
       if (!closeDisabled) onClose();
     }
     // While closing is disabled, Tab cycles through the controls that are still enabled.
     if (event.key === "Tab" && closeDisabled) {
-      const controls = [...event.currentTarget.querySelectorAll<HTMLElement>(`${FOCUSABLE}, a[href]`)]
-        .filter((control) => control.getClientRects().length > 0);
+      const controls = [...event.currentTarget.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(canTabTo);
       const current = controls.indexOf(document.activeElement as HTMLElement);
       const step = event.shiftKey ? -1 : 1;
       const next =

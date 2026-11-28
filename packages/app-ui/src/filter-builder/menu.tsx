@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, type JSX, type ReactNode, type RefObject } from "react";
+import { useId, type JSX, type ReactNode, type RefObject } from "react";
 
 import { Glyph } from "../glyphs.js";
 import { Menu } from "../Menu.js";
@@ -16,14 +16,10 @@ export function FilterMenu({ open, anchor, label, items, onClose }: {
   anchor: RefObject<HTMLElement | null>;
   label: string;
   items: FilterMenuItem[];
-  /** `refocus` is true after Escape: the anchor takes the focus back. */
+  /** `refocus` is true when keyboard dismissal returns focus to the anchor. */
   onClose: (refocus: boolean) => void;
 }): JSX.Element {
   const id = useId();
-  // The shared menu opens on its first row; a single choice opens on the row that is chosen.
-  useLayoutEffect(() => {
-    if (open) document.getElementById(id)?.querySelector<HTMLElement>('[role="menuitemradio"][aria-checked="true"]')?.focus({ preventScroll: true });
-  }, [open, id]);
   return (
     <Menu open={open} id={id} label={label} className="mdbase-menu mdbase-filter-menu" triggerRef={anchor} align="start"
       onClose={(refocus) => { if (refocus) anchor.current?.focus({ preventScroll: true }); onClose(refocus); }}>
