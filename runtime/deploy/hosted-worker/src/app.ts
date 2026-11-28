@@ -45,9 +45,11 @@ export function parsePrologue(p: Uint8Array, collection: string, device: string)
   return uuidString(grant);
 }
 
+const EMPTY = new Uint8Array(0);
+
 /** Reassembles `u32be(length) ‖ frame` records from transport plaintexts. */
 export class FrameReader {
-  private buf = new Uint8Array(0);
+  private buf: Uint8Array = EMPTY;
 
   /** Bytes held for an incomplete frame. */
   get buffered(): number {
@@ -57,33 +59,40 @@ export class FrameReader {
   /** Wipe and drop anything held (session end). */
   wipe(): void {
     this.buf.fill(0);
-    this.buf = new Uint8Array(0);
+    this.buf = EMPTY;
   }
 
   /** Complete frames, or null when a frame is too large (close the session). Every
    * intermediate copy is wiped, including on refusal. */
   push(bytes: Uint8Array): Uint8Array[] | null {
-    const all = new Uint8Array(this.buf.length + bytes.length);
+    // Parse aligned transport messages in place. The caller owns (and wipes)
+    // bytes, so only an incomplete prefix requires a joined scratch buffer.
+    const joined = this.buf.length ? new Uint8Array(this.buf.length + bytes.length) : null;
+    // A plain view keeps slice() an owning copy for Uint8Array subclasses too.
+    const all = joined ?? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const out: Uint8Array[] = [];
     let ok = false;
     try {
-      all.set(this.buf, 0);
-      all.set(bytes, this.buf.length);
-      this.buf.fill(0);
+      if (joined) {
+        joined.set(this.buf);
+        joined.set(bytes, this.buf.length);
+        this.wipe();
+      }
+      const view = new DataView(all.buffer, all.byteOffset, all.byteLength);
       let off = 0;
       while (all.length - off >= 4) {
-        const n = new DataView(all.buffer, all.byteOffset + off, 4).getUint32(0);
+        const n = view.getUint32(off);
         if (n > MAX_APP_FRAME) return null;
         if (all.length - off - 4 < n) break;
         out.push(all.slice(off + 4, off + 4 + n));
         off += 4 + n;
       }
-      this.buf = all.slice(off);
-      if (this.buf.length > MAX_APP_FRAME + 4) return null;
+      // A tail is either a partial header or a partial validated frame.
+      this.buf = off === all.length ? EMPTY : all.slice(off);
       ok = true;
       return out;
     } finally {
-      all.fill(0);
+      joined?.fill(0);
       if (!ok) {
         for (const f of out) f.fill(0);
         this.wipe();
