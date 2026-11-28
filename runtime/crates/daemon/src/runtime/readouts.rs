@@ -73,36 +73,6 @@ pub(super) fn inventory(rep: &Replica<Store>) -> Option<Inventory> {
 pub(super) fn confirmed_digest(rep: &Replica<Store>) -> Option<(u64, [u8; 32])> {
     confirmed_store_digest(rep.store())
 }
-pub(super) fn confirmed_store_digest(
-    store: &impl mdbn_replica::store::Store,
-) -> Option<(u64, [u8; 32])> {
-    use mdbn_replica::store::Page;
-    // Store::records promises ID order. Stream the SAME existing tuple byte
-    // contract in bounded pages, never collect the whole corpus or hash buffer.
-    let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
-    let mut after = None;
-    let mut count = 0u64;
-    loop {
-        let rows = store.records(Page { after, limit: 1024 }).ok()?;
-        if rows.is_empty() {
-            break;
-        }
-        for r in rows {
-            if after.is_some_and(|id| id >= r.id) {
-                return None;
-            }
-            hash.update(&r.id.0);
-            hash.update(&(r.path.len() as u64).to_be_bytes());
-            hash.update(r.path.as_bytes());
-            hash.update(&r.revision.0);
-            hash.update(&r.modified_seq.to_be_bytes());
-            after = Some(r.id);
-            count = count.checked_add(1)?;
-        }
-    }
-    Some((count, hash.finish().as_ref().try_into().ok()?))
-}
-
 /// No remote incident details are included in control telemetry.
 pub(super) fn sync_counters(
     status: &mdbn_wire::client::SyncStatus,

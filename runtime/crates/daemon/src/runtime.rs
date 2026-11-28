@@ -57,6 +57,7 @@ mod open;
 mod readouts;
 mod types;
 
+use crate::keyring_store::confirmed_store_digest;
 use event_loop::*;
 use log_delivery::*;
 use notices::*;

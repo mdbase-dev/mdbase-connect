@@ -17,6 +17,26 @@ fn request() -> Request {
     }
 }
 #[test]
+fn retiring_a_request_clears_its_notice_before_reconciliation_finishes() {
+    let dir = TestDir::new("mode-retirement");
+    let op = request();
+    let driver = ModeDriver::default();
+    driver.set(&op.collection, Slot::due(op.request.clone()));
+
+    let journal = dir.path().join(FILE);
+    std::fs::create_dir(&journal).unwrap();
+    assert!(driver.retire_request(&op.collection, dir.path()).is_err());
+    assert_eq!(driver.notices(&op.collection), vec![in_progress_notice()]);
+
+    std::fs::remove_dir(&journal).unwrap();
+    op.save(dir.path()).unwrap();
+    driver.retire_request(&op.collection, dir.path()).unwrap();
+    assert!(!journal.exists());
+    assert!(driver.notices(&op.collection).is_empty());
+    assert!(driver.slot(&op.collection).is_some());
+}
+
+#[test]
 fn corrupt_or_unbound_journals_fail_closed_and_are_retained() {
     let disk = TestDir::new("mode-journal");
     for field in [
@@ -1204,12 +1224,13 @@ mod driver {
                 collection: f.id(),
                 target_mode: Some("cloud_copy".into()),
                 cancel: false,
-                include_local: false,
+                include_local: true,
             })
             .await
             .unwrap();
         assert_eq!(second["request_id"], first["request_id"]);
         assert_eq!(second["retry_scheduled"], true);
+        assert_eq!(second["local"]["code"], "mode_switch_in_progress");
         assert_eq!(f.asked.0.load(Ordering::SeqCst), 1);
 
         // Wait for the background driver to finish through both 503 not_ready retries.
@@ -1226,9 +1247,10 @@ mod driver {
         }
 
         let statuses = f.daemon.collection_statuses().await;
-        assert_eq!(statuses[0].mode, SyncMode::Synced);
+        let status = statuses.iter().find(|status| status.id == f.id()).unwrap();
+        assert_eq!(status.mode, SyncMode::Synced);
         assert!(
-            !statuses[0]
+            !status
                 .notices
                 .iter()
                 .any(|n| n.code.starts_with("mode_switch_"))

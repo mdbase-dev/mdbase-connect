@@ -296,7 +296,7 @@ pub(super) fn run(
                     .ok()
                     .filter(|h| h.seq == status.confirmed_through)
                     .map(|h| crate::secrets::hex(&h.chain.0));
-                let records = confirmed_digest(&rep);
+                let records = rep.store().telemetry_record_digest();
                 let mut counters = sync_counters(&status, rep.caught_up(), head_digest, records);
                 counters.pending += ingest.len() as u64 + rep.pending_file_transfers();
                 counters.unsupported_entries = rep.store().inner().stats.unsupported_entries;

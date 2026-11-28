@@ -23,6 +23,7 @@
 //! is missing fails closed. An index already holding a plaintext keyring row is
 //! refused at open. Local-only collections pass through.
 
+use std::cell::Cell;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -56,6 +57,7 @@ fn internal(key: &str) -> bool {
 /// A store whose `replica.keyring` lives in the credential store.
 pub struct KeychainKeyring<S> {
     inner: S,
+    telemetry_record_digest: Cell<Option<(u64, [u8; 32])>>,
     /// `None`: a local-only collection (no epoch keys); everything passes through.
     secrets: Option<Arc<dyn SecretStore>>,
     collection: Uuid,
@@ -82,6 +84,7 @@ impl<S: Store> KeychainKeyring<S> {
         }
         Ok(KeychainKeyring {
             inner,
+            telemetry_record_digest: Cell::new(None),
             secrets,
             collection: *collection,
             #[cfg(test)]
@@ -161,6 +164,20 @@ impl<S: Store> KeychainKeyring<S> {
         }
     }
 
+    /// Status polling may reuse a successful read within this store lifetime.
+    /// Explicit digest requests still scan the store directly.
+    pub(crate) fn telemetry_record_digest(&self) -> Option<(u64, [u8; 32])> {
+        if self.inner.durability_deferred() {
+            return confirmed_store_digest(&self.inner);
+        }
+        if let Some(digest) = self.telemetry_record_digest.get() {
+            return Some(digest);
+        }
+        let digest = confirmed_store_digest(&self.inner);
+        self.telemetry_record_digest.set(digest);
+        digest
+    }
+
     /// The wrapped store.
     pub fn inner(&self) -> &S {
         &self.inner
@@ -168,8 +185,36 @@ impl<S: Store> KeychainKeyring<S> {
 
     /// The wrapped store, mutably (rescan requests and the like; never commits).
     pub fn inner_mut(&mut self) -> &mut S {
+        self.telemetry_record_digest.set(None);
         &mut self.inner
     }
+}
+
+pub(crate) fn confirmed_store_digest(store: &impl Store) -> Option<(u64, [u8; 32])> {
+    // Store::records promises ID order. Stream the SAME existing tuple byte
+    // contract in bounded pages, never collect the whole corpus or hash buffer.
+    let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut after = None;
+    let mut count = 0u64;
+    loop {
+        let rows = store.records(Page { after, limit: 1024 }).ok()?;
+        if rows.is_empty() {
+            break;
+        }
+        for r in rows {
+            if after.is_some_and(|id| id >= r.id) {
+                return None;
+            }
+            hash.update(&r.id.0);
+            hash.update(&(r.path.len() as u64).to_be_bytes());
+            hash.update(r.path.as_bytes());
+            hash.update(&r.revision.0);
+            hash.update(&r.modified_seq.to_be_bytes());
+            after = Some(r.id);
+            count = count.checked_add(1)?;
+        }
+    }
+    Some((count, hash.finish().as_ref().try_into().ok()?))
 }
 
 fn io(e: crate::secrets::SecretError) -> StoreError {
@@ -412,6 +457,8 @@ impl<S: Store> Store for KeychainKeyring<S> {
         }
     }
     fn commit(&mut self, mut tx: Tx) -> StoreResult<CommitReport> {
+        // Invalidate before delegating: a failed commit can have an unknown outcome.
+        self.telemetry_record_digest.set(None);
         #[cfg(test)]
         if self.unknown_commits > 0 {
             self.unknown_commits -= 1;
@@ -470,6 +517,7 @@ impl<S: Store> Store for KeychainKeyring<S> {
     // the replica's deferred windows (disk ingest, index rebuilds) did nothing
     // in the daemon. Keyring commits close any open window (see `commit`).
     fn defer_durability(&mut self, on: bool) -> StoreResult<()> {
+        self.telemetry_record_digest.set(None);
         self.inner.defer_durability(on)
     }
     fn durability_deferred(&self) -> bool {
