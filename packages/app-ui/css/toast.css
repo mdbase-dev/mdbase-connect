@@ -120,13 +120,6 @@
   }
 }
 
-@media (pointer: coarse) {
-  .mdbase-toast .mdbase-icon-button {
-    width: 40px;
-    height: 40px;
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .mdbase-toast-slot {
     transition: none;

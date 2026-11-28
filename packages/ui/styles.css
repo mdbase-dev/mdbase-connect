@@ -192,6 +192,8 @@ code,
 
 .view-tab:hover { color: var(--ink); }
 
+.view-tab:focus-visible { outline-offset: -2px; }
+
 .view-tab.active {
   color: var(--ink);
   background: var(--selected);
@@ -277,7 +279,7 @@ code,
 }
 
 .product-sidebar-count.attention {
-  color: var(--warning);
+  color: var(--color-warning-text);
 }
 
 .product-sidebar-footer {
@@ -393,8 +395,8 @@ code,
 }
 
 .mobile-navigation-button {
-  width: 34px;
-  height: 34px;
+  width: 44px;
+  height: 44px;
   display: inline-grid;
   place-items: center;
   padding: 0;
@@ -433,6 +435,8 @@ code,
     position: fixed;
     left: 0;
     width: min(248px, calc(100vw - 48px));
+    height: 100dvh;
+    overflow: auto;
     box-shadow: 16px 0 40px oklch(20% 0.012 255 / 0.12);
     transform: translateX(-102%);
     visibility: hidden;
@@ -496,6 +500,19 @@ code,
     gap: 1.35rem;
     min-height: 2.7rem;
   }
+}
+
+@media (pointer: coarse) {
+  .view-tab,
+  .product-sidebar-link,
+  .product-sidebar-utility,
+  .sidebar-search,
+  .home-collections a {
+    min-inline-size: 44px;
+    min-block-size: 44px;
+  }
+
+  .product-sidebar-nav .nav-pill { height: 44px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

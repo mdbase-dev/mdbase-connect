@@ -1,5 +1,5 @@
 import type { MdbaseApplicationConnection } from "@mdbase-dev/sdk";
-import { useId, useLayoutEffect, useRef, useState, type JSX, type ReactNode } from "react";
+import { memo, useId, useLayoutEffect, useRef, useState, type JSX, type ReactNode } from "react";
 
 import { describeError } from "@mdbase-dev/sdk/describe";
 import { OpeningScreen } from "../screens.js";
@@ -216,7 +216,8 @@ function GateBody({ ui, layout, extraActions, onDialog }: {
     case "choosing":
       return <>
         {view.notice && <NoticeBlock notice={view.notice} ui={ui} variant="inline" />}
-        {view.collections.length > 0 && <CollectionList ui={ui} onDialog={onDialog} />}
+        {view.collections.length > 0 && <CollectionList rows={view.collections} copy={copy} say={ui.say}
+          rowDetail={ui.options.rowDetail} allowDelete={ui.options.allowDelete} busy={inert} onSelect={actions.select} onDialog={onDialog} />}
         <AppSections ui={ui} onDialog={onDialog} />
         <div className="mdbase-collections-actions">
           {ui.error?.key === "account_collection_quota_exceeded" ? <NoticeBlock notice={ui.error} ui={ui} variant="inline" />
@@ -268,31 +269,39 @@ function UnsyncedPanel({ ui }: { ui: CollectionUi }): JSX.Element {
 }
 
 /** The approved collections as a labelled list: one row per collection, never mixed with actions. */
-function CollectionList({ ui, onDialog }: { ui: CollectionUi; onDialog: (dialog: NonNullable<RowDialog>) => void }): JSX.Element {
+const CollectionList = memo(function CollectionList({ rows, copy, say, rowDetail, allowDelete, busy, onSelect, onDialog }: {
+  rows: CollectionView["collections"];
+  copy: CollectionUi["copy"];
+  say: CollectionUi["say"];
+  rowDetail: CollectionUiOptions["rowDetail"];
+  allowDelete: CollectionUiOptions["allowDelete"];
+  busy: boolean;
+  onSelect: CollectionUi["actions"]["select"];
+  onDialog: (dialog: NonNullable<RowDialog>) => void;
+}): JSX.Element {
   const id = useId();
-  const { view, copy, busy, actions } = ui;
   return <section className="mdbase-collections-section" aria-labelledby={id}>
     <h2 id={id} className="mdbase-collections-section-title">{copy.yourCollections}</h2>
     <ul className="mdbase-collections-list">
-      {view.collections.map((row) => {
+      {rows.map((row) => {
         const detailId = row.statusDetail ? `${id}-${row.id}` : undefined;
         return <li key={row.id} className="mdbase-collections-item">
           <button
             type="button"
             className="mdbase-collections-row"
-            aria-disabled={!row.available || busy !== null || undefined}
+            aria-disabled={!row.available || busy || undefined}
             aria-describedby={detailId}
-            onClick={() => { if (row.available && busy === null) actions.select(row.id); }}
+            onClick={() => { if (row.available && !busy) onSelect(row.id); }}
           >
             <CollectionMark row={row} />
-            <RowCopy row={row} ui={ui} {...(detailId ? { detailId } : {})} />
+            <RowCopy row={row} copy={copy} rowDetail={rowDetail} {...(detailId ? { detailId } : {})} />
           </button>
-          <RowMore row={row} ui={ui} onDialog={onDialog} />
+          <RowMore row={row} copy={copy} say={say} allowDelete={allowDelete} onDialog={onDialog} />
         </li>;
       })}
     </ul>
   </section>;
-}
+});
 
 /** The app's own sections ("Private collections"), after the SDK's list. */
 function AppSections({ ui, onDialog }: { ui: CollectionUi; onDialog: (dialog: NonNullable<RowDialog>) => void }): JSX.Element | null {

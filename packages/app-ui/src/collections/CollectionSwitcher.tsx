@@ -66,7 +66,6 @@ export function CollectionSwitcher({ variant = "full", className, icon, open: op
   const [dialog, setDialog] = useState<RowDialog>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const anchor = anchorRef ?? trigger;
-  const panelId = useId();
   const { view, copy, say, busy } = ui;
   const app = ui.appOpen?.item ?? null;
   const current = app ? null : view.current;
@@ -87,7 +86,6 @@ export function CollectionSwitcher({ variant = "full", className, icon, open: op
       className="mdbase-collections-trigger"
       aria-haspopup="dialog"
       aria-expanded={open}
-      aria-controls={open ? panelId : undefined}
       aria-label={variant === "icon" ? currentName ? say("switchCollection", { collection: currentName }) : copy.switchCollectionNone : undefined}
       title={name}
       onClick={() => setOpen(!open)}
@@ -160,7 +158,7 @@ export function SwitcherContent({ ui, onDone, onDialog, signedOutExtra }: {
         : view.current
           ? <span className="mdbase-collections-switcher-current">
             <strong>{view.current.name}</strong>
-            {view.current.private && <PrivateMark ui={ui} />}
+            {view.current.private && <PrivateMark copy={copy} />}
             <span className="mdbase-collections-chip">{view.current.roleLabel}</span>
             {view.current.status && <span className="mdbase-collections-row-meta">{view.current.status}</span>}
           </span>
@@ -182,7 +180,7 @@ export function SwitcherContent({ ui, onDone, onDialog, signedOutExtra }: {
       }}
     />}
     <div ref={lists} className="mdbase-collections-switcher-lists" onKeyDown={moveAmongRadios}>
-      {view.collections.length > 0 && <>
+      {rows.length > 0 && <>
         <span id={listLabel} className="mdbase-collections-visually-hidden">{copy.yourCollections}</span>
         <div role="radiogroup" aria-labelledby={listLabel} className="mdbase-collections-switcher-list">
           {rows.map((row) => {
@@ -194,7 +192,7 @@ export function SwitcherContent({ ui, onDone, onDialog, signedOutExtra }: {
                 role="radio"
                 aria-checked={checked}
                 data-autofocus={sdkKey(row) === rovingId || undefined}
-                aria-disabled={!row.available || undefined}
+                aria-disabled={!row.available || busy !== null || undefined}
                 aria-describedby={detailId}
                 tabIndex={sdkKey(row) === rovingId ? 0 : -1}
                 className="mdbase-collections-row"
@@ -206,10 +204,10 @@ export function SwitcherContent({ ui, onDone, onDialog, signedOutExtra }: {
                 }}
               >
                 <CollectionMark row={row} />
-                <RowCopy row={row} ui={ui} current={checked} {...(detailId ? { detailId } : {})} />
+                <RowCopy row={row} copy={copy} rowDetail={ui.options.rowDetail} current={checked} {...(detailId ? { detailId } : {})} />
                 {checked && <CheckGlyph />}
               </button>
-              <RowMore row={row} ui={ui} onDialog={onDialog} tabbable={sdkKey(row) === rovingId} />
+              <RowMore row={row} copy={copy} say={say} allowDelete={ui.options.allowDelete} onDialog={onDialog} tabbable={sdkKey(row) === rovingId} />
             </div>;
           })}
         </div>
@@ -256,7 +254,7 @@ function SwitcherSection({ ui, section, matches, focused, onFocusItem, onDone, o
             role="radio"
             aria-checked={item.current === true}
             data-autofocus={key(item.id) === roving || undefined}
-            aria-disabled={item.disabled || undefined}
+            aria-disabled={item.disabled || ui.busy !== null || undefined}
             tabIndex={key(item.id) === roving ? 0 : -1}
             className="mdbase-collections-row"
             onFocus={() => onFocusItem(key(item.id))}
@@ -278,13 +276,17 @@ function SwitcherSection({ ui, section, matches, focused, onFocusItem, onDone, o
 
 /** Arrow keys within the focused row's radio group; Right and Left between a row and its menu button. */
 function moveAmongRadios(event: KeyboardEvent<HTMLDivElement>): void {
+  if (event.defaultPrevented) return;
   const target = event.target as HTMLElement;
-  if (event.key === "ArrowRight" && target.getAttribute("role") === "radio") {
+  const radio = target.getAttribute("role") === "radio";
+  const moreButton = target.classList.contains("mdbase-collections-more");
+  if (!radio && !moreButton) return;
+  if (event.key === "ArrowRight" && radio) {
     const more = target.parentElement?.querySelector<HTMLElement>(".mdbase-collections-more");
     if (more) { more.focus(); event.preventDefault(); }
     return;
   }
-  if (event.key === "ArrowLeft" && target.classList.contains("mdbase-collections-more")) {
+  if (event.key === "ArrowLeft" && moreButton) {
     target.parentElement?.querySelector<HTMLElement>('[role="radio"]')?.focus();
     event.preventDefault();
     return;

@@ -20,7 +20,7 @@ export function ConfirmAction({ label, question, consequence, confirmLabel, pend
   const [typed, setTyped] = useState("");
   const [failed, setFailed] = useState(false);
   return <>
-    <button className={className} disabled={busy} onClick={() => { setTyped(""); setFailed(false); setOpen(true); }}>{label}</button>
+    <button type="button" className={className} disabled={busy} onClick={() => { setTyped(""); setFailed(false); setOpen(true); }}>{label}</button>
     <ConfirmDialog open={open} title={question} consequence={consequence} confirmLabel={confirmLabel}
       pendingLabel={pendingLabel ?? `${confirmLabel}…`} busy={busy} disabled={confirmName !== undefined && typed !== confirmName}
       onClose={() => setOpen(false)} onConfirm={async () => { setFailed(false); if (await onConfirm() !== false) setOpen(false); else setFailed(true); }}>

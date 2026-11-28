@@ -40,6 +40,11 @@
   color: var(--color-text-muted);
 }
 
+.mdbase-command-search:has(input:focus-visible) {
+  outline: var(--focus-ring);
+  outline-offset: -2px;
+}
+
 .mdbase-command-results {
   min-height: 0;
   height: 380px;
@@ -82,6 +87,7 @@
 .mdbase-command-results > button[aria-selected="true"] {
   color: var(--color-text);
   background: color-mix(in oklab, var(--color-text) 12%, var(--color-surface-overlay));
+  box-shadow: inset 0 0 0 1px var(--color-accent);
 }
 
 @media (forced-colors: active) {
@@ -180,6 +186,9 @@
 .mdbase-command-icon svg { width: 18px; height: 18px; }
 
 @media (pointer: coarse) {
+  .mdbase-command-search input,
+  .mdbase-command-results > button { min-block-size: 44px; }
+
   .mdbase-command-results kbd,
   .mdbase-command-footer,
   .mdbase-command-alternate { display: none; }

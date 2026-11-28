@@ -90,7 +90,7 @@
   min-width: 0;
   max-width: 100%;
   min-height: var(--control-height);
-  border: 1px solid var(--color-border-strong);
+  border: 1px solid var(--color-control-border);
   border-radius: var(--control-radius);
   outline: 0;
   color: var(--color-text);
@@ -115,6 +115,7 @@ textarea.mdbase-field {
 
 .mdbase-field::placeholder {
   color: var(--color-placeholder);
+  opacity: 1;
 }
 
 .mdbase-field:hover:not(:disabled),
@@ -408,6 +409,11 @@ textarea.mdbase-field {
   font-weight: var(--font-weight-semibold);
 }
 
+.mdbase-quick-create-name:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-offset);
+}
+
 .mdbase-quick-create-fields {
   padding-inline: var(--space-3);
   border-top: 1px solid var(--color-border);
@@ -509,9 +515,13 @@ textarea.mdbase-field {
 /* Pointer and keyboard share one highlight; hovering moves focus, so only one row is ever marked. */
 .mdbase-menu-item:hover:not(:disabled, [aria-disabled="true"]),
 .mdbase-menu .mdbase-menu-item:focus-visible {
-  outline: 0;
   color: var(--color-text);
   background: var(--color-accent-soft);
+}
+
+.mdbase-menu .mdbase-menu-item:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: -2px;
 }
 
 .mdbase-menu-item:disabled {
@@ -596,6 +606,10 @@ textarea.mdbase-field {
 .mdbase-menu-copy small {
   color: var(--color-text-muted);
   font-size: var(--font-size-caption);
+}
+
+.mdbase-menu-item:is(:hover, :focus-visible) .mdbase-menu-copy small {
+  color: var(--color-text-soft);
 }
 
 .mdbase-menu-divider {
@@ -822,7 +836,7 @@ textarea.mdbase-field {
   justify-content: center;
   gap: 6px;
   padding: 0 10px;
-  border: 1px solid var(--color-border-strong);
+  border: 1px solid var(--color-control-border);
   border-radius: var(--control-radius);
   color: var(--color-text);
   background: var(--color-canvas);
@@ -993,7 +1007,7 @@ textarea.mdbase-field {
   display: inline-flex;
   align-items: center;
   padding: 2px;
-  border: 1px solid var(--color-border-strong);
+  border: 1px solid var(--color-control-border);
   border-radius: calc(var(--switch-height) / 2);
   background: var(--color-surface-subtle);
   cursor: pointer;
@@ -1084,7 +1098,7 @@ textarea.mdbase-field {
   position: absolute;
   top: var(--segmented-inset);
   bottom: var(--segmented-inset);
-  border: 1px solid var(--color-border-strong);
+  border: 1px solid var(--color-control-border);
   /* Track radius less its padding, so the corners stay concentric. */
   border-radius: calc(var(--control-radius) - var(--segmented-inset));
   /* Raised reads as lighter than the track in both themes. */
@@ -1168,7 +1182,7 @@ textarea.mdbase-field {
   place-items: center;
   margin: 0;
   padding: 0;
-  border: 1px solid var(--color-border-strong);
+  border: 1px solid var(--color-control-border);
   border-radius: var(--radius-sm);
   background: var(--color-surface);
   color: var(--color-on-accent);
@@ -1416,13 +1430,22 @@ textarea.mdbase-field {
 }
 
 @media (pointer: coarse) {
-  /* A fingertip target. An app that sets its own density keeps it. */
   :root {
-    --control-height: 40px;
+    --control-height: 44px;
   }
 
-  .mdbase-select-option {
-    min-height: 40px;
+  .mdbase-button,
+  .mdbase-icon-button,
+  .mdbase-app-switcher,
+  .mdbase-field,
+  .mdbase-quick-create-name,
+  .mdbase-select,
+  .mdbase-select.is-compact,
+  .mdbase-select-option,
+  .mdbase-segmented-option,
+  .mdbase-link-option {
+    min-inline-size: 44px;
+    min-block-size: 44px;
   }
 
   .mdbase-menu-item {
