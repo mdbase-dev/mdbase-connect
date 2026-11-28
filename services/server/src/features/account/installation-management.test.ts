@@ -80,6 +80,11 @@ it("lists real installation consent as app access and preserves unknown/legacy c
     for (const hash of secretHashes) expect(response.body).not.toContain(hash);
     expect(response.body).not.toContain("sign_pk");
     expect(response.body).not.toContain("token_hash");
+    await db.query("UPDATE connectors SET revoked_at=now() WHERE id=$1", [legacy.id]);
+    const afterRevocation = await app.inject({ url: "/v1/me", headers: { cookie } });
+    expect(afterRevocation.statusCode).toBe(200);
+    expect(afterRevocation.json().connectors.map((row: { id: string }) => row.id).sort())
+      .toEqual([mobile.id, unknown.id].sort());
     expect((await db.query("SELECT id FROM next_policy_outbox")).rows).toEqual([]);
     const globalPath = `/v1/account/installations/${empty.id}`;
     expect((await app.inject({ method: "DELETE", url: globalPath })).statusCode).toBe(401);
