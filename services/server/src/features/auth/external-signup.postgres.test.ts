@@ -46,6 +46,15 @@ describePostgres("external signup PostgreSQL transactions", () => {
     await admin?.end();
   }, 60_000);
 
+  it("prunes expired sessions across accounts during external sign-in", async () => {
+    const { userId, token } = await createExternalSession(db, identity());
+    await db.query(`INSERT INTO sessions(id,user_id,token_hash,expires_at)
+      VALUES(gen_random_uuid(),$1,'expired-session',now())`, [userId]);
+    await createExternalSession(db, identity());
+    const sessions = await db.query("SELECT token_hash FROM sessions WHERE user_id = $1", [userId]);
+    expect(sessions.rows).toEqual([{ token_hash: tokenHash(token) }]);
+  });
+
   it("does not reopen an account through a previously disconnected provider subject", async () => {
     const person = { ...identity(), email: null, emailVerified: false };
     const first = await createExternalSession(db, person);

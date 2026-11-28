@@ -797,12 +797,7 @@ impl Txn for DoTxn<'_> {
                                 ],
                             )?;
                         }
-                        for a in &i.refs {
-                            x(
-                                "INSERT OR IGNORE INTO object_refs (address, holder_kind, holder) VALUES (?, 0, ?)",
-                                vec![blob(&a.0), int(i.seq as i64)],
-                            )?;
-                        }
+                        insert_refs(&x, 0, i.seq, &i.refs)?;
                     }
                     Write::PutObject(o) => x(
                         "INSERT INTO objects (address, kind, size, checksum, committed, created_at)
@@ -832,12 +827,7 @@ impl Txn for DoTxn<'_> {
                                 int(s.endorsed as i64),
                             ],
                         )?;
-                        for a in &s.refs {
-                            x(
-                                "INSERT OR IGNORE INTO object_refs (address, holder_kind, holder) VALUES (?, 1, ?)",
-                                vec![blob(&a.0), int(s.seq as i64)],
-                            )?;
-                        }
+                        insert_refs(&x, 1, s.seq, &s.refs)?;
                     }
                     Write::EndorseSnapshot(seq) => x(
                         "UPDATE snapshots SET endorsed = 1 WHERE seq = ?",
@@ -870,6 +860,27 @@ impl Txn for DoTxn<'_> {
             Ok(())
         })
     }
+}
+
+fn insert_refs(
+    exec: &impl Fn(&str, Vec<JsValue>) -> std::result::Result<(), JsValue>,
+    kind: i64,
+    holder: u64,
+    addresses: &[B32],
+) -> std::result::Result<(), JsValue> {
+    // SQLite on DOs accepts 100 bindings. Every row shares the first two.
+    for chunk in addresses.chunks(98) {
+        let values = vec!["(?1, ?2, ?)"; chunk.len()].join(", ");
+        let query = format!(
+            "INSERT OR IGNORE INTO object_refs (holder_kind, holder, address) VALUES {values}"
+        );
+        let bindings = [int(kind), int(holder as i64)]
+            .into_iter()
+            .chain(chunk.iter().map(|address| blob(&address.0)))
+            .collect();
+        exec(&query, bindings)?;
+    }
+    Ok(())
 }
 
 fn acl(
