@@ -413,6 +413,12 @@ section:has(> .connect-row:nth-child(8)) > .connect-row {
   border-radius: var(--radius-sm);
   transition: background var(--motion-quick) var(--ease-standard);
 }
+/* Keep off-screen links and menus in the DOM for browser find and keyboard navigation. */
+.connect-collections-list.is-large > .connect-collection-row:not(:focus-within) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 0px;
+  overflow-clip-margin: 6px;
+}
 .connect-collection-row:has(.connect-collection-link) { cursor: pointer; }
 .connect-collection-row:hover { background: var(--hover); transition-duration: 0s; }
 .connect-location-glyph { display: flex; color: var(--muted); }

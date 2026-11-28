@@ -189,3 +189,41 @@ export const scenarios = definitions.map(([name, path, ready, count, change]) =>
   change?.(initial);
   return { name, path, ready, state: initial };
 });
+
+const performanceSizes = [[12, 4, 3], [250, 60, 25], [1000, 60, 25]];
+export const performanceScenarios = performanceSizes.map(([count, installations, computers]) => {
+  const initial = state(count - 2);
+  const data = initial.overview;
+  data.connectors = Array.from({ length: computers }, (_, index) => ({
+    ...data.connectors[index % data.connectors.length], id: `computer-${index}`, name: `Research computer rig-${index + 1}`
+  }));
+  data.collections.forEach((collection, index) => {
+    const connector = data.connectors[index % computers];
+    collection.connector_id = connector.id;
+    collection.connector_name = connector.name;
+  });
+  const collections = [...data.collections, ...data.hosted_collections];
+  const firstGrantByCollection = new Map();
+  for (const grant of data.grants) {
+    if (!firstGrantByCollection.has(grant.collection_id)) firstGrantByCollection.set(grant.collection_id, grant);
+  }
+  data.installation_access = Array.from({ length: installations }, (_, index) => {
+    const collection = collections[(index * 17) % count];
+    const grant = firstGrantByCollection.get(collection.id);
+    return {
+      application_id: grant.application_id, application_family_id: grant.application_family_id,
+      application_name: grant.application_name, application_origin: grant.application_origin,
+      icon: null, device_kind: "app-runtime", created_at: clock, connector_id: `app-device-${index}`,
+      installation_id: `installation-${index}`, create_collections: false,
+      collection_id: collection.id, collection_name: collection.display_name, sync: "cloud_copy",
+      available: true, role: "owner", approved_optional_file_actions: []
+    };
+  });
+  data.pending_authorizations = [];
+  initial.account = account(data);
+  return { name: `performance-${count}`, path: "/collections", ready: "Collections", state: initial };
+});
+
+export function reviewScenario(name) {
+  return scenarios.find(scenario => scenario.name === name) ?? performanceScenarios.find(scenario => scenario.name === name);
+}
