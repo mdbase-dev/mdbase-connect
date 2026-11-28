@@ -1,10 +1,9 @@
 // Linux and Node 24, after npm ci. Run: node bench/nonce-pruning.mjs <base-commit>
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { once } from "node:events";
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
-import WebSocket from "ws";
+import { arms, cpuMs, heapBytes, inspector, report, workerPid } from "./workerd-sampling.mjs";
 
 const base = process.argv[2];
 assert.ok(base, "pass a base commit");
@@ -118,56 +117,6 @@ const mf = new Miniflare(convertV4MiniflareOptions({
     } };`,
 }));
 
-function workerPid() {
-  const children = readFileSync(`/proc/self/task/${process.pid}/children`, "utf8").trim().split(/\s+/);
-  const workers = children.filter(pid => readFileSync(`/proc/${pid}/comm`, "utf8").trim() === "workerd");
-  assert.equal(workers.length, 1);
-  return workers[0];
-}
-
-function cpuMs(pid) {
-  let ns = 0;
-  for (const tid of readdirSync(`/proc/${pid}/task`)) {
-    try {
-      ns += Number(readFileSync(`/proc/${pid}/task/${tid}/schedstat`, "utf8").split(" ")[0]);
-    } catch (error) {
-      if (error.code !== "ENOENT") throw error;
-    }
-  }
-  return ns / 1e6;
-}
-
-async function inspector() {
-  const url = await mf.getInspectorURL();
-  url.protocol = "http:";
-  const targets = await (await fetch(new URL("/json/list", url))).json();
-  const socket = new WebSocket(targets.find(t => t.id === `core:user:${name}`).webSocketDebuggerUrl);
-  await once(socket, "open");
-  let id = 0;
-  return {
-    async command(method, params = {}) {
-      socket.send(JSON.stringify({ id: ++id, method, params }));
-      for (;;) {
-        const [message] = await once(socket, "message");
-        const response = JSON.parse(message);
-        if (response.id !== id) continue;
-        assert.ok(!response.error, JSON.stringify(response.error));
-        return response.result;
-      }
-    },
-    close() { socket.terminate(); },
-  };
-}
-
-const quantile = (values, q) => [...values].sort((a, b) => a - b)[Math.ceil(values.length * q) - 1];
-const report = (n, arm, runs) => {
-  const summary = Object.fromEntries(Object.keys(runs[0]).map(key => [key,
-    [quantile(runs.map(run => run[key]), 0.5), quantile(runs.map(run => run[key]), 0.95)]]));
-  console.log(JSON.stringify({ n, arm, pairs: runs.length, ...summary }));
-};
-const heapBytes = node => node.selfSize + node.children.reduce((sum, child) => sum + heapBytes(child), 0);
-const arms = pair => pair % 2 ? ["patch", "base"] : ["base", "patch"];
-
 try {
   console.log(JSON.stringify({ base: git("rev-parse", base).trim(), head, node: process.version }));
   const probe = async (pathname, n, arm, repeats = 0, verify = false) => {
@@ -196,7 +145,7 @@ try {
   assert.deepEqual(control.patch, control.base);
 
   const pid = workerPid();
-  const cdp = await inspector();
+  const cdp = await inspector(mf, name);
   try {
     for (const [n, repeats] of [[1, 2048], [8, 2048], [10_000, 96], [25_000, 96]]) {
       for (const arm of arms(0)) assert.deepEqual(await probe("seed", n, arm), { rows: n });
