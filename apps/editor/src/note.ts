@@ -347,28 +347,35 @@ export interface NoteHeading {
   line: number;
 }
 
+// Match ordinary heading text from its last non-delimiter. The shortest
+// match still handles empty labels and multiple trailing hash groups.
+const outlineMarker = /^\s{0,3}(?:(#{1,6})\s+(.*[^\s#]|.+?)\s*#*\s*|(`{3,}|~{3,}).*)$/;
+// A closing fence accepts whitespace after its marker, but the suffix must
+// stay on one line, as with the opening fence's dot pattern.
+const backtickFenceEnd = /^\s{0,3}`{3,}[^\S\r\n\u2028\u2029]*$/;
+const tildeFenceEnd = /^\s{0,3}~{3,}[^\S\r\n\u2028\u2029]*$/;
+
 export function noteHeadings(body: string): NoteHeading[] {
   const headings: NoteHeading[] = [];
-  let fenceMarker: string | undefined;
-  const lines = body.split(/\r?\n/);
+  let fenceEnd: RegExp | undefined;
+  const lines = body.includes("\r\n") ? body.split(/\r?\n/) : body.split("\n");
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index];
-    const fence = line.match(/^\s{0,3}(`{3,}|~{3,})(.*)$/);
-    if (fence) {
-      const marker = fence[1][0];
-      if (!fenceMarker) fenceMarker = marker;
-      else if (marker === fenceMarker && !fence[2].trim()) fenceMarker = undefined;
+    if (!line) continue;
+    if (fenceEnd) {
+      if (fenceEnd.test(line)) fenceEnd = undefined;
       continue;
     }
-    if (fenceMarker) continue;
-    const heading = line.match(/^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/);
-    if (heading) headings.push({ level: heading[1].length, text: cleanHeadingText(heading[2]), line: index + 1 });
+    const match = outlineMarker.exec(line);
+    if (!match) continue;
+    if (match[1]) headings.push({ level: match[1].length, text: cleanHeadingText(match[2]), line: index + 1 });
+    else fenceEnd = match[3][0] === "`" ? backtickFenceEnd : tildeFenceEnd;
   }
   return headings;
 }
 
 function cleanHeadingText(value: string): string {
-  return value.replace(/\s+#+\s*$/, "").trim();
+  return (value.includes("#") ? value.replace(/\s+#+\s*$/, "") : value).trim();
 }
 
 export function noteWordCount(body: string): number {
