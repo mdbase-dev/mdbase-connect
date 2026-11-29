@@ -1210,11 +1210,10 @@ impl<S: Store> Replica<S> {
         }
         let now = self.now();
         let mut tx = Tx::default();
-        let warnings = self.warn_oversized_file.map(|warn| {
+        let warnings = self.warn_refused_file.map(|warn| {
             let paths: Vec<_> = refused
                 .iter()
-                .filter(|file| file.problem.code == "too_large")
-                .map(|file| file.path.clone())
+                .map(|file| (file.path.clone(), file.problem.code.clone()))
                 .collect();
             (warn, paths)
         });
@@ -1277,8 +1276,8 @@ impl<S: Store> Replica<S> {
         self.store.commit(tx)?;
         self.refused = fence;
         if let Some((warn, paths)) = warnings {
-            for path in paths {
-                warn(&path);
+            for (path, code) in paths {
+                warn(&path, &code);
             }
         }
         for id in forget {

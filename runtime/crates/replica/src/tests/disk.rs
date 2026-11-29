@@ -981,7 +981,7 @@ fn a_private_disk_edit_over_the_sealed_entry_limit_keeps_its_bytes() {
     use mdbn_wire::client::{ReceiptState, SyncMode};
     use mdbn_wire::policy::CState;
 
-    static WARNINGS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    static WARNINGS: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
 
     let svc = FakeLogService::new();
     let device_id = B16([101; 16]);
@@ -1028,7 +1028,9 @@ fn a_private_disk_edit_over_the_sealed_entry_limit_keeps_its_bytes() {
         DeviceSecrets { sign_sk, kem_sk },
     )
     .unwrap();
-    replica.set_oversized_file_warning(|path| WARNINGS.lock().unwrap().push(path.into()));
+    replica.set_refused_file_warning(|path, code| {
+        WARNINGS.lock().unwrap().push((path.into(), code.into()))
+    });
     let mut log = svc.client(device_id);
     pump(&mut replica, &mut log, 100);
     assert_eq!(replica.sealer.current_epoch(), Some(1));
@@ -1078,7 +1080,10 @@ fn a_private_disk_edit_over_the_sealed_entry_limit_keeps_its_bytes() {
         .map(|(path, problem, deleted)| (path, problem.code.as_str(), deleted))
         .collect();
     assert_eq!(notices, [(path, "too_large", false)]);
-    assert_eq!(WARNINGS.lock().unwrap().as_slice(), [path]);
+    assert_eq!(
+        WARNINGS.lock().unwrap().as_slice(),
+        [(path.to_owned(), "too_large".to_owned())]
+    );
 }
 
 fn create(n: &mut Node, id: u8, path: &str, doc: &str) -> mdbn_wire::client::Receipt {
