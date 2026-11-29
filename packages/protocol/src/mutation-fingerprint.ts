@@ -8,6 +8,9 @@ export const MUTATION_FINGERPRINT_SCHEMA_VERSION = 1 as const;
 export const MUTATION_FINGERPRINT_DOMAIN = "mdbase-connect mutation fingerprint v1\0" as const;
 
 const encoder = new TextEncoder();
+const { isWellFormed } = String.prototype as String & {
+  isWellFormed?: () => boolean;
+};
 
 export function canonicalMutationInput(input: unknown): string {
   return canonicalize(input, new Set<object>());
@@ -103,17 +106,9 @@ function canonicalize(value: unknown, ancestors: Set<object>): string {
 }
 
 function assertUnicodeScalarString(value: string): void {
-  for (let index = 0; index < value.length; index += 1) {
-    const unit = value.charCodeAt(index);
-    if (unit >= 0xd800 && unit <= 0xdbff) {
-      const next = value.charCodeAt(index + 1);
-      if (!(next >= 0xdc00 && next <= 0xdfff)) {
-        throw new TypeError("Mutation input strings must not contain lone surrogates.");
-      }
-      index += 1;
-    } else if (unit >= 0xdc00 && unit <= 0xdfff) {
-      throw new TypeError("Mutation input strings must not contain lone surrogates.");
-    }
+  // Unicode mode treats a valid surrogate pair as a single code point.
+  if (isWellFormed ? !isWellFormed.call(value) : /[\uD800-\uDFFF]/u.test(value)) {
+    throw new TypeError("Mutation input strings must not contain lone surrogates.");
   }
 }
 
