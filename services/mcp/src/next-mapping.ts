@@ -61,31 +61,30 @@ export function nextQueryPlan(input: Json): NextQueryPlan {
 }
 
 function file(view: RecordView): Json {
-  const slash = view.path.lastIndexOf("/");
-  return {
+  const { path } = view;
+  const slash = path.lastIndexOf("/");
+  const result: Json = {
+    path,
+    name: path.slice(slash + 1, path.endsWith(".md") ? -3 : undefined),
+    folder: slash < 0 ? "" : path.slice(0, slash)
+  };
+  if (view.mtime !== undefined) result.mtime = new Date(view.mtime).toISOString();
+  return result;
+}
+
+/** Legacy `QueryRecord`. Insert optional members in tool-text order. */
+function queryRecord(view: RecordView, mode: FrontmatterMode): Json {
+  const row: Json = {
     path: view.path,
-    name: view.path.slice(slash + 1).replace(/\.md$/u, ""),
-    folder: slash < 0 ? "" : view.path.slice(0, slash),
-    ...(view.mtime === undefined ? {} : { mtime: new Date(view.mtime).toISOString() })
+    revision: view.revision,
+    frontmatter: mode === "effective" ? view.effective ?? view.frontmatter : view.frontmatter
   };
-}
-
-function frontmatter(view: RecordView, mode: FrontmatterMode): Json {
-  const persisted: Json = view.frontmatter;
-  const effective: Json = view.effective ?? persisted;
-  if (mode === "persisted") return { frontmatter: persisted };
-  if (mode === "effective") return { frontmatter: effective };
-  return { frontmatter: persisted, effective_frontmatter: effective };
-}
-
-/** Legacy `QueryRecord`. */
-function queryRecord(view: RecordView, mode: FrontmatterMode = "effective"): Json {
-  return {
-    path: view.path, revision: view.revision, ...frontmatter(view, mode),
-    ...(view.body === undefined ? {} : { body: view.body }),
-    types: view.types, file: file(view),
-    ...(view.values ? { values: view.values } : {})
-  };
+  if (mode === "both") row.effective_frontmatter = view.effective ?? view.frontmatter;
+  if (view.body !== undefined) row.body = view.body;
+  row.types = view.types;
+  row.file = file(view);
+  if (view.values) row.values = view.values;
+  return row;
 }
 
 /** Legacy `RecordDocument` (read, create, update, rename). */
