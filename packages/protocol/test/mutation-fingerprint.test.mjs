@@ -24,6 +24,14 @@ test("mutation fingerprint v1 matches the shared Rust and TypeScript fixtures", 
   }
 });
 
+test("canonical mutation input accepts paired surrogates and rejects lone surrogates in keys and values", () => {
+  assert.equal(canonicalMutationInput({ "🗂": "café 資料 🗂" }), '{"🗂":"café 資料 🗂"}');
+  for (const text of ["\ud800", "\udfff", "\ud800🗂", "🗂\udfff"]) {
+    assert.throws(() => canonicalMutationInput({ [text]: "value" }), /lone surrogates/u);
+    assert.throws(() => canonicalMutationInput({ key: text }), /lone surrogates/u);
+  }
+});
+
 test("mutation fingerprints reject non-I-JSON and non-mutating operations", async () => {
   const invalid = [
     { value: { item: undefined }, pattern: /unsupported undefined/u },
