@@ -2,7 +2,7 @@ import {applicationDeclaration,rebindApplicationDeclaration,type ApplicationDecl
 import {describeDiagnostic,type DescribeErrorOptions} from "../describe-error.js";
 import {currentAppOrigin,isAppOrigin,urlOrigin} from "../app-host/app-origin.js";
 import {compileApplicationManifest} from "./manifest.js";
-import {declaredReturnUrl} from "./return-url.js";
+import {declaredReturnUrl, mobileGrantReturnUrl} from "./return-url.js";
 import {resolveApplicationRegistration} from "./registration.js";
 import {applicationAssetLoader} from "./asset-loader.js";
 import {packagedApplicationAssets} from "./packaged-assets.js";
@@ -148,9 +148,9 @@ export interface MdbaseSignInOpener {
   /** Where a Private collection grant returns when its approval runs in this
    * opener's window rather than a popup of this page (a native shell's system
    * browser cannot reach the page's callback channel). Must exactly equal one
-   * of the manifest's `redirect_uris` on the homepage origin. The app's page at
+   * of the manifest's `redirect_uris` on the app origin, or an app-specific iOS callback. The app at
    * this URL hands the result back to the waiting page (for example through
-   * `returnUrl`), which passes the https URL to `deliverAppGrantCallback`.
+   * `returnUrl`), which passes the exact callback URL to `deliverAppGrantCallback`.
    * Without it, grants return to the first declared redirect on the origin. */
   readonly grantReturnUrl?:string;
 }
@@ -272,8 +272,8 @@ function signInOpener(value:MdbaseSignInOpener|undefined,declaration:Application
     if(!declaredReturnUrl(returnUrl,declaration.manifest))fail();
   }
   // The grant's redirect binds the application origin (PKCE, Native completion):
-  // only a declared URL on the app's own origin, never a private-use scheme.
-  if(grantReturnUrl!==undefined&&(!declaredReturnUrl(grantReturnUrl,declaration.manifest)||new URL(grantReturnUrl).origin!==declaration.origin))fail();
+  // iOS may deliver the declared app-specific callback through its native listener.
+  if(grantReturnUrl!==undefined&&!mobileGrantReturnUrl(grantReturnUrl,declaration.origin,declaration.manifest)&&(!declaredReturnUrl(grantReturnUrl,declaration.manifest)||new URL(grantReturnUrl).origin!==declaration.origin))fail();
   const open=value.open.bind(value),close=value.close?.bind(value);
   return Object.freeze({open,...(close?{close}:{}),...(returnUrl!==undefined?{returnUrl}:{}),...(grantReturnUrl!==undefined?{grantReturnUrl}:{})});
 }

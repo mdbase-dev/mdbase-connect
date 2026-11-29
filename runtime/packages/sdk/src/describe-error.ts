@@ -81,7 +81,7 @@ export const PROBLEM_CODES = [
   "invalid_request", "invalid_record", "not_found", "conflict", "unauthenticated", "forbidden", "collection_invalid",
   "unavailable", "rate_limited", "quota_exceeded", "too_large", "outcome_unknown", "internal",
   // Sign-in, open and sign-out.
-  "refused", "expired", "approval_window_closed", "account_confirmation_required", "recovery_required", "installation_removed", "open_failed", "device_keys_unavailable",
+  "refused", "expired", "approval_window_closed", "private_authorization_failed", "account_confirmation_required", "recovery_required", "installation_removed", "open_failed", "device_keys_unavailable",
   "busy", "open_in_another_tab", "not_authorized", "sign_out_pending_writes", "sign_out_failed",
   // Application entry.
   "application_popup_blocked", "sign_in_window", "application_not_yet_available", "application_failed",
@@ -157,6 +157,7 @@ const COPY = {
   installation_removed: ["This app's access was removed", "Sign out of this app on this device, then sign in to approve a new installation.", "none", "warning"],
   expired: ["Sign-in timed out", "The sign-in request expired. Start again to get a new one.", "sign_in", "warning"],
   approval_window_closed: ["Sign-in wasn't finished", "The mdbase window was closed before access was approved. Sign in again to continue.", "sign_in", "info"],
+  private_authorization_failed: ["Couldn't prepare Private collection access", "This app couldn't prepare its authorization request. Check for an app update and start sign-in again.", "update_app", "warning"],
   account_confirmation_required: ["Confirm your account", "Confirm which mdbase account to use, then continue.", "sign_in", "info"],
   recovery_account_mismatch: ["Use a different account", "Sign in with the account you originally used for this collection to continue.", "approve", "info", false, "Use a different account"],
   recovery_required: ["Reload required", "The app stopped to keep your data safe. Reload to continue.", "reload", "error"],

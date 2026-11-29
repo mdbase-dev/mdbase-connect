@@ -20,6 +20,8 @@ import {
   authorizationSigningMessage,
   type ApplicationAuthorizationBinding,
 } from "@mdbase-dev/connect-protocol";
+import { mobileGrantReturnUrl } from "../application/return-url.js";
+import { urlOrigin } from "../app-host/app-origin.js";
 import { selectAppEnvironment } from "../app-host/app-environment.js";
 import type { AppInstallationCollection } from "../app-host/installation-sign-in.js";
 import { applicationDeclaration, type MdbaseApplicationDeclaration } from "../application/declaration.js";
@@ -315,8 +317,12 @@ export class MdbaseAppGrants {
     this.declaration = applicationDeclaration(options.declaration);
     this.cpOrigin = selectAppEnvironment({ environment: this.declaration.environment, appOrigin: this.declaration.origin, release: appReleaseTrust() }).cpOrigin;
     try { this.redirect = new URL(options.redirectUri); } catch { throw mdbaseError("invalid_request", "redirectUri must be an absolute URL", "redirect_uri"); }
-    if (this.redirect.origin !== this.declaration.origin || this.redirect.hash) {
-      throw mdbaseError("invalid_request", "redirectUri must be on the app's origin, without a fragment", "redirect_uri");
+    const validRedirect = this.declaration.origin.startsWith("capacitor://")
+      ? mobileGrantReturnUrl(options.redirectUri, this.declaration.origin, this.declaration.manifest)
+      : this.redirect.protocol === new URL(this.declaration.origin).protocol
+        && this.redirect.origin === this.declaration.origin && !this.redirect.hash;
+    if (!validRedirect) {
+      throw mdbaseError("invalid_request", "redirectUri must be a valid callback for this app", "redirect_uri");
     }
     this.fetcher = options.fetch ?? globalThis.fetch.bind(globalThis);
     this.callbacks = options.callbacks ?? broadcastCallbacks();
@@ -496,7 +502,7 @@ export class MdbaseAppGrants {
               accountId: o.expectedAccountId, authorizationRequestId: authorizationId,
               applicationId: registration.id, declarationId: binding.application_declaration_id,
               manifestDigest: registration.manifestDigest, applicationInstallationId: binding.application_installation_id,
-              applicationOrigin: this.redirect.origin, collectionId: collection!,
+              applicationOrigin: this.declaration.origin, collectionId: collection!,
               grantSigningPublicKey: grantSigning.publicKey, clientNoisePublicKey: b64u(noise.publicKey),
             }) : undefined;
             const collectionId = await this.saveTokens(exchanged, { noise, signing: grantSigning.privateKey, collection, check });
@@ -516,7 +522,7 @@ export class MdbaseAppGrants {
       const unsubscribe = this.callbacks.subscribe((raw) => {
         let url: URL;
         try { url = new URL(raw); } catch { return; }
-        if (url.origin !== this.redirect.origin || url.pathname !== this.redirect.pathname || url.searchParams.get("state") !== state) return;
+        if (urlOrigin(url) !== urlOrigin(this.redirect) || url.username || url.password || url.hash || url.pathname !== this.redirect.pathname || url.searchParams.get("state") !== state) return;
         const error = url.searchParams.get("error");
         if (error) return finish(() => reject(mdbaseError("forbidden", "access was not approved", "authorization_denied")));
         const code = url.searchParams.get("code");

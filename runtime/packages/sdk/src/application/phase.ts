@@ -109,6 +109,7 @@ function derive(s: Snapshot, o: ApplicationPhaseOptions): MdbasePhase {
   if (sel?.state === "invalid") return { kind: "problem", collectionId: null, problem: fallback(sel.problem ?? "application_selection_invalid", cp) };
   const paired = s.signIn?.state === "paired";
   if (sel?.state === "approving" || s.status === "authorizing") {
+    if (s.problem === "private_authorization_failed") return { kind: "problem", collectionId: requested?.collectionId ?? null, problem: fallback(s.problem, cp) };
     // Signing in shows the sign-in window; a paired session is adding or approving.
     const approval = sel?.approval ?? null;
     if (!paired) return { kind: "authorizing", purpose: "sign_in", collectionId: approval?.collectionId ?? requested?.collectionId ?? null };

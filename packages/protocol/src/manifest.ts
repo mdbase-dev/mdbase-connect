@@ -370,7 +370,13 @@ function validateManifestOrigins(
         url,
         String(manifest.id)
       );
-      if (url.origin !== homepage.origin && !nativeAllowed) {
+      const mobileAllowed = !native && url.protocol === "capacitor:" && !url.username && !url.password
+        && !url.port && !url.search && !url.hash && url.href === redirect
+        && Object.values(asObject(manifest.installation_origins)).some(policy => {
+          const mobile = asObject(policy).mobile;
+          return Array.isArray(mobile) && mobile.includes(`capacitor://${url.hostname}`);
+        });
+      if (url.origin !== homepage.origin && !nativeAllowed && !mobileAllowed) {
         return [issue(
           `/redirect_uris/${index}`,
           "origin",

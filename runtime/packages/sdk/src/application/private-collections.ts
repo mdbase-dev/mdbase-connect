@@ -21,6 +21,7 @@ import type { MdbasePrivateSetup, MdbasePrivateSetupStatus } from "../app-grant/
 import type { CollectionAvailability, CollectionUnavailableReason } from "../collection-availability.js";
 import type { MdbaseClient } from "../client.js";
 import { isMdbaseError, mdbaseError, type MdbaseError } from "../errors.js";
+import { mobileGrantReturnUrl } from "./return-url.js";
 import { urlOrigin } from "../app-host/app-origin.js";
 import type { MdbaseApplicationDeclaration } from "./declaration.js";
 import type { MdbaseApplicationConnection, MdbaseApplicationReadinessSnapshot } from "./entry.js";
@@ -101,6 +102,11 @@ const problemDetailOf = (error: unknown): AppWebSignInProblemDetail | undefined 
 export function appGrantRedirectUri(declaration: MdbaseApplicationDeclaration): string {
   const declared = (declaration.manifest as { redirect_uris?: unknown } | undefined)?.redirect_uris;
   const uris = Array.isArray(declared) ? declared.filter((uri): uri is string => typeof uri === "string") : [];
+  if (declaration.origin.startsWith("capacitor://")) {
+    const callback = uris.find(uri => mobileGrantReturnUrl(uri, declaration.origin, declaration.manifest));
+    if (!callback) throw mdbaseError("invalid_request", "Declare an iOS Private collection callback in redirect_uris", "redirect_uri");
+    return callback;
+  }
   return uris.find(uri => { try { return urlOrigin(new URL(uri)) === declaration.origin; } catch { return false; } }) ?? new URL("/", declaration.origin).href;
 }
 

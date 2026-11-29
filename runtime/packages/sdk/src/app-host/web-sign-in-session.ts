@@ -615,7 +615,7 @@ export class AppWebSignInSession<Connection> {
         else if (this.flow!.view().collectionSelection?.requestId !== consent.requestId && !this.deviceAccessWithoutPick(consent.requestedPrivateDevice === true ? consent.addedCollectionIds : [])) throw failure("response");
         this.consentPending = false; this.freshApproval = true; this.closeApprovalWindow();
         await this.refreshCollections();
-      } else { await this.prepareNativeChoice(); this.resumeApprovalWindow(); this.publish({status: "authorizing", problem: null}); }
+      } else { await this.prepareNativeChoice(); this.resumeApprovalWindow(); this.publish({status: "authorizing", problem: this.nativePending?.failed ? "private_authorization_failed" : null}); }
       return;
     }
     let view: AppInstallationSignInView | null;
@@ -647,7 +647,7 @@ export class AppWebSignInSession<Connection> {
       await this.openDevice(); this.check();
       if (unfinished) this.publish({approval: Object.freeze({outcome: "closed" as const})});
       await this.refreshCollections();
-    } else this.publish({status: "authorizing", problem: null});
+    } else this.publish({status: "authorizing", problem: this.nativePending?.failed ? "private_authorization_failed" : null});
   }
   /** A receipt with no collection pick is complete only for device access:
    * Connect never names a Private device collection as the selection, so an
@@ -676,7 +676,7 @@ export class AppWebSignInSession<Connection> {
     if(!this.attested)return false;
     if(!this.approvalWindow?.nativeAuthorization || !this.installation || !this.flow!.nativeAuthorizationContext(this.installation))return true;
     const slot=this.nativePending;
-    return slot!==null && (slot.attempted || slot.failed);
+    return slot!==null && slot.attempted && !slot.failed;
   }
   /** Preparation is optional and never blocks a genuine Hosted approval. Only
    * the original lifecycle turn attaches after observing its matching context. */

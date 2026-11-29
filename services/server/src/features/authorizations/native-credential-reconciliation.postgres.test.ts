@@ -3,8 +3,7 @@ import { ensureDevelopmentEntitlement } from "../account/entitlements.js";
 import { randomBytes, randomUUID, sign } from "node:crypto";
 import pg from "pg";
 import Fastify from "fastify";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import type { HostedProviderClient } from "../hosted/hosted-provider.js";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { capabilityOperations } from "@mdbase-dev/connect-protocol";
 import { createDatabase, type DatabasePool } from "../../db.js";
 import { createTestApplicationIdentity, testApplicationAuthorization } from "../../application-authorization.test-helper.js";
@@ -95,7 +94,7 @@ suite("original native token completion (isolated PostgreSQL)", () => {
     const c = await db.connect();
     try {
       await c.query("BEGIN");
-      const result = await issueApplicationTokens(c, undefined, f.grant);
+      const result = await issueApplicationTokens(c, f.grant);
       await c.query("COMMIT");
       return result;
     } catch (error) {
@@ -136,7 +135,7 @@ suite("original native token completion (isolated PostgreSQL)", () => {
     await db.query("UPDATE next_grant_client_keys SET signature=NULL WHERE grant_id=$1", [f.grant]);
     const app = Fastify();
     registerErrorHandler(app);
-    registerAuthorizationPollingRoutes(app, { db, relay: {} as RelayHub, publicUrl: "https://connect.example.test", drainProviderRevocations: async () => {} });
+    registerAuthorizationPollingRoutes(app, { db, relay: {} as RelayHub, publicUrl: "https://connect.example.test" });
     const credential = randomUUID(), rowId = randomUUID();
     const body: Record<string, string> = kind === "authorization_code"
       ? { grant_type: kind, code: credential, client_id: f.app, redirect_uri: REDIRECT, code_verifier: "native-completion-verifier-0000000000000000000" }
@@ -165,23 +164,17 @@ suite("original native token completion (isolated PostgreSQL)", () => {
   it("leaves local legacy token replies without native metadata", async () => {
     const grant = await localGrantFixture(db);
     await db.query("UPDATE grants SET activated_at=now() WHERE id=$1", [grant]);
-    const reply = await issueApplicationTokens(db, undefined, grant);
+    const reply = await issueApplicationTokens(db, grant);
     expect(Object.hasOwn(reply, "native_completion")).toBe(false);
     expect(reply.grant_id).toBe(grant);
   });
 
-  it("leaves hosted token replies and provider credential rotation unchanged", async () => {
+  it("refuses retired hosted-provider grants before issuing tokens", async () => {
     const grant = await localGrantFixture(db), collection = randomUUID(), replica = randomUUID();
     await db.query("INSERT INTO hosted_collections(id,user_id,display_name,template,provider_url) VALUES($1,$2,'[test] Hosted','mdbase','https://provider.example.test')", [collection, grant]);
     await db.query("INSERT INTO hosted_replicas(id,collection_id,authorized_user_id,name,purpose,mode) VALUES($1,$2,$3,'[test] App','application','read_write')", [replica, collection, grant]);
     await db.query("UPDATE grants SET collection_id=NULL,hosted_collection_id=$2,hosted_replica_id=$3,activated_at=now() WHERE id=$1", [grant, collection, replica]);
-    const rotateReplicaToken = vi.fn();
-    const reply = await issueApplicationTokens(db, { rotateReplicaToken } as unknown as HostedProviderClient, grant);
-    expect(Object.hasOwn(reply, "native_completion")).toBe(false);
-    expect(reply.collection_id).toBe(collection);
-    expect(reply.grant_id).toBe(grant);
-    expect(reply.authority?.replica_id).toBe(replica);
-    expect(rotateReplicaToken).toHaveBeenCalledOnce();
+    await expect(issueApplicationTokens(db, grant)).rejects.toThrow("The hosted application capability is unavailable.");
   });
 
   const faults = ["request-incomplete", "request-authorization", "grant-installation", "request-declaration", "request-redirect", "request-target", "wrong-attestation-domain", "request-account", "request-grant", "request-app", "request-installation", "request-signing", "grant-signing", "request-proof", "grant-origin",

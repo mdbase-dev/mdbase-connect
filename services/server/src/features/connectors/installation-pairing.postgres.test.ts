@@ -11,10 +11,11 @@ import { deleteAccountLocally } from "../account/account-management.js";
 import { createExternalSession } from "../auth/external-auth.js";
 import { capabilityOperationsForContractVersion, MDBASE_TIMER_FIRED_CONTRACT } from "@mdbase-dev/connect-protocol";
 import { createTestApplicationIdentity, testApplicationAuthorization } from "../../application-authorization.test-helper.js";
-import { clientNoiseKeyMessage, storeRequestClientNoiseKey, verifiedClientNoiseKey } from "../next/client-key.js";
+import { clientNoiseKeyMessage } from "../next/client-key.js";
+import { registerAuthorizationRoutes } from "../authorizations/routes.js";
 import { approveNativeAuthorization } from "../authorizations/native-approval-service.js";
 import { fileRequestForRequirements } from "../applications/application-requirements.js";
-import { randomToken, tokenHash } from "../../security.js";
+import { pkceChallenge, randomToken, tokenHash } from "../../security.js";
 import { pruneUsageHistory } from "../usage/usage-report.js";
 import { registerErrorHandler } from "../../platform/error-handler.js";
 import { AuthenticationPolicyStore } from "../auth/authentication-policy.js";
@@ -85,6 +86,7 @@ describePg("installation device sign-in on daemon pairing", () => {
     await app.register(cookie);
     registerErrorHandler(app);
     registerApplicationRoutes(app,{db});
+    registerAuthorizationRoutes(app, {db, relay:new RelayHub(db), publicUrl:"https://connect.test", nextClientKeys:true});
     registerAccountOverviewRoute(app,{db,relay:new RelayHub(db),publicUrl:"https://connect.test",authenticationPolicy:new AuthenticationPolicyStore(db,"open")});
     registerConnectorControlRoutes(app, { db });
     registerConnectorPairingRoutes(app, { db, publicUrl: "https://connect.test", installationDevices: true, installationEnvironment: "lab", relay:{pushPolicy:async(connector)=>{
@@ -556,35 +558,39 @@ describePg("installation device sign-in on daemon pairing", () => {
     expect((await p.flow.exchange()).json().status).toBe("awaiting_approval");
   });
   async function nativeApp() {
-    const declaration=registerApplicationManifest({manifest_version:1,id:`dev.example.native-${randomUUID()}`,name:"[test] Native Notes",distribution:"web",homepage:webOrigin,
-      redirect_uris:[`${webOrigin}/callback`],requirements:{contracts:[],access:"full_collection",capabilities:{contract_version:2,required:["collection.read"]},files:{required:["list","read"],scope:{kind:"collection"}}}});
+    const family = `dev.example.native-${randomUUID()}`;
+    const mobile = "capacitor://app.tasknotes.dev";
+    const declaration=registerApplicationManifest({manifest_version:1,id:family,name:"[test] Native Notes",distribution:"web",homepage:webOrigin,
+      redirect_uris:[`${webOrigin}/callback`,`${family}://auth/callback`,`${mobile}/callback`],installation_origins:{lab:{mobile:[mobile]}},requirements:{contracts:[],access:"full_collection",capabilities:{contract_version:2,required:["collection.read"]},files:{required:["list","read"],scope:{kind:"collection"}}}});
     const registered=await upsertApplication(db,declaration);
-    apps.set(registered.id,{name:"[test] Native Notes",web:webOrigin,mobile:`capacitor://app-${registered.id}.example.test`});
+    apps.set(registered.id,{name:"[test] Native Notes",web:webOrigin,mobile});
     return registered.id;
   }
   async function privatePrepared(create=false) { return prepared("app-runtime",create,undefined,undefined,await nativeApp()); }
-  async function nativeCompanion(p: Awaited<ReturnType<typeof prepared>>, options: {nonce?:string;user?:string;appId?:string}={}) {
+  async function nativeCompanion(p: Awaited<ReturnType<typeof prepared>>, options: {nonce?:string;user?:string;appId?:string;redirect?:string}={}) {
     const id=randomUUID(), nativeApp=options.appId??p.input.installation.app_id;
     const a=(await db.query("SELECT * FROM applications WHERE id=$1",[nativeApp])).rows[0];
     const registered=registerApplicationManifest(a.application_declaration);
     const capabilities=a.requirements.capabilities;
     const operations=[...new Set(capabilities.required.flatMap((capability:Parameters<typeof capabilityOperationsForContractVersion>[1])=>capabilityOperationsForContractVersion(capabilities.contract_version,capability)??[]))];
     const signing=createTestApplicationIdentity();
-    const redirect=`${apps.get(nativeApp)!.web}/callback`;
+    const redirect=options.redirect ?? `${apps.get(nativeApp)!.web}/callback`;
+    const verifier = randomToken("verifier") + randomUUID();
     const proof=await testApplicationAuthorization({applicationId:nativeApp,authorizationId:id,
       applicationManifestDigest:a.manifest_digest,applicationDeclarationId:registered.manifest.id,
-      flow:"authorization_code",redirectUri:redirect,state:randomUUID(),codeChallenge:Buffer.alloc(32,8).toString("base64url"),
+      flow:"authorization_code",redirectUri:redirect,state:randomUUID(),codeChallenge:pkceChallenge(verifier),
       semanticCapabilityContractVersion:capabilities.contract_version,requestedOperations:operations,requestedFiles:fileRequestForRequirements(a.requirements),
       grantSigningPublicKey:signing.publicKey,authorizationNonce:options.nonce??Buffer.from(p.selected.challenge,"hex").toString("base64url")});
-    await db.query(`INSERT INTO authorization_requests(id,user_id,application_id,flow,requested_operations,operation_transport_protocol,
-      application_agreement_public_key,application_signing_public_key,application_authorization,application_installation_id,redirect_uri,code_challenge,state,expires_at)
-      VALUES($1,$2,$3,'authorization_code',$4::jsonb,$5,$6,$7,$8::jsonb,$9,$10,$11,$12,now()+interval '10 minutes')`,
-      [id,options.user??null,nativeApp,JSON.stringify(operations),proof.binding.contracts.operation_transport,
-        proof.binding.grant_agreement_public_key,signing.publicKey,JSON.stringify(proof),proof.binding.application_installation_id,redirect,proof.binding.code_challenge,proof.binding.state]);
     const noise=Buffer.from(rawX(),"hex");
     const signature=sign("sha256",clientNoiseKeyMessage(id,noise),{key:signing.privateKey,dsaEncoding:"ieee-p1363"});
-    await storeRequestClientNoiseKey(db,id,verifiedClientNoiseKey(JSON.stringify({public_key:noise.toString("base64url"),signature:signature.toString("base64url")}),proof.binding)!);
-    return {id,operations,attach:()=>app.inject({method:"POST",url:`${p.flow.base}/native-authorization`,headers:p.flow.bearer,payload:{authorization_request_id:id}})};
+    const payload = {client_id:nativeApp, redirect_uri:redirect, state:proof.binding.state!, code_challenge:proof.binding.code_challenge,
+      code_challenge_method:"S256", operations:operations.join(","), application_authorization:JSON.stringify(proof),
+      client_noise_key:JSON.stringify({public_key:noise.toString("base64url"),signature:signature.toString("base64url")})};
+    const start = (redirectUri:string) => app.inject({method:"POST",url:"/oauth/authorization_request",payload:{...payload,redirect_uri:redirectUri}});
+    const started = await start(redirect);
+    expect(started.statusCode, started.body).toBe(200);
+    if (options.user) await db.query("UPDATE authorization_requests SET user_id=$2 WHERE id=$1",[id,options.user]);
+    return {id,operations,verifier,state:payload.state,start,attach:()=>app.inject({method:"POST",url:`${p.flow.base}/native-authorization`,headers:p.flow.bearer,payload:{authorization_request_id:id}})};
   }
   async function approvePrivate(p: Awaited<ReturnType<typeof prepared>>, collection: string) {
     return app.inject({method:"POST",url:`${p.flow.base}/approve`,headers:p.owner.headers,payload:{fingerprint:clientFingerprint(Buffer.from(p.proof.payload.sign_pk,"hex")),collection_ids:[],create_collections:false,selected_collection_id:collection,selected_collection_kind:"private"}});
@@ -635,6 +641,35 @@ describePg("installation device sign-in on daemon pairing", () => {
       expect((await db.query("SELECT id FROM grants WHERE next_collection_id=$1",[collection])).rows).toEqual([{id:grant}]);
       expect((await p.flow.exchange()).json()).toMatchObject({status:"paired",collection_ids:[],native_selection:{authorization_request_id:n.id,collection_id:collection}});
     }finally{acknowledgeNativePush=async()=>{};}
+  });
+  it.each([1, 2])("binds mobile callback %i to the attested Capacitor installation throughout approval and token completion", async index => {
+    const appId = await nativeApp();
+    const p = await prepared("mobile", false, undefined, undefined, appId);
+    const collection = await scopeCollection(p.owner.user, p.owner.user, "private");
+    const appRow = (await db.query("SELECT redirect_uris FROM applications WHERE id=$1", [appId])).rows[0];
+    const n = await nativeCompanion(p, { redirect: appRow.redirect_uris[index] });
+    const attached = await n.attach();
+    expect(attached.statusCode, attached.body).toBe(200);
+    const approved = await approvePrivate(p, collection);
+    expect(approved.statusCode, approved.body).toBe(200);
+    const grant = (await db.query("SELECT grant_id FROM authorization_requests WHERE id=$1", [n.id])).rows[0].grant_id;
+    const status = await app.inject({method:"GET",url:`/v1/authorization-requests/${n.id}/status`,headers:p.owner.headers});
+    const callback = new URL(status.json().redirect_uri);
+    expect(callback.searchParams.get("state")).toBe(n.state);
+    const redirect = appRow.redirect_uris[index];
+    expect(callback.href.split("?")[0]).toBe(redirect);
+    for (const uri of [redirect + "/other", "evil://auth/callback", "javascript:alert(1)", "data:text/plain,app"]) {
+      expect((await n.start(uri)).json()).toMatchObject({error:{code:"invalid_client"}});
+    }
+    const token = (uri:string, verifier:string) => app.inject({method:"POST",url:"/oauth/token",payload:{
+      grant_type:"authorization_code",client_id:appId,redirect_uri:uri,code:callback.searchParams.get("code"),code_verifier:verifier,
+    }});
+    expect((await token(redirect + "/other", n.verifier)).statusCode).toBe(400);
+    expect((await token(redirect, n.verifier + "x")).statusCode).toBe(400);
+    const issued = await token(redirect, n.verifier);
+    expect(issued.statusCode, issued.body).toBe(200);
+    expect(issued.json().native_completion).toMatchObject({application_origin:"capacitor://app.tasknotes.dev",grant_id:grant,authorization_request_id:n.id});
+    expect((await token(redirect, n.verifier)).statusCode).toBe(400);
   });
   it("atomically approves a Private choice and genuine original zero-scope installation",async()=>{
     const p=await privatePrepared(true), collection=await scopeCollection(p.owner.user,p.owner.user,"private"), n=await nativeCompanion(p);

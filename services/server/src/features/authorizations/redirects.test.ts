@@ -14,6 +14,13 @@ describe("application authorization origins", () => {
     )).toBe("https://app.tasknotes.dev");
   });
 
+  it("preserves the Capacitor authority and uses the bound installation for an app-specific callback", () => {
+    const origin = "capacitor://app.tasknotes.dev";
+    expect(applicationOriginForRedirect(origin + "/callback", "https://app.tasknotes.dev")).toBe(origin);
+    expect(applicationOriginForRedirect("dev.tasknotes.app://auth/callback", "https://app.tasknotes.dev", origin)).toBe(origin);
+    expect(applicationOriginForRedirect("capacitor://other.example/callback", "https://app.tasknotes.dev", origin)).toBe("capacitor://other.example");
+  });
+
   it("binds web callbacks to their exact redirect origin", () => {
     expect(applicationOriginForRedirect(
       "https://tasks.example:8443/auth/mdbase/callback",
