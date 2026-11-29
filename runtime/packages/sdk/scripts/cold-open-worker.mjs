@@ -151,32 +151,41 @@ async function run() {
       }
     };
   }
-  const sqlite = await initialize({ wasmBinary: await load("/sqlite3.wasm") });
+  let sqlite = await initialize({ wasmBinary: await load("/sqlite3.wasm") });
   // One diagnostic run only. Attribute SQLite stepping (including VFS I/O)
   // to the statement itself, even inside multi-statement rebuild transactions.
   if (params.get("profile") === "true") {
     const { DB, Stmt } = sqlite.oo1;
     const prepare = DB.prototype.prepare,
       step = Stmt.prototype.step;
-    const names = new WeakMap();
+    const names = new Map();
     DB.prototype.prepare = function (sql) {
       const stmt = prepare.call(this, sql);
       const verb = sql.split(" ", 1)[0],
         table = sql.match(/\b(?:st|sg)_\w+/)?.[0] ?? "";
-      names.set(stmt, (verb + " " + table).trim());
+      names.set(stmt.pointer, (verb + " " + table).trim());
       return stmt;
     };
-    Stmt.prototype.step = function (...args) {
-      const name = names.get(this);
-      if (!name) return step.apply(this, args);
+    const timedStep = (pointer, run) => {
+      const name = names.get(pointer);
+      if (!name) return run();
       const start = performance.now();
       try {
-        return step.apply(this, args);
+        return run();
       } finally {
         const times = (m.stepMs ??= {});
         times[name] = (times[name] ?? 0) + (performance.now() - start);
       }
     };
+    // DB.exec and older SDKs step through OO1. The SDK batch engine calls
+    // the export directly. Wrap only its copy of the exports to count once.
+    Stmt.prototype.step = function (...args) {
+      return timedStep(this.pointer, () => step.apply(this, args));
+    };
+    const raw = sqlite.wasm.exports;
+    sqlite = { ...sqlite, wasm: { ...sqlite.wasm, exports: {
+      ...raw, sqlite3_step: pointer => timedStep(pointer, () => raw.sqlite3_step(pointer)),
+    } } };
   }
   const collection = id(7),
     deviceId = id(101);
