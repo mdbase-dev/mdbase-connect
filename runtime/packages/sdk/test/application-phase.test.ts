@@ -10,6 +10,12 @@ const snap=(over:Partial<MdbaseApplicationSnapshot>):MdbaseApplicationSnapshot=>
   selection:{state:"usable",problem:null,usable:collection,requested:{collectionId:A,source:"url",displayName:"Notes",approved:true}},...over} as MdbaseApplicationSnapshot);
 const connection={id:A,isCurrent:()=>true} as unknown as MdbaseApplicationConnection;
 
+it("shows the Private preparation failure while Hosted approval can still finish", () => {
+  expect(applicationPhase(snap({status:"authorizing",problem:"private_authorization_failed"}))).toMatchObject({
+    kind:"problem", problem:{title:"Couldn't prepare Private collection access", key:"private_authorization_failed"}
+  });
+});
+
 it("opening progress belongs only to the selected opening scope and never grants ready",()=>{
   expect(applicationPhase(snap({status:"opening",openingProgress:"replaying"}))).toMatchObject({kind:"opening",progress:"replaying"});
   expect(applicationPhase(snap({status:"opening",selectedCollectionId:null,openingProgress:"replaying"}))).not.toHaveProperty("progress");
