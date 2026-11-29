@@ -1838,6 +1838,47 @@ fn viewer_case_only_rename_can_be_submitted_after_upgrade() {
 }
 
 #[test]
+fn a_disk_edit_warns_with_its_planner_refusal() {
+    static WARNINGS: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+    let svc = FakeLogService::new();
+    let mut a = node(&svc, 1);
+    let path = "task.md";
+    create(&mut a, 1, path, "original");
+    settle(&mut [&mut a]);
+    struct Refuse;
+    impl Planner for Refuse {
+        fn plan(
+            &self,
+            _: &CMutation,
+            _: &dyn StateView,
+            _: &PlanOptions,
+        ) -> Result<Planned, Rejection> {
+            Err(Rejection::new(
+                RejectCode::Conflict,
+                Some("at_head"),
+                "planner refused edit",
+            ))
+        }
+    }
+    a.r.planner = Box::new(Refuse);
+    a.r.set_refused_file_warning(|path, code| {
+        WARNINGS.lock().unwrap().push((path.into(), code.into()));
+    });
+    a.disk.borrow_mut().user_write(path, Some("edited"));
+    settle(&mut [&mut a]);
+    let [(held, problem, false)] = a.r.refused_files().collect::<Vec<_>>()[..] else {
+        panic!("expected one refused edit");
+    };
+    assert_eq!(held, path);
+    assert_eq!(problem.code, "conflict");
+    assert_eq!(a.file(path).as_deref(), Some("edited"));
+    assert_eq!(
+        WARNINGS.lock().unwrap().as_slice(),
+        [(path.into(), problem.code.clone())]
+    );
+}
+
+#[test]
 fn read_only_definition_submission_validates_before_releasing_the_hold() {
     use mdbn_wire::{
         client::{IncidentKind, ReceiptState},

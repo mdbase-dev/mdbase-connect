@@ -147,7 +147,7 @@ pub(crate) fn pre_live(why: PreLive<'_>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::Write;
     use std::sync::{Arc, Mutex};
@@ -169,17 +169,21 @@ mod tests {
             self.clone()
         }
     }
-    fn captured(f: impl FnOnce()) -> String {
+    pub(crate) fn capture_with_filter(filter: &str, f: impl FnOnce()) -> String {
         let capture = Capture::default();
         let subscriber = tracing_subscriber::fmt()
             .with_ansi(false)
             .without_time()
-            .with_env_filter("off,mdbase_native_session=info")
+            .with_env_filter(filter)
             .with_writer(capture.clone())
             .finish();
         tracing::subscriber::with_default(subscriber, f);
         String::from_utf8(capture.0.lock().expect("capture").clone()).expect("utf8")
     }
+    fn captured(f: impl FnOnce()) -> String {
+        capture_with_filter("off,mdbase_native_session=info", f)
+    }
+
     #[test]
     fn pre_live_has_no_noise_or_admission_claim() {
         let text = captured(|| pre_live(PreLive::Refused("grant_lease_expired")));

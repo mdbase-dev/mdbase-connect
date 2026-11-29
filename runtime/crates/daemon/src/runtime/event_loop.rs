@@ -26,9 +26,7 @@ pub(super) fn run(
     mut lock: mdbn_local_host::HostLock,
 ) {
     let GrantSignals { grants, changes } = signals;
-    rep.set_refused_file_warning(|path, code| {
-        tracing::warn!(path = ?path, code, "file change refused by sync");
-    });
+    rep.set_refused_file_warning(log_refused_file);
     let mut ingest = VecDeque::new();
     let mut active_log = None;
     let mut last_heartbeat = std::time::Instant::now();
@@ -564,5 +562,24 @@ pub(super) fn run(
         if notify_grants {
             changes.send_modify(|_| {});
         }
+    }
+}
+
+fn log_refused_file(path: &str, code: &str) {
+    tracing::warn!(path = ?path, code, "file change refused by sync");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::log_refused_file;
+    use crate::session_diagnostics::tests::capture_with_filter;
+
+    #[test]
+    fn refused_file_logs_warn_with_relative_path_and_code() {
+        let event =
+            capture_with_filter("warn", || log_refused_file("notes/journal.md", "too_large"));
+        assert!(event.contains("WARN"));
+        assert!(event.contains("path=\"notes/journal.md\""));
+        assert!(event.contains("code=\"too_large\""));
     }
 }
