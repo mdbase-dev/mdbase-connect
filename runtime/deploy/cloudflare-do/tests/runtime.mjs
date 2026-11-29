@@ -9,6 +9,7 @@ import { ingressCases } from './ingress-cases.mjs';
 import { sec061Cases } from './sec061-cases.mjs';
 import { directGetCases } from './direct-get-cases.mjs';
 import { backupCases } from './backup-cases.mjs';
+import { logStateMachineCases } from './log-state-machine.test.ts';
 import { restoreAuxCases } from './restore-aux-cases.mjs';
 import { registryBackupCases } from './registry-backup-cases.mjs';
 import { deletionRegistryCases } from './deletion-registry-cases.mjs';
@@ -185,6 +186,10 @@ try {
   await corsCases({ base, token, transport, encode, decode, map, sha, h,
     fetch: createProxyFetch({base,logPath:resolve(dir,'wrangler.log')}) });
   if (process.env.LOGSVC_CORS_ONLY !== '1') {
+  if (!process.env.LOGSVC_COMPACTED_RESTORE && !process.env.LOGSVC_REF_INDEX_RESTORE && !process.env.LOGSVC_LARGE_RESTORE) {
+    await logStateMachineCases({ base, token, transport, issuer, sha, h,
+      restart: async () => { await stop(); await start(); } });
+  }
   await noncePiggybackCases({ base, token, transport, issuer, encode, decode, map, sha, h });
   await collectionDeletionCases({ base, token, transport, encode, decode, map, sha, h,
     restart: async () => { await stop(); await start(); } });
