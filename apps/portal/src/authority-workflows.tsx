@@ -138,7 +138,7 @@ export function Pairing({ pairingId }: { pairingId: string }) {
       ready:value=>!!value.native_authorization_id || !!value.approved_at,
       onReady:value=>setPairing(value),
       onError:reason=>setPreparationError(message(reason)),
-      onTimeout:()=>setPreparationError(pairing.return_url ? "" : t(i18n)`We couldn't prepare ${pairing.connector_name}. Make sure the app is up to date.`),
+      onTimeout:()=>setPreparationError(t(i18n)`We couldn't prepare ${pairing.connector_name}. Make sure the app is up to date.`),
     });
   },[pairing,inspectionPath,outcome]);
 
@@ -522,7 +522,7 @@ export function Pairing({ pairingId }: { pairingId: string }) {
                       </div>
                       <div className="approval-actions">
                     <button className="mdbase-button is-tertiary" disabled={busy} onClick={() => void act("deny")}><Trans>Cancel</Trans></button>
-                    {waitsForApp ? <a className="mdbase-button is-primary" href={pairing.return_url!}><Trans>Continue in {appName}</Trans></a> :
+                    {waitsForApp && preparationError ? null : waitsForApp ? <a className="mdbase-button is-primary" href={pairing.return_url!}><Trans>Continue in {appName}</Trans></a> :
                     <button className="mdbase-button is-primary"
                       aria-describedby={`pairing-target-${pairingId}`}
                       disabled={busy || !installationAccountLabel(pairing) || !selectedCollectionId || (selectedCollectionId===NEW_COLLECTION ? !pairing.can_create_collection || !newCollectionName.trim() : !pairing.collections?.some(collection=>collection.collection_id===selectedCollectionId))}

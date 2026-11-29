@@ -130,8 +130,8 @@ export async function approveNativeAuthorizationInTransaction(connection: Databa
     );
     const pending = authorization.rows[0];
     if (!pending) return false;
-    const companion=(await connection.query<{pairing_id:string;account_id:string}>(
-      "SELECT pairing_id,account_id FROM installation_native_authorizations WHERE authorization_request_id=$1",[input.requestId])).rows[0];
+    const companion=(await connection.query<{pairing_id:string;account_id:string;app_origin:string}>(
+      "SELECT na.pairing_id,na.account_id,ip.app_origin FROM installation_native_authorizations na JOIN installation_device_pairings ip USING(pairing_id) WHERE na.authorization_request_id=$1",[input.requestId])).rows[0];
     if (companion && (companion.pairing_id!==input.installationPairingId || companion.account_id!==input.userId)) {
       throw new RequestValidationError("Complete this approval in the original app collection chooser.");
     }
@@ -178,7 +178,7 @@ export async function approveNativeAuthorizationInTransaction(connection: Databa
       requirements: pending.requirements,
       access
     });
-    const applicationOrigin = applicationOriginForRedirect(pending.redirect_uri!, pending.application_homepage);
+    const applicationOrigin = applicationOriginForRedirect(pending.redirect_uri!, pending.application_homepage, companion?.app_origin);
     const installation = pending.application_authorization.binding.application_installation_id;
     // One live grant per installation and collection: an earlier one is replaced
     // (its log grant is revoked by the grant lifecycle trigger).

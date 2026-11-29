@@ -26,7 +26,7 @@ function canonicalJson(value: unknown): string {
   return `{${Object.entries(value).filter(([, v]) => v !== undefined).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(",")}}`;
 }
 
-function fixture(o: { manifestId?: string; namespace?: string; registeredId?: string; store?: AppGrantStore | "default"; nativeAccount?: string; nativeRequest?: string } = {}) {
+function fixture(o: { mobileCallback?: string; manifestId?: string; namespace?: string; registeredId?: string; store?: AppGrantStore | "default"; nativeAccount?: string; nativeRequest?: string } = {}) {
   const manifestId = o.manifestId ?? "dev.example.web";
   const registeredId = o.registeredId ?? APP;
   vi.spyOn(trust, "appReleaseTrust").mockReturnValue({
@@ -34,11 +34,13 @@ function fixture(o: { manifestId?: string; namespace?: string; registeredId?: st
     assetSha256: "aa".repeat(32), source: { repository: "mdbase-dev/mdbase-connect", commit: "bb".repeat(20), version: "test" },
     trustedRoots: [new Uint8Array(32).fill(1)], policyPins: Uint8Array.of(1),
   });
+  const origin = o.mobileCallback ? "capacitor://app.tasknotes.dev" : ORIGIN;
+  const redirect = o.mobileCallback ?? `${origin}/callback`;
   const manifest = {
-    manifest_version: 1 as const, id: manifestId, name: "Example", homepage: ORIGIN, redirect_uris: [`${ORIGIN}/callback`],
+    manifest_version: 1 as const, id: manifestId, name: "Example", homepage: ORIGIN, redirect_uris: [redirect], ...(o.mobileCallback ? { installation_origins: { lab: { mobile: [origin] } } } : {}),
     requirements: { access: "full_collection" as const, contracts: [], capabilities: { contract_version: 2 as const, required: ["collection.read"], optional: [] } },
   };
-  const declaration: MdbaseApplicationDeclaration = { id: APP, name: "Example", origin: ORIGIN, environment: "lab", manifest, ...(o.namespace?{storage:{applicationNamespace:o.namespace}}:{}) };
+  const declaration: MdbaseApplicationDeclaration = { id: APP, name: "Example", origin, environment: "lab", manifest, ...(o.namespace?{storage:{applicationNamespace:o.namespace}}:{}) };
   const canonical = parseVersionedAppManifest(manifest, { allowLocal: true }).manifest;
   const digest = registeredId === APP ? "cc".repeat(32) : createHash("sha256").update(canonicalJson(canonical)).digest("hex");
 
@@ -64,16 +66,16 @@ function fixture(o: { manifestId?: string; namespace?: string; registeredId?: st
       // The person approves after the popup opens.
       preparedBinding = proof.binding as unknown as Record<string, string>;
       preparedNoise = (JSON.parse(body!.get("client_noise_key")!) as { public_key: string }).public_key;
-      callback = `${ORIGIN}/callback?state=${proof.binding.state}&code=the-code`;
+      callback = `${redirect}?state=${proof.binding.state}&code=the-code`;
       return Response.json({ authorization_id: proof.binding.authorization_id, authorization_uri: `${CP}/oauth/authorize?id=1` });
     }
     if (path === "/oauth/token" && body!.get("grant_type") === "authorization_code") {
       const grantId = "77777777-7777-4777-8777-777777777777";
-      const native = o.nativeAccount ? { grant_id: grantId, application_origin: ORIGIN, native_completion: {
+      const native = o.nativeAccount ? { grant_id: grantId, application_origin: origin, native_completion: {
         version: 1, account_id: o.nativeAccount,
         authorization_request_id: o.nativeRequest ?? preparedBinding!.authorization_id,
         application_id: registeredId, application_declaration_id: manifestId, application_manifest_digest: digest,
-        application_installation_id: preparedBinding!.application_installation_id, application_origin: ORIGIN,
+        application_installation_id: preparedBinding!.application_installation_id, application_origin: origin,
         collection_id: COLLECTION, grant_id: grantId, grant_signing_public_key: preparedBinding!.grant_signing_public_key,
         client_noise_public_key: preparedNoise,
       } } : {};
@@ -93,12 +95,13 @@ function fixture(o: { manifestId?: string; namespace?: string; registeredId?: st
   });
   const store = o.store === "default" ? undefined : o.store ?? memoryAppGrantStore();
   const grants = new MdbaseAppGrants({
-    declaration, redirectUri: `${ORIGIN}/callback`, ...(store ? { store } : {}), fetch,
+    declaration, redirectUri: redirect, ...(store ? { store } : {}), fetch,
     callbacks: { subscribe: (l) => { listener = l; return () => { listener = null; }; } },
   });
   const popup = { navigate: vi.fn((_uri: string) => void setTimeout(() => listener?.(callback), 10)), close: vi.fn(), closed: false };
   return {
     grants, declaration, digest, store: store as AppGrantStore, popup, requests, fetch,
+    emit: (map: (url: string) => string) => listener?.(map(callback)),
     setAvailability: (a: unknown) => { availability = a; },
     setListed: (l: unknown[]) => { listed = l; },
     setRefreshReply: (r: () => Response) => { refreshReply = r; },
@@ -154,6 +157,23 @@ it("prepares the original challenge-bound Private authorization without another 
 
 const ORIGINAL_ACCOUNT = "11111111-1111-4111-8111-111111111111";
 const ORIGINAL_NONCE = btoa(String.fromCharCode(...new Uint8Array(32).fill(42))).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/u, "");
+
+it.each(["capacitor://app.tasknotes.dev/callback", "dev.example.web://auth/callback"])("exchanges only the declared mobile callback %s and original state", async mobileCallback => {
+  const f = fixture({ mobileCallback, nativeAccount: ORIGINAL_ACCOUNT });
+  const prepared = await f.grants.prepareAuthorization({ authorizationNonce: ORIGINAL_NONCE, expectedAccountId: ORIGINAL_ACCOUNT });
+  const result = prepared.finish({ popup: f.popup, collection: COLLECTION });
+  for (const wrong of ["evil://auth/callback", "capacitor://other.example/callback", mobileCallback + "/elsewhere"]) {
+    f.emit(url => wrong + new URL(url).search + "&ignored=1");
+  }
+  f.emit(url => url.replace("state=", "state=wrong"));
+  f.emit(url => url.replace("the-code", "right-code"));
+  expect((await result).nativeCompletion?.application_origin).toBe("capacitor://app.tasknotes.dev");
+  const start = f.requests.find(r => r.path === "/oauth/authorization_request")!.body!;
+  const token = f.requests.find(r => r.path === "/oauth/token")!.body!;
+  expect(token.get("code")).toBe("right-code");
+  expect(token.get("redirect_uri")).toBe(mobileCallback);
+  expect(createHash("sha256").update(token.get("code_verifier")!).digest("base64url")).toBe(start.get("code_challenge"));
+});
 
 it("finishes the SAME early callback once and verifies the original Native owner before storing", async () => {
   const f = fixture({ nativeAccount: ORIGINAL_ACCOUNT });

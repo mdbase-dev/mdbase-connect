@@ -48,7 +48,7 @@ async function boundRequest(db: DatabaseQueryable, pairing: Pairing, id: string,
       || proof.application_manifest_digest!==r.manifest_digest || (manifest && manifest!==r.manifest_digest)
       || r.flow!=="authorization_code" || r.distribution!=="web" || !r.has_client_key
       || !r.application_signing_public_key || !r.redirect_uri || requiresHostedCollection(r.requirements)
-      || applicationOriginForRedirect(r.redirect_uri,r.homepage)!==pairing.app_origin
+      || applicationOriginForRedirect(r.redirect_uri,r.homepage,pairing.app_origin)!==pairing.app_origin
       || r.denied_at || new Date(r.expires_at).getTime()<=Date.now()) refuse();
   return r;
 }

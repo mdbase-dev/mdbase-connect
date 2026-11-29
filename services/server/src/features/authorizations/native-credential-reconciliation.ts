@@ -6,7 +6,7 @@ import type { DatabaseQueryable } from "../../database-types.js";
 import { RequestValidationError } from "../../platform/http-errors.js";
 import { isP256PublicKey } from "../../security.js";
 import { verifiedClientNoiseKey } from "../next/client-key.js";
-import { normalizedApplicationOrigin } from "./redirects.js";
+import { applicationOriginForRedirect, normalizedApplicationOrigin } from "./redirects.js";
 
 export interface NativeTokenCompletion {
   version: 1;
@@ -37,6 +37,7 @@ export async function nativeTokenCompletion(
     application_authorization: unknown;
     proof_public_key: string | null;
     application_origin: string;
+    paired_origin: string | null;
     request_id: string;
     request_user_id: string | null;
     request_application_id: string;
@@ -57,7 +58,7 @@ export async function nativeTokenCompletion(
     `SELECT g.user_id, g.application_id, g.next_collection_id,
             g.application_installation_id, g.application_authorization,
             g.proof_public_key, g.application_origin,
-            ar.id AS request_id, ar.user_id AS request_user_id,
+            ip.app_origin AS paired_origin, ar.id AS request_id, ar.user_id AS request_user_id,
             ar.application_id AS request_application_id,
             ar.application_installation_id AS request_installation_id,
             ar.application_authorization AS request_authorization,
@@ -71,6 +72,8 @@ export async function nativeTokenCompletion(
      FROM grants g
      JOIN authorization_requests ar ON ar.grant_id = g.id
        AND ar.id::text = g.application_authorization->'binding'->>'authorization_id'
+     LEFT JOIN installation_native_authorizations na ON na.authorization_request_id = ar.id AND na.grant_id = g.id
+     LEFT JOIN installation_device_pairings ip ON ip.pairing_id = na.pairing_id
      LEFT JOIN next_authorization_client_keys ck ON ck.request_id = ar.id
      LEFT JOIN next_grant_client_keys gk ON gk.grant_id = g.id
      WHERE g.id = $1 AND g.next_collection_id = $2
@@ -106,7 +109,7 @@ export async function nativeTokenCompletion(
       || !binding.redirect_uri || row.request_redirect_uri !== binding.redirect_uri
       || row.request_state !== (binding.state ?? null)
       || row.request_code_challenge !== binding.code_challenge
-      || origin !== expected.origin || origin !== normalizedApplicationOrigin(new URL(binding.redirect_uri).origin)
+      || origin === "null" || origin !== expected.origin || origin !== applicationOriginForRedirect(binding.redirect_uri, binding.redirect_uri, row.paired_origin ?? undefined)
       || !row.request_noise_key || !row.grant_noise_key
       || !row.request_attestation || !row.grant_attestation
       || !row.request_noise_key.equals(row.grant_noise_key)

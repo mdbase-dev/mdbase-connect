@@ -2,7 +2,7 @@ import {applicationDeclaration,rebindApplicationDeclaration,type ApplicationDecl
 import {describeDiagnostic,type DescribeErrorOptions} from "../describe-error.js";
 import {currentAppOrigin,isAppOrigin,urlOrigin} from "../app-host/app-origin.js";
 import {compileApplicationManifest} from "./manifest.js";
-import {declaredReturnUrl} from "./return-url.js";
+import {declaredReturnUrl, mobileGrantReturnUrl} from "./return-url.js";
 import {resolveApplicationRegistration} from "./registration.js";
 import {applicationAssetLoader} from "./asset-loader.js";
 import {packagedApplicationAssets} from "./packaged-assets.js";
@@ -273,7 +273,7 @@ function signInOpener(value:MdbaseSignInOpener|undefined,declaration:Application
   }
   // The grant's redirect binds the application origin (PKCE, Native completion):
   // only a declared URL on the app's own origin, never a private-use scheme.
-  if(grantReturnUrl!==undefined&&(!declaredReturnUrl(grantReturnUrl,declaration.manifest)||new URL(grantReturnUrl).origin!==declaration.origin))fail();
+  if(grantReturnUrl!==undefined&&!mobileGrantReturnUrl(grantReturnUrl,declaration.origin,declaration.manifest)&&(!declaredReturnUrl(grantReturnUrl,declaration.manifest)||new URL(grantReturnUrl).origin!==declaration.origin))fail();
   const open=value.open.bind(value),close=value.close?.bind(value);
   return Object.freeze({open,...(close?{close}:{}),...(returnUrl!==undefined?{returnUrl}:{}),...(grantReturnUrl!==undefined?{grantReturnUrl}:{})});
 }

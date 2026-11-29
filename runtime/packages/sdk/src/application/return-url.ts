@@ -22,3 +22,16 @@ export function declaredReturnUrl(value: unknown, manifest: unknown): boolean {
   return typeof id === "string" && scheme.includes(".") && /^[a-z][a-z0-9+.-]*$/.test(scheme) && !RESERVED.includes(scheme)
     && (scheme === id || scheme.startsWith(`${id}.`)) && url.hostname.length > 0;
 }
+
+/** A Private callback for a Capacitor installation. The original signed request
+ * and pairing bind the runtime origin when iOS delivers an app-specific scheme. */
+export function mobileGrantReturnUrl(value: string, origin: string, manifest: unknown): boolean {
+  if (!origin.startsWith("capacitor://")) return false;
+  const redirects = (manifest as {redirect_uris?: unknown})?.redirect_uris;
+  if (!Array.isArray(redirects) || !redirects.includes(value) || value.includes("*")) return false;
+  let url: URL;
+  try { url = new URL(value); } catch { return false; }
+  if (url.href !== value || url.username || url.password || url.search || url.hash) return false;
+  if (url.protocol === "capacitor:") return `capacitor://${url.host}` === origin;
+  return url.protocol !== "http:" && url.protocol !== "https:" && declaredReturnUrl(value, manifest);
+}

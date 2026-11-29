@@ -1,3 +1,4 @@
+import { isNativeRedirectUri } from "@mdbase-dev/connect-protocol";
 import { randomUUID } from "node:crypto";
 import type { DatabaseQueryable } from "../../db.js";
 import { RequestValidationError } from "../../platform/http-errors.js";
@@ -10,8 +11,10 @@ export function deniedAuthorizationRedirect(input: { redirect_uri: string; state
   return redirect.href;
 }
 
-export function applicationOriginForRedirect(redirectUri: string, homepage: string): string {
+export function applicationOriginForRedirect(redirectUri: string, homepage: string, pairedOrigin?: string): string {
   const redirect = new URL(redirectUri);
+  if (pairedOrigin?.startsWith("capacitor://") && isNativeRedirectUri(redirect)) return normalizedApplicationOrigin(pairedOrigin);
+  if (redirect.protocol === "capacitor:") return normalizedApplicationOrigin(`capacitor://${redirect.host}`);
   return ["http:", "https:"].includes(redirect.protocol)
     ? redirect.origin
     : new URL(homepage).origin;
@@ -20,6 +23,7 @@ export function applicationOriginForRedirect(redirectUri: string, homepage: stri
 export function normalizedApplicationOrigin(value: string): string {
   if (value === "null") return "null";
   const url = new URL(value);
+  if (url.protocol === "capacitor:" && /^capacitor:\/\/[a-z0-9.-]{1,253}$/u.test(value) && value === `capacitor://${url.hostname}`) return value;
   if (["chrome-extension:", "moz-extension:"].includes(url.protocol)) {
     if (
       !/^[a-z0-9-]+$/.test(url.hostname)

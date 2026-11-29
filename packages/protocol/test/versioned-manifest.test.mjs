@@ -182,3 +182,15 @@ test("native redirect URIs are exact private-use schemes derived from the applic
   assert.equal(valid(["dev.example.legacy://*/callback"]), false);
   assert.equal(valid(["https://example.test/*"]), false);
 });
+
+test("Capacitor callbacks require the exact declared mobile authority", () => {
+  const input = manifest(2);
+  input.installation_origins = { production: { mobile: ["capacitor://app.tasknotes.dev"] } };
+  for (const uri of ["capacitor://other.example/callback", "evil://app.tasknotes.dev/callback", "javascript:alert(1)", "data:text/plain,app", "http://app.tasknotes.dev/callback", "capacitor://app.tasknotes.dev/*"]) {
+    assert.equal(validateVersionedAppManifest({ ...input, redirect_uris: [uri] }).valid, false, uri);
+  }
+  input.redirect_uris = ["capacitor://app.tasknotes.dev/callback"];
+  assert.equal(validateVersionedAppManifest(input).valid, true);
+  delete input.installation_origins;
+  assert.equal(validateVersionedAppManifest(input).valid, false);
+});
