@@ -92,11 +92,15 @@ export interface CollectionPanelProps extends CollectionUiOptions, Omit<Collecti
 export function CollectionPanel({ extraActions, autoStart = true, ...options }: CollectionPanelProps): JSX.Element {
   const ui = useCollectionUi(options);
   useAutoStart(options.mdbase, autoStart);
-  const [dialog, setDialog] = useState<RowDialog>(null);
   if (ui.view.kind === "unsynced") return <div className="mdbase-collections mdbase-collections-panel"><UnsyncedPanel ui={ui} /></div>;
   if (ui.view.kind !== "ready") return <GateScreen ui={ui} layout="panel" extraActions={extraActions} appHero={false} />;
+  return <ReadyPanel ui={ui} view={ui.view} />;
+}
+
+function ReadyPanel({ ui, view }: { ui: CollectionUi; view: Extract<CollectionView, { kind: "ready" }> }): JSX.Element {
+  const [dialog, setDialog] = useState<RowDialog>(null);
   return <div className="mdbase-collections mdbase-collections-panel">
-    {ui.view.notice && <NoticeBlock notice={ui.view.notice} ui={ui} variant="inline" />}
+    {view.notice && <NoticeBlock notice={view.notice} ui={ui} variant="inline" />}
     <BringInBanner ui={ui} variant="inline" />
     <SwitcherContent ui={ui} onDone={() => {}} onDialog={setDialog} />
     <RowDialogs ui={ui} dialog={dialog} onClose={() => setDialog(null)} />

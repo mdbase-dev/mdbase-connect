@@ -9,7 +9,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { accessibleName, visibleLabel } from "../../test/label-in-name.js";
-import { CollectionGate, CollectionSwitcher, CollectionSaveWarning, DeleteCollectionDialog, useCollectionUi, type CollectionSection, type DeleteCollectionOutcome } from "../collections.js";
+import { CollectionGate, CollectionPanel, CollectionSwitcher, CollectionSaveWarning, DeleteCollectionDialog, useCollectionUi, type CollectionSection, type DeleteCollectionOutcome } from "../collections.js";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -1113,7 +1113,7 @@ it("retires row confirmations and replaces notices as the connection changes", (
     { kind: "opening", collectionId: A, displayName: "Alpha", slow: false },
     ready, { ...ready, problem: offline },
     { kind: "needs_approval", collectionId: A, displayName: "Alpha", declined: false },
-    ...["forbidden", "unavailable", "device_approval_required"].map(code => ({
+    ...["access_removed", "unavailable", "device_approval_required"].map(code => ({
       kind: "problem" as const, collectionId: A, problem: describeError(code)!,
     })),
     choosing,
@@ -1130,8 +1130,25 @@ it("retires row confirmations and replaces notices as the connection changes", (
       const problem = phase.kind === "ready" || phase.kind === "problem" ? phase.problem : null;
       const notices = container.querySelectorAll(".mdbase-collections-notice");
       expect(notices).toHaveLength(problem ? 1 : 0);
-      if (problem) expect(notices[0]?.textContent).toContain(problem.title);
+      if (problem) {
+        expect(notices[0]?.textContent).toContain(problem.title);
+        expect(notices[0]?.getAttribute("role")).toBe(problem.transient || problem.severity === "info" ? "status" : "alert");
+      }
     }
   }
   expect(mdbase.forget).not.toHaveBeenCalled();
+});
+
+it("does not reopen the ready panel's confirmation after reconnecting", () => {
+  const ready: MdbasePhase = { kind: "ready", collectionId: A, collection: { collectionId: A, displayName: "Alpha", role: "owner" },
+    connection: {} as never, rechecking: false, problem: null, unavailableTypes: [] };
+  const { entry, set } = fakeMdbase(ready, { selectedCollectionId: A, status: "ready" });
+  render(<CollectionPanel mdbase={entry} app={app} autoStart={false} />);
+  act(() => button("More for Beta").click());
+  act(() => button("Remove from this list").click());
+  expect(document.querySelector("dialog[open]")).not.toBeNull();
+  act(() => set({ phase: { kind: "opening", collectionId: A, displayName: "Alpha", slow: false } }));
+  act(() => set({ phase: ready }));
+  expect(document.querySelector("dialog[open]")).toBeNull();
+  expect(button("More for Beta").getAttribute("aria-expanded")).toBe("false");
 });
