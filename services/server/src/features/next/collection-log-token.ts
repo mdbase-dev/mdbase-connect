@@ -167,16 +167,16 @@ async function refresh(
     `SELECT 1 FROM next_policy_outbox o
        LEFT JOIN next_policy_batches b ON b.id = o.batch_id
        CROSS JOIN LATERAL jsonb_array_elements(o.ops->'ops') WITH ORDINALITY AS e(value, ord)
-      WHERE o.collection_id = $1 AND (
-        e.value @> $2::jsonb OR (
-          e.value @> $3::jsonb AND (
+      WHERE o.collection_id = $1
+        AND (o.ops->'ops' @> $2::jsonb OR o.ops->'ops' @> $3::jsonb)
+        AND (e.value @> ($2::jsonb->0) OR (
+          e.value @> ($3::jsonb->0) AND (
             b.state IS DISTINCT FROM 'appended' OR b.lost_at IS NOT NULL
             OR (b.seq, o.id, e.ord) > ($4::bigint, $5::bigint, $6::bigint)
           )
-        )
-      ) LIMIT 1`,
-    [collection, JSON.stringify({ op: "device-revoke", device: deviceId }),
-      JSON.stringify({ op: "member-remove", account: connector.user_id }),
+        )) LIMIT 1`,
+    [collection, JSON.stringify([{ op: "device-revoke", device: deviceId }]),
+      JSON.stringify([{ op: "member-remove", account: connector.user_id }]),
       enrollment.seq, enrollment.id, enrollment.ord]
   );
   if (revoked.rows.length) throw new Refused(409, "device_revoked");
