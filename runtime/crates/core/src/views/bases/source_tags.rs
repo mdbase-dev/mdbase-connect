@@ -140,7 +140,12 @@ pub fn capture_source_tags(
     let mut last_tag = None;
     // Without a hash only code blocks and spans can charge further scan work.
     // A code block needs a fence or four columns of indentation.
-    let scan = body.contains(['#', '\t', '`']) || body.contains("~~~") || body.contains("    ");
+    // Single-byte searches can skip whole words of ordinary UTF-8 text.
+    let scan = body.contains('#')
+        || body.contains('\t')
+        || body.contains('`')
+        || body.contains("~~~")
+        || body.contains("    ");
     let mut cursor = if scan { 0 } else { body.len() };
     while cursor < body.len() {
         let tail = &body[cursor..];

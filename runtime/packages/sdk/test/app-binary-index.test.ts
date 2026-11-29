@@ -27,9 +27,9 @@ function request(stmts: Batch["stmts"], mode: Batch["mode"] = "Transaction"): Ui
     ...stmts.flatMap((s) => [...data(text.encode(s.sql)), ...u32(s.params.length), ...s.params.flatMap(value)])]);
 }
 const select = (sql = "SELECT 1", params: SqlValue[] = []) => request([{ sql, params }]);
-function memory() {
+function memory(exports = sqlite3.wasm.exports) {
   const db = new sqlite3.oo1.DB(":memory:");
-  const inner = SqliteIndex.open(sqlite3, db, { pragmas: false });
+  const inner = SqliteIndex.open({ ...sqlite3, wasm: { ...sqlite3.wasm, exports } }, db, { pragmas: false });
   const index = new AppSqliteIndex(inner);
   return { db, inner, index, host: new AppBinaryIndexHost(index) };
 }
@@ -143,8 +143,8 @@ describe("app binary index (file ABI v1)", () => {
     expect(index.needsRecovery).toBe(true); index.close();
   });
   it("checks native BLOB byte size before copying an oversized value to JS", () => {
-    const { host, index } = memory();
-    const getBlob = vi.spyOn(sqlite3.capi, "sqlite3_column_blob");
+    const getBlob = vi.fn(sqlite3.wasm.exports.sqlite3_column_blob);
+    const { host, index } = memory({ ...sqlite3.wasm.exports, sqlite3_column_blob: getBlob });
     expectError(host.run(select(`SELECT zeroblob(${APP_INDEX_LIMITS.maxBytes})`)), 2);
     expect(getBlob).not.toHaveBeenCalled(); index.close();
   });
@@ -159,8 +159,7 @@ describe("app binary index (file ABI v1)", () => {
     }
   });
   it("refuses unsafe integer evidence rather than silently rounding", () => {
-    const { host, index } = memory();
-    vi.spyOn(sqlite3.capi, "sqlite3_column_int64").mockReturnValue(9007199254740992);
+    const { host, index } = memory({ ...sqlite3.wasm.exports, sqlite3_column_int64: () => 9007199254740992 });
     expectError(host.run(select()), 4); expect(index.needsRecovery).toBe(true); index.close();
   });
   it("does not leak backend SQL/secrets in error replies", () => {

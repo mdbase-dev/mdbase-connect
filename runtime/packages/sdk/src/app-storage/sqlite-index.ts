@@ -210,24 +210,24 @@ export class SqliteIndex {
   }
 
   private column(pointer: number, i: number, tag: number, addBytes: (n: number) => void): SqlValue {
-    const capi = this.sqlite3.capi;
+    const raw = this.sqlite3.wasm.exports;
     switch (tag) {
       case SQLITE_NULL:
         addBytes(1);
         return { kind: "Null" };
       case SQLITE_INTEGER:
         addBytes(9);
-        return { kind: "Integer", value: exactInteger(capi.sqlite3_column_int64(pointer, i)) };
+        return { kind: "Integer", value: exactInteger(raw.sqlite3_column_int64(pointer, i)) };
       case SQLITE_FLOAT:
         addBytes(9);
-        return { kind: "Real", value: capi.sqlite3_column_double(pointer, i) };
+        return { kind: "Real", value: raw.sqlite3_column_double(pointer, i) };
       case SQLITE_TEXT:
-        addBytes(5 + capi.sqlite3_column_bytes(pointer, i));
-        return { kind: "Text", value: capi.sqlite3_column_text(pointer, i) };
+        addBytes(5 + raw.sqlite3_column_bytes(pointer, i));
+        return { kind: "Text", value: this.sqlite3.capi.sqlite3_column_text(pointer, i) };
       case SQLITE_BLOB: {
-        const length = capi.sqlite3_column_bytes(pointer, i);
+        const length = raw.sqlite3_column_bytes(pointer, i);
         addBytes(5 + length);
-        const start = capi.sqlite3_column_blob(pointer, i);
+        const start = raw.sqlite3_column_blob(pointer, i);
         if (length && !start) throw new IndexError("Other", "SQLite blob unavailable");
         return { kind: "Blob", value: this.sqlite3.wasm.heap8u().slice(start, start + length) };
       }
@@ -239,7 +239,7 @@ export class SqliteIndex {
   /** `IndexStorage::run`. */
   run(batch: Batch, limits?: IndexResultLimits): StmtResult[] {
     if (this.closed) throw new IndexError("Other", "index closed");
-    const capi = this.sqlite3.capi;
+    const raw = this.sqlite3.wasm.exports;
     const tx = batch.mode === "Transaction";
     const out: StmtResult[] = [];
     let rows = 0, valueCount = 0, bytes = 13;
@@ -283,15 +283,15 @@ export class SqliteIndex {
             if (limits && ++rows > limits.maxRows) throw new IndexError("Full", "index reply row budget exceeded");
             for (let c = 0; c < columns; c++) {
               if (limits && ++valueCount > limits.maxValues) throw new IndexError("Full", "index reply value budget exceeded");
-              const tag = capi.sqlite3_column_type(pointer, c);
+              const tag = raw.sqlite3_column_type(pointer, c);
               values.push(this.column(pointer, c, tag, addBytes));
             }
           }
           out.push({
             columns,
             values,
-            changes: exactInteger(capi.sqlite3_changes(this.db.pointer)),
-            lastInsertRowid: exactInteger(capi.sqlite3_last_insert_rowid(this.db.pointer)),
+            changes: exactInteger(raw.sqlite3_changes(this.db.pointer)),
+            lastInsertRowid: exactInteger(raw.sqlite3_last_insert_rowid(this.db.pointer)),
           });
         } finally {
           try {

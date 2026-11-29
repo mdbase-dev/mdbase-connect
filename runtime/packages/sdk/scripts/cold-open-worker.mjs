@@ -81,6 +81,7 @@ function fixtureLog([genesis, head, behind, control, tail, sealed]) {
 const metrics = () => ({
   hostMs: 0,
   sqlMs: 0,
+  rebuildMs: 0,
   writeMs: 0,
   flushMs: 0,
   readMs: 0,
@@ -125,6 +126,7 @@ async function run() {
   const verify = params.get("verify") === "true";
   const digests = {};
   const log = fixtureLog(decode(await load("/fixture")));
+  const bootstrapStart = performance.now();
   const runtimeBytes = await load("/runtime.wasm");
   const { default: initialize } = await import(
     /* @vite-ignore */ new URL("/sqlite3.js", location.origin).href
@@ -183,6 +185,7 @@ async function run() {
     installation: id(2),
     collection,
   });
+  let result, closeStart, rebuildStart;
   try {
     const bridge = new AppBinaryIndexHost({
       get needsRecovery() {
@@ -193,7 +196,15 @@ async function run() {
         m.statements += batch.stmts.length;
         const start = performance.now();
         try {
-          return index.run(batch, limits);
+          // From the spec-replacement batch to the batch publishing coverage.
+          // Includes Rust projection and SQL between those two synchronous calls.
+          if (batch.stmts.some(s => s.sql === "DELETE FROM st_qspec")) rebuildStart = start;
+          const out = index.run(batch, limits);
+          if (rebuildStart !== undefined && batch.stmts.some(s => s.sql.startsWith("UPDATE st_qstate SET ready=CASE WHEN"))) {
+            m.rebuildMs += performance.now() - rebuildStart;
+            rebuildStart = undefined;
+          }
+          return out;
         } finally {
           m.sqlMs += performance.now() - start;
         }
@@ -245,6 +256,7 @@ async function run() {
       collection,
       isCurrent: () => true,
     });
+    const bootstrapMs = performance.now() - bootstrapStart;
     m = metrics();
     let start = performance.now(),
       install;
@@ -283,26 +295,35 @@ async function run() {
         )
           throw Error("incomplete index");
         if (verify) digests.replay = indexDigest(index);
-        if (verify) {
-          const client = await MdbaseClient.connect({
-            connector: inProcessConnector(runtime, { collection }),
-            app: { name: "cold-open-bench", version: "1" },
-            timezone: "UTC",
-            reconnect: false,
+        const queryStart = performance.now();
+        const client = await MdbaseClient.connect({
+          connector: inProcessConnector(runtime, { collection }),
+          app: { name: "cold-open-bench", version: "1" },
+          timezone: "UTC",
+          reconnect: false,
+        });
+        try {
+          const page = await client.query({
+            types: ["task"], where: "priority >= 2",
+            order_by: [{ field: "priority", direction: "desc" }], limit: 50,
           });
-          try {
-            const page = await client.query({
-              types: ["task"], where: "priority >= 2",
-              order_by: [{ field: "priority", direction: "desc" }], limit: 50,
-            });
-            if (page.records.length !== 50) throw Error("incomplete query page");
+          const firstPage = performance.now();
+          const queryMs = firstPage - queryStart;
+          if (page.records.length !== 50) throw Error("incomplete query page");
+          if (verify) {
             digests.query = hex(sha256(encode(page.records.map(r => [r.id, r.path, r.revision]))));
-          } finally {
-            client.close();
           }
+          result = {
+            bootstrapMs, install, replay, queryMs,
+            ...(!verify && { firstUsableMs: firstPage - bootstrapStart }),
+            ...(verify && { digests }),
+          };
+        } finally {
+          client.close();
         }
+        closeStart = performance.now();
         if (!(await runtime.close())) throw Error("unclean close");
-        return { install, replay, ...(verify && { digests }) };
+        return result;
       }
       if (round === 1999)
         throw Error("did not catch up " + JSON.stringify(status));
@@ -310,6 +331,7 @@ async function run() {
   } finally {
     index.close();
     pool.pauseVfs();
+    if (result) result.closeMs = performance.now() - closeStart;
   }
 }
 run().then(
