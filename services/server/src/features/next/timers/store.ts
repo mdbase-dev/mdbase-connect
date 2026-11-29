@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { DatabasePool, DatabaseQueryable } from "../../../database-types.js";
+import { inTransaction } from "../bootstrap-common.js";
 import { dataPermitted, type TimerGrant } from "./grants.js";
 import { importInstant, validateTimerImport } from "./import-original.js";
 import { taskReminderMembership, requireTaskReminderWrite, retireLegacyTaskReminders } from "./tasknotes-retirement.js";
@@ -275,9 +276,11 @@ export async function enforceTimerQuota(
 
 /** Cancel every active timer of grants that are revoked. Returns timers cancelled. */
 export async function cancelRevokedGrantTimers(db: DatabasePool): Promise<number> {
-  const revoked = `(grant_id IN (SELECT id FROM grants WHERE revoked_at IS NOT NULL)
-    OR grant_id IN (SELECT id FROM next_background_grants
-      WHERE principal_kind = 'installation' AND revoked_at IS NOT NULL))`;
+  const revoked = `grant_id IN (
+    SELECT id FROM grants WHERE revoked_at IS NOT NULL
+    UNION ALL
+    SELECT id FROM next_background_grants WHERE principal_kind = 'installation' AND revoked_at IS NOT NULL
+  )`;
   let cancelled = 0;
   let cursor: string | null = null;
   while (true) {
@@ -289,24 +292,13 @@ export async function cancelRevokedGrantTimers(db: DatabasePool): Promise<number
     if (!grants.rows.length) break;
     cursor = grants.rows[grants.rows.length - 1].grant_id;
     for (const { grant_id } of grants.rows) {
-      const connection = await db.connect();
-      try {
-        await connection.query("BEGIN");
-        await connection.query("SET LOCAL lock_timeout = '5s'");
-        await connection.query("SET LOCAL statement_timeout = '5s'");
+      cancelled += await inTransaction(db, async connection => {
         const result = await connection.query(
           `UPDATE next_timers SET status='cancelled',updated_at=now()
-           WHERE grant_id=$1 AND status IN ('scheduled','firing') AND ${revoked}
-           RETURNING timer_id`, [grant_id]
+           WHERE grant_id=$1 AND status IN ('scheduled','firing') AND ${revoked}`, [grant_id]
         );
-        await connection.query("COMMIT");
-        cancelled += result.rows.length;
-      } catch (error) {
-        await connection.query("ROLLBACK");
-        throw error;
-      } finally {
-        connection.release();
-      }
+        return result.rowCount!;
+      });
     }
   }
   return cancelled;

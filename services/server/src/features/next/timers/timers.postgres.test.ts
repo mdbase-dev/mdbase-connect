@@ -11,7 +11,7 @@ import { createDatabase, type DatabasePool } from "../../../db.js";
 import { legacyTimerGrantResolver } from "./grants.js";
 import { desiredTimer, TimerError } from "./model.js";
 import { lookupTimerReceipt, recordTimerReconcile } from "./receipts.js";
-import { cancelTimer, lockNamespace, reconcileTimers } from "./store.js";
+import { cancelRevokedGrantTimers, cancelTimer, lockNamespace, reconcileTimers } from "./store.js";
 import { TimerWorker, notificationsConsumer } from "./worker.js";
 
 const testUrl = process.env.MDBASE_CONNECT_TEST_DATABASE_URL;
@@ -84,6 +84,32 @@ suite("timer service on PostgreSQL", () => {
     expect(await worker.fireDue()).toBe(2);
     expect(await worker.fireDue()).toBe(1);
     expect(await worker.fireDue()).toBe(0);
+  });
+
+  it("cancels across the 100-grant page boundary and leaves live grants and fired timers alone", async () => {
+    const live = await grant();
+    const revoked = await db.query<{ id: string }>(
+      `INSERT INTO grants(id,user_id,application_id,collection_id,operations,scope,application_origin,
+         notification_criteria,application_authorization,application_installation_id,revoked_at)
+       SELECT gen_random_uuid(),user_id,application_id,collection_id,operations,scope,application_origin,
+         notification_criteria,application_authorization,gen_random_uuid(),now()
+       FROM grants CROSS JOIN generate_series(1,101) WHERE id=$1 RETURNING id`, [live]);
+    const ids = revoked.rows.map(row => row.id);
+    await db.query(
+      `INSERT INTO next_timers(grant_id,namespace,timer_id,criterion_id,fire_at,status)
+       SELECT id,'sweep',status,'task.reminder',now(),status FROM unnest($1::uuid[]) id
+       CROSS JOIN unnest(ARRAY['scheduled','firing','fired']) status`, [[live, ...ids]]);
+    expect(await cancelRevokedGrantTimers(db)).toBe(202);
+    expect(await cancelRevokedGrantTimers(db)).toBe(0);
+    const states = await db.query(
+      `SELECT (grant_id=$1) AS live, status, count(*)::int AS n FROM next_timers
+       WHERE namespace='sweep' GROUP BY live,status ORDER BY live,status`, [live]);
+    expect(states.rows).toEqual([
+      { live: false, status: "cancelled", n: 202 }, { live: false, status: "fired", n: 101 },
+      { live: true, status: "fired", n: 1 }, { live: true, status: "firing", n: 1 },
+      { live: true, status: "scheduled", n: 1 }
+    ]);
+    await db.query("DELETE FROM next_timers WHERE namespace='sweep'");
   });
 
   function operation(at = Date.now()): string {
