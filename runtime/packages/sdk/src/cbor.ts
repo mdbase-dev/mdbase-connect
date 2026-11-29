@@ -172,11 +172,10 @@ function isWellFormed(s: string): boolean {
   return true;
 }
 
-function encodeInt(w: Writer, v: number | bigint): void {
-  const big = typeof v === "bigint" ? v : BigInt(v);
+function encodeInt(w: Writer, big: bigint): void {
   if (big >= 0n) {
     if (big > U64_MAX) throw new CborError("unencodable", "integer above 2^64-1");
-    w.head(0, typeof v === "number" ? v : big);
+    w.head(0, big);
   } else {
     if (big < I64_MIN) throw new CborError("unencodable", "integer below -2^63");
     const n = -1n - big;
@@ -238,7 +237,7 @@ function encodeInto(w: Writer, v: CborValue, depth: number): void {
     case "boolean":
       return w.byte(v ? 0xf5 : 0xf4);
     case "number":
-      if (Number.isSafeInteger(v) && !Object.is(v, -0)) return encodeInt(w, v);
+      if (Number.isSafeInteger(v) && !Object.is(v, -0)) return v >= 0 ? w.head(0, v) : w.head(1, -1 - v);
       return w.float(v);
     case "bigint":
       return encodeInt(w, v);
