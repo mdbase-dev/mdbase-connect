@@ -148,6 +148,6 @@ export interface FileEvent {
 export function checkRelPath(s: string): void {
   if (s === "") return;
   // eslint-disable-next-line no-control-regex
-  const bad = s.startsWith("/") || s.endsWith("/") || s.includes("\\") || s.includes(":") || /[\u0000-\u001f\u007f]/.test(s) || s.split("/").some((seg) => seg === "" || seg === "." || seg === "..");
+  const bad = /[\\:\u0000-\u001f\u007f]|^\/|\/$|\/\/|(?:^|\/)\.{1,2}(?:\/|$)/.test(s);
   if (bad) throw new FsError("InvalidPath", s);
 }
