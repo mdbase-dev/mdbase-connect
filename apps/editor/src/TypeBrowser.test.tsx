@@ -285,7 +285,8 @@ schema:`)} />);
     const icon = screen.getByRole("combobox", { name: "Display icon" });
     await user.clear(icon);
     await user.type(icon, "notebook");
-    await user.click(within(screen.getByRole("listbox", { name: "Phosphor icons" })).getByRole("option", { name: "notebook" }));
+    const icons = await screen.findByRole("listbox", { name: "Phosphor icons" });
+    await user.click(await within(icons).findByRole("option", { name: "notebook" }));
 
     const defaultValue = screen.getByRole("textbox", { name: "Default value for category" });
     await user.clear(defaultValue);
