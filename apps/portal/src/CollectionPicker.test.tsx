@@ -2,6 +2,7 @@ import { useState, type ComponentProps } from "react";
 import { fireEvent, render, screen, within } from "./test/render";
 import { describe, expect, it, vi } from "vitest";
 import { CollectionPicker } from "./authorization-review";
+import { disambiguatedCollectionLocations } from "./authorization-review-state";
 
 const choices = [{ location: "Hosted by mdbase", id: "beta", name: "Beta notes", hint: "Shared with you" }, { location: "Hosted by mdbase", id: "alpha", name: "Alpha", hint: "Owner" }, { location: "Hosted by mdbase", id: "zeta", name: "Zeta" }];
 function show(extra: Partial<ComponentProps<typeof CollectionPicker>> = {}) {
@@ -15,6 +16,23 @@ function show(extra: Partial<ComponentProps<typeof CollectionPicker>> = {}) {
 }
 
 describe("manual collection consent combobox", () => {
+  it("announces distinct locations for identically named options and commits the highlighted ID", () => {
+    const rows = ["A12345678", "B12345678"].map(id => ({ id, display_name: "Notes", connector_name: "Cloud" }));
+    const locations = disambiguatedCollectionLocations(rows);
+    const f = show({ collections: rows.map(row => ({ id: row.id, name: row.display_name, location: locations.get(row.id)! })) });
+    f.input.focus();
+    for (const row of rows) {
+      fireEvent.keyDown(f.input, { key: "ArrowDown" });
+      const active = document.getElementById(f.input.getAttribute("aria-activedescendant")!);
+      expect(active).toHaveAccessibleName("Notes");
+      expect(active).toHaveAccessibleDescription("Cloud · ID …" + row.id);
+      expect(active).toHaveAttribute("aria-selected", "false");
+    }
+    expect(f.change).not.toHaveBeenCalled();
+    fireEvent.keyDown(f.input, { key: "Enter" });
+    expect(f.change).toHaveBeenCalledExactlyOnceWith("B12345678");
+    expect(f.input).toHaveFocus();
+  });
   it("never preselects, even with one collection and a remembered preference", () => {
     localStorage.setItem(`mdbase-connect:last-collection:${location.origin}`, "alpha");
     const f = show({ collections: [choices[1]!] });

@@ -80,7 +80,7 @@ msgid "{0} · Expires {1}"
 msgstr "{0} · Expira em {1}"
 
 #. placeholder {0}: collection.connector_name
-#. placeholder {1}: uniqueIdSuffix( collection.id, group.map((candidate) => candidate.id) )
+#. placeholder {1}: uniqueIdSuffix(collection.id, group, ownersByLength)
 #: src/authorization-review-state.ts
 msgid "{0} · ID …{1}"
 msgstr "{0} · ID …{1}"

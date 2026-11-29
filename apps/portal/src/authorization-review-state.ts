@@ -41,44 +41,45 @@ function disambiguatedCollectionLocations(
 ): Map<string, string> {
   const groups = new Map<string, CollectionLocationChoice[]>();
   for (const collection of collections) {
-    const key = [
-      collection.display_name.normalize("NFKC").toLocaleLowerCase(),
-      collection.connector_name.normalize("NFKC").toLocaleLowerCase()
-    ].join("\u0000");
-    const group = groups.get(key) ?? [];
-    group.push(collection);
-    groups.set(key, group);
+    const key = `${collection.display_name}\u0000${collection.connector_name}`.normalize("NFKC").toLocaleLowerCase();
+    const group = groups.get(key);
+    if (group) group.push(collection);
+    else groups.set(key, [collection]);
   }
 
   const labels = new Map<string, string>();
   for (const group of groups.values()) {
+    if (group.length === 1) {
+      const [collection] = group;
+      labels.set(collection.id, collection.connector_name);
+      continue;
+    }
+
+    const ownersByLength = new Map<number, Map<string, string | null>>();
     for (const collection of group) {
-      labels.set(
-        collection.id,
-        group.length === 1
-          ? collection.connector_name
-          : t(i18n)`${collection.connector_name} · ID …${uniqueIdSuffix(
-              collection.id,
-              group.map((candidate) => candidate.id)
-            )}`
-      );
+      labels.set(collection.id, t(i18n)`${collection.connector_name} · ID …${uniqueIdSuffix(collection.id, group, ownersByLength)}`);
     }
   }
   return labels;
 }
 
-function uniqueIdSuffix(id: string, candidates: string[]): string {
-  let length = Math.min(8, id.length);
-  while (
-    length < id.length &&
-    candidates.some(
-      (candidate) =>
-        candidate !== id && candidate.slice(-length) === id.slice(-length)
-    )
-  ) {
-    length += 1;
+function uniqueIdSuffix(id: string, group: CollectionLocationChoice[], ownersByLength: Map<number, Map<string, string | null>>): string {
+  for (let length = 8; length < id.length; length++) {
+    let owners = ownersByLength.get(length);
+    if (!owners) {
+      owners = new Map();
+      for (const candidate of group) {
+        const suffix = candidate.id.slice(-length);
+        const owner = owners.get(suffix);
+        if (owner === undefined) owners.set(suffix, candidate.id);
+        else if (owner !== candidate.id) owners.set(suffix, null);
+      }
+      ownersByLength.set(length, owners);
+    }
+    const suffix = id.slice(-length);
+    if (owners.get(suffix) === id) return suffix;
   }
-  return id.slice(-length);
+  return id;
 }
 
 function storageKey(requestId: string): string {
