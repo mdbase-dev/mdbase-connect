@@ -84,6 +84,25 @@ describePg("service activation persisted retries (dedicated local Postgres)", ()
     return (await db.query<{ id: string }>(`INSERT INTO next_policy_batches(collection_id,seq,prev,item,issued_at,state)
       VALUES($1,$2,$3,$4,$2,$5) RETURNING id::text`, [collection,seq,Buffer.alloc(32),Buffer.from([2]),state])).rows[0]!.id;
   }
+  it("acknowledges the latest surviving batch ID across a reused position and a lost tail", async () => {
+    const collection = await fixture();
+    const original = await batch(collection, 3);
+    await db.query("UPDATE next_policy_batches SET lost_at=now() WHERE id=$1", [original]);
+    const replacement = await batch(collection, 3);
+    const lost = await batch(collection, 4);
+    await db.query("UPDATE next_policy_batches SET lost_at=now() WHERE id=$1", [lost]);
+    await batch(collection, 5, "sending");
+
+    await db.query("UPDATE next_service_devices SET activation_next_at=now() WHERE collection_id=$1", [collection]);
+    const seen: string[] = [];
+    await activatePendingServices(db, deployments, async input => {
+      seen.push(new URL(input.toString()).hostname);
+      return Response.json({ activated: true });
+    }, collection);
+    expect(seen).toEqual(["escrow.test", "hosted.test"]);
+    const ack = await db.query("SELECT activation_batch_id FROM next_service_devices WHERE collection_id=$1 ORDER BY kind", [collection]);
+    expect(ack.rows.map(row => row.activation_batch_id)).toEqual([replacement, replacement]);
+  });
   it("wakes on committed enrolment and on a repaired batch at a reused log position", async () => {
     const collection = await fixture(); let calls = 0;
     const fetcher: typeof fetch = async () => { calls++; return Response.json({ activated: true }); };

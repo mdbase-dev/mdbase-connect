@@ -86,26 +86,32 @@ export async function activatePendingServices(
     const at = values.length;
     filters.push((row) => `AND NOT (${row}.kind = 'escrow' AND ${row}.collection_id = ANY($${at}::uuid[]))`);
   }
+  let target: string | undefined;
   if (collectionId) {
     values.push(collectionId);
-    const at = values.length;
-    filters.push((row) => `AND ${row}.collection_id = $${at}::uuid`);
+    target = `$${values.length}::uuid`;
+    filters.push(row => `AND ${row}.collection_id = ${target}`);
   }
   const scope = (row: string) => filters.map((filter) => filter(row)).join("\n");
+  // With a known collection, scalar MAX(id) can seek the verified-batch index.
+  // A global poll still groups all heads in a single pass.
+  const historyCollection = target ?? "device.collection_id";
   // `region`: the log's recorded region on the genesis outbox row (policy-outbox.ts).
   const pending = await db.query<{ collection_id: string; kind: ServiceKind; batch_id: string; region: string | null }>(
     `SELECT device.collection_id::text, device.kind, latest.id::text AS batch_id,
-       (SELECT genesis.ops->>'region' FROM next_policy_outbox genesis WHERE genesis.collection_id = device.collection_id
+       (SELECT genesis.ops->>'region' FROM next_policy_outbox genesis WHERE genesis.collection_id = ${historyCollection}
          ORDER BY genesis.id LIMIT 1) AS region
      FROM next_service_devices device
      JOIN next_collections parent ON parent.collection_id = device.collection_id
-     JOIN (SELECT batch.collection_id, max(batch.id) AS id FROM next_policy_batches batch
-       WHERE batch.state = 'appended' AND batch.lost_at IS NULL GROUP BY batch.collection_id)
+     JOIN (SELECT ${target ? `${target} AS collection_id` : "batch.collection_id"}, max(batch.id) AS id FROM next_policy_batches batch
+       WHERE batch.state = 'appended' AND batch.lost_at IS NULL ${target
+         ? `AND batch.collection_id = ${target}`
+         : "GROUP BY batch.collection_id"})
        latest ON latest.collection_id = device.collection_id
      WHERE device.activation_batch_id < latest.id
        AND (device.activation_attempt_batch_id < latest.id OR device.activation_next_at <= now())
        AND parent.sync = 'cloud_copy' AND parent.left_sync_at IS NULL
-       AND EXISTS (SELECT 1 FROM next_policy_batches batch WHERE batch.collection_id = device.collection_id
+       AND EXISTS (SELECT 1 FROM next_policy_batches batch WHERE batch.collection_id = ${historyCollection}
          AND batch.seq = 1 AND batch.state = 'appended' AND batch.lost_at IS NULL)
      ${scope("device")}
      ORDER BY device.activation_next_at, device.collection_id, device.kind LIMIT $1`, values
