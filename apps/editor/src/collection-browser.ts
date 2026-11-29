@@ -99,16 +99,9 @@ function entryFieldValue(entry: CollectionBrowserEntry, field: SortField): numbe
   return entry.kind === "note" ? noteFieldValue(entry.note, field) : undefined;
 }
 
-const modifiedTimes = new WeakMap<NoteSummary | CollectionFile, number>();
-
 function modifiedTime(entry: CollectionBrowserEntry): number | undefined {
-  const item = entry.kind === "file" ? entry.file : entry.note;
-  let timestamp = modifiedTimes.get(item);
-  if (timestamp === undefined) {
-    const value = entry.kind === "file" ? entry.file.modifiedAt : entry.note.file?.mtime;
-    timestamp = value ? Date.parse(value) : NaN;
-    modifiedTimes.set(item, timestamp);
-  }
+  const value = entry.kind === "file" ? entry.file.modifiedAt : entry.note.file?.mtime;
+  const timestamp = value ? Date.parse(value) : NaN;
   return Number.isFinite(timestamp) ? timestamp : undefined;
 }
 
