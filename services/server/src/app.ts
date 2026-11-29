@@ -594,6 +594,16 @@ export async function buildApp(options: BuildOptions) {
           } catch { /* malformed return targets retain the ordinary policy */ }
         }
         if (approval) reply.header("Cross-Origin-Opener-Policy", "unsafe-none");
+        // With no portal credentials the first pairing read would only send
+        // the browser to sign-in. Redirect before loading the portal bundle.
+        if (approval && page.pathname.startsWith("/pair/") && !page.pathname.endsWith("/")
+            && !options.tailscaleAuth && sessionToken(request) === null) {
+          const returnTo = new URL(publicUrl);
+          returnTo.pathname = page.pathname;
+          returnTo.search = page.search;
+          return reply.header("Cache-Control", "no-store")
+            .redirect(`/login?return_to=${encodeURIComponent(returnTo.href)}`);
+        }
         return reply.sendFile("index.html");
       }
       return reply.code(404).send(apiError("not_found", "Not found."));
