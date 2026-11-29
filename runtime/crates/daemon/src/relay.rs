@@ -1388,10 +1388,9 @@ mod tests {
             1000,
             true,
         );
-        let summaries = access.summaries(None);
-        assert_eq!(summaries.len(), 1);
-        assert_eq!(summaries[0].grant.grant, cached.grant);
-        let value = serde_json::to_value(&summaries).unwrap();
+        let value = serde_json::to_value(access.summaries(None)).unwrap();
+        assert_eq!(value.as_array().unwrap().len(), 1);
+        assert_eq!(value[0]["grant"], cached.grant);
         assert!(value[0].get("declared_setup").is_none());
         assert!(access.list(None)[0].grant.declared_setup.is_some());
     }

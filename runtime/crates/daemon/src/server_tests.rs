@@ -1738,6 +1738,8 @@ async fn bulk_ack_clears_one_collections_added_access_and_needs_privilege() {
     let listed = |id: &str, collection: &str| CachedGrant {
         grant: id.into(),
         collection: collection.into(),
+        app_name: "Café \"ノート\"".into(),
+        folders: Some(vec!["Café/下書き".into()]),
         ..grant(1)
     };
     {
@@ -1759,7 +1761,46 @@ async fn bulk_ack_clears_one_collections_added_access_and_needs_privilege() {
             1000,
             false,
         );
+        // Model evidence already retained for an active grant in the cache.
+        access.entries[0].grant.declared_setup = Some(
+            serde_json::from_value(json!({
+                "declaration": {"id": "com.example.notes", "description": "Café/文"},
+                "application_id": "com.example.notes",
+                "digest": "setup-digest",
+                "operations": ["assess_collection_setup", "apply_collection_setup"],
+                "authorization_binding_digest": "binding-digest"
+            }))
+            .unwrap(),
+        );
     }
+    let original = d.inner.lock().await.access.clone();
+    for collection in [None, Some("c"), Some("other"), Some("missing")] {
+        let req = Request {
+            v: PROTOCOL,
+            id: 1,
+            method: Method::ACCESS_LIST.into(),
+            params: collection.map_or_else(|| json!({}), |id| json!({"collection": id})),
+        };
+        let reply = d.handle(&req, &mut ConnAuth::default()).await.unwrap();
+        let projected: Vec<_> = original
+            .list(collection)
+            .into_iter()
+            .map(|entry| {
+                let mut row = entry.clone();
+                row.grant.declared_setup = None;
+                row
+            })
+            .collect();
+        assert_eq!(
+            serde_json::to_vec(&reply).unwrap(),
+            serde_json::to_vec(&serde_json::to_value(&projected).unwrap()).unwrap(),
+            "access.list {collection:?}"
+        );
+    }
+    assert_eq!(
+        serde_json::to_vec(&d.inner.lock().await.access).unwrap(),
+        serde_json::to_vec(&original).unwrap()
+    );
     let ack = |privileged| {
         let d = d.clone();
         async move {
@@ -1799,6 +1840,11 @@ async fn bulk_ack_clears_one_collections_added_access_and_needs_privilege() {
             .collect::<Vec<_>>()
     };
     assert_eq!(ids(&acked), ["a1", "a2"]);
+    assert!(
+        acked
+            .iter()
+            .all(|entry| entry.grant.declared_setup.is_none())
+    );
     let state = |id: &str| {
         let inner = d.inner.try_lock().unwrap();
         let e = inner
@@ -1815,6 +1861,10 @@ async fn bulk_ack_clears_one_collections_added_access_and_needs_privilege() {
     assert_eq!(state("o1"), (AccessState::Active, false));
     let saved = AccessList::load(&d.profile.access_file()).unwrap();
     assert_eq!(saved.entries, d.inner.lock().await.access.entries);
+    assert_eq!(
+        serde_json::to_vec(&saved.entries[0].grant.declared_setup).unwrap(),
+        serde_json::to_vec(&original.entries[0].grant.declared_setup).unwrap(),
+    );
     // Again: nothing left to acknowledge.
     assert!(ids(&serde_json::from_value::<Vec<_>>(ack(true).await.unwrap()).unwrap()).is_empty());
     for params in [json!({}), json!({"grant": "a1", "collection": "c"})] {
