@@ -9,7 +9,7 @@ import { applicationDeclaration, rebindApplicationDeclaration, type MdbaseApplic
 import { resolveApplicationRegistration } from "../src/application/registration.js";
 import * as trust from "../src/application/packaged-trust.js";
 import { describeError } from "../src/describe-error.js";
-import { ApplicationPrivateCollections } from "../src/application/private-collections.js";
+import { ApplicationPrivateCollections, appGrantRedirectUri } from "../src/application/private-collections.js";
 
 const APP = "5cdfa020-c201-4da8-845a-f2cc9969eade";
 const COLLECTION = "0b4c1a52-58f1-4a9e-9f43-6a7f8d2f3e10";
@@ -161,6 +161,10 @@ const ORIGINAL_NONCE = btoa(String.fromCharCode(...new Uint8Array(32).fill(42)))
 it.each(["capacitor://app.tasknotes.dev/callback", "dev.example.web://auth/callback"])("exchanges only the declared mobile callback %s and original state", async mobileCallback => {
   const f = fixture({ mobileCallback, nativeAccount: ORIGINAL_ACCOUNT });
   const prepared = await f.grants.prepareAuthorization({ authorizationNonce: ORIGINAL_NONCE, expectedAccountId: ORIGINAL_ACCOUNT });
+  expect(appGrantRedirectUri(f.declaration)).toBe(mobileCallback);
+  for (const uri of [mobileCallback + "/other", "evil://auth/callback", "javascript:alert(1)", "data:text/plain,app"]) {
+    expect(() => new MdbaseAppGrants({ declaration:f.declaration, redirectUri:uri })).toThrow();
+  }
   const result = prepared.finish({ popup: f.popup, collection: COLLECTION });
   for (const wrong of ["evil://auth/callback", "capacitor://other.example/callback", mobileCallback + "/elsewhere"]) {
     f.emit(url => wrong + new URL(url).search + "&ignored=1");

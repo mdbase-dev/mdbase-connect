@@ -319,9 +319,10 @@ export class MdbaseAppGrants {
     try { this.redirect = new URL(options.redirectUri); } catch { throw mdbaseError("invalid_request", "redirectUri must be an absolute URL", "redirect_uri"); }
     const validRedirect = this.declaration.origin.startsWith("capacitor://")
       ? mobileGrantReturnUrl(options.redirectUri, this.declaration.origin, this.declaration.manifest)
-      : this.redirect.origin === this.declaration.origin && !this.redirect.hash;
+      : this.redirect.protocol === new URL(this.declaration.origin).protocol
+        && this.redirect.origin === this.declaration.origin && !this.redirect.hash;
     if (!validRedirect) {
-      throw mdbaseError("invalid_request", "redirectUri must be on the app's origin, without a fragment", "redirect_uri");
+      throw mdbaseError("invalid_request", "redirectUri must be a valid callback for this app", "redirect_uri");
     }
     this.fetcher = options.fetch ?? globalThis.fetch.bind(globalThis);
     this.callbacks = options.callbacks ?? broadcastCallbacks();

@@ -13,6 +13,8 @@ export function deniedAuthorizationRedirect(input: { redirect_uri: string; state
 
 export function applicationOriginForRedirect(redirectUri: string, homepage: string, pairedOrigin?: string): string {
   const redirect = new URL(redirectUri);
+  // Only the original attested pairing supplies this origin. An app-specific
+  // callback identifies the delivery address, while the grant names its installation.
   if (pairedOrigin?.startsWith("capacitor://") && isNativeRedirectUri(redirect)) return normalizedApplicationOrigin(pairedOrigin);
   if (redirect.protocol === "capacitor:") return normalizedApplicationOrigin(`capacitor://${redirect.host}`);
   return ["http:", "https:"].includes(redirect.protocol)
@@ -47,6 +49,7 @@ export function normalizedApplicationOrigin(value: string): string {
 export function applicationOriginForDeviceRequest(origin: string | undefined): string {
   if (!origin || origin === "null") return "null";
   try {
+    if (new URL(origin).protocol === "capacitor:") throw new TypeError("Device codes do not bind a Capacitor pairing.");
     return normalizedApplicationOrigin(origin);
   } catch {
     throw new RequestValidationError("The application origin must be null, HTTP(S), or a valid browser extension origin.");
