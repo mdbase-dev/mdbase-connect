@@ -231,7 +231,65 @@ describe("noteHeadings", () => {
   });
 
   it("returns nothing for heading-less bodies", () => {
+    expect(noteHeadings("")).toEqual([]);
     expect(noteHeadings("Just text.\nMore text.")).toEqual([]);
+  });
+
+  it("preserves Unicode whitespace, heading text, and CRLF line numbers", () => {
+    const body = [
+      "---",
+      "tags: [work/研究",
+      "---",
+      "\u00a0\t # Café [[Projects/研究/Plan]] #work/研究 ##",
+      "    ## Indented code",
+      "#Missing space",
+      "####### Extra hash",
+      "\ufeff###### 🗂️ Final"
+    ].join("\r\n");
+    expect(noteHeadings(body)).toEqual([
+      { level: 1, text: "Café [[Projects/研究/Plan]] #work/研究", line: 4 },
+      { level: 6, text: "🗂️ Final", line: 8 }
+    ]);
+  });
+
+  it("tracks the fence marker and reflects edits to the closing fence", () => {
+    const lines = [
+      "    ~~~ Indented code",
+      "# First",
+      "\u2003~~~md",
+      "# Hidden",
+      "```",
+      "~~~ text is not a closer",
+      "# Also hidden",
+      "    ~~~",
+      "~~",
+      "\t~~~\u00a0",
+      "## Final"
+    ];
+    const first = { level: 1, text: "First", line: 2 };
+    expect(noteHeadings(lines.join("\n"))).toEqual([first, { level: 2, text: "Final", line: 11 }]);
+    lines[9] = "`~`";
+    expect(noteHeadings(lines.join("\n"))).toEqual([first]);
+  });
+
+  it("keeps line numbers after long fenced and prose sections", () => {
+    const section = Array.from({ length: 10_000 }, (_, index) => index % 2 ? "# Fenced heading" : "Prose with #work/研究");
+    const body = ["```md", ...section, "```", ...section.map(() => "Prose"), "### End"].join("\n");
+    expect(noteHeadings(body)).toEqual([{ level: 3, text: "End", line: 20_003 }]);
+  });
+
+  it("does not close a fence on an embedded Unicode line separator", () => {
+    expect(noteHeadings("```\n```\u2028\n# Hidden\n```\r\n## End"))
+      .toEqual([{ level: 2, text: "End", line: 5 }]);
+  });
+
+  it("preserves heading text with trailing hash groups and empty labels", () => {
+    expect(noteHeadings("# Café # #\n## Title###\n###  "))
+      .toEqual([
+        { level: 1, text: "Café", line: 1 },
+        { level: 2, text: "Title", line: 2 },
+        { level: 3, text: "", line: 3 }
+      ]);
   });
 });
 
