@@ -851,6 +851,22 @@ describe("ConnectApp", () => {
     expect(vi.mocked(fetch).mock.calls.every(([input, init]) => new URL(String(input)).origin === location.origin && (!init?.method || init.method === "GET"))).toBe(true);
   });
 
+  it("dismisses installation revocation when a refreshed overview replaces the selected collection", async () => {
+    history.replaceState(null, "", "/access?collection=collection");
+    overview.installation_access = [installationFixture()];
+    const user = userEvent.setup();
+    render(<ConnectApp />);
+    await user.click(await screen.findByText("Reader app"));
+    await user.click(screen.getByRole("button", { name: "Revoke access" }));
+    expect(screen.getByRole("dialog")).toHaveTextContent("Garden notes");
+    overview.collections = [{ ...overview.collections[0]!, id: "other", display_name: "Other notes" }];
+    overview.installation_access = [{ ...installationFixture(), collection_id: "other", collection_name: "Other notes" }];
+    fireEvent(window, new Event("online"));
+    await screen.findByText("Review the access each app has to Other notes.");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(0);
+  });
+
   it("reviews and revokes genuine installation scope without manufacturing a grant", async () => {
     overview.grants = [];
     overview.installation_access = [installationFixture()];
