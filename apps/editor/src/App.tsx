@@ -2026,6 +2026,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     const onKeyDown = (event: KeyboardEvent) => {
       globalThis.document.querySelector<HTMLElement>(".app-shell")?.setAttribute("data-keyboard", "true");
       if (event.isComposing || event.defaultPrevented) return;
+      if (event.key === "Control" || event.key === "Meta" || event.key === "Alt" || event.key === "Shift") return;
       // Settings is recording a new shortcut from this key.
       if (event.target instanceof Element && event.target.closest("[data-shortcut-recorder]")) return;
       const modifier = event.metaKey || event.ctrlKey;

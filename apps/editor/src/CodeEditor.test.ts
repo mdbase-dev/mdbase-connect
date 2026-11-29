@@ -166,7 +166,7 @@ describe("object link completion", () => {
     };
     const doc = "Ask [[Grace  Hopper";
     const view = new EditorView({ state: EditorState.create({ doc }), parent: document.body });
-    const result = linkCompletion(new CompletionContext(view.state, doc.length, false), suggestions, ["person", "project"], undefined, [], [], [], undefined, create) as CompletionResult;
+    const result = linkCompletion(new CompletionContext(view.state, doc.length, false), () => suggestions, ["person", "project"], undefined, [], [], [], undefined, create) as CompletionResult;
     expect(result.options.map((option) => option.label)).toEqual([
       "New note “Grace Hopper”", "New person “Grace Hopper”", "New project “Grace Hopper”"
     ]);
@@ -180,7 +180,7 @@ describe("object link completion", () => {
 
   it("makes only the asked-for type from @/type/, and nothing a match already names", () => {
     const create: CreateLinkedRecord = (_type, title, creation) => creation.link({ path: `People/${title}.md`, title });
-    const options = (doc: string) => (linkCompletion(new CompletionContext(EditorState.create({ doc }), doc.length, false), suggestions, types, undefined, [], [], [], undefined, create) as CompletionResult).options.map((option) => option.label);
+    const options = (doc: string) => (linkCompletion(new CompletionContext(EditorState.create({ doc }), doc.length, false), () => suggestions, types, undefined, [], [], [], undefined, create) as CompletionResult).options.map((option) => option.label);
     expect(options("@/person/Grace")).toEqual(["New person “Grace”"]);
     // The collection's own "note" type is what "New note" means there.
     expect(options("@Grace")).toEqual(["New note “Grace”", "New person “Grace”"]);
@@ -193,7 +193,7 @@ describe("object link completion", () => {
     const doc = "@Grace";
     const view = new EditorView({ state: EditorState.create({ doc }), parent: document.body });
     let pending: LinkCreation | undefined;
-    const result = linkCompletion(new CompletionContext(view.state, doc.length, false), suggestions, ["person"], undefined, [], [], [], undefined, (_type, _title, creation) => { pending = creation; }) as CompletionResult;
+    const result = linkCompletion(new CompletionContext(view.state, doc.length, false), () => suggestions, ["person"], undefined, [], [], [], undefined, (_type, _title, creation) => { pending = creation; }) as CompletionResult;
     (result.options[0]!.apply as (view: EditorView, completion: Completion, from: number, to: number) => void)(view, result.options[0]!, result.from, result.to!);
     expect(view.state.doc.toString()).toBe("@Grace");
 
@@ -208,7 +208,7 @@ describe("object link completion", () => {
 
   it("replaces the link's closing brackets already after the caret", () => {
     const doc = "See [[Ada]]";
-    const result = linkCompletion(new CompletionContext(EditorState.create({ doc }), doc.indexOf("]]"), false), suggestions, types) as CompletionResult;
+    const result = linkCompletion(new CompletionContext(EditorState.create({ doc }), doc.indexOf("]]"), false), () => suggestions, types) as CompletionResult;
     expect(result).toMatchObject({ from: doc.indexOf("Ada"), to: doc.length });
     expect(result.options[0]).toMatchObject({ apply: "People/ada]]" });
   });
@@ -248,12 +248,12 @@ describe("object link completion", () => {
   /** Completions that need no answer from the collection arrive at once. */
   function complete(doc: string, files: CollectionFile[] = []) {
     const state = EditorState.create({ doc });
-    return linkCompletion(new CompletionContext(state, doc.length, false), suggestions, types, undefined, [], files) as CompletionResult | null;
+    return linkCompletion(new CompletionContext(state, doc.length, false), () => suggestions, types, undefined, [], files) as CompletionResult | null;
   }
 
   function resolveCompletion(doc: string, notes: NoteSummary[], targets: ReturnType<typeof linkTargets>) {
     const state = EditorState.create({ doc });
-    return linkCompletion(new CompletionContext(state, doc.length, false), suggestions, types, undefined, [], [], notes, targets);
+    return linkCompletion(new CompletionContext(state, doc.length, false), () => suggestions, types, undefined, [], [], notes, targets);
   }
 });
 

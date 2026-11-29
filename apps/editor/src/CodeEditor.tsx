@@ -382,7 +382,7 @@ export function CodeEditor({
       EditorView.scrollMargins.of(() => ({ bottom: covered.current })),
       // The note's own focus events: CodeMirror drops its focus update when another
       // transaction follows a tap before the update is dispatched.
-      EditorView.domEventHandlers({ focus: () => { setFocused(true); }, blur: () => { setFocused(false); } }),
+      touch ? EditorView.domEventHandlers({ focus: () => { setFocused(true); }, blur: () => { setFocused(false); } }) : [],
       EditorView.updateListener.of((update) => {
         if (update.docChanged && !syncing.current) {
           const doc = update.state.doc;

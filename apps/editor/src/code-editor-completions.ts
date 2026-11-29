@@ -33,7 +33,7 @@ export function writerAutocomplete(
     optionClass: (completion) => completion.type === CREATE_COMPLETION ? "cm-completion-create" : "",
     override: [(context) => linkCompletion(
       context,
-      suggestions(),
+      suggestions,
       types(),
       currentPath(),
       recentPaths(),
@@ -47,7 +47,7 @@ export function writerAutocomplete(
 
 export function linkCompletion(
   context: CompletionContext,
-  suggestions: LinkSuggestion[],
+  getSuggestions: () => LinkSuggestion[],
   types: string[],
   currentPath?: string,
   recentPaths: string[] = [],
@@ -75,7 +75,7 @@ export function linkCompletion(
     return heading ?? objectCompletions(
       wikilink.from + openerLength,
       to,
-      suggestions,
+      getSuggestions(),
       files,
       query,
       currentPath,
@@ -106,7 +106,7 @@ export function linkCompletion(
     }
   }
   if (!scope.typeQuery || scope.type) {
-    const matches = objectOptions(suggestions, scope.query, scope.type, true, currentPath, recentPaths);
+    const matches = objectOptions(getSuggestions(), scope.query, scope.type, true, currentPath, recentPaths);
     options.push(...matches, ...createOptions(scope.query, matches, scope.type ? [scope.type] : types, !scope.type, true, create));
   }
   return { from, to: context.pos, options, filter: false };

@@ -23,13 +23,13 @@ export function referenceDiagnostics(
   suggestions: () => LinkSuggestion[],
   notes: () => NoteSummary[]
 ): Extension {
-  return linter((view) => diagnosticsForReferences(view, linkTargets(), suggestions(), notes()), { delay: 500 });
+  return linter((view) => diagnosticsForReferences(view, linkTargets(), suggestions, notes()), { delay: 500 });
 }
 
 export async function diagnosticsForReferences(
   view: EditorView,
   targets: LinkTargets | undefined,
-  suggestions: LinkSuggestion[],
+  getSuggestions: () => LinkSuggestion[],
   notes: NoteSummary[]
 ): Promise<readonly Diagnostic[]> {
   if (!targets) return [];
@@ -43,7 +43,7 @@ export async function diagnosticsForReferences(
     // Unchecked rather than wrong; the next edit or collection change asks again.
     return [];
   }
-  const suggestionAt = (path: string) => linkSuggestionAt(suggestions, path);
+  const suggestionAt = (path: string) => linkSuggestionAt(getSuggestions(), path);
   const fix = (reference: MarkdownReference, path: string, useFullPathLabel = false): Action => {
     const title = suggestionAt(path)?.title ?? basename(path);
     return {
@@ -80,17 +80,16 @@ export async function diagnosticsForReferences(
         return [{
           ...diagnostic(reference.from, reference.to, t`No note or file matches “${reference.target}”.`),
           markClass: MISSING_REFERENCE_CLASS,
-          actions: namedBy(reference, suggestions).map((path) => fix(reference, path))
+          actions: namedBy(reference, getSuggestions).map((path) => fix(reference, path))
         }];
       case "note": {
         if (!reference.anchor) return [];
         const body = target.path === targets.from
           ? source
           : notesByPath(notes).get(target.path)?.body;
+        if (body === undefined || markdownFragment(body, reference.anchor) !== undefined) return [];
         const note = { title: suggestionAt(target.path)?.title ?? basename(target.path) };
-        return body !== undefined && markdownFragment(body, reference.anchor) === undefined
-          ? [diagnostic(reference.from, reference.to, t`“${note.title}” has no “${reference.anchor}” section or block.`)]
-          : [];
+        return [diagnostic(reference.from, reference.to, t`“${note.title}” has no “${reference.anchor}” section or block.`)];
       }
       default:
         return [];
@@ -100,10 +99,10 @@ export async function diagnosticsForReferences(
 
 /** Notes whose title or alias is what a plain wikilink spells: what the writer
  * probably meant, offered as a fix rather than resolved silently. */
-function namedBy(reference: MarkdownReference, suggestions: LinkSuggestion[]): string[] {
+function namedBy(reference: MarkdownReference, getSuggestions: () => LinkSuggestion[]): string[] {
   if (reference.format !== "wikilink" || reference.target.includes("/")) return [];
   const name = reference.target.toLocaleLowerCase();
-  return suggestions
+  return getSuggestions()
     .filter((suggestion) => suggestion.title.toLocaleLowerCase() === name
       || suggestion.aliases?.some((alias) => alias.toLocaleLowerCase() === name))
     .slice(0, LINK_FIXES)

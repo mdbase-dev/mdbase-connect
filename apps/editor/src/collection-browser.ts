@@ -110,14 +110,26 @@ function entryTitle(entry: CollectionBrowserEntry, types: CollectionTypeDescript
 }
 
 export function browserGroupLabel(entry: CollectionBrowserEntry, sort: NoteSort, types: CollectionTypeDescriptor[] = [], now = new Date()): string {
-  return entryGroupLabel(entry, sort, types, startOfDay(now));
+  return groupLabeler(sort, types, startOfDay(now))(entry);
 }
 
-function entryGroupLabel(entry: CollectionBrowserEntry, sort: NoteSort, types: CollectionTypeDescriptor[], today: number): string {
-  if (sort.key === "path") return entryPathFolder(entry.path);
-  if (sort.key === "title") return titleGroupLabel(entryTitle(entry, types));
-  if (sort.key === "field") return fieldGroupLabel(entryFieldValue(entry, sort.field), sort.field);
-  return modifiedGroupLabel(modifiedTime(entry), today);
+function groupLabeler(sort: NoteSort, types: CollectionTypeDescriptor[], today: number): (entry: CollectionBrowserEntry) => string {
+  if (sort.key === "path") return entry => entryPathFolder(entry.path);
+  if (sort.key === "title") return entry => titleGroupLabel(entryTitle(entry, types));
+  if (sort.key === "field") return entry => fieldGroupLabel(entryFieldValue(entry, sort.field), sort.field);
+  // Translate the six date buckets once for this list, including after a locale change.
+  const undated = t`Undated`, older = t`Older`, current = t`Today`, yesterday = t`Yesterday`;
+  const week = t`Previous 7 days`, month = t`Previous 30 days`;
+  return entry => {
+    const timestamp = modifiedTime(entry);
+    if (timestamp === undefined) return undated;
+    if (timestamp <= today - 30 * DAY_MS) return older;
+    const day = Math.floor((today - startOfDay(new Date(timestamp))) / DAY_MS);
+    if (day <= 0) return current;
+    if (day === 1) return yesterday;
+    if (day < 7) return week;
+    return day < 30 ? month : older;
+  };
 }
 
 function fieldGroupLabel(value: number | string | undefined, field: SortField): string {
@@ -152,18 +164,6 @@ function titleGroupLabel(title: string): string {
 
 const DAY_MS = 86_400_000;
 
-function modifiedGroupLabel(timestamp: number | undefined, today: number): string {
-  if (timestamp === undefined) return t`Undated`;
-  // Old timestamps cannot move forward when rounded down to local midnight.
-  if (timestamp <= today - 30 * DAY_MS) return t`Older`;
-  const day = Math.floor((today - startOfDay(new Date(timestamp))) / DAY_MS);
-  if (day <= 0) return t`Today`;
-  if (day === 1) return t`Yesterday`;
-  if (day < 7) return t`Previous 7 days`;
-  if (day < 30) return t`Previous 30 days`;
-  return t`Older`;
-}
-
 function startOfDay(value: Date): number {
   return new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
 }
@@ -192,9 +192,9 @@ export function browserListItems(
   }
   let currentLabel: string | undefined;
   let headerCount = 0;
-  const today = startOfDay(now);
+  const labelFor = groupLabeler(sort, types, startOfDay(now));
   entries.forEach((entry, entryIndex) => {
-    const label = entry.kind === "note" && pinnedPaths.has(entry.path) ? t`Pinned` : entryGroupLabel(entry, sort, types, today);
+    const label = entry.kind === "note" && pinnedPaths.has(entry.path) ? t`Pinned` : labelFor(entry);
     if (label !== currentLabel) {
       currentLabel = label;
       items.push({ key: `header:${headerCount}:${label}`, kind: "header", label });
