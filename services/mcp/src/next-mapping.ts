@@ -149,6 +149,40 @@ export function contractQueryOutput(plan: Extract<NextQueryPlan, { kind: "contra
   };
 }
 
+/** Group implementations by the exact (contract id, version) pair in declaration order. */
+function describeContracts(result: DescribeResult): Json[] {
+  if (result.contracts.length === 0) return [];
+  const byId = new Map<string, Map<string, Json[]>>();
+  const contracts = result.contracts.map((contract) => {
+    let versions = byId.get(contract.id);
+    if (!versions) {
+      versions = new Map();
+      byId.set(contract.id, versions);
+    }
+    let implementations = versions.get(contract.version);
+    if (!implementations) {
+      implementations = [];
+      versions.set(contract.version, implementations);
+    }
+    return {
+      contract_type: contract.contractType, id: contract.id, version: contract.version, digest: contract.digest,
+      schema: contract.schemas?.record_schema === undefined ? {} : contract.schemas.record_schema,
+      implementations
+    };
+  });
+  for (const type of result.types) {
+    for (const implementation of type.implements) {
+      const matches = byId.get(implementation.contract)?.get(implementation.version);
+      if (!matches) continue;
+      const entry: Json = { type_name: type.name, type_version: type.version ?? 1, type_path: type.path };
+      if (implementation.digest) entry.digest = implementation.digest;
+      entry.fields = implementation.fields;
+      matches.push(entry);
+    }
+  }
+  return contracts;
+}
+
 /** Legacy `CollectionDescription`. */
 export function collectionDescription(input: { collectionId: string; displayName: string; operations: string[]; changeCursor: string }, result: DescribeResult): Json {
   return {
@@ -159,24 +193,16 @@ export function collectionDescription(input: { collectionId: string; displayName
     spec_version: result.specVersion,
     operations: input.operations,
     change_cursor: input.changeCursor,
-    types: result.types.map((type) => ({
-      name: type.name, path: type.path,
-      ...(type.version === undefined ? {} : { version: type.version }),
-      ...(type.revision === undefined ? {} : { revision: type.revision }),
-      ...(type.definition === undefined ? {} : { definition: type.definition }),
-      schema: type.schema === undefined ? {} : type.schema,
-      extensions: {}
-    })),
-    contracts: result.contracts.map((contract) => ({
-      contract_type: contract.contractType, id: contract.id, version: contract.version, digest: contract.digest,
-      schema: contract.schemas?.record_schema === undefined ? {} : contract.schemas.record_schema,
-      implementations: result.types.flatMap((type) => type.implements
-        .filter((implementation) => implementation.contract === contract.id && implementation.version === contract.version)
-        .map((implementation) => ({
-          type_name: type.name, type_version: type.version ?? 1, type_path: type.path,
-          ...(implementation.digest ? { digest: implementation.digest } : {}), fields: implementation.fields
-        })))
-    })),
+    types: result.types.map((type) => {
+      const entry: Json = { name: type.name, path: type.path };
+      if (type.version !== undefined) entry.version = type.version;
+      if (type.revision !== undefined) entry.revision = type.revision;
+      if (type.definition !== undefined) entry.definition = type.definition;
+      entry.schema = type.schema === undefined ? {} : type.schema;
+      entry.extensions = {};
+      return entry;
+    }),
+    contracts: describeContracts(result),
     ...(result.settings === null || result.settings === undefined ? {} : { configuration: result.settings })
   };
 }
