@@ -1,7 +1,7 @@
 // Golden mapping of every legacy query_records input onto the mdbase-next query.
 import { describe, expect, it } from "vitest";
-import type { DescribeResult, RecordView } from "@mdbase-dev/sdk/thin-client";
-import { changesInput, changesOutput, collectionDescription, contractQueryOutput, implementationDigests, nextQueryPlan, queryOutput, recordDocument } from "./next-mapping.js";
+import type { DescribeResult, RecordValidation, RecordView } from "@mdbase-dev/sdk/thin-client";
+import { changesInput, changesOutput, collectionDescription, contractQueryOutput, implementationDigests, nextQueryPlan, queryOutput, recordDocument, validationOutput } from "./next-mapping.js";
 
 const effective = { effective: true, body: false };
 
@@ -205,5 +205,34 @@ describe("describe_collection output", () => {
       contract_type: "data", id: "c", version: "1", digest: "d", schema: {},
       implementations: types.map(({ name, path }) => ({ type_name: name, type_version: 1, type_path: path, fields: {} })),
     }]);
+  });
+});
+
+describe("validate_collection output", () => {
+  const warning = { code: "unused", severity: "warning", message: '«état»\n"旧"', tier: "single_record" } as const;
+  const error = { ...warning, severity: "error", location: "état", typeName: "文書" } as const;
+  const record = (path: string, issues: RecordValidation["issues"]) => ({ path, issues, id: path, revision: "r1" });
+
+  it("counts clean records and treats warnings alone as valid", () => {
+    expect(validationOutput([])).toStrictEqual({ valid: true, records_checked: 0, issues: [] });
+    const clean = Array.from({ length: 10_000 }, (_, i) => record(`資料/${i}.md`, []));
+    expect(validationOutput(clean)).toStrictEqual({ valid: true, records_checked: 10_000, issues: [] });
+    expect(validationOutput([record("a.md", [warning])])).toHaveProperty("valid", true);
+  });
+
+  it("keeps record and issue order, optional fields and pretty-printed tool text", () => {
+    const path = "資料/📚.md";
+    const input = [record(path, [error, { ...warning, typeName: "", location: "" }]), record("clean", []),
+      record("b.md", [{ ...warning, location: "a" }, { ...warning, typeName: "b" }])];
+    const issue = { code: warning.code, severity: warning.severity, message: warning.message };
+    const expected = { valid: false, records_checked: 3, issues: [
+      { path, ...issue, severity: "error", location: "état", type: "文書" },
+      { path, ...issue },
+      { path: "b.md", ...issue, location: "a" },
+      { path: "b.md", ...issue, type: "b" },
+    ] };
+    const output = validationOutput(input);
+    expect(output).toStrictEqual(expected);
+    expect(JSON.stringify(output, null, 2)).toBe(JSON.stringify(expected, null, 2));
   });
 });
