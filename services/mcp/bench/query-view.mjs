@@ -1,4 +1,5 @@
 // Run with tsx. The argument is a checkout (or git archive) of the baseline.
+import { queryPages } from "./query-pages.mjs";
 import assert from "node:assert/strict";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -23,18 +24,7 @@ function stats(values) {
 }
 
 for (const count of [32, 1_000, 10_000]) {
-  const pages = [];
-  for (let offset = 0; offset < count; offset += 1_000) {
-    const records = Array.from({ length: Math.min(1_000, count - offset) }, (_, index) => {
-      const i = offset + index;
-      return {
-        path: `tasks/${i}.md`, revision: `r${i}`, types: ["task"],
-        frontmatter: { title: `Task ${i}`, status: i % 2 ? "ready" : "done", owner: `Team ${i % 8}`, rank: i, done: i % 2 === 0, tags: ["work"] },
-        values: { status: i % 2 ? "ready" : "done", owner: `Team ${i % 8}`, rank: i, done: i % 2 === 0, tags: ["work"], score: 2 * i },
-      };
-    });
-    pages.push({ records, totalCount: count, complete: true, hasMore: offset + records.length < count });
-  }
+  const pages = queryPages(count);
   const mapped = pages.map((page) => ({ structuredContent: queryOutput(plan, page) }));
   const mapPages = () => pages.map((page) => queryOutput(plan, page));
   const serializeText = () => mapped.map((page) => JSON.stringify(page.structuredContent));
