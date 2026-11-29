@@ -558,11 +558,21 @@ impl SecretStore for LockableStore {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_locked_credential_store_recovers_when_a_client_authenticates() {
-    let root = scratch("l");
+    credential_store_recovers_on_authentication("l", true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_locked_credential_store_recovers_without_an_existing_control_key() {
+    credential_store_recovers_on_authentication("lk", false).await;
+}
+
+async fn credential_store_recovers_on_authentication(tag: &str, existing_key: bool) {
+    let root = scratch(tag);
     let profile = Profile::isolated(&root.join("s")).unwrap();
     let store = LockableStore::default();
-    // A previous run created the control key the client will read.
-    mdbn_daemon::secrets::load_or_create_control_key(store.inner.as_ref()).unwrap();
+    if existing_key {
+        mdbn_daemon::secrets::load_or_create_control_key(store.inner.as_ref()).unwrap();
+    }
     store
         .locked
         .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -594,7 +604,7 @@ async fn a_locked_credential_store_recovers_when_a_client_authenticates() {
 
     let mut c = ControlClient::connect(&profile.control).await.unwrap();
     c.authenticate(&store).await.unwrap();
-    wait_ready(&profile).await;
+    assert!(client::ping(&profile.control).await.unwrap().ready);
 
     c.call(Method::SHUTDOWN, json!({})).await.unwrap();
     tokio::time::timeout(Duration::from_secs(15), daemon)

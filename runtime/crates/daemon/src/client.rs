@@ -127,15 +127,23 @@ impl ControlClient {
                 m,
             ))
         };
-        let key = crate::secrets::read_control_key(store)
-            .map_err(|e| keychain(e.to_string()))?
-            .ok_or_else(|| keychain("no control key in the keychain yet".into()))?;
+        let read_key =
+            || crate::secrets::read_control_key(store).map_err(|e| keychain(e.to_string()));
+        let key = read_key()?;
         let v = self
             .call(
                 crate::control::Method::AUTH_CHALLENGE,
                 serde_json::json!({}),
             )
             .await?;
+        // A readable store can still be empty if startup could not create its
+        // first key. The challenge wakes the daemon's credential retry.
+        let key = match key {
+            Some(key) => key,
+            None => {
+                read_key()?.ok_or_else(|| keychain("no control key in the keychain yet".into()))?
+            }
+        };
         let nonce = v
             .get("nonce")
             .and_then(Value::as_str)

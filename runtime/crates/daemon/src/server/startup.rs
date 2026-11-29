@@ -161,8 +161,8 @@ pub(super) async fn initialize(d: Arc<Daemon>) {
         d.bump();
         // A locked store (at boot, before login unlocks it) recovers without a
         // restart; a malformed stored identity does not. Retry only when a
-        // local client authenticates: it has just read the control key from
-        // the same store, so the attempt should not raise an unlock prompt.
+        // local client starts authentication after checking the same store,
+        // so the attempt should not raise an unlock prompt.
         if !matches!(e, secrets::SecretError::Unavailable(_)) {
             return;
         }
