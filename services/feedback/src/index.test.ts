@@ -283,3 +283,36 @@ describe("feedback Worker", () => {
     expect(await response.json()).toEqual({ ok: true, service: "mdbase-feedback", revision: "a".repeat(40) });
   });
 });
+
+describe("streamed feedback byte budget", () => {
+  it.each([
+    { bytes: 4_399_999, malformed: false, status: 202 },
+    { bytes: 4_400_000, malformed: false, status: 202 },
+    { bytes: 4_400_000, malformed: true, status: 400 },
+    { bytes: 4_400_001, malformed: true, status: 413 },
+  ])("handles $bytes bytes (malformed=$malformed) as $status", async ({ bytes, malformed, status }) => {
+    const json = JSON.stringify(submission({ message: "日本語" })) + (malformed ? "!" : "");
+    const encoded = new TextEncoder().encode(json);
+    const payload = new Uint8Array(bytes).fill(32);
+    payload.set(encoded);
+    const provider = vi.fn(async () => Response.json({ id: "email" }));
+    let offset = 0;
+    let seed = 20261129;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        const end = Math.min(bytes, offset + 1 + seed % 65536);
+        controller.enqueue(payload.subarray(offset, end));
+        offset = end;
+        if (offset === bytes) controller.close();
+      },
+    });
+    const init = { method: "POST", headers: { origin: "https://editor.mdbase.dev", "content-type": "application/json" }, body, duplex: "half" };
+    const response = await createFeedbackWorker(provider).fetch(new Request("https://feedback-api.mdbase.dev/v1/feedback", init), env);
+    expect(response.status).toBe(status);
+    expect(provider).toHaveBeenCalledTimes(status === 202 ? 1 : 0);
+    if (status !== 202) {
+      expect(await response.json()).toMatchObject({ error: { code: status === 413 ? "payload_too_large" : "invalid_json" } });
+    }
+  });
+});
