@@ -1,5 +1,6 @@
 // Linux, Node 24. Pass the base revision's src/sql.ts. The fixture replays the
-// path-selection step of list_resources(folder, limit=64), including lookahead.
+// path-selection step of list_resources(limit=64), including lookahead.
+// Pass --all-paths to omit the folder filter.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -9,10 +10,11 @@ import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { allocated, arms, cpuClock, order, profiler, quantile } from "./workerd-metrics.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
+const allPaths = process.argv.includes("--all-paths");
 const rust = readFileSync(resolve(root, "../../crates/store-file/src/sql.rs"), "utf8");
 const sql = rust.match(/"(SELECT CASE WHEN typeof\(path\).*?LIMIT \?3)"/s)[1].replace(/\\\n\s*/g, "");
 
-function probe(before, after, sql) {
+function probe(before, after, sql, allPaths) {
   const enc = new TextEncoder();
   function u32(n) {
     const bytes = new Uint8Array(4);
@@ -26,7 +28,7 @@ function probe(before, after, sql) {
   function request(cursor, prefix) {
     return Uint8Array.from([77,68,66,73,68,88,0,1,0,1,...u32(1),...string(sql),
       ...u32(3),...(cursor === null ? [0] : [3,...string(cursor)]),
-      3,...string(prefix),1,65,0,0,0,0,0,0,0]);
+      ...(prefix === null ? [0] : [3,...string(prefix)]),1,65,0,0,0,0,0,0,0]);
   }
   return class {
     constructor(ctx) {
@@ -55,13 +57,14 @@ function probe(before, after, sql) {
         this.storage.transactionSync(() => {
           for (let i = 0; i < rows; i++) {
             this.storage.sql.exec("INSERT INTO st_res VALUES(?,?)", path(i), "# Resource");
-            if (i % 8 === 0) paths.push(path(i));
+            if (allPaths || i % 8 === 0) paths.push(path(i));
           }
         });
+        paths.sort();
         this.hosts = { before: this.host(before, this.storage), after: this.host(after, this.storage) };
         this.requests = [];
         for (let i = 0; i < paths.length; i += 64) {
-          this.requests.push(request(i ? paths[i - 1] : null, prefix));
+          this.requests.push(request(i ? paths[i - 1] : null, allPaths ? null : prefix));
         }
         const counters = {};
         for (const [label, run] of Object.entries({ before, after })) {
@@ -116,7 +119,7 @@ function probe(before, after, sql) {
 const compiled = await build({ stdin: { resolveDir: root, contents: `
   import { sqlHost as before } from ${JSON.stringify(resolve(process.argv[2]))};
   import { sqlHost as after } from "./src/sql.ts";
-  export const Probe = (${probe})(before, after, ${JSON.stringify(sql)});
+  export const Probe = (${probe})(before, after, ${JSON.stringify(sql)}, ${allPaths});
   export default { fetch(req, env) { return env.DB.getByName(new URL(req.url).pathname.split("/")[2]).fetch(req); } };
 ` }, bundle: true, format: "esm", write: false });
 const name = "resource-folder-bench";
@@ -133,7 +136,8 @@ let cdp;
 try {
   await mf.ready;
   const cpuMs = cpuClock();
-  for (const [rows, repeats] of [[1, 512], [8, 512], [10000, 1], [25000, 1]]) {
+  const smallRepeats = allPaths ? 2048 : 512;
+  for (const [rows, repeats] of [[1, smallRepeats], [8, smallRepeats], [10000, 1], [25000, 1]]) {
     const counters = JSON.parse(await call(`seed/${rows}`));
     const stats = Object.fromEntries(arms.map(arm => [arm, { wall: [], cpu: [], heap: [] }]));
     let expected;
@@ -161,10 +165,12 @@ try {
     }
     cdp.close();
     cdp = undefined;
-    let reference;
+    let reference, headers;
     for (const arm of arms) {
       const reply = await mf.dispatchFetch(`http://bench.local/verify-${arm}/${rows}`);
       assert.equal(reply.status, 200);
+      headers ??= [...reply.headers];
+      assert.deepEqual([...reply.headers], headers);
       const body = new Uint8Array(await reply.arrayBuffer());
       assert.ok(body.length > 0);
       reference ??= body;
