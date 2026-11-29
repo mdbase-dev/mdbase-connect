@@ -12,6 +12,7 @@
  * Noise state in RAM, and to live admission, which it re-checks synchronously
  * immediately before every hello, call and output.
  */
+import { toHex } from "../../../packages/sdk/src/cbor.ts";
 import type { LiveHostedEvidence } from "./admission/live-admission.ts";
 
 export const PROLOGUE_TAG = new TextEncoder().encode("mdbase/v1/client");
@@ -27,9 +28,13 @@ export const MAX_APP_BUFFERED = 8 << 20;
  * session, so it must stay above MAX_APP_SESSIONS. */
 export const MAX_APP_SOCKETS = 64;
 
-const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
-export const uuidString = (b: Uint8Array) =>
-  hex(b).replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5");
+export function uuidString(bytes: Uint8Array): string {
+  // Native evidence carries byte strings. Keep the previous coercion for
+  // malformed CBOR fields reaching the live admission check.
+  const hex = bytes instanceof Uint8Array ? toHex(bytes)
+    : Array.from(bytes, (x: number) => x.toString(16).padStart(2, "0")).join("");
+  return hex.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5");
+}
 export const uuidBytes = (u: string) => Uint8Array.from(u.replace(/-/g, "").match(/../g)!, (h) => parseInt(h, 16));
 
 function equal(a: Uint8Array, b: Uint8Array): boolean {
