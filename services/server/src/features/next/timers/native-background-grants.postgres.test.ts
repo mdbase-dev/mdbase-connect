@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { MDBASE_TIMER_FIRED_CONTRACT } from "@mdbase-dev/connect-protocol";
 import { openDatabase, type DatabasePool } from "../../../db.js";
 import { runControlPlaneMigrations } from "../../../migrations.js";
+import { cancelRevokedGrantTimers } from "./store.js";
 import { tokenHash } from "../../../security.js";
 import { PushTargetSealer } from "../push-target-seal.js";
 import { installationApp, inspectInstallationPairing, startInstallationPairing } from "../../connectors/installation-pairing.js";
@@ -366,8 +367,13 @@ suite("background grant migration (real PG; synthetic production-shaped data, no
 
   it("permanently revokes native consent with connector revocation or exact scope removal", async () => {
     const connector = await nativeFixture(), scope = await nativeFixture();
+    await db.query(`INSERT INTO next_timers(grant_id,namespace,timer_id,criterion_id,fire_at)
+      VALUES($1,'native','pending',$3,now()),($2,'native','pending',$3,now())`, [connector.id, scope.id, criterion.id]);
     await db.query("UPDATE connectors SET revoked_at=now() WHERE id=$1", [connector.connector]);
     await db.query("DELETE FROM installation_collection_scopes WHERE connector_id=$1 AND collection_id=$2", [scope.connector, scope.collection]);
+    expect(await cancelRevokedGrantTimers(db)).toBe(2);
+    expect((await db.query("SELECT status FROM next_timers WHERE grant_id=ANY($1::uuid[])", [[connector.id, scope.id]])).rows)
+      .toEqual([{ status: "cancelled" }, { status: "cancelled" }]);
     for (const f of [connector, scope]) {
       expect((await db.query("SELECT revoked_at FROM next_background_grants WHERE id=$1", [f.id])).rows[0].revoked_at).toBeInstanceOf(Date);
       await expect(db.query("UPDATE next_background_grants SET revoked_at=NULL WHERE id=$1", [f.id])).rejects.toThrow(/permanent/);
