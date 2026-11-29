@@ -35,6 +35,7 @@ mod restore_aux;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::rc::Rc;
 
 use js_sys::{Function, Reflect, Uint8Array};
@@ -240,7 +241,11 @@ fn b16(v: &SqlStorageValue) -> B16 {
     B16(as_bytes(v).try_into().unwrap_or([0; 16]))
 }
 fn b32(v: &SqlStorageValue) -> B32 {
-    B32(as_bytes(v).try_into().unwrap_or([0; 32]))
+    let bytes = match v {
+        SqlStorageValue::Blob(bytes) => bytes.as_slice(),
+        _ => &[],
+    };
+    B32(bytes.try_into().unwrap_or([0; 32]))
 }
 
 // ---------------------------------------------------------------- backend
@@ -633,23 +638,46 @@ impl Txn for DoTxn<'_> {
     }
 
     async fn objects(&mut self, addresses: &[B32]) -> LsResult<Vec<Option<ObjectMeta>>> {
-        addresses
-            .iter()
-            .map(|a| {
-                let r = self.be.exec(
+        const BIND_LIMIT: usize = 100;
+        let mut found = vec![None; addresses.len()];
+        for (addresses, found) in addresses
+            .chunks(BIND_LIMIT)
+            .zip(found.chunks_mut(BIND_LIMIT))
+        {
+            if let [address] = addresses {
+                let cursor = self.be.sql.exec_raw(
                     "SELECT kind, size, checksum, committed, created_at FROM objects WHERE address = ?",
-                    vec![blob(&a.0)],
-                )?;
-                Ok(r.first().map(|r| ObjectMeta {
-                    address: *a,
-                    kind: as_i64(&r[0]) as u64,
-                    size: as_i64(&r[1]) as u64,
-                    checksum: b32(&r[2]),
-                    committed: as_i64(&r[3]) != 0,
-                    created_at: as_i64(&r[4]),
-                }))
-            })
-            .collect()
+                    vec![blob(&address.0)],
+                ).map_err(ls_err)?;
+                if let Some(row) = cursor.raw().next() {
+                    found[0] = Some(object_meta(*address, &row.map_err(ls_err)?));
+                }
+                continue;
+            }
+
+            // One binding per input. CROSS JOIN keeps requested on the outer
+            // side of indexed probes, and positions preserve duplicates and
+            // missing slots without sorting the result.
+            let mut query = String::from("WITH requested(position, address) AS (VALUES (0, ?)");
+            for position in 1..addresses.len() {
+                write!(query, ", ({position}, ?)").expect("writing to String");
+            }
+            query.push_str(
+                ") SELECT position, kind, size, checksum, committed, created_at
+                   FROM requested CROSS JOIN objects WHERE objects.address = requested.address",
+            );
+            let bindings = addresses
+                .iter()
+                .map(|address| blob(&address.0))
+                .collect::<Vec<_>>();
+            let cursor = self.be.sql.exec_raw(&query, bindings).map_err(ls_err)?;
+            for row in cursor.raw() {
+                let row = row.map_err(ls_err)?;
+                let position = as_i64(&row[0]) as usize;
+                found[position] = Some(object_meta(addresses[position], &row[1..]));
+            }
+        }
+        Ok(found)
     }
 
     async fn snapshots(&mut self) -> LsResult<Vec<SnapshotRow>> {
@@ -872,6 +900,17 @@ impl Txn for DoTxn<'_> {
             }
             Ok(())
         })
+    }
+}
+
+fn object_meta(address: B32, row: &[SqlStorageValue]) -> ObjectMeta {
+    ObjectMeta {
+        address,
+        kind: as_i64(&row[0]) as u64,
+        size: as_i64(&row[1]) as u64,
+        checksum: b32(&row[2]),
+        committed: as_i64(&row[3]) != 0,
+        created_at: as_i64(&row[4]),
     }
 }
 

@@ -77,6 +77,18 @@ export async function backupCases({ base, token, transport, encode, decode, map,
     partAddresses.push(a);
     ok(await call('put_object', map([[0, c], [1, a], [2, 18], [3, extra.length], [4, a], [5, extra]]), true));
   }
+  const missing = Buffer.alloc(32, 0xff);
+  const probe = size => Array.from({ length: size }, (_, i) =>
+    i % 7 === 2 ? missing : partAddresses[(200 - i % 100) % 100]);
+  const hasObjects = addresses => call('has_objects', map([[0, c], [1, addresses]]), true);
+  async function assertPresence(size) {
+    const addresses = probe(size);
+    assert.deepEqual(ok(await hasObjects(addresses)).get(0), addresses.map(a => a !== missing),
+      `object lookup preserves order, duplicates, and misses at size ${size}`);
+  }
+  fail(await hasObjects([]), 'shape');
+  for (const size of [1, 2, 99, 100, 101, 1024]) await assertPresence(size);
+  fail(await hasObjects(probe(1025)), 'addresses');
   // Retain one aged, committed orphan so the existing GC-fence assertion still
   // exercises a real destructive write, not a successful no-op GC.
   const indexedParts=partAddresses.slice(0,-1);
@@ -114,6 +126,10 @@ export async function backupCases({ base, token, transport, encode, decode, map,
   // Repeat a first-chunk address in the second statement of a signed append.
   const first = entry(3, chain(enrol), [...indexedParts, address]);
   ok(await call('set_quota', map([[0, c], [1, [64*1024*1024, 100000, 100000000, 100000]]])));
+  const rejected = entry(3, chain(enrol), [...indexedParts, missing]);
+  const failedAppend = await call('append', map([[0, c], [1, 3], [2, chain(enrol)], [3, [rejected]]]), true);
+  assert.equal(failedAppend.get(3)?.get(0), 'refs_missing');
+  assert.deepEqual(failedAppend.get(3).get(4), [missing], 'reports the missing reference across a batch boundary');
   ok(await call('append', map([[0, c], [1, 3], [2, chain(enrol)], [3, [first]]]), true));
   const H = compacted ? 10035 : 35;
   let cutChain = chain(first);
@@ -151,7 +167,8 @@ export async function backupCases({ base, token, transport, encode, decode, map,
   assert.equal(orphanInventory.get(0).length, objectCount, 'GC refusal leaves every committed object row intact');
   assert.deepEqual(await sealed(address), object, 'R2 bytes remain readable');
   const next = entry(H + 1, cutChain);
-  ok(await call('append', map([[0, c], [1, H + 1], [2, cutChain], [3, [next]]]), true));
+  const appendParams = map([[0, c], [1, H + 1], [2, cutChain], [3, [next]]]);
+  const appended = ok(await call('append', appendParams, true));
   assert.equal(ok(await call('head', map([[0, c]]))).get(0), H + 1, 'ordinary append remains available past cut');
   fail(await call('put_snapshot', map([[0, c], [1, H + 1], [2, manifestAddress], [3, [address]]]), true), 'backup_lease');
   const lateObject = encode(map([[0, 1], [1, 18], [2, c], [5, 0], [7, Buffer.alloc(16, 200)], [11, Buffer.alloc(64, 200)]]));
@@ -165,6 +182,9 @@ export async function backupCases({ base, token, transport, encode, decode, map,
   assert.deepEqual(initialBody.get(7).map((row) => row[0]), retainedSeqs.slice(0, large ? 6 : 32), 'first item page respects byte and row bounds');
   assert.equal(initialBody.get(9), H);
   await restart(); // Interrupted export: session and identical lost-response retry survive.
+  await assertPresence(1024);
+  assert.deepEqual(ok(await call('append', appendParams, true)), appended, 'append replay survives restart');
+  console.log('PASS: DO object lookup order, misses, batch limits, rejected append, and restart replay');
   const retry = ok(await call('backup_page', map([[0, c], [1, session], [2, page], [3, previous]])));
   assert.deepEqual(retry, initial);
   fail(await call('backup_page', map([[0, c], [1, session], [2, page], [3, Buffer.alloc(32)]])), 'backup_cursor');
