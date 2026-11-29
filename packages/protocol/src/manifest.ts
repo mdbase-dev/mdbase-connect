@@ -646,26 +646,29 @@ function configurationPointerError(path: string, value: unknown): string | undef
       ? undefined
       : "accepts only the record extensions md and base";
   }
-  if (!path.startsWith("/") || new TextEncoder().encode(path).byteLength > 1024) {
+  // A UTF-16 code unit takes at most three UTF-8 bytes.
+  if (
+    !path.startsWith("/")
+    || (path.length * 3 > 1024 && new TextEncoder().encode(path).byteLength > 1024)
+  ) {
     return "must be a bounded RFC 6901 JSON pointer";
   }
   const encoded = path.slice(1).split("/");
   if (encoded.length < 2 || encoded.length > 16) {
     return "must address a value below an x-* extension namespace";
   }
-  const segments: string[] = [];
-  for (const value of encoded) {
-    if (/~(?:[^01]|$)/u.test(value)) return "contains an invalid RFC 6901 escape";
-    const segment = value.replaceAll("~1", "/").replaceAll("~0", "~");
+  // Escapes decode only to "/" or "~". Neither changes the disallowed-key
+  // tests below, and neither is allowed in the extension namespace.
+  for (const segment of encoded) {
+    if (/~(?:[^01]|$)/u.test(segment)) return "contains an invalid RFC 6901 escape";
     if (
       segment.length === 0
       || segment === "-"
       || /^\d+$/u.test(segment)
-      || [...segment].some((character) => /\p{Cc}/u.test(character))
+      || /\p{Cc}/u.test(segment)
     ) return "contains a disallowed object-key segment";
-    segments.push(segment);
   }
-  return /^x-[a-z0-9][a-z0-9-]*$/u.test(segments[0]!)
+  return /^x-[a-z0-9][a-z0-9-]*$/u.test(encoded[0]!)
     ? undefined
     : "must be inside a top-level x-* extension namespace";
 }
