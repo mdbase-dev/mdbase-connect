@@ -20,6 +20,45 @@ it("puts all contextual actions first without duplicates, including ranked resul
   expect(document.querySelector('[role="option"] kbd')?.textContent).toBe("R");
 });
 
+it("keeps late label matches ahead of metadata matches and groups the capped results", () => {
+  const metadata = Array.from({ length: 45 }, (_, index) => Object.freeze({
+    ...command(`metadata-${index}`, "records"), detail: "MONTRÉAL", keywords: "Archive",
+  }));
+  const label = command("label", "collections", "Montréal archive");
+  const contextGroup = command("context-heading", "context", "Archive de Montréal");
+  const contextual = Object.freeze({ ...command("local", "actions"), detail: "Montréal archive", context: "Current collection" });
+  const commands = Object.freeze([...metadata, label, contextGroup, contextual]);
+
+  const matches = matchingCommands(commands, "  MONTRÉAL\tArchive  ");
+  expect(matches).toEqual([contextGroup, { ...contextual, group: "context" }, label, ...metadata.slice(0, 37)]);
+  expect(matches[0]).toBe(contextGroup);
+  expect(matches[1]).not.toBe(contextual);
+  expect(matches[2]).toBe(label);
+  expect(matches[39]).toBe(metadata[36]);
+  expect(contextual.group).toBe("actions");
+});
+
+it("keeps the first 40 label matches in their ranked groups, including repeated entries", () => {
+  const first = command("first", "actions", "Find Atlas");
+  const repeated = command("same", "collections", "Atlas collection");
+  const negativeContext = { ...command("review", "actions"), detail: "Atlas", context: "Current collection" };
+  const names = Array.from({ length: 45 }, (_, index) => command(`name-${index}`, "collections", `Atlas ${index}`));
+  const commands = [negativeContext, repeated, first, repeated, ...names];
+  expect(matchingCommands(commands, "atlas")).toEqual([repeated, repeated, ...names.slice(0, 37), first]);
+});
+
+it("searches contextual entries under their displayed group and preserves blank contexts and array holes", () => {
+  const blankContext = { ...command("blank", "special"), context: "" };
+  const contextual = { ...command("local", "special"), context: "Current collection" };
+  const commands = new Array<Command>(5);
+  commands[1] = blankContext;
+  commands[3] = contextual;
+  expect(matchingCommands(commands, "context")).toEqual([{ ...contextual, group: "context" }]);
+  expect(matchingCommands(commands, "special")).toEqual([blankContext]);
+  expect(matchingCommands(commands, " ")).toEqual([{ ...contextual, group: "context" }, blankContext]);
+  expect(matchingCommands(commands, "nothing")).toEqual([]);
+});
+
 const headings = (markup: string) => [...markup.matchAll(/class="mdbase-command-group" role="presentation">(.*?)<\/div>/g)].map((match) => match[1]);
 
 it("keeps an Undo target distinct from the current note's contextual actions", () => {
@@ -107,6 +146,28 @@ describe("CommandPalette group labels", () => {
     expect(document.querySelector("mark")?.textContent).toBe("Adapter");
     render();
     expect(document.querySelector("mark")).toBeNull();
+  });
+
+  it("runs the last visible result after ranking a large command list", () => {
+    const run = vi.fn();
+    const early = Array.from({ length: 44 }, (_, index) => ({
+      ...command(`early-${index}`, "collections"), keywords: "Atlas",
+    }));
+    const selected = { ...command("last-visible", "collections"), detail: "Atlas", run };
+    early[38] = { ...selected, keywords: "" };
+    const preferred = command("late-label", "collections", "Find Atlas notes");
+    render({ commands: [...early, preferred], initialQuery: "atlas" });
+
+    const input = document.querySelector<HTMLInputElement>('[role="combobox"]')!;
+    const options = [...document.querySelectorAll('[role="option"]')];
+    expect(options).toHaveLength(40);
+    expect(options[0]?.querySelector("mark")?.textContent).toBe("Atlas");
+    expect(options.at(-1)?.id).toMatch(/-last-visible$/);
+    act(() => input.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true })));
+    expect(input.getAttribute("aria-activedescendant")).toBe(options.at(-1)?.id);
+    expect(options.at(-1)?.getAttribute("aria-selected")).toBe("true");
+    act(() => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    expect(run).toHaveBeenCalledOnce();
   });
 
   it("keeps existing headings when no callback is supplied", () => {
