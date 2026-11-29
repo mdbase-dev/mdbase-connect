@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { accountProblemText, capabilityPhrase, cloudSetting, describeActivity, groupAccess, presentCollection, presentConnection } from "../src/renderer/daemon-view.mts";
+import { accountProblemText, createCapabilityFormatter, cloudSetting, describeActivity, groupAccess, presentCollection, presentConnection } from "../src/renderer/daemon-view.mts";
 
 test("connection: unknown, stopped, signed out, signing in and online are distinct", () => {
   assert.equal(presentConnection(null, false).dot, "connecting");
@@ -114,6 +114,7 @@ test("access: pending, served-by-app and refused are separated; badge counts dec
 });
 
 test("capability copy uses record vocabulary without merging distinct scopes", () => {
+  const capabilityPhrase = createCapabilityFormatter();
   assert.equal(capabilityPhrase(["read", "write"]), "read records and create and edit records");
   assert.equal(capabilityPhrase(["schema"]), "change record types");
   assert.equal(capabilityPhrase(["delete"]), "delete records");
@@ -122,6 +123,7 @@ test("capability copy uses record vocabulary without merging distinct scopes", (
   assert.equal(capabilityPhrase(["timers"]), "set reminders");
   assert.equal(capabilityPhrase([]), "do nothing yet");
   assert.equal(capabilityPhrase(["future_action"]), "future action");
+  assert.equal(capabilityPhrase(["write", "future_action", "write"]), "create and edit records, future action and create and edit records");
 });
 
 test("activity reads as sentences and never hides an unknown kind", () => {

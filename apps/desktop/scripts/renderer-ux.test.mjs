@@ -1222,6 +1222,57 @@ test("access: pending approvals, new-access notices and revocation reach the dae
   } finally { await page.close(); }
 });
 
+test("grant permissions follow the selected language in both requests and connected apps", async () => {
+  const { page, calls, errors } = await desktop({ collections: [collection()], access: [
+    entry({ capabilities: [], acknowledged: false }),
+    entry({ grant: "pending", state: "pending_approval", capabilities: ["read"] })
+  ] });
+  try {
+    await nav(page, "Settings").click();
+    await page.locator('select:has(option[value="ja"])').selectOption("ja");
+    await nav(page, "アプリ").click();
+    const request = page.locator(".approval-prompt");
+    assert.match(await request.innerText(), /レコードを読み取る/);
+    assert.match(await page.locator(".application-grant-group").innerText(), /まだ何もしない/);
+    const approve = request.getByRole("button", { name: /承認/ });
+    await approve.focus();
+    await page.keyboard.press("Enter");
+    assert.deepEqual(await calls("approveAccess"), [["pending"]]);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("compare complete Apps markup across grant counts", { skip: !process.env.DESKTOP_GRANT_PARITY, timeout: 180_000 }, async () => {
+  assert.ok(baselineRoot);
+  for (const size of [0, 32, 1000, 10000]) {
+    const access = Array.from({ length: size }, (_, i) => entry({
+      grant: `g-${i}`, app_id: `app-${i % 32}`, app_name: `App ${i % 32}`,
+      first_seen_ms: Date.UTC(2026, 0, 1), acknowledged: i % 3 !== 0,
+      state: i % 11 === 0 ? "pending_approval" : "active",
+      capabilities: [[], ["read"], ["files", "future_action"], ["write", "read", "write"]][i % 4]
+    }));
+    const digests = [];
+    for (const url of [`${origin}/baseline/`, origin]) {
+      const { page, errors } = await desktop({ url, collections: [collection()], access });
+      try {
+        await page.clock.setFixedTime(new Date(Date.UTC(2026, 0, 2)));
+        await page.evaluate(() => window.fixture.setVisibility("hidden"));
+        await nav(page, "Apps").evaluate(button => button.click());
+        const section = page.locator("main .workspace-stack");
+        await section.getByText("Connected apps", { exact: true }).waitFor();
+        assert.equal(await section.locator(".grant-review").count(), size);
+        const digest = await section.evaluate(async element => {
+          const bytes = new TextEncoder().encode(element.outerHTML);
+          return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)));
+        });
+        digests.push(digest);
+        assert.deepEqual(errors, []);
+      } finally { await page.close(); }
+    }
+    assert.deepEqual(digests[1], digests[0], `Apps DOM at ${size} grants`);
+  }
+});
+
 test("access: markup-shaped app names are shown literally in the key check", async () => {
   const name = "<0/> <b>Planner</b>";
   const access = [

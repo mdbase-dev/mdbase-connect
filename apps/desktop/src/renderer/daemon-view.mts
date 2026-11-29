@@ -235,8 +235,8 @@ export function groupAccess<T extends EntryLike>(entries: T[]): AccessGroups<T> 
   };
 }
 
-/** What an app with these capabilities will be able to do, as one phrase. */
-export function capabilityPhrase(capabilities: readonly string[]): string {
+/** Translate the shared capability vocabulary once per locale revision of the Apps view. */
+export function createCapabilityFormatter() {
   const phrases: Record<string, string> = {
     read: t(i18n)({ message: "read records", context: "Local connection status" }),
     write: t(i18n)({ message: "create and edit records", context: "Local connection status" }),
@@ -246,9 +246,11 @@ export function capabilityPhrase(capabilities: readonly string[]): string {
     files: t(i18n)({ message: "read and add files", context: "Local connection status" }),
     timers: t(i18n)({ message: "set reminders", context: "Local connection status" })
   };
-  const parts = capabilities.map((capability) => phrases[capability] ?? capability.replaceAll("_", " "));
-  if (parts.length === 0) return t(i18n)({ message: "do nothing yet", context: "Local connection status" });
-  return parts.length === 1 ? parts[0] : t(i18n)`${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+  return (capabilities: readonly string[]): string => {
+    const parts = capabilities.map((capability) => phrases[capability] ?? capability.replaceAll("_", " "));
+    if (parts.length === 0) return t(i18n)({ message: "do nothing yet", context: "Local connection status" });
+    return parts.length === 1 ? parts[0] : t(i18n)`${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+  };
 }
 
 /** A device kind (`desktop`, `mobile`, ...) as people say it. */

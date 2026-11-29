@@ -2,9 +2,9 @@ import { ConfirmAction } from "@mdbase/connect-ui/confirm-action";
 import { t, plural } from "@lingui/core/macro";
 import { Trans } from "@lingui/react/macro";
 import { useLocaleRevision, i18n } from "@mdbase-dev/ui/i18n";
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import { ApprovalPrompt } from "./approval-prompt";
-import { capabilityPhrase, groupedFingerprint, type AccessGroups } from "./daemon-view.mjs";
+import { createCapabilityFormatter, groupedFingerprint, type AccessGroups } from "./daemon-view.mjs";
 import { Empty, ListFilter, SectionHeading } from "./ui-components";
 import { relativeTime } from "./view-model";
 
@@ -16,8 +16,9 @@ function scope(entry: AccessEntry, names: Record<string, string>): string {
   return `${collection}${folders}`;
 }
 
-function AppRequest({ entry, names, busy, onAct, onNotice }: {
+function AppRequest({ entry, names, capabilityPhrase, busy, onAct, onNotice }: {
   entry: AccessEntry;
+  capabilityPhrase: ReturnType<typeof createCapabilityFormatter>;
   names: Record<string, string>;
   busy: boolean;
   onAct: Act;
@@ -60,7 +61,8 @@ export function AccessView({ groups, names, busy, requireApproval, movedWaiting 
   onAct: Act;
   onNotice(value: string): void;
 }) {
-  useLocaleRevision();
+  const localeRevision = useLocaleRevision();
+  const capabilityPhrase = useMemo(createCapabilityFormatter, [localeRevision]);
   const [query, setQuery] = useState("");
   const matches = (name: string) => name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase());
   const apps = groups.apps.filter(app => matches(app.appName));
@@ -71,7 +73,7 @@ export function AccessView({ groups, names, busy, requireApproval, movedWaiting 
         {groups.pending.length === 0
           ? <Empty title={t(i18n)({ message: "Nothing is waiting", context: "Connect interface" })} text={t(i18n)({ message: "Apps you approve in mdbase appear here before they can connect." })} />
           : <div className="request-list">{groups.pending.map((entry) => (
-            <AppRequest key={entry.grant} entry={entry} names={names} busy={busy} onAct={onAct} onNotice={onNotice} />
+            <AppRequest key={entry.grant} entry={entry} names={names} capabilityPhrase={capabilityPhrase} busy={busy} onAct={onAct} onNotice={onNotice} />
           ))}</div>}
       </section>}
 
