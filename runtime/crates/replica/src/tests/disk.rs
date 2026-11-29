@@ -981,7 +981,7 @@ fn a_private_disk_edit_over_the_sealed_entry_limit_keeps_its_bytes() {
     use mdbn_wire::client::{ReceiptState, SyncMode};
     use mdbn_wire::policy::CState;
 
-    static WARNINGS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    static WARNINGS: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
 
     let svc = FakeLogService::new();
     let device_id = B16([101; 16]);
@@ -1028,7 +1028,9 @@ fn a_private_disk_edit_over_the_sealed_entry_limit_keeps_its_bytes() {
         DeviceSecrets { sign_sk, kem_sk },
     )
     .unwrap();
-    replica.set_oversized_file_warning(|path| WARNINGS.lock().unwrap().push(path.into()));
+    replica.set_refused_file_warning(|path, code| {
+        WARNINGS.lock().unwrap().push((path.into(), code.into()))
+    });
     let mut log = svc.client(device_id);
     pump(&mut replica, &mut log, 100);
     assert_eq!(replica.sealer.current_epoch(), Some(1));
@@ -1078,7 +1080,10 @@ fn a_private_disk_edit_over_the_sealed_entry_limit_keeps_its_bytes() {
         .map(|(path, problem, deleted)| (path, problem.code.as_str(), deleted))
         .collect();
     assert_eq!(notices, [(path, "too_large", false)]);
-    assert_eq!(WARNINGS.lock().unwrap().as_slice(), [path]);
+    assert_eq!(
+        WARNINGS.lock().unwrap().as_slice(),
+        [(path.to_owned(), "too_large".to_owned())]
+    );
 }
 
 fn create(n: &mut Node, id: u8, path: &str, doc: &str) -> mdbn_wire::client::Receipt {
@@ -1830,6 +1835,47 @@ fn viewer_case_only_rename_can_be_submitted_after_upgrade() {
     assert_eq!(a.file("a.md").as_deref(), Some("original"));
     assert!(a.file("A.md").is_none());
     assert!(b.r.list_holds(b.s).unwrap().is_empty());
+}
+
+#[test]
+fn a_disk_edit_warns_with_its_planner_refusal() {
+    static WARNINGS: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+    let svc = FakeLogService::new();
+    let mut a = node(&svc, 1);
+    let path = "task.md";
+    create(&mut a, 1, path, "original");
+    settle(&mut [&mut a]);
+    struct Refuse;
+    impl Planner for Refuse {
+        fn plan(
+            &self,
+            _: &CMutation,
+            _: &dyn StateView,
+            _: &PlanOptions,
+        ) -> Result<Planned, Rejection> {
+            Err(Rejection::new(
+                RejectCode::Conflict,
+                Some("at_head"),
+                "planner refused edit",
+            ))
+        }
+    }
+    a.r.planner = Box::new(Refuse);
+    a.r.set_refused_file_warning(|path, code| {
+        WARNINGS.lock().unwrap().push((path.into(), code.into()));
+    });
+    a.disk.borrow_mut().user_write(path, Some("edited"));
+    settle(&mut [&mut a]);
+    let [(held, problem, false)] = a.r.refused_files().collect::<Vec<_>>()[..] else {
+        panic!("expected one refused edit");
+    };
+    assert_eq!(held, path);
+    assert_eq!(problem.code, "conflict");
+    assert_eq!(a.file(path).as_deref(), Some("edited"));
+    assert_eq!(
+        WARNINGS.lock().unwrap().as_slice(),
+        [(path.into(), problem.code.clone())]
+    );
 }
 
 #[test]

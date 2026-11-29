@@ -467,7 +467,7 @@ pub struct Replica<S: Store> {
     pub(crate) resurrected: std::collections::BTreeMap<Uuid, u64>,
     /// Files whose rejected change the disk keeps (`refused.rs`).
     pub(crate) refused: refused::Refused,
-    warn_oversized_file: Option<fn(&str)>,
+    warn_refused_file: Option<fn(&str, &str)>,
     /// The revocation latch.
     pub(crate) latch: latch::Latch,
     /// When `log_regressed` was last raised (cleared after 24 hours).
@@ -899,7 +899,7 @@ impl<S: Store> Replica<S> {
             repair_stats: lost_tail::RepairStats::default(),
             resurrected,
             refused,
-            warn_oversized_file: None,
+            warn_refused_file: None,
             latch,
             regressed_at: None,
             orphans: orphan_rows,

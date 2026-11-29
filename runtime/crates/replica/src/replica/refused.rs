@@ -231,9 +231,9 @@ fn inline(t: &Text) -> Option<String> {
 
 impl<S: Store> Replica<S> {
     /// Send the host a collection-relative path when a file change is rejected
-    /// as too large and its bytes are kept on disk.
-    pub fn set_oversized_file_warning(&mut self, warn: fn(&str)) {
-        self.warn_oversized_file = Some(warn);
+    /// and its bytes are kept on disk, together with the refusal code.
+    pub fn set_refused_file_warning(&mut self, warn: fn(&str, &str)) {
+        self.warn_refused_file = Some(warn);
     }
 
     /// Files whose change was rejected, kept as the user left them, with
