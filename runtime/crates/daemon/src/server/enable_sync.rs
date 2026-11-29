@@ -216,21 +216,13 @@ impl Daemon {
                 .ok_or_else(|| ControlError::internal("registry and hosts disagree"))?
                 .set_entry(paused);
         }
-        if let Some((records, resources)) = inventory {
-            let j = crate::adopt::Journal {
-                schema_version: crate::adopt::SCHEMA_VERSION,
-                mode: if e2e {
-                    crate::adopt::Mode::Private
-                } else {
-                    crate::adopt::Mode::CloudCopy
-                },
-                records: records
-                    .iter()
-                    .map(|(id, path)| (secrets::uuid_string(id), path.clone()))
-                    .collect(),
-                resources,
-                created: None,
+        if let Some(inventory) = inventory {
+            let mode = if e2e {
+                crate::adopt::Mode::Private
+            } else {
+                crate::adopt::Mode::CloudCopy
             };
+            let j = crate::adopt::Journal::from_inventory(mode, inventory);
             j.save(&journal_path)
                 .map_err(|e| ControlError::internal(format!("adopt journal: {e}")))?;
             journal = Some(j);
