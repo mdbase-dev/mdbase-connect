@@ -1,5 +1,5 @@
 // @vitest-environment-options {"url":"https://direct.example/"}
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DirectEditor } from "../direct/DirectEditor";
 
@@ -34,8 +34,9 @@ beforeEach(() => {
 
 describe("direct editor pairing", () => {
   it("shows the pasted invitation's host and waits for consent", async () => {
-    mount();
-    const address = await screen.findByLabelText(/server address/i);
+    // Restore reads the grant before rendering the form and running its focus effect.
+    await act(async () => mount());
+    const address = screen.getByLabelText(/server address/i);
     expect(address).toHaveFocus();
     fireEvent.change(address, { target: { value: link(location.origin) } });
     expect(screen.queryByDisplayValue(descriptor)).toBeNull();
@@ -69,8 +70,8 @@ describe("direct editor pairing", () => {
       pair.mockRejectedValue({ code: reason });
       mount(descriptor);
       fireEvent.click(await screen.findByLabelText(/remember this browser/i));
-      await submit();
-      await screen.findByText(message);
+      await act(submit);
+      expect(screen.getByText(message)).toBeVisible();
       expect(await code()).toHaveValue("");
       expect(await code()).toHaveFocus();
       expect(screen.getByLabelText(/remember this browser/i)).toBeChecked();
