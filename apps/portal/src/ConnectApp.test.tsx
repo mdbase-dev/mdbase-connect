@@ -360,7 +360,7 @@ describe("ConnectApp", () => {
     expect(revoke).toHaveBeenCalledTimes(1);
     expect(screen.getByRole("button", { name: "Revoking access…" })).toBeDisabled();
     overview.connectors = [];
-    await act(async () => rejectRequest(new ManagementApiError(status, "already_revoked", "Computer already revoked.")));
+    await act(async () => rejectRequest(new ManagementApiError(status, "http_error", "Computer already revoked.")));
     await waitFor(() => expect(screen.queryByRole("button", { name: "Actions for Home computer" })).not.toBeInTheDocument());
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(revoke).toHaveBeenCalledTimes(1);
@@ -1711,11 +1711,13 @@ describe("ConnectApp", () => {
     await open();
     const original = vi.mocked(fetch).getMockImplementation()!;
     const requests: Array<{ request_id: string }> = [];
+    let state = seed;
     vi.mocked(fetch).mockImplementation(async (url, init) => {
       if (new URL(String(url)).pathname !== "/v1/account/collections" || init?.method !== "POST") return original(url, init);
       requests.push(JSON.parse(String(init.body)));
       if (requests.length <= 4) {
-        if ((requests.length + seed) % 2) throw new TypeError("Failed to fetch");
+        state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+        if (state >= 0x80000000) throw new TypeError("Failed to fetch");
         return Response.json({ error: { code: "unavailable" } }, { status: 503 });
       }
       return Response.json({ collection_id: overview.collections[0]!.id });

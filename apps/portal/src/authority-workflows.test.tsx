@@ -62,6 +62,21 @@ describe("approval collection chooser",()=>{
     expect(vi.mocked(api).mock.calls.filter(([path]) => path.endsWith("/approve"))).toHaveLength(1);
   });
 
+  it("shows the server's missing grant error and leaves the approval available for an explicit retry", async () => {
+    const pairing = preparedPairing();
+    vi.mocked(api).mockReset().mockImplementation(async path => {
+      if (path.endsWith("/approve")) throw new ApiError(409, "The grant ID is missing.");
+      return { pairing };
+    });
+    render(<Pairing pairingId="pairing" />);
+    fireEvent.click(await screen.findByRole("option", { name: "Notes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open Reader" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("The grant ID is missing.");
+    expect(within(alert).getByRole("button", { name: "Try again" })).toBeEnabled();
+    expect(vi.mocked(api).mock.calls.filter(([path]) => path.endsWith("/approve"))).toHaveLength(1);
+  });
+
   it("does not re-add revoked Work when approving Notes", async () => {
     let pairing = { ...preparedPairing(), retained_collection_ids: ["work"] };
     vi.mocked(api).mockReset().mockImplementation(async (path, options) => {
