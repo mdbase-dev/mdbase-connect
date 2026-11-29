@@ -1,3 +1,4 @@
+import { emailExpiryFormatter } from "./email-expiry.js";
 import type {
   EmailDelivery,
   EmailTransport,
@@ -15,15 +16,7 @@ export function renderPasswordResetEmail(
   input: Omit<PasswordResetEmailInput, "challengeId">
 ): TransactionalEmail {
   const resetUrl = safePasswordResetUrl(input.resetUrl);
-  const expiry = new Intl.DateTimeFormat("en-AU", {
-    day: "numeric",
-    month: "long",
-    year: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-    timeZone: "UTC",
-    timeZoneName: "short"
-  }).format(input.expiresAt);
+  const expiry = emailExpiryFormatter.format(input.expiresAt);
   const escapedUrl = escapeHtml(resetUrl);
   const escapedExpiry = escapeHtml(expiry);
   return {

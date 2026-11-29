@@ -1,3 +1,4 @@
+import { emailExpiryFormatter } from "./email-expiry.js";
 import type {
   EmailDelivery,
   EmailTransport,
@@ -18,15 +19,7 @@ export function renderInvitationEmail(
   input: Omit<InvitationEmailInput, "invitationId">
 ): TransactionalEmail {
   const invitationUrl = safeInvitationUrl(input.invitationUrl);
-  const expiry = new Intl.DateTimeFormat("en-AU", {
-    day: "numeric",
-    month: "long",
-    year: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-    timeZone: "UTC",
-    timeZoneName: "short"
-  }).format(input.expiresAt);
+  const expiry = emailExpiryFormatter.format(input.expiresAt);
   const escapedUrl = escapeHtml(invitationUrl);
   const escapedEmail = escapeHtml(input.to);
   const escapedExpiry = escapeHtml(expiry);
