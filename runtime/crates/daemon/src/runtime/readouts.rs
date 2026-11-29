@@ -73,6 +73,26 @@ pub(super) fn inventory(rep: &Replica<Store>) -> Option<Inventory> {
 pub(super) fn confirmed_digest(rep: &Replica<Store>) -> Option<(u64, [u8; 32])> {
     confirmed_store_digest(rep.store())
 }
+
+pub(super) fn telemetry(
+    rep: &Replica<Store>,
+    queued_ingest: usize,
+) -> (crate::control::SyncCounters, Vec<crate::control::Notice>) {
+    use mdbn_replica::store::Store as _;
+    let status = rep.sync_status();
+    let head_digest = rep
+        .store()
+        .head()
+        .ok()
+        .filter(|h| h.seq == status.confirmed_through)
+        .map(|h| crate::secrets::hex(&h.chain.0));
+    let records = rep.store().telemetry_record_digest();
+    let mut counters = sync_counters(&status, rep.caught_up(), head_digest, records);
+    counters.pending += queued_ingest as u64 + rep.pending_file_transfers();
+    counters.unsupported_entries = rep.store().inner().stats.unsupported_entries;
+    (counters, file_notices(rep))
+}
+
 /// No remote incident details are included in control telemetry.
 pub(super) fn sync_counters(
     status: &mdbn_wire::client::SyncStatus,

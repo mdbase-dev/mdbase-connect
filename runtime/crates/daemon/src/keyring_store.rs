@@ -183,10 +183,27 @@ impl<S: Store> KeychainKeyring<S> {
         &self.inner
     }
 
-    /// The wrapped store, mutably (rescan requests and the like; never commits).
-    pub fn inner_mut(&mut self) -> &mut S {
+    /// Test-only access to mutate the wrapped store and invalidate the digest.
+    #[cfg(test)]
+    pub(crate) fn inner_mut(&mut self) -> &mut S {
         self.telemetry_record_digest.set(None);
         &mut self.inner
+    }
+}
+
+impl KeychainKeyring<mdbn_local_host::NativeStore> {
+    // These operations only touch observation state. Ingesting an observation
+    // still goes through Store::commit, which invalidates the confirmed digest.
+    pub(crate) fn request_rescan(&mut self) {
+        self.inner.request_rescan();
+    }
+
+    pub(crate) fn on_events(&mut self, events: &[mdbn_store_file::platform::FileEvent]) {
+        self.inner.on_events(events);
+    }
+
+    pub(crate) fn take_reclaimed(&mut self) -> Vec<mdbn_store_file::store::Reclaimed> {
+        self.inner.take_reclaimed()
     }
 }
 
