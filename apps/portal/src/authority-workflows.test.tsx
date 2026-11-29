@@ -49,10 +49,10 @@ describe("approval collection chooser",()=>{
   });
 
   it.each([
-    ["missing approval ID", "/oauth/authorize"],
-    ["different origin", "https://other.example/oauth/authorize?request_id=original"],
-  ])("shows a handoff error for %s", async (_name, nativeUri) => {
-    const pairing = { ...preparedPairing(), native_authorization_id: "original" };
+    ["missing approval ID", null, "/oauth/authorize"],
+    ["different origin", "original", "https://other.example/oauth/authorize?request_id=original"],
+  ])("shows a handoff error for %s", async (_name, requestId, nativeUri) => {
+    const pairing = { ...preparedPairing(), native_authorization_id: requestId };
     vi.mocked(api).mockReset().mockImplementation(async path =>
       path.endsWith("/approve") ? { native_authorization_uri: nativeUri } : { pairing });
     render(<Pairing pairingId="pairing" />);

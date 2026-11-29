@@ -1691,7 +1691,7 @@ describe("ConnectApp", () => {
       subscription.limits.max_hosted_collections = limit;
       subscription.usage!.hosted_collections = limit;
       overview.billing.plus_limits!.max_hosted_collections = limit;
-      fireEvent(window, new Event("focus"));
+      fireEvent(window, new Event("online"));
       await waitFor(() => expect(dialog.getByRole("alert")).toHaveTextContent(`Your plan allows ${limit} collections to sync. You're using ${limit}.`));
       expect(dialog.queryByRole("link", { name: "Upgrade to Plus" })).not.toBeInTheDocument();
     }
