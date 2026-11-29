@@ -83,14 +83,36 @@ export function linkMatches(
   const sourceFolder = context.currentPath ? folder(context.currentPath) : undefined;
   const recent = new Map((context.recentPaths ?? []).map((path, index) => [path, index]));
   const singleWord = !wordSeparator.test(needle);
+  // indexOf gives the same subsequence for BMP queries without surrogate
+  // code units. Other queries retain the existing code-point iteration.
+  const fuzzyMatch = /[\uD800-\uDFFF]/.test(needle)
+    ? (value: string) => isCodePointSubsequence(needle, value)
+    : (value: string) => isSubsequence(needle, value);
   const ranks: (LinkMatch & { recent: number; sameFolder: boolean })[][] = [[], [], [], [], []];
   for (const entry of indexedSuggestions(suggestions)) {
-    if (context.excludedPaths?.has(entry.suggestion.path)
+    const { suggestion } = entry;
+    if (context.excludedPaths?.has(suggestion.path)
       || (wanted.size && !entry.types.some(name => wanted.has(name)))) continue;
-    const match = bestLinkMatch(entry, needle, singleWord);
-    if (!Number.isFinite(match.rank)) continue;
-    ranks[match.rank].push({
-      ...match, recent: recent.get(entry.suggestion.path) ?? Infinity, sameFolder: sourceFolder === entry.folder
+    let label = suggestion.title;
+    let rank = textRank(entry.title, needle, singleWord, fuzzyMatch);
+    for (let index = 0; index < entry.aliases.length; index += 1) {
+      const alias = entry.aliases[index];
+      if (alias === needle) {
+        if (rank !== 0 || label.toLocaleLowerCase() !== needle) label = suggestion.aliases![index];
+        rank = 0;
+      } else if (rank > 1) {
+        const aliasRank = textRank(alias, needle, singleWord, fuzzyMatch);
+        if (aliasRank < rank) {
+          label = suggestion.aliases![index];
+          rank = aliasRank;
+        }
+      }
+    }
+    // A path can improve a weaker title or alias match as far as prefix rank.
+    if (rank > 1) rank = Math.min(rank, pathMatchRank(entry.path, entry.filename, needle, fuzzyMatch));
+    if (!Number.isFinite(rank)) continue;
+    ranks[rank].push({
+      suggestion, label, rank, recent: recent.get(suggestion.path) ?? Infinity, sameFolder: sourceFolder === entry.folder
     });
   }
   // Sort only the ranks that can appear in the picker.
@@ -160,22 +182,9 @@ function normalizeNewNotePath(base: string, target: string): string | undefined 
   return parts.join("/");
 }
 
-function bestLinkMatch(entry: IndexedSuggestion, query: string, singleWord: boolean): LinkMatch {
-  const { suggestion } = entry;
-  let best = { label: suggestion.title, rank: textRank(entry.title, query, singleWord) };
-  for (let index = 0; index < entry.aliases.length; index += 1) {
-    const label = suggestion.aliases![index];
-    const rank = textRank(entry.aliases[index], query, singleWord);
-    const exactAlias = entry.aliases[index] === query && best.label.toLocaleLowerCase() !== query;
-    if (rank < best.rank || (rank === best.rank && exactAlias)) best = { label, rank };
-  }
-  const pathRank = best.rank === 0 ? 0 : pathMatchRank(entry.path, entry.filename, query);
-  return { suggestion, label: best.label, rank: Math.min(best.rank, pathRank) };
-}
-
 const wordSeparator = /[\s/_.-]/;
 
-function textRank(value: string, query: string, singleWord: boolean): number {
+function textRank(value: string, query: string, singleWord: boolean, fuzzyMatch: (value: string) => boolean): number {
   if (!query) return 0;
   if (value === query) return 0;
   if (value.startsWith(query)) return 1;
@@ -188,16 +197,15 @@ function textRank(value: string, query: string, singleWord: boolean): number {
     }
     return 3;
   }
-  if (isSubsequence(query, value)) return 4;
+  if (fuzzyMatch(value)) return 4;
   return Number.POSITIVE_INFINITY;
 }
 
-function pathMatchRank(path: string, filename: string, query: string): number {
-  if (!query) return 0;
+function pathMatchRank(path: string, filename: string, query: string, fuzzyMatch: (value: string) => boolean): number {
   if (filename.startsWith(query)) return 1;
   if (path.startsWith(query)) return 2;
   if (path.includes(query)) return 3;
-  if (isSubsequence(query, filename)) return 4;
+  if (fuzzyMatch(filename)) return 4;
   return Number.POSITIVE_INFINITY;
 }
 
@@ -221,6 +229,16 @@ function indexedSuggestions(suggestions: LinkSuggestion[]): IndexedSuggestion[] 
 }
 
 function isSubsequence(query: string, value: string): boolean {
+  let offset = 0;
+  for (let index = 0; index < query.length; index += 1) {
+    const found = value.indexOf(query[index], offset);
+    if (found === -1) return false;
+    offset = found + 1;
+  }
+  return true;
+}
+
+function isCodePointSubsequence(query: string, value: string): boolean {
   let queryIndex = 0;
   for (const character of value) {
     if (character === query[queryIndex]) queryIndex += 1;
