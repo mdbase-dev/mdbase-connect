@@ -4,7 +4,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { build } from "esbuild";
-import { MAX_APP_SESSIONS, MAX_APP_SOCKETS, PROLOGUE_TAG, uuidBytes } from "../src/app.ts";
+import { MAX_APP_SESSIONS, MAX_APP_SOCKETS, PROLOGUE_TAG, evidence, uuidBytes } from "../src/app.ts";
+
+import { LiveAdmission } from "../src/admission/live-admission.ts";
 
 const collection = "0e0e0e0e-0e0e-4e0e-8e0e-0e0e0e0e0e0e";
 const device = "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d";
@@ -118,4 +120,33 @@ test("a socket from an earlier wake is evicted without touching this engine", as
   await open(o);
   assert.deepEqual(sockets[0].closed, [1012, "rehandshake"]);
   assert.deepEqual(dropped, []);
+});
+
+test("live evidence is sampled again before each output frame", () => {
+  const { o, engine, sockets } = actor();
+  const key = new Uint8Array(32).fill(15);
+  const observation = new Map([
+    [0, uuidBytes(collection)], [1, uuidBytes(device)], [2, key], [3, key], [4, key],
+    [5, 1], [6, 0], [7, 1], [8, [2, key]], [9, [2, key]],
+    [10, uuidBytes(grant)], [11, key], [12, key], [13, uuidBytes(device)], [14, 2],
+  ]);
+  o.live.admission = new LiveAdmission({
+    collection, device, signPk: key, kemPk: key, noisePk: key, roots: [{ id: grant, pk: key }],
+  }, {
+    observe: () => evidence([1, observation]), wake: () => 1n,
+    noiseMatches: () => true, authorizeApp: () => true,
+  });
+  const socket = new Socket({ wake: o.wakeId, session: 1, noise: 1, grant, client: "0f".repeat(32) });
+  sockets.push(socket);
+  const frames = [Uint8Array.of(0, 16, 255), Uint8Array.of(1, 2)];
+  engine.poll = () => frames.map(frame => ({ session: 1, frame }));
+  engine.noiseSeal = (_, chunk) => {
+    // Rotate the observed collection after sealing the first frame.
+    observation.get(0)[0] ^= 1;
+    return chunk.slice();
+  };
+  assert.equal(o.deliver(engine), 2);
+  assert.deepEqual(socket.sent, [Uint8Array.of(0, 0, 0, 3, 0, 16, 255)]);
+  assert.deepEqual(socket.closed, [1008, "denied"]);
+  assert.deepEqual(frames, [new Uint8Array(3), new Uint8Array(2)]);
 });

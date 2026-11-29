@@ -1,7 +1,7 @@
 // App-session helpers: prologue binding, frame reassembly/chunking, evidence decode.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { FrameReader, MAX_APP_FRAME, MAX_PLAINTEXT, PROLOGUE_TAG, evidence, frameChunks, parsePrologue, uuidBytes } from "../src/app.ts";
+import { FrameReader, MAX_APP_FRAME, MAX_PLAINTEXT, PROLOGUE_TAG, evidence, frameChunks, parsePrologue, uuidBytes, uuidString } from "../src/app.ts";
 
 const col = "61616161-6161-4161-8161-616161616161";
 const dev = "0b0b0b0b-0b0b-4b0b-8b0b-0b0b0b0b0b0b";
@@ -11,6 +11,21 @@ const prologue = (c = col, g = grant, d = dev) => {
   p.set(PROLOGUE_TAG, 0); p.set(uuidBytes(c), 16); p.set(uuidBytes(g), 32); p.set(uuidBytes(d), 48);
   return p;
 };
+
+test("UUID formatting preserves view boundaries, byte values and non-UUID lengths", () => {
+  const all = Buffer.from(Array.from({ length: 256 }, (_, i) => i));
+  for (let start = 0; start < all.length; start += 16) {
+    const view = all.subarray(start, start + 16);
+    const uuid = uuidString(view);
+    assert.match(uuid, /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/);
+    assert.equal(uuid.replaceAll("-", ""), view.toString("hex"));
+  }
+  for (const length of [0, 1, 15, 17, 32]) {
+    assert.equal(uuidString(all.subarray(3, 3 + length)), all.subarray(3, 3 + length).toString("hex"));
+  }
+  assert.equal(uuidString([0, 16, 255]), "0010ff");
+  assert.throws(() => uuidString(null), TypeError);
+});
 
 test("the prologue must bind this collection, a grant and this device", () => {
   assert.equal(parsePrologue(prologue(), col, dev), grant);
