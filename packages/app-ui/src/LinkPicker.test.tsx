@@ -32,6 +32,15 @@ describe("linkPickerRows", () => {
   it("does not offer a second record under a title that already matches", () => {
     expect(linkPickerRows("ada lovelace", people, [person]).some((row) => row.kind === "create")).toBe(false);
   });
+
+  it("suppresses creation for canonically equivalent titles while distinguishing accents", () => {
+    const option = { id: "cafe", title: "  Café  " };
+    expect(linkPickerRows("CAFE\u0301", [option], [person])).toEqual([{ kind: "option", option }]);
+    expect(linkPickerRows("cafe", [option], [person])).toEqual([
+      { kind: "option", option },
+      { kind: "create", create: person, title: "cafe" },
+    ]);
+  });
 });
 
 function Picker({ onPick, onCreate, onClose }: {
