@@ -143,14 +143,8 @@ describe("app binary index (file ABI v1)", () => {
     expect(index.needsRecovery).toBe(true); index.close();
   });
   it("checks native BLOB byte size before copying an oversized value to JS", () => {
-    const { host, db, index } = memory();
-    const original = db.prepare.bind(db);
-    const getBlob = vi.fn();
-    vi.spyOn(db, "prepare").mockImplementation((sql) => {
-      const st = original(sql);
-      st.getBlob = getBlob;
-      return st;
-    });
+    const { host, index } = memory();
+    const getBlob = vi.spyOn(sqlite3.capi, "sqlite3_column_blob");
     expectError(host.run(select(`SELECT zeroblob(${APP_INDEX_LIMITS.maxBytes})`)), 2);
     expect(getBlob).not.toHaveBeenCalled(); index.close();
   });

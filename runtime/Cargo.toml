@@ -77,6 +77,22 @@ strip = true
 debug = 0
 panic = "abort"
 
+# Cold opens hash, authenticate and inflate every snapshot chunk.
+[profile.wasm-release.package.sha2]
+opt-level = 3
+
+[profile.wasm-release.package.miniz_oxide]
+opt-level = 3
+
+[profile.wasm-release.package.chacha20]
+opt-level = 3
+
+[profile.wasm-release.package.poly1305]
+opt-level = 3
+
+[profile.wasm-release.package.mdbn-wire]
+opt-level = "s"
+
 # Dev: no debug info for dependencies keeps target/ and the CI cache small.
 [profile.dev]
 debug = "line-tables-only"

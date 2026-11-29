@@ -1,4 +1,8 @@
 use super::*;
+
+fn maintenance<I: IndexStorage>(index: &Rc<RefCell<I>>, tx: &Tx) -> StoreResult<Vec<Stmt>> {
+    super::maintenance(index, tx, false)
+}
 use crate::index::{IndexDurability, IndexInfo, OpenState, StmtResult};
 use mdbn_core::value::Value;
 use mdbn_replica::store::{Head, RecordMeta};

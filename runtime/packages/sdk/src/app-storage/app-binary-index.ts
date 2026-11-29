@@ -25,14 +25,18 @@ class Reader {
     if (bytes.length > APP_INDEX_LIMITS.maxBytes) throw full();
     this.view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   }
-  take(n: number): Uint8Array {
+  private advance(n: number): number {
     if (!Number.isSafeInteger(n) || n < 0 || n > this.bytes.length - this.pos) throw invalid();
-    const b = this.bytes.subarray(this.pos, this.pos + n);
+    const at = this.pos;
     this.pos += n;
-    return b;
+    return at;
   }
-  byte(): number { return this.take(1)[0]!; }
-  u32(): number { const at = this.pos; this.take(4); return this.view.getUint32(at, true); }
+  take(n: number): Uint8Array {
+    const at = this.advance(n);
+    return this.bytes.subarray(at, this.pos);
+  }
+  byte(): number { return this.bytes[this.advance(1)]!; }
+  u32(): number { return this.view.getUint32(this.advance(4), true); }
   count(max: number, minBytes: number): number {
     const n = this.u32();
     if (n > max) throw full();
@@ -45,15 +49,15 @@ class Reader {
     if (++this.values > APP_INDEX_LIMITS.maxValues) throw full();
     switch (this.byte()) {
       case 0: return { kind: "Null" };
-      case 1: { const at = this.pos; this.take(8); return { kind: "Integer", value: this.view.getBigInt64(at, true) }; }
+      case 1: { const at = this.advance(8); return { kind: "Integer", value: this.view.getBigInt64(at, true) }; }
       case 2: {
-        const at = this.pos; this.take(8);
+        const at = this.advance(8);
         const value = this.view.getFloat64(at, true);
         if (!Number.isFinite(value)) throw invalid();
         return { kind: "Real", value };
       }
       case 3: return { kind: "Text", value: this.text(APP_INDEX_LIMITS.maxBytes) };
-      case 4: return { kind: "Blob", value: this.data(APP_INDEX_LIMITS.maxBytes).slice() };
+      case 4: return { kind: "Blob", value: this.data(APP_INDEX_LIMITS.maxBytes) };
       default: throw invalid();
     }
   }
@@ -142,7 +146,7 @@ class Writer {
     }
   }
   done(): Uint8Array {
-    return this.bytes.slice(0, this.length);
+    return this.bytes.subarray(0, this.length);
   }
 }
 

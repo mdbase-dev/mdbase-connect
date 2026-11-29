@@ -1,5 +1,5 @@
 /** Canonical synchronous SQLite batch engine for trusted native Worker hosts.
- * Moved unchanged from obsidian-runtime: statement cache, exact i64 values,
+ * Shared with obsidian-runtime: statement cache, exact i64 values,
  * error classification, bounded results and original _mdbn_host clean flag.
  * Callers choose their original VFS/database and NORMAL or FULL profile.
  * The index remains Disposable; pragmas are not physical-durability proof. */
@@ -71,6 +71,7 @@ type Sqlite3 = any;
 type DB = any;
 type PreparedStmt = any;
 
+const textEncoder = new TextEncoder();
 const SQLITE_INTEGER = 1;
 const SQLITE_FLOAT = 2;
 const SQLITE_TEXT = 3;
@@ -162,47 +163,70 @@ export class SqliteIndex {
     return st;
   }
 
-  private bind(st: PreparedStmt, params: readonly SqlValue[]): void {
-    st.clearBindings();
-    params.forEach((p, i) => {
+  private bind(st: PreparedStmt, params: readonly SqlValue[], buffer: number): void {
+    const pointer = st.pointer;
+    const wasm = this.sqlite3.wasm;
+    let offset = buffer;
+    for (let i = 0; i < params.length; i++) {
+      const p = params[i]!;
       const idx = i + 1;
+      let rc: number;
       switch (p.kind) {
         case "Null":
-          st.bind(idx, null);
+          rc = wasm.exports.sqlite3_bind_null(pointer, idx);
           break;
         case "Integer":
-          st.bind(idx, p.value);
+          // Let the OO1 binder report integers outside SQLite's signed range.
+          if (BigInt.asIntN(64, p.value) !== p.value) {
+            st.bind(idx, p.value);
+            continue;
+          }
+          rc = wasm.exports.sqlite3_bind_int64(pointer, idx, p.value);
           break;
         case "Real":
           st.bind(idx, p.value);
+          continue;
+        case "Text": {
+          const target = wasm.heap8u().subarray(offset, offset + p.value.length * 3);
+          const { written } = textEncoder.encodeInto(p.value, target);
+          rc = wasm.exports.sqlite3_bind_text(pointer, idx, offset, written, 0);
+          offset += Math.max(1, written);
           break;
-        case "Text":
-          st.bind(idx, p.value);
-          break;
+        }
         case "Blob":
-          st.bindAsBlob(idx, p.value);
+          wasm.heap8u().set(p.value, offset);
+          rc = wasm.exports.sqlite3_bind_blob(pointer, idx, offset, p.value.length, 0);
+          offset += Math.max(1, p.value.length);
           break;
       }
-    });
+      if (rc) this.db.checkRc(rc);
+    }
   }
 
-  private column(st: PreparedStmt, i: number, tag: number): SqlValue {
+  private column(pointer: number, i: number, tag: number, addBytes: (n: number) => void): SqlValue {
     const capi = this.sqlite3.capi;
     switch (tag) {
       case SQLITE_NULL:
+        addBytes(1);
         return { kind: "Null" };
-      case SQLITE_INTEGER: {
-        const v = capi.sqlite3_column_int64(st.pointer, i);
-        return { kind: "Integer", value: exactInteger(v) };
-      }
+      case SQLITE_INTEGER:
+        addBytes(9);
+        return { kind: "Integer", value: exactInteger(capi.sqlite3_column_int64(pointer, i)) };
       case SQLITE_FLOAT:
-        return { kind: "Real", value: capi.sqlite3_column_double(st.pointer, i) };
+        addBytes(9);
+        return { kind: "Real", value: capi.sqlite3_column_double(pointer, i) };
       case SQLITE_TEXT:
-        return { kind: "Text", value: st.getString(i) };
-      case SQLITE_BLOB:
-        return { kind: "Blob", value: st.getBlob(i) ?? new Uint8Array(0) };
+        addBytes(5 + capi.sqlite3_column_bytes(pointer, i));
+        return { kind: "Text", value: capi.sqlite3_column_text(pointer, i) };
+      case SQLITE_BLOB: {
+        const length = capi.sqlite3_column_bytes(pointer, i);
+        addBytes(5 + length);
+        const start = capi.sqlite3_column_blob(pointer, i);
+        if (length && !start) throw new IndexError("Other", "SQLite blob unavailable");
+        return { kind: "Blob", value: this.sqlite3.wasm.heap8u().slice(start, start + length) };
+      }
       default:
-        return { kind: "Null" };
+        throw new IndexError("Other", "unknown SQLite value type");
     }
   }
 
@@ -232,8 +256,17 @@ export class SqliteIndex {
       const s = batch.stmts[i]!;
       try {
         const st = this.prepare(s.sql);
+        // SQLITE_STATIC references this allocation until reset(true) clears
+        // the bindings. Empty text and blobs both need a non-null pointer.
+        let bindBytes = 0;
+        for (const p of s.params) {
+          if (p.kind === "Blob") bindBytes += Math.max(1, p.value.byteLength);
+          if (p.kind === "Text") bindBytes += Math.max(1, p.value.length * 3);
+        }
+        const buffer = bindBytes ? this.sqlite3.wasm.alloc(bindBytes) : 0;
         try {
-          this.bind(st, s.params);
+          this.bind(st, s.params, buffer);
+          const pointer = st.pointer;
           const columns = st.columnCount as number;
           if (limits && (!Number.isSafeInteger(columns) || columns < 0 || columns > limits.maxColumns)) {
             throw new IndexError("Full", "index reply column budget exceeded");
@@ -244,17 +277,8 @@ export class SqliteIndex {
             if (limits && ++rows > limits.maxRows) throw new IndexError("Full", "index reply row budget exceeded");
             for (let c = 0; c < columns; c++) {
               if (limits && ++valueCount > limits.maxValues) throw new IndexError("Full", "index reply value budget exceeded");
-              const tag = capi.sqlite3_column_type(st.pointer, c);
-              if (limits) {
-                if (tag === SQLITE_TEXT || tag === SQLITE_BLOB) {
-                  // Check native byte length BEFORE copying a large string/blob into JS.
-                  addBytes(5);
-                  addBytes(capi.sqlite3_column_bytes(st.pointer, c));
-                } else if (tag === SQLITE_INTEGER || tag === SQLITE_FLOAT) addBytes(9);
-                else if (tag === SQLITE_NULL) addBytes(1);
-                else throw new IndexError("Other", "unknown SQLite value type");
-              }
-              values.push(this.column(st, c, tag));
+              const tag = capi.sqlite3_column_type(pointer, c);
+              values.push(this.column(pointer, c, tag, addBytes));
             }
           }
           out.push({
@@ -264,7 +288,11 @@ export class SqliteIndex {
             lastInsertRowid: exactInteger(capi.sqlite3_last_insert_rowid(this.db.pointer)),
           });
         } finally {
-          st.reset();
+          try {
+            st.reset(true);
+          } finally {
+            if (buffer) this.sqlite3.wasm.dealloc(buffer);
+          }
         }
       } catch (e) {
         if (tx) {

@@ -427,25 +427,40 @@ fn record_c(r: &RecordRow) -> StoreResult<Vec<u8>> {
 }
 
 pub(crate) fn record_d(v: &SqlValue) -> StoreResult<RecordRow> {
-    let a = dec(v, "record")?;
-    let (fields, mtime) = match a.as_slice() {
-        [_, _, _, _, _, _, _, _] => (a.as_slice(), None),
-        [_, _, _, _, _, _, _, _, mtime] => (&a[..8], Some(w::<i64>(mtime, "record mtime")?)),
-        _ => return Err(corrupt("record")),
+    let mut fields = dec(v, "record")?;
+    let mtime = if fields.len() == 9 {
+        Some(w::<i64>(
+            &fields.pop().expect("nine fields"),
+            "record mtime",
+        )?)
+    } else {
+        None
     };
-    let [id, path, pk, doc, rev, ms, bucket, meta] = fields else {
-        unreachable!("exact record row arity checked above");
+    let Ok(
+        [
+            id,
+            Cbor::Text(path),
+            Cbor::Text(path_key),
+            Cbor::Text(doc),
+            rev,
+            ms,
+            bucket,
+            meta,
+        ],
+    ) = <[Cbor; 8]>::try_from(fields)
+    else {
+        return Err(corrupt("record"));
     };
     Ok(RecordRow {
-        id: w(id, "record")?,
-        path: w(path, "record")?,
-        path_key: w(pk, "record")?,
-        doc: w(doc, "record")?,
-        revision: w(rev, "record")?,
-        modified_seq: w(ms, "record")?,
+        id: w(&id, "record")?,
+        path,
+        path_key,
+        doc,
+        revision: w(&rev, "record")?,
+        modified_seq: w(&ms, "record")?,
         mtime,
-        bucket: u16::try_from(w::<u64>(bucket, "record")?).map_err(|_| corrupt("record"))?,
-        meta: meta_d(meta)?,
+        bucket: u16::try_from(w::<u64>(&bucket, "record")?).map_err(|_| corrupt("record"))?,
+        meta: meta_d(&meta)?,
     })
 }
 
@@ -1651,6 +1666,45 @@ impl<I: IndexStorage> Store for SqlStore<I> {
 }
 
 impl<I: IndexStorage> SqlStore<I> {
+    /// Backfill pages arrive in ID order. A seek in each ID index proves when
+    /// every row on this page is new to all projection tables it would clear.
+    /// Probe the database itself so restarted or overlapping pages still replace
+    /// their old fields and facts. Ordinary record commits already delete them.
+    fn projection_page_is_new(&self, tx: &Tx) -> StoreResult<bool> {
+        let Some(update) = &tx.query_index else {
+            return Ok(false);
+        };
+        if update.replace_specs.is_some()
+            || !tx.records_put.is_empty()
+            || update.rows.len() < 2
+            || update.rows.len() > 500
+        {
+            return Ok(false);
+        }
+        let first = update
+            .rows
+            .iter()
+            .map(|r| r.id)
+            .min()
+            .expect("nonempty page");
+        self.one(
+            "SELECT NOT (EXISTS(SELECT 1 FROM st_qrecord WHERE id>=?1)
+              OR EXISTS(SELECT 1 FROM st_qmtime WHERE id>=?1)
+              OR EXISTS(SELECT 1 FROM st_field WHERE id>=?1)
+              OR EXISTS(SELECT 1 FROM st_qtype WHERE id>=?1)
+              OR EXISTS(SELECT 1 FROM st_qraw_fact WHERE id>=?1)
+              OR EXISTS(SELECT 1 FROM st_qraw_atom WHERE id>=?1)
+              OR EXISTS(SELECT 1 FROM st_qraw_tag WHERE id>=?1))",
+            vec![b(&first)],
+            |values| match values {
+                [SqlValue::Integer(0)] => Ok(false),
+                [SqlValue::Integer(1)] => Ok(true),
+                _ => Err(corrupt("projection range")),
+            },
+        )?
+        .ok_or_else(|| corrupt("projection range"))
+    }
+
     pub(crate) fn commit_rows(
         &mut self,
         mut tx: Tx,
@@ -1878,8 +1932,9 @@ impl<I: IndexStorage> SqlStore<I> {
         }
         let mut derived = Vec::new();
         if projections {
-            derived = crate::sql_fields::maintenance(&self.index, &tx)?;
-            derived.extend(crate::sql_bases::maintenance(&self.index, &tx)?);
+            let fresh_page = self.projection_page_is_new(&tx)?;
+            derived = crate::sql_fields::maintenance(&self.index, &tx, fresh_page)?;
+            derived.extend(crate::sql_bases::maintenance(&self.index, &tx, fresh_page)?);
         } else if !tx.records_put.is_empty()
             || !tx.records_del.is_empty()
             || !tx.resources_put.is_empty()
