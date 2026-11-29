@@ -4,6 +4,7 @@ import { connectDirect, createDirectGrantStore, directBackendOrigin, pairDirect,
 import { backendHost, invitationServer, onPairInvitation } from "./invitation";
 import { RecordWorkspace, type DirectClient, type UnsavedText } from "./RecordWorkspace";
 
+const MAX_PAIRING_INPUT_LENGTH = 64;
 const store = createDirectGrantStore("editor");
 type Screen = { kind: "busy" | "pair"; message?: string } |
   { kind: "retry"; grant: DirectBrowserGrant; message: string } |
@@ -177,7 +178,8 @@ export function DirectEditor({ allowed, signal, invitation, invalidInvitation }:
     if (!server) { setAddressError(true); document.getElementById("backend")?.focus(); return; }
     if (!supported(server)) return;
     const field = pairingInput.current!;
-    const code = field.value.replace(/[\s-]/gu, "");
+    const rawCode = field.value;
+    const code = rawCode.length <= MAX_PAIRING_INPUT_LENGTH ? rawCode.replace(/[\s-]/gu, "") : "";
     if (!/^[0-9]{8}$/u.test(code)) {
       setPairingError(true);
       field.focus();
