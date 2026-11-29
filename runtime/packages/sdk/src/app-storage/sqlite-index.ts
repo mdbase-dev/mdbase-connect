@@ -24,6 +24,17 @@ export interface Batch {
   readonly stmts: readonly Stmt[];
 }
 
+interface ValidatedPacket {
+  readonly view: DataView;
+  /** Each offset follows the statement's validated u32 parameter count. */
+  readonly offsets: Uint32Array;
+  readonly hasPayload: boolean;
+}
+
+// Only the binary decoder registers batches. A Batch crossing the public run
+// boundary cannot supply byte offsets or a pointer into SQLite memory.
+export const validatedPackets = new WeakMap<Batch, ValidatedPacket>();
+
 /** `StmtResult`. */
 export interface StmtResult {
   readonly columns: number;
@@ -169,6 +180,15 @@ export class SqliteIndex {
     return st;
   }
 
+  private statementBuffer(params: readonly SqlValue[]): number {
+    let bytes = 0;
+    for (const p of params) {
+      if (p.kind === "Blob") bytes += Math.max(1, p.value.byteLength);
+      if (p.kind === "Text") bytes += Math.max(1, p.value.length * 3);
+    }
+    return bytes ? this.sqlite3.wasm.alloc(bytes) : 0;
+  }
+
   private bind(st: PreparedStmt, params: readonly SqlValue[], buffer: number): void {
     const pointer = st.pointer;
     const wasm = this.sqlite3.wasm;
@@ -209,6 +229,41 @@ export class SqliteIndex {
     }
   }
 
+  private bindPacket(st: PreparedStmt, packet: ValidatedPacket, i: number, base: number): void {
+    const raw = this.sqlite3.wasm.exports;
+    const pointer = st.pointer, view = packet.view;
+    let at = packet.offsets[i]!;
+    const count = view.getUint32(at - 4, true);
+    for (let idx = 1; idx <= count; idx++) {
+      const tag = view.getUint8(at++);
+      let rc: number;
+      switch (tag) {
+        case 0: rc = raw.sqlite3_bind_null(pointer, idx); break;
+        case 1:
+          rc = raw.sqlite3_bind_int64(pointer, idx, view.getBigInt64(at, true));
+          at += 8;
+          break;
+        case 2:
+          // Preserve the ordinary engine's OO1 number binding semantics.
+          st.bind(idx, view.getFloat64(at, true));
+          at += 8;
+          continue;
+        case 3:
+        case 4: {
+          const length = view.getUint32(at, true);
+          at += 4;
+          rc = tag === 3
+            ? raw.sqlite3_bind_text(pointer, idx, base + at, length, 0)
+            : raw.sqlite3_bind_blob(pointer, idx, base + at, length, 0);
+          at += length;
+          break;
+        }
+        default: throw new IndexError("Other", "invalid tag in validated packet");
+      }
+      if (rc) this.db.checkRc(rc);
+    }
+  }
+
   private column(pointer: number, i: number, tag: number, addBytes: (n: number) => void): SqlValue {
     const raw = this.sqlite3.wasm.exports;
     switch (tag) {
@@ -239,6 +294,22 @@ export class SqliteIndex {
   /** `IndexStorage::run`. */
   run(batch: Batch, limits?: IndexResultLimits): StmtResult[] {
     if (this.closed) throw new IndexError("Other", "index closed");
+    const packet = validatedPackets.get(batch);
+    if (!packet?.hasPayload) return this.runBatch(batch, limits, packet);
+
+    const wasm = this.sqlite3.wasm;
+    const view = packet.view;
+    // One extra byte keeps a trailing empty payload inside the allocation.
+    const buffer: number = wasm.alloc(view.byteLength + 1);
+    try {
+      wasm.heap8u().set(new Uint8Array(view.buffer, view.byteOffset, view.byteLength), buffer);
+      return this.runBatch(batch, limits, packet, buffer);
+    } finally {
+      wasm.dealloc(buffer);
+    }
+  }
+
+  private runBatch(batch: Batch, limits?: IndexResultLimits, packet?: ValidatedPacket, packetBase = 0): StmtResult[] {
     const raw = this.sqlite3.wasm.exports;
     const tx = batch.mode === "Transaction";
     const out: StmtResult[] = [];
@@ -258,20 +329,20 @@ export class SqliteIndex {
         throw classifyError(e);
       }
     }
-    for (let i = 0; i < batch.stmts.length; i++) {
+    for (let i = 0; i < (packet?.offsets.length ?? batch.stmts.length); i++) {
       const s = batch.stmts[i]!;
       try {
         const st = this.prepare(s.sql);
-        // SQLITE_STATIC references this allocation until reset(true) clears
-        // the bindings. Empty text and blobs both need a non-null pointer.
-        let bindBytes = 0;
-        for (const p of s.params) {
-          if (p.kind === "Blob") bindBytes += Math.max(1, p.value.byteLength);
-          if (p.kind === "Text") bindBytes += Math.max(1, p.value.length * 3);
-        }
-        const buffer = bindBytes ? this.sqlite3.wasm.alloc(bindBytes) : 0;
+        // reset(true) releases SQLITE_STATIC references before freeing either buffer.
+        let buffer = 0;
         try {
-          this.bind(st, s.params, buffer);
+          if (packet) {
+            this.bindPacket(st, packet, i, packetBase);
+          } else {
+            const params = s.params;
+            buffer = this.statementBuffer(params);
+            this.bind(st, params, buffer);
+          }
           const pointer = st.pointer;
           const columns = st.columnCount as number;
           if (limits && (!Number.isSafeInteger(columns) || columns < 0 || columns > limits.maxColumns)) {

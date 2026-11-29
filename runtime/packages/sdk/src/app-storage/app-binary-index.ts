@@ -4,7 +4,7 @@
  * Rust keeps ownership of request memory and takes ownership of allocated replies.
  * Every error fences the index; a reply error does not certify rollback. */
 import type { AppSqliteIndex } from "./app-sqlite-index.js";
-import { IndexError, type Batch, type IndexResultLimits, type SqlValue, type StmtResult } from "./sqlite-index.js";
+import { IndexError, validatedPackets, type Batch, type IndexResultLimits, type Stmt, type SqlValue, type StmtResult } from "./sqlite-index.js";
 
 const MAGIC = Uint8Array.of(0x4d, 0x44, 0x42, 0x49, 0x44, 0x58, 0, 1);
 export const APP_INDEX_LIMITS = Object.freeze({
@@ -17,12 +17,18 @@ const full = () => new IndexError("Full", "app index ABI budget exceeded");
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const encoder = new TextEncoder();
 
+// ASCII is already valid UTF-8. Only non-ASCII bindings need a decoder view.
+function validateText(bytes: Uint8Array, view: DataView, at: number, end: number): void {
+  while (at + 4 <= end && !(view.getUint32(at) & 0x80808080)) at += 4;
+  while (at < end && bytes[at]! < 0x80) at++;
+  if (at < end) utf8.decode(bytes.subarray(at, end));
+}
+
 class Reader {
-  private pos = 0;
-  private values = 0;
-  private readonly view: DataView;
+  pos = 0;
+  hasPayload = false;
+  readonly view: DataView;
   constructor(private readonly bytes: Uint8Array) {
-    if (bytes.length > APP_INDEX_LIMITS.maxBytes) throw full();
     this.view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   }
   private advance(n: number): number {
@@ -45,20 +51,37 @@ class Reader {
   }
   data(max: number): Uint8Array { return this.take(this.count(max, 1)); }
   text(max: number): string { return utf8.decode(this.data(max)); }
-  value(): SqlValue {
-    if (++this.values > APP_INDEX_LIMITS.maxValues) throw full();
-    switch (this.byte()) {
-      case 0: return { kind: "Null" };
-      case 1: { const at = this.advance(8); return { kind: "Integer", value: this.view.getBigInt64(at, true) }; }
-      case 2: {
-        const at = this.advance(8);
-        const value = this.view.getFloat64(at, true);
-        if (!Number.isFinite(value)) throw invalid();
-        return { kind: "Real", value };
+  params(count: number, out?: SqlValue[]): void {
+    for (let i = 0; i < count; i++) {
+      const tag = this.byte();
+      switch (tag) {
+        case 0: out?.push({ kind: "Null" }); break;
+        case 1: {
+          const at = this.advance(8);
+          out?.push({ kind: "Integer", value: this.view.getBigInt64(at, true) });
+          break;
+        }
+        case 2: {
+          const value = this.view.getFloat64(this.advance(8), true);
+          if (!Number.isFinite(value)) throw invalid();
+          out?.push({ kind: "Real", value });
+          break;
+        }
+        case 3:
+        case 4: {
+          const at = this.advance(this.count(APP_INDEX_LIMITS.maxBytes, 1));
+          this.hasPayload = true;
+          if (out) {
+            const data = this.bytes.subarray(at, this.pos);
+            // A caller inspecting a blob must not gain access to the validated packet buffer.
+            out.push(tag === 3 ? { kind: "Text", value: utf8.decode(data) } : { kind: "Blob", value: data.slice() });
+          } else if (tag === 3) {
+            validateText(this.bytes, this.view, at, this.pos);
+          }
+          break;
+        }
+        default: throw invalid();
       }
-      case 3: return { kind: "Text", value: this.text(APP_INDEX_LIMITS.maxBytes) };
-      case 4: return { kind: "Blob", value: this.data(APP_INDEX_LIMITS.maxBytes) };
-      default: throw invalid();
     }
   }
   done(): void { if (this.pos !== this.bytes.length) throw invalid(); }
@@ -77,16 +100,32 @@ function request(bytes: Uint8Array): Batch {
   const mode = r.byte();
   if (mode > 1) throw invalid();
   const count = r.count(APP_INDEX_LIMITS.maxStatements, 8);
-  const stmts: Batch["stmts"][number][] = [];
+  const stmts: Stmt[] = [];
+  const offsets = new Uint32Array(count);
+  let total = 0;
   for (let i = 0; i < count; i++) {
     const sql = r.text(APP_INDEX_LIMITS.maxSqlBytes);
     const n = r.count(APP_INDEX_LIMITS.maxParameters, 1);
-    const params: SqlValue[] = [];
-    for (let j = 0; j < n; j++) params.push(r.value());
-    stmts.push({ sql, params });
+    total += n;
+    if (total > APP_INDEX_LIMITS.maxValues) throw full();
+    offsets[i] = r.pos;
+    r.params(n);
+    let decoded: SqlValue[] | undefined;
+    stmts.push({
+      sql,
+      get params() {
+        if (decoded) return decoded;
+        r.pos = offsets[i]!;
+        const params: SqlValue[] = [];
+        r.params(n, params);
+        return decoded = params;
+      },
+    });
   }
   r.done();
-  return { mode: mode === 0 ? "Transaction" : "Autocommit", stmts };
+  const batch: Batch = { mode: mode === 0 ? "Transaction" : "Autocommit", stmts };
+  validatedPackets.set(batch, { view: r.view, offsets, hasPayload: r.hasPayload });
+  return batch;
 }
 
 class Writer {
@@ -190,7 +229,9 @@ export class AppBinaryIndexHost {
     let expected: number | null = null;
     try {
       if (this.needsRecovery) throw invalid();
-      const batch = request(bytes);
+      if (bytes.byteLength > APP_INDEX_LIMITS.maxBytes) throw full();
+      // Own one immutable snapshot across validation, observers and SQLite binding.
+      const batch = request(new Uint8Array(bytes));
       expected = batch.stmts.length;
       const limits: IndexResultLimits = APP_INDEX_LIMITS;
       return results(this.index.run(batch, limits), expected);
@@ -226,7 +267,7 @@ export function appSqlHost(host: AppBinaryIndexHost, exports: () => AppSqlWasmEx
       const x = exports();
       range(x.memory, ptr, len);
       if (len > APP_INDEX_LIMITS.maxBytes) { host.fence(); throw full(); }
-      const reply = host.run(new Uint8Array(x.memory.buffer, ptr, len).slice());
+      const reply = host.run(new Uint8Array(x.memory.buffer, ptr, len));
       const out = x.alloc(reply.length);
       range(x.memory, out, reply.length);
       if (reentered || out === 0 || (out < ptr + len && ptr < out + reply.length)) throw invalid();
