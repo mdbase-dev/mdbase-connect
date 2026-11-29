@@ -19,6 +19,7 @@ const QUERY_PASSTHROUGH = [
 const QUERY_DROPPED = ["pagination", "snapshot"] as const;
 /** Members that select the output shape rather than the query. */
 const QUERY_SHAPE = ["output", "include_body", "frontmatter_mode", "contract"] as const;
+const KNOWN_QUERY_MEMBERS: ReadonlySet<string> = new Set([...QUERY_PASSTHROUGH, ...QUERY_DROPPED, ...QUERY_SHAPE]);
 
 type FrontmatterMode = "effective" | "persisted" | "both";
 interface ContractSelector { id: string; version: string; type?: string }
@@ -28,8 +29,7 @@ type NextQueryPlan =
   | { kind: "contract"; contract: ContractSelector; pageSize?: number; cursor?: string; where?: string; includeBody: false };
 
 export function nextQueryPlan(input: Json): NextQueryPlan {
-  const known = new Set<string>([...QUERY_PASSTHROUGH, ...QUERY_DROPPED, ...QUERY_SHAPE]);
-  for (const key of Object.keys(input)) if (!known.has(key)) throw invalid(`Unknown query member ${key}.`);
+  for (const key of Object.keys(input)) if (!KNOWN_QUERY_MEMBERS.has(key)) throw invalid(`Unknown query member ${key}.`);
   if (input.output !== undefined && input.output !== "metadata") throw invalid("output must be metadata.");
   if (input.output === "metadata" && input.include_body === true) throw invalid("Metadata output cannot include body hydration.");
   const mode = (input.frontmatter_mode ?? "effective") as FrontmatterMode;
