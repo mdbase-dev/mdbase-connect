@@ -55,3 +55,28 @@ test("evidence decodes only a Verified observation", () => {
   assert.equal(e.applied.seq, 5n);
   assert.equal(e.keyDeliverySeq, 2n);
 });
+
+test("reassembly owns frames and partial tails after the transport wipes its input", () => {
+  const wire = Buffer.from([255, 0, 0, 0, 0, 0, 0, 0, 2, 6, 7, 0, 0, 255]);
+  const input = wire.subarray(1, -1);
+  const reader = new FrameReader();
+  const frames = reader.push(input);
+  assert.deepEqual([...input], [0, 0, 0, 0, 0, 0, 0, 2, 6, 7, 0, 0]);
+  input.fill(0xff);
+  assert.deepEqual(frames, [new Uint8Array(), Uint8Array.of(6, 7)]);
+  assert.equal(reader.buffered, 2);
+  assert.deepEqual(reader.push(Uint8Array.of(0, 1, 9)), [Uint8Array.of(9)]);
+  assert.equal(reader.buffered, 0);
+});
+
+test("an invalid length after a complete frame refuses the batch and drops the partial prefix", () => {
+  const reader = new FrameReader();
+  const first = Uint8Array.of(0, 0);
+  assert.deepEqual(reader.push(first), []);
+  first.fill(0xff);
+  const next = Uint8Array.of(0, 1, 7, 0, 16, 0, 1);
+  assert.equal(reader.push(next), null);
+  assert.deepEqual(next, Uint8Array.of(0, 1, 7, 0, 16, 0, 1));
+  assert.equal(reader.buffered, 0);
+  assert.deepEqual(reader.push(Uint8Array.of(0, 0, 0, 1, 8)), [Uint8Array.of(8)]);
+});
