@@ -9,7 +9,7 @@ import { ConfirmDialog } from "@mdbase-dev/ui/confirm-dialog";
 import { CollectionModeControl, type CollectionModeStatus } from "@mdbase-dev/ui/collection-mode";
 import { groupedApprovalCode, presentCollection } from "./daemon-view.mjs";
 import { ConfirmAction } from "@mdbase/connect-ui/confirm-action";
-import { Empty, ListFilter, SectionHeading } from "./ui-components";
+import { Empty, ListFilter, PageControls, SectionHeading } from "./ui-components";
 import { message, relativeTime, syncEnableMessage } from "./view-model";
 
 type Act = (action: () => Promise<unknown>) => Promise<void>;
@@ -17,19 +17,6 @@ type Act = (action: () => Promise<unknown>) => Promise<void>;
 const MODE_CHECK_COOLDOWN_MS = 15_000;
 const COLLECTIONS_PER_PAGE = 40;
 const HOLDS_PER_PAGE = 60;
-
-function PageControls({ label, current, pages, onChange }: {
-  label: string;
-  current: number;
-  pages: number;
-  onChange(page: number): void;
-}) {
-  return <nav className="collection-pagination" aria-label={label}>
-    <button className="mdbase-button" disabled={current === 0} onClick={() => onChange(current - 1)}><Trans>Previous page</Trans></button>
-    <span role="status">{t(i18n)`Page ${current + 1} of ${pages}`}</span>
-    <button className="mdbase-button" disabled={current === pages - 1} onClick={() => onChange(current + 1)}><Trans>Next page</Trans></button>
-  </nav>;
-}
 
 function readModeStatus(value: unknown): CollectionModeStatus | null {
   if (!value || typeof value !== "object") return null;

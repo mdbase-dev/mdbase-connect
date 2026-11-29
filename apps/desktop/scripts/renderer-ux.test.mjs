@@ -1690,6 +1690,12 @@ for (const colorScheme of ["light", "dark"]) {
 
         await nav(page, "Collections").click();
         await audit("Collections and device approval");
+        await page.evaluate(devices => window.fixture.devices.push(...devices), pendingDevices(20, 1));
+        await page.clock.runFor(5_000);
+        await page.locator(".device-requests").getByRole("button", { name: "Next page" }).click();
+        await audit("Device request pages");
+        await page.evaluate(() => { window.fixture.devices.length = 1; });
+        await page.clock.runFor(5_000);
         const notes = page.locator(".collection-card").filter({ has: page.getByRole("heading", { name: "Notes", exact: true }) });
         await notes.getByRole("button", { name: "Actions for Notes" }).click();
         await page.getByRole("menu").waitFor();
@@ -1908,7 +1914,7 @@ test("profile device requests, held files and visible polling", { skip: !process
         for (const { page, cdp, samples } of run % 2 === 0 ? variants : variants.toReversed()) {
           let started = performance.now();
           await nav(page, "Collections").click();
-          await page.getByText(`Computer ${size - 1} wants to open Notes`, { exact: true }).waitFor();
+          await page.getByText("Computer 0 wants to open Notes", { exact: true }).waitFor();
           const devicesMs = performance.now() - started;
           started = performance.now();
           await collectionAction(page, "Turn on sync");
@@ -2156,5 +2162,116 @@ test("profile held file review", { skip: !process.env.DESKTOP_HOLDS_PROFILE, tim
     } finally {
       await Promise.all(variants.map(({ page }) => page.close()));
     }
+  }
+});
+
+function pendingDevices(count, collectionCount) {
+  return Array.from({ length: count }, (_, index) => ({
+    collection: `c-${index % collectionCount}`, device: `d-${index}`, name: `Computer ${index}`,
+    kind: "desktop", sas: index % 7 === 0 ? null : String(index).padStart(6, "0")
+  }));
+}
+
+test("device request pages preserve keyboard review, live codes and the selected device", async () => {
+  const { page, calls, errors } = await desktop({
+    collections: [collection({ id: "c-0" })], devices: pendingDevices(41, 1)
+  });
+  try {
+    const requests = page.locator(".device-requests");
+    const next = requests.getByRole("button", { name: "Next page" });
+    await next.focus();
+    await page.keyboard.press("Enter");
+    assert.equal(await page.evaluate(() => document.activeElement.dataset.command), "device:c-0/d-20");
+    await nav(page, "Settings").click();
+    await page.keyboard.press("Control+k");
+    const palette = page.getByRole("dialog", { name: "Commands" });
+    await palette.getByRole("combobox").fill("Computer 40");
+    await palette.getByRole("option", { name: /Review Computer 40/ }).waitFor();
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => document.activeElement.dataset.command === "device:c-0/d-40");
+    await requests.getByText("Page 3 of 3").waitFor();
+    assert.deepEqual(await calls("approveDevice"), []);
+    assert.deepEqual(await calls("rejectDevice"), []);
+    await page.evaluate(() => { window.fixture.devices[40].sas = null; });
+    await page.clock.runFor(5_000);
+    const allow = requests.getByRole("button", { name: "Allow", exact: true });
+    assert.equal(await allow.isDisabled(), true);
+    await page.evaluate(() => { window.fixture.devices.pop(); });
+    await page.clock.runFor(5_000);
+    await requests.getByText("Page 2 of 2").waitFor();
+    assert.equal(await requests.locator(".approval-prompt").count(), 20);
+    const last = requests.locator(".approval-prompt").last();
+    await last.getByRole("button", { name: "Allow", exact: true }).click();
+    assert.deepEqual(await calls("approveDevice"), [["c-0", "d-39", "000039"]]);
+    await requests.waitFor({ state: "hidden" });
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("profile navigation to pending device requests", { skip: !process.env.DESKTOP_DEVICE_PROFILE, timeout: 600_000 }, async () => {
+  assert.ok(process.env.DESKTOP_CHROMIUM_PATH && baselineRoot, "Set the sandboxed Chromium executable and baseline renderer.");
+  for (const [collectionCount, deviceCount] of [[12, 60], [3000, 3000], [5000, 5000], [10000, 10000]]) {
+    const collections = Array.from({ length: collectionCount }, (_, index) => collection({
+      id: `c-${index}`, name: `Notes ${index}`, root: `/notes/${index}`
+    }));
+    const variants = [];
+    try {
+      for (const revision of ["baseline", "candidate"]) {
+        const { page, errors } = await desktop({ collections, devices: pendingDevices(deviceCount, collectionCount),
+          mockClock: false, colorScheme: "light", url: revision === "baseline" ? `${origin}/baseline/` : origin });
+        variants.push({ revision, page, errors, samples: [] });
+        await page.locator(".device-requests .approval-prompt").first().waitFor();
+        await page.evaluate(async () => {
+          window.fixture.setVisibility("hidden");
+          await document.fonts.ready;
+        });
+      }
+      for (let run = 0; run < 28; run++) {
+        for (const { page, samples } of run % 2 === 0 ? variants : variants.toReversed()) {
+          await page.bringToFront();
+          await nav(page, "Settings").evaluate(button => button.click());
+          await page.locator(".setting-row").first().waitFor();
+          const elapsed = await nav(page, "Collections").evaluate(async button => {
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            const main = document.querySelector("main");
+            const start = performance.now();
+            await new Promise(resolve => {
+              const observer = new MutationObserver(() => {
+                if (!main.querySelector(".approval-prompt") || !main.querySelector(".collection-card")) return;
+                observer.disconnect();
+                resolve();
+              });
+              observer.observe(main, { childList: true, subtree: true });
+              button.click();
+            });
+            main.getBoundingClientRect();
+            return performance.now() - start;
+          });
+          if (run >= 4) samples.push(elapsed);
+        }
+      }
+      const digests = [];
+      for (const { revision, page, errors, samples } of variants) {
+        // Include every command ID, accessible control, disabled state and comparison code in daemon order.
+        const result = await page.locator(".device-requests").evaluate(async section => {
+          const rows = [];
+          const next = [...section.querySelectorAll("nav button")].find(button => button.textContent === "Next page");
+          do {
+            rows.push(...Array.from(section.querySelectorAll(".approval-prompt"), row => row.outerHTML));
+            if (!next || next.disabled) break;
+            next.click();
+          } while (true);
+          const bytes = new TextEncoder().encode(rows.join("\n"));
+          return { rows: rows.length, digest: Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))).join(",") };
+        });
+        assert.equal(result.rows, deviceCount);
+        digests.push(result.digest);
+        assert.deepEqual(errors, []);
+        const sorted = samples.toSorted((a, b) => a - b);
+        console.log(JSON.stringify({ collectionCount, deviceCount, revision, rows: result.rows, samples,
+          median: (sorted[11] + sorted[12]) / 2, p95: sorted[22] }));
+      }
+      assert.equal(digests[0], digests[1], "all device prompts and commands match in order");
+    } finally { await Promise.all(variants.map(({ page }) => page.close())); }
   }
 });

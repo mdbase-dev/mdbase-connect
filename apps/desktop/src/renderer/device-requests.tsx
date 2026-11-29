@@ -1,26 +1,39 @@
 import { select, t } from "@lingui/core/macro";
 import { useLocaleRevision, i18n } from "@mdbase-dev/ui/i18n";
-import React from "react";
+import React, { useRef } from "react";
+import { flushSync } from "react-dom";
 import { ApprovalPrompt } from "./approval-prompt";
 import { groupedApprovalCode } from "./daemon-view.mjs";
-import { SectionHeading } from "./ui-components";
+import { PageControls, SectionHeading } from "./ui-components";
 
 type Act = (action: () => Promise<unknown>) => Promise<void>;
 
+export const DEVICE_REQUESTS_PER_PAGE = 20;
+
 /** Other computers of yours asking to open a Private collection this computer has. */
-export function DeviceRequests({ devices, names, busy, onAct, onNotice }: {
+export function DeviceRequests({ devices, page, onPageChange, names, busy, onAct, onNotice }: {
   devices: PendingDevice[];
+  page: number;
+  onPageChange(page: number): void;
   names: Record<string, string>;
   busy: boolean;
   onAct: Act;
   onNotice(value: string): void;
 }) {
   useLocaleRevision();
+  const list = useRef<HTMLDivElement>(null);
   if (devices.length === 0) return null;
+  const pages = Math.ceil(devices.length / DEVICE_REQUESTS_PER_PAGE);
+  const start = page * DEVICE_REQUESTS_PER_PAGE;
+  function changePage(next: number) {
+    flushSync(() => onPageChange(next));
+    list.current?.querySelector<HTMLElement>(".approval-prompt")?.focus();
+  }
   return (
     <section className="device-requests">
       <SectionHeading title={t(i18n)`Waiting for you`} note={t(i18n)`Allow only a computer you are setting up yourself.`} />
-      <div className="request-list">{devices.map((device) => (
+      {pages > 1 && <PageControls label={t(i18n)`Waiting for you`} current={page} pages={pages} onChange={changePage} />}
+      <div ref={list} className="request-list">{(pages > 1 ? devices.slice(start, start + DEVICE_REQUESTS_PER_PAGE) : devices).map((device) => (
         <DeviceRequest key={`${device.collection}/${device.device}`} device={device} collection={names[device.collection] ?? device.collection_name ?? t(i18n)`a Private collection`} busy={busy} onAct={onAct} onNotice={onNotice} />
       ))}</div>
     </section>

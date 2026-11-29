@@ -1,3 +1,4 @@
+import { Trans } from "@lingui/react/macro";
 import { t } from "@lingui/core/macro";
 import { useLocaleRevision, i18n } from "@mdbase-dev/ui/i18n";
 import { MdbaseMark } from "@mdbase-dev/ui/brand";
@@ -16,6 +17,19 @@ import type { ConnectionDotState } from "./daemon-view.mjs";
 import { message, type Route } from "./view-model";
 import { Switch } from "@mdbase-dev/ui/switch";
 import { ThemeSelect } from "@mdbase-dev/ui/theme-select";
+
+export function PageControls({ label, current, pages, onChange }: {
+  label: string;
+  current: number;
+  pages: number;
+  onChange(page: number): void;
+}) {
+  return <nav className="collection-pagination" aria-label={label}>
+    <button className="mdbase-button" disabled={current === 0} onClick={() => onChange(current - 1)}><Trans>Previous page</Trans></button>
+    <span role="status">{t(i18n)`Page ${current + 1} of ${pages}`}</span>
+    <button className="mdbase-button" disabled={current === pages - 1} onClick={() => onChange(current + 1)}><Trans>Next page</Trans></button>
+  </nav>;
+}
 
 export function ListFilter({ label, value, onChange }: { label: string; value: string; onChange(value: string): void }) {
   useLocaleRevision();
