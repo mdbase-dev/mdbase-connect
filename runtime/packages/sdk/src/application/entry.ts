@@ -372,6 +372,8 @@ export class MdbaseEntry {
        // A start without a runtime installs one, which tries the unsynced open again.
        const opens=this.unsyncedFirst&&(!this.unsyncedTried||this.runtime===null);if(opens){this.unsyncedOpening++;this.revision++;this.notify(false);}
        return this.call(async runtime=>{
+        const account=this.account();
+        if(this.privates?.listing(account)==="unavailable")await this.privates.refresh(account).catch(()=>{});
         const native=runtime.getNativeSnapshot();
         if(native.status==="blocked"&&native.signIn&&native.selectedCollectionId===null)
           await runtime.queue(()=>runtime.start(options));
@@ -886,7 +888,13 @@ export class MdbaseEntry {
     const scope=typeof window==="undefined"?globalThis:window;
     if(typeof scope.addEventListener!=="function")return;
     const changed=()=>{if(this.closed)return;this.revision++;this.notify(false);};
-    scope.addEventListener("online",changed,{signal:this.lifetime.signal});scope.addEventListener("offline",changed,{signal:this.lifetime.signal});
+    scope.addEventListener("online",()=>{
+      const account=this.account();
+      if(!this.closed&&!this.hidden&&this.privates?.listing(account)==="unavailable")
+        void this.privates.refresh(account).catch(()=>{});
+      changed();
+    },{signal:this.lifetime.signal});
+    scope.addEventListener("offline",changed,{signal:this.lifetime.signal});
   }
   /** Back/forward cache: a page parked there is frozen with its Worker, which
    * would keep holding the collection lease and block the next document of

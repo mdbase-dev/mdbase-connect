@@ -549,7 +549,7 @@ export class MdbaseAppGrants {
   ): Promise<string> {
     const b = res.body;
     if (res.status !== 200 || !b) {
-      if (res.status === 400 && b && typeof b.error === "string" && b.error === "invalid_grant") {
+      if (res.status === 400 && b && (b.error === "invalid_grant" || fieldOf(b.error, "code") === "invalid_grant")) {
         throw mdbaseError("unauthenticated", "the grant is no longer valid", "grant_invalid");
       }
       if (res.status === 400) throw collectionUnavailableError("sync_required");
@@ -715,31 +715,43 @@ export class MdbaseAppGrants {
       if(options.bindings===undefined || options.bindings.some(c=>c.collection_id===record.collection && c.application_origin===this.declaration.origin && b64u(record.noisePublicKey)===c.client_noise_public_key))local.push(record);
     }
     const held = new Set(local.map((g) => g.collection));
-    for (const grant of local) {
-      let token: string;
-      try { token = await this.accessToken(grant.collection); }
-      catch (e) {
-        if (isMdbaseError(e) && ((e.code === "unauthenticated" && e.reason === "grant_invalid") || (e.code === "forbidden" && e.reason === "sync_required"))) continue;
-        throw e; // Failed/cancelled inventory is never an empty COMPLETE inventory.
-      }
-      await this.assertCurrent(grant);
-      const res = await this.request("/v1/next/apps/collections", { headers: { authorization: `Bearer ${token}` } }, options.signal);
-      await this.assertCurrent(grant);
-      if (res.status === 401) {
+    const denied = new Set<string>();
+    grants: for (const grant of local) {
+      let res: Awaited<ReturnType<MdbaseAppGrants["request"]>>;
+      for (let attempt = 0; ; attempt++) {
+        let token: string;
+        try { token = await this.accessToken(grant.collection); }
+        catch (e) {
+          if (isMdbaseError(e, "unauthenticated") && e.reason === "grant_invalid") {
+            denied.add(grant.collection);
+            continue grants;
+          }
+          if (isMdbaseError(e, "forbidden") && e.reason === "sync_required") continue grants;
+          throw e;
+        }
+        await this.assertCurrent(grant);
+        res = await this.request("/v1/next/apps/collections", { headers: { authorization: `Bearer ${token}` } }, options.signal);
+        await this.assertCurrent(grant);
+        if (res.status === 403) {
+          denied.add(grant.collection);
+          continue grants;
+        }
+        if (res.status !== 401) break;
         await this.withLock(grant.collection, "commit", async () => {
           await this.assertCurrent(grant);
           const cached = this.tokens.get(grant.collection);
           if (cached?.access !== token || !sameGrant(grant, cached)) throw grantChanged();
           this.tokens.delete(grant.collection);
         });
-        // A rejected access token is failed metadata, not proof the grant ended.
-        throw mdbaseError("unauthenticated", "the control plane refused the collection listing token");
+        // A rejected bearer can be expired. Refresh once to distinguish an
+        // invalid grant from failed inventory without erasing the stored key.
+        if (attempt > 0) throw mdbaseError("unauthenticated", "the control plane refused the collection listing token");
       }
       if (res.status !== 200 || !Array.isArray(res.body?.collections)) throw mdbaseError("unavailable", `control plane answered ${res.status}`, "control_error");
       const out: MdbasePrivateCollection[] = [];
       for (const raw of res.body.collections as Record<string, unknown>[]) {
         const id = typeof raw.collection === "string" ? raw.collection.toLowerCase() : "";
-        if (!UUID.test(id) || out.some((c) => c.collectionId === id)) continue;
+        if (!UUID.test(id) || denied.has(id) || out.some((c) => c.collectionId === id)) continue;
         const parsed = parseCollectionAvailability(raw.availability);
         if (raw.state !== "synced_e2e" && !parsed) continue; // other collections open through the installation
         const availability: CollectionAvailability = !held.has(id)

@@ -87,7 +87,7 @@ function fixture(o: { revokePrior?: boolean; expiresIn?: number } = {}) {
         // refusal arriving after a new consent's independent local commit.
         if (mode === "success") return Response.json(tokens(requested));
       }
-      return mode !== "invalid" && requested === generation ? Response.json(tokens(requested)) : Response.json({ error: "invalid_grant" }, { status: 400 });
+      return mode !== "invalid" && requested === generation ? Response.json(tokens(requested)) : Response.json({ error: { code: "invalid_grant", message: "Refresh token is invalid or expired." } }, { status: 400 });
     }
     if (path === `/v1/next/collections/${COLLECTION}/route`) {
       routeCount++;
@@ -154,7 +154,7 @@ function fixture(o: { revokePrior?: boolean; expiresIn?: number } = {}) {
   const authorize = (owner = grants) => owner.authorize({ popup: { closed: false, close: () => {}, navigate: () => { setTimeout(() => listener?.(callback), 0); } } });
   return {
     grants, store, authorize, makeGrants, authorizeFromAnotherInstance: () => authorize(makeGrants()), handoffs, refreshGenerations, consentKeys, get routeCount() { return routeCount; },
-    setOfflineCp: () => { offlineCp = true; }, get fetchCount() { return fetchCount; }, setListingStatus: (status: number) => { listingStatus = status; },
+    setOfflineCp: (offline = true) => { offlineCp = offline; }, get fetchCount() { return fetchCount; }, setListingStatus: (status: number) => { listingStatus = status; },
     routeEntered, routeRelease, carrierEntered, carrierRelease, handshakeEntered, handshakeRelease, refreshEntered, refreshRelease,
     pauseNextRoute: () => { pauseRoute = true; }, pauseNextCarrier: () => { pauseCarrier = true; }, pauseNextHandshake: () => { pauseHandshake = true; },
     pauseNextRefresh: (mode: "success" | "invalid") => { refreshMode = mode; }, get closedCarriers() { return closedCarriers; },
@@ -377,7 +377,19 @@ it("cancelled refresh inventory cannot publish an empty COMPLETE listing", async
   expect(toHex((await f.store.getGrant(COLLECTION))!.noisePublicKey)).toBe(toHex(f.consentKeys[1]!));
 });
 
-it("a bare listing HTTP401 is failed inventory, not grant removal or empty COMPLETE", async () => {
+it("a fresh page can retry offline inventory using its stored grant", async () => {
+  const f = fixture();
+  await f.authorize();
+  const reloaded = f.makeGrants();
+  f.setOfflineCp();
+  await expect(reloaded.collections()).rejects.toMatchObject({ code: "outcome_unknown" });
+  expect(await f.store.getGrant(COLLECTION)).toBeDefined();
+  f.setOfflineCp(false);
+  await expect(reloaded.collections()).resolves.toMatchObject([{ collectionId: COLLECTION, availability: { state: "available" } }]);
+  expect(f.consentKeys).toHaveLength(1);
+});
+
+it("a repeated listing HTTP401 is failed inventory, not grant removal or empty COMPLETE", async () => {
   const f = fixture();
   await f.authorize();
   const original = (await f.store.getGrant(COLLECTION))!;
@@ -386,6 +398,25 @@ it("a bare listing HTTP401 is failed inventory, not grant removal or empty COMPL
   expect((await f.store.getGrant(COLLECTION))!.noisePrivateKey).toBe(original.noisePrivateKey);
   f.setListingStatus(200);
   await expect(f.grants.collections()).resolves.toHaveLength(1);
+});
+
+it("a listing 401 followed by invalid_grant confirms revocation", async () => {
+  const f = fixture();
+  await f.authorize();
+  f.setListingStatus(401);
+  f.pauseNextRefresh("invalid");
+  const listing = f.grants.collections();
+  await f.refreshEntered.promise;
+  f.refreshRelease.resolve();
+  await expect(listing).resolves.toEqual([]);
+  expect(await f.store.getGrant(COLLECTION)).toBeUndefined();
+});
+
+it("an inventory 403 excludes the denied grant", async () => {
+  const f = fixture();
+  await f.authorize();
+  f.setListingStatus(403);
+  await expect(f.grants.collections()).resolves.toEqual([]);
 });
 
 it("Web Locks protect all writer/cache commits in the same original namespace", async () => {
