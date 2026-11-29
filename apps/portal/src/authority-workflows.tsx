@@ -80,6 +80,8 @@ export function Pairing({ pairingId }: { pairingId: string }) {
     setAllowReminders(false);
     setChosenCollectionId("");
     setNewCollectionName("");
+    setRemovingId("");
+    setRevokingId("");
     setDeepLink("");
     setError("");
     setRetry(null);
@@ -234,7 +236,7 @@ export function Pairing({ pairingId }: { pairingId: string }) {
       if (action === "approve") pendingPairingChoice.clear(pairingId);
       if (action==="approve" && result.native_authorization_uri) {
         const target=new URL(result.native_authorization_uri,location.origin);
-        if (target.origin!==location.origin || target.pathname!=="/oauth/authorize" || target.searchParams.get("request_id")!==approval.native_authorization_id) throw new Error(t(i18n)({ message: "The original app approval changed." }));
+        if (!approval.native_authorization_id || target.origin!==location.origin || target.pathname!=="/oauth/authorize" || target.searchParams.get("request_id")!==approval.native_authorization_id) throw new Error(t(i18n)({ message: "The original app approval changed." }));
         window.location.assign(target.href);
         return;
       }
