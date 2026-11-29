@@ -68,3 +68,12 @@ button per row. Each sample opens the last computer’s menu, opens Rename and
 changes the draft. Timings start on an animation frame and end when the expected
 menu, focused input or enabled Save button has a layout box. Escape must return
 focus to the same row with its original name.
+
+The `sharing` suite measures opening the invitation form, editing the address
+and cancelling with 12 or 1,000 members and the same number of pending
+invitations. It verifies that the form focuses the address, enables submission
+after an edit and retains the draft on reopening.
+
+```sh
+node apps/portal/tests/review/collection-performance.mjs /path/to/base/dist /path/to/candidate/dist 31 sharing
+```

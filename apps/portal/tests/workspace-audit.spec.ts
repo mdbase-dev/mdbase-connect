@@ -65,6 +65,33 @@ async function auditPage(page: Page, state: string, width: number) {
     return results;
   });
   expect.soft(controlContrast, `${state} control contrast`).toEqual([]);
+  if (width === 390 || width === 1280) {
+    const undersized = await page.evaluate(mobile => {
+      const scope = document.querySelector("dialog:modal") ?? document;
+      const selector = mobile
+        ? 'a[href], button, input:not([type=hidden]), textarea, select, summary, [role=option], [role=switch]'
+        : ".connect-nav-group > a, .language-setting button, .connect-row > a";
+      const misses = new Set<string>();
+      for (const control of scope.querySelectorAll<HTMLElement>(selector)) {
+        if (!control.checkVisibility({ checkVisibilityCSS: true, checkOpacity: true })
+          || control.closest("[inert]") || control.matches(":disabled")) continue;
+        // Clicking an associated label activates its input. Collection links stretch across their row.
+        const labels = control instanceof HTMLInputElement ? control.labels ?? [] : [];
+        const targets = [control, ...labels];
+        if (targets.some(target => {
+          const box = target.getBoundingClientRect();
+          return box.width >= 44 && box.height >= 44;
+        })) continue;
+        if (control.matches(".connect-collection-link")) {
+          const after = getComputedStyle(control, "::after");
+          if (after.position === "absolute" && parseFloat(after.width) >= 44 && parseFloat(after.height) >= 44) continue;
+        }
+        misses.add(control.getAttribute("aria-label") || control.className || control.textContent!.trim());
+      }
+      return [...misses];
+    }, width === 390);
+    expect.soft(undersized, `${state} targets below 44 × 44 CSS pixels`).toEqual([]);
+  }
   expect.soft(await page.evaluate(() => document.documentElement.scrollWidth), state).toBeLessThanOrEqual(width);
 }
 
@@ -133,6 +160,13 @@ async function auditDialogs(page: Page, width: number) {
   await button("Invite person").click();
   await expect(page.getByRole("textbox", { name: "Email address" })).toBeVisible();
   await auditPage(page, "collection invitation form", width);
+  const email = page.getByRole("textbox", { name: "Email address" });
+  await email.fill("draft@example.com");
+  await page.locator(".connect-sharing-form").getByRole("button", { name: "Cancel" }).press("Enter");
+  await expect(button("Invite person")).toBeFocused();
+  await button("Invite person").press("Enter");
+  await expect(email).toBeFocused();
+  await expect(email).toHaveValue("draft@example.com");
 
   await openScenario(page, "app-installations");
   const app = page.locator('[data-command="app:app-0"]');
