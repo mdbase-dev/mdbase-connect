@@ -22,6 +22,7 @@
 
 use std::path::Path;
 
+use serde::ser::SerializeMap as _;
 use serde::{Deserialize, Serialize};
 
 use crate::fsutil;
@@ -652,17 +653,26 @@ impl AccessList {
 
     /// Entries for one collection (or all).
     pub fn list(&self, collection: Option<&str>) -> Vec<&AccessEntry> {
+        self.list_entries(collection).collect()
+    }
+
+    fn list_entries<'a>(
+        &'a self,
+        collection: Option<&str>,
+    ) -> impl Iterator<Item = &'a AccessEntry> {
         self.entries
             .iter()
-            .filter(|e| collection.is_none_or(|c| e.grant.collection == c))
-            .collect()
+            .filter(move |e| collection.is_none_or(|c| e.grant.collection == c))
     }
 
     /// The entries `access.list` returns: [`AccessList::list`] without each
     /// grant's declared-setup evidence. No list reader shows it, and a few app
     /// declarations (hundreds of kB each) overflow one control frame.
-    pub fn summaries(&self, collection: Option<&str>) -> Vec<AccessEntry> {
-        self.list(collection).into_iter().map(summary).collect()
+    pub fn summaries<'a>(&'a self, collection: Option<&'a str>) -> impl Serialize + 'a {
+        AccessSummaries {
+            list: self,
+            collection,
+        }
     }
 
     /// Drop every entry of an unregistered collection.
@@ -670,6 +680,49 @@ impl AccessList {
         self.entries.retain(|e| e.grant.collection != collection);
         self.leases.remove(collection);
         self.monotonic_leases.remove(collection);
+    }
+}
+
+struct AccessSummaries<'a> {
+    list: &'a AccessList,
+    collection: Option<&'a str>,
+}
+
+impl Serialize for AccessSummaries<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.list.list_entries(self.collection).map(AccessSummary))
+    }
+}
+
+struct AccessSummary<'a>(&'a AccessEntry);
+
+impl Serialize for AccessSummary<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // Write the existing flattened reply directly from the cached row.
+        let entry = self.0;
+        let grant = &entry.grant;
+        let mut row = serializer.serialize_map(Some(
+            12 + usize::from(grant.account_id.is_some()) + usize::from(grant.folders.is_some()),
+        ))?;
+        row.serialize_entry("grant", &grant.grant)?;
+        if let Some(account_id) = &grant.account_id {
+            row.serialize_entry("account_id", account_id)?;
+        }
+        row.serialize_entry("collection", &grant.collection)?;
+        row.serialize_entry("app_id", &grant.app_id)?;
+        row.serialize_entry("app_name", &grant.app_name)?;
+        row.serialize_entry("client_pk", &grant.client_pk)?;
+        row.serialize_entry("capabilities", &grant.capabilities)?;
+        if let Some(folders) = &grant.folders {
+            row.serialize_entry("folders", folders)?;
+        }
+        row.serialize_entry("legacy_only", &grant.legacy_only)?;
+        row.serialize_entry("state", &entry.state)?;
+        row.serialize_entry("first_seen_ms", &entry.first_seen_ms)?;
+        row.serialize_entry("generation", &entry.generation)?;
+        row.serialize_entry("acknowledged", &entry.acknowledged)?;
+        row.serialize_entry("delisted", &entry.delisted)?;
+        row.end()
     }
 }
 
