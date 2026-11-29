@@ -9,6 +9,7 @@ import {
 } from "../dist/index.js";
 import {
   AppManifestValidationError,
+  isLoopbackHttpOrigin,
   parseAppManifest,
   validateAppManifest,
   validateVersionedAppManifest
@@ -397,5 +398,20 @@ test("configuration pointers preserve escape, Unicode, and limit diagnostics at 
         path: `/${section}/configuration/0/path`, keyword: "configurationPointer", message, params: {}
       }))
     }, JSON.stringify(path));
+  }
+});
+
+test("loopback HTTP origins must match their canonical serialization", () => {
+  for (const host of ["localhost", "127.0.0.1", "[::1]"]) {
+    const origin = `http://${host}`;
+    for (const suffix of ["", ":0", ":1", ":79", ":81", ":65535"]) {
+      assert.equal(isLoopbackHttpOrigin(origin + suffix), true, origin + suffix);
+    }
+    for (const suffix of [":", ":00", ":080", ":80", ":65536", "/", "?", "#", "\n"]) {
+      assert.equal(isLoopbackHttpOrigin(origin + suffix), false, origin + suffix);
+    }
+  }
+  for (const value of [null, "http://LOCALHOST", "http://127.1", "http://[0:0:0:0:0:0:0:1]", "http://localhost.example"]) {
+    assert.equal(isLoopbackHttpOrigin(value), false);
   }
 });
