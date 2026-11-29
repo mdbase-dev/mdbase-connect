@@ -27,9 +27,16 @@ impl Daemon {
                 if self.control_key.get().is_none() {
                     self.credential_retry.notify_one();
                     let mut r = self.readiness.subscribe();
+                    // The caller may issue a privileged request immediately
+                    // after proving the key, while startup is still finishing.
                     let _ = tokio::time::timeout(
                         CREDENTIAL_RETRY_WAIT,
-                        r.wait_for(|r| r.safe_reason != Some(NotReady::CredentialStoreUnavailable)),
+                        r.wait_for(|r| {
+                            !matches!(
+                                r.safe_reason,
+                                Some(NotReady::CredentialStoreUnavailable | NotReady::Starting)
+                            )
+                        }),
                     )
                     .await;
                 }
