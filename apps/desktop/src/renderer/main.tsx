@@ -18,7 +18,7 @@ import { KeyboardShortcuts, navigationShortcuts, useConnectKeyboard } from "@mdb
 import { AccessView } from "./access-view";
 import { ActivityView } from "./activity-view";
 import { CollectionsView } from "./collections-view";
-import { DeviceRequests } from "./device-requests";
+import { DEVICE_REQUESTS_PER_PAGE, DeviceRequests } from "./device-requests";
 import { HomeView } from "./home-view";
 import { cloudSetting, groupAccess, presentConnection, type CloudSetting } from "./daemon-view.mjs";
 import { updateActions } from "../main/update-actions";
@@ -70,6 +70,12 @@ function App() {
   const [collections, setCollections] = useState<DaemonCollection[]>([]);
   const [access, setAccess] = useState<AccessEntry[]>([]);
   const [devices, setDevices] = useState<PendingDevice[]>([]);
+  const [devicePage, setDevicePage] = useState(0);
+  const lastDevicePage = Math.max(0, Math.ceil(devices.length / DEVICE_REQUESTS_PER_PAGE) - 1);
+  const currentDevicePage = Math.min(devicePage, lastDevicePage);
+  useEffect(() => {
+    if (devicePage !== currentDevicePage) setDevicePage(currentDevicePage);
+  }, [devicePage, currentDevicePage]);
   const [activity, setActivity] = useState<ActivityEntry[] | null>([]);
   const [requireApproval, setRequireApproval] = useState<boolean | null>(null);
   const [startup, setStartup] = useState<StartupSetting>({ enabled: false, available: false });
@@ -215,8 +221,11 @@ function App() {
     setRoute(next);
     setNavigationOpen(false);
   };
-  const reviewApproval = (next: Route, commandId: string) => {
-    flushSync(() => selectRoute(next));
+  const reviewApproval = (next: Route, commandId: string, deviceIndex?: number) => {
+    flushSync(() => {
+      if (deviceIndex !== undefined) setDevicePage(Math.floor(deviceIndex / DEVICE_REQUESTS_PER_PAGE));
+      selectRoute(next);
+    });
     const prompt = [...document.querySelectorAll<HTMLElement>(".content .approval-prompt")].find(element => element.dataset.command === commandId);
     if (prompt) keyboard.invoker.current = prompt;
     prompt?.focus();
@@ -240,7 +249,7 @@ function App() {
       const unnamedDevice = t(i18n)`Another device`;
       paletteCommands = [
         ...groups.pending.map(entry => ({ id: `approval:${entry.grant}`, label: t(i18n)`Review ${entry.app_name}`, detail: names[entry.collection] ?? entry.collection, group: "approvals", run: () => reviewApproval("access", `approval:${entry.grant}`) })),
-        ...devices.map(device => ({ id: `device:${device.collection}/${device.device}`, label: t(i18n)`Review ${device.name ?? unnamedDevice}`, detail: names[device.collection] ?? device.collection_name ?? device.collection, group: "approvals", run: () => reviewApproval("collections", `device:${device.collection}/${device.device}`) })),
+        ...devices.map((device, index) => ({ id: `device:${device.collection}/${device.device}`, label: t(i18n)`Review ${device.name ?? unnamedDevice}`, detail: names[device.collection] ?? device.collection_name ?? device.collection, group: "approvals", run: () => reviewApproval("collections", `device:${device.collection}/${device.device}`, index) })),
         ...builtInCommands,
         ...collections.map((collection) => ({ id: `collection:${collection.id}`, label: collection.name, detail: collection.root, group: "collections", context: paletteContext.current === `collection:${collection.id}` ? collection.name : undefined, run: () => { void act(() => window.mdbaseConnect.openCollectionFolder(collection.id)); } }))
       ];
@@ -282,7 +291,7 @@ function App() {
           </div>}
 
           {(route === "overview" || route === "collections") &&
-            <DeviceRequests devices={devices} names={names} busy={busy} onAct={act} onNotice={setNotice} />}
+            <DeviceRequests devices={devices} page={currentDevicePage} onPageChange={setDevicePage} names={names} busy={busy} onAct={act} onNotice={setNotice} />}
 
           {route === "overview" ? (
             cloud?.configured ? <HomeView

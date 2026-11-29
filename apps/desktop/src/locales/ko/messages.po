@@ -1197,7 +1197,7 @@ msgstr "새 앱은 이제 이 컴퓨터에서 승인할 때까지 대기합니�
 msgid "New collection"
 msgstr "새 컬렉션"
 
-#: src/renderer/collections-view.tsx
+#: src/renderer/ui-components.tsx
 msgid "Next page"
 msgstr "다음 페이지"
 
@@ -1351,7 +1351,7 @@ msgid "Other files"
 msgstr "기타 파일"
 
 #. placeholder {0}: current + 1
-#: src/renderer/collections-view.tsx
+#: src/renderer/ui-components.tsx
 msgid "Page {0} of {pages}"
 msgstr "전체 {pages}페이지 중 {0}페이지"
 
@@ -1374,7 +1374,7 @@ msgstr "PDF"
 msgid "Preparing comparison code…"
 msgstr "비교 코드 준비 중…"
 
-#: src/renderer/collections-view.tsx
+#: src/renderer/ui-components.tsx
 msgid "Previous page"
 msgstr "이전 페이지"
 

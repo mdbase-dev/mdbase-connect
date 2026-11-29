@@ -1197,7 +1197,7 @@ msgstr "Novos aplicativos agora aguardam sua aprovação neste computador."
 msgid "New collection"
 msgstr "Nova coleção"
 
-#: src/renderer/collections-view.tsx
+#: src/renderer/ui-components.tsx
 msgid "Next page"
 msgstr "Próxima página"
 
@@ -1351,7 +1351,7 @@ msgid "Other files"
 msgstr "Outros arquivos"
 
 #. placeholder {0}: current + 1
-#: src/renderer/collections-view.tsx
+#: src/renderer/ui-components.tsx
 msgid "Page {0} of {pages}"
 msgstr "Página {0} de {pages}"
 
@@ -1374,7 +1374,7 @@ msgstr "PDFs"
 msgid "Preparing comparison code…"
 msgstr "Preparando código de comparação…"
 
-#: src/renderer/collections-view.tsx
+#: src/renderer/ui-components.tsx
 msgid "Previous page"
 msgstr "Página anterior"
 
