@@ -171,13 +171,13 @@ function describeContracts(result: DescribeResult): Json[] {
     };
   });
   for (const type of result.types) {
-    for (const implementation of type.implements) {
-      const matches = byId.get(implementation.contract)?.get(implementation.version);
-      if (!matches) continue;
-      const entry: Json = { type_name: type.name, type_version: type.version ?? 1, type_path: type.path };
-      if (implementation.digest) entry.digest = implementation.digest;
-      entry.fields = implementation.fields;
-      matches.push(entry);
+    const { name: type_name, path: type_path } = type;
+    const type_version = type.version ?? 1;
+    for (const { contract, version, digest, fields } of type.implements) {
+      const matches = byId.get(contract)?.get(version);
+      if (matches) matches.push(digest
+        ? { type_name, type_version, type_path, digest, fields }
+        : { type_name, type_version, type_path, fields });
     }
   }
   return contracts;
