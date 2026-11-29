@@ -34,6 +34,34 @@ describe("approval collection chooser",()=>{
       expect(vi.mocked(api).mock.calls.some(([, options]) => options?.method === "POST")).toBe(false);
     } finally { vi.useRealTimers(); }
   });
+  it("drops an unconfirmed installation revocation when a different account opens a pairing", async () => {
+    const first = { ...preparedPairing(), retained_collection_ids: ["work"] };
+    const next = { ...first, connector_name: "Writer", account_email: "other@example.test", signed_in_account_email: "other@example.test" };
+    vi.mocked(api).mockReset().mockImplementation(async path => ({ pairing: path.includes("second") ? next : first }));
+    const view = render(<Pairing pairingId="first" />);
+    fireEvent.click(await screen.findByText("Allow offline access to additional collections"));
+    fireEvent.click(screen.getByRole("button", { name: "Revoke access" }));
+    expect(screen.getByRole("group", { name: "Confirm revocation" })).toHaveTextContent("Work");
+    view.rerender(<Pairing pairingId="second" />);
+    await screen.findByRole("combobox", { name: "Open in Writer" });
+    expect(screen.queryByRole("group", { name: "Confirm revocation" })).not.toBeInTheDocument();
+    expect(vi.mocked(api).mock.calls.filter(([, options]) => options?.method === "POST")).toHaveLength(0);
+  });
+
+  it.each([
+    ["missing approval ID", "/oauth/authorize"],
+    ["different origin", "https://other.example/oauth/authorize?request_id=original"],
+  ])("shows a handoff error for %s", async (_name, nativeUri) => {
+    const pairing = { ...preparedPairing(), native_authorization_id: "original" };
+    vi.mocked(api).mockReset().mockImplementation(async path =>
+      path.endsWith("/approve") ? { native_authorization_uri: nativeUri } : { pairing });
+    render(<Pairing pairingId="pairing" />);
+    fireEvent.click(await screen.findByRole("option", { name: "Notes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open Reader" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("The original app approval changed.");
+    expect(vi.mocked(api).mock.calls.filter(([path]) => path.endsWith("/approve"))).toHaveLength(1);
+  });
+
   it("does not re-add revoked Work when approving Notes", async () => {
     let pairing = { ...preparedPairing(), retained_collection_ids: ["work"] };
     vi.mocked(api).mockReset().mockImplementation(async (path, options) => {

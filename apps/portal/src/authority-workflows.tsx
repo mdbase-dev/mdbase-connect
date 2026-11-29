@@ -80,6 +80,8 @@ export function Pairing({ pairingId }: { pairingId: string }) {
     setAllowReminders(false);
     setChosenCollectionId("");
     setNewCollectionName("");
+    setRemovingId("");
+    setRevokingId("");
     setDeepLink("");
     setError("");
     setRetry(null);

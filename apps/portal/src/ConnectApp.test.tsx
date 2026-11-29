@@ -345,6 +345,27 @@ describe("ConnectApp", () => {
     await waitFor(() => expect(screen.queryByText("Home computer", { exact: true })).not.toBeInTheDocument());
   });
 
+  it.each([404, 409])("refreshes after a competing computer revocation returns %i", async status => {
+    history.replaceState(null, "", "/computers");
+    let rejectRequest!: (error: Error) => void;
+    const revoke = vi.spyOn(ConnectManagementClient.prototype, "revokeConnector")
+      .mockImplementation(() => new Promise((_, reject) => { rejectRequest = reject; }));
+    const user = userEvent.setup();
+    render(<ConnectApp />);
+    await user.click(await screen.findByRole("button", { name: "Actions for Home computer" }));
+    await user.click(screen.getByRole("menuitem", { name: "Revoke" }));
+    const confirm = screen.getByRole("button", { name: "Revoke computer" });
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+    expect(revoke).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Revoking access…" })).toBeDisabled();
+    overview.connectors = [];
+    await act(async () => rejectRequest(new ManagementApiError(status, "already_revoked", "Computer already revoked.")));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Actions for Home computer" })).not.toBeInTheDocument());
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(revoke).toHaveBeenCalledTimes(1);
+  });
+
   it("clears the account preview after signing out", async () => {
     history.replaceState(null, "", "/account");
     vi.spyOn(ConnectManagementClient.prototype, "logout").mockResolvedValue();
@@ -1645,6 +1666,73 @@ describe("ConnectApp", () => {
     await waitFor(() => expect(screen.queryByLabelText("Collection name")).not.toBeInTheDocument());
     expect(screen.queryByRole("combobox", { name: "Location" })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Open desktop app" })).not.toBeInTheDocument();
+  });
+
+  it("updates an open quota refusal as the account changes from Free to Plus to beta", async () => {
+    history.replaceState(null, "", "/collections");
+    const subscription = overview.subscription!;
+    subscription.kind = "entitled";
+    subscription.profiles = ["free_v1"];
+    subscription.limits.max_hosted_collections = 1;
+    subscription.usage!.hosted_collections = 1;
+    overview.billing = { available: true, plus: null, plus_limits: { ...subscription.limits, max_hosted_collections: 10 } };
+    const user = userEvent.setup();
+    render(<ConnectApp />);
+    await user.click(await screen.findByRole("button", { name: "Add collection" }));
+    await user.click(screen.getByRole("button", { name: /New collection/ }));
+    await user.type(screen.getByLabelText("Collection name"), "Field notes");
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ error: { code: "account_collection_quota_exceeded" } }, { status: 429 }));
+    await user.click(screen.getByRole("button", { name: "Create" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Add collection" }));
+    expect(await dialog.findByRole("link", { name: "Upgrade to Plus" })).toBeVisible();
+    for (const [plan, limit] of [["plus_v1", 10], ["beta", 3]] as const) {
+      subscription.kind = plan === "beta" ? "beta" : "entitled";
+      subscription.profiles = plan === "beta" ? [] : [plan];
+      subscription.limits.max_hosted_collections = limit;
+      subscription.usage!.hosted_collections = limit;
+      overview.billing.plus_limits!.max_hosted_collections = limit;
+      fireEvent(window, new Event("focus"));
+      await waitFor(() => expect(dialog.getByRole("alert")).toHaveTextContent(`Your plan allows ${limit} collections to sync. You're using ${limit}.`));
+      expect(dialog.queryByRole("link", { name: "Upgrade to Plus" })).not.toBeInTheDocument();
+    }
+  });
+
+  it.each([17, 42])("preserves one creation through repeated failures, then starts a fresh intent (seed %i)", async seed => {
+    history.replaceState(null, "", "/collections");
+    const user = userEvent.setup();
+    render(<ConnectApp />);
+    const open = async () => {
+      await user.click(await screen.findByRole("button", { name: "Add collection" }));
+      await user.click(screen.getByRole("button", { name: /New collection/ }));
+      const input = screen.getByLabelText("Collection name");
+      expect(input).toHaveValue("");
+      await user.type(input, "Field notes");
+    };
+    await open();
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    const requests: Array<{ request_id: string }> = [];
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
+      if (new URL(String(url)).pathname !== "/v1/account/collections" || init?.method !== "POST") return original(url, init);
+      requests.push(JSON.parse(String(init.body)));
+      if (requests.length <= 4) {
+        if ((requests.length + seed) % 2) throw new TypeError("Failed to fetch");
+        return Response.json({ error: { code: "unavailable" } }, { status: 503 });
+      }
+      return Response.json({ collection_id: overview.collections[0]!.id });
+    });
+    await user.click(screen.getByRole("button", { name: "Create" }));
+    for (let attempt = 1; attempt <= 4; attempt++) {
+      expect(requests).toHaveLength(attempt);
+      expect(requests[attempt - 1]).toEqual(requests[0]);
+      await user.click(await screen.findByRole("button", { name: "Retry creation" }));
+    }
+    await waitFor(() => expect(screen.queryByLabelText("Collection name")).not.toBeInTheDocument());
+    expect(requests[4]).toEqual(requests[0]);
+    await open();
+    await user.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(screen.queryByLabelText("Collection name")).not.toBeInTheDocument());
+    expect(requests).toHaveLength(6);
+    expect(requests[5]!.request_id).not.toBe(requests[0]!.request_id);
   });
 
   it.each(["creation_intent_mismatch", "creation_backend_changed"])("returns to collections when the saved request gets %s", async code => {
