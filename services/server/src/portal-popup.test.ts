@@ -17,12 +17,35 @@ describe("approval HTML opener policy",()=>{
   // These GET-only cases share one isolated fixture; no accounts or grants mutate.
   let app:Awaited<ReturnType<typeof fixture>>;
   beforeAll(async()=>{app=await fixture();});
-  it.each([`/pair/${id}`,`/pair/${id}/?source=popup`,`/authorize/${id}`,"/device?user_code=ABCD-EFGH"])("retains app opener for %s without relaxing CSP",async url=>{
+  it.each([`/pair/${id}/?source=popup`,`/authorize/${id}`,"/device?user_code=ABCD-EFGH"])("retains app opener for %s without relaxing CSP",async url=>{
     const reply=await app.inject({url,headers:{accept:"text/html"}});
     expect(reply.statusCode).toBe(200);expect(reply.headers["cross-origin-opener-policy"]).toBe("unsafe-none");
     expect(reply.headers["content-security-policy"]).toContain("frame-ancestors 'none'");
     expect(reply.headers["content-security-policy"]).toContain("object-src 'none'");
     expect(reply.headers["x-content-type-options"]).toBe("nosniff");
+  });
+  it.each([`/pair/${id}`, `/pair/${id}?collection_hint=${id}&source=popup`])("redirects anonymous navigation to %s before pairing inspection", async url => {
+    const reply = await app.inject({ url, headers: { accept: "text/html" } });
+    expect(reply.statusCode).toBe(302);
+    expect(reply.headers.location).toBe(`/login?return_to=${encodeURIComponent(publicUrl + url)}`);
+    expect(reply.headers["cache-control"]).toBe("no-store");
+    expect(reply.headers["cross-origin-opener-policy"]).toBe("unsafe-none");
+    const login = await app.inject({ url: String(reply.headers.location), headers: { accept: "text/html" } });
+    expect(login.statusCode).toBe(200);
+    expect(login.headers["cross-origin-opener-policy"]).toBe("unsafe-none");
+  });
+  it("lets the protected APIs diagnose invalid credentials", async () => {
+    const headers = { cookie: "__Host-mdbase_session=invalid" };
+    const page = await app.inject({ url: `/pair/${id}`, headers: { ...headers, accept: "text/html" } });
+    expect(page.statusCode).toBe(200);
+    expect(page.headers["cross-origin-opener-policy"]).toBe("unsafe-none");
+    for (const url of [`/v1/pairing-requests/${id}`, "/v1/me"]) {
+      for (const requestHeaders of [{}, headers]) {
+        const reply = await app.inject({ url, headers: requestHeaders });
+        expect(reply.statusCode).toBe(401);
+        expect(reply.json().error.code).toBe("not_authenticated");
+      }
+    }
   });
   it.each(["/login","/signup","/reset-password"])("retains flow opener across %s only with a same-origin approval return",async path=>{
     const reply=await app.inject({url:`${path}?return_to=${encodeURIComponent(`${publicUrl}/pair/${id}`)}`,headers:{accept:"text/html"}});
