@@ -926,3 +926,111 @@ describe("shared native record leases", () => {
         lease.release();
     });
 });
+
+describe("offline record lease schedules", () => {
+    it.each([11, 22, 33, 44, 55, 66])("retains local intent through reconnect (seed %i)", async seed => {
+        let random = seed;
+        const next = (limit: number) => {
+            random = (Math.imul(random, 1664525) + 1013904223) >>> 0;
+            return (random >>> 16) % limit;
+        };
+        const f = await fixture();
+        const other = f.replica.seed({ path: "notes/other.md", body: "Other base\n" });
+        const ids = [f.record.id, other.id];
+        let client = f.client;
+        let leases = await Promise.all(ids.map(id => client.records.open(id)));
+        const snapshot = (note: number) => leases[note]!.session.getSnapshot();
+        let writes = vi.spyOn(client, "update");
+        const onlineBody = `Acknowledged ${seed}\n`;
+        leases[0]!.session.setBody(onlineBody);
+        expect(await leases[0]!.session.flush()).toMatchObject({ ok: true });
+        expect(snapshot(0)).toMatchObject({ state: "saved", body: onlineBody, dirty: false });
+
+        f.replica.setOnline(false);
+        vi.spyOn(client, "awaitReceipt").mockImplementation(async mutation => ({ mutation, state: "pending" }));
+        const drafts = [onlineBody, "Other base\n"];
+        const titles = ["Original", "Other"];
+        const mutations: string[] = [];
+        const remaining = [2 + next(4), 2 + next(4)];
+        for (let step = 0; remaining.some(count => count > 0); step++) {
+            const preferred = next(ids.length);
+            const note = remaining[preferred]! > 0 ? preferred : 1 - preferred;
+            const session = leases[note]!.session;
+            drafts[note] = `Offline ${seed}/${note}/${step}`;
+            titles[note] = `Title ${seed}/${note}/${step}`;
+            session.setBody(drafts[note]!);
+            session.patchFrontmatter({ title: titles[note]! });
+            expect(snapshot(note)).toMatchObject({
+                state: "unsaved", dirty: true, body: drafts[note], frontmatter: { title: titles[note] },
+            });
+            expect(snapshot(1 - note).body).toBe(drafts[1 - note]);
+            remaining[note]!--;
+            if (remaining[note] === 0) {
+                expect(await session.flush()).toMatchObject({ ok: true, saved: "on_device" });
+                expect(snapshot(note)).toMatchObject({ state: "saved_on_device", body: drafts[note], dirty: false });
+                mutations.push(snapshot(note).lastReceipt!.mutation);
+            }
+        }
+        expect(writes).toHaveBeenCalledTimes(3);
+
+        for (const lease of leases) lease.release();
+        client.close();
+        client = await f.replica.client();
+        clients.push(client);
+        writes = vi.spyOn(client, "update");
+        leases = await Promise.all(ids.map(id => client.records.open(id)));
+        for (const note of [0, 1]) {
+            expect(snapshot(note)).toMatchObject({
+                state: "saved_on_device", body: drafts[note], frontmatter: { title: titles[note] },
+            });
+        }
+
+        // Fail the first reconciliation read for the live record, then deliver
+        // another peer notification after observing the failure.
+        const get = client.get.bind(client);
+        const transient = vi.fn(() => mdbaseError("unavailable", "reconnect read failed"));
+        const read = vi.spyOn(client, "get").mockImplementation(async (target, options) => {
+            if (target === ids[0] && !transient.mock.calls.length) throw transient();
+            return get(target, options);
+        });
+        // Deliver the log service outcome as a batch before the observer re-reads.
+        for (const mutation of mutations) f.replica.reject(mutation);
+        const normalized = seed % 2 === 0;
+        const peerBody = normalized ? `${drafts[0]}\n` : `Peer ${seed}\n`;
+        f.replica.editElsewhere(ids[0]!, { body: peerBody, frontmatter: { title: "Peer title", peer: true } });
+        f.replica.deleteElsewhere(ids[1]!);
+        f.replica.setOnline(true);
+        await vi.waitFor(() => expect(transient).toHaveBeenCalledOnce());
+        expect(snapshot(0).body).toBe(drafts[0]);
+        expect(writes).not.toHaveBeenCalled();
+        read.mockRestore();
+        f.replica.editElsewhere(ids[0]!, {});
+        await vi.waitFor(() => {
+            expect(snapshot(0)).toMatchObject({
+                state: "conflict", dirty: true, body: drafts[0], frontmatter: { title: titles[0], peer: true },
+                remote: { body: peerBody, frontmatter: { title: "Peer title", peer: true } },
+            });
+            expect(snapshot(1)).toMatchObject({ state: "deleted", body: drafts[1], frontmatter: { title: titles[1] } });
+        });
+        expect(await leases[0]!.session.flush()).toMatchObject({ ok: false });
+        expect(writes).not.toHaveBeenCalled();
+
+        const resolution = Math.floor(seed / 11) % 3;
+        const merged = `${drafts[0]}\n\n${peerBody}`;
+        const session = leases[0]!.session;
+        session.resolve(resolution === 0 ? { keep: "theirs" } : resolution === 1 ? { keep: "mine" } : { body: merged });
+        const expected = {
+            body: resolution === 0 ? peerBody : resolution === 1 ? drafts[0] : merged,
+            frontmatter: { title: resolution === 0 ? "Peer title" : titles[0], peer: true },
+        };
+        expect(snapshot(0)).toMatchObject({ ...expected, remote: null });
+        expect(await session.flush()).toMatchObject({ ok: true });
+        expect(snapshot(0)).toMatchObject({ ...expected, state: "saved", dirty: false, remote: null });
+        expect(await client.get(ids[0]!, { include: { body: true } })).toMatchObject(expected);
+        expect(writes).toHaveBeenCalledTimes(resolution === 0 ? 0 : 1);
+        expect(await leases[1]!.session.flush()).toMatchObject({ ok: false, problem: { code: "not_found" } });
+        expect(snapshot(1)).toMatchObject({ state: "deleted", body: drafts[1], frontmatter: { title: titles[1] } });
+        expect(writes).toHaveBeenCalledTimes(resolution === 0 ? 0 : 1);
+        for (const lease of leases) lease.release();
+    });
+});

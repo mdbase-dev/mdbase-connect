@@ -111,35 +111,85 @@ it("says when this browser refuses the recovery copy", async () => {
   expect(await screen.findByRole("alert")).toHaveTextContent("Unsaved edits cannot be backed up in this browser.");
 });
 
-it.each([false, true])("preserves an offline capture and the remote body on late rejection (reload %s)", async (reload) => {
-  const fixture = await readyFixture({ confirmDelayMs: null }, replica => replica.seed({ path: "note.md", body: "Original" }));
+it.each([
+  { seed: 11, resume: "reload", resolution: "mine" },
+  { seed: 22, resume: "reapproval", resolution: "merge" },
+  { seed: 33, resume: "same session", resolution: "theirs" },
+  { seed: 44, resume: "same session", resolution: "mine" },
+  { seed: 55, resume: "reload", resolution: "merge" },
+  { seed: 66, resume: "reapproval", resolution: "theirs" }
+])("preserves offline and peer writing after $resume with $resolution (seed $seed)", async ({ seed, resume, resolution }) => {
+  let random = seed;
+  const next = (limit: number) => {
+    random = (Math.imul(random, 1664525) + 1013904223) >>> 0;
+    return (random >>> 16) % limit;
+  };
+  const fixture = await readyFixture({}, replica => replica.seed({ path: "note.md", body: "Original" }));
   try {
-    vi.spyOn(fixture.client, "awaitReceipt").mockImplementation(async mutation => ({ mutation, state: "pending" }));
+    const receipt = vi.spyOn(fixture.client, "awaitReceipt").mockImplementation(async mutation => ({ mutation, state: "pending" }));
     const get = vi.spyOn(fixture.client, "get");
     const first = render(<SdkEditorRoot sdk={fixture.mdbase} />);
-    const body = () => screen.findByRole("textbox", { name: "Note body" });
-    fireEvent.change(await body(), { target: { value: "Offline text" } });
+    const body = () => screen.getByRole("textbox", { name: "Note body" });
+    await screen.findByRole("textbox", { name: "Note body" });
+    fixture.replica.setOnline(false);
+    let local = "";
+    const edits = 2 + next(4);
+    for (let step = 0; step < edits; step++) {
+      local = `Offline ${seed} edit ${step}`;
+      fireEvent.change(body(), { target: { value: local } });
+      expect(body()).toHaveValue(local);
+    }
     await waitFor(() => expect(fixture.client.ledger.getSnapshot().pending).toHaveLength(1));
     const [{ mutationId, records: [id] }] = fixture.client.ledger.getSnapshot().pending;
     await waitFor(() => expect(get.mock.calls.some(([target]) => target === id)).toBe(true));
     const checkpoint = () => Object.keys(localStorage).find(key => key.startsWith("mdbase-editor:draft:v1:"));
-    await waitFor(() => expect(JSON.parse(localStorage.getItem(checkpoint()!)!).body).toBe("Offline text"));
-    if (reload) {
+    await waitFor(() => expect(JSON.parse(localStorage.getItem(checkpoint()!)!).body).toBe(local));
+    if (resume === "reapproval") {
+      const approved = fixture.mdbase.getSnapshot();
+      const update = vi.spyOn(fixture.client, "update");
+      act(() => fixture.controls.publishSnapshot({
+        ...approved, status: "blocked", problem: "installation_scope_removed", selectedCollectionId: null
+      }));
+      expect(screen.getByRole("button", { name: "Request access again" })).toBeInTheDocument();
+      expect(screen.queryByRole("textbox", { name: "Note body" })).toBeNull();
+      expect(JSON.parse(localStorage.getItem(checkpoint()!)!).body).toBe(local);
+      act(() => fixture.controls.publishSnapshot(approved));
+      expect(await screen.findByRole("textbox", { name: "Note body" })).toHaveValue(local);
+      expect(update).not.toHaveBeenCalled();
+      update.mockRestore();
+    } else if (resume === "reload") {
       first.unmount();
       render(<SdkEditorRoot sdk={fixture.mdbase} />);
-      expect(await body()).toHaveValue("Offline text");
+      expect(await screen.findByRole("textbox", { name: "Note body" })).toHaveValue(local);
       expect(screen.queryByRole("button", { name: "Restore unsaved edits" })).toBeNull();
     }
+    const peer = seed % 2 === 0 ? `${local}\n` : `CLI ${seed}\n`;
     act(() => {
       fixture.replica.reject(mutationId);
-      fixture.replica.editElsewhere(id, { body: "CLI text" });
+      fixture.replica.editElsewhere(id, { body: peer, frontmatter: { peer: seed } });
+      fixture.replica.setOnline(true);
     });
     const recovery = await screen.findByRole("status", { name: "Unsaved draft found" });
-    expect(await body()).toHaveValue("CLI text");
-    expect(within(recovery).getByText("Offline text")).toBeInTheDocument();
+    expect(body()).toHaveValue(peer);
+    expect(within(recovery).getByText(local)).toBeInTheDocument();
     fireEvent.click(within(recovery).getByRole("button", { name: "Restore unsaved edits" }));
-    await screen.findByRole("alert", { name: "Note changed elsewhere" });
-    expect(await body()).toHaveValue("Offline text");
-    expect((await fixture.client.get(id, { include: { body: true } })).body).toBe("CLI text");
+    const conflict = await screen.findByRole("alert", { name: "Note changed elsewhere" });
+    expect(body()).toHaveValue(local);
+    expect(await fixture.client.get(id, { include: { body: true } })).toMatchObject({ body: peer, frontmatter: { peer: seed } });
+
+    receipt.mockRestore();
+    const update = vi.spyOn(fixture.client, "update");
+    const result = resolution === "theirs" ? peer : resolution === "mine" ? local : `${local}\n\n${peer}`;
+    if (resolution === "merge") fireEvent.change(body(), { target: { value: result } });
+    if (resolution !== "theirs") {
+      fireEvent.click(within(conflict).getByRole("button", { name: "Keep my edits" }));
+      await waitFor(() => expect(update).toHaveBeenCalledOnce());
+    } else {
+      fireEvent.click(within(conflict).getByRole("button", { name: "Use latest" }));
+    }
+    await waitFor(() => expect(body()).toHaveValue(result));
+    await waitFor(() => expect(screen.queryByRole("alert", { name: "Note changed elsewhere" })).toBeNull());
+    expect(update).toHaveBeenCalledTimes(resolution === "theirs" ? 0 : 1);
+    await waitFor(async () => expect(await fixture.client.get(id, { include: { body: true } })).toMatchObject({ body: result, frontmatter: { peer: seed }, state: { state: "confirmed" } }));
   } finally { closeNativeFixtures(); }
 });

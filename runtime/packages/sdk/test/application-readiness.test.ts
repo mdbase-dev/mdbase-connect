@@ -19,11 +19,12 @@ function source(value=ready):ApplicationReadinessFacetSource{return{getSnapshot:
 function deferred<T>(){let resolve!:(value:T)=>void;const promise=new Promise<T>(r=>resolve=r);return{promise,resolve};}
 async function fixture(facets:Partial<Record<"configuration"|"files"|"people"|"notifications",ApplicationReadinessFacetSource>>={},nativeRequirements:ConstructorParameters<typeof ApplicationReadiness>[0]["nativeRequirements"]=null){
   // Actual SDK client, explicit declared facet producers. Not native/READY proof.
-  const original=new MemoryReplica({collection}).connector();let port!:FramePort;
+  const replica=new MemoryReplica({collection});
+  const original=replica.connector();let port!:FramePort;
   const client=await MdbaseClient.connect({app:{name:"Fixture",version:"1"},reconnect:false,connector:{description:original.description,async open(hello,signal){const opened=await original.open(hello,signal);port=opened.port;return opened;}}}),lifetime=new AbortController();let current=true;
   const connection:MdbaseApplicationConnection={id:collection,generation,displayName:"Fixture",scope:{collection,account:"11111111-1111-4111-8111-111111111111",installation:"22222222-2222-4222-8222-222222222222"},records:client,files:client.files,people:new MdbasePeopleClient(client,{collection,isCurrent:()=>current,request:async()=>{throw Error("unused fixture authority");}}),isCurrent:()=>current&&client.link==="open"};
   const assess=new ApplicationReadiness({connection,nativeRequirements,signal:lifetime.signal,isCurrent:()=>current,...facets});cleanup.push(async()=>{await assess.close().catch(()=>{});client.close();});
-  return{assess,client,connection,lifetime,retire:()=>{current=false;},end:(error:ReturnType<typeof mdbaseError>)=>port.onframe!(clientFrame.enc({kind:"push",type:"closed",payload:problemCodec.enc(error.toProblem())}))};
+  return{assess,client,connection,lifetime,replica,retire:()=>{current=false;},end:(error:ReturnType<typeof mdbaseError>)=>port.onframe!(clientFrame.enc({kind:"push",type:"closed",payload:problemCodec.enc(error.toProblem())}))};
 }
 afterEach(async()=>{for(const close of cleanup.splice(0))await close();vi.restoreAllMocks();});
 describe("SDK current aggregate readiness",()=>{
@@ -44,6 +45,33 @@ describe("SDK current aggregate readiness",()=>{
     else vi.spyOn(f.connection,"isCurrent").mockImplementation(()=>{throw Error("secret exception text");});
     expect(f.assess.getSnapshot().problem).toEqual({code:"readiness_fenced",detail});
     await expect(f.assess.refresh()).rejects.toMatchObject({code:"application_readiness_fenced",detail});
+  });
+  it("retains a pending record edit while a retired observer fences readiness", async () => {
+    const f = await fixture();
+    const record = f.replica.seed({ path: "draft.md", body: "Base" });
+    const lease = await f.client.records.open(record.id);
+    const update = vi.spyOn(f.client, "update");
+    f.replica.setOnline(false);
+    const receipt = vi.spyOn(f.client, "awaitReceipt").mockImplementation(async mutation => ({ mutation, state: "pending" }));
+    lease.session.setBody("Offline draft");
+    expect(await lease.session.flush()).toMatchObject({ ok: true, saved: "on_device" });
+    const mutation = lease.session.getSnapshot().lastReceipt!.mutation;
+
+    f.retire();
+    await expect(f.assess.refresh()).rejects.toMatchObject({
+      code: "application_readiness_fenced", detail: "observer_not_current",
+    });
+    expect(lease.session.getSnapshot()).toMatchObject({
+      body: "Offline draft", state: "saved_on_device", lastReceipt: { mutation, state: "pending" },
+    });
+
+    receipt.mockRestore();
+    f.replica.setOnline(true);
+    await vi.waitFor(() => expect(lease.session.getSnapshot()).toMatchObject({
+      body: "Offline draft", state: "saved", lastReceipt: { mutation, state: "confirmed" },
+    }));
+    expect(update).toHaveBeenCalledOnce();
+    lease.release();
   });
   it.each(["collection","generation"] as const)("identifies a mismatched native witness %s",async field=>{
     vi.spyOn(CollectionReadiness,"createAppCollectionReadiness").mockImplementation((_client,_declared,binding)=>({start:async()=>{},close:async()=>{},subscribe:()=>()=>{},
