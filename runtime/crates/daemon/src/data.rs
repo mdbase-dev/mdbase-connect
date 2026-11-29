@@ -15,6 +15,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::{Args, Subcommand};
+use mdbn_core::ids::Uuid;
 use mdbn_local_host::{FolderError, FolderOptions, HostKind, OpenFolder, OsEntropy};
 use mdbn_replica::api::{SessionAuth, SessionId};
 use mdbn_replica::frames::Frames;
@@ -26,6 +27,7 @@ use mdbn_wire::client::{
 };
 use mdbn_wire::common::{B16, B32, DataMap, Text, Value as WireValue, Version};
 use mdbn_wire::intent::{self, ConflictMode};
+use mdbn_wire::render::hex;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -34,7 +36,7 @@ use crate::control::{CollectionState, CollectionStatus, ControlError};
 use crate::ipc::BoxStream;
 use crate::paths::Profile;
 use crate::registry::Registry;
-use crate::secrets::{self, hex, uuid_string};
+use crate::secrets::{self, uuid_string};
 use crate::session::{ClientSession, Prologue};
 
 /// The client name this CLI reports in `hello`.
@@ -1146,7 +1148,7 @@ async fn submit(
     }
     let records = receipt.records.unwrap_or_default();
     if json {
-        print_json(&json!({
+        let mut output = json!({
             "mutation": uuid_string(&receipt.mutation.0),
             "dry_run": dry_run,
             "published": receipt.published.map(|p| match p {
@@ -1154,8 +1156,9 @@ async fn submit(
                 PublishState::Published => "published",
                 PublishState::NotPublished => "not_published",
             }),
-            "records": records.iter().map(record_json).collect::<Vec<_>>(),
-        }));
+        });
+        output["records"] = records_json(&records);
+        print_json(&output);
     } else {
         for p in &planned {
             let path = records
@@ -1419,13 +1422,13 @@ fn print_json(v: &Value) {
 }
 
 fn record_json(r: &RecordView) -> Value {
-    let mut v = json!({
-        "id": uuid_string(&r.id.0),
-        "path": r.path,
-        "revision": hex(&r.revision.0),
-        "types": r.types,
-        "frontmatter": map_json(&r.frontmatter),
-    });
+    let mut v = Value::Object(Map::from_iter([
+        ("id".into(), Uuid(r.id.0).to_string().into()),
+        ("path".into(), r.path.clone().into()),
+        ("revision".into(), hex(&r.revision.0).into()),
+        ("types".into(), r.types.clone().into()),
+        ("frontmatter".into(), map_json(&r.frontmatter)),
+    ]));
     if let Some(b) = &r.body {
         v["body"] = json!(b);
     }
@@ -1441,11 +1444,15 @@ fn record_json(r: &RecordView) -> Value {
     v
 }
 
+fn records_json(records: &[RecordView]) -> Value {
+    Value::Array(records.iter().map(record_json).collect())
+}
+
 fn query_result_json(r: &QueryResult) -> Value {
-    let mut v = json!({
-        "records": r.records.iter().map(record_json).collect::<Vec<_>>(),
-        "complete": r.complete,
-    });
+    let mut v = Value::Object(Map::from_iter([
+        ("records".into(), records_json(&r.records)),
+        ("complete".into(), r.complete.into()),
+    ]));
     if let Some(c) = &r.columns {
         v["columns"] = json!(c);
     }
@@ -1509,3 +1516,7 @@ fn to_wire(v: &Value) -> WireValue {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "cli/record_json_tests.rs"]
+mod record_json_tests;
