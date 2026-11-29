@@ -7,7 +7,7 @@ const WATCH_SETTLE: Duration = Duration::from_millis(120);
 
 /// Local diagnostics only: no collection/record identity, note path or content.
 pub(super) fn log_retention_reclaims(rep: &mut Replica<Store>) {
-    for reclaimed in rep.store_mut().inner_mut().take_reclaimed() {
+    for reclaimed in rep.store_mut().take_reclaimed() {
         tracing::warn!(
             size = ?reclaimed.size,
             since = reclaimed.since,
@@ -269,7 +269,7 @@ pub(super) fn run(
                 if rep.ingest_ready() {
                     rep.ingest(ingest.drain(..).collect());
                 }
-                rep.store_mut().inner_mut().request_rescan();
+                rep.store_mut().request_rescan();
                 if let Err(e) = rep.observe(None) {
                     tracing::warn!(error = ?e, "observe failed");
                 }
@@ -288,19 +288,7 @@ pub(super) fn run(
             // The caller stopped waiting (status timed out): skip the record scan.
             Ok(Cmd::Telemetry(reply)) if reply.is_closed() => {}
             Ok(Cmd::Telemetry(reply)) => {
-                use mdbn_replica::store::Store as _;
-                let status = rep.sync_status();
-                let head_digest = rep
-                    .store()
-                    .head()
-                    .ok()
-                    .filter(|h| h.seq == status.confirmed_through)
-                    .map(|h| crate::secrets::hex(&h.chain.0));
-                let records = rep.store().telemetry_record_digest();
-                let mut counters = sync_counters(&status, rep.caught_up(), head_digest, records);
-                counters.pending += ingest.len() as u64 + rep.pending_file_transfers();
-                counters.unsupported_entries = rep.store().inner().stats.unsupported_entries;
-                let _ = reply.send((counters, file_notices(&rep)));
+                let _ = reply.send(telemetry(&rep, ingest.len()));
             }
             Ok(Cmd::StrictWitness {
                 account,
@@ -370,7 +358,7 @@ pub(super) fn run(
                     let events = w.take();
                     tracing::debug!(events = events.len(), "watcher batch");
                     if !events.is_empty() {
-                        rep.store_mut().inner_mut().on_events(&events);
+                        rep.store_mut().on_events(&events);
                         // After this batch's own quiescence window.
                         observe_due = Some(std::time::Instant::now() + WATCH_SETTLE);
                     }
@@ -389,7 +377,7 @@ pub(super) fn run(
                 if rep.ingest_ready() {
                     rep.ingest(ingest.drain(..).collect());
                 }
-                rep.store_mut().inner_mut().request_rescan();
+                rep.store_mut().request_rescan();
                 let mut failure = None;
                 let frozen = match rep.observe(None) {
                     Ok(_) => {
@@ -498,7 +486,7 @@ pub(super) fn run(
             }
             log_retention_reclaims(&mut rep);
             // Paths still inside their quiescence window: observe again when due.
-            if let Some(t) = rep.store_mut().inner_mut().next_wakeup() {
+            if let Some(t) = rep.store().inner().next_wakeup() {
                 let now = crate::fsutil::now_ms() as u64;
                 observe_due = Some(
                     std::time::Instant::now() + Duration::from_millis(t.saturating_sub(now).max(5)),
@@ -512,7 +500,7 @@ pub(super) fn run(
             // The base is applied: ingest what changed meanwhile now, not at the
             // next periodic rescan.
             adopting = false;
-            rep.store_mut().inner_mut().request_rescan();
+            rep.store_mut().request_rescan();
             match rep.observe_changes() {
                 Ok(changes) => ingest.extend(changes),
                 Err(e) => tracing::warn!(error = ?e, "observe failed"),
@@ -522,7 +510,7 @@ pub(super) fn run(
         if ingest.is_empty() && last_observe.elapsed() >= observe_every {
             // No watcher yet: `observe(None)` only walks the folder when a rescan is
             // requested; without one, external edits were never seen.
-            rep.store_mut().inner_mut().request_rescan();
+            rep.store_mut().request_rescan();
             match rep.observe_changes() {
                 Ok(changes) => ingest.extend(changes),
                 Err(e) => tracing::warn!(error = ?e, "observe failed"),

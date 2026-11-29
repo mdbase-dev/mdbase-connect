@@ -2,7 +2,7 @@
 // Run: node --experimental-transform-types --test test/
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { runIndex } from "../src/sql.ts";
+import { runIndex, sqlHost } from "../src/sql.ts";
 
 const MAGIC = [0x4d, 0x44, 0x42, 0x49, 0x44, 0x58, 0x00, 0x01];
 
@@ -168,4 +168,17 @@ test("bad magic, trailing bytes and too many statements are refused", () => {
   assert.equal(op(runIndex(storage([]), trailing)), 3);
   const many = [...MAGIC, 0, 0, ...(() => { const b = Buffer.alloc(4); b.writeUInt32LE(20000); return b; })()];
   assert.equal(op(runIndex(storage([]), Uint8Array.from(many))), 3);
+});
+
+test("the SQL host consumes its input before the reply allocation grows Wasm memory", () => {
+  const input = req([["SELECT", ["héllo"]]]);
+  const db = storage([["héllo"]]);
+  const expected = runIndex(db, input);
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  const offset = 16;
+  new Uint8Array(memory.buffer, offset, input.length).set(input);
+  const host = sqlHost(db, () => ({ memory, alloc() { return memory.grow(1) * 65536; } }));
+  const reply = host(offset, input.length);
+  assert.equal(Number(reply >> 32n), 65536);
+  assert.deepEqual(new Uint8Array(memory.buffer, 65536, Number(reply & 0xffffffffn)), expected);
 });

@@ -94,7 +94,7 @@
 
 :is(.connect-nav, .connect-navigation-sheet .mdbase-dialog-body) > nav > .connect-nav-group > a {
   position: relative;
-  height: 28px;
+  min-height: 44px;
   display: flex;
   align-items: center;
   padding: 0 8px;
@@ -244,7 +244,8 @@
 .connect-section-title a:where(:not(.mdbase-button)),
 .connect-computer-row > a,
 .connect-row > a:where(:not(.mdbase-button)) {
-  min-height: var(--control-height);
+  min-height: 44px;
+  min-width: 44px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -253,6 +254,11 @@
   color: var(--color-accent-strong);
   text-decoration: none;
   font-size: var(--font-size-ui);
+}
+
+.connect-row > a.mdbase-button {
+  min-height: 44px;
+  min-width: 44px;
 }
 
 .connect-section-title .mdbase-button,
@@ -274,10 +280,10 @@
   padding: 9px 0;
 }
 
-/* Long lists need a rule to keep rows distinct; title plus seven rows is the threshold. */
-section:has(> .connect-row:nth-child(8)) > .connect-row {
-  border-bottom: 1px solid var(--line);
-}
+/* Evaluate the long-list threshold once per section, including after rows change. */
+:where(section) { --connect-row-divider: 0px; }
+section:has(> .connect-row:nth-child(8)) { --connect-row-divider: 1px; }
+:where(section) > .connect-row { border-bottom: var(--connect-row-divider) solid var(--line); }
 
 .connect-application-row {
   grid-template-columns: minmax(0, 1fr) 196px 104px;
@@ -936,7 +942,7 @@ section:has(> .connect-row:nth-child(8)) > .connect-row {
   .connect-navigation-sheet { width: min(340px, calc(100% - 32px)); max-height: calc(100dvh - 32px); margin: 16px 16px 16px auto; }
   .connect-navigation-sheet .mdbase-dialog-body { display: flex; flex-direction: column; min-height: min(600px, calc(100dvh - 90px)); }
   .connect-navigation-sheet nav { display: grid; gap: 12px; flex: 1; }
-  .connect-navigation-sheet nav .connect-nav-group > a { display: flex; align-items: center; min-height: 44px; padding-inline: 12px; color: var(--muted); text-decoration: none; border-radius: var(--radius-sm); }
+  .connect-navigation-sheet nav .connect-nav-group > a { display: flex; align-items: center; padding-inline: 12px; color: var(--muted); text-decoration: none; border-radius: var(--radius-sm); }
   .connect-navigation-sheet nav a.selected { color: var(--ink); background: var(--hover); }
   .connect-navigation-sheet .connect-nav-footer { margin-top: 24px; }
   .connect-main { overflow: visible; padding-block: 16px 48px; }
@@ -981,6 +987,8 @@ section:has(> .connect-row:nth-child(8)) > .connect-row {
   .connect-section-title > p { flex-basis: 100%; text-align: left; }
   .connect-account-row, .connect-account-row-main { grid-template-columns: minmax(0, 1fr) auto; gap: 12px; }
   .connect-shell :is(button, a.mdbase-button, summary), .connect-shell .connect-desktop-help a, .connect-computer-row > a, .mdbase-dialog :is(button, a) { min-height: 44px; }
+  :is(.connect-shell, .mdbase-dialog) .mdbase-icon-button { min-width: 44px; }
+  .mdbase-feedback-dialog :is(label, summary) { min-height: 44px; }
   .connect-preferences { flex-direction: column; align-items: stretch; }
   .connect-preferences > .mdbase-segmented { --control-height: 44px; }
 }

@@ -561,13 +561,6 @@ function CollectionSharingPanel({ error, collection, busy, perform, sharingAvail
   const [invitations, setInvitations] = useState<HostedCollectionInvitation[]>();
   const [loadError, setLoadError] = useState<{ message: string; conflict: boolean } | null>(null);
   const [loading, setLoading] = useState(true);
-  const [inviting, setInviting] = useState(false);
-  const [targetMode, setTargetMode] = useState<"email" | "invitee_code">("email");
-  const [target, setTarget] = useState("");
-  const [role, setRole] = useState<"viewer" | "editor">("viewer");
-  const [shareLink, setShareLink] = useState("");
-  const [copied, setCopied] = useState(false);
-
   const load = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
     try {
@@ -600,6 +593,51 @@ function CollectionSharingPanel({ error, collection, busy, perform, sharingAvail
     return () => { window.clearTimeout(timer); controller.abort(); };
   }, [hasPendingMembers, members, load]);
 
+  async function mutate(id: string, action: (options: ManagementRequestOptions) => Promise<void>, receipt: string) {
+    const saved = await perform(id, action, false, undefined, receipt);
+    if (saved) await load();
+    return saved;
+  }
+
+  const activeInvitations = invitations?.filter((invitation) => invitation.state === "pending") ?? [];
+  return <section className="connect-sharing">
+    <CollectionInvitationForm collection={collection} memberCount={members?.length} sharingAvailable={sharingAvailable} busy={busy} perform={perform} load={load}>
+      {sharingAvailable && seatLimit && <div className="connect-row"><div><strong><Trans>No member seats left</Trans></strong><small>{seatLimit === "upgrade" ? t(i18n)({ message: "Everyone your plan allows has already joined your collections. People you invite can't join until you upgrade to Plus or remove someone.", context: "Connect interface" }) : t(i18n)({ message: "Everyone your plan allows has already joined your collections. People you invite can't join until you remove someone.", context: "Connect interface" })}</small></div>{seatLimit === "upgrade" && <RouteLink className="mdbase-button is-tertiary" view="account" navigate={navigate}><Trans>Upgrade to Plus</Trans></RouteLink>}</div>}
+      {loadError && <div className="connect-notice error" role="alert"><div>{loadError.conflict ? <p><Trans>Resolve the conflicting changes in the desktop app on the computers holding this collection, then return here to change access.</Trans></p> : loadError.message}</div>{!loadError.conflict && <button className="mdbase-button is-tertiary" onClick={() => void load()}><Trans>Try again</Trans></button>}</div>}
+    </CollectionInvitationForm>
+    {members?.map((member) => <div className="connect-row connect-member-row" key={member.id ?? "owner"}>
+      <div><strong>{member.name}</strong><small>{member.kind === "owner" ? t(i18n)({ message: "Collection owner", context: "Connect interface" }) : member.state === "changing" ? t(i18n)({ message: "Updating access…", context: "Connect interface" }) : member.state === "revoking" ? t(i18n)({ message: "Removing app and folder access…" }) : member.role === "editor" ? t(i18n)({ message: "Can edit notes and manage types" }) : t(i18n)({ message: "Can view and connect read-only apps" })}</small></div>
+      {member.kind === "owner" ? <span><Trans>Owner</Trans></span> : <>
+        <label className="connect-role-select"><span className="mdbase-visually-hidden"><Trans>Role for {literal(member.name)}</Trans></span><Select aria-label={t(i18n)`Role for ${member.name}`} value={member.role as MemberRole} options={memberRoles} disabled={member.state !== "active" || (!sharingAvailable && member.role === "viewer") || busy.has(`member-role-${member.id}`)} onChange={(next) => void mutate(`member-role-${member.id}`, (options) => management.changeCollectionMemberRole(collection.id, member.id!, next, options), t(i18n)`Updated ${member.name} access to ${collection.display_name ?? collection.id}`)} /></label>
+        <ConfirmAction error={error} className="mdbase-button is-tertiary is-danger" label={member.state === "revoking" ? t(i18n)({ message: "Removing…", context: "Connect interface" }) : t(i18n)({ message: "Remove", context: "Connect interface" })} question={collection.display_name ? t(i18n)`Remove ${member.name} from ${collection.display_name}?` : t(i18n)`Remove ${member.name} from the unnamed collection?`} consequence={t(i18n)`Their app and folder access will also be revoked.`} pendingLabel={t(i18n)`Removing access…`} confirmLabel={t(i18n)({ message: "Remove access", context: "Connect interface" })} busy={member.state === "revoking" || busy.has(`member-revoke-${member.id}`)} onConfirm={() => mutate(`member-revoke-${member.id}`, (options) => management.revokeCollectionMember(collection.id, member.id!, options), t(i18n)`Removing ${member.name} from ${collection.display_name ?? collection.id}`)} />
+      </>}
+    </div>)}
+    {loading && <p className="connect-muted" role="status"><Trans>Loading people…</Trans></p>}
+    {activeInvitations.length > 0 && <>
+      <SectionTitle title={t(i18n)({ message: "Pending invitations", context: "Connect interface" })} count={activeInvitations.length} />
+      {activeInvitations.map((invitation) => <div className="connect-row" key={invitation.id}><div><strong>{invitation.submitted_email ?? t(i18n)({ message: "Invitee code", context: "Connect interface" })}</strong><small><Trans>{invitation.role === "editor" ? t(i18n)({ message: "Editor", context: "Connect interface" }) : t(i18n)({ message: "Viewer", context: "Connect interface" })} · Expires {i18n.date(new Date(invitation.expires_at), {dateStyle: "short"})}</Trans></small></div><span><Trans>Pending</Trans></span><ConfirmAction error={error} className="mdbase-button is-tertiary is-danger" label={t(i18n)({ message: "Cancel", context: "Connect interface" })} question={t(i18n)({ message: "Cancel this collection invitation?" })} consequence={t(i18n)`This invitation will no longer grant access to the collection.`} confirmLabel={t(i18n)({ message: "Cancel invitation", context: "Connect interface" })} busy={busy.has(`invitation-cancel-${invitation.id}`)} onConfirm={() => mutate(`invitation-cancel-${invitation.id}`, (options) => management.cancelCollectionInvitation(collection.id, invitation.id, options), t(i18n)`Cancelled invitation to ${collection.display_name ?? collection.id}`)} /></div>)}
+    </>}
+  </section>;
+}
+
+function CollectionInvitationForm({ collection, memberCount, sharingAvailable, busy, perform, load, children }: {
+  collection: { id: string; display_name: string | null };
+  memberCount?: number;
+  sharingAvailable: boolean;
+  busy: BusyOperations;
+  perform: PerformOperation;
+  load(): Promise<void>;
+  children: ReactNode;
+}) {
+  useLocaleRevision();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [inviting, setInviting] = useState(false);
+  const [targetMode, setTargetMode] = useState<"email" | "invitee_code">("email");
+  const [target, setTarget] = useState("");
+  const [role, setRole] = useState<"viewer" | "editor">("viewer");
+  const [shareLink, setShareLink] = useState("");
+  const [copied, setCopied] = useState(false);
+
   async function invite(event: FormEvent) {
     event.preventDefault();
     const invitationTarget = target.trim();
@@ -626,12 +664,6 @@ function CollectionSharingPanel({ error, collection, busy, perform, sharingAvail
     await load();
   }
 
-  async function mutate(id: string, action: (options: ManagementRequestOptions) => Promise<void>, receipt: string) {
-    const saved = await perform(id, action, false, undefined, receipt);
-    if (saved) await load();
-    return saved;
-  }
-
   async function copyLink() {
     try {
       await navigator.clipboard.writeText(shareLink);
@@ -641,36 +673,22 @@ function CollectionSharingPanel({ error, collection, busy, perform, sharingAvail
     }
   }
 
-  const activeInvitations = invitations?.filter((invitation) => invitation.state === "pending") ?? [];
-  return <section className="connect-sharing">
+  return <>
     <SectionTitle
       title={t(i18n)({ message: "People & sharing", context: "Connect interface" })}
-      count={members?.length}
-      action={sharingAvailable && <button className="mdbase-button is-tertiary" onClick={() => { setInviting(true); setShareLink(""); }}><Trans><Plus aria-hidden="true" />Invite person</Trans></button>}
+      count={memberCount}
+      action={sharingAvailable && <button ref={trigger} className="mdbase-button is-tertiary" onClick={() => { setInviting(true); setShareLink(""); }}><Trans><Plus aria-hidden="true" />Invite person</Trans></button>}
     />
-    {sharingAvailable && seatLimit && <div className="connect-row"><div><strong><Trans>No member seats left</Trans></strong><small>{seatLimit === "upgrade" ? t(i18n)({ message: "Everyone your plan allows has already joined your collections. People you invite can't join until you upgrade to Plus or remove someone.", context: "Connect interface" }) : t(i18n)({ message: "Everyone your plan allows has already joined your collections. People you invite can't join until you remove someone.", context: "Connect interface" })}</small></div>{seatLimit === "upgrade" && <RouteLink className="mdbase-button is-tertiary" view="account" navigate={navigate}><Trans>Upgrade to Plus</Trans></RouteLink>}</div>}
-    {loadError && <div className="connect-notice error" role="alert"><div>{loadError.conflict ? <p><Trans>Resolve the conflicting changes in the desktop app on the computers holding this collection, then return here to change access.</Trans></p> : loadError.message}</div>{!loadError.conflict && <button className="mdbase-button is-tertiary" onClick={() => void load()}><Trans>Try again</Trans></button>}</div>}
+    {children}
     {sharingAvailable && inviting && <form className="connect-inline-form connect-sharing-form" onSubmit={(event) => void invite(event)}>
       <label><span><Trans>Invite using</Trans></span><Select aria-label={t(i18n)({ message: "Invite using", context: "Connect interface" })} value={targetMode} options={[{ value: "email", label: t(i18n)`Verified email` }, { value: "invitee_code", label: t(i18n)`Sharing code` }]} onChange={(next) => { setTargetMode(next); setTarget(""); }} /></label>
       <label><span>{targetMode === "email" ? t(i18n)({ message: "Email address", context: "Connect interface" }) : t(i18n)({ message: "Sharing code", context: "Connect interface" })}</span><input className="mdbase-field" autoFocus type={targetMode === "email" ? "email" : "text"} maxLength={targetMode === "email" ? 320 : 32} value={target} onChange={(event) => setTarget(event.target.value)} placeholder={targetMode === "email" ? t(i18n)({ message: "person@example.com", context: "Connect interface" }) : "ABCD-EFGH"} /></label>
       <label><span><Trans>Role</Trans></span><Select aria-label={t(i18n)({ message: "Role", context: "Connect interface" })} value={role} options={memberRoles} onChange={setRole} /></label>
       <p>{role === "viewer" ? t(i18n)({ message: "Can read this collection and connect read-only apps or folders." }) : t(i18n)({ message: "Can edit notes, manage types, rename this collection, and connect apps." })}</p>
-      <div><button className="mdbase-button is-tertiary" type="button" onClick={() => setInviting(false)}><Trans>Cancel</Trans></button><button className="connect-primary-action mdbase-button is-primary" disabled={!target.trim() || busy.has(`sharing-invite-${collection.id}`)}>{busy.has(`sharing-invite-${collection.id}`) ? t(i18n)({ message: "Creating…", context: "Connect interface" }) : t(i18n)({ message: "Create invitation", context: "Connect interface" })}</button></div>
+      <div><button className="mdbase-button is-tertiary" type="button" onClick={() => { setInviting(false); trigger.current?.focus(); }}><Trans>Cancel</Trans></button><button className="connect-primary-action mdbase-button is-primary" disabled={!target.trim() || busy.has(`sharing-invite-${collection.id}`)}>{busy.has(`sharing-invite-${collection.id}`) ? t(i18n)({ message: "Creating…", context: "Connect interface" }) : t(i18n)({ message: "Create invitation", context: "Connect interface" })}</button></div>
     </form>}
     {shareLink && <div className="connect-sharing-link" role="status"><div><strong><Trans>Invitation ready</Trans></strong><small><Trans>Send this private link to the invited person. Email invitations require an already registered, verified account. If they have just signed up, create a new invitation.</Trans></small></div><input className="mdbase-field" aria-label={t(i18n)({ message: "Collection invitation link" })} readOnly value={shareLink} onFocus={(event) => event.currentTarget.select()} /><button className="mdbase-button is-tertiary" onClick={() => void copyLink()}>{copied ? t(i18n)({ message: "Copied", context: "Connect interface" }) : t(i18n)({ message: "Copy link", context: "Connect interface" })}</button></div>}
-    {members?.map((member) => <div className="connect-row connect-member-row" key={member.id ?? "owner"}>
-      <div><strong>{member.name}</strong><small>{member.kind === "owner" ? t(i18n)({ message: "Collection owner", context: "Connect interface" }) : member.state === "changing" ? t(i18n)({ message: "Updating access…", context: "Connect interface" }) : member.state === "revoking" ? t(i18n)({ message: "Removing app and folder access…" }) : member.role === "editor" ? t(i18n)({ message: "Can edit notes and manage types" }) : t(i18n)({ message: "Can view and connect read-only apps" })}</small></div>
-      {member.kind === "owner" ? <span><Trans>Owner</Trans></span> : <>
-        <label className="connect-role-select"><span className="mdbase-visually-hidden"><Trans>Role for {literal(member.name)}</Trans></span><Select aria-label={t(i18n)`Role for ${member.name}`} value={member.role as MemberRole} options={memberRoles} disabled={member.state !== "active" || (!sharingAvailable && member.role === "viewer") || busy.has(`member-role-${member.id}`)} onChange={(next) => void mutate(`member-role-${member.id}`, (options) => management.changeCollectionMemberRole(collection.id, member.id!, next, options), t(i18n)`Updated ${member.name} access to ${collection.display_name ?? collection.id}`)} /></label>
-        <ConfirmAction error={error} className="mdbase-button is-tertiary is-danger" label={member.state === "revoking" ? t(i18n)({ message: "Removing…", context: "Connect interface" }) : t(i18n)({ message: "Remove", context: "Connect interface" })} question={collection.display_name ? t(i18n)`Remove ${member.name} from ${collection.display_name}?` : t(i18n)`Remove ${member.name} from the unnamed collection?`} consequence={t(i18n)`Their app and folder access will also be revoked.`} pendingLabel={t(i18n)`Removing access…`} confirmLabel={t(i18n)({ message: "Remove access", context: "Connect interface" })} busy={member.state === "revoking" || busy.has(`member-revoke-${member.id}`)} onConfirm={() => mutate(`member-revoke-${member.id}`, (options) => management.revokeCollectionMember(collection.id, member.id!, options), t(i18n)`Removing ${member.name} from ${collection.display_name ?? collection.id}`)} />
-      </>}
-    </div>)}
-    {loading && <p className="connect-muted" role="status"><Trans>Loading people…</Trans></p>}
-    {activeInvitations.length > 0 && <>
-      <SectionTitle title={t(i18n)({ message: "Pending invitations", context: "Connect interface" })} count={activeInvitations.length} />
-      {activeInvitations.map((invitation) => <div className="connect-row" key={invitation.id}><div><strong>{invitation.submitted_email ?? t(i18n)({ message: "Invitee code", context: "Connect interface" })}</strong><small><Trans>{invitation.role === "editor" ? t(i18n)({ message: "Editor", context: "Connect interface" }) : t(i18n)({ message: "Viewer", context: "Connect interface" })} · Expires {i18n.date(new Date(invitation.expires_at), {dateStyle: "short"})}</Trans></small></div><span><Trans>Pending</Trans></span><ConfirmAction error={error} className="mdbase-button is-tertiary is-danger" label={t(i18n)({ message: "Cancel", context: "Connect interface" })} question={t(i18n)({ message: "Cancel this collection invitation?" })} consequence={t(i18n)`This invitation will no longer grant access to the collection.`} confirmLabel={t(i18n)({ message: "Cancel invitation", context: "Connect interface" })} busy={busy.has(`invitation-cancel-${invitation.id}`)} onConfirm={() => mutate(`invitation-cancel-${invitation.id}`, (options) => management.cancelCollectionInvitation(collection.id, invitation.id, options), t(i18n)`Cancelled invitation to ${collection.display_name ?? collection.id}`)} /></div>)}
-    </>}
-  </section>;
+  </>;
 }
 
 function Storage({ error, collection, data, busy, perform, editorOrigin, onRefresh }: {

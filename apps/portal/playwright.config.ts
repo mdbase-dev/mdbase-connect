@@ -9,7 +9,7 @@ export default defineConfig({
   use: {
     ...devices["Desktop Chrome"], baseURL: `http://127.0.0.1:${port}`, timezoneId: "Australia/Melbourne",
     locale: "en-AU", reducedMotion: "reduce", trace: "retain-on-failure",
-    launchOptions: { args: ["--proxy-server=http://127.0.0.1:9", "--proxy-bypass-list=127.0.0.1;localhost;[::1]"] }
+    launchOptions: { chromiumSandbox: true, args: ["--proxy-server=http://127.0.0.1:9", "--proxy-bypass-list=127.0.0.1;localhost;[::1]"] }
   },
   webServer: { command: "pnpm portal:review", cwd: "../..", url: `http://127.0.0.1:${port}/__review`, reuseExistingServer: false, timeout: 120_000 },
   projects: [
