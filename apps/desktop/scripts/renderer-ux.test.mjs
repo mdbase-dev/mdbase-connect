@@ -1192,12 +1192,13 @@ test("current holds are resolved one by one before sync turns on", async () => {
 
 test("access: pending approvals, new-access notices and revocation reach the daemon", async () => {
   const access = [
-    entry({ grant: "pending", app_id: "planner", app_name: "Planner", state: "pending_approval" }),
-    entry({ grant: "new", acknowledged: false }),
+    entry({ grant: "pending", app_id: "planner", app_name: "Planner", state: "pending_approval", first_seen_ms: Date.UTC(2026, 0, 1) }),
+    entry({ grant: "new", acknowledged: false, first_seen_ms: Date.UTC(2026, 0, 2, 0, 1) }),
     entry({ grant: "log", collection: "c-private", app_name: "Journal", state: "pending_approval", source: "log", terms_unavailable: true })
   ];
   const { page, errors, calls } = await desktop({ collections: [collection(), collection({ id: "c-private", name: "Diary", mode: "synced_e2e" })], access });
   try {
+    await page.clock.setFixedTime(new Date(Date.UTC(2026, 0, 2)));
     assert.equal(await nav(page, "Apps").innerText(), "Apps\n3");
     await nav(page, "Apps").click();
     const journal = page.locator(".approval-prompt").filter({ hasText: "Journal wants to use Diary" });
@@ -1205,9 +1206,13 @@ test("access: pending approvals, new-access notices and revocation reach the dae
     assert.equal(await journal.getByRole("button", { name: "Approve…" }).isDisabled(), true);
     const planner = page.locator(".approval-prompt").filter({ hasText: "Planner wants to use Notes" });
     await planner.getByText("If you approve, Planner will be able to read records and create and edit records in Notes", { exact: false }).waitFor();
-    await planner.getByRole("button", { name: "Approve…" }).click();
+    await planner.getByText("Asked yesterday", { exact: true }).waitFor();
+    const approve = planner.getByRole("button", { name: "Approve…" });
+    await approve.focus();
+    await page.keyboard.press("Enter");
     assert.deepEqual(await calls("approveAccess"), [["pending"]]);
     const reader = page.locator(".application-grant-group").filter({ hasText: "Reader" });
+    await reader.getByText("Connected in 1 minute", { exact: true }).waitFor();
     await reader.getByText("Can read records and create and edit records", { exact: true }).waitFor();
     await reader.getByText("Notes", { exact: true }).waitFor();
     await reader.getByRole("button", { name: "Mark as seen" }).click();

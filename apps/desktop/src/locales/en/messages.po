@@ -383,7 +383,7 @@ msgstr "Archive/Recordings"
 msgid "Ask before new apps connect"
 msgstr "Ask before new apps connect"
 
-#. placeholder {0}: relativeTime(new Date(entry.first_seen_ms).toISOString())
+#. placeholder {0}: relativeTime(entry.first_seen_ms)
 #: src/renderer/access-view.tsx
 msgid "Asked {0}"
 msgstr "Asked {0}"
@@ -597,7 +597,7 @@ msgctxt "Local connection status"
 msgid "Connected"
 msgstr "Connected"
 
-#. placeholder {0}: relativeTime(new Date(entry.first_seen_ms).toISOString())
+#. placeholder {0}: relativeTime(entry.first_seen_ms)
 #. placeholder {1}: entry.legacy_only ? t(i18n)({ message: " · older app version", context: "Connect interface" }) : ""
 #: src/renderer/access-view.tsx
 msgid "Connected {0}{1}"

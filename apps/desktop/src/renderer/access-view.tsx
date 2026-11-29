@@ -36,7 +36,7 @@ function AppRequest({ entry, names, capabilityPhrase, busy, onAct, onNotice }: {
     check={unknown ? null : entry.fingerprint
       ? <><span><Trans>App key</Trans></span> <code>{groupedFingerprint(entry.fingerprint)}</code> <span>{t(i18n)`Check that ${entry.app_name} shows the same key.`}</span></>
       : <span>{t(i18n)`mdbase shows the app's key when you approve. Check that ${entry.app_name} shows the same key.`}</span>}
-    note={t(i18n)`Asked ${relativeTime(new Date(entry.first_seen_ms).toISOString())}`}
+    note={t(i18n)`Asked ${relativeTime(entry.first_seen_ms)}`}
     approveLabel={t(i18n)({ message: "Approve…", context: "Connect interface" })}
     approveDisabled={unknown}
     busy={busy}
@@ -96,7 +96,7 @@ export function AccessView({ groups, names, busy, requireApproval, movedWaiting 
                     <div className="grant-identity">
                       <h3>{scope(entry, names)}</h3>
                       <small>{t(i18n)`Can ${capabilityPhrase(entry.capabilities)}`}</small>
-                      <small><Trans>Connected {relativeTime(new Date(entry.first_seen_ms).toISOString())}{entry.legacy_only ? t(i18n)({ message: " · older app version", context: "Connect interface" }) : ""}</Trans></small>
+                      <small><Trans>Connected {relativeTime(entry.first_seen_ms)}{entry.legacy_only ? t(i18n)({ message: " · older app version", context: "Connect interface" }) : ""}</Trans></small>
                     </div>
                     <div className="decision-actions">
                       {!entry.acknowledged && <button className="mdbase-button" disabled={busy} onClick={() => void onAct(() => window.mdbaseConnect.acknowledgeAccess(entry.grant))}><Trans>Mark as seen</Trans></button>}
