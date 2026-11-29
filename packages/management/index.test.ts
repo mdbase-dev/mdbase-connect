@@ -350,3 +350,60 @@ describe("ConnectManagementClient", () => {
     );
   });
 });
+
+describe("management transport boundaries", () => {
+  it("round-trips seeded grant batches with first-seen ordering and one dispatch", async () => {
+    const grantIds = ["alpha", "team/blue", "grant?name#1", "café", "two words"];
+    const client = new ConnectManagementClient("https://connect.example/ignored?query=ignored");
+    let seed = 0xa193;
+    for (let round = 0; round < 32; round++) {
+      const input = Array.from({ length: round + 1 }, () => {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        return grantIds[(seed >>> 16) % grantIds.length];
+      });
+      const unique = input.filter((id, index) => input.indexOf(id) === index);
+      const results = unique.map((grant_id, index) => ({
+        grant_id,
+        status: (round + index) % 4 === 0 ? "conflict" : "revoking"
+      }));
+      const fetch = vi.fn(async (url: URL, init: RequestInit) => {
+        expect(url.href).toBe("https://connect.example/v1/grants/revoke-batch");
+        expect(init).toMatchObject({ method: "POST", credentials: "include" });
+        expect(JSON.parse(String(init.body))).toEqual({ grant_ids: unique });
+        return Response.json({ ok: true, results });
+      });
+      vi.stubGlobal("fetch", fetch);
+
+      const operation = client.revokeApplication(input, { timeoutMs: null });
+      if (results.some(({ status }) => status === "conflict")) {
+        await expect(operation, `round ${round}`).rejects.toMatchObject({
+          code: "partial_failure",
+          status: 200,
+          details: { results }
+        });
+      } else {
+        await expect(operation, `round ${round}`).resolves.toEqual({ ok: true, results });
+      }
+      expect(fetch, `round ${round}`).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it.each([
+    { status: 200, body: " \t\n", code: "invalid_response" },
+    { status: 200, body: '{"ok":', code: "invalid_response" },
+    { status: 403, body: "<html>Unavailable</html>", code: "invalid_response" },
+    { status: 403, body: '{"error":{"message":7,"code":false}}', code: "http_error" },
+    { status: 409, body: null, code: "http_error" },
+    { status: 204, body: null, code: null }
+  ])("classifies the response body for HTTP $status as $code", async ({ status, body, code }) => {
+    const fetch = vi.fn(async () => new Response(body, { status }));
+    vi.stubGlobal("fetch", fetch);
+    const operation = new ConnectManagementClient("https://connect.example").revokeGrant("grant-1");
+    if (code === null) {
+      await expect(operation).resolves.toEqual({});
+    } else {
+      await expect(operation).rejects.toMatchObject({ status, code });
+    }
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+});
