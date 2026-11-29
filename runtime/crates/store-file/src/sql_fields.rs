@@ -472,34 +472,31 @@ pub(crate) fn maintenance<I: IndexStorage>(
         }),
         &mut out,
     );
-    // Fields of the same kind share their spec and temporal interpretation.
-    // Reuse the path just written to st_qrecord. Bind the UUIDs together
-    // and one variable-length sort key for each record.
+    // Bind the common declaration once. The row already carries the exact
+    // path inserted into st_qrecord, so this needs no lookup per field.
     let mut by_field = BTreeMap::new();
     for row in &update.rows {
         for value in &row.fields {
             by_field
                 .entry((&value.field, value.atom.kind, value.temporal_hint))
                 .or_insert_with(Vec::new)
-                .push((row.id, &value.atom.key));
+                .push((&row.id, &value.atom.key, &row.path));
         }
     }
     for ((field, kind, hint), rows) in by_field {
-        for chunk in rows.chunks(MAX_BINDINGS - 5) {
+        for chunk in rows.chunks((MAX_BINDINGS - 4) / 3) {
             let mut params = vec![
                 SqlValue::Integer(i64::from(field.source)),
                 blob(&field.path_key),
                 SqlValue::Integer(i64::from(kind)),
                 SqlValue::Integer(i64::from(hint)),
-                SqlValue::Blob(chunk.iter().flat_map(|(id, _)| id.0).collect()),
             ];
-            params.extend(chunk.iter().map(|(_, key)| blob(key)));
-            let values = (0..chunk.len())
-                .map(|i| format!("({},?{})", 16 * i + 1, i + 6))
-                .collect::<Vec<_>>()
-                .join(",");
+            for (id, key, path) in chunk {
+                params.extend([blob(&id.0), blob(key), blob(path.as_bytes())]);
+            }
+            let tuples = vec!["(?1,?2,?3,?4,?,?,?)"; chunk.len()].join(",");
             out.push(Stmt::new(format!(
-                "INSERT OR FAIL INTO st_field(id,source,field,kind,sort,hint,path) SELECT q.id,?1,?2,?3,column2,?4,q.path FROM (VALUES {values}) JOIN st_qrecord q ON q.id=substr(?5,column1,16)"
+                "INSERT OR FAIL INTO st_field(source,field,kind,hint,id,sort,path) VALUES{tuples}"
             ), params));
         }
     }

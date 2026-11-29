@@ -74,6 +74,8 @@ describe("app SQLite namespaces and fences", () => {
     const candidate = SqliteIndex.open(sqlite3, db, { synchronous: "FULL" });
     expect(db.selectValue("PRAGMA synchronous")).toBe(2);
     expect(db.selectValue("PRAGMA page_size")).toBe(32768);
+    expect(db.selectValue("PRAGMA cache_size")).toBe(-32768);
+    expect(db.selectValue("PRAGMA wal_autocheckpoint")).toBe(4096);
     expect(candidate.info.durability).toBe("Disposable");
     candidate.close();
     const other = new sqlite3.oo1.DB(":memory:");
