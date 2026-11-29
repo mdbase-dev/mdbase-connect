@@ -242,11 +242,22 @@ export function changesOutput(result: ChangesResult, limit: number): Json {
 }
 
 export function validationOutput(results: RecordValidation[]): Json {
-  const issues = results.flatMap((record) => record.issues.map((issue) => ({
-    path: record.path, code: issue.code, severity: issue.severity, message: issue.message,
-    ...(issue.location ? { location: issue.location } : {}), ...(issue.typeName ? { type: issue.typeName } : {})
-  })));
-  return { valid: !issues.some((issue) => issue.severity === "error"), records_checked: results.length, issues };
+  const issues: Json[] = [];
+  let valid = true;
+  for (const { path, issues: diagnostics } of results) {
+    for (const { code, severity, message, location, typeName } of diagnostics) {
+      if (location && typeName) {
+        issues.push({ path, code, severity, message, location, type: typeName });
+      } else {
+        const entry: Json = { path, code, severity, message };
+        if (location) entry.location = location;
+        if (typeName) entry.type = typeName;
+        issues.push(entry);
+      }
+      if (severity === "error") valid = false;
+    }
+  }
+  return { valid, records_checked: results.length, issues };
 }
 
 export function typeDocument(name: string, resource: ResourceView): Json {
