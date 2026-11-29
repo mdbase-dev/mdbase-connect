@@ -116,6 +116,41 @@ pub(super) fn display_code(code: &str) -> String {
     }
 }
 
+fn approval_status(c: &CollectionStatus) -> Option<String> {
+    if let Some(code) = &c.approval_code {
+        return Some(format!(
+            "Check this code matches on your other computer: {}",
+            display_code(code)
+        ));
+    }
+    (c.mode == SyncMode::SyncedE2e
+        && c.state == crate::control::CollectionState::Opening
+        && c.sync.as_ref()?.last_error.as_deref() == Some("waiting_for_key"))
+    .then(|| "Waiting for a verification code. Keep both computers open and run mdbase status again shortly.".into())
+}
+
+#[test]
+fn joining_status_guides_comparison_across_code_renewal() {
+    let mut c: CollectionStatus = serde_json::from_value(json!({
+        "id":"c", "name":"Private", "root":"/tmp/private", "mode":"synced_e2e",
+        "origin":"joined", "log":"hosted", "state":"opening",
+        "sync":{"confirmed_through":1,"head_known":1,"pending":0,"holds":0,
+                "unresolved":0,"connection":"online","last_error":"waiting_for_key"}
+    }))
+    .unwrap();
+    for code in [Some("012345"), None, Some("654321")] {
+        c.approval_code = code.map(str::to_owned);
+        let message = approval_status(&c).unwrap();
+        match code {
+            Some(code) => assert!(message.ends_with(&display_code(code))),
+            None => assert!(message.contains("run mdbase status again shortly")),
+        }
+    }
+    c.approval_code = None;
+    c.sync.as_mut().unwrap().last_error = None;
+    assert_eq!(approval_status(&c), None);
+}
+
 pub(super) fn print_collection(c: &CollectionStatus) {
     let mode = match c.mode {
         SyncMode::Local => "local only",
@@ -133,11 +168,8 @@ pub(super) fn print_collection(c: &CollectionStatus) {
         .unwrap_or_default();
     println!("  {}  {}", c.id, c.name);
     println!("      {}  [{mode}]  {state}{reason}", c.root.display());
-    if let Some(code) = &c.approval_code {
-        println!(
-            "      Check this code matches on your other computer: {}",
-            display_code(code)
-        );
+    if let Some(message) = approval_status(c) {
+        println!("      {message}");
     }
     if let Some(s) = &c.sync {
         println!(
