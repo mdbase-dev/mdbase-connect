@@ -1,7 +1,7 @@
 // Golden mapping of every legacy query_records input onto the mdbase-next query.
 import { describe, expect, it } from "vitest";
-import type { RecordView } from "@mdbase-dev/sdk/thin-client";
-import { changesInput, changesOutput, contractQueryOutput, implementationDigests, nextQueryPlan, queryOutput, recordDocument } from "./next-mapping.js";
+import type { DescribeResult, RecordView } from "@mdbase-dev/sdk/thin-client";
+import { changesInput, changesOutput, collectionDescription, contractQueryOutput, implementationDigests, nextQueryPlan, queryOutput, recordDocument } from "./next-mapping.js";
 
 const effective = { effective: true, body: false };
 
@@ -144,5 +144,66 @@ describe("list_changes mapping", () => {
       ],
       cursor: "9:6", has_more: true, reset: false
     });
+  });
+});
+
+describe("describe_collection output", () => {
+  const context = { collectionId: "📚", displayName: "Bibliothèque", operations: ["describe"], changeCursor: "fin" };
+  const empty: DescribeResult = { types: [], contracts: [], issues: [], settings: null, inclusion: { include: [] }, specVersion: "0.2" };
+  const header = {
+    authority_capabilities: ["query-metadata-v1", "query-record-revisions-v1"], protocol_version: 1,
+    collection_id: "📚", display_name: "Bibliothèque", spec_version: "0.2", operations: ["describe"], change_cursor: "fin",
+  };
+
+  it("keeps the empty description and omits absent configuration", () => {
+    expect(collectionDescription(context, empty)).toStrictEqual({ ...header, types: [], contracts: [] });
+  });
+
+  it("preserves declaration order, version matches, optional fields and pretty-printed tool text", () => {
+    const contract = (id: string, version: string) => ({
+      id, version, path: "contracts/著作.md", contractType: "data", digest: "d", implementedBy: [],
+    });
+    const c1 = contract("作品/a", "b/c");
+    const c2 = contract("作品/a/b", "c");
+    const c3 = contract("作品/a", "v2");
+    const impl = (c: typeof c1, title: string, digest?: string) => ({
+      contract: c.id, version: c.version, fields: { title }, digest,
+    });
+    const one = { name: "préface", path: "_types/é.md", implements: [impl(c3, "x"), impl(c1, "a", "dé"), impl(c1, "b", "")] };
+    const two = { name: "本", path: "_types/本.md", version: 0, revision: "", definition: null, schema: null,
+      implements: [impl(c2, "作品"), impl(c1, "c"), impl(contract("missing", "1"), "x")] };
+    const actual = collectionDescription(context, {
+      ...empty, settings: false, types: [one, two], contracts: [c2, c1, { ...c3, schemas: { record_schema: null } }, c1, contract("unused", "1")],
+    });
+    const a = { type_name: one.name, type_version: 1, type_path: one.path };
+    const b = { type_name: two.name, type_version: 0, type_path: two.path };
+    const first = [{ ...a, digest: "dé", fields: { title: "a" } }, { ...a, fields: { title: "b" } }, { ...b, fields: { title: "c" } }];
+    const expected = {
+      ...header, types: [
+        { name: one.name, path: one.path, schema: {}, extensions: {} },
+        { name: two.name, path: two.path, version: 0, revision: "", definition: null, schema: null, extensions: {} },
+      ], contracts: [
+        { contract_type: "data", id: c2.id, version: c2.version, digest: "d", schema: {}, implementations: [{ ...b, fields: { title: "作品" } }] },
+        { contract_type: "data", id: c1.id, version: c1.version, digest: "d", schema: {}, implementations: first },
+        { contract_type: "data", id: c3.id, version: c3.version, digest: "d", schema: null, implementations: [{ ...a, fields: { title: "x" } }] },
+        { contract_type: "data", id: c1.id, version: c1.version, digest: "d", schema: {}, implementations: first },
+        { contract_type: "data", id: "unused", version: "1", digest: "d", schema: {}, implementations: [] },
+      ], configuration: false,
+    };
+    expect(actual).toStrictEqual(expected);
+    expect(JSON.stringify(actual, null, 2)).toBe(JSON.stringify(expected, null, 2));
+  });
+
+  it("retains every matching type in a large description", () => {
+    const types = Array.from({ length: 10_000 }, (_, i) => ({
+      name: String(i), path: `_types/${i}.md`, implements: [{ contract: "c", version: "1", fields: {} }],
+    }));
+    const actual = collectionDescription(context, {
+      ...empty, types, contracts: [{ id: "c", version: "1", path: "c.md", digest: "d", contractType: "data", implementedBy: [] }],
+    });
+    expect(actual.contracts).toStrictEqual([{
+      contract_type: "data", id: "c", version: "1", digest: "d", schema: {},
+      implementations: types.map(({ name, path }) => ({ type_name: name, type_version: 1, type_path: path, fields: {} })),
+    }]);
   });
 });
