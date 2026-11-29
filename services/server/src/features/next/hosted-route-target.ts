@@ -50,10 +50,7 @@ export async function hostedRouteTarget(db: DatabaseQueryable, tokenDigest: stri
             device.device_id::text AS hosted_device, device.noise_pk AS hosted_noise_pk
      FROM grants g
      JOIN users caller ON caller.id = g.user_id AND caller.suspended_at IS NULL
-     LEFT JOIN collections col ON col.id = g.collection_id
-     LEFT JOIN connectors connector ON connector.id = col.connector_id
-     LEFT JOIN hosted_collections hc ON hc.id = g.hosted_collection_id
-     JOIN next_collections parent ON parent.collection_id::text = COALESCE(col.local_id::text, hc.id::text, g.next_collection_id::text)
+     JOIN next_collections parent ON parent.collection_id = $2
      JOIN users owner ON owner.id = parent.owner_user_id AND owner.suspended_at IS NULL
      LEFT JOIN next_grant_bindings binding ON binding.grant_id = g.id AND binding.collection_id = parent.collection_id
      LEFT JOIN next_service_devices device ON device.collection_id = parent.collection_id AND device.kind = 'hosted'
@@ -72,11 +69,15 @@ export async function hostedRouteTarget(db: DatabaseQueryable, tokenDigest: stri
      WHERE g.id = (SELECT tok.grant_id FROM access_tokens tok
                    WHERE tok.token_hash = $1 AND tok.expires_at > now() AND tok.revoked_at IS NULL)
        AND g.revoked_at IS NULL AND g.activated_at IS NOT NULL
-       AND parent.collection_id = $2 AND parent.runtime = 'next' AND parent.sync = 'cloud_copy' AND parent.left_sync_at IS NULL
-       AND (g.collection_id IS NULL OR (col.enabled = true AND col.present = true AND col.authority_state = 'active' AND connector.revoked_at IS NULL))
-       AND (g.hosted_collection_id IS NULL OR (hc.authority_state = 'active' AND hc.quarantined_at IS NULL))
-       -- A native grant is served here only when it was approved for a cloud copy.
-       AND (g.next_collection_id IS NULL OR g.next_collection_sync = 'cloud_copy')
+       AND parent.runtime = 'next' AND parent.sync = 'cloud_copy' AND parent.left_sync_at IS NULL
+       AND (
+         (g.next_collection_id = parent.collection_id AND g.next_collection_sync = 'cloud_copy')
+         OR EXISTS (SELECT 1 FROM collections col LEFT JOIN connectors connector ON connector.id = col.connector_id
+                    WHERE col.id = g.collection_id AND col.local_id = parent.collection_id
+                      AND col.enabled AND col.present AND col.authority_state = 'active' AND connector.revoked_at IS NULL)
+         OR EXISTS (SELECT 1 FROM hosted_collections hc WHERE hc.id = g.hosted_collection_id AND hc.id = parent.collection_id
+                      AND hc.authority_state = 'active' AND hc.quarantined_at IS NULL)
+       )
        AND ((g.user_id = parent.owner_user_id AND g.membership_id IS NULL AND g.membership_policy_id IS NULL AND g.membership_policy_revision IS NULL)
          OR EXISTS (
            SELECT 1 FROM collection_memberships membership
