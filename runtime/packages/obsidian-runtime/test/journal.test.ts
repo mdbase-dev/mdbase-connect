@@ -220,3 +220,33 @@ describe("vault copy edge cases (from the desktop e2e)", () => {
     s.close();
   });
 });
+
+it("recovers an append queued behind compaction without reviving the compacted delete", async () => {
+  const vault = new MemVault();
+  const idb = freshIdb();
+  const original = await open(vault, idb);
+  const survivor = set("keep.md", 2, "kept");
+  const after = set("new.md", 4, "after compaction");
+  try {
+    await original.j.load();
+    await original.j.append([set("removed.md", 1, "old"), survivor]);
+    const deletion = original.j.append([del("removed.md", 3)]);
+    const compacted = original.j.compact([survivor]);
+    const appended = original.j.append([after]);
+    await Promise.all([deletion, compacted, appended]);
+  } finally {
+    original.close();
+  }
+
+  // Recover each copy independently so a healthy peer cannot mask a lost write.
+  const recoveredIdb = await IdbJournalCopy.open(NS, idb);
+  try {
+    const recoveredVault = new VaultJournalCopy(vault, DIR, NS);
+    for (const copy of [recoveredIdb, recoveredVault]) {
+      const recovered = new DualJournal([copy]);
+      expect(await recovered.load()).toEqual([survivor, after]);
+    }
+  } finally {
+    recoveredIdb.close();
+  }
+});
