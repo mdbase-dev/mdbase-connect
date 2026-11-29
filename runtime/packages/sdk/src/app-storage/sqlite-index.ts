@@ -43,6 +43,10 @@ export interface StmtResult {
   readonly lastInsertRowid: bigint;
 }
 
+// The encoder can allocate once for this exact result. It still validates the
+// envelope independently, including output from an observing or test host.
+export const resultByteLengths = new WeakMap<StmtResult[], number>();
+
 /** Optional app binary transport result envelope; enforced during row iteration. */
 export interface IndexResultLimits {
   readonly maxBytes: number;
@@ -88,6 +92,8 @@ const SQLITE_FLOAT = 2;
 const SQLITE_TEXT = 3;
 const SQLITE_BLOB = 4;
 const SQLITE_NULL = 5;
+const SQLITE_ROW = 100;
+const SQLITE_DONE = 101;
 
 /** Map an exception from sqlite-wasm (or OPFS) to an `IndexError`. */
 export function classifyError(e: unknown, stmt: number | null = null): IndexError {
@@ -133,15 +139,17 @@ export class SqliteIndex {
       const synchronous = opts.synchronous ?? "NORMAL";
       if (synchronous !== "NORMAL" && synchronous !== "FULL") throw new IndexError("Other", "unsupported synchronous profile");
       if (opts.pragmas !== false) {
-        db.exec("PRAGMA page_size=32768");
+        db.exec(synchronous === "FULL" ? "PRAGMA page_size=65536" : "PRAGMA page_size=32768");
         db.exec("PRAGMA locking_mode=EXCLUSIVE");
         db.exec("PRAGMA journal_mode=WAL");
         db.exec(`PRAGMA synchronous=${synchronous}`);
         if (synchronous === "FULL") {
-          // Bound the app's pager cache target to 32 MiB. A bulk index
-          // rebuild can commit its WAL without immediately copying the same
-          // pages into the database file at the default 1,000-frame threshold.
-          db.exec("PRAGMA cache_size=-32768; PRAGMA wal_autocheckpoint=4096");
+          // SQLite keeps the stored page size on reopen. Preserve the previous
+          // checkpoint interval for older databases and the 128 MiB target for
+          // fresh 64 KiB pages. Negative cache_size is a target in KiB.
+          db.exec("PRAGMA cache_size=-65536");
+          const frames = db.selectValue("PRAGMA page_size") === 65536 ? 2048 : 4096;
+          db.exec(`PRAGMA wal_autocheckpoint=${frames}`);
         }
       }
       if (opts.verifyPragmas && (
@@ -333,7 +341,8 @@ export class SqliteIndex {
       const s = batch.stmts[i]!;
       try {
         const st = this.prepare(s.sql);
-        // reset(true) releases SQLITE_STATIC references before freeing either buffer.
+        const pointer = st.pointer;
+        // Clear SQLITE_STATIC references before releasing either binding buffer.
         let buffer = 0;
         try {
           if (packet) {
@@ -343,14 +352,14 @@ export class SqliteIndex {
             buffer = this.statementBuffer(params);
             this.bind(st, params, buffer);
           }
-          const pointer = st.pointer;
-          const columns = st.columnCount as number;
+          const columns = raw.sqlite3_column_count(pointer) as number;
           if (limits && (!Number.isSafeInteger(columns) || columns < 0 || columns > limits.maxColumns)) {
             throw new IndexError("Full", "index reply column budget exceeded");
           }
           addBytes(24);
           const values: SqlValue[] = [];
-          while (st.step()) {
+          let rc: number;
+          while ((rc = raw.sqlite3_step(pointer)) === SQLITE_ROW) {
             if (limits && ++rows > limits.maxRows) throw new IndexError("Full", "index reply row budget exceeded");
             for (let c = 0; c < columns; c++) {
               if (limits && ++valueCount > limits.maxValues) throw new IndexError("Full", "index reply value budget exceeded");
@@ -358,6 +367,7 @@ export class SqliteIndex {
               values.push(this.column(pointer, c, tag, addBytes));
             }
           }
+          if (rc !== SQLITE_DONE) this.db.checkRc(rc);
           out.push({
             columns,
             values,
@@ -366,7 +376,9 @@ export class SqliteIndex {
           });
         } finally {
           try {
-            st.reset(true);
+            const clear = raw.sqlite3_clear_bindings(pointer);
+            const reset = raw.sqlite3_reset(pointer);
+            if (clear || reset) this.db.checkRc(clear || reset);
           } finally {
             if (buffer) this.sqlite3.wasm.dealloc(buffer);
           }
@@ -394,6 +406,7 @@ export class SqliteIndex {
         throw classifyError(e);
       }
     }
+    if (limits) resultByteLengths.set(out, bytes);
     return out;
   }
 

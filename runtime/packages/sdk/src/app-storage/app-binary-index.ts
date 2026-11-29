@@ -4,7 +4,7 @@
  * Rust keeps ownership of request memory and takes ownership of allocated replies.
  * Every error fences the index; a reply error does not certify rollback. */
 import type { AppSqliteIndex } from "./app-sqlite-index.js";
-import { IndexError, validatedPackets, type Batch, type IndexResultLimits, type Stmt, type SqlValue, type StmtResult } from "./sqlite-index.js";
+import { IndexError, resultByteLengths, validatedPackets, type Batch, type IndexResultLimits, type Stmt, type SqlValue, type StmtResult } from "./sqlite-index.js";
 
 const MAGIC = Uint8Array.of(0x4d, 0x44, 0x42, 0x49, 0x44, 0x58, 0, 1);
 export const APP_INDEX_LIMITS = Object.freeze({
@@ -129,11 +129,17 @@ function request(bytes: Uint8Array): Batch {
 }
 
 class Writer {
-  private bytes = new Uint8Array(128);
-  private view = new DataView(this.bytes.buffer);
+  private bytes: Uint8Array;
+  private view: DataView;
   private length = 0;
   private values = 0;
-  constructor(op: number) { this.put(MAGIC); this.byte(op); }
+  constructor(op: number, size = 128) {
+    if (size > APP_INDEX_LIMITS.maxBytes) throw full();
+    this.bytes = new Uint8Array(size);
+    this.view = new DataView(this.bytes.buffer);
+    this.put(MAGIC);
+    this.byte(op);
+  }
   private reserve(size: number): number {
     const start = this.length;
     const end = start + size;
@@ -166,7 +172,11 @@ class Writer {
     const at = this.reserve(8);
     if (signed) this.view.setBigInt64(at, n, true); else this.view.setBigUint64(at, n, true);
   }
-  data(b: Uint8Array): void { this.u32(b.length); this.put(b); }
+  data(b: Uint8Array): void {
+    const at = this.reserve(4 + b.length);
+    this.view.setUint32(at, b.length, true);
+    this.bytes.set(b, at + 4);
+  }
   value(v: SqlValue): void {
     if (++this.values > APP_INDEX_LIMITS.maxValues) throw full();
     switch (v.kind) {
@@ -191,7 +201,8 @@ class Writer {
 
 function results(out: StmtResult[], expected: number): Uint8Array {
   if (!Array.isArray(out) || out.length !== expected) throw invalid();
-  const w = new Writer(2);
+  // SQLite has already charged these bytes while stepping each result row.
+  const w = new Writer(2, resultByteLengths.get(out));
   w.u32(out.length);
   let rows = 0;
   for (const r of out) {
