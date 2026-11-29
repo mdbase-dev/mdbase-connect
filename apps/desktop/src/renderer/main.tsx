@@ -10,7 +10,7 @@ import "@mdbase-dev/ui/palette.css";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
-import { CommandPalette, type Command } from "@mdbase-dev/ui/command-palette";
+import { CommandPalette, matchingCommands, type Command } from "@mdbase-dev/ui/command-palette";
 import { Dialog } from "@mdbase-dev/ui/dialog";
 import { signalMdbaseMark } from "@mdbase-dev/ui/mark-activity";
 import { ConfirmAction } from "@mdbase/connect-ui/confirm-action";
@@ -203,9 +203,10 @@ function App() {
     });
   }
 
-  const names = useMemo(() => Object.fromEntries(collections.map((c) => [c.id, c.name])), [collections]);
   const groups = useMemo(() => groupAccess(access), [access]);
   const pendingApps = useMemo(() => [...new Set(groups.pending.map(entry => entry.app_name))], [groups]);
+  const showCollectionNames = route === "access" || devices.length > 0 || groups.pending.length > 0;
+  const names = useMemo(() => showCollectionNames ? Object.fromEntries(collections.map((c) => [c.id, c.name])) : {}, [collections, showCollectionNames]);
   const connection = presentConnection(status && { account: status, collections }, checked);
   const copy = routeCopy[route];
   const selectRoute = (next: Route) => {
@@ -222,19 +223,30 @@ function App() {
     prompt?.scrollIntoView({ block: "nearest" });
   };
 
-  const unnamedDevice = t(i18n)`Another device`;
   const paletteContext = useRef<string | null>(null);
-  const commands: Command[] = [
-    ...groups.pending.map(entry => ({ id: `approval:${entry.grant}`, label: t(i18n)`Review ${entry.app_name}`, detail: names[entry.collection] ?? entry.collection, group: "approvals", run: () => reviewApproval("access", `approval:${entry.grant}`) })),
-    ...devices.map(device => ({ id: `device:${device.collection}/${device.device}`, label: t(i18n)`Review ${device.name ?? unnamedDevice}`, detail: names[device.collection] ?? device.collection_name ?? device.collection, group: "approvals", run: () => reviewApproval("collections", `device:${device.collection}/${device.device}`) })),
+  const builtInCommands: Command[] = [
     ...([["overview", t(i18n)({ message: "Home", context: "Connect interface" })], ["collections", t(i18n)({ message: "Collections", context: "Connect interface" })], ["access", t(i18n)({ message: "Apps", context: "Connect interface" })], ["activity", t(i18n)({ message: "Activity", context: "Connect interface" })], ["settings", t(i18n)({ message: "Settings", context: "Connect interface" })]] as const)
       .map(([id, label]) => ({ id, label: t(i18n)`Go to ${label}`, shortcut: id === "access" ? navigationShortcuts.applications : id === "overview" ? navigationShortcuts.home : navigationShortcuts[id], group: "commands", run: () => selectRoute(id) })),
     { id: "add", label: t(i18n)({ message: "Add existing folder" }), group: "commands", run: addExisting },
     { id: "create", label: t(i18n)({ message: "Create collection" }), shortcut: "c", group: "commands", run: openCreate },
-    { id: "shortcuts", label: t(i18n)`Keyboard shortcuts`, shortcut: "?", group: "commands", run: () => keyboard.showHelp() },
-    ...collections.map((collection) => ({ id: `collection:${collection.id}`, label: collection.name, detail: collection.root, group: "collections", context: paletteContext.current === `collection:${collection.id}` ? collection.name : undefined, run: () => { void act(() => window.mdbaseConnect.openCollectionFolder(collection.id)); } }))
+    { id: "shortcuts", label: t(i18n)`Keyboard shortcuts`, shortcut: "?", group: "commands", run: () => keyboard.showHelp() }
   ];
-  const keyboard = useConnectKeyboard({ commands, enabled: true, root: ".content", filter: ".collection-filter input", listFocus: "summary", onShow: () => { paletteContext.current = document.activeElement?.closest("[data-command]")?.getAttribute("data-command") ?? null; } });
+  const keyboard = useConnectKeyboard({ commands: builtInCommands, enabled: true, root: ".content", filter: ".collection-filter input", listFocus: "summary", onShow: () => { paletteContext.current = document.activeElement?.closest("[data-command]")?.getAttribute("data-command") ?? null; } });
+  // Build the searchable commands on the first palette query for this render.
+  // Only the built-in commands participate in keyboard shortcuts.
+  let paletteCommands: Command[] | undefined;
+  function getPaletteResults(query: string) {
+    if (!paletteCommands) {
+      const unnamedDevice = t(i18n)`Another device`;
+      paletteCommands = [
+        ...groups.pending.map(entry => ({ id: `approval:${entry.grant}`, label: t(i18n)`Review ${entry.app_name}`, detail: names[entry.collection] ?? entry.collection, group: "approvals", run: () => reviewApproval("access", `approval:${entry.grant}`) })),
+        ...devices.map(device => ({ id: `device:${device.collection}/${device.device}`, label: t(i18n)`Review ${device.name ?? unnamedDevice}`, detail: names[device.collection] ?? device.collection_name ?? device.collection, group: "approvals", run: () => reviewApproval("collections", `device:${device.collection}/${device.device}`) })),
+        ...builtInCommands,
+        ...collections.map((collection) => ({ id: `collection:${collection.id}`, label: collection.name, detail: collection.root, group: "collections", context: paletteContext.current === `collection:${collection.id}` ? collection.name : undefined, run: () => { void act(() => window.mdbaseConnect.openCollectionFolder(collection.id)); } }))
+      ];
+    }
+    return matchingCommands(paletteCommands, query, ["approvals", "commands"]);
+  }
 
   return (
     <div className={`shell product-shell ${navigationOpen ? "navigation-open" : ""}`}>
@@ -249,8 +261,8 @@ function App() {
         onSelect={selectRoute}
         onSearch={keyboard.show}
       />
-      <CommandPalette open={keyboard.open} commands={commands} onClose={keyboard.close} returnFocusRef={keyboard.invoker} showAll={["approvals", "commands"]} groupLabel={(group) => group === "collections" ? t(i18n)({ message: "Collections", context: "Connect interface" }) : group === "approvals" ? t(i18n)`Waiting for your approval` : t(i18n)({ message: "Commands", context: "Connect interface" })} label={t(i18n)({ message: "Commands", context: "Connect interface" })} placeholder={t(i18n)({ message: "Search", context: "Connect interface" })} />
-      <KeyboardShortcuts keyboard={keyboard} commands={commands} />
+      <CommandPalette open={keyboard.open} commands={builtInCommands} getResults={getPaletteResults} onClose={keyboard.close} returnFocusRef={keyboard.invoker} groupLabel={(group) => group === "collections" ? t(i18n)({ message: "Collections", context: "Connect interface" }) : group === "approvals" ? t(i18n)`Waiting for your approval` : t(i18n)({ message: "Commands", context: "Connect interface" })} label={t(i18n)({ message: "Commands", context: "Connect interface" })} placeholder={t(i18n)({ message: "Search", context: "Connect interface" })} />
+      <KeyboardShortcuts keyboard={keyboard} commands={builtInCommands} />
       <button className="product-sidebar-backdrop" aria-label={t(i18n)({ message: "Close navigation", context: "Connect interface" })} onClick={() => setNavigationOpen(false)} />
       <div className="product-canvas desktop-canvas">
         <MobileProductBar open={navigationOpen} signingIn={cloud?.configured === false} onOpen={() => setNavigationOpen(true)} />

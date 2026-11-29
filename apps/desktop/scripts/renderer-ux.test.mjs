@@ -687,6 +687,37 @@ for (const theme of ["light", "dark"]) {
   });
 }
 
+test("collection filters and the open command palette follow daemon renames", async () => {
+  const { page, errors, calls } = await desktop({
+    collections: Array.from({ length: 12 }, (_, index) =>
+      collection({ id: `c-${index}`, name: `Notes ${index}`, root: `/disposable/notes-${index}` }))
+  });
+  try {
+    await nav(page, "Collections").click();
+    const filter = page.getByRole("searchbox", { name: "Filter collections" });
+    await filter.fill("/disposable/notes-8");
+    const card = page.locator(".collection-card");
+    await card.getByRole("heading", { name: "Notes 8", exact: true }).waitFor();
+    await page.evaluate(() => { window.fixture.collections[8].root = "/disposable/relocated"; });
+    await page.clock.runFor(5_000);
+    await page.getByText("No collections match your filter.", { exact: true }).waitFor();
+    await filter.fill("/DISPOSABLE/RELOCATED");
+    await card.getByRole("heading", { name: "Notes 8", exact: true }).waitFor();
+
+    await page.keyboard.press("Control+k");
+    const palette = page.getByRole("dialog", { name: "Commands", exact: true });
+    const query = palette.getByRole("combobox");
+    await query.fill("relocated");
+    await palette.getByRole("option").filter({ hasText: "Notes 8" }).waitFor();
+    await page.evaluate(() => { window.fixture.collections[8].name = "Renamed notes"; });
+    await page.clock.runFor(5_000);
+    await palette.getByRole("option").filter({ hasText: "Renamed notes" }).waitFor();
+    await query.press("Enter");
+    assert.deepEqual(await calls("openCollectionFolder"), [["c-8"]]);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
 test("the mark builds only during sign-in and reduced motion stays static", async () => {
   const { page, errors } = await desktop({ signedIn: false });
   try {
@@ -1923,6 +1954,132 @@ function heldFiles(size, now) {
     since: now - index * 1_000, saves: 1, has_theirs: index % 2 === 0, binary: false
   }));
 }
+
+test("profile collection sync refresh", { skip: !process.env.DESKTOP_REFRESH_PROFILE, timeout: 180_000 }, async () => {
+  assert.ok(process.env.DESKTOP_CHROMIUM_PATH, "Use a Chromium executable with the sandbox enabled.");
+  assert.ok(baselineRoot, "Set DESKTOP_BASELINE_RENDERER to the baseline build.");
+  const sizes = process.env.DESKTOP_REFRESH_PROFILE === "small"
+    ? [[12, 60]]
+    : [[12, 60], [3_000, 100], [5_000, 5_000], [10_000, 10_000]];
+  for (const [size, activitySize] of sizes) {
+    const collections = Array.from({ length: size }, (_, index) => {
+      const name = `Notes ${String(index).padStart(5, "0")}`;
+      return collection({
+        id: `c-${index}`, name, root: `/disposable/notes/${name}`, mode: "synced", log: "hosted",
+        sync: { pending: 0, holds: 0, unresolved: 0, connection: "online" }
+      });
+    });
+    const now = Date.UTC(2026, 0, 1);
+    const activity = Array.from({ length: activitySize }, (_, index) => ({
+      at_ms: now - index * 1_000, kind: "collection_added", collection_name: `Notes ${index}`
+    }));
+    const variants = [];
+    try {
+      for (const revision of ["baseline", "candidate"]) {
+        const { page, errors } = await desktop({
+          collections, activity, mockClock: false, colorScheme: "light",
+          url: revision === "baseline" ? `${origin}/baseline/` : origin
+        });
+        const cdp = await page.context().newCDPSession(page);
+        variants.push({ revision, page, cdp, errors, samples: [] });
+        await cdp.send("Performance.enable", { timeDomain: "threadTicks" });
+        await page.evaluate(async (now) => {
+          Date.now = () => now;
+          window.fixture.setVisibility("hidden");
+          await document.fonts.ready;
+        }, now);
+      }
+      for (let pair = 0; pair < 28; pair++) {
+        for (const variant of pair % 2 ? variants.toReversed() : variants) {
+          await variant.page.bringToFront();
+          const cpu = async () => {
+            const { metrics } = await variant.cdp.send("Performance.getMetrics");
+            return metrics.find(({ name }) => name === "TaskDuration").value * 1_000;
+          };
+          const cpuBefore = await cpu();
+          const result = await variant.page.evaluate(async ({ size, capture }) => {
+            const content = document.querySelector("main");
+            const navigate = (label) => {
+              [...document.querySelectorAll(".product-sidebar-link")].find(link => link.firstElementChild.textContent === label).click();
+            };
+            async function toLayout(action, done) {
+              const started = performance.now();
+              await new Promise(resolve => {
+                const observer = new MutationObserver(() => {
+                  if (!done()) return;
+                  observer.disconnect();
+                  resolve();
+                });
+                observer.observe(content, { childList: true, subtree: true, characterData: true });
+                action();
+              });
+              content.getBoundingClientRect();
+              return performance.now() - started;
+            }
+            const refresh = (pending) => toLayout(() => {
+              window.fixture.collections[0].sync.pending = pending;
+              window.fixture.collections[size - 1].sync.pending = pending;
+              window.fixture.setVisibility("visible");
+              window.fixture.setVisibility("hidden");
+            }, () => document.querySelector(".collection-card-status span")?.textContent === (pending ? "Syncing…" : "Up to date"));
+            const refreshBurst = async () => {
+              let total = 0;
+              for (const pending of [1, 0, 1, 0]) total += await refresh(pending);
+              return total / 4;
+            };
+            const setFilter = (input, value) => {
+              Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, value);
+              input.dispatchEvent(new Event("input", { bubbles: true }));
+            };
+            const collectionRows = () => [...document.querySelectorAll(".collection-card")].map(row => row.outerHTML);
+            const openCollections = await toLayout(() => navigate("Collections"), () =>
+              document.querySelectorAll(".collection-card").length === Math.min(40, size));
+            const unfilteredRefresh = await refreshBurst();
+            const rows = capture ? collectionRows() : undefined;
+            const firstFilter = await toLayout(() => setFilter(document.querySelector('input[type="search"]'), "Notes 00000"), () =>
+              document.querySelectorAll(".collection-card").length === 1);
+            const filteredRefresh = await refreshBurst();
+            const filteredRows = capture ? collectionRows() : undefined;
+            await toLayout(() => navigate("Home"), () => !!document.querySelector(".home-collections"));
+            return { samples: { openCollections, unfilteredRefresh, firstFilter, filteredRefresh }, rows, filteredRows };
+          }, { size, capture: pair === 4 });
+          const rendererCpu = (await cpu()) - cpuBefore;
+          if (pair >= 4) variant.samples.push({ ...result.samples, rendererCpu });
+          if (pair === 4) variant.output = { rows: result.rows, filteredRows: result.filteredRows };
+        }
+      }
+      // Check large Activity DOMs after the timed samples to keep their layout
+      // and garbage collection out of the collection refresh measurements.
+      for (const { revision, page, samples, errors, output } of variants) {
+        await nav(page, "Activity").click();
+        const rows = page.locator(".activity-list li");
+        await rows.nth(activitySize - 1).waitFor({ state: "attached" });
+        assert.equal(await rows.count(), activitySize);
+        output.activity = await page.locator(".activity-list").evaluate(list => list.outerHTML);
+        await nav(page, "Settings").click();
+        output.settings = await page.locator("main").innerText();
+        await page.keyboard.press("Control+k");
+        const palette = page.getByRole("dialog", { name: "Commands", exact: true });
+        const options = palette.getByRole("option");
+        await options.first().waitFor();
+        output.palette = await options.allTextContents();
+        const last = `Notes ${String(size - 1).padStart(5, "0")}`;
+        await palette.getByRole("combobox").fill(last);
+        await options.filter({ hasText: last }).waitFor();
+        output.searchedPalette = await options.allTextContents();
+        assert.deepEqual(errors, []);
+        assert.deepEqual(output, variants[0].output, `${revision} changed the rendered rows or Settings output`);
+        const summary = Object.fromEntries(Object.keys(samples[0]).map(metric => {
+          const sorted = samples.map(sample => sample[metric]).sort((a, b) => a - b);
+          return [metric, { median: (sorted[11] + sorted[12]) / 2, p95: sorted[22] }];
+        }));
+        console.log(JSON.stringify({ revision, size, activitySize, samples, summary }));
+      }
+    } finally {
+      await Promise.all(variants.map(({ page }) => page.close()));
+    }
+  }
+});
 
 test("profile held file review", { skip: !process.env.DESKTOP_HOLDS_PROFILE, timeout: 360_000 }, async () => {
   const now = Date.UTC(2026, 0, 1, 12);
