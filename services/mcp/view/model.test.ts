@@ -92,6 +92,22 @@ describe("what a tool result shows", () => {
     });
   });
 
+  it("collects grouped columns in first-seen order across values and summaries", () => {
+    const values = { ["__proto__"]: "team" };
+    const groups = [
+      null, { values, count: 0, summaries: { total: 2 } },
+      { values: { total: 5, late: false }, summaries: { last: null } }, { values: [], summaries: null }
+    ];
+    expect(shownResult({ structuredContent: { results: [], meta: { groups } } })).toStrictEqual({
+      kind: "groups",
+      groups: [
+        groups[1], { values: { total: 5, late: false }, count: 0, summaries: { last: null } },
+        { values: {}, count: 0, summaries: {} }
+      ],
+      columns: ["__proto__", "total", "late", "last"].map((key) => ({ key, label: key, field: false }))
+    });
+  });
+
   it("shows a refusal with its re-approval link, and anything else as unsupported", () => {
     expect(shownResult({
       isError: true,
