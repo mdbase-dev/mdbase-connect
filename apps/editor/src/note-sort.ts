@@ -36,10 +36,10 @@ export function noteSortKey(sort: NoteSort): string {
   return sort.key === "field" ? `${fieldKeyPrefix}${sort.field.name}` : sort.key;
 }
 
-export function resolveNoteSort(preference: NoteSortPreference, fields: readonly SortField[]): NoteSort {
+export function resolveNoteSort(preference: NoteSortPreference, getFields: () => readonly SortField[]): NoteSort {
   const { key, direction } = preference;
   if (key === "modified" || key === "title" || key === "path") return { key, direction };
-  const field = fields.find((candidate) => `${fieldKeyPrefix}${candidate.name}` === key);
+  const field = getFields().find((candidate) => `${fieldKeyPrefix}${candidate.name}` === key);
   return field ? { key: "field", field, direction } : defaultNoteSort;
 }
 

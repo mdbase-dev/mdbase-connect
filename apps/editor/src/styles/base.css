@@ -39,11 +39,15 @@
 * {
   box-sizing: border-box;
   scrollbar-width: thin;
-  scrollbar-color: var(--scrollbar-thumb-current) transparent;
+}
+
+:root {
+  scrollbar-color: var(--scrollbar-thumb-rest) transparent;
 }
 
 .app-shell > *:hover,
 .app-shell > *:focus-within {
+  scrollbar-color: var(--scrollbar-thumb) transparent;
   --scrollbar-thumb-current: var(--scrollbar-thumb);
   --scrollbar-size: 6px;
 }

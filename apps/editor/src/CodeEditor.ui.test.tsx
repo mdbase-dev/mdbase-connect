@@ -221,7 +221,7 @@ describe("writer presentation", () => {
 
   it("shows a link to a missing note differently from a working one", async () => {
     render(<CodeEditor value={"Start.\nSee [[Known]] and [[Missing]]."} label="Note body" language="markdown" variant="writer" quietMarkdown
-      linkSuggestions={[{ path: "Known.md", title: "Known" }]}
+      getLinkSuggestions={() => [{ path: "Known.md", title: "Known" }]}
       linkTargets={linkTargets("Today.md", { "[[Known]]": { kind: "note", path: "Known.md" } })} />);
     const missing = await screen.findByRole("link", { name: "Missing" });
     await vi.waitFor(() => expect(missing.ownerDocument.querySelector(".cm-lp-link-missing")).not.toBeNull(), { timeout: 3_000 });

@@ -312,7 +312,10 @@ export class NativeNoteObservation implements NoteObservation {
 
   private publish(patch: Partial<Omit<NoteObservationSnapshot, "records">>, reason: Reason): void {
     if (this.closed) return;
-    const records = this.records();
+    // Initial pages have already been checked for duplicate paths. Watching and
+    // overlay changes can introduce path collisions, so those still merge by path.
+    const records = reason === "status" ? this.snapshot.records
+      : reason === "page" && !this.overlays.length ? [...this.confirmed.values()] : this.records();
     const next = { ...this.snapshot, ...patch, records };
     // Pagination totals belong to the old read. A ready snapshot is the full
     // live membership, including watched changes and optimistic overlays.

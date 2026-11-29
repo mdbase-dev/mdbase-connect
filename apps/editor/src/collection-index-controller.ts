@@ -1,3 +1,4 @@
+import { notesByPath } from "./note";
 import { t } from "@lingui/core/macro";
 import { MdbaseConnectError, type QueryRecord } from "./connect-types";
 import type { CollectionGateway, EditorCollectionChange, NoteFrontmatter, NoteObservation, NoteObservationSnapshot, NoteSummary, ObservationProblem } from "./model";
@@ -99,15 +100,12 @@ export class CollectionIndexController {
   private accept(snapshot: NoteObservationSnapshot, reason: "page" | "reload" | "changes" | "local" | "status"): void {
     // Only the authority's rereads can confirm a shown note; a local row is always shown as given.
     const reread = reason === "changes" || reason === "reload";
-    let shown: Map<string, NoteSummary> | undefined;
-    const shownAt = (path: string) => (shown ??= new Map(this.state.notes.map(note => [note.path, note]))).get(path);
     const fresh = snapshot.records.map(record => {
       const existing = this.summaries.get(record);
       if (existing) return existing;
-      if (!record.frontmatter || !record.effectiveFrontmatter) throw new Error(t`Missing frontmatter projections for ${record.path}`);
-      const previous = reread ? shownAt(record.path) : undefined;
-      const note = previous && confirms(previous, record) ? previous
-        : { ...record, frontmatter: record.frontmatter, effectiveFrontmatter: record.effectiveFrontmatter };
+      assertNoteSummary(record);
+      const previous = reread ? notesByPath(this.state.notes).get(record.path) : undefined;
+      const note = previous && confirms(previous, record) ? previous : record;
       this.summaries.set(record, note);
       return note;
     });
@@ -128,6 +126,10 @@ export class CollectionIndexController {
     this.state = state;
     for (const listener of this.listeners) listener();
   }
+}
+
+function assertNoteSummary(record: QueryRecord<NoteFrontmatter>): asserts record is NoteSummary {
+  if (!record.frontmatter || !record.effectiveFrontmatter) throw new Error(t`Missing frontmatter projections for ${record.path}`);
 }
 
 /** The same exact source, as the revision identifies it, presented the same way: types and

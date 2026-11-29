@@ -1,5 +1,5 @@
 import { t } from "@lingui/core/macro";
-import { MdbaseConnectError, type CollectionTypeDescriptor, type ConnectOutcome } from "./connect-types";
+import { MdbaseConnectError, type CollectionTypeDescriptor, type ConnectOutcome, type JsonObject } from "./connect-types";
 import { MdbaseRecordSession } from "./record-session";
 import { connectFailure, connectProblem, connectSuccess } from "./connect-types";
 import { type MdbaseRecordSessionAdapter } from "./record-session";
@@ -81,8 +81,9 @@ export class NoteSession {
   edit(draft: Draft): void {
     this.draft = draft;
     this.record.setBody(persistedBody(draft.title, draft.body, draft.source));
-    const patch = titlePatch(draft.title, draft.source, this.record.snapshot.frontmatter);
-    if (!this.projects(this.draft)) this.record.patchFrontmatter(patch);
+    const { frontmatter } = this.record.snapshot;
+    const patch = titlePatch(draft.title, draft.source, frontmatter);
+    if (!matchesTitlePatch(frontmatter, patch)) this.record.patchFrontmatter(patch);
   }
 
   /**
@@ -100,9 +101,12 @@ export class NoteSession {
   private projects(draft: Draft): boolean {
     const snapshot = this.record.snapshot;
     if (persistedBody(draft.title, draft.body, draft.source) !== snapshot.body) return false;
-    return Object.entries(titlePatch(draft.title, draft.source, snapshot.frontmatter))
-      .every(([key, value]) => JSON.stringify(snapshot.frontmatter[key]) === JSON.stringify(value));
+    return matchesTitlePatch(snapshot.frontmatter, titlePatch(draft.title, draft.source, snapshot.frontmatter));
   }
+}
+
+function matchesTitlePatch(frontmatter: JsonObject, patch: JsonObject): boolean {
+  return Object.entries(patch).every(([key, value]) => frontmatter[key] === value || JSON.stringify(frontmatter[key]) === JSON.stringify(value));
 }
 
 /** Note records through the collection gateway. `guard` wraps each write or recovery. */

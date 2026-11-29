@@ -42,8 +42,8 @@ export function quickOpenResults({ notes, getSearchIndex, recentPaths, types, co
   if (!commandMode && commandQuery && onCreate && !entries.some((entry) => entry.label.toLocaleLowerCase() === titled)) entries.push({ id: "create-note", label: t`Create note ‘${query.trim()}’`, group: t`Notes`, run: () => onCreate(commandQuery) });
   if (commandMode || !commandQuery || !results.length) entries.push(...filterCommands(commands, commandQuery).map(command => ({
     id: command.id, label: command.label, detail: command.hint, group: t`Actions`, shortcut: command.shortcut, context: commandQuery ? undefined : command.context,
-    content: <><strong><SearchMatchText text={command.label} ranges={searchTextRanges(command.label, commandQuery)} /></strong>
-      {command.hint && <small><SearchMatchText text={command.hint} ranges={searchTextRanges(command.hint, commandQuery)} /></small>}</>,
+    content: commandQuery ? <><strong><SearchMatchText text={command.label} ranges={searchTextRanges(command.label, commandQuery)} /></strong>
+      {command.hint && <small><SearchMatchText text={command.hint} ranges={searchTextRanges(command.hint, commandQuery)} /></small>}</> : undefined,
     run: () => { rememberCommand(command.id); command.run(); }
   })));
   return entries;

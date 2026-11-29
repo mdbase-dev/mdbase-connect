@@ -152,8 +152,7 @@ export function markdownReferenceText(source: string): string {
     .replace(/\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|([^\]]+))?\]\]/g, (_, target: string, alias?: string) => alias ?? target.split("/").at(-1) ?? target);
 }
 
-export function noteTimestamp(note: NoteSummary): string {
-  const value = note.file?.mtime;
+export function formatTimestamp(value: string | undefined): string {
   if (!value) return "";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "";
@@ -196,7 +195,7 @@ export function notesByPath(notes: readonly NoteSummary[]): ReadonlyMap<string, 
 }
 
 export function basename(path: string): string {
-  return path.split("/").at(-1)?.replace(/\.[^.]+$/, "") || t`Untitled`;
+  return path.slice(path.lastIndexOf("/") + 1).replace(/\.[^.]+$/, "") || t`Untitled`;
 }
 
 /** Generated UUID filenames aren't useful names. A readable body line is only
@@ -236,9 +235,21 @@ const facetCollator = new Intl.Collator(undefined, { numeric: true, sensitivity:
 
 export function folderTree(notes: NoteSummary[], files: readonly { path: string }[] = []): FolderTreeNode[] {
   const roots = new Map<string, MutableFolderTreeNode>();
-  function addPath(itemPath: string, count: "noteCount" | "fileCount") {
-    const directory = folder(itemPath);
+  const directories = new Map<string, { noteCount: number; fileCount: number }>();
+  function countPath(path: string, kind: "noteCount" | "fileCount") {
+    const directory = folder(path);
     if (!directory) return;
+    let counts = directories.get(directory);
+    if (!counts) {
+      counts = { noteCount: 0, fileCount: 0 };
+      directories.set(directory, counts);
+    }
+    counts[kind]++;
+  }
+  for (const note of notes) countPath(note.path, "noteCount");
+  for (const file of files) countPath(file.path, "fileCount");
+
+  for (const [directory, counts] of directories) {
     let siblings = roots;
     let parentPath = "";
     for (const name of directory.split("/").filter(Boolean)) {
@@ -248,14 +259,12 @@ export function folderTree(notes: NoteSummary[], files: readonly { path: string 
         node = { name, path, noteCount: 0, fileCount: 0, children: new Map() };
         siblings.set(name, node);
       }
-      node[count] += 1;
+      node.noteCount += counts.noteCount;
+      node.fileCount += counts.fileCount;
       parentPath = path;
       siblings = node.children;
     }
   }
-
-  for (const note of notes) addPath(note.path, "noteCount");
-  for (const file of files) addPath(file.path, "fileCount");
 
   const freeze = (nodes: Map<string, MutableFolderTreeNode>): FolderTreeNode[] =>
     [...nodes.values()]
@@ -312,7 +321,7 @@ export function tags(notes: NoteSummary[]): Array<{ name: string; count: number 
 export function types(notes: NoteSummary[], declared: string[] = []): Array<{ name: string; count: number }> {
   const counts = new Map(declared.map((name) => [name, 0]));
   for (const note of notes) {
-    for (const type of new Set(note.types)) {
+    for (const type of note.types.length > 1 ? new Set(note.types) : note.types) {
       const count = counts.get(type);
       if (count !== undefined) counts.set(type, count + 1);
     }

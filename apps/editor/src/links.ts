@@ -230,10 +230,9 @@ function isSubsequence(query: string, value: string): boolean {
 }
 
 export function noteAliases(note: NoteSummary): string[] {
-  const values = [
-    note.effectiveFrontmatter.aliases,
-    note.effectiveFrontmatter.alias
-  ];
+  const { aliases: plural, alias } = note.effectiveFrontmatter;
+  if (plural === undefined && alias === undefined) return [];
+  const values = [plural, alias];
   const aliases = values.flatMap((value) => {
     if (typeof value === "string") return value.split(",");
     if (Array.isArray(value)) return value.filter((item): item is string => typeof item === "string");

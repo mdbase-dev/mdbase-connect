@@ -31,7 +31,7 @@ interface MarkdownNoteEditorProps {
   currentPath: string;
   linkTargets?: LinkTargets;
   recentPaths: string[];
-  linkSuggestions: LinkSuggestion[];
+  getLinkSuggestions: () => LinkSuggestion[];
   linkTypes: string[];
   onCreateLinked?: CreateLinkedRecord;
   embeddedFiles: ParsedEmbeds<ResolvedFileReference>;
@@ -145,7 +145,7 @@ function NoteHeader({ title, titleId, readOnly, provenance, titlePlaceholder, fo
 }
 
 export function MarkdownNoteEditor({ editorKey, titleId = "note-title", draft, preferences, documentId, currentPath, linkTargets, recentPaths,
-  linkSuggestions, linkTypes, onCreateLinked, embeddedFiles, embeddedNotes, files, notes, insertion, onUploadAttachment, remoteApplyToken, valueIsCurrent, onTitleChange, onTitleVisibilityChange, onBodyChange,
+  getLinkSuggestions, linkTypes, onCreateLinked, embeddedFiles, embeddedNotes, files, notes, insertion, onUploadAttachment, remoteApplyToken, valueIsCurrent, onTitleChange, onTitleVisibilityChange, onBodyChange,
   onOpenLink, onCreateLink, onPreviewLink, onDismissLinkPreview, onOpenFile, onOpenFileLink,
   onVisibleFileEmbeds, onVisibleNoteEmbeds, footer, autoFocus = true, readOnly = false, provenance,
   titlePlaceholder, focusTitle, titleProperties, onTitleCommit,
@@ -159,7 +159,7 @@ export function MarkdownNoteEditor({ editorKey, titleId = "note-title", draft, p
       <noteWriter.Component key={editorKey} value={draft.body} onChange={onBodyChange} label={t`Note body`} language="markdown" readOnly={readOnly}
         variant="writer" placeholder={t`Start writing`} vimEnabled={preferences.vim} lineWrapping={preferences.lineWrapping}
         typewriter={preferences.focusMode && preferences.typewriterScrolling} quietMarkdown={preferences.quietMarkdown} autoFocus={autoFocus} className="body-editor" documentId={documentId}
-        currentPath={currentPath} linkTargets={linkTargets} recentPaths={recentPaths} linkSuggestions={linkSuggestions} linkTypes={linkTypes} onCreateLinked={onCreateLinked}
+        currentPath={currentPath} linkTargets={linkTargets} recentPaths={recentPaths} getLinkSuggestions={getLinkSuggestions} linkTypes={linkTypes} onCreateLinked={onCreateLinked}
         onOpenLink={onOpenLink} onCreateLink={onCreateLink} onPreviewLink={onPreviewLink}
         onDismissLinkPreview={onDismissLinkPreview} embeddedFiles={embeddedFiles} embeddedNotes={embeddedNotes}
         onOpenFile={onOpenFile} files={files} notes={notes} onOpenFileLink={onOpenFileLink}

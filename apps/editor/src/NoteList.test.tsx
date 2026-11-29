@@ -27,7 +27,7 @@ describe("NoteList search presentation", () => {
       entries={[task, plain].map((note) => ({ kind: "note" as const, path: note.path, note }))}
       noteCount={2} fileCount={0} statuses={new Map()}
       types={[{ name: "task", schema: {}, extensions: {}, collection: { display: { icon: "check-circle" } } }]}
-      search="" searchQuery="" searchContexts={new Map()} sort={defaultNoteSort} sortFields={[]}
+      search="" searchQuery="" searchContexts={new Map()} sort={defaultNoteSort} getSortFields={() => []}
       collectionName="Test" loading={false} structureLoading={false} filesLoading={false}
       searchPending={false}
       onSearch={noop} onSort={noop} onClearScope={noop}
@@ -48,7 +48,7 @@ describe("NoteList search presentation", () => {
     const props = {
       entries: notes.map((note) => ({ kind: "note" as const, path: note.path, note })),
       noteCount: notes.length, fileCount: 0, types: [], statuses: new Map(),
-      search: "", searchQuery: "", searchContexts: new Map(), sort: defaultNoteSort, sortFields: [],
+      search: "", searchQuery: "", searchContexts: new Map(), sort: defaultNoteSort, getSortFields: () => [],
       collectionName: "Test", loading: false, structureLoading: false, filesLoading: false,
       searchPending: false,
       onSearch: noop, onSort: noop, onClearScope: noop,
@@ -90,7 +90,7 @@ describe("NoteList search presentation", () => {
     const props = {
       entries: notes.map((note) => ({ kind: "note" as const, path: note.path, note })),
       noteCount: notes.length, fileCount: 0, types: [], selectedPath: notes[35].path, statuses: new Map(),
-      search: "", searchQuery: "", searchContexts: new Map(), sort: defaultNoteSort, sortFields: [],
+      search: "", searchQuery: "", searchContexts: new Map(), sort: defaultNoteSort, getSortFields: () => [],
       collectionName: "Test", loading: false, structureLoading: false, filesLoading: false,
       searchPending: false,
       onSearch: noop, onSort: noop, onClearScope: noop,
@@ -122,7 +122,7 @@ describe("NoteList search presentation", () => {
     const props = {
       entries: notes.map((note) => ({ kind: "note" as const, path: note.path, note })),
       noteCount: 2, fileCount: 0, types: [], selectedPath: first.path, statuses: new Map(),
-      search: "", searchQuery: "", searchContexts: new Map(), sort: defaultNoteSort, sortFields: [],
+      search: "", searchQuery: "", searchContexts: new Map(), sort: defaultNoteSort, getSortFields: () => [],
       collectionName: "Test", loading: false, structureLoading: false, filesLoading: false,
       searchPending: false,
       onSearch: noop, onSort: noop, onClearScope: noop,
@@ -174,7 +174,7 @@ describe("NoteList search presentation", () => {
         { kind: "note" as const, path: second.path, note: second }
       ] as never,
       noteCount: 2, fileCount: 1, types: [], selectedPath: first.path, statuses: new Map(),
-      search: "", searchQuery: "", searchContexts: new Map(), sort: defaultNoteSort, sortFields: [],
+      search: "", searchQuery: "", searchContexts: new Map(), sort: defaultNoteSort, getSortFields: () => [],
       collectionName: "Test", loading: false, structureLoading: false, filesLoading: false,
       searchPending: false,
       onSearch: noop, onSort: noop, onClearScope: noop,
@@ -194,7 +194,7 @@ describe("NoteList search presentation", () => {
     const list = (drafts: Array<{ id: string; title: string; selected: boolean; status: string }>) => <NoteList
       entries={[{ kind: "note" as const, path: note.path, note }] as never}
       noteCount={1} fileCount={0} types={[]} selectedPath={undefined} statuses={new Map()}
-      search="" searchQuery="" searchContexts={new Map()} sort={defaultNoteSort} sortFields={[]}
+      search="" searchQuery="" searchContexts={new Map()} sort={defaultNoteSort} getSortFields={() => []}
       collectionName="Test" loading={false} structureLoading={false} filesLoading={false}
       searchPending={false}
       onSearch={noop} onSort={noop} onClearScope={noop}
@@ -235,7 +235,7 @@ describe("NoteList search presentation", () => {
         { kind: "file" as const, path: "Files/paper.pdf", file: { path: "Files/paper.pdf", name: "paper.pdf", folder: "Files", size: 1, mtime: "", mediaType: "application/pdf", mediaClass: "pdf" } }
       ] as never}
       noteCount={1} fileCount={1} types={[]} selectedPath={note.path} statuses={new Map()}
-      search="" searchQuery="" searchContexts={new Map()} sort={defaultNoteSort} sortFields={[]}
+      search="" searchQuery="" searchContexts={new Map()} sort={defaultNoteSort} getSortFields={() => []}
       collectionName="Test" loading={false} structureLoading={false} filesLoading={false}
       searchPending={false}
       onSearch={noop} onSort={noop} onClearScope={noop}
@@ -257,7 +257,7 @@ describe("NoteList search presentation", () => {
     const noop = () => {};
     const props = {
       entries: [], noteCount: 400, fileCount: 0, types: [], statuses: new Map(),
-      search: "", searchQuery: "", searchContexts: new Map(), sort: { key: "path", direction: "asc" } as const, sortFields: [],
+      search: "", searchQuery: "", searchContexts: new Map(), sort: { key: "path", direction: "asc" } as const, getSortFields: () => [],
       collectionName: "Test", loading: false, structureLoading: false, filesLoading: false,
       structureError: "Third page unavailable", searchPending: false,
       onSearch: noop, onSort: noop, onClearScope: noop,
@@ -310,7 +310,7 @@ describe("NoteList search presentation", () => {
     const props = {
       entries: notes.map((note) => ({ kind: "note" as const, path: note.path, note })),
       noteCount: notes.length, fileCount: 0, types: [], statuses: new Map(),
-      search: "needle", searchQuery: "needle", searchContexts, sort: { key: "path", direction: "asc" } as const, sortFields: [],
+      search: "needle", searchQuery: "needle", searchContexts, sort: { key: "path", direction: "asc" } as const, getSortFields: () => [],
       collectionName: "Test", loading: false, structureLoading: false, filesLoading: false,
       searchPending: false,
       onSearch: noop, onSort: noop, onClearScope: noop,
@@ -339,7 +339,7 @@ describe("NoteList touch selection", () => {
     const props = {
       entries: notes.map((note) => ({ kind: "note" as const, path: note.path, note })),
       noteCount: 2, fileCount: 0, types: [], selectedPath: undefined, statuses: new Map(),
-      search: "", searchQuery: "", searchContexts: new Map(), sort: defaultNoteSort, sortFields: [],
+      search: "", searchQuery: "", searchContexts: new Map(), sort: defaultNoteSort, getSortFields: () => [],
       collectionName: "Test", loading: false, structureLoading: false, filesLoading: false,
       searchPending: false,
       onSearch: noop, onSort: noop, onClearScope: noop,
@@ -371,7 +371,7 @@ describe("NoteList touch selection", () => {
     const props = {
       entries: notes.map((note) => ({ kind: "note" as const, path: note.path, note })),
       noteCount: 3, fileCount: 0, types: [], selectedPath: notes[0].path, statuses: new Map(),
-      search: "", searchQuery: "", searchContexts: new Map(), sort: defaultNoteSort, sortFields: [],
+      search: "", searchQuery: "", searchContexts: new Map(), sort: defaultNoteSort, getSortFields: () => [],
       collectionName: "Test", loading: false, structureLoading: false, filesLoading: false,
       searchPending: false,
       onSearch: noop, onSort: noop, onClearScope: noop,
@@ -405,7 +405,7 @@ describe("NoteList direct file upload and drag-and-drop", () => {
     render(<NoteList
       entries={[]}
       noteCount={0} fileCount={0} types={[]} statuses={new Map()}
-      search="" searchQuery="" searchContexts={new Map()} sort={defaultNoteSort} sortFields={[]}
+      search="" searchQuery="" searchContexts={new Map()} sort={defaultNoteSort} getSortFields={() => []}
       collectionName="All notes" loading={false} structureLoading={false} filesLoading={false}
       searchPending={false}
       onSearch={noop} onSort={noop} onClearScope={noop}

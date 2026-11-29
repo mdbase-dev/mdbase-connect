@@ -41,14 +41,20 @@ export function unlinkedMentions(notes: readonly NoteSummary[], targetPath: stri
   if (!title.trim()) return [];
   const escaped = escapePattern(title);
   // Most notes do not contain the title. Check the literal before testing Unicode word boundaries.
-  const candidate = new RegExp(escaped, "iu");
+  const candidate = new RegExp(escaped, "giu");
   const pattern = new RegExp(`(?<![\\p{L}\\p{N}_])${escaped}${wordEnd}`, "giu");
   const titlePrefix = new RegExp(`^${escaped}${wordEnd}`, "iu");
   const mentions: UnlinkedMention[] = [];
   for (const note of notes) {
     const body = note.body;
-    if (note.path === targetPath || !body || !candidate.test(body)) continue;
-    pattern.lastIndex = 0;
+    if (note.path === targetPath || !body) continue;
+    // A document beginning with "# " opens with an ATX H1, which cannot be
+    // a prose mention. Search after it before asking the parser for exclusions.
+    const start = body.startsWith("# ") ? body.search(/[\r\n]/) : 0;
+    if (start < 0) continue;
+    candidate.lastIndex = start;
+    if (!candidate.test(body)) continue;
+    pattern.lastIndex = start;
     let match = pattern.exec(body);
     if (!match) continue;
     const { excluded, paragraphs } = mentionContext(note, body);

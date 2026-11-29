@@ -39,7 +39,7 @@ export type CreateLinkedRecord = (type: string | undefined, title: string, creat
 export interface PropertyLinks {
   /** The record's link properties, by name (`recordLinkProperties`). */
   properties: ReadonlyMap<string, LinkProperty>;
-  suggestions: LinkSuggestion[];
+  getSuggestions: () => LinkSuggestion[];
   types: CollectionTypeDescriptor[];
   /** The collection's answers about the links written in the record. */
   targets?: LinkTargets;
@@ -78,7 +78,7 @@ export function LinkPropertyEditor({ name, link, value, links, onChange }: {
 
   // Only records of the property's types, never the record itself or one already linked.
   const picking = adding || !values.length;
-  const options: LinkPickerOption[] = (picking ? linkMatches(links.suggestions, query, undefined, MATCH_LIMIT, {
+  const options: LinkPickerOption[] = (picking ? linkMatches(links.getSuggestions(), query, undefined, MATCH_LIMIT, {
     currentPath: links.currentPath, recentPaths: links.recentPaths,
     allowedTypes: link.targetTypes, excludedPaths: linkedPaths
   }) : [])
@@ -130,7 +130,7 @@ export function LinkPropertyEditor({ name, link, value, links, onChange }: {
   return <div ref={root} className="link-property" role="group" aria-label={name}>
     {values.map((raw, index) => {
       const target = resolved[index];
-      const suggestion = target?.kind === "note" ? linkSuggestionAt(links.suggestions, target.path) : undefined;
+      const suggestion = target?.kind === "note" ? linkSuggestionAt(links.getSuggestions(), target.path) : undefined;
       const label = suggestion?.title ?? linkValueLabel(raw);
       const unresolved = target !== undefined && target.kind !== "note" && target.kind !== "file";
       const onOpen = links.onOpen;

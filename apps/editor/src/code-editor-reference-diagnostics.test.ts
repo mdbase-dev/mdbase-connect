@@ -24,7 +24,7 @@ function open(doc: string) {
 describe("reference diagnostics", () => {
   it("offers a path for a link written as a title or alias, keeping what it showed", async () => {
     const editor = open("Met [[Countess]] and ![[Ada Lovelace#Work]].");
-    const diagnostics = await diagnosticsForReferences(editor, linkTargets("Notes/today.md"), suggestions, []);
+    const diagnostics = await diagnosticsForReferences(editor, linkTargets("Notes/today.md"), () => suggestions, []);
     expect(diagnostics.map(({ message, markClass }) => [message, markClass])).toEqual([
       ["No note or file matches “Countess”.", MISSING_REFERENCE_CLASS],
       ["No note or file matches “Ada Lovelace”.", MISSING_REFERENCE_CLASS]
@@ -44,7 +44,7 @@ describe("reference diagnostics", () => {
     const targets = linkTargets("Notes/today.md", {
       "[[project]]": { kind: "ambiguous", candidates: ["Archive/project.md", "Notes/project.md"] }
     });
-    const [diagnostic] = await diagnosticsForReferences(editor, targets, suggestions, []);
+    const [diagnostic] = await diagnosticsForReferences(editor, targets, () => suggestions, []);
     expect(diagnostic.message).toBe("2 notes match “project”. Use a path to disambiguate it.");
     expect(diagnostic.actions?.map(({ name }) => name)).toEqual(["Link to Old project", "Link to Project"]);
     diagnostic.actions![1].apply(editor, diagnostic.from, diagnostic.to);
@@ -58,7 +58,7 @@ describe("reference diagnostics", () => {
       "[[Ada#Play]]": { kind: "note", path: "People/ada.md" }
     });
     const notes = [{ path: "People/ada.md", body: "# Ada\n\n## Work\n" }] as NoteSummary[];
-    expect((await diagnosticsForReferences(editor, targets, suggestions, notes)).map(({ message }) => message))
+    expect((await diagnosticsForReferences(editor, targets, () => suggestions, notes)).map(({ message }) => message))
       .toEqual(["“Ada Lovelace” has no “Play” section or block."]);
   });
 
@@ -67,7 +67,7 @@ describe("reference diagnostics", () => {
     const targets = linkTargets("Notes/today.md", {
       "![[page.html]]": { kind: "ambiguous", candidates: ["Archive/page.html", "Attachments/page.html"] }
     });
-    const [diagnostic] = await diagnosticsForReferences(editor, targets, suggestions, []);
+    const [diagnostic] = await diagnosticsForReferences(editor, targets, () => suggestions, []);
     expect(diagnostic.message).toBe("2 files match “page.html”. Use a full path to disambiguate it.");
     expect(diagnostic.actions?.map(({ name }) => name)).toEqual(["Use Archive/page.html", "Use Attachments/page.html"]);
     diagnostic.actions![1].apply(editor, diagnostic.from, diagnostic.to);
@@ -77,7 +77,7 @@ describe("reference diagnostics", () => {
   it("reports nothing it could not check", async () => {
     const editor = open("[[Countess]]");
     const failing = new LinkTargets({ resolveLinks: async () => { throw new Error("offline"); } }, "Notes/today.md");
-    expect(await diagnosticsForReferences(editor, failing, suggestions, [])).toEqual([]);
-    expect(await diagnosticsForReferences(editor, undefined, suggestions, [])).toEqual([]);
+    expect(await diagnosticsForReferences(editor, failing, () => suggestions, [])).toEqual([]);
+    expect(await diagnosticsForReferences(editor, undefined, () => suggestions, [])).toEqual([]);
   });
 });

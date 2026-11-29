@@ -24,7 +24,7 @@ export function embedPositions<T extends Positioned>() {
         const current = effect.is(parsed) ? currentReferences(effect.value, transaction.state) : null;
         if (current) return current;
       }
-      if (!transaction.docChanged) return references;
+      if (!transaction.docChanged || !references.length) return references;
       return references.flatMap((reference) => {
         const from = transaction.changes.mapPos(reference.from, 1);
         const to = transaction.changes.mapPos(reference.to, -1);

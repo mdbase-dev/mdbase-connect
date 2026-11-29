@@ -163,25 +163,29 @@ export function searchNoteResults(
     }
   }
   if (!bounded) ranked.sort((left, right) => left.score - right.score);
-  return ranked.slice(0, limit).map(({ entry }) => {
-    let context: NoteSearchContext | undefined;
-    let excerptBody: string | undefined;
-    return {
-      note: entry.note,
-      get context() {
-        context ??= bestSearchContext(entry, contextTokens, tokens, bodies);
-        // A newly cached excerpt can change this row's text without reranking the list.
-        if (context.kind === "body" && entry.note.body === undefined && bodies) {
-          const next = bodies.text(entry.note);
-          if (next !== excerptBody) {
-            excerptBody = next;
-            context = searchContext(next ?? "", contextTokens, "body", true);
-          }
-        }
-        return context;
+  return ranked.slice(0, limit).map(({ entry }) => new RankedResult(entry, contextTokens, tokens, bodies));
+}
+
+class RankedResult implements NoteSearchResult {
+  private excerptBody?: string;
+  private shown?: NoteSearchContext;
+
+  constructor(private entry: NoteSearchEntry, private words: string[], private tokens: SearchToken[], private bodies?: IndexedBodies) {}
+
+  get note() { return this.entry.note; }
+
+  get context(): NoteSearchContext {
+    this.shown ??= bestSearchContext(this.entry, this.words, this.tokens, this.bodies);
+    // A newly cached excerpt can change this row's text without reranking the list.
+    if (this.shown.kind === "body" && this.note.body === undefined && this.bodies) {
+      const next = this.bodies.text(this.note);
+      if (next !== this.excerptBody) {
+        this.excerptBody = next;
+        this.shown = searchContext(next ?? "", this.words, "body", true);
       }
-    };
-  });
+    }
+    return this.shown;
+  }
 }
 
 interface SearchToken {
@@ -199,10 +203,11 @@ function noteScore(
 ): number {
   let score = 0;
   for (const token of tokens) {
-    let tokenScore = fuzzyScore(entry.title, token);
-    if (tokenScore > 0.1) tokenScore = Math.min(tokenScore, aliasScore(entry, token));
-    if (tokenScore > 0.35) tokenScore = Math.min(tokenScore, fuzzyScore(entry.filename, token) + 0.35);
-    if (tokenScore > 0.75) tokenScore = Math.min(tokenScore, fuzzyScore(entry.path, token) + 0.75);
+    const remaining = cutoff - score - penalty + boost;
+    let tokenScore = fuzzyScore(entry.title, token, remaining);
+    if (tokenScore > 0.1) tokenScore = Math.min(tokenScore, aliasScore(entry, token, remaining));
+    if (tokenScore > 0.35) tokenScore = Math.min(tokenScore, fuzzyScore(entry.filename, token, remaining - 0.35) + 0.35);
+    if (tokenScore > 0.75) tokenScore = Math.min(tokenScore, fuzzyScore(entry.path, token, remaining - 0.75) + 0.75);
     // No remaining field can score under 2, and later tokens add nonnegative
     // scores. Skip metadata and bodies when even that bound cannot rank.
     if (score + Math.min(tokenScore, 2) + penalty - boost >= cutoff) return Number.POSITIVE_INFINITY;
@@ -215,23 +220,23 @@ function noteScore(
 }
 
 /** An alias is another name for the note, so it ranks just behind the title. */
-function aliasScore(entry: NoteSearchEntry, token: SearchToken): number {
+function aliasScore(entry: NoteSearchEntry, token: SearchToken, remaining: number): number {
   let best = Number.POSITIVE_INFINITY;
-  for (const alias of entry.aliases) best = Math.min(best, fuzzyScore(alias, token) + 0.1);
+  for (const alias of entry.aliases) best = Math.min(best, fuzzyScore(alias, token, remaining - 0.1) + 0.1);
   return best;
 }
 
-function fuzzyScore(value: string, token: SearchToken): number {
+function fuzzyScore(value: string, token: SearchToken, remaining = Number.POSITIVE_INFINITY): number {
   const query = token.text;
   if (value === query) return 0;
   if (value.startsWith(query)) return 0.4;
-  if (query.length > value.length) return Number.POSITIVE_INFINITY;
+  if (remaining < 0.8 || query.length > value.length) return Number.POSITIVE_INFINITY;
   const substring = value.indexOf(query);
   if (substring >= 0) {
     const wordIndex = value.search(token.wordStart);
     return wordIndex >= 0 ? 0.8 + wordIndex / 1_000 : 1.4 + substring / 1_000;
   }
-  if (token.exact) return Number.POSITIVE_INFINITY;
+  if (token.exact || remaining < 2.2) return Number.POSITIVE_INFINITY;
 
   let queryIndex = 0;
   let first = -1;
