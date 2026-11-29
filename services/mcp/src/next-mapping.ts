@@ -193,12 +193,16 @@ export function collectionDescription(input: { collectionId: string; displayName
     spec_version: result.specVersion,
     operations: input.operations,
     change_cursor: input.changeCursor,
-    types: result.types.map((type) => {
-      const entry: Json = { name: type.name, path: type.path };
-      if (type.version !== undefined) entry.version = type.version;
-      if (type.revision !== undefined) entry.revision = type.revision;
-      if (type.definition !== undefined) entry.definition = type.definition;
-      entry.schema = type.schema === undefined ? {} : type.schema;
+    types: result.types.map(({ name, path, version, revision, definition, schema = {} }) => {
+      // describe requests definitions. Build the full shape directly when the replica supplies it.
+      if (version !== undefined && revision !== undefined && definition !== undefined) {
+        return { name, path, version, revision, definition, schema, extensions: {} };
+      }
+      const entry: Json = { name, path };
+      if (version !== undefined) entry.version = version;
+      if (revision !== undefined) entry.revision = revision;
+      if (definition !== undefined) entry.definition = definition;
+      entry.schema = schema;
       entry.extensions = {};
       return entry;
     }),
