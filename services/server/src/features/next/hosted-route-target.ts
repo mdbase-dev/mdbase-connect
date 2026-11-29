@@ -46,33 +46,31 @@ export async function hostedRouteTarget(db: DatabaseQueryable, tokenDigest: stri
   const rows = await db.query<HostedRouteGrant>(
     `SELECT parent.owner_user_id::text AS owner_account, COALESCE(binding.log_grant_id, g.id) AS grant_id, g.id AS authorization_grant,
             true AS policy_required, COALESCE(binding.active, false) AS policy_active,
-            (key.grant_id IS NOT NULL) AS has_client_key,
-            CASE WHEN enrolled.op->>'op' = 'device-enrol' AND enrolled.op->>'kind' = 'hosted'
-                   AND enrolled.op->'noisePublicKey'->>'$hex' = encode(device.noise_pk, 'hex')
-                 THEN device.device_id::text END AS hosted_device,
-            CASE WHEN enrolled.op->>'op' = 'device-enrol' AND enrolled.op->>'kind' = 'hosted'
-                   AND enrolled.op->'noisePublicKey'->>'$hex' = encode(device.noise_pk, 'hex')
-                 THEN device.noise_pk END AS hosted_noise_pk
-     FROM access_tokens tok JOIN grants g ON g.id = tok.grant_id
+            EXISTS (SELECT 1 FROM next_grant_client_keys key WHERE key.grant_id = g.id) AS has_client_key,
+            device.device_id::text AS hosted_device, device.noise_pk AS hosted_noise_pk
+     FROM grants g
      JOIN users caller ON caller.id = g.user_id AND caller.suspended_at IS NULL
      LEFT JOIN collections col ON col.id = g.collection_id
      LEFT JOIN connectors connector ON connector.id = col.connector_id
      LEFT JOIN hosted_collections hc ON hc.id = g.hosted_collection_id
      JOIN next_collections parent ON parent.collection_id::text = COALESCE(col.local_id::text, hc.id::text, g.next_collection_id::text)
      JOIN users owner ON owner.id = parent.owner_user_id AND owner.suspended_at IS NULL
-     LEFT JOIN next_grant_client_keys key ON key.grant_id = g.id
      LEFT JOIN next_grant_bindings binding ON binding.grant_id = g.id AND binding.collection_id = parent.collection_id
      LEFT JOIN next_service_devices device ON device.collection_id = parent.collection_id AND device.kind = 'hosted'
-     LEFT JOIN LATERAL (
-       SELECT entry.op FROM next_policy_outbox queued
-       JOIN next_policy_batches batch ON batch.id = queued.batch_id AND batch.state = 'appended' AND batch.lost_at IS NULL
-       CROSS JOIN LATERAL jsonb_array_elements(queued.ops->'ops') WITH ORDINALITY AS entry(op, ordinal)
-       WHERE queued.collection_id = parent.collection_id AND queued.ops->>'version' = '1'
-         AND entry.op->>'device' = device.device_id::text
-         AND entry.op->>'op' IN ('device-enrol', 'device-revoke')
-       ORDER BY batch.seq DESC, queued.id DESC, entry.ordinal DESC LIMIT 1
-     ) enrolled ON true
-     WHERE tok.token_hash = $1 AND tok.expires_at > now() AND tok.revoked_at IS NULL
+       AND (
+         SELECT entry.op->>'op' = 'device-enrol' AND entry.op->>'kind' = 'hosted'
+                AND entry.op->'noisePublicKey'->>'$hex' = encode(device.noise_pk, 'hex')
+         FROM next_policy_outbox queued
+         JOIN next_policy_batches batch ON batch.id = queued.batch_id AND batch.state = 'appended' AND batch.lost_at IS NULL
+         CROSS JOIN LATERAL jsonb_array_elements(queued.ops->'ops') WITH ORDINALITY AS entry(op, ordinal)
+         WHERE queued.collection_id = device.collection_id AND queued.ops->>'version' = '1'
+           AND queued.ops->'ops' @> jsonb_build_array(jsonb_build_object('device', device.device_id::text))
+           AND entry.op->>'device' = device.device_id::text
+           AND entry.op->>'op' IN ('device-enrol', 'device-revoke')
+         ORDER BY batch.seq DESC, queued.id DESC, entry.ordinal DESC LIMIT 1
+       )
+     WHERE g.id = (SELECT tok.grant_id FROM access_tokens tok
+                   WHERE tok.token_hash = $1 AND tok.expires_at > now() AND tok.revoked_at IS NULL)
        AND g.revoked_at IS NULL AND g.activated_at IS NOT NULL
        AND parent.collection_id = $2 AND parent.runtime = 'next' AND parent.sync = 'cloud_copy' AND parent.left_sync_at IS NULL
        AND (g.collection_id IS NULL OR (col.enabled = true AND col.present = true AND col.authority_state = 'active' AND connector.revoked_at IS NULL))

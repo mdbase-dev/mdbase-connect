@@ -141,6 +141,25 @@ suite("hosted Noise discovery (real Postgres, not serving qualification)", () =>
     expect((await f.route()).json().targets.map((target: { kind: string }) => target.kind)).toEqual(["desktop"]);
   });
 
+  it("takes the last matching operation within a multi-device batch", async () => {
+    const f = await fixture({ hostedOnly: true });
+    const enrol: PolicyOp = { op: "device-enrol", device: f.record.device_id, account: f.id,
+      kind: "hosted", signPublicKey: f.record.sign_pk, kemPublicKey: f.record.kem_pk, noisePublicKey: f.record.noise_pk };
+    const revoke: PolicyOp = { op: "device-revoke", device: f.record.device_id };
+    const other: PolicyOp = { ...enrol, device: randomUUID() };
+    const ops = [enrol, revoke, other];
+    await queueNextPolicy(db, f.id, ops);
+    await append(f.id, 2, ops);
+    const revoked = await f.route();
+    expect(revoked.statusCode).toBe(200);
+    expect(revoked.json().targets).toEqual([]);
+
+    const replacement = [revoke, enrol, { ...revoke, device: other.device }];
+    await queueNextPolicy(db, f.id, replacement);
+    await append(f.id, 3, replacement);
+    expect((await f.route()).json().targets.map((target: { device: string }) => target.device)).toEqual([f.record.device_id]);
+  });
+
   it("private, shadow and left-sync collections never disclose a hosted target", async () => {
     for (const options of [{ sync: "private" as const }, { runtime: "shadow" as const }]) {
       const f = await fixture({ ...options, daemon: true });
