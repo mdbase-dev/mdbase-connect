@@ -71,7 +71,16 @@ export function CollectionsView({ collections, devices, computerName, busy, onAd
     const compare = new Intl.Collator(i18n.locale).compare;
     return [...collections].sort((a, b) => compare(a.name, b.name));
   }, [collections, localeRevision]);
-  const searchable = useMemo(() => sorted.map(collection => `${collection.name} ${collection.root}`.toLocaleLowerCase(i18n.locale)), [sorted, localeRevision]);
+  // Snapshot reconciliation keeps unchanged rows alive across daemon polls.
+  const searchKeyByRow = useMemo(() => new WeakMap<DaemonCollection, string>(), [localeRevision]);
+  const searchable = useMemo(() => sorted.map(collection => {
+    let key = searchKeyByRow.get(collection);
+    if (key === undefined) {
+      key = `${collection.name} ${collection.root}`.toLocaleLowerCase(i18n.locale);
+      searchKeyByRow.set(collection, key);
+    }
+    return key;
+  }), [sorted, searchKeyByRow]);
   const matching = useMemo(() => {
     const filter = query.trim().toLocaleLowerCase(i18n.locale);
     return filter ? sorted.filter((_, index) => searchable[index].includes(filter)) : sorted;
