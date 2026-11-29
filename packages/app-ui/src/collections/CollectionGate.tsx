@@ -135,7 +135,6 @@ function GateScreen({ ui, layout, extraActions, appHero }: { ui: CollectionUi; l
   const lead = appListed ? null : view.lead;
   const heading = useRef<HTMLHeadingElement>(null);
   const root = useRef<HTMLElement>(null);
-  const [dialog, setDialog] = useState<RowDialog>(null);
   const previousKind = useRef<CollectionView["kind"] | null>(null);
   // Move focus to the new heading when the phase changes, unless the person is busy elsewhere on the page.
   useLayoutEffect(() => {
@@ -161,12 +160,11 @@ function GateScreen({ ui, layout, extraActions, appHero }: { ui: CollectionUi; l
       {opening
         ? <OpeningScreen app={options.app} layout="panel" title={headingText} detail={lead ?? undefined} />
         : lead && view.kind !== "needs_setup" && <p className={actionsOnly ? "mdbase-collections-visually-hidden" : "mdbase-collections-lead"}>{lead}</p>}
-      <GateBody ui={ui} layout={layout} extraActions={view.kind === "signed_out" ? extra : undefined} onDialog={setDialog} />
+      <GateBody key={view.kind} ui={ui} layout={layout} extraActions={view.kind === "signed_out" ? extra : undefined} />
       {ui.error && !(view.kind === "choosing" && ui.error.key === "account_collection_quota_exceeded") && <NoticeBlock notice={ui.error} ui={ui} variant="inline" />}
       <GateFooter ui={ui} chooseAnother={showsChooseAnother(view)} extra={view.kind === "signed_out" ? undefined : extra} />
     </div>
     <p className="mdbase-collections-visually-hidden" role="status">{announce}</p>
-    <RowDialogs ui={ui} dialog={dialog} onClose={() => setDialog(null)} />
     <SignOutDialog ui={ui} />
   </Container>;
 }
@@ -182,12 +180,12 @@ function showsChooseAnother(view: CollectionView): boolean {
   }
 }
 
-function GateBody({ ui, layout, extraActions, onDialog }: {
+function GateBody({ ui, layout, extraActions }: {
   ui: CollectionUi;
   layout: "page" | "panel";
   extraActions?: ReactNode;
-  onDialog: (dialog: NonNullable<RowDialog>) => void;
 }): JSX.Element | null {
+  const [dialog, onDialog] = useState<RowDialog>(null);
   const { view, copy, busy, actions } = ui;
   const inert = busy !== null;
   switch (view.kind) {
@@ -203,6 +201,7 @@ function GateBody({ ui, layout, extraActions, onDialog }: {
           {extraActions}
         </div>
         <AppSections ui={ui} onDialog={onDialog} />
+        <RowDialogs ui={ui} dialog={dialog} onClose={() => onDialog(null)} />
       </>;
     case "authorizing": {
       // Signing in from work before connecting: cancelling goes back to it.
@@ -219,6 +218,7 @@ function GateBody({ ui, layout, extraActions, onDialog }: {
         {view.collections.length > 0 && <CollectionList rows={view.collections} copy={copy} say={ui.say}
           rowDetail={ui.options.rowDetail} allowDelete={ui.options.allowDelete} busy={inert} onSelect={actions.select} onDialog={onDialog} />}
         <AppSections ui={ui} onDialog={onDialog} />
+        <RowDialogs ui={ui} dialog={dialog} onClose={() => onDialog(null)} />
         <div className="mdbase-collections-actions">
           {ui.error?.key === "account_collection_quota_exceeded" ? <NoticeBlock notice={ui.error} ui={ui} variant="inline" />
             : <ActionButton tone={view.collections.length > 0 ? "secondary" : "primary"} inert={inert} progress={busy === "add" ? copy.addingCollection : null}
