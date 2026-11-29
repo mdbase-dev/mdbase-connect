@@ -230,13 +230,26 @@ function publicKey(value: string): Uint8Array {
   return key;
 }
 
+const BASE64URL_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
 function canonicalBase64(value: string): Uint8Array {
   if (!/^[A-Za-z0-9_-]+$/u.test(value)) throw new Error("Invalid base64url value.");
   const normalized = value.replaceAll("-", "+").replaceAll("_", "/");
   const padded = normalized.padEnd(Math.ceil(normalized.length / 4) * 4, "=");
-  const decoded = Uint8Array.from(atob(padded), (character) => character.charCodeAt(0));
-  if (base64Url(decoded) !== value) throw new Error("Non-canonical base64url value.");
-  return decoded;
+  const binary = atob(padded);
+  // atob accepts nonzero unused bits in the final sextet. The alphabet and
+  // length are already checked, so only these bits can make it noncanonical.
+  const padding = padded.length - value.length;
+  if (padding > 0) {
+    const last = BASE64URL_ALPHABET.indexOf(value.charAt(value.length - 1));
+    const unusedBits = padding === 1 ? 0b11 : 0b1111;
+    if ((last & unusedBits) !== 0) {
+      throw new Error("Non-canonical base64url value.");
+    }
+  }
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+  return bytes;
 }
 
 function uuidBytes(value: string): Uint8Array {
@@ -278,13 +291,6 @@ function concat(values: Uint8Array[]): Uint8Array {
     offset += value.byteLength;
   }
   return output;
-}
-
-function base64Url(value: Uint8Array): string {
-  return btoa(String.fromCharCode(...value))
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replace(/=+$/u, "");
 }
 
 function equalBytes(left: Uint8Array, right: Uint8Array): boolean {
