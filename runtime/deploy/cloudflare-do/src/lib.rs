@@ -555,28 +555,31 @@ impl Txn for DoTxn<'_> {
         control_only: bool,
     ) -> LsResult<Vec<StoredItem>> {
         let filter = if control_only { "AND kind <> 1" } else { "" };
-        // The first item always advances the reader. NULL marks the first item
-        // over the byte cap without copying its payload from SQLite into Wasm.
-        let q = format!(
-            "SELECT seq, kind, appended_at,
-                    CASE WHEN row_number() OVER page = 1 OR sum(length(bytes)) OVER page <= ?
-                         THEN bytes END AS bytes
-             FROM items WHERE seq > ? {filter}
-             WINDOW page AS (ORDER BY seq ROWS UNBOUNDED PRECEDING)
-             ORDER BY seq LIMIT ?"
-        );
-        let cursor = self
-            .be
-            .sql
-            .exec_raw(
-                &q,
-                vec![
-                    int(max_bytes.min(1 << 52) as i64),
-                    int(after as i64),
-                    int(limit.min(1 << 52) as i64),
-                ],
-            )
-            .map_err(ls_err)?;
+        let after = int(after as i64);
+        let count = int(limit.min(1 << 52) as i64);
+        // The first row always advances, even over budget. An append replay
+        // also asks for whole rows with no byte limit. Neither needs a window.
+        let cursor = if limit == 1 || max_bytes == u64::MAX {
+            let query = format!(
+                "SELECT seq, kind, appended_at, bytes FROM items
+                 WHERE seq > ? {filter} ORDER BY seq LIMIT ?"
+            );
+            self.be.sql.exec_raw(&query, vec![after, count])
+        } else {
+            // NULL stops the cursor without copying the over-budget payload.
+            let q = format!(
+                "SELECT seq, kind, appended_at,
+                        CASE WHEN row_number() OVER page = 1 OR sum(length(bytes)) OVER page <= ?
+                             THEN bytes END AS bytes
+                 FROM items WHERE seq > ? {filter}
+                 WINDOW page AS (ORDER BY seq ROWS UNBOUNDED PRECEDING)
+                 ORDER BY seq LIMIT ?"
+            );
+            self.be
+                .sql
+                .exec_raw(&q, vec![int(max_bytes.min(1 << 52) as i64), after, count])
+        }
+        .map_err(ls_err)?;
         let mut items = Vec::new();
         for row in cursor.raw() {
             let mut row = row.map_err(ls_err)?;
