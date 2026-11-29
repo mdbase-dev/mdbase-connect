@@ -288,8 +288,10 @@ export function decodeCbor(bytes: Uint8Array, options?: { maxDepth: number; cano
     if (info < 24) return BigInt(info);
     const size = info === 24 ? 1 : info === 25 ? 2 : info === 26 ? 4 : info === 27 ? 8 : 0;
     if (size === 0) throw new Error("indefinite or reserved CBOR length");
+    const end = at + size;
+    if (end > bytes.length) throw new Error("truncated CBOR");
     let value = 0n;
-    for (const b of take(size)) value = (value << 8n) | BigInt(b);
+    while (at < end) value = (value << 8n) | BigInt(bytes[at++]!);
     if (canonicalStructs && (value < 24n || (size > 1 && value < 0x100n) || (size > 2 && value < 0x10000n) || (size > 4 && value < 0x100000000n))) throw new Error("noncanonical CBOR argument");
     return value;
   };
@@ -300,7 +302,8 @@ export function decodeCbor(bytes: Uint8Array, options?: { maxDepth: number; cano
   };
   const item = (depth = 0): Decoded => {
     if (depth > maxDepth) throw new Error("CBOR nesting exceeds bound");
-    const initial = take(1)[0]!;
+    if (at >= bytes.length) throw new Error("truncated CBOR");
+    const initial = bytes[at++]!;
     const major = initial >> 5;
     const info = initial & 0x1f;
     if (major === 7) {
