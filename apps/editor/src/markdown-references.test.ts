@@ -61,7 +61,8 @@ describe("Markdown references", () => {
       block: true
     });
   });
-  it.each([60, 600])("finds the same references after each edit as a fresh parse does (%i parts)", (parts) => {
+  // Each of the 120 edits includes a full reference parse. Allow the large fixture extra time on Intel CI.
+  it.each([60, 600])("finds the same references after each edit as a fresh parse does (%i parts)", { timeout: 60_000 }, (parts) => {
     // 600 parts is large enough that an edit reuses most subtrees, and so their remembered references.
     let source = Array.from({ length: parts }, (_, index) => `## Part ${index}\n\nSee [[Note ${index}]] and ![[image-${index}.png]].\n\n\`\`\`\n[[not a link]]\n\`\`\`\n`).join("\n");
     let seed = 7;
