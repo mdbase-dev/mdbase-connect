@@ -9,6 +9,7 @@
     "i18n:check": "mdbase-i18n check --compose \"../app-ui/src/locales/{locale}/messages.json\"",
     "build": "node ../app-ui/scripts/compile-catalogues.mjs && tsc -p tsconfig.json && node ../app-ui/scripts/compile-macros.mjs",
     "test": "node ../app-ui/scripts/compile-catalogues.mjs && node --import ../app-ui/scripts/register-macros.mjs --test access.test.ts contract-setup.test.ts home.test.ts",
+    "test:touch-targets": "node --test touch-targets.browser.mjs",
     "typecheck": "node ../app-ui/scripts/compile-catalogues.mjs && tsc -p tsconfig.json --noEmit"
   },
   "exports": {

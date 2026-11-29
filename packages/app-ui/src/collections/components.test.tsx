@@ -9,7 +9,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { accessibleName, visibleLabel } from "../../test/label-in-name.js";
-import { CollectionGate, CollectionSwitcher, CollectionSaveWarning, DeleteCollectionDialog, useCollectionUi, type CollectionSection, type DeleteCollectionOutcome } from "../collections.js";
+import { CollectionGate, CollectionPanel, CollectionSwitcher, CollectionSaveWarning, DeleteCollectionDialog, useCollectionUi, type CollectionSection, type DeleteCollectionOutcome } from "../collections.js";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -1092,4 +1092,63 @@ describe("waiting for the mdbase window", () => {
     await act(async () => button("Cancel").click());
     expect((fixture.mdbase.signIn.mock.calls[0] as unknown[])[0]).toMatchObject({ signal: { aborted: true } });
   });
+});
+
+it("retires row confirmations and replaces notices as the connection changes", () => {
+  const choosing = { kind: "choosing", lastApproval: null } as const;
+  const { entry, set, mdbase } = fakeMdbase(choosing);
+  render(<CollectionGate mdbase={entry} app={app} autoStart={false}>{() => <article>Open collection</article>}</CollectionGate>);
+  const more = button("More for Alpha");
+  key(more, "ArrowDown");
+  expect(more.getAttribute("aria-expanded")).toBe("true");
+  const remove = document.querySelector<HTMLButtonElement>('[role="menuitem"]')!;
+  expect(remove.textContent).toBe("Remove from this list");
+  act(() => remove.click());
+  expect(document.querySelector("dialog[open]")).not.toBeNull();
+
+  const ready = { kind: "ready", collectionId: A, collection: { collectionId: A, displayName: "Alpha", role: "owner" },
+    connection: {} as never, rechecking: false, problem: null, unavailableTypes: [] } as const;
+  const offline = describeError({ state: "unavailable", reason: "device_offline" })!;
+  const phases: MdbasePhase[] = [
+    { kind: "opening", collectionId: A, displayName: "Alpha", slow: false },
+    ready, { ...ready, problem: offline },
+    { kind: "needs_approval", collectionId: A, displayName: "Alpha", declined: false },
+    ...["access_removed", "unavailable", "device_approval_required"].map(code => ({
+      kind: "problem" as const, collectionId: A, problem: describeError(code)!,
+    })),
+    choosing,
+  ];
+  // Each seeded pass visits every phase on the same mounted gate.
+  let seed = 37;
+  for (let pass = 0; pass < 3; pass++) {
+    const order = phases.map(phase => ({ phase, rank: seed = (seed * 48271) % 2147483647 }));
+    for (const { phase } of order.sort((a, b) => a.rank - b.rank)) {
+      act(() => set({ phase }));
+      expect(document.querySelector("dialog[open]")).toBeNull();
+      expect(container.querySelector("main")?.dataset.phase).toBe(phase.kind === "ready" ? undefined : phase.kind);
+      expect(Boolean(container.querySelector("article"))).toBe(phase.kind === "ready");
+      const problem = phase.kind === "ready" || phase.kind === "problem" ? phase.problem : null;
+      const notices = container.querySelectorAll(".mdbase-collections-notice");
+      expect(notices).toHaveLength(problem ? 1 : 0);
+      if (problem) {
+        expect(notices[0]?.textContent).toContain(problem.title);
+        expect(notices[0]?.getAttribute("role")).toBe(problem.transient || problem.severity === "info" ? "status" : "alert");
+      }
+    }
+  }
+  expect(mdbase.forget).not.toHaveBeenCalled();
+});
+
+it("does not reopen the ready panel's confirmation after reconnecting", () => {
+  const ready: MdbasePhase = { kind: "ready", collectionId: A, collection: { collectionId: A, displayName: "Alpha", role: "owner" },
+    connection: {} as never, rechecking: false, problem: null, unavailableTypes: [] };
+  const { entry, set } = fakeMdbase(ready, { selectedCollectionId: A, status: "ready" });
+  render(<CollectionPanel mdbase={entry} app={app} autoStart={false} />);
+  act(() => button("More for Beta").click());
+  act(() => button("Remove from this list").click());
+  expect(document.querySelector("dialog[open]")).not.toBeNull();
+  act(() => set({ phase: { kind: "opening", collectionId: A, displayName: "Alpha", slow: false } }));
+  act(() => set({ phase: ready }));
+  expect(document.querySelector("dialog[open]")).toBeNull();
+  expect(button("More for Beta").getAttribute("aria-expanded")).toBe("false");
 });
