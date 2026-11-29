@@ -129,10 +129,16 @@ export function DesktopLink({ href, role, children }: { href: string; role?: "me
   }}>{children}</a>{failed && <p className="connect-desktop-help" role="status"><Trans>If the desktop app did not open, <a href="https://mdbase.dev/downloads/" target="_blank" rel="noreferrer">install the latest release</a> and try again.</Trans></p>}</>;
 }
 
+let relativeTimeFormatter: { locale: string; format: Intl.RelativeTimeFormat } | undefined;
+
 export function relativeTime(value: string): string {
   const seconds = Math.min(0, Math.round((new Date(value).getTime() - Date.now()) / 1_000));
   if (seconds > -60) return t(i18n)`Just now`;
-  const format = new Intl.RelativeTimeFormat(i18n.locale, { numeric: "auto" });
+  const locale = i18n.locale;
+  if (!relativeTimeFormatter || relativeTimeFormatter.locale !== locale) {
+    relativeTimeFormatter = { locale, format: new Intl.RelativeTimeFormat(locale, { numeric: "auto" }) };
+  }
+  const { format } = relativeTimeFormatter;
   const minutes = Math.round(seconds / 60);
   if (Math.abs(minutes) < 60) return format.format(minutes, "minute");
   const hours = Math.round(minutes / 60);
