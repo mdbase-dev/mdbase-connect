@@ -257,7 +257,7 @@
   .list-header .new-note,
   .list-header .new-note-type { height: 44px; }
   .list-header .new-note { padding-inline: 12px 14px; }
-  .list-header .new-note-type { width: 36px; }
+  .list-header .new-note-type { min-width: 44px; }
 
   .note-title-field {
     min-height: 45px;
