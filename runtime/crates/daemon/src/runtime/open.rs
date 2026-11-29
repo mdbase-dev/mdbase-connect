@@ -366,6 +366,8 @@ pub(super) fn open_replica(
 
 #[cfg(test)]
 mod tests {
+    use super::{Replica, Store};
+
     struct NoGrants;
     impl mdbn_replica::policy::GrantSource for NoGrants {
         fn grant(
@@ -373,6 +375,132 @@ mod tests {
             _: &mdbn_wire::common::Uuid,
         ) -> mdbn_replica::api::ApiResult<mdbn_replica::policy::EffectiveGrant> {
             Err(mdbn_replica::api::ErrorCode::Unauthenticated.err("the grant was revoked"))
+        }
+    }
+
+    fn rescan_fixture(root: &std::path::Path, files: usize) -> super::RuntimeConfig {
+        let folder = root.join("notes");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("mdbase.yaml"), "spec_version: '0.3.0'\n").unwrap();
+        for i in 0..files {
+            std::fs::write(
+                folder.join(format!("{i:05}.md")),
+                format!("---\ntitle: Note {i}\n---\n{}", "body ".repeat(80)),
+            )
+            .unwrap();
+        }
+        super::RuntimeConfig {
+            collection: [1; 16],
+            replica_id: [2; 16],
+            device_id: [3; 16],
+            root: folder,
+            private_dir: root.join("state"),
+            adopt: None,
+            id_hints: vec![],
+            computer_name: None,
+            sync: None,
+        }
+    }
+
+    fn open_rescan_fixture(
+        cfg: &super::RuntimeConfig,
+    ) -> (Replica<Store>, mdbn_local_host::HostLock) {
+        super::open_replica(
+            cfg,
+            mdbn_replica::DeviceSecrets {
+                sign_sk: [10; 32],
+                kem_sk: [11; 32],
+            },
+            Box::new(NoGrants),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn status_after_rescan_reports_current_notices_and_local_edits() {
+        let dir = crate::testutil::TestDir::new("status-rescan");
+        let cfg = rescan_fixture(dir.path(), 10);
+        let (mut rep, _lock) = open_rescan_fixture(&cfg);
+        let initial = super::telemetry(&rep, 0).0.confirmed_record_digest.unwrap();
+        assert_eq!(initial.records, 10);
+
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("00000.md", cfg.root.join("linked.md")).unwrap();
+        rep.store_mut().request_rescan();
+        assert!(rep.observe_changes().unwrap().is_empty());
+        super::log_retention_reclaims(&mut rep);
+        let status = super::telemetry(&rep, 0);
+        assert_eq!(status.0.confirmed_record_digest, Some(initial.clone()));
+        #[cfg(unix)]
+        assert!(status.1.iter().any(|notice| {
+            notice.path.as_deref() == Some("linked.md") && notice.code == "unsupported_entry"
+        }));
+
+        std::fs::write(cfg.root.join("00000.md"), "edited on disk\n").unwrap();
+        rep.store_mut().request_rescan();
+        let changes = rep.observe_changes().unwrap();
+        assert_eq!(changes.len(), 1);
+        rep.ingest(changes);
+        let updated = super::telemetry(&rep, 0).0.confirmed_record_digest.unwrap();
+        assert_eq!(updated.records, initial.records);
+        assert_eq!(updated.confirmed_through, initial.confirmed_through);
+        assert_ne!(updated.digest, initial.digest);
+        assert_eq!(
+            updated.digest,
+            crate::secrets::hex(&super::confirmed_digest(&rep).unwrap().1),
+        );
+    }
+
+    #[test]
+    #[ignore = "paired release benchmark of daemon telemetry after native reconciliation"]
+    fn bench_telemetry_after_unchanged_rescan() {
+        use std::{hint::black_box, time::Instant};
+
+        for files in [32, 1024, 10_000] {
+            let dir = crate::testutil::TestDir::new("status-rescan-bench");
+            let cfg = rescan_fixture(dir.path(), files);
+            let (mut rep, _lock) = open_rescan_fixture(&cfg);
+            let expected = super::telemetry(&rep, 0);
+            assert_eq!(
+                expected.0.confirmed_record_digest.as_ref().unwrap().records,
+                files as u64,
+            );
+            let expected = serde_json::to_vec(&expected).unwrap();
+            let mut status_samples = [Vec::new(), Vec::new()];
+            let mut combined_samples = [Vec::new(), Vec::new()];
+            for pair in 0..45 {
+                for variant in [pair % 2, 1 - pair % 2] {
+                    let start = Instant::now();
+                    rep.store_mut().request_rescan();
+                    let changes = rep.observe_changes().unwrap();
+                    assert!(changes.is_empty());
+                    super::log_retention_reclaims(&mut rep);
+                    if variant == 0 {
+                        // The previous blanket reset when draining diagnostics.
+                        black_box(rep.store_mut().inner_mut());
+                    }
+                    let status_start = Instant::now();
+                    let actual = black_box(super::telemetry(&rep, 0));
+                    let end = Instant::now();
+                    assert_eq!(serde_json::to_vec(&actual).unwrap(), expected);
+                    if pair >= 4 {
+                        status_samples[variant].push(end - status_start);
+                        combined_samples[variant].push(end - start);
+                    }
+                }
+            }
+            for (scope, samples) in [
+                ("status", status_samples),
+                ("scan+status", combined_samples),
+            ] {
+                for (variant, mut times) in ["before", "after"].into_iter().zip(samples) {
+                    times.sort_unstable();
+                    println!(
+                        "{files} files {scope} {variant}: median {:?}, p95 {:?}",
+                        times[20], times[38]
+                    );
+                }
+            }
         }
     }
 
