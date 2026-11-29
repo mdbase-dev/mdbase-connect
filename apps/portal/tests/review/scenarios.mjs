@@ -243,7 +243,17 @@ export const sharingScenarios = [12, 1000].map(count => {
   return { name: `sharing-${count}`, path: "/access?collection=hosted-0", ready: "Invite person", state: initial };
 });
 
+export const sessionScenarios = [12, 1000].map(count => {
+  const initial = state();
+  const [current, other] = initial.sessions;
+  initial.sessions = [current, ...Array.from({ length: count - 1 }, (_, i) => ({
+    ...other, id: `browser-${i}`, client_name: `Research browser ${i}`
+  }))];
+  return { name: `sessions-${count}`, path: "/account", ready: "Browser sessions", state: initial };
+});
+
 export function reviewScenario(name) {
   return scenarios.find(scenario => scenario.name === name) ?? performanceScenarios.find(scenario => scenario.name === name)
-    ?? computerScenarios.find(scenario => scenario.name === name) ?? sharingScenarios.find(scenario => scenario.name === name);
+    ?? computerScenarios.find(scenario => scenario.name === name) ?? sharingScenarios.find(scenario => scenario.name === name)
+    ?? sessionScenarios.find(scenario => scenario.name === name);
 }

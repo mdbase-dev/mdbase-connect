@@ -190,6 +190,26 @@ async function auditDialogs(page: Page, width: number) {
   await auditDialog("Revoke Studio MacBook?");
 
   await openScenario(page, "account-sessions");
+  await button("Change password").press("Enter");
+  await expect(button("Cancel")).toBeFocused();
+  await page.keyboard.press("Tab");
+  const currentPassword = page.getByLabel("Current password", { exact: true });
+  await expect(currentPassword).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(currentPassword).toHaveAttribute("aria-invalid", "true");
+  await auditPage(page, "password change with an invalid field", width);
+  const passwordTargets = page.locator(".connect-account-row-stack :is(input, button)");
+  await expect(passwordTargets).toHaveCount(5);
+  expect(await passwordTargets.evaluateAll(controls => controls.every(control => {
+    const box = control.getBoundingClientRect();
+    return box.width >= 44 && box.height >= 44;
+  }))).toBe(true);
+  await currentPassword.fill("review-only");
+  await button("Cancel").press("Enter");
+  await expect(button("Change password")).toBeFocused();
+  await button("Change password").press("Enter");
+  await expect(currentPassword).toHaveValue("review-only");
+  await button("Cancel").press("Enter");
   for (const [action, name] of [
     [button("Sign out other sessions"), "Sign out other sessions?"],
     [page.locator("[data-list-item]").filter({ hasText: "Travel Safari" }).getByRole("button", { name: "Sign out", exact: true }), "Sign out Travel Safari?"],

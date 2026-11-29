@@ -56,16 +56,6 @@ export function AccountManagement({ client, overview, sessions, sessionsError, o
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<ReadonlySet<string>>(() => new Set());
   const busyRef = useRef(new Set<string>());
-  const [passwordOpen, setPasswordOpen] = useState(false);
-  const [currentPassword, setCurrentPassword] = useState("");
-  const [newPassword, setNewPassword] = useState("");
-  const [passwordConfirmation, setPasswordConfirmation] = useState("");
-  const [passwordTouched, setPasswordTouched] = useState({ current: false, next: false, confirmation: false });
-  const passwordErrors = {
-    current: !currentPassword ? t(i18n)`Enter your current password.` : "",
-    next: newPassword.length < 15 ? t(i18n)`Use at least 15 characters. Spaces are welcome.` : "",
-    confirmation: newPassword !== passwordConfirmation || !passwordConfirmation ? t(i18n)`New passwords do not match.` : ""
-  };
   const [deletionOpen, setDeletionOpen] = useState(false);
   const [deletionConfirmation, setDeletionConfirmation] = useState("");
   const [deletionPassword, setDeletionPassword] = useState("");
@@ -229,21 +219,6 @@ export function AccountManagement({ client, overview, sessions, sessionsError, o
     );
   }
 
-  async function changePassword(event: FormEvent) {
-    event.preventDefault();
-    setPasswordTouched({ current: true, next: true, confirmation: true });
-    if (Object.values(passwordErrors).some(Boolean)) return;
-    const changed = await run("password", () => client.changePassword(currentPassword, newPassword));
-    if (changed) {
-      setCurrentPassword("");
-      setNewPassword("");
-      setPasswordConfirmation("");
-      setPasswordTouched({ current: false, next: false, confirmation: false });
-      setPasswordOpen(false);
-      toast(t(i18n)({ message: "Password changed. Other browser sessions were signed out." }));
-    }
-  }
-
   /** Leaves for a Stripe page; the button stays busy until the browser navigates. */
   async function openStripe(id: string, session: () => Promise<{ url: string }>) {
     if (!beginOperation(id)) return;
@@ -352,17 +327,10 @@ export function AccountManagement({ client, overview, sessions, sessionsError, o
             </div>
           </div>;
         })}
-        {(account.authentication.available_providers.password || account.authentication.password.configured) && <div className="connect-account-row connect-account-row-stack">
-          <div className="connect-account-row-main"><div><strong><Trans>Email and password</Trans></strong><small>{account.authentication.password.configured ? account.authentication.password.email ?? t(i18n)({ message: "Configured", context: "Account management" }) : t(i18n)({ message: "Not configured", context: "Account management" })}{account.authentication.password.current ? t(i18n)({ message: " · current session", context: "Account management" }) : ""}</small></div>
-            {account.authentication.password.change_available && <button className="mdbase-button" onClick={() => setPasswordOpen((open) => !open)}>{passwordOpen ? t(i18n)({ message: "Cancel", context: "Account management" }) : t(i18n)({ message: "Change password", context: "Account management" })}</button>}
-          </div>
-          {passwordOpen && <form className="connect-account-form" noValidate onSubmit={(event) => void changePassword(event)}>
-            <label><span><Trans>Current password</Trans></span><input className="mdbase-field" aria-label={t(i18n)`Current password`} type="password" autoComplete="current-password" aria-invalid={passwordTouched.current && Boolean(passwordErrors.current)} aria-describedby="account-current-error" value={currentPassword} onBlur={() => setPasswordTouched(current => ({ ...current, current: true }))} onChange={(event) => setCurrentPassword(event.target.value)} /><small className="connect-field-error" id="account-current-error">{passwordTouched.current && passwordErrors.current}</small></label>
-            <label><span><Trans>New password</Trans></span><input className="mdbase-field" aria-label={t(i18n)`New password`} type="password" autoComplete="new-password" aria-invalid={passwordTouched.next && Boolean(passwordErrors.next)} aria-describedby="account-password-guidance" value={newPassword} onBlur={() => setPasswordTouched(current => ({ ...current, next: true }))} onChange={(event) => setNewPassword(event.target.value)} /><small className={passwordTouched.next && passwordErrors.next ? "connect-field-error" : "connect-muted"} id="account-password-guidance"><Trans>Use at least 15 characters. Spaces are welcome.</Trans></small></label>
-            <label><span><Trans>Confirm new password</Trans></span><input className="mdbase-field" aria-label={t(i18n)`Confirm new password`} type="password" autoComplete="new-password" aria-invalid={passwordTouched.confirmation && Boolean(passwordErrors.confirmation)} aria-describedby="account-confirmation-error" value={passwordConfirmation} onBlur={() => setPasswordTouched(current => ({ ...current, confirmation: true }))} onChange={(event) => setPasswordConfirmation(event.target.value)} /><small className="connect-field-error" id="account-confirmation-error">{passwordTouched.confirmation && passwordErrors.confirmation}</small></label>
-            <button className="connect-primary-action mdbase-button is-primary" disabled={busy.has("password")}>{busy.has("password") ? t(i18n)({ message: "Changing password…", context: "Account management" }) : t(i18n)({ message: "Change password", context: "Account management" })}</button>
-          </form>}
-        </div>}
+        {(account.authentication.available_providers.password || account.authentication.password.configured) && <PasswordMethod
+          password={account.authentication.password} busy={busy.has("password")}
+          onChange={(current, next) => run("password", () => client.changePassword(current, next))}
+        />}
       </div>}
     </section>
 
@@ -458,6 +426,50 @@ export function AccountManagement({ client, overview, sessions, sessionsError, o
 export function DeletedAccount({ client }: { client: ConnectManagementClient }) {
   useLocaleRevision();
   return <main className="connect-deleted-account"><div><h1><Trans>Your account has been deleted.</Trans></h1><span><Trans>Hosted access was removed immediately. Hosted data deletion continues automatically in the background. Any local collection and mirror files remain on your computers.</Trans></span><a className="mdbase-button" href={new URL("/login", client.baseUrl).href}><Trans>Return to sign in</Trans></a></div></main>;
+}
+
+function PasswordMethod({ password, busy, onChange }: {
+  password: AccountData["authentication"]["password"];
+  busy: boolean;
+  onChange(current: string, next: string): Promise<boolean>;
+}) {
+  const [passwordOpen, setPasswordOpen] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [passwordConfirmation, setPasswordConfirmation] = useState("");
+  const [passwordTouched, setPasswordTouched] = useState({ current: false, next: false, confirmation: false });
+  const passwordErrors = {
+    current: !currentPassword ? t(i18n)`Enter your current password.` : "",
+    next: newPassword.length < 15 ? t(i18n)`Use at least 15 characters. Spaces are welcome.` : "",
+    confirmation: newPassword !== passwordConfirmation || !passwordConfirmation ? t(i18n)`New passwords do not match.` : ""
+  };
+
+  async function changePassword(event: FormEvent) {
+    event.preventDefault();
+    setPasswordTouched({ current: true, next: true, confirmation: true });
+    if (Object.values(passwordErrors).some(Boolean)) return;
+    const changed = await onChange(currentPassword, newPassword);
+    if (changed) {
+      setCurrentPassword("");
+      setNewPassword("");
+      setPasswordConfirmation("");
+      setPasswordTouched({ current: false, next: false, confirmation: false });
+      setPasswordOpen(false);
+      toast(t(i18n)({ message: "Password changed. Other browser sessions were signed out." }));
+    }
+  }
+
+  return <div className="connect-account-row connect-account-row-stack">
+    <div className="connect-account-row-main"><div><strong><Trans>Email and password</Trans></strong><small>{password.configured ? password.email ?? t(i18n)({ message: "Configured", context: "Account management" }) : t(i18n)({ message: "Not configured", context: "Account management" })}{password.current ? t(i18n)({ message: " · current session", context: "Account management" }) : ""}</small></div>
+      {password.change_available && <button className="mdbase-button" onClick={() => setPasswordOpen((open) => !open)}>{passwordOpen ? t(i18n)({ message: "Cancel", context: "Account management" }) : t(i18n)({ message: "Change password", context: "Account management" })}</button>}
+    </div>
+    {passwordOpen && <form className="connect-account-form" noValidate onSubmit={(event) => void changePassword(event)}>
+      <label><span><Trans>Current password</Trans></span><input className="mdbase-field" aria-label={t(i18n)`Current password`} type="password" autoComplete="current-password" aria-invalid={passwordTouched.current && Boolean(passwordErrors.current)} aria-describedby="account-current-error" value={currentPassword} onBlur={() => setPasswordTouched(current => ({ ...current, current: true }))} onChange={(event) => setCurrentPassword(event.target.value)} /><small className="connect-field-error" id="account-current-error">{passwordTouched.current && passwordErrors.current}</small></label>
+      <label><span><Trans>New password</Trans></span><input className="mdbase-field" aria-label={t(i18n)`New password`} type="password" autoComplete="new-password" aria-invalid={passwordTouched.next && Boolean(passwordErrors.next)} aria-describedby="account-password-guidance" value={newPassword} onBlur={() => setPasswordTouched(current => ({ ...current, next: true }))} onChange={(event) => setNewPassword(event.target.value)} /><small className={passwordTouched.next && passwordErrors.next ? "connect-field-error" : "connect-muted"} id="account-password-guidance"><Trans>Use at least 15 characters. Spaces are welcome.</Trans></small></label>
+      <label><span><Trans>Confirm new password</Trans></span><input className="mdbase-field" aria-label={t(i18n)`Confirm new password`} type="password" autoComplete="new-password" aria-invalid={passwordTouched.confirmation && Boolean(passwordErrors.confirmation)} aria-describedby="account-confirmation-error" value={passwordConfirmation} onBlur={() => setPasswordTouched(current => ({ ...current, confirmation: true }))} onChange={(event) => setPasswordConfirmation(event.target.value)} /><small className="connect-field-error" id="account-confirmation-error">{passwordTouched.confirmation && passwordErrors.confirmation}</small></label>
+      <button className="connect-primary-action mdbase-button is-primary" disabled={busy}>{busy ? t(i18n)({ message: "Changing password…", context: "Account management" }) : t(i18n)({ message: "Change password", context: "Account management" })}</button>
+    </form>}
+  </div>;
 }
 
 function EmailPreferenceRow({ title, description, checked, busy, onChange }: {

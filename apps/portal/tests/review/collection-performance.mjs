@@ -3,14 +3,15 @@ import { once } from "node:events";
 import { resolve } from "node:path";
 import { chromium } from "@playwright/test";
 import { sampleComputerActions } from "./computer-performance.mjs";
+import { samplePasswordForm } from "./account-performance.mjs";
 import { sampleSharing } from "./sharing-performance.mjs";
-import { authorizationId, clock, computerScenarios, performanceScenarios, sharingScenarios } from "./scenarios.mjs";
+import { authorizationId, clock, computerScenarios, performanceScenarios, sessionScenarios, sharingScenarios } from "./scenarios.mjs";
 import { reviewServer } from "./server.mjs";
 
 const [baseline, candidate, pairCount = "15", suite = "collections"] = process.argv.slice(2);
-const suites = { collections: [sample, performanceScenarios], computers: [sampleComputerActions, computerScenarios], sharing: [sampleSharing, sharingScenarios] };
+const suites = { collections: [sample, performanceScenarios], computers: [sampleComputerActions, computerScenarios], sharing: [sampleSharing, sharingScenarios], account: [samplePasswordForm, sessionScenarios] };
 assert(Object.hasOwn(suites, suite) && baseline && candidate && Number.isInteger(Number(pairCount)) && Number(pairCount) > 0,
-  "Usage: node apps/portal/tests/review/collection-performance.mjs BASE_DIST CANDIDATE_DIST [PAIRS] [collections|computers|sharing]");
+  "Usage: node apps/portal/tests/review/collection-performance.mjs BASE_DIST CANDIDATE_DIST [PAIRS] [collections|computers|sharing|account]");
 
 const row = ".connect-collections-list [data-list-item]";
 const servers = [];

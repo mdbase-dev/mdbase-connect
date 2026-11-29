@@ -77,3 +77,11 @@ after an edit and retains the draft on reopening.
 ```sh
 node apps/portal/tests/review/collection-performance.mjs /path/to/base/dist /path/to/candidate/dist 31 sharing
 ```
+
+The `account` suite measures opening, editing and cancelling the password form
+on an account with 12 or 1,000 browser sessions. The edit clears a visible
+validation error. Reopening after Cancel must retain the draft.
+
+```sh
+node apps/portal/tests/review/collection-performance.mjs /path/to/base/dist /path/to/candidate/dist 31 account
+```
