@@ -67,6 +67,15 @@ describe("note order", () => {
     expect(sorted("due", "desc")).toEqual(["low.md", "medium.md", "high.md", "a.png", "blank.md"]);
   });
 
+  it("sorts using the current modification time of a reused file", () => {
+    const notes = [note("Note.md", {}, "2026-01-02T00:00:00.000Z")];
+    const file = { path: "image.png", modifiedAt: "2026-01-01T00:00:00.000Z" } as CollectionFile;
+    expect(order(defaultNoteSort, notes, [file])).toEqual(["Note.md", "image.png"]);
+
+    file.modifiedAt = "2026-01-03T00:00:00.000Z";
+    expect(order(defaultNoteSort, notes, [file])).toEqual(["image.png", "Note.md"]);
+  });
+
   it("groups field values by what they mean", () => {
     const tasks = [
       note("a.md", { due: "2026-01-01", priority: "high", effort: 1, owner: "Sam" }),
