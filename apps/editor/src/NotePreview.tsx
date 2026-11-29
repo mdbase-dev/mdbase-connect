@@ -227,14 +227,23 @@ export function NotePreviewCard({ preview }: { preview?: NotePreviewState }) {
   );
 }
 
+const previewTitleCollator = new Intl.Collator(undefined, { sensitivity: "base" });
+
 export function notePreviewExcerpt(body: string, title = "", limit = 280): string {
   const withoutFences = body.replace(/```[\s\S]*?```|~~~[\s\S]*?~~~/g, " ");
-  const paragraphs = withoutFences
-    .split(/\n\s*\n/)
-    .map((paragraph) => cleanMarkdown(paragraph))
-    .filter(Boolean)
-    .filter((paragraph) => paragraph.localeCompare(title, undefined, { sensitivity: "base" }) !== 0);
-  const excerpt = paragraphs[0] ?? "";
+  const separator = /\n\s*\n/g;
+  let start = 0;
+  let excerpt = "";
+  while (start < withoutFences.length) {
+    const match = separator.exec(withoutFences);
+    const paragraph = cleanMarkdown(withoutFences.slice(start, match?.index));
+    if (paragraph && previewTitleCollator.compare(paragraph, title) !== 0) {
+      excerpt = paragraph;
+      break;
+    }
+    if (!match) break;
+    start = separator.lastIndex;
+  }
   if (excerpt.length <= limit) return excerpt;
   const clipped = excerpt.slice(0, limit + 1);
   const wordBoundary = clipped.lastIndexOf(" ");
