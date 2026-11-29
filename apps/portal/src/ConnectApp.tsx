@@ -980,11 +980,16 @@ function collectionRows(data: ManagementOverview): CollectionRow[] {
     source: collection
   }));
   const native = (data.native_collections ?? []).map((collection) => {
-    const computers = (collection.computer_ids ?? []).flatMap((id) => {
-      const computer = connectors.get(id);
-      return computer ? [computer] : [];
-    });
-    const computer = computers.find((candidate) => isConnectorOnline(candidate.last_seen_at)) ?? computers[0];
+    let computer;
+    for (const id of collection.computer_ids ?? []) {
+      const candidate = connectors.get(id);
+      if (!candidate) continue;
+      computer ??= candidate;
+      if (isConnectorOnline(candidate.last_seen_at)) {
+        computer = candidate;
+        break;
+      }
+    }
     const status = collection.sync === "cloud_copy" ? "" : computer ? isConnectorOnline(computer.last_seen_at) ? t(i18n)`Connected` : t(i18n)`Offline`
       : t(i18n)({ message: "Computer not connected", context: "Connect interface" });
     return {
