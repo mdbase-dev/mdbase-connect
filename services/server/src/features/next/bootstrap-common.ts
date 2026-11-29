@@ -103,11 +103,8 @@ export async function inTransaction<T>(db: DatabasePool, run: (client: DatabaseC
   const client = await db.connect();
   try {
     await client.query("BEGIN");
-    // Bounded: no request waits on another's locks for long. Network calls never run
-    // inside these transactions.
-    await client.query("SET LOCAL lock_timeout = '5s'");
-    // Every statement is bounded too: no history scan holds share locks for long.
-    await client.query("SET LOCAL statement_timeout = '5s'");
+    // Bound lock waits and statement duration in one round trip.
+    await client.query("SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '5s'");
     const result = await run(client);
     await client.query("COMMIT");
     return result;

@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import Fastify from "fastify";
 import pg from "pg";
+import { samplePairs, percentile } from "./bench-pairs.mjs";
 import { createDatabase } from "../src/db.ts";
 import { localGrantFixture } from "../src/features/next/next-fixtures.test-helper.ts";
 import { registerNextRouteRoutes } from "../src/features/next/route-routes.ts";
@@ -131,20 +132,4 @@ try {
   await db?.end();
   try { await admin.query(`DROP SCHEMA "${schema}" CASCADE`); }
   finally { await admin.end(); }
-}
-
-async function samplePairs(measured, run) {
-  const samples = { before: [], after: [] };
-  for (let pair = -6; pair < measured; pair++) {
-    for (const variant of pair % 2 ? ["after", "before"] : ["before", "after"]) {
-      const result = await run(variant, pair);
-      if (pair >= 0) samples[variant].push(result);
-    }
-  }
-  return samples;
-}
-
-function percentile(runs, key, fraction) {
-  const sorted = runs.map(row => row[key]).sort((a, b) => a - b);
-  return sorted[Math.ceil(sorted.length * fraction) - 1];
 }
