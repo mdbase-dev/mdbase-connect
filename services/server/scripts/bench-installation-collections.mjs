@@ -46,11 +46,16 @@ try {
   await db.query("INSERT INTO installation_collection_scopes(connector_id,collection_id,file_actions) VALUES($1,$2,'{read}')", [connector, collection]);
 
   let variant = "after", query, params;
-  let statements = 0;
+  let dbCalls = 0;
   // The production handler authenticates the bearer, opens a transaction and locks
-  // the current credential in both arms. Only the collection list query changes.
-  const execute = (client, sql, values) => {
-    statements++;
+  // the current credential in both arms. Replay the baseline timeout round trips.
+  const execute = async (client, sql, values) => {
+    dbCalls++;
+    if (variant === "before" && sql === "SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '5s'") {
+      dbCalls++;
+      await client.query("SET LOCAL lock_timeout = '5s'");
+      return client.query("SET LOCAL statement_timeout = '5s'");
+    }
     if (sql.startsWith("SELECT n.collection_id,")) {
       query = sql;
       params = values;
@@ -87,11 +92,11 @@ try {
       await db.query(`VACUUM (ANALYZE) ${table}`);
     }
     variant = "after";
-    statements = 0;
+    dbCalls = 0;
     const initial = await route();
     assert.equal(initial.statusCode, 200, initial.body);
     assert.deepEqual(initial.json().collections, [{ collection_id: collection, display_name: "New collection", role: "owner", file_actions: ["read"] }]);
-    const expectedStatements = statements;
+    assert.equal(dbCalls, 7);
     const after = [query, params];
     const baseline = [before, params.slice(0, 4)];
     const expected = (await db.query(...baseline)).rows;
@@ -107,20 +112,20 @@ try {
     });
     const http = await samplePairs(pairs, async arm => {
       variant = arm;
-      statements = 0;
+      dbCalls = 0;
       const started = performance.now();
       const response = await route();
       const ms = performance.now() - started;
-      assert.equal(statements, expectedStatements);
+      assert.equal(dbCalls, arm === "before" ? 8 : 7);
       assert.equal(response.statusCode, 200);
       for (const header of ["content-type", "content-length", "cache-control"]) {
         assert.equal(response.headers[header], initial.headers[header]);
       }
       assert.deepEqual(response.rawPayload, initial.rawPayload);
-      return { ms };
+      return { ms, dbCalls };
     });
     for (const arm of ["before", "after"]) {
-      console.log(JSON.stringify({ history, arm, pairs, statements: expectedStatements,
+      console.log(JSON.stringify({ history, arm, pairs, dbCalls: http[arm][0].dbCalls,
         sqlMedian: percentile(sql[arm], "ms", .5), sqlP95: percentile(sql[arm], "ms", .95),
         blocks: percentile(sql[arm], "blocks", .5),
         routeMedian: percentile(http[arm], "ms", .5), routeP95: percentile(http[arm], "ms", .95) }));
