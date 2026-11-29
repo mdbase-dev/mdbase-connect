@@ -306,6 +306,8 @@ describe("unified Native choice lifecycle", () => {
     const prepare=vi.fn(async()=>{throw new AppInstallationSignInError("unavailable");});
     const finish=vi.fn(),cancel=vi.fn();f.openPortal.mockReturnValue({navigate:f.navigatePortal,close:f.closePortal,nativeAuthorization:{prepare,finish,cancel}} as AppWebSignInPortal);
     await f.session.start();await f.session.authorize();f.selectOnPortal();await approvalTick(f.session);await Promise.resolve();
+    await approvalTick(f.session);
+    expect(f.session.getSnapshot().problem).toBe("private_authorization_failed");
     f.approve();await approvalTick(f.session);expect(f.session.getSnapshot().status).toBe("unselected");expect(finish).not.toHaveBeenCalled();
     await f.session.close();
   });

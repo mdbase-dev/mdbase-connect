@@ -259,6 +259,12 @@ describe("approval collection chooser",()=>{
     await privateChoice("",{return_url:"org.example.reader://signed-in"});
     expect(screen.getByRole("link",{name:"Continue in Reader"})).toHaveAttribute("href","org.example.reader://signed-in");
   });
+  it("surfaces a failed Private preparation read and removes the incomplete return link", async () => {
+    await privateChoice("", {return_url:"org.example.reader://signed-in"});
+    vi.mocked(api).mockRejectedValue(new Error("Private approval unavailable"));
+    await waitFor(() => expect(screen.getByText("Private approval unavailable")).toBeInTheDocument(), {timeout: 3000});
+    expect(screen.queryByRole("link",{name:"Continue in Reader"})).not.toBeInTheDocument();
+  });
   it("offers no way back once the app has prepared, or when the app gave none",async()=>{
     await privateChoice("native-request",{return_url:"org.example.reader://signed-in"});
     expect(screen.queryByRole("link",{name:"Continue in Reader"})).not.toBeInTheDocument();
