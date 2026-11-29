@@ -176,13 +176,7 @@ export function recordTitle(record: { readonly frontmatter: Json; readonly name:
 function queryResult(results: unknown[], meta: Json, args: Json): Records | Groups {
   const selected = selectedColumns(args.select);
   if (!results.length && Array.isArray(meta.groups) && meta.groups.length) {
-    const groups = meta.groups.filter(isObject).map((group) => ({
-      values: isObject(group.values) ? group.values : {},
-      count: typeof group.count === "number" ? group.count : 0,
-      summaries: isObject(group.summaries) ? group.summaries : {},
-    }));
-    const keys = unique(groups.flatMap((group) => [...Object.keys(group.values), ...Object.keys(group.summaries)]));
-    return { kind: "groups", groups, columns: keys.map((key) => ({ key, label: key, field: false })) };
+    return groupedResult(meta.groups);
   }
   // Define every selected key once, including own data properties such as "__proto__".
   const cellTemplate = selected && Object.fromEntries(selected.map(({ key }) => [key, undefined]));
@@ -221,6 +215,20 @@ function queryResult(results: unknown[], meta: Json, args: Json): Records | Grou
   };
 }
 
+function groupedResult(input: unknown[]): Groups {
+  const groups = [];
+  const keys = new Set<string>();
+  for (const group of input) {
+    if (!isObject(group)) continue;
+    const values = isObject(group.values) ? group.values : {};
+    const summaries = isObject(group.summaries) ? group.summaries : {};
+    for (const key of Object.keys(values)) keys.add(key);
+    for (const key of Object.keys(summaries)) keys.add(key);
+    groups.push({ values, count: typeof group.count === "number" ? group.count : 0, summaries });
+  }
+  return { kind: "groups", groups, columns: Array.from(keys, (key) => ({ key, label: key, field: false })) };
+}
+
 /** A query's `select`, as columns: a field name, or `{ name, label }` for a computed one. */
 function selectedColumns(select: unknown): Column[] | undefined {
   if (!Array.isArray(select) || !select.length) return undefined;
@@ -253,10 +261,6 @@ function fileName(value: Json): string {
 
 function stringList(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
-}
-
-function unique(keys: string[]): string[] {
-  return [...new Set(keys)];
 }
 
 export function isObject(value: unknown): value is Json {
