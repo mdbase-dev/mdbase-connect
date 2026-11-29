@@ -90,6 +90,19 @@ describe("BodySearch", () => {
     expect(searches).toHaveLength(2);
   });
 
+  it("asks for a selected tag immediately while typed tags and terms still debounce", async () => {
+    const { gateway, searches, tagSearches } = manualGateway();
+    const search = new BodySearch(gateway, 0);
+    search.search(["launch"], ["typed"], 1, true, "picked");
+    expect(tagSearches.map(call => call.tag)).toEqual(["picked"]);
+    expect(searches).toHaveLength(0);
+    await settle();
+    expect(tagSearches.map(call => call.tag)).toEqual(["picked", "typed"]);
+    expect(searches.map(call => call.term)).toEqual(["launch"]);
+    search.search([], [], 1);
+    expect(tagSearches.every(call => call.signal?.aborted)).toBe(true);
+  });
+
   it("shows an earlier revision's answer while asking again", async () => {
     const { gateway, searches } = manualGateway();
     const search = new BodySearch(gateway, 0);

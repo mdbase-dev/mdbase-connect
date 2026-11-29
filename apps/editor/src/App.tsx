@@ -34,6 +34,7 @@ import {
   useCallback,
   useDeferredValue,
   useEffect,
+  useImperativeHandle,
   useLayoutEffect,
   lazy,
   useMemo,
@@ -43,6 +44,7 @@ import {
   Suspense,
   Fragment,
   type CSSProperties,
+  type Ref,
   type ReactNode
 } from "react";
 import type { ActionMenuItem } from "./ContextMenu";
@@ -64,7 +66,7 @@ import { ConflictResolver } from "./ConflictResolver";
 import { frontmatterPatch, recoveryDraftMatchesRecord, type RecoveryDraft, useDraftRecovery } from "./draft-recovery";
 import { connectServerUrl } from "./connect-endpoint";
 import { ConfirmDialog } from "@mdbase-dev/ui/confirm-dialog";
-import { CommandPalette, shortcutLabel } from "@mdbase-dev/ui/command-palette";
+import { CommandPalette, shortcutLabel, type Command } from "@mdbase-dev/ui/command-palette";
 import { Toaster, type ToastItem } from "@mdbase-dev/ui/toast";
 import {
   loadContractCatalog,
@@ -327,21 +329,20 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   const [movePaths, setMovePaths] = useState<string[]>();
   const [outlineOpen, setOutlineOpen] = useState(false);
   const [renamePlan, setRenamePlan] = useState<RenamePlan>();
-  const [quickOpen, setQuickOpen] = useState(false);
+  const palette = useRef<WorkspacePaletteHandle>(null);
   const [peekPath, setPeekPath] = useState<string>();
-  const [paletteMode, setPaletteMode] = useState<"notes" | "commands" | "new-note" | "tab">("notes");
   const [editorAutoFocus, setEditorAutoFocus] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const shortcutPrefix = useRef<{ key: string; at: number }>(undefined);
   // The palette's commands as last rendered, for custom shortcuts on commands without a built-in one.
-  const paletteCommands = useRef<EditorCommand[]>([]);
+  const paletteCommands = useRef<() => EditorCommand[]>(() => []);
   const [confirmation, setConfirmation] = useState<Confirmation>();
   const [recentPaths, setRecentPaths] = useRecentPaths(description?.collectionId);
   const { workspace, latest: latestWorkspace, changeWorkspace, onUserChange, store: panelStore } = useWorkspace();
   const [mobilePane, setMobilePane] = useState<MobilePane>("notes");
   const [preferences, setPreferences] = useState<EditorPreferences>(loadPreferences);
   // Labels and palette shortcuts follow this device's shortcuts as Settings changes them.
-  useShortcuts();
+  const shortcuts = useShortcuts();
   const [layout, setLayout] = useState<LayoutPreferences>(loadLayoutPreferences);
   const [noteSortPreference, setNoteSortPreference] = useState<NoteSortPreference>({ key: defaultNoteSort.key, direction: defaultNoteSort.direction });
   const [resizingPane, setResizingPane] = useState<"collection" | "list" | "inspector">();
@@ -857,9 +858,9 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   const filterTag = noteFilter?.kind === "tag" ? noteFilter.value : undefined;
   useEffect(() => {
     if (phase !== "ready") return;
-    const tags = parseSearchQuery(deferredSearch).tags;
-    bodySearch.search(bodySearchTerms(deferredSearch), filterTag === undefined ? tags : [...tags, filterTag], collectionRevision, structureComplete);
-  }, [bodySearch, collectionRevision, deferredSearch, filterTag, phase, structureComplete]);
+    const tags = parseSearchQuery(search).tags;
+    bodySearch.search(bodySearchTerms(search), tags, collectionRevision, structureComplete, filterTag);
+  }, [bodySearch, collectionRevision, search, filterTag, phase, structureComplete]);
 
   useEffect(() => {
     if (phase !== "ready" || !connectionSummary) return;
@@ -1075,7 +1076,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     const { panes, focused } = latestWorkspace.current;
     const splitTo = (direction: SplitDirection) => () => splitEditorPane(direction);
     return {
-      "new-tab": () => { setShortcutsOpen(false); setPaletteMode("tab"); setQuickOpen(true); },
+      "new-tab": () => { setShortcutsOpen(false); palette.current?.show("tab"); },
       ...(panes[focused]!.tabs.length > 1 || panes.length > 1 ? { "close-tab": () => closeNoteTab(activeTab(latestWorkspace.current)) } : {}),
       ...(panes[focused]!.tabs.length > 1 ? {
         "next-tab": () => switchTab(adjacentTab(latestWorkspace.current, 1)),
@@ -1176,8 +1177,14 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     return bulkFields(allNotes.filter((note) => paths.has(note.path)), typeDescriptors);
   }, [allNotes, listSelection.paths, selectingNotes, typeDescriptors, i18n.locale]);
   const linkTypeNames = useMemo(() => description?.types.map((type) => type.name) ?? [], [description, i18n.locale]);
-  const linkOptions = useMemo(() => linkSuggestions(allNotes, linkTypeNames, typeDescriptors), [allNotes, linkTypeNames, typeDescriptors, i18n.locale]);
-  const takenPaths = useMemo(() => occupiedPaths([...allNotes.map((note) => note.path), ...fileInventory.files.map((file) => file.path)]), [allNotes, fileInventory.files]);
+  const getLinkOptions = useMemo(() => {
+    let options: ReturnType<typeof linkSuggestions> | undefined;
+    return () => options ??= linkSuggestions(allNotes, linkTypeNames, typeDescriptors);
+  }, [allNotes, linkTypeNames, typeDescriptors, i18n.locale]);
+  const getTakenPaths = useMemo(() => {
+    let occupied: Set<string> | undefined;
+    return () => occupied ??= occupiedPaths([...allNotes.map((note) => note.path), ...fileInventory.files.map((file) => file.path)]);
+  }, [allNotes, fileInventory.files]);
   const mentionTitle = draft?.title ?? (document ? noteTitle(document, typeDescriptors) : "");
   const mentionInput = useMemo(() => ({ notes: allNotes, path: selectedPath, title: mentionTitle, types: typeDescriptors, locale: i18n.locale }),
     [allNotes, selectedPath, mentionTitle, typeDescriptors, i18n.locale]);
@@ -1193,7 +1200,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   } });
   // What every link property and link suggestion of this collection works with.
   const linking: RecordLinking = {
-    suggestions: linkOptions,
+    get suggestions() { return getLinkOptions(); },
     types: typeDescriptors,
     recentPaths,
     onOpen: (path) => navigateToNote(path),
@@ -1335,7 +1342,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     resetNoteActions();
     setOutlineOpen(false);
     setRenamePlan(undefined);
-    setQuickOpen(false);
+    palette.current?.close();
     setConfirmation(undefined);
     setPeekPath(undefined);
     setEditorAutoFocus(false);
@@ -1406,8 +1413,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     if (!typeDescriptors.length) { openNewNote(); return; }
     if (!canCreateNotes) { setNotice(t`This application does not have permission to make that change.`); return; }
     setShortcutsOpen(false);
-    setPaletteMode("new-note");
-    setQuickOpen(true);
+    palette.current?.show("new-note");
   }
 
   function openNewNoteInFolder(folder: string) {
@@ -1522,7 +1528,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     const form = newNoteForm(sent.type, typeDescriptorsRef.current);
     if (!newNoteStarted(sent) || newNoteBlocker(sent, form)) return;
     const token = mutationScope.current.token();
-    const occupied = new Set(takenPaths);
+    const occupied = new Set(getTakenPaths());
     let input = newNoteInput(sent, form, occupied);
     newNoteWrites.current.set(id, "saving");
     setSessionTick((value) => value + 1);
@@ -1582,7 +1588,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   function nameUntitledNote() {
     const session = noteSessions.current.active;
     if (!session || session.deleted || mutationScope.current.isFrozen || !canRenameNotes) return;
-    const path = titledPath(session.document.path, session.draft.title, takenPaths);
+    const path = titledPath(session.document.path, session.draft.title, getTakenPaths());
     if (path) void requestRename(path, false);
   }
 
@@ -1615,7 +1621,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
 
   /** Writes `note` in the background and says where it will be, so the link to it can be written first. */
   function writeLinkedRecord(note: NewNote): NewLinkTarget {
-    const occupied = new Set(takenPaths);
+    const occupied = new Set(getTakenPaths());
     for (const path of linkCreations.current) occupied.add(path.toLocaleLowerCase());
     const input = newNoteInput(note, newNoteForm(note.type, typeDescriptorsRef.current), occupied);
     linkCreations.current.add(input.path);
@@ -1647,7 +1653,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   function createLinkedNote(target: string, label: string | undefined, format: "wikilink" | "markdown") {
     if (mutationScope.current.isFrozen || !canCreateNotes) return;
     const open = newNoteState.current.notes.find((note) => note.id === newNoteState.current.open);
-    const sourcePath = open ? newNotePath(open, newNoteForm(open.type, typeDescriptors), takenPaths) : noteSessions.current.active?.document.path;
+    const sourcePath = open ? newNotePath(open, newNoteForm(open.type, typeDescriptors), getTakenPaths()) : noteSessions.current.active?.document.path;
     const linked = unresolvedNoteTarget(target, label, sourcePath, format);
     if (!linked) {
       setNotice(t`That link does not point to a Markdown note that can be created.`);
@@ -2029,9 +2035,9 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
       const pending = shortcutPrefix.current;
       const prefix = !typing && pending && event.timeStamp - pending.at < 1000 ? pending.key : "";
       shortcutPrefix.current = undefined;
-      if (event.key === "Escape" && (quickOpen || shortcutsOpen)) {
+      if (event.key === "Escape" && (palette.current?.open || shortcutsOpen)) {
         event.preventDefault();
-        setQuickOpen(false); setShortcutsOpen(false);
+        palette.current?.close(); setShortcutsOpen(false);
         return;
       }
       // The unshifted command chord belongs to link insertion in the note body.
@@ -2040,11 +2046,10 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
       if (commands || matchesCommandShortcut("quick-open", event)) {
         event.preventDefault();
         setShortcutsOpen(false);
-        setPaletteMode(commands ? "commands" : "notes");
-        setQuickOpen(true);
+        palette.current?.show(commands ? "commands" : "notes");
         return;
       }
-      if (quickOpen || shortcutsOpen) return;
+      if (palette.current?.open || shortcutsOpen) return;
       if (phase !== "ready") return;
       if (!typing && surface === "notes" && liveUndo && !liveUndo.busy
           && event.target instanceof Element && event.target.closest(".note-scroll")
@@ -2137,13 +2142,13 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
       }
       if (matchesCommandShortcut("shortcuts", event) && !typing) {
         event.preventDefault();
-        setQuickOpen(false);
+        palette.current?.close();
         setShortcutsOpen(true);
         return;
       }
       // A shortcut someone gave a command that has no built-in one runs it wherever the palette could.
-      const custom = (!typing || chord) && !(event.target instanceof Element && event.target.closest('[role="dialog"], [role="alertdialog"], [role="menu"]'))
-        ? paletteCommands.current.find((entry) => isCommandId(entry.id) && !(commandDefinitions[entry.id] as CommandDefinition).shortcut && matchesCommandShortcut(entry.id, event))
+      const custom = Object.keys(shortcuts).length && (!typing || chord) && !(event.target instanceof Element && event.target.closest('[role="dialog"], [role="alertdialog"], [role="menu"]'))
+        ? paletteCommands.current().find((entry) => isCommandId(entry.id) && !(commandDefinitions[entry.id] as CommandDefinition).shortcut && matchesCommandShortcut(entry.id, event))
         : undefined;
       if (custom) {
         event.preventDefault();
@@ -2152,7 +2157,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [canCreateNotes, canRenameNotes, description, document, focusMode, newNotes, takenPaths, mobileLayout, mutationsFrozen, noteFilter, noteLoading, openNote, phase, preferences.vim, quickOpen, recoveryAction, recoveryBusy, selectedCollectionFile, selectedPath, shortcutsOpen, surface, visibleBrowserEntries]);
+  }, [canCreateNotes, canRenameNotes, description, document, focusMode, newNotes, getTakenPaths, mobileLayout, mutationsFrozen, noteFilter, noteLoading, openNote, phase, preferences.vim, recoveryAction, recoveryBusy, selectedCollectionFile, selectedPath, shortcuts, shortcutsOpen, surface, visibleBrowserEntries]);
   const usable = phase === "ready" && Boolean(description);
   // First usable render: only now may the offline shell install and precache.
   useEffect(() => { if (usable) offlineShell.ready(); }, [usable]);
@@ -2244,59 +2249,64 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   const attachFileAction = attachmentMenuItem(attachments, canAttachFiles, () => void authorizeCollection("selected").catch((error) => setNotice(gatewayError(error))));
   const uploadFolder = noteFilter?.kind === "folder" ? noteFilter.value : undefined;
   const canUploadDirectFiles = canAttachFiles && !mutationsFrozen && !attachments.disabled;
-  const quickOpenCommands = buildEditorCommands({
-    "new-note": canCreateNotes && !mutationsFrozen ? () => openNewNote() : undefined,
-    "new-note-of-type": canCreateNotes && !mutationsFrozen && description.types.length > 0 ? chooseNewNoteType : undefined,
-    "upload-files": canUploadDirectFiles && !attachments.upload ? () => attachments.pickFiles() : undefined,
-    "new-note-in-folder": canCreateNotes && !mutationsFrozen ? () => openNewNoteInFolder(notePath?.split("/").slice(0, -1).join("/") ?? (noteFilter?.kind === "folder" ? noteFilter.value : "")) : undefined,
-    "toggle-list": () => setLayout((current) => ({ ...current, listCollapsed: !current.listCollapsed })),
-    shortcuts: () => setShortcutsOpen(true),
-    vim: () => setPreferences((current) => ({ ...current, vim: !current.vim })),
-    theme: switchTheme,
-    types: () => selectSurface("types"),
-    settings: () => selectSurface("settings"),
-    notes: () => selectSurface("notes"),
-    connect: () => { location.href = connectWorkspaceUrl(description.collectionId); },
-    "switch-collection": collectionSwitcher ? openCollectionSwitcher : undefined,
-    ...tabCommands(),
-    ...(multipleSelected && !mutationsFrozen && !bulkBusy && !recoveryBusy ? {
-      "move-selected": canRenameNotes ? () => setMovePaths(listSelection.paths) : undefined,
-      "delete-selected": canDeleteNotes ? () => void deleteSelectedNotes(listSelection.paths) : undefined,
-      "add-tag": canEditNotes ? () => openBulkProperty("add-tag") : undefined,
-      "remove-tag": canEditNotes ? () => openBulkProperty("remove-tag") : undefined,
-      "set-property": canEditNotes && selectionFields.some((field) => field.shared) ? () => openBulkProperty("property") : undefined
-    } : {}),
-    ...(multipleSelected ? { "clear-selection": () => { setSelection({ ...listSelection, paths: [] }); setBulkPropertyKind(undefined); } } : {}),
-    ...(document && draft && surface === "notes" && !openNew && !selectedCollectionFile ? {
-      rename: canRenameNotes && !mutationsFrozen ? () => void renameNote(document.path) : undefined,
-      "open-in-new-tab": mobileLayout ? undefined : () => openInNewTab(document.path),
-      "open-beside": mobileLayout ? undefined : () => openNoteBeside(document.path),
-      move: canRenameNotes && !mutationsFrozen && !multipleSelected ? () => setMovePaths([document.path]) : undefined,
-      duplicate: canCreateNotes && !mutationsFrozen ? () => void duplicateNote(document.path) : undefined,
-      delete: canDeleteNotes && !mutationsFrozen && !bulkBusy && !multipleSelected ? () => void requestDelete(document.path) : undefined,
-      "copy-link": () => copyFacet(`[[${document.path.replace(/\.md$/i, "")}]]`, t`note link`),
-      "copy-path": () => copyFacet(document.path, t`note path`),
-      "attach-file": !attachFileAction.disabled ? attachFileAction.onSelect : undefined,
-      ...(pinnedPaths.includes(document.path) ? { unpin: () => togglePin(document.path) } : { pin: () => togglePin(document.path) }),
-      focus: toggleFocus,
-      properties: () => showInspector("properties", true),
-      comments: noteComments.available ? () => showInspector("comments", true) : undefined,
-      "version-history": noteHistory ? () => showInspector("history", true) : undefined,
-      comment: noteComments.canWrite ? noteComments.start : undefined,
-      outline: () => setOutlineOpen((value) => !value),
-      backlinks: () => { window.document.getElementById(paneIds(workspace.focused).backlinks)?.focus(); },
-      "check-note": !mutationsFrozen ? () => void validateNote() : undefined
-    } : {})
-  }, { focus: focusMode ? t`Exit focus mode` : t`Focus mode`, "attach-file": attachFileAction.label }).concat(canCreateNotes && !mutationsFrozen ? newNoteTypes.slice(1).map(({ id, name, type, detail }) => ({
-    id, label: t`New ${name}`, hint: detail, run: () => openNewNoteOfType(type)
-  })) : [], noteViewCommands(chooseNoteSort, setNoteFilter, () => { setSearch(""); setNoteFilter(undefined); }, quickOpen ? tagFacets : [], quickOpen ? typeFacets : [], noteSortFields));
   const activeToasts = buildToastItems({ notice, recoveryId: recoveryToastId, recoveryMessage, recoveryPending: recoveryAction?.kind === "delete" && recoveryAction.pending, recoveryBusy, onUndo: () => void undoRecovery(), hasPendingRename: Boolean(activePendingRename), onResumeRename: () => { if (activePendingRename) void performRename(activePendingRename.plan, activePendingRename.updateRefs, activePendingRename.requestId); } });
   const liveUndo = activeToasts.find(toast => toast.id === recoveryToastId)?.action;
-  const commandContext = multipleSelected ? t`Selected notes` : document && !openNew ? noteTitle(document, typeDescriptors) : undefined;
-  const noteCommandIds = new Set(["rename", "open-in-new-tab", "open-beside", "move", "duplicate", "delete", "copy-link", "copy-path", "attach-file", "pin", "unpin", "focus", "properties", "comments", "comment", "outline", "backlinks", "check-note", "move-selected", "delete-selected", "add-tag", "remove-tag", "set-property", "clear-selection"]);
-  for (const entry of quickOpenCommands) if (noteCommandIds.has(entry.id)) entry.context = commandContext;
-  paletteCommands.current = quickOpenCommands;
-  if (liveUndo && !liveUndo.busy) quickOpenCommands.unshift({ ...command("undo", liveUndo.onAction, liveUndo.label), context: recoveryAction?.kind === "pin" ? recoveryAction.path : recoveryAction?.kind === "delete" ? noteTitle(recoveryAction.document, typeDescriptors) : recoveryMessage });
+  let commands: EditorCommand[] | undefined;
+  const getPaletteCommands = () => {
+    if (commands) return commands;
+    const quickOpenCommands = buildEditorCommands({
+      "new-note": canCreateNotes && !mutationsFrozen ? () => openNewNote() : undefined,
+      "new-note-of-type": canCreateNotes && !mutationsFrozen && description.types.length > 0 ? chooseNewNoteType : undefined,
+      "upload-files": canUploadDirectFiles && !attachments.upload ? () => attachments.pickFiles() : undefined,
+      "new-note-in-folder": canCreateNotes && !mutationsFrozen ? () => openNewNoteInFolder(notePath?.split("/").slice(0, -1).join("/") ?? (noteFilter?.kind === "folder" ? noteFilter.value : "")) : undefined,
+      "toggle-list": () => setLayout((current) => ({ ...current, listCollapsed: !current.listCollapsed })),
+      shortcuts: () => setShortcutsOpen(true),
+      vim: () => setPreferences((current) => ({ ...current, vim: !current.vim })),
+      theme: switchTheme,
+      types: () => selectSurface("types"),
+      settings: () => selectSurface("settings"),
+      notes: () => selectSurface("notes"),
+      connect: () => { location.href = connectWorkspaceUrl(description.collectionId); },
+      "switch-collection": collectionSwitcher ? openCollectionSwitcher : undefined,
+      ...tabCommands(),
+      ...(multipleSelected && !mutationsFrozen && !bulkBusy && !recoveryBusy ? {
+        "move-selected": canRenameNotes ? () => setMovePaths(listSelection.paths) : undefined,
+        "delete-selected": canDeleteNotes ? () => void deleteSelectedNotes(listSelection.paths) : undefined,
+        "add-tag": canEditNotes ? () => openBulkProperty("add-tag") : undefined,
+        "remove-tag": canEditNotes ? () => openBulkProperty("remove-tag") : undefined,
+        "set-property": canEditNotes && selectionFields.some((field) => field.shared) ? () => openBulkProperty("property") : undefined
+      } : {}),
+      ...(multipleSelected ? { "clear-selection": () => { setSelection({ ...listSelection, paths: [] }); setBulkPropertyKind(undefined); } } : {}),
+      ...(document && draft && surface === "notes" && !openNew && !selectedCollectionFile ? {
+        rename: canRenameNotes && !mutationsFrozen ? () => void renameNote(document.path) : undefined,
+        "open-in-new-tab": mobileLayout ? undefined : () => openInNewTab(document.path),
+        "open-beside": mobileLayout ? undefined : () => openNoteBeside(document.path),
+        move: canRenameNotes && !mutationsFrozen && !multipleSelected ? () => setMovePaths([document.path]) : undefined,
+        duplicate: canCreateNotes && !mutationsFrozen ? () => void duplicateNote(document.path) : undefined,
+        delete: canDeleteNotes && !mutationsFrozen && !bulkBusy && !multipleSelected ? () => void requestDelete(document.path) : undefined,
+        "copy-link": () => copyFacet(`[[${document.path.replace(/\.md$/i, "")}]]`, t`note link`),
+        "copy-path": () => copyFacet(document.path, t`note path`),
+        "attach-file": !attachFileAction.disabled ? attachFileAction.onSelect : undefined,
+        ...(pinnedPaths.includes(document.path) ? { unpin: () => togglePin(document.path) } : { pin: () => togglePin(document.path) }),
+        focus: toggleFocus,
+        properties: () => showInspector("properties", true),
+        comments: noteComments.available ? () => showInspector("comments", true) : undefined,
+        "version-history": noteHistory ? () => showInspector("history", true) : undefined,
+        comment: noteComments.canWrite ? noteComments.start : undefined,
+        outline: () => setOutlineOpen((value) => !value),
+        backlinks: () => { window.document.getElementById(paneIds(workspace.focused).backlinks)?.focus(); },
+        "check-note": !mutationsFrozen ? () => void validateNote() : undefined
+      } : {})
+    }, { focus: focusMode ? t`Exit focus mode` : t`Focus mode`, "attach-file": attachFileAction.label }).concat(canCreateNotes && !mutationsFrozen ? newNoteTypes.slice(1).map(({ id, name, type, detail }) => ({
+      id, label: t`New ${name}`, hint: detail, run: () => openNewNoteOfType(type)
+    })) : [], noteViewCommands(chooseNoteSort, setNoteFilter, () => { setSearch(""); setNoteFilter(undefined); }, tagFacets, typeFacets, noteSortFields));
+    const commandContext = multipleSelected ? t`Selected notes` : document && !openNew ? noteTitle(document, typeDescriptors) : undefined;
+    const noteCommandIds = new Set(["rename", "open-in-new-tab", "open-beside", "move", "duplicate", "delete", "copy-link", "copy-path", "attach-file", "pin", "unpin", "focus", "properties", "comments", "comment", "outline", "backlinks", "check-note", "move-selected", "delete-selected", "add-tag", "remove-tag", "set-property", "clear-selection"]);
+    for (const entry of quickOpenCommands) if (noteCommandIds.has(entry.id)) entry.context = commandContext;
+    if (liveUndo && !liveUndo.busy) quickOpenCommands.unshift({ ...command("undo", liveUndo.onAction, liveUndo.label), context: recoveryAction?.kind === "pin" ? recoveryAction.path : recoveryAction?.kind === "delete" ? noteTitle(recoveryAction.document, typeDescriptors) : recoveryMessage });
+    return commands = quickOpenCommands;
+  };
+  paletteCommands.current = getPaletteCommands;
   const pendingNoteMutations = gateway.pendingNoteMutations();
   const peekNote = peekPath === undefined ? undefined : notesByPath(allNotes).get(peekPath);
   const peekTitle = peekNote ? noteTitle(peekNote, typeDescriptors) : undefined;
@@ -2318,7 +2328,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   const openNewWrite = openNew && newNoteWrites.current.get(openNew.id);
   /** What the editor pane shows: the open new note, or the active saved note. */
   const editing = openNew && openNewForm
-    ? { key: newNoteEditorKey(openNew), path: newNotePath(openNew, openNewForm, takenPaths), title: openNew.title, body: openNew.body }
+    ? { key: newNoteEditorKey(openNew), path: newNotePath(openNew, openNewForm, getTakenPaths()), title: openNew.title, body: openNew.body }
     : document && draft ? { key: noteSessions.current.active?.editorSessionKey ?? document.path, path: document.path, title: draft.title, body: draft.body } : undefined;
   /** A tab is named for its note; a pane's active one for whatever the pane shows instead, a file or a new note. */
   const tabLabel = (pane: Pane, tab: NoteTab): string => {
@@ -2455,7 +2465,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
               <button {...(focused ? noteMenu.triggerProps : {})} className="icon-button" aria-label={t`More note actions`} aria-keyshortcuts="Enter Space ArrowDown ArrowUp"><MoreHorizontal aria-hidden="true" /></button>
               {focused && <Menu open={noteMenu.open} id={noteMenu.id} label={t`More note actions`} triggerRef={noteMenu.trigger} onClose={noteMenu.close}>
               {(isNew ? [
-              ...(mobileLayout ? [menuCommand("quick-open", <Search aria-hidden="true" />, () => { setPaletteMode("notes"); setQuickOpen(true); })] : []),
+              ...(mobileLayout ? [menuCommand("quick-open", <Search aria-hidden="true" />, () => { palette.current?.show("notes"); })] : []),
               menuCommand("focus", <ListBullets aria-hidden="true" />, toggleFocus, false, focusMode ? t`Exit focus mode` : undefined),
               menuCommand("shortcuts", <Keyboard aria-hidden="true" />, () => setShortcutsOpen(true)),
               discardNewNoteItem(isNew.id, openNewWrite === "saving")
@@ -2464,7 +2474,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
                 menuCommand("properties", <Info aria-hidden="true" />, () => showInspector("properties")),
                 ...(noteComments.available ? [menuCommand("comments", <ChatText aria-hidden="true" />, () => showInspector("comments"))] : []),
                 ...(noteHistory ? [menuCommand("version-history", <ClockCounterClockwise aria-hidden="true" />, () => showInspector("history"))] : []),
-                menuCommand("quick-open", <Search aria-hidden="true" />, () => { setPaletteMode("notes"); setQuickOpen(true); })
+                menuCommand("quick-open", <Search aria-hidden="true" />, () => { palette.current?.show("notes"); })
               ] : []),
               ...noteActions(shown.path, mobileLayout ? t`Rename path` : undefined).map((item, actionIndex) => mobileLayout && actionIndex === 0 ? { ...item, separatorBefore: true } : item),
               { ...menuCommand("outline", <ListBullets aria-hidden="true" />, () => setOutlineOpen(true)), separatorBefore: true },
@@ -2546,7 +2556,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
             </section> : undefined}
             onTitleCommit={isNew ? () => void writeNewNote(isNew.id) : focused ? nameUntitledNote : undefined}
             remoteApplyToken={session?.replaced} autoFocus={focused && editorAutoFocus}
-            currentPath={shown.path} linkTargets={around.linkTargets} recentPaths={recentPaths} linkSuggestions={linkOptions} linkTypes={linkTypeNames} onCreateLinked={linking.onCreate}
+            currentPath={shown.path} linkTargets={around.linkTargets} recentPaths={recentPaths} getLinkSuggestions={getLinkOptions} linkTypes={linkTypeNames} onCreateLinked={linking.onCreate}
             embeddedFiles={around.embeddedFiles} embeddedNotes={around.embeddedNotes} files={fileInventory.files} notes={allNotes}
             onUploadAttachment={focused && !isNew && canAttachFiles && !attachments.disabled ? attachments.uploadReference : undefined}
             insertion={focused && !isNew && attachments.insertion?.editorKey === shown.key ? attachments.insertion : undefined} onTitleVisibilityChange={focused ? setNoteTitleVisible : noop}
@@ -2608,7 +2618,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
       onCopyFacet={copyFacet}
       onTypes={() => selectSurface("types")}
       onSettings={() => selectSurface("settings")}
-      onCommands={() => { setPaletteMode("commands"); setQuickOpen(true); }}
+      onCommands={() => { palette.current?.show("commands"); }}
       connectionState={shownConnection}
       connectionIssue={connectionIssue}
       directAccess={connectionSummary?.directAccess}
@@ -2874,24 +2884,22 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
         onDragChange={(dragging) => setResizingPane(dragging ? "inspector" : undefined)}
       />}
     </aside>}
-    {paletteMode === "new-note" ? <CommandPalette open={quickOpen} commands={[]} key="new-note"
-      label={t`New note`} inputLabel={t`Choose a type for the new note`} placeholder={t`Choose a type`}
-      getResults={(query) => {
+    <WorkspacePalette ref={palette} getResults={(mode, query) => {
+      if (mode === "new-note") {
         const wanted = query.trim().toLocaleLowerCase();
         return newNoteTypes
           .filter(({ name, type }) => !wanted || name.toLocaleLowerCase().includes(wanted) || type?.toLocaleLowerCase().includes(wanted))
           .map(({ id, name, type, detail }) => ({ id, label: name, detail, group: t`New note`, run: () => openNewNoteOfType(type) }));
-      }} onClose={() => setQuickOpen(false)} /> : <CommandPalette open={quickOpen} commands={[]} key={paletteMode} initialQuery={paletteMode === "commands" ? ">" : ""}
-      {...paletteMode === "tab" ? { label: t`Open in new tab`, inputLabel: t`Find a note to open in a new tab`, placeholder: t`Find a note by title or path` }
-        : { label: t`Quick open`, inputLabel: t`Find a note or action`, placeholder: t`Find a note by title or path, or type > for actions` }}
-      getResults={query => paletteMode === "tab"
+      }
+      return mode === "tab"
         ? quickOpenResults({ notes: allNotes, getSearchIndex, recentPaths, types: typeDescriptors, commands: [], onSelect: openInNewTab }, query)
-        : quickOpenResults({ notes: allNotes, getSearchIndex,
-          recentPaths, types: typeDescriptors, commands: quickOpenCommands,
+        : quickOpenResults({ notes: allNotes, getSearchIndex, recentPaths, types: typeDescriptors,
+          commands: getPaletteCommands(),
           onCreate: canCreateNotes && !mutationsFrozen ? title => openNewNote({ ...newNoteContext(noteFilter, typeDescriptors), title }) : undefined,
           onSelect: path => { setSearch(""); setNoteFilter(undefined); setSurface("notes"); navigateToNote(path); },
           onOpenInNewTab: mobileLayout ? undefined : path => { setSearch(""); setNoteFilter(undefined); setSurface("notes"); openInNewTab(path); }
-        }, query)} onClose={() => setQuickOpen(false)} />}
+        }, query);
+    }} />
     {shortcutsOpen && <ShortcutHelp canRename={canRenameNotes && !mutationsFrozen && Boolean(selectedPath) && !selectedCollectionFile && !openNew} onClose={() => setShortcutsOpen(false)} onCustomize={() => {
       setShortcutsOpen(false);
       selectSurface("settings");
@@ -2907,6 +2915,32 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     <NotePreviewCard preview={notePreviewController.preview} />
     <Toaster items={activeToasts} onDismiss={dismissToast} />
   </div>;
+}
+
+type PaletteMode = "notes" | "commands" | "new-note" | "tab";
+interface WorkspacePaletteHandle {
+  open: boolean;
+  show: (mode: PaletteMode) => void;
+  close: () => void;
+}
+
+/** Opening the palette updates the dialog alone. Workspace actions still see the current selection. */
+function WorkspacePalette({ ref, getResults }: {
+  ref: Ref<WorkspacePaletteHandle>;
+  getResults: (mode: PaletteMode, query: string) => Command[];
+}) {
+  useLingui();
+  const [mode, setMode] = useState<PaletteMode>("notes");
+  const [open, setOpen] = useState(false);
+  const close = () => setOpen(false);
+  useImperativeHandle(ref, () => ({ open, show(next) { setMode(next); setOpen(true); }, close }), [open]);
+  const labels = mode === "new-note"
+    ? { label: t`New note`, inputLabel: t`Choose a type for the new note`, placeholder: t`Choose a type` }
+    : mode === "tab"
+      ? { label: t`Open in new tab`, inputLabel: t`Find a note to open in a new tab`, placeholder: t`Find a note by title or path` }
+      : { label: t`Quick open`, inputLabel: t`Find a note or action`, placeholder: t`Find a note by title or path, or type > for actions` };
+  return <CommandPalette key={mode} open={open} commands={[]} initialQuery={mode === "commands" ? ">" : ""}
+    {...labels} getResults={query => getResults(mode, query)} onClose={close} />;
 }
 
 function recoveryUnavailable(): string {

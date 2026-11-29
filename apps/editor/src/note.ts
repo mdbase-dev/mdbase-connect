@@ -152,8 +152,7 @@ export function markdownReferenceText(source: string): string {
     .replace(/\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|([^\]]+))?\]\]/g, (_, target: string, alias?: string) => alias ?? target.split("/").at(-1) ?? target);
 }
 
-export function noteTimestamp(note: NoteSummary): string {
-  const value = note.file?.mtime;
+export function formatTimestamp(value: string | undefined): string {
   if (!value) return "";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "";
@@ -196,7 +195,7 @@ export function notesByPath(notes: readonly NoteSummary[]): ReadonlyMap<string, 
 }
 
 export function basename(path: string): string {
-  return path.split("/").at(-1)?.replace(/\.[^.]+$/, "") || t`Untitled`;
+  return path.slice(path.lastIndexOf("/") + 1).replace(/\.[^.]+$/, "") || t`Untitled`;
 }
 
 /** Generated UUID filenames aren't useful names. A readable body line is only

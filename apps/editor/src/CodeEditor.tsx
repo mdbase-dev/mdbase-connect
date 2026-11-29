@@ -84,7 +84,7 @@ interface CodeEditorProps {
   /** The collection's resolution of this note's links; without it, links are not checked. */
   linkTargets?: LinkTargets;
   recentPaths?: string[];
-  linkSuggestions?: LinkSuggestion[];
+  getLinkSuggestions?: () => LinkSuggestion[];
   linkTypes?: string[];
   /** Makes a record to link to from the `[[` and `@` suggestions. */
   onCreateLinked?: CreateLinkedRecord;
@@ -134,6 +134,7 @@ interface MarkdownEdit {
 
 const EMPTY_STRINGS: string[] = [];
 const EMPTY_SUGGESTIONS: LinkSuggestion[] = [];
+const emptySuggestions = () => EMPTY_SUGGESTIONS;
 const EMPTY_FILES: CollectionFile[] = [];
 const EMPTY_NOTES: NoteSummary[] = [];
 const EMPTY_ANCHORS: readonly CommentAnchor[] = [];
@@ -170,7 +171,7 @@ export function CodeEditor({
   currentPath,
   linkTargets,
   recentPaths = EMPTY_STRINGS,
-  linkSuggestions = EMPTY_SUGGESTIONS,
+  getLinkSuggestions = emptySuggestions,
   linkTypes = EMPTY_STRINGS,
   onCreateLinked,
   onOpenLink,
@@ -229,7 +230,7 @@ export function CodeEditor({
   const editorAttributes = useRef(new Compartment());
   const placeholderMode = useRef(new Compartment());
   const phraseMode = useRef(new Compartment());
-  const linkSuggestionsRef = useRef(linkSuggestions);
+  const getLinkSuggestionsRef = useRef(getLinkSuggestions);
   const linkTypesRef = useRef(linkTypes);
   const createLinkedRef = useRef(onCreateLinked);
   const recentPathsRef = useRef(recentPaths);
@@ -282,7 +283,7 @@ export function CodeEditor({
     viewRef.current?.scrollDOM.style.setProperty("padding-bottom", bottom ? `${bottom}px` : "");
   }, []);
 
-  linkSuggestionsRef.current = linkSuggestions;
+  getLinkSuggestionsRef.current = getLinkSuggestions;
   linkTypesRef.current = linkTypes;
   createLinkedRef.current = onCreateLinked;
   recentPathsRef.current = recentPaths;
@@ -303,7 +304,7 @@ export function CodeEditor({
 
   const markdownWriter = variant === "writer" && language === "markdown";
   const completionExtension = useMemo(() => markdownWriter ? writerAutocomplete(
-    () => linkSuggestionsRef.current,
+    () => getLinkSuggestionsRef.current(),
     () => linkTypesRef.current,
     () => currentPathRef.current,
     () => recentPathsRef.current,
@@ -315,9 +316,9 @@ export function CodeEditor({
   // These inputs can change the verdict without touching the document.
   const lintExtension = useMemo(() => markdownWriter ? referenceDiagnostics(
     () => linkTargetsRef.current,
-    () => linkSuggestionsRef.current,
+    () => getLinkSuggestionsRef.current(),
     () => notesRef.current
-  ) : [], [markdownWriter, currentPath, linkSuggestions, linkTargets, notes]);
+  ) : [], [markdownWriter, currentPath, getLinkSuggestions, linkTargets, notes]);
   const presentationExtension = useMemo(() => writerPresentationFor(variant, quietMarkdown), [variant, quietMarkdown, i18n.locale]);
   const fileEmbedExtension = useMemo(() => markdownWriter ? fileEmbedPresentation(
     () => onOpenFileRef.current ? openEmbeddedFile : undefined,
@@ -328,12 +329,18 @@ export function CodeEditor({
     () => onVisibleNoteEmbedsRef.current
   ) : [], [markdownWriter, canOpenEmbeddedNote, openEmbeddedNote, i18n.locale]);
 
+  const interactionExtension = useMemo(() => [EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)], [readOnly]);
+  const attributeExtension = useMemo(() => EditorView.contentAttributes.of(contentAttributes(label, variant, language)), [label, variant, language]);
+  const placeholderExtension = useMemo(() => placeholder ? editorPlaceholder(placeholder) : emptyExtension, [placeholder]);
+  const wrappingExtension = lineWrapping ? EditorView.lineWrapping : emptyExtension;
+  const typewriterExtension = typewriter && variant === "writer" ? typewriterScrolling : emptyExtension;
+
   // A layout effect keeps the title and body in one paint when notes change.
   useLayoutEffect(() => {
     if (!parentRef.current) return;
     const extensions: Extension[] = [
       remoteChangeLines,
-      vimMode.current.of([]),
+      vimMode.current.of(emptyExtension),
       historyMode.current.of([history()]),
       Prec.highest(attachmentCapture(() => onUploadAttachmentRef.current)),
       editorSetup(variant, Boolean(footer)),
@@ -346,9 +353,9 @@ export function CodeEditor({
       }) : [],
       syntaxHighlighting(mdbaseHighlightStyle),
       mdbasePopupTheme,
-      languageMode.current.of(language === "markdown" ? markdownMode : noLanguage),
-      wrapping.current.of(lineWrapping ? EditorView.lineWrapping : []),
-      typewriterMode.current.of([]),
+      languageMode.current.of(language === "markdown" ? markdownMode : emptyExtension),
+      wrapping.current.of(wrappingExtension),
+      typewriterMode.current.of(typewriterExtension),
       completions.current.of(completionExtension),
       writerLint.current.of(lintExtension),
       writerPresentation.current.of(presentationExtension),
@@ -368,10 +375,10 @@ export function CodeEditor({
         (id) => commentCardRef.current?.(id) ?? null
       ) : [],
       variant === "writer" && language === "markdown" ? [wrapSelectionOnType, closeBracketsAtCaret] : [],
-      interactionMode.current.of([EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)]),
-      editorAttributes.current.of(EditorView.contentAttributes.of(contentAttributes(label, variant, language))),
-      placeholderMode.current.of(placeholder ? editorPlaceholder(placeholder) : []),
-      phraseMode.current.of(EditorState.phrases.of(englishCodeMirrorPhrases)),
+      interactionMode.current.of(interactionExtension),
+      editorAttributes.current.of(attributeExtension),
+      placeholderMode.current.of(placeholderExtension),
+      phraseMode.current.of(englishPhrases),
       EditorView.scrollMargins.of(() => ({ bottom: covered.current })),
       // The note's own focus events: CodeMirror drops its focus update when another
       // transaction follows a tap before the update is dispatched.
@@ -432,7 +439,9 @@ export function CodeEditor({
   useEffect(() => {
     let cancelled = false;
     const apply = (phrases: Record<string, string>) => {
-      if (!cancelled) viewRef.current?.dispatch({ effects: phraseMode.current.reconfigure(EditorState.phrases.of(phrases)) });
+      const view = viewRef.current;
+      const extension = phrases === englishCodeMirrorPhrases ? englishPhrases : EditorState.phrases.of(phrases);
+      if (!cancelled && view && phraseMode.current.get(view.state) !== extension) view.dispatch({ effects: phraseMode.current.reconfigure(extension) });
     };
     if (i18n.locale === "en") apply(englishCodeMirrorPhrases);
     else if (isLocale(i18n.locale)) void loadCodeMirrorPhrases(i18n.locale).then(apply).catch((error) => {
@@ -442,14 +451,10 @@ export function CodeEditor({
   }, [i18n.locale]);
 
   useEffect(() => {
-    viewRef.current?.dispatch({ effects: typewriterMode.current.reconfigure(typewriter && variant === "writer" ? typewriterScrolling : []) });
-  }, [typewriter, variant]);
-
-  useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
     if (!vimEnabled || readOnly) {
-      view.dispatch({ effects: vimMode.current.reconfigure([]) });
+      if (vimMode.current.get(view.state) !== emptyExtension) view.dispatch({ effects: vimMode.current.reconfigure(emptyExtension) });
       return;
     }
     let cancelled = false;
@@ -475,15 +480,14 @@ export function CodeEditor({
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
-    view.dispatch({ effects: wrapping.current.reconfigure(lineWrapping ? EditorView.lineWrapping : []) });
-  }, [lineWrapping]);
-
-  useEffect(() => {
-    const view = viewRef.current;
-    if (!view) return;
     // The editor already has these extensions on mount. Reconfigure only
     // the compartments that changed, together in one transaction.
     const configurations: [Compartment, Extension][] = [
+      [interactionMode.current, interactionExtension],
+      [editorAttributes.current, attributeExtension],
+      [placeholderMode.current, placeholderExtension],
+      [wrapping.current, wrappingExtension],
+      [typewriterMode.current, typewriterExtension],
       [completions.current, completionExtension],
       [writerLint.current, lintExtension],
       [writerPresentation.current, presentationExtension],
@@ -493,7 +497,7 @@ export function CodeEditor({
     const effects = configurations.flatMap(([compartment, extension]) =>
       compartment.get(view.state) === extension ? [] : [compartment.reconfigure(extension)]);
     if (effects.length) view.dispatch({ effects });
-  }, [completionExtension, lintExtension, presentationExtension, fileEmbedExtension, noteEmbedExtension]);
+  }, [interactionExtension, attributeExtension, placeholderExtension, wrappingExtension, typewriterExtension, completionExtension, lintExtension, presentationExtension, fileEmbedExtension, noteEmbedExtension]);
 
   useEffect(() => {
     const view = viewRef.current;
@@ -508,29 +512,8 @@ export function CodeEditor({
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
-    view.dispatch({ effects: interactionMode.current.reconfigure([
-      EditorState.readOnly.of(readOnly),
-      EditorView.editable.of(!readOnly)
-    ]) });
-  }, [readOnly]);
-
-  useEffect(() => {
-    const view = viewRef.current;
-    if (!view) return;
-    view.dispatch({ effects: editorAttributes.current.reconfigure(EditorView.contentAttributes.of(contentAttributes(label, variant, language))) });
-  }, [label, language, variant]);
-
-  useEffect(() => {
-    const view = viewRef.current;
-    if (!view) return;
-    view.dispatch({ effects: placeholderMode.current.reconfigure(placeholder ? editorPlaceholder(placeholder) : []) });
-  }, [placeholder]);
-
-  useEffect(() => {
-    const view = viewRef.current;
-    if (!view) return;
     if (language === "markdown" || language === "plain") {
-      const extension = language === "markdown" ? markdownMode : noLanguage;
+      const extension = language === "markdown" ? markdownMode : emptyExtension;
       if (languageMode.current.get(view.state) !== extension) view.dispatch({ effects: languageMode.current.reconfigure(extension) });
       return;
     }
@@ -714,7 +697,8 @@ const markdownMode = [
   markdown({ base: markdownLanguage, codeLanguages: fencedCodeLanguages, extensions: [markdownMath], addKeymap: false }),
   Prec.high(keymap.of(markdownKeymap))
 ];
-const noLanguage: Extension = [];
+const emptyExtension: Extension = [];
+const englishPhrases = EditorState.phrases.of(englishCodeMirrorPhrases);
 
 const editorSetup = (variant: EditorVariant, hasFooter = false): Extension => [
   highlightSpecialChars(),

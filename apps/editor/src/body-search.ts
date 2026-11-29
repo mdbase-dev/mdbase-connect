@@ -96,8 +96,8 @@ export class BodySearch {
   }
 
   /** Search for body `terms` and `tags` at index `revision`. */
-  search(terms: readonly string[], tags: readonly string[], revision: number, inventoryComplete = true): void {
-    const keys = [...new Set([...terms.map((term) => `b:${term}`), ...tags.map((tag) => `t:${tag}`)])];
+  search(terms: readonly string[], tags: readonly string[], revision: number, inventoryComplete = true, selectedTag?: string): void {
+    const keys = [...new Set([...terms.map((term) => `b:${term}`), ...tags.map((tag) => `t:${tag}`), ...(selectedTag ? [`t:${selectedTag}`] : [])])];
     const refreshed = revision !== this.revision || inventoryComplete && !this.inventoryComplete;
     const changedQuery = keys.length !== this.keys.length || keys.some((key) => !this.keys.includes(key));
     const clearError = this.snapshot.error !== undefined && (refreshed || changedQuery);
@@ -118,6 +118,8 @@ export class BodySearch {
         this.running.delete(key);
       }
     }
+    // A tag chosen from the filter menu is a completed selection. Only typed terms need a pause.
+    if (selectedTag && !this.snapshot.error) this.ask(`t:${selectedTag}`);
     this.schedule();
     this.publish(removedAnswer ? "matches" : clearError ? "state" : undefined);
   }

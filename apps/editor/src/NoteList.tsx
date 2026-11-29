@@ -13,7 +13,7 @@ import { ContextMenu, type ActionMenuItem } from "./ContextMenu";
 import { FOLDER_PATH_MIME } from "./folder-change";
 import { NoteSearchField } from "./NoteSearchField";
 import type { CollectionFile } from "./model";
-import { folder, noteExcerpt, noteTimestamp, noteTitle, noteTypeIcon, typeDisplayName } from "./note";
+import { folder, noteExcerpt, formatTimestamp, noteTitle, noteTypeIcon, typeDisplayName } from "./note";
 import { NOTE_PATHS_MIME, moveListIndex, selectNote, type NoteFilter, type NoteRowStatus, type SearchFacet, type NoteSelection, type ListNavigationKey } from "./note-list-view";
 import { noteSortSummary, type NoteSort, type NoteSortPreference, type SortField } from "./note-sort";
 import { NoteListViewOptions } from "./NoteListViewOptions";
@@ -312,6 +312,7 @@ export function NoteList({ entries, selection, onSelection, selecting = false, o
     else if (!event.shiftKey) { onSelection?.({ paths: [] }); openEntry(entry, { keyboard: true }); }
   };
 
+  const touch = coarsePointer();
   return <section className="note-list-pane" aria-label={t`Notes and files`}>
     <header className="list-header"><button className="mobile-collections icon-button" aria-label={t`Collections`} onClick={onCollections}><PanelLeft aria-hidden="true" /></button>{leadingActions}<div><h1>{collectionName}</h1><p aria-live="polite">{browserCountLabel(noteCount, fileCount, entries.length, loading, structureLoading, filesLoading, searchPending, total, Boolean(search.trim()), sort, Boolean(structureError || (search.trim() && searchError)))}{structureError ? <button className="list-retry" title={structureError} onClick={onRetryStructure}><Trans>Retry notes</Trans></button> : contentError && <button className="list-retry" title={contentError} onClick={onRetryContent}><Trans>Retry notes</Trans></button>}{search.trim() && searchError && (onRetrySearch ? <button className="list-retry" title={searchError} onClick={onRetrySearch}><Trans>Retry search</Trans></button> : <> · <Trans>Search limit reached. Try a different term.</Trans></>)}{fileError && <button className="list-retry" title={fileError} onClick={onRetryFiles}><Trans>Retry files</Trans></button>}</p></div>{trailingActions}{onCreate ? <div className="new-note-group"><button className="new-note" aria-label={t`New note`} title={t`New note`} aria-keyshortcuts="C Control+Shift+N Meta+Shift+N" onClick={onCreate}><Plus aria-hidden="true" /><span><Trans context="button that creates a note">New</Trans></span></button>{onUploadFiles ? <><button {...newMenu.triggerProps} className="new-note-type" aria-label={t`New menu`} title={t`New menu`}><CaretDown aria-hidden="true" /></button><Menu open={newMenu.open} id={newMenu.id} label={t`New`} triggerRef={newMenu.trigger} onClose={newMenu.close}>{onCreateOfType && <button role="menuitem" className="mdbase-menu-item" onClick={() => { newMenu.close(true); onCreateOfType(); }}><FilePlus aria-hidden="true" /><Trans>New note of type…</Trans></button>}<button role="menuitem" className="mdbase-menu-item" disabled={uploadingFiles} onClick={() => { newMenu.close(true); onUploadFiles(); }}><UploadSimple aria-hidden="true" />{uploadingFiles ? t`Uploading files…` : t`Upload files…`}</button></Menu></> : onCreateOfType && <button className="new-note-type" aria-label={t`New note of type…`} title={t`New note of type…`} aria-keyshortcuts="Shift+C" aria-haspopup="dialog" onClick={onCreateOfType}><CaretDown aria-hidden="true" /></button>}</div> : onUploadFiles && <div className="new-note-group"><button className="new-note" aria-label={t`Upload files`} title={t`Upload files`} disabled={uploadingFiles} onClick={onUploadFiles}><UploadSimple aria-hidden="true" /><span><Trans>Upload</Trans></span></button></div>}</header>
     <div className="note-list-controls">
@@ -353,7 +354,7 @@ export function NoteList({ entries, selection, onSelection, selecting = false, o
           const selected = file.path === selectedFilePath;
           const pending = file.path === pendingFilePath;
           const title = collectionFileTitle(file);
-          return <button key={`file:${file.fileId}`} id={`note-entry-${virtualRow.index}`} tabIndex={-1} role="option" aria-selected={selected} aria-busy={pending || undefined} className={`note-row file-row${selected ? " selected list-focused" : ""}${pending ? " busy" : ""}`} onClick={() => { onSelection?.({ paths: [] }); onSelectFile(file); }} style={{ transform: `translateY(${virtualRow.start}px)`, height: virtualRow.size }}><span className="note-title-line"><span className={`file-kind-icon ${file.mediaClass}`} aria-hidden="true" /><span className="note-title"><SearchMatchText text={title} ranges={searchQuery ? searchTextRanges(title, searchQuery) : []} /></span><span className="file-format">{collectionFileFormat(file)}</span>{!compact && <Timestamp value={fileTimestamp(file)} />}</span>{pending ? <span className="note-transition"><Trans>Opening</Trans></span> : !compact && <span className="note-detail"><span>{formatFileSize(file.size)}</span><span className="file-folder">{fileFolder(file)}</span></span>}</button>;
+          return <button key={`file:${file.fileId}`} id={`note-entry-${virtualRow.index}`} tabIndex={-1} role="option" aria-selected={selected} aria-busy={pending || undefined} className={`note-row file-row${selected ? " selected list-focused" : ""}${pending ? " busy" : ""}`} onClick={() => { onSelection?.({ paths: [] }); onSelectFile(file); }} style={{ transform: `translateY(${virtualRow.start}px)`, height: virtualRow.size }}><span className="note-title-line"><span className={`file-kind-icon ${file.mediaClass}`} aria-hidden="true" /><span className="note-title"><SearchMatchText text={title} ranges={searchQuery ? searchTextRanges(title, searchQuery) : []} /></span><span className="file-format">{collectionFileFormat(file)}</span>{!compact && <Timestamp value={formatTimestamp(file.modifiedAt)} />}</span>{pending ? <span className="note-transition"><Trans>Opening</Trans></span> : !compact && <span className="note-detail"><span>{formatFileSize(file.size)}</span><span className="file-folder">{fileFolder(file)}</span></span>}</button>;
         }
         const note = entry.note;
         const status: NoteRowStatus | undefined = pendingPath === note.path ? { label: t`Opening`, tone: "busy", busy: true } : statuses.get(note.path);
@@ -363,7 +364,7 @@ export function NoteList({ entries, selection, onSelection, selecting = false, o
         // The type is named once, at the end of the row; a list already scoped to one type does not repeat it.
         const typed = note.types.length > 0 && filter?.kind !== "type";
         const icon = typed ? noteTypeIcon(note, types) : undefined;
-        return <ContextMenu key={note.path} className="note-row-context" showTrigger={false} label={t`${title} note actions`} getItems={() => rowActions(note.path)} style={{ transform: `translateY(${virtualRow.start}px)`, height: virtualRow.size }}><button id={`note-entry-${virtualRow.index}`} tabIndex={-1} role="option" aria-selected={selectedPaths.has(note.path)} aria-busy={status?.busy || undefined} aria-disabled={status?.disabled || undefined} aria-describedby={!compact && secondLine?.kind === "excerpt" ? `note-excerpt-${virtualRow.index}` : undefined} className={`note-row${note.path === arrivingPath ? " note-row-arrival" : ""}${selectedPaths.has(note.path) ? " selected" : ""}${note.path === focusedPath ? " list-focused" : ""}${status ? ` ${status.tone}` : ""}`} draggable={!status?.disabled && !coarsePointer()} onDragStart={(event) => { event.dataTransfer.setData(NOTE_PATHS_MIME, JSON.stringify(selectedPaths.has(note.path) ? currentSelection.paths : [note.path])); event.dataTransfer.effectAllowed = "move"; }} onClick={(event) => {
+        return <ContextMenu key={note.path} className="note-row-context" showTrigger={false} label={t`${title} note actions`} getItems={() => rowActions(note.path)} style={{ transform: `translateY(${virtualRow.start}px)`, height: virtualRow.size }}><button id={`note-entry-${virtualRow.index}`} tabIndex={-1} role="option" aria-selected={selectedPaths.has(note.path)} aria-busy={status?.busy || undefined} aria-disabled={status?.disabled || undefined} aria-describedby={!compact && secondLine?.kind === "excerpt" ? `note-excerpt-${virtualRow.index}` : undefined} className={`note-row${note.path === arrivingPath ? " note-row-arrival" : ""}${selectedPaths.has(note.path) ? " selected" : ""}${note.path === focusedPath ? " list-focused" : ""}${status ? ` ${status.tone}` : ""}`} draggable={!status?.disabled && !touch} onDragStart={(event) => { event.dataTransfer.setData(NOTE_PATHS_MIME, JSON.stringify(selectedPaths.has(note.path) ? currentSelection.paths : [note.path])); event.dataTransfer.effectAllowed = "move"; }} onClick={(event) => {
             if (status?.disabled) return;
             if (selecting) onSelection?.(selectNote(currentSelection, note.path, selectablePaths(), "toggle"));
             else if ((event.metaKey || event.ctrlKey) && !event.shiftKey && onOpenInNewTab && currentSelection.paths.length <= 1) {
@@ -375,7 +376,7 @@ export function NoteList({ entries, selection, onSelection, selecting = false, o
             event.preventDefault();
             onOpenInNewTab(note.path);
           }}>
-          <span className="note-title-line"><span className="note-title"><SearchMatchText text={title} ranges={searchQuery ? searchTextRanges(title, searchQuery) : []} /></span>{compact ? status?.label && <span className="note-transition">{status.label}</span> : <Timestamp value={noteTimestamp(note)} />}</span>
+          <span className="note-title-line"><span className="note-title"><SearchMatchText text={title} ranges={searchQuery ? searchTextRanges(title, searchQuery) : []} /></span>{compact ? status?.label && <span className="note-transition">{status.label}</span> : <Timestamp value={formatTimestamp(note.file?.mtime)} />}</span>
           {!compact && (status?.label ? <span className="note-transition">{status.label}</span> : <span className="note-detail">
             {noteFolder && <span className="note-folder">{noteFolder}</span>}
             {secondLine
@@ -404,15 +405,6 @@ function browserCountLabel(noteCount: number, fileCount: number, resultCount: nu
   }
   if (searching) return t`${resultCount.toLocaleString(displayLocale())} found · relevance`;
   return noteAndFileCount(noteCount, fileCount, noteSortSummary(sort));
-}
-
-function fileTimestamp(file: CollectionFile): string {
-  const date = new Date(file.modifiedAt);
-  if (Number.isNaN(date.getTime())) return "";
-  const now = new Date();
-  if (date.toDateString() === now.toDateString()) return new Intl.DateTimeFormat(displayLocale(), { hour: "numeric", minute: "2-digit" }).format(date);
-  if (date.getFullYear() === now.getFullYear()) return new Intl.DateTimeFormat(displayLocale(), { month: "short", day: "numeric" }).format(date);
-  return new Intl.DateTimeFormat(displayLocale(), { year: "numeric", month: "short", day: "numeric" }).format(date);
 }
 
 function fileFolder(file: CollectionFile): string {

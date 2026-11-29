@@ -163,25 +163,29 @@ export function searchNoteResults(
     }
   }
   if (!bounded) ranked.sort((left, right) => left.score - right.score);
-  return ranked.slice(0, limit).map(({ entry }) => {
-    let context: NoteSearchContext | undefined;
-    let excerptBody: string | undefined;
-    return {
-      note: entry.note,
-      get context() {
-        context ??= bestSearchContext(entry, contextTokens, tokens, bodies);
-        // A newly cached excerpt can change this row's text without reranking the list.
-        if (context.kind === "body" && entry.note.body === undefined && bodies) {
-          const next = bodies.text(entry.note);
-          if (next !== excerptBody) {
-            excerptBody = next;
-            context = searchContext(next ?? "", contextTokens, "body", true);
-          }
-        }
-        return context;
+  return ranked.slice(0, limit).map(({ entry }) => new RankedResult(entry, contextTokens, tokens, bodies));
+}
+
+class RankedResult implements NoteSearchResult {
+  private excerptBody?: string;
+  private shown?: NoteSearchContext;
+
+  constructor(private entry: NoteSearchEntry, private words: string[], private tokens: SearchToken[], private bodies?: IndexedBodies) {}
+
+  get note() { return this.entry.note; }
+
+  get context(): NoteSearchContext {
+    this.shown ??= bestSearchContext(this.entry, this.words, this.tokens, this.bodies);
+    // A newly cached excerpt can change this row's text without reranking the list.
+    if (this.shown.kind === "body" && this.note.body === undefined && this.bodies) {
+      const next = this.bodies.text(this.note);
+      if (next !== this.excerptBody) {
+        this.excerptBody = next;
+        this.shown = searchContext(next ?? "", this.words, "body", true);
       }
-    };
-  });
+    }
+    return this.shown;
+  }
 }
 
 interface SearchToken {
