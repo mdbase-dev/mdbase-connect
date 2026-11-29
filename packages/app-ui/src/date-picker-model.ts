@@ -74,12 +74,28 @@ export function readDay(text: string, words: DayWords, now: Date = new Date(), l
   return null;
 }
 
+// A date field has two label styles. Keep only the last locale used for each.
+type DayFormatter = { locale: string | undefined; format: Intl.DateTimeFormat };
+let withYear: DayFormatter | undefined;
+let withoutYear: DayFormatter | undefined;
+
+function dayFormatter(locale: string | undefined, omitYear: boolean): Intl.DateTimeFormat {
+  const cached = omitYear ? withoutYear : withYear;
+  if (cached && cached.locale === locale) return cached.format;
+  const format = new Intl.DateTimeFormat(locale, {
+    day: "numeric", month: "short", year: omitYear ? undefined : "numeric", timeZone: "UTC",
+  });
+  if (omitYear) withoutYear = { locale, format };
+  else withYear = { locale, format };
+  return format;
+}
+
 /** A day as people read it: `28 Nov 2026`, without the year when it is this one and `short` is set. */
 export function formatDay(value: string, options: { short?: boolean; now?: Date; locale?: string } = {}): string {
   const at = parseDay(value);
   if (at === null) return value;
-  const sameYear = new Date(at).getUTCFullYear() === (options.now ?? new Date()).getFullYear();
-  return new Intl.DateTimeFormat(options.locale, { day: "numeric", month: "short", ...(options.short && sameYear ? {} : { year: "numeric" }), timeZone: "UTC" }).format(at);
+  const omitYear = Boolean(options.short) && new Date(at).getUTCFullYear() === (options.now ?? new Date()).getFullYear();
+  return dayFormatter(options.locale, omitYear).format(at);
 }
 
 /** The first day of the week where the person is: 0 for Sunday. Monday where the browser cannot say. */

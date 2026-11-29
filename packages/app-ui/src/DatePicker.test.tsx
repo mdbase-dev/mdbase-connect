@@ -108,6 +108,19 @@ describe("DateField", () => {
     expect(document.activeElement).toBe(field);
   });
 
+  it("updates the visible and accessible date together when the year or label style changes", () => {
+    const render = (value: string, short: boolean) =>
+      <DateField value={value} short={short} label="Échéance" placeholder="—" onChange={vi.fn()} />;
+    const view = mount(render("2026-11-28", true));
+    for (const [value, short] of [["2026-11-28", true], ["2026-11-28", false], ["2027-01-02", true]] as const) {
+      view.render(render(value, short));
+      const text = formatDay(value, { short });
+      const button = get("button", `Échéance: ${text}`);
+      expect(visibleLabel(button)).toBe(text);
+      expect(button.getAttribute("aria-expanded")).toBe("false");
+    }
+  });
+
   it("shows its placeholder while there is no date, and closes on Escape without a change", () => {
     const onChange = vi.fn();
     mount(<DateField value="" label="due" placeholder="Empty" defaultOpen onChange={onChange} />);
