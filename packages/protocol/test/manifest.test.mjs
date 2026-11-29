@@ -368,3 +368,34 @@ test("application platform cannot be declared inside type-pack manifests", () =>
     assert.ok(result.issues.some(issue=>issue.path === "/provisions/type_packs/0/manifest/platform"));
   }
 });
+
+test("configuration pointers preserve escape, Unicode, and limit diagnostics at both locations", () => {
+  const bounded = "must be a bounded RFC 6901 JSON pointer";
+  const depth = "must address a value below an x-* extension namespace";
+  const escape = "contains an invalid RFC 6901 escape";
+  const segment = "contains a disallowed object-key segment";
+  const namespace = "must be inside a top-level x-* extension namespace";
+  const maxBytes = "/x-a/" + "界".repeat(339) + "é";
+  assert.equal(Buffer.byteLength(maxBytes), 1024);
+
+  for (const [path, message] of [
+    [maxBytes], [maxBytes + "a", bounded], ["/x-a/" + "a".repeat(1019)],
+    ["/x-a/é/e\u0301/🗂/~01/~1~0"], ["/x-a/" + Array(15).fill("b").join("/")],
+    ["/x-a/" + Array(16).fill("b").join("/"), depth], ["/x-a", depth],
+    ["x-a/b", bounded], ["/x-a//", segment], ["/x-a/123", segment],
+    ["/x-a/-", segment], ["/x-a/a\u0000b", segment], ["/x-a/a\u009fb", segment],
+    ["/x-a/１２３"], ["/x-a/-~0"], ["/x-a/1~1"], ["/x-a/end~", escape],
+    ["/x-a/~2", escape], ["/x-a~1b/key", namespace], ["/x-a~0b/key", namespace],
+    ["/bad/~2", escape], ["/x-a//~2", segment]
+  ]) {
+    const declaration = manifest();
+    declaration.requirements.configuration = [{ id: "key", path, predicate: "contains", value: "md" }];
+    declaration.provisions.configuration = [{ requirement: "key", path, operation: "set_add", value: "md" }];
+    assert.deepEqual(validateAppManifest(declaration), {
+      valid: message === undefined,
+      issues: message === undefined ? [] : ["requirements", "provisions"].map(section => ({
+        path: `/${section}/configuration/0/path`, keyword: "configurationPointer", message, params: {}
+      }))
+    }, JSON.stringify(path));
+  }
+});
