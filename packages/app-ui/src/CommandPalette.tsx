@@ -26,12 +26,23 @@ const browseLimit = 6;
 const searchLimit = 40;
 
 function contextualCommands(commands: readonly Command[]): readonly Command[] {
-  return [...commands.filter(command => command.context).map(command => ({ ...command, group: "context" })), ...commands.filter(command => !command.context)];
+  const contextual: Command[] = [];
+  const regular: Command[] = [];
+  commands.forEach((command) => {
+    if (command.context) contextual.push({ ...command, group: "context" });
+    else regular.push(command);
+  });
+  return contextual.concat(regular);
+}
+
+function includesTerms(text: string, terms: readonly string[]): boolean {
+  for (const term of terms) if (!text.includes(term)) return false;
+  return true;
 }
 
 /**
  * Without a query, show a few of each group (every command of the groups in `showAll`); with
- * one, show every command matching all its terms, grouped in their original order.
+ * one, show up to 40 commands matching all its terms. Label matches take priority before grouping.
  */
 export function matchingCommands(
   commands: readonly Command[],
@@ -39,8 +50,8 @@ export function matchingCommands(
   showAll: readonly string[] = []
 ): readonly Command[] {
   commands = contextualCommands(commands);
-  const terms = query.trim().toLocaleLowerCase().split(/\s+/u).filter(Boolean);
-  if (terms.length === 0) {
+  const needle = query.trim().toLocaleLowerCase();
+  if (!needle) {
     const counts = new Map<string, number>();
     return commands.filter((command) => {
       const count = counts.get(command.group) ?? 0;
@@ -48,14 +59,30 @@ export function matchingCommands(
       return command.context !== undefined || showAll.includes(command.group) || count < browseLimit;
     });
   }
-  const matches = commands.filter((command) => {
+  const terms = needle.split(/\s+/u);
+  const names: Command[] = [];
+  const otherMatches: Command[] = [];
+  for (const command of commands) {
     const content = `${command.label} ${command.detail ?? ""} ${command.group} ${command.keywords ?? ""}`.toLocaleLowerCase();
-    return terms.every((term) => content.includes(term));
-  });
-  const names = matches.filter(command => terms.every(term => command.label.toLocaleLowerCase().includes(term)));
-  const selected = [...names, ...matches.filter(command => !names.includes(command))].slice(0, searchLimit);
-  const groups = [...new Set([...selected.filter(command => command.context), ...selected.filter(command => !command.context)].map(({ group }) => group))];
-  return groups.flatMap((group) => selected.filter((command) => command.group === group));
+    if (!includesTerms(content, terms)) continue;
+    if (includesTerms(command.label.toLocaleLowerCase(), terms)) {
+      names.push(command);
+      // Even a later label match cannot displace one of these first 40.
+      if (names.length === searchLimit) break;
+    } else if (otherMatches.length < searchLimit) {
+      otherMatches.push(command);
+    }
+  }
+  const selected = names.concat(otherMatches.slice(0, searchLimit - names.length));
+  if (selected.length < 2) return selected;
+  const groups = new Map<string, Command[]>();
+  if (selected.some(command => command.context)) groups.set("context", []);
+  for (const command of selected) {
+    const group = groups.get(command.group);
+    if (group) group.push(command);
+    else groups.set(command.group, [command]);
+  }
+  return [...groups.values()].flat();
 }
 
 /**
