@@ -21,6 +21,7 @@
 //!   per event; the callback never blocks.
 //! - **Stop.** Dropping the [`Watcher`] stops `notify`'s thread before returning.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -65,20 +66,52 @@ fn kind_of(code: u8) -> FileEventKind {
     }
 }
 
-/// The root-relative `/`-separated path of `p`, or `None` outside `root`.
-fn relative(root: &Path, p: &Path) -> Option<String> {
+enum RelativePath<'a> {
+    Ignored,
+    Visible(Cow<'a, str>),
+}
+
+fn ignored_segment(part: &str) -> bool {
+    part.starts_with('.') || part == "Icon\r"
+}
+
+/// The root-relative path of `p`, or `None` if it has no usable relative spelling.
+fn relative<'a>(root: &Path, p: &'a Path) -> Option<RelativePath<'a>> {
     let rel = p.strip_prefix(root).ok()?;
+    #[cfg(unix)]
+    {
+        let path = rel.to_str()?;
+        // Ordinary notification paths already use the spelling we need. Leave
+        // repeated separators and dot components to Path's normalization.
+        let ignored = path.split('/').try_fold(false, |ignored, part| match part {
+            "" | "." | ".." => None,
+            _ => Some(ignored || ignored_segment(part)),
+        });
+        if let Some(ignored) = ignored {
+            return Some(if ignored {
+                RelativePath::Ignored
+            } else {
+                RelativePath::Visible(Cow::Borrowed(path))
+            });
+        }
+    }
     let mut path = String::with_capacity(rel.as_os_str().len());
+    let mut ignored = false;
     for component in rel.components() {
         let std::path::Component::Normal(part) = component else {
             return None;
         };
+        let part = part.to_str()?;
+        ignored |= ignored_segment(part);
         if !path.is_empty() {
             path.push('/');
         }
-        path.push_str(part.to_str()?);
+        path.push_str(part);
     }
-    (!path.is_empty()).then_some(path)
+    if ignored {
+        return Some(RelativePath::Ignored);
+    }
+    (!path.is_empty()).then_some(RelativePath::Visible(Cow::Owned(path)))
 }
 
 impl Queue {
@@ -120,20 +153,17 @@ impl Queue {
                         }
                         continue;
                     };
-                    if rel
-                        .split('/')
-                        .any(|part| part.starts_with('.') || part == "Icon\r")
-                    {
+                    let RelativePath::Visible(rel) = rel else {
                         continue;
-                    }
-                    let Ok(rel) = RelPath::new(rel) else {
-                        self.overflow = true;
-                        break;
                     };
                     if self.paths.len() >= MAX_QUEUED {
                         self.overflow = true;
                         break;
                     }
+                    let Ok(rel) = RelPath::new(rel.into_owned()) else {
+                        self.overflow = true;
+                        break;
+                    };
                     self.paths.insert((rel, kind_code(kind)));
                 }
             }
@@ -300,7 +330,10 @@ mod tests {
         for i in 0..MAX_QUEUED {
             assert_eq!(queue.record(bases, &change(&format!("{i}.md"))), i == 0);
         }
-        assert!(!queue.record(bases, &change("overflow.md")));
+        assert!(!queue.record(bases, &change(".state/cache")));
+        assert!(!queue.overflow);
+        // Any visible event at capacity requests a rescan, even a duplicate.
+        assert!(!queue.record(bases, &change("0.md")));
         assert!(!queue.record(bases, &change("later.md")));
         let events = std::mem::take(&mut queue).into_events();
         assert_eq!(events.len(), 1);
@@ -409,12 +442,99 @@ mod tests {
     #[test]
     fn paths_outside_the_root_are_dropped() {
         let root = PathBuf::from("/srv/notes");
-        assert_eq!(
-            relative(&root, Path::new("/srv/notes/a/b.md")).as_deref(),
-            Some("a/b.md")
+        let Some(RelativePath::Visible(path)) = relative(&root, Path::new("/srv/notes/a/b.md"))
+        else {
+            panic!("expected a relative path");
+        };
+        assert_eq!(path, "a/b.md");
+        assert!(relative(&root, Path::new("/srv/other/b.md")).is_none());
+        assert!(relative(&root, Path::new("/srv/notes")).is_none());
+        assert!(relative(&root, Path::new("/srv/notes/../x")).is_none());
+    }
+
+    #[test]
+    fn aliases_normalize_to_the_same_sorted_paths_and_kinds() {
+        use notify::event::{CreateKind, ModifyKind, RemoveKind, RenameMode};
+
+        let bases = [PathBuf::from("vault"), PathBuf::from("resolved/vault")];
+        let mut queue = Queue::default();
+        let note = "notes/é-🦀.md";
+        let created = EventKind::Create(CreateKind::File);
+        let removed = EventKind::Remove(RemoveKind::File);
+        let rename = EventKind::Modify(ModifyKind::Name(RenameMode::Both));
+        assert!(queue.record(
+            &bases,
+            &Ok(notify::Event::new(created).add_path(bases[1].join("notes//./é-🦀.md")))
+        ));
+        assert!(!queue.record(
+            &bases,
+            &Ok(notify::Event::new(created).add_path(bases[0].join(note)))
+        ));
+        assert!(!queue.record(
+            &bases,
+            &Ok(notify::Event::new(removed).add_path(bases[0].join(note)))
+        ));
+        assert!(
+            !queue.record(
+                &bases,
+                &Ok(notify::Event::new(rename)
+                    .add_path(bases[0].join(note))
+                    .add_path(bases[1].join("a.md")))
+            )
         );
-        assert_eq!(relative(&root, Path::new("/srv/other/b.md")), None);
-        assert_eq!(relative(&root, Path::new("/srv/notes")), None);
-        assert_eq!(relative(&root, Path::new("/srv/notes/../x")), None);
+        assert_eq!(
+            queue
+                .into_events()
+                .iter()
+                .map(|e| (e.path.as_str(), e.kind))
+                .collect::<Vec<_>>(),
+            [
+                ("a.md", FileEventKind::Changed),
+                (note, FileEventKind::Changed),
+                (note, FileEventKind::Created),
+                (note, FileEventKind::Removed)
+            ]
+        );
+    }
+
+    #[test]
+    fn hidden_paths_are_filtered_after_lexical_checks() {
+        let base = PathBuf::from("vault");
+        let bases = std::slice::from_ref(&base);
+        let mut queue = Queue::default();
+        let event = |path: &str| {
+            Ok(
+                notify::Event::new(EventKind::Modify(notify::event::ModifyKind::Any))
+                    .add_path(base.join(path)),
+            )
+        };
+        for path in [
+            ".mdbase/cache",
+            "notes//./Icon\r/cache",
+            ".hidden/bad:name.md",
+            "",
+        ] {
+            assert!(!queue.record(bases, &event(path)), "{path:?}");
+        }
+        assert!(queue.record(bases, &event(".hidden/../note.md")));
+        assert_eq!(queue.into_events()[0].kind, FileEventKind::Rescan);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_non_utf8_path_in_a_hidden_folder_still_requests_rescan() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let base = PathBuf::from("vault");
+        let event = Ok(
+            notify::Event::new(EventKind::Create(notify::event::CreateKind::File))
+                .add_path(base.join(std::ffi::OsStr::from_bytes(b".hidden/\xff.md"))),
+        );
+        let mut queue = Queue::default();
+        assert!(queue.record(&[base], &event));
+        assert_eq!(queue.into_events()[0].kind, FileEventKind::Rescan);
     }
 }
+
+#[cfg(test)]
+mod bench;
