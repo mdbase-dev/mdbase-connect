@@ -107,8 +107,10 @@ export async function backupCases({ base, token, transport, encode, decode, map,
   assert.equal((await fetch(`${base}/__test/age-objects`, { method: 'POST', body: JSON.stringify({ actor }) })).status, 200);
   const compacted = process.env.LOGSVC_COMPACTED_RESTORE === '1';
   const seqId = seq => { const b=Buffer.alloc(16); b.writeUInt32BE(seq,12); return b; };
+  // Four large signed entries cross the 3 MiB item-page budget before row 32.
+  const payloadSize = seq => large && seq >= 4 && seq <= 7 ? 768 * 1024 : 64;
   const entry = (seq, prev, refs = [address]) => signed(map([[0, 1], [1, 1], [2, c], [3, seq], [4, prev], [5, 0],
-    [6, device], [7, seqId(seq)], [8, seqId(seq)], [9, refs], [11, Buffer.alloc(64, seq)]]), deviceKey);
+    [6, device], [7, seqId(seq)], [8, seqId(seq)], [9, refs], [11, Buffer.alloc(payloadSize(seq), seq)]]), deviceKey);
   // Repeat a first-chunk address in the second statement of a signed append.
   const first = entry(3, chain(enrol), [...indexedParts, address]);
   ok(await call('set_quota', map([[0, c], [1, [64*1024*1024, 100000, 100000000, 100000]]])));
@@ -160,7 +162,7 @@ export async function backupCases({ base, token, transport, encode, decode, map,
   let page = 1, previous = begun.get(1);
   const initial = ok(await call('backup_page', map([[0, c], [1, session], [2, page], [3, previous]])));
   const initialBody = decode(initial.get(0));
-  assert.deepEqual(initialBody.get(7).map((row) => row[0]), retainedSeqs.slice(0,32), 'first item page has exactly 32 candidates');
+  assert.deepEqual(initialBody.get(7).map((row) => row[0]), retainedSeqs.slice(0, large ? 6 : 32), 'first item page respects byte and row bounds');
   assert.equal(initialBody.get(9), H);
   await restart(); // Interrupted export: session and identical lost-response retry survive.
   const retry = ok(await call('backup_page', map([[0, c], [1, session], [2, page], [3, previous]])));

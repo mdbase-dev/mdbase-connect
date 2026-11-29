@@ -9,7 +9,7 @@ use super::*;
 
 const LEASE_MS: i64 = 30 * 60 * 1000;
 const ROWS: i64 = 100;
-const ITEM_BYTES: i64 = 3 * 1024 * 1024;
+const ITEM_BYTES: usize = 3 * 1024 * 1024;
 
 pub(super) const SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS backup_cut (k INTEGER PRIMARY KEY, revision INTEGER NOT NULL, session BLOB NOT NULL, meta BLOB NOT NULL, expires_at INTEGER NOT NULL, valid INTEGER NOT NULL, section INTEGER NOT NULL, after_row INTEGER NOT NULL, page INTEGER NOT NULL, last_hash BLOB NOT NULL, last_page BLOB NOT NULL, quota BLOB NOT NULL, retention INTEGER NOT NULL, retained_from INTEGER NOT NULL, created_at INTEGER NOT NULL, last_previous_hash BLOB NOT NULL)",
@@ -308,6 +308,33 @@ impl DoBackend {
         Ok(map(vec![(0, Cbor::Bytes(bytes)), (1, hash.to_cbor())]))
     }
 
+    fn backup_items(&self, after: i64, head: i64) -> LsResult<Vec<Vec<SqlStorageValue>>> {
+        let cursor = self
+            .sql
+            .exec_raw(
+                "SELECT seq, kind, bytes, appended_at FROM items
+             WHERE seq > ? AND seq <= ? ORDER BY seq LIMIT 32",
+                vec![int(after), int(head)],
+            )
+            .map_err(ls_err)?;
+        let mut rows = Vec::new();
+        let mut bytes = 0;
+        for row in cursor.raw() {
+            let row = row.map_err(ls_err)?;
+            let SqlStorageValue::Blob(payload) = &row[2] else {
+                return Err(invalid("backup_storage_type"));
+            };
+            // Read at most one item past the budget. An oversized first item
+            // still advances the cursor, as in the original running-sum query.
+            if bytes != 0 && bytes + payload.len() > ITEM_BYTES {
+                break;
+            }
+            bytes += payload.len();
+            rows.push(row);
+        }
+        Ok(rows)
+    }
+
     fn backup_page(&self, cut: Cut, params: &Cbor) -> LsResult<Cbor> {
         let page = field(params, 2)
             .and_then(|v| match v {
@@ -333,7 +360,7 @@ impl DoBackend {
         }
         let h = cut.meta.head as i64;
         let rows = match cut.section {
-            1 => self.exec("SELECT seq, kind, bytes, appended_at FROM (SELECT seq, kind, bytes, appended_at, sum(length(bytes)) OVER (ORDER BY seq) AS run FROM (SELECT seq, kind, bytes, appended_at FROM items WHERE seq > ? AND seq <= ? ORDER BY seq LIMIT 32)) WHERE run <= ? OR run = length(bytes) ORDER BY seq", vec![int(cut.after), int(h), int(ITEM_BYTES)])?,
+            1 => self.backup_items(cut.after, h)?,
             2 => self.exec("SELECT seq, manifest, author, created_at, endorsed FROM snapshots WHERE seq > ? AND seq <= ? ORDER BY seq LIMIT ?", vec![int(cut.after), int(h), int(ROWS)])?,
             3 => self.exec("SELECT rowid, address, holder_kind, holder FROM object_refs WHERE rowid > ? AND holder <= ? ORDER BY rowid LIMIT ?", vec![int(cut.after), int(h), int(ROWS)])?,
             4 => self.exec("SELECT rowid, address, kind, size, checksum, created_at FROM backup_objects WHERE rowid > ? ORDER BY rowid LIMIT ?", vec![int(cut.after), int(ROWS)])?,
@@ -346,19 +373,19 @@ impl DoBackend {
         // even when a full page lands exactly on the final row.
         let done = rows.is_empty();
         let encoded_rows = rows
-            .iter()
+            .into_iter()
             .map(|r| {
                 Ok(Cbor::Array(
-                    r.iter()
+                    r.into_iter()
                         .map(|v| match v {
-                            SqlStorageValue::Blob(b) => Ok(Cbor::Bytes(b.clone())),
-                            SqlStorageValue::Integer(i) => Ok(Cbor::int(*i)),
+                            SqlStorageValue::Blob(b) => Ok(Cbor::Bytes(b)),
+                            SqlStorageValue::Integer(i) => Ok(Cbor::int(i)),
                             SqlStorageValue::Float(f)
                                 if f.is_finite()
                                     && f.fract() == 0.0
                                     && f.abs() < (1u64 << 53) as f64 =>
                             {
-                                Ok(Cbor::int(*f as i64))
+                                Ok(Cbor::int(f as i64))
                             }
                             _ => Err(invalid("backup_storage_type")),
                         })
