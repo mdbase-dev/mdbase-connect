@@ -58,6 +58,32 @@ describe("formatDay", () => {
     expect(formatDay("2027-01-02", { locale: "en-GB", now, short: true })).toBe("2 Jan 2027");
     expect(formatDay("next week")).toBe("next week");
   });
+
+  it("uses the requested locale and year style as they change", () => {
+    const at = Date.UTC(2026, 10, 28);
+    for (const locale of ["ar-EG", "ja-JP-u-ca-japanese", "en-GB", undefined, "ar-EG"]) {
+      for (const short of [true, false, true]) {
+        const expected = new Intl.DateTimeFormat(locale, {
+          day: "numeric", month: "short", year: short ? undefined : "numeric", timeZone: "UTC",
+        }).format(at);
+        expect(formatDay("2026-11-28", { locale, short, now })).toBe(expected);
+      }
+    }
+    expect(formatDay("2026-11-28", { locale: "en-GB", short: true, now: new Date(2027, 0, 1) })).toBe("28 Nov 2026");
+  });
+
+  it("keeps empty and non-date values verbatim and rejects invalid locales for valid days", () => {
+    for (const value of ["", "　", "明日 🗓️", "2026-02-29"]) {
+      expect(formatDay(value, { locale: "invalid_locale" })).toBe(value);
+    }
+    expect(() => formatDay("2024-02-29", { locale: "invalid_locale" })).toThrow(RangeError);
+  });
+
+  it("formats a large set including leap days using UTC", () => {
+    const expected = new Intl.DateTimeFormat("fr", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+    const days = Array.from({ length: 10_000 }, (_, index) => Date.UTC(2024, 0, 1 + index));
+    expect(days.map((day) => formatDay(dayText(day), { locale: "fr" }))).toEqual(days.map(expected.format));
+  });
 });
 
 describe("monthGrid", () => {
