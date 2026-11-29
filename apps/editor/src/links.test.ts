@@ -73,6 +73,77 @@ describe("collection links", () => {
     }]);
   });
 
+  it("keeps an exact title and prefers the first exact alias over a title prefix", () => {
+    const exact = { path: "研究/Title.md", title: "CAFÉ 東京", aliases: ["café 東京"] };
+    const prefix = { path: "研究/Team/Note.md", title: "Café 東京 plan", aliases: ["Café 東京", "CAFÉ 東京"] };
+    expect(linkMatches([exact, prefix], "  café 東京  ", undefined, undefined, { recentPaths: [exact.path] })).toEqual([
+      { suggestion: exact, label: exact.title, rank: 0 },
+      { suggestion: prefix, label: "Café 東京", rank: 0 }
+    ]);
+    expect(linkMatches([prefix], "café")).toEqual([
+      { suggestion: prefix, label: prefix.title, rank: 1 }
+    ]);
+  });
+
+  it("lets a nested path promote a weak match without replacing its display label", () => {
+    const suggestion = { path: "研究/Team/Café.md", title: "Summary", aliases: ["The café plan"] };
+    expect(linkMatches([suggestion], "café")).toEqual([
+      { suggestion, label: "The café plan", rank: 1 }
+    ]);
+    expect(linkMatches([suggestion], "研究/team/")).toEqual([
+      { suggestion, label: "Summary", rank: 2 }
+    ]);
+  });
+
+  it("finds fuzzy Unicode text across astral characters and keeps astral substring matches", () => {
+    const fuzzy = { path: "Notes/Fuzzy.md", title: "研📚 究室" };
+    const contiguous = { path: "Notes/Contiguous.md", title: "Memo 📚z" };
+    const scattered = { path: "Notes/Scattered.md", title: "Memo 📚 and z" };
+    expect(linkMatches([fuzzy], "研室")).toEqual([{ suggestion: fuzzy, label: fuzzy.title, rank: 4 }]);
+    expect(linkMatches([contiguous, scattered], "📚z")).toEqual([
+      { suggestion: contiguous, label: contiguous.title, rank: 2 }
+    ]);
+  });
+
+  it("uses edited aliases from a replacement snapshot and ignores non-text frontmatter", () => {
+    const original = {
+      ...note("Projects/研究/Roadmap.md", "Roadmap"),
+      effectiveFrontmatter: {
+        title: "Roadmap",
+        tags: ["work/研究"],
+        aliases: [null, false, { invalid: "alias" }, "#work/研究"]
+      }
+    };
+    const previous = linkSuggestions([original], [], types);
+    expect(linkMatches(previous, "#work/研究").map(match => match.label)).toEqual(["#work/研究"]);
+    expect(linkMatches(previous, "invalid")).toEqual([]);
+
+    const edited = {
+      ...original,
+      effectiveFrontmatter: { title: "Roadmap", aliases: { invalid: "alias" }, alias: "計画, 更新" }
+    };
+    const next = linkSuggestions([edited], [], types);
+    expect(linkMatches(next, "#work/研究")).toEqual([]);
+    expect(linkMatches(next, "更新").map(match => match.label)).toEqual(["更新"]);
+    expect(linkMatches(previous, "#work/研究").map(match => match.label)).toEqual(["#work/研究"]);
+  });
+
+  it("limits large pickers after applying type, exclusion, recency and folder preferences", () => {
+    expect(linkMatches([], "")).toEqual([]);
+    const suggestions = Array.from({ length: 10_000 }, (_, index) => ({
+      path: `${index % 2 ? "研究/Team" : "Archive"}/Note-${String(index).padStart(5, "0")}.md`,
+      title: "Project",
+      types: index === 8 ? ["person"] : ["note"]
+    }));
+    const matches = linkMatches(suggestions, "project", undefined, 3, {
+      currentPath: "研究/Team/Source.md",
+      recentPaths: [suggestions[8].path, suggestions[9998].path],
+      allowedTypes: ["NOTE"],
+      excludedPaths: new Set([suggestions[1].path])
+    });
+    expect(matches.map(match => match.suggestion)).toEqual([suggestions[9998], suggestions[3], suggestions[5]]);
+  });
+
   it("turns unresolved Markdown and wiki targets into nearby notes", () => {
     expect(unresolvedNoteTarget(
       "fresh-idea.md",
