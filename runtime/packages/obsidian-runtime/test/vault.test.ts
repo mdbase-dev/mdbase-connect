@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { VaultPlatform } from "../src/vault/platform.js";
-import { VaultEvents } from "../src/vault/events.js";
+import { PAIR_WINDOW_MS, VaultEvents } from "../src/vault/events.js";
 import type { FileEvent, FileOp, FileOpResult } from "../src/vault/types.js";
 import { FakeVault } from "./fakeVault.js";
 
@@ -154,6 +154,60 @@ describe("sync-tool detection", () => {
 
 
 describe("event pairing regressions", () => {
+  it("keeps cutoff ties and takes equally sized creates in reverse arrival order once each", () => {
+    const { fv, events, tick } = setup();
+    fv.setText("expired.md", "x");
+    tick(1);
+    fv.setText("first.MD", "x");
+    fv.setText("second.md", "x");
+    fv.setText("image.png", "x");
+    tick(PAIR_WINDOW_MS);
+    const remove = fv.listeners.find(l => l.ev === "delete")!.cb;
+    for (const path of ["a.md", "b.md", "c.md"]) remove({ path, stat: { size: 1, mtime: 0, ctime: 0 } });
+    expect(events.filter(e => e.cookie !== null).map(e => [e.kind, e.path, e.cookie])).toEqual([
+      ["RenamedFrom", "a.md", 1n], ["RenamedTo", "second.md", 1n],
+      ["RenamedFrom", "b.md", 2n], ["RenamedTo", "first.MD", 2n],
+    ]);
+  });
+
+  it("pairs extensionless names and dotfiles independently of dots in the parent folder", () => {
+    const { fv, events } = setup();
+    fv.setText("one.dir/file", "x");
+    fv.setText("one.dir/.hidden", "x");
+    fv.setText("one.dir/.hidden.MD", "x");
+    const remove = fv.listeners.find(l => l.ev === "delete")!.cb;
+    for (const path of ["two.dir/plain", "two.dir/.other", "two.dir/readme.md"]) {
+      remove({ path, stat: { size: 1, mtime: 0, ctime: 0 } });
+    }
+    expect(events.filter(e => e.kind === "RenamedTo").map(e => e.path))
+      .toEqual(["one.dir/.hidden", "one.dir/file", "one.dir/.hidden.MD"]);
+  });
+
+  it("expires out-of-order timestamps on create even when the clock later rolls back", () => {
+    const { fv, tick, events } = setup();
+    fv.setText("keep.md", "x");
+    tick(-100);
+    fv.setText("expire.md", "x");
+    tick(PAIR_WINDOW_MS + 1);
+    fv.setText("trigger.png", "x");
+    tick(-PAIR_WINDOW_MS);
+    const remove = fv.listeners.find(l => l.ev === "delete")!.cb;
+    for (const path of ["one.md", "two.md"]) remove({ path, stat: { size: 1, mtime: 0, ctime: 0 } });
+    expect(events.filter(e => e.kind === "RenamedTo").map(e => e.path)).toEqual(["keep.md"]);
+  });
+
+  it("a deletion with missing metadata invalidates every create for that path", () => {
+    const { fv, events } = setup();
+    const file = { path: "gone.md", stat: { size: 1, mtime: 0, ctime: 0 } };
+    const create = fv.listeners.find(l => l.ev === "create")!.cb;
+    const remove = fv.listeners.find(l => l.ev === "delete")!.cb;
+    create(file);
+    create(file);
+    remove({ path: file.path });
+    remove({ ...file, path: "old.md" });
+    expect(events.filter(e => e.cookie !== null)).toEqual([]);
+  });
+
   it("a trashed file is not paired with a create whose path was renamed away", () => {
     const { fv, events } = setup();
     fv.setText("n/a.md", "x".repeat(27)); // create a.md
