@@ -64,8 +64,10 @@ export function AccessView({ groups, names, busy, requireApproval, movedWaiting 
   const localeRevision = useLocaleRevision();
   const capabilityPhrase = useMemo(createCapabilityFormatter, [localeRevision]);
   const [query, setQuery] = useState("");
-  const matches = (name: string) => name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase());
-  const apps = groups.apps.filter(app => matches(app.appName));
+  const filter = query.trim().toLocaleLowerCase();
+  const apps = filter
+    ? groups.apps.filter(app => app.appName.toLocaleLowerCase().includes(filter))
+    : groups.apps;
   return (
     <div className="workspace-stack">
       {(requireApproval || groups.pending.length > 0) && <section>
