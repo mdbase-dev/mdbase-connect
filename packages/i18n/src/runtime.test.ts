@@ -146,6 +146,22 @@ describe("user values render literally", () => {
     expect(i18n._("kind", { kind: "file", dir: raw })).toBe(`Item ${raw}`);
     expect(i18n._("escaped", { dir: raw })).toBe(`TabA ${raw}`);
   });
+  it("escapes only the strings that need it in a shared, frozen values object", () => {
+    const english = { messages: { move: compileMessageOrThrow("Move {from} to {to} ({count})") } };
+    const { i18n } = createI18nRuntime({ english, loadLocale: async () => english });
+    const values = Object.freeze({ from: raw, to: "Notes / Équipe", count: 0 });
+    const descriptor = Object.freeze({ id: "move", values });
+    const expected = `Move ${raw} to Notes / Équipe (0)`;
+
+    expect(i18n._(descriptor)).toBe(expected);
+    expect(i18n.t("move", values)).toBe(expected);
+    expect(values.from).toBe(raw);
+  });
+  it("preserves an own __proto__ interpolation value", () => {
+    const english = { messages: { path: ["Open ", ["__proto__"]] } };
+    const { i18n } = createI18nRuntime({ english, loadLocale: async () => english });
+    expect(i18n._("path", { ["__proto__"]: raw })).toBe(`Open ${raw}`);
+  });
   it("encodes a shared instance once when several runtimes wrap it", () => {
     const shared = setupI18n();
     createI18nRuntime({ i18n: shared, english: messages("Open {dir}"), loadLocale: async () => messages("") });

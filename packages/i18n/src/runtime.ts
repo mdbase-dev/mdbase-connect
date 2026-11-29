@@ -40,8 +40,21 @@ export interface RuntimeOptions extends CatalogueSource {
 type Values = MessageDescriptor["values"];
 const literalInstances = new WeakSet<I18n>();
 /** Copies values with backslashes encoded, so the user's text survives Lingui's decoding pass. */
-const literalValues = (values: Values): Values => values && Object.fromEntries(Object.entries(values)
-  .map(([key, value]) => [key, typeof value === "string" ? value.replace(/\\/g, "\\u005c") : value]));
+function literalValues(values: Values): Values {
+  if (!values) return values;
+  const entries = Object.entries(values);
+  for (const entry of entries) {
+    const value = entry[1];
+    if (typeof value === "string" && value.includes("\\")) {
+      entry[1] = value.replace(/\\/g, "\\u005c");
+    }
+  }
+  if (entries.length === 1) {
+    const [[key, value]] = entries;
+    return { [key]: value };
+  }
+  return Object.fromEntries(entries);
+}
 /**
  * Lingui decodes \uXXXX/\xXX after interpolation, so `C:\x41dir` would render as `C:Adir`.
  * Wrap `_` (and `t`, bound to the original `_`) once per instance; shared singletons stay single-encoded.
