@@ -5,6 +5,8 @@
  * `(space, key)`, and a key's live value is its highest-version entry.
  */
 
+import { hex } from "../util/hash.js";
+
 /** One journal entry (mirrors `JournalEntry`). */
 export interface JournalEntry {
   /** Namespace (`Space(u8)`). */
@@ -66,9 +68,7 @@ export interface JournalCopy {
 
 /** `space:hexkey`, the map key for a journal key. */
 export function entryId(space: number, key: Uint8Array): string {
-  let s = `${space}:`;
-  for (const b of key) s += b.toString(16).padStart(2, "0");
-  return s;
+  return `${space}:${hex(key)}`;
 }
 
 /** Validate an entry from the store. */

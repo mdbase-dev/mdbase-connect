@@ -27,11 +27,13 @@ export async function domainHash(tag: string, m: Uint8Array): Promise<Uint8Array
   return sha256(concat(Uint8Array.of(t.length), t, m));
 }
 
+const hexBytes = Array.from({ length: 256 }, (_, byte) => byte.toString(16).padStart(2, "0"));
+
 /** Lowercase hex. */
 export function hex(b: Uint8Array): string {
-  let s = "";
-  for (const x of b) s += x.toString(16).padStart(2, "0");
-  return s;
+  const pairs = new Array<string>(b.length);
+  for (let i = 0; i < b.length; i++) pairs[i] = hexBytes[b[i]!]!;
+  return pairs.join("");
 }
 
 /** Parse a canonical UUID string to 16 bytes. */

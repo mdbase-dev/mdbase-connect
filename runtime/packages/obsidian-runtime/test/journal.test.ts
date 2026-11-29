@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { DualJournal } from "../src/journal/dual.js";
 import { IdbJournalCopy } from "../src/journal/idbCopy.js";
 import { VaultJournalCopy, type VaultFileIO } from "../src/journal/vaultCopy.js";
-import { JournalError, type JournalEntry } from "../src/journal/types.js";
+import { entryId, JournalError, type JournalEntry } from "../src/journal/types.js";
 
 class MemVault implements VaultFileIO {
   files = new Map<string, string>();
@@ -49,6 +49,32 @@ const wipe = async (idb: IDBFactory) => {
   const dbs = await idb.databases();
   for (const d of dbs) await new Promise((r) => { const q = idb.deleteDatabase(d.name!); q.onsuccess = q.onerror = () => r(null); });
 };
+
+describe("journal key identity", () => {
+  it("preserves persisted lowercase hex for every byte, including empty and sliced keys", () => {
+    const bytes = Uint8Array.from({ length: 256 }, (_, i) => i);
+    expect(entryId(255, bytes)).toBe(`255:${Buffer.from(bytes).toString("hex")}`);
+    expect(entryId(0, bytes.subarray(3, 3))).toBe("0:");
+    const slice = bytes.subarray(14, 18);
+    expect(entryId(1, slice)).toBe("1:0e0f1011");
+    bytes[16] = 0xff;
+    expect(entryId(1, slice)).toBe("1:0e0fff11");
+  });
+
+  it("retains distinct Unicode path bytes and IndexedDB order across overwrites and deletes", async () => {
+    const copy = await IdbJournalCopy.open(NS, freshIdb());
+    try {
+      const composed = "研究/é.md";
+      const decomposed = "研究/e\u0301.md";
+      const emoji = "研究/🌲.md";
+      await copy.append([set(emoji, 1, "tree"), set(composed, 2, "old"), set(decomposed, 3, "separate")]);
+      await copy.append([set(composed, 4, "new"), del(emoji, 5)]);
+      expect((await copy.load()).entries).toEqual([set(decomposed, 3, "separate"), set(composed, 4, "new"), del(emoji, 5)]);
+    } finally {
+      copy.close();
+    }
+  });
+});
 
 describe("DualJournal", () => {
   it("recovers from the vault file after Clear storage, and repairs IndexedDB", async () => {
