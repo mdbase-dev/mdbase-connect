@@ -172,12 +172,12 @@ describe("SDK-10 Private collections", () => {
       expect(grants.authorize).not.toHaveBeenCalled(); expect(setup.apply).not.toHaveBeenCalled();
     } finally {privates.close(); vi.useRealTimers();}
   });
-  it("the list is settled once read, or once its read fails (a request then stops waiting)", async () => {
+  it("a failed read stays unavailable without an automatic retry loop", async () => {
     const onChange = vi.fn();
     const privates = new ApplicationPrivateCollections({ declaration, grants: async () => { throw new Error("storage unavailable"); }, onChange });
     expect(privates.listing("acct")).toBe(true);
     await expect(privates.refresh("acct")).rejects.toThrow("storage unavailable");
-    expect(privates.listing("acct")).toBe(false);
+    expect(privates.listing("acct")).toBe("unavailable");
     expect(onChange).toHaveBeenCalled();
     privates.ensure("acct"); // no retry loop for a failed read
     expect(privates.listing("other")).toBe(true);

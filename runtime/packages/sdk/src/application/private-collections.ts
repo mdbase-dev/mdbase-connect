@@ -125,9 +125,7 @@ export class ApplicationPrivateCollections {
   private list: readonly AppInstallationCollection[] = Object.freeze([]);
   private open: Open | null = null;
   private listed: string | null = null;
-  /** The account whose list read finished (read or failed): until then a
-   * requested collection missing from the list may still be in it. */
-  private settled: string | null = null;
+  private failedListing: string | null = null;
   private refreshing: Promise<void> | null = null;
   private closed = false;
   private bindings:readonly NativeCompletion[]|null=null;
@@ -153,7 +151,7 @@ export class ApplicationPrivateCollections {
     const next=grants.filter(c=>c.account_id===account);
     if(this.bindingsAccount===account && JSON.stringify(next)===JSON.stringify(this.bindings))return;
     const previous=this.bindings;
-    this.bindingsAccount=account;this.bindings=Object.freeze([...next]);this.settled=null;this.listed=null;
+    this.bindingsAccount=account;this.bindings=Object.freeze([...next]);this.failedListing=null;this.listed=null;
     const open=this.open;
     if(open){
       const original=previous?.find(c=>c.collection_id===open.id);
@@ -195,30 +193,45 @@ export class ApplicationPrivateCollections {
     return open && open.id === collectionId && open.state.status === "ready" ? open.connection : null;
   }
 
-  /** True until this browser's list for `account` has been read (or failed to
-   * read): a collection not yet listed may still be one of them. */
-  listing(account: string | null): boolean { return !this.closed && account !== null && this.settled !== account; }
-  /** Read the list once per signed-in account (and again on `refresh`). */
-  ensure(account: string): void { if (this.settled !== account && !this.refreshing) void this.refresh(account).catch(() => {}); }
-  refresh(account: string | null = this.listed): Promise<void> {
+  /** Only a successful read settles whether an unlisted collection is absent. */
+  listing(account: string | null): boolean | "unavailable" {
+    if (this.closed || account === null) return false;
+    if (this.failedListing === account) return "unavailable";
+    return this.listed !== account;
+  }
+  /** Read once per binding. Explicit refreshes and reconnects can retry a failure. */
+  ensure(account: string): void { if (this.listing(account) === true && !this.refreshing) void this.refresh(account).catch(() => {}); }
+  refresh(account: string | null = this.bindings === null ? this.listed : this.bindingsAccount): Promise<void> {
     if (this.closed) return Promise.resolve();
     if (this.refreshing) return this.refreshing;
+    const bindings = this.bindings;
+    const current = () => !this.closed && bindings === this.bindings;
     const pending = (async () => {
       try {
         const grants = await this.grants();
-        const bindings=this.bindings;
         const verified:NativeCompletion[]=[];
         if(bindings)for(const c of bindings)if(c.account_id===account && await grants.verifiedStoredNativeGrant?.(c))verified.push(c);
         const found = await grants.collections(bindings===null?{}:{bindings:verified});
-        if (this.closed || bindings!==this.bindings) return;
+        if (!current()) return;
+        const changed = this.listing(account) !== false;
         this.listed = account;
+        this.failedListing = null;
+        const revision = this.revision;
         this.setList(found);
-      } finally {
-        // Read or failed, the list is settled for this account: a request
-        // waiting on it decides now (a failed read is not retried in a loop).
-        if (!this.closed && account !== null && this.settled !== account) { this.settled = account; this.changed(); }
+        if (changed && revision === this.revision) this.changed();
+      } catch (error) {
+        if (current() && account !== null && this.failedListing !== account) {
+          this.failedListing = account;
+          this.changed();
+        }
+        throw error;
       }
-    })().finally(() => { if (this.refreshing === pending) this.refreshing = null; });
+    })().finally(() => {
+      if (this.refreshing !== pending) return;
+      this.refreshing = null;
+      // An account/binding change may have called ensure during the old read.
+      if (!current() && this.bindingsAccount !== null) this.ensure(this.bindingsAccount);
+    });
     this.refreshing = pending;
     return pending;
   }
@@ -378,7 +391,7 @@ export class ApplicationPrivateCollections {
       const grants = await this.grants();
       await grants.forgetAllGrants();
     } finally {
-      this.list = Object.freeze([]); this.listed = null; this.settled = null; this.changed();
+      this.list = Object.freeze([]); this.listed = null; this.failedListing = null; this.changed();
     }
   }
   /** Close the open Private collection (its client), if any. */

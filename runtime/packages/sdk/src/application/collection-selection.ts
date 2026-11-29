@@ -17,8 +17,8 @@ export interface ApplicationSelectionSession {
   authorize(options?:ApplicationSelectionRequestOptions&{readonly collectionHint?:string|null}):Promise<unknown>;
   /** True while more collections may still join the list (this browser's
    * Private collections loading): an unlisted request waits, never reads as
-   * approval_required. */
-  listing?():boolean;
+   * approval_required. A failed read is unavailable and can be retried. */
+  listing?():boolean|"unavailable";
 }
 /** Optional per-app last-used hint. A REQUESTED hint only, never approval. */
 export interface ApplicationSelectionMemory {read():string|null;write(collectionId:string|null):void}
@@ -241,8 +241,12 @@ export class ApplicationCollectionSelection {
     else if(s.selectedCollectionId===id&&(s.status==="blocked"||s.status==="opening"||isLocked(s)))state=s.status==="blocked"?"blocked":"opening";
     else if(!settled(s))state="pending";
     else if(wanted)state="opening";
-    else if(this.session.listing?.())state="pending";
-    else{state="approval_required";if(this.declined===id)problem="application_selection_not_approved";}
+    else{
+      const listing=this.session.listing?.();
+      if(listing==="unavailable")state="blocked";
+      else if(listing)state="pending";
+      else{state="approval_required";if(this.declined===id)problem="application_selection_not_approved";}
+    }
     const approval=this.approval?Object.freeze({kind:this.approval.kind,collectionId:this.approval.collectionId,reopenable:this.approval.settled}):null;
     return Object.freeze({state,problem,approval,lastApproval:this.lastApproval,usable:usable?Object.freeze({...usable}):null,
       requested:Object.freeze({collectionId:id,source:r.source,displayName:wanted?.displayName??null,approved:wanted!==null})});
@@ -273,7 +277,7 @@ export class ApplicationCollectionSelection {
       }else{
         if(!this.approval.settled||inFlight(s))return;
         const native=s.signIn?.nativeSelection;
-        if(native && native.requestId!==this.approval.receipt && !approved(s,native.collectionId) && this.session.listing?.())return;
+        if(native && native.requestId!==this.approval.receipt && !approved(s,native.collectionId) && this.session.listing?.()===true)return;
         this.finishApproval(s);
       }
     }

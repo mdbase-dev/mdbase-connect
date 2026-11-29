@@ -146,6 +146,8 @@ function derive(s: Snapshot, o: ApplicationPhaseOptions): MdbasePhase {
     return {kind: "problem", collectionId: requested.collectionId, problem: fallback("installation_scope_removed", cp)};
   if (sel?.state === "approval_required" && requested?.collectionId)
     return { kind: "needs_approval", collectionId: requested.collectionId, displayName: requested.displayName, declined: sel.problem === "application_selection_not_approved" };
+  if (sel?.state === "blocked" && requested?.collectionId && !requested.approved)
+    return { kind: "problem", collectionId: requested.collectionId, problem: fallback("unavailable", cp) };
   if (sel?.state === "pending" && requested?.collectionId)
     return { kind: "opening", collectionId: requested.collectionId, displayName: requested.displayName, slow: !!o.slow };
   const usable = sel?.usable ?? (s.status === "ready" || s.status === "setup_required" ? s.collections.find(c => c.collectionId === s.selectedCollectionId) ?? null : null);

@@ -1,4 +1,6 @@
-import {describe,expect,it} from "vitest";
+import {ApplicationPrivateCollections,type ApplicationPrivateGrants} from "../src/application/private-collections.js";
+import {applicationPhase} from "../src/application/phase.js";
+import {describe,expect,it,vi} from "vitest";
 import {ApplicationBrowserSelection,type ApplicationSelectionBrowserPort} from "../src/application/browser-selection.js";
 import {ApplicationCollectionSelection,type ApplicationSelectionSession} from "../src/application/collection-selection.js";
 import type {AppWebSignInSnapshot} from "../src/app-host/web-sign-in-session.js";
@@ -195,6 +197,41 @@ describe("SDK collection selection: requested URL collection vs usable collectio
     expect(selection.startPending()).toBe(false);expect(seen).toBe(1);
     expect(selection.getSnapshot()).toEqual(before);expect(selection.getSnapshot()).not.toBe(before);
     expect(session.opened).toEqual([]);selection.close();
+  });
+
+  it.each(["available","missing"] as const)("keeps failed Private inventory retryable, then applies a %s result",async outcome=>{
+    const session=signInSession({collections:[]}),web=browser(`${origin}/?collection=${A}`);
+    const collections=vi.fn<ApplicationPrivateGrants["collections"]>()
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockResolvedValue(outcome==="available"?[{collectionId:A,displayName:"Private",role:"editor",operations:["read"],availability:{state:"available"}}]:[]);
+    const grants:ApplicationPrivateGrants={collections,people:vi.fn(),availability:vi.fn(),connector:vi.fn(),
+      authorize:vi.fn(),forget:vi.fn(),setup:vi.fn(),waitForAvailable:vi.fn(),forgetAllGrants:vi.fn()};
+    const privates=new ApplicationPrivateCollections({
+      declaration:{id:"selection-test",name:"Selection test",origin,environment:"lab",manifest:{}},grants:async()=>grants,
+      onChange:()=>session.publish({collections:privates.entries()}),
+    });
+    const selection=new ApplicationCollectionSelection({
+      browser:new ApplicationBrowserSelection(origin,{},web.port),
+      session:{...session.port,listing:()=>privates.listing(C)},
+    });
+    const seen:string[]=[];
+    selection.subscribe(()=>seen.push(selection.getSnapshot().state));
+    selection.start();
+    privates.ensure(C);
+    await vi.waitFor(()=>expect(selection.getSnapshot().state).toBe("blocked"));
+    const facet={checking:false,assessment:null,problem:null};
+    const readiness={...facet,facets:{capabilities:facet,contracts:facet,configuration:facet,files:facet,people:facet,notifications:facet}};
+    expect(applicationPhase({...session.snapshot(),selection:selection.getSnapshot(),readiness})).toMatchObject({kind:"problem",problem:{action:"retry"}});
+    privates.ensure(C);
+    expect(collections).toHaveBeenCalledTimes(1);
+    expect(session.opened).toEqual([]);
+    expect(seen).not.toContain("approval_required");
+
+    await privates.refresh(C);
+    await vi.waitFor(()=>expect(selection.getSnapshot().state).toBe(outcome==="available"?"usable":"approval_required"));
+    expect(session.opened).toEqual(outcome==="available"?[A]:[]);
+    expect(session.authorizations()).toBe(0);
+    selection.close();privates.dispose();
   });
 
   it("shows the chooser while a remembered Private collection may still be loading",async()=>{
