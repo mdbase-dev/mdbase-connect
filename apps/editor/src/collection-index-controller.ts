@@ -105,11 +105,9 @@ export class CollectionIndexController {
       if (existing) return existing;
       assertNoteSummary(record);
       const previous = reread ? notesByPath(this.state.notes).get(record.path) : undefined;
-      if (previous && confirms(previous, record)) {
-        this.summaries.set(record, previous);
-        return previous;
-      }
-      return record;
+      const note = previous && confirms(previous, record) ? previous : record;
+      this.summaries.set(record, note);
+      return note;
     });
     // Whole-collection views are memoised on this array: keep it when every note is the one shown.
     const same = fresh.length === this.state.notes.length && fresh.every((note, index) => note === this.state.notes[index]);
