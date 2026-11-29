@@ -714,6 +714,8 @@ section:has(> .connect-row:nth-child(8)) { --connect-row-divider: 1px; }
   padding: 0;
 }
 
+.connect-account-row-stack :is(input, button) { min-height: 44px; }
+
 .connect-account-row-main {
   min-height: 66px;
   display: grid;
