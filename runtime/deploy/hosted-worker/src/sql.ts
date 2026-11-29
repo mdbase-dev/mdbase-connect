@@ -31,6 +31,12 @@ const RESOURCE_METADATA_AFTER = "SELECT path, octet_length(doc) FROM st_res WHER
 // SqlStore::resource_paths_page bounds the projected path before Rust copies it.
 const PATH_COLUMNS = "SELECT CASE WHEN typeof(path) = 'text' AND length(CAST(path AS BLOB)) <= 4096 THEN path ELSE NULL END, CASE WHEN typeof(path) = 'text' THEN length(CAST(path AS BLOB)) ELSE NULL END FROM st_res";
 const PATH_PAGE = PATH_COLUMNS + " WHERE (?1 IS NULL OR path > ?1) AND (?2 IS NULL OR substr(path, 1, length(?2)) = ?2) ORDER BY path LIMIT ?3";
+// The host reads cursor.columnNames for its count. Short aliases avoid
+// materializing both SQL expressions as JS strings on each page.
+const ALL_PATH_COLUMNS = "SELECT CASE WHEN typeof(path) = 'text' AND octet_length(path) <= 4096 THEN path END AS p, " +
+  "CASE WHEN typeof(path) = 'text' THEN octet_length(path) END AS n FROM st_res";
+const PATH_FIRST = ALL_PATH_COLUMNS + " ORDER BY path LIMIT ?";
+const PATH_AFTER = ALL_PATH_COLUMNS + " WHERE path > ? ORDER BY path LIMIT ?";
 // In the binary path index, replacing the final slash with the next ASCII
 // byte gives the exclusive upper bound for the entire folder.
 const FOLDER_COLUMNS = PATH_COLUMNS.replaceAll("length(CAST(path AS BLOB))", "octet_length(path)");
@@ -199,15 +205,18 @@ function execIndexStatement(storage: DurableObjectStorage, stmt: { sql: string; 
     if (after === null) return storage.sql.exec(RESOURCE_METADATA_FIRST, after, limit);
     if (typeof after === "string") return storage.sql.exec(RESOURCE_METADATA_AFTER, after, limit);
   }
-  // SQLite length() stops at NUL. Keep unusual bindings on the original SQL.
-  // A continuation inside this folder can seek strictly past its last path.
   if (stmt.sql === PATH_PAGE && stmt.params.length === 3) {
     const [after, folder, limit] = stmt.params;
+    // SQLite length() stops at NUL. Keep unusual bindings on the original SQL.
     if (typeof folder === "string" && folder.endsWith("/") && !folder.includes("\0")) {
       if (after === null || (typeof after === "string" && after.startsWith(folder))) {
         return storage.sql.exec(after === null ? FOLDER_FIRST : FOLDER_AFTER,
           after, folder, limit);
       }
+    }
+    if (folder === null) {
+      if (after === null) return storage.sql.exec(PATH_FIRST, limit);
+      if (typeof after === "string") return storage.sql.exec(PATH_AFTER, after, limit);
     }
   }
   return storage.sql.exec(stmt.sql, ...stmt.params);

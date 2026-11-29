@@ -38,7 +38,9 @@ function folderPages(storage, run, query) {
   const checks = [
     [null, prefix, 129], [prefix + "253", prefix, 129], [prefix + "📝", prefix, 1],
     ["a", prefix, 3], ["z", prefix, 3], [null, "notes/%_文0/", 3],
-    [null, null, 1], [null, "", 1], [null, "notes/%_文", 1], [null, "notes/\0/", 1],
+    [prefix + "\0", null, 2], [prefix + "x".repeat(4096), null, 1],
+    [null, null, 1], [null, null, 300], [prefix + "253", null, 300], ["zzzz", null, 1],
+    [null, "", 1], [null, "notes/%_文", 1], [null, "notes/\0/", 1],
   ];
   for (const params of checks) {
     const original = run(storage, " " + query, params);
@@ -47,7 +49,8 @@ function folderPages(storage, run, query) {
         !result.every((v, i) => v === original[i])) throw Error("folder page differs");
   }
   run(measured, query, [prefix + "253", prefix, 2]);
-  return { calls: cursors.length, rows: cursors[0].rowsRead };
+  run(measured, query, [prefix + "253", null, 2]);
+  return { calls: cursors.length, folderRows: cursors[0].rowsRead, allPathRows: cursors[2].rowsRead };
 }
 const compiled = await build({ stdin: { resolveDir: root, contents: `
 import { DurableObject } from "cloudflare:workers";
@@ -117,8 +120,8 @@ test("resource groups share one DO synchronous view; a queued writer cannot inte
     assert.deepEqual(await call("/unsafe?yield"), { matched: false, groups: 3, writtenBeforeReturn: true,
       trace: ["metadata", "write", "group", "group", "group", "read-return"], after: true,
       next: [["r079", 60001]], rowsRead: 1, done: [] });
-    await t.test("folder pages match canonical SQL and seek directly past the cursor", async () => {
-      assert.deepEqual(await call("/folders"), { calls: 2, rows: 2 });
+    await t.test("filtered and unfiltered pages match canonical SQL and seek directly past the cursor", async () => {
+      assert.deepEqual(await call("/folders"), { calls: 4, folderRows: 2, allPathRows: 2 });
     });
     passed = true;
   } finally {
