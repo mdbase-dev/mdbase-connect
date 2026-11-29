@@ -272,7 +272,8 @@ export function AccountManagement({ client, overview, sessions, sessionsError, o
     account.authentication.available_providers[provider] || linkedByProvider.has(provider));
   const ownedCollections = (overview.native_collections ?? []).filter(collection => collection.access.relationship === "owner");
   const otherSessions = sessions?.filter((session) => !session.current) ?? [];
-  const visibleSessions = sessions?.filter(session => session.client_name.toLocaleLowerCase(i18n.locale).includes(sessionQuery.trim().toLocaleLowerCase(i18n.locale)));
+  const sessionSearch = sessionQuery.trim().toLocaleLowerCase(i18n.locale);
+  const visibleSessions = sessionSearch ? sessions?.filter(session => session.client_name.toLocaleLowerCase(i18n.locale).includes(sessionSearch)) : sessions;
   const canPasswordDelete = account.authentication.password.configured;
   const canExternalDelete = account.authentication.identities.length > 0;
   const deletionAuthorized = account.deletion.development_confirmation

@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "./test/render";
 import { StrictMode } from "react";
-import { ConnectManagementClient, ManagementApiError, type AccountData, type ManagementOverview } from "@mdbase/connect-management";
+import { ConnectManagementClient, ManagementApiError, type AccountData, type AccountSession, type ManagementOverview } from "@mdbase/connect-management";
 import { AccountManagement } from "./AccountManagement";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -895,6 +895,69 @@ describe("ConnectApp", () => {
     expect(await screen.findByRole("heading", { name: "Browser sessions" })).toBeInTheDocument();
     expect(location.pathname).toBe("/account");
     expect(screen.queryByRole("complementary", { name: "Collection navigation" })).not.toBeInTheDocument();
+  });
+
+  it("keeps the session search labelled and preserves keyboard focus when filtering and clearing", async () => {
+    history.replaceState(null, "", "/account");
+    const sessions = browserSessions(32);
+    vi.spyOn(ConnectManagementClient.prototype, "sessions").mockResolvedValue({ sessions });
+    const user = userEvent.setup();
+    const { container } = render(<ConnectApp />);
+    const search = await screen.findByRole("searchbox", { name: "Filter sessions" });
+    const rowIds = () => [...container.querySelectorAll<HTMLElement>('[data-command^="session:"]')].map(row => row.dataset.command);
+    const allIds = sessions.map(session => `session:${session.id}`);
+    expect(rowIds()).toEqual(allIds);
+
+    await user.keyboard("/");
+    expect(search).toHaveFocus();
+    await user.keyboard("   ");
+    expect(search).toHaveValue("   ");
+    expect(rowIds()).toEqual(allIds);
+    const clear = screen.getByRole("button", { name: "Clear search" });
+    await user.tab();
+    expect(clear).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(search).toHaveFocus();
+    expect(search).toHaveValue("");
+
+    await user.keyboard(" zÜRICH ");
+    expect(search).toHaveFocus();
+    expect(rowIds()).toEqual([allIds[0], allIds[31]]);
+    expect(screen.getByText("Current")).toBeInTheDocument();
+    await user.keyboard("{ArrowDown}");
+    expect(container.querySelector('[data-command="session:browser-0"]')).toHaveFocus();
+
+    await user.keyboard("/");
+    await user.keyboard("{Escape}");
+    expect(search).toHaveFocus();
+    expect(search).toHaveValue("");
+    expect(rowIds()).toEqual(allIds);
+  });
+
+  it("keeps the active session filter across large and empty session refreshes", async () => {
+    const props = {
+      client: new ConnectManagementClient("http://127.0.0.1:8787"), overview,
+      onOverviewRefresh: vi.fn(), onSignedOut: vi.fn(), onDeleted: vi.fn()
+    };
+    const { container, rerender } = render(<AccountManagement {...props} />);
+    expect(await screen.findByText("Checking active sessions…")).toBeInTheDocument();
+    expect(screen.queryByText("No sessions match")).not.toBeInTheDocument();
+    rerender(<AccountManagement {...props} sessions={browserSessions(12)} />);
+    const search = screen.getByRole("searchbox", { name: "Filter sessions" });
+    fireEvent.change(search, { target: { value: " zÜRICH " } });
+    const sessions = browserSessions(10_000);
+    rerender(<AccountManagement {...props} sessions={sessions} />);
+    const ids = [...container.querySelectorAll<HTMLElement>('[data-command^="session:"]')].map(row => row.dataset.command);
+    expect(ids).toEqual(["session:browser-0", "session:browser-9999"]);
+    expect(screen.getByRole("button", { name: "Sign out other sessions" })).toBeInTheDocument();
+
+    fireEvent.change(search, { target: { value: "unmatched" } });
+    expect(screen.getByText("No sessions match")).toBeInTheDocument();
+    expect(container.querySelector('[data-command^="session:"]')).not.toBeInTheDocument();
+    rerender(<AccountManagement {...props} sessions={[]} />);
+    expect(search).toHaveValue("unmatched");
+    expect(screen.getByText("No sessions match")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Sign out other sessions" })).not.toBeInTheDocument();
   });
 
   it("clears password inputs after success even when the following overview refresh fails", async () => {
@@ -2261,6 +2324,18 @@ describe("ConnectApp", () => {
     expect(screen.getByText(/local collection and mirror files remain/i)).toBeInTheDocument();
   });
 });
+
+function browserSessions(count: number): AccountSession[] {
+  return Array.from({ length: count }, (_, i) => ({
+    id: `browser-${i}`,
+    client_name: i === 0 || i === count - 1 ? "Firefox in Zürich" : `Chrome ${i}`,
+    provider: "password",
+    current: i === 0,
+    created_at: "2026-01-01T00:00:00Z",
+    last_seen_at: "2026-01-01T00:00:00Z",
+    expires_at: "2027-01-01T00:00:00Z"
+  }));
+}
 
 function installationFixture(): NonNullable<ManagementOverview["installation_access"]>[number] {
   return { application_id: "registered-app", application_family_id: "reader-family", application_name: "Reader app", application_origin: "https://reader.example", icon: null, connector_id: "installation-connector", installation_id: "installation-11111111", device_kind: "app-runtime", created_at: "2026-01-01T12:00:00Z", create_collections: false, collection_id: "collection", collection_name: "Garden notes", sync: "cloud_copy", available: true, role: "owner", approved_optional_file_actions: [] };
