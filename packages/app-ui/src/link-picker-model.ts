@@ -43,6 +43,8 @@ export function linkPickerRowId(row: LinkPickerRow): string {
   return row.kind === "option" ? `option:${row.option.id}` : `create:${row.create.id}`;
 }
 
+const titleCollator = new Intl.Collator(undefined, { sensitivity: "accent" });
+
 function sameTitle(left: string, right: string): boolean {
-  return left.trim().localeCompare(right, undefined, { sensitivity: "accent" }) === 0;
+  return titleCollator.compare(left.trim(), right) === 0;
 }
