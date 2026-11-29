@@ -291,7 +291,7 @@ export async function sendCall(
       if (!fence()) return markStale();
       if (!replyCurrent() || signal.aborted) throw new Error("stale object reply");
     }
-    observe(appendObservation(frame, reply));
+    if (isAppend) observe(appendObservation(frame, reply));
     if (!fence()) return markStale();
     if (method === "get_object" && objectOrigins && (!replyCurrent() || signal.aborted)) throw new Error("stale object reply");
     engine.logReply(id, reply);
