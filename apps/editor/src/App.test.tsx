@@ -607,12 +607,16 @@ describe("mdbase editor", () => {
 
   it("asks the collection for body matches and reads text only for their excerpts", async () => {
     const gateway = new DemandContentGateway();
-    const user = userEvent.setup();
     render(<App gateway={gateway} />);
 
     expect(await screen.findByText("4 notes · 2 files")).toBeInTheDocument();
-    await user.type(screen.getByRole("combobox", { name: "Search notes and files" }), "Remains lightweight");
-    // Each word is asked once typing pauses, not once per keystroke.
+    const search = screen.getByRole("combobox", { name: "Search notes and files" });
+    const query = "Remains lightweight";
+    // Deliver each input in the same event-loop turn so only the final debounce can fire.
+    for (let length = 1; length <= query.length; length++) {
+      fireEvent.change(search, { target: { value: query.slice(0, length) } });
+    }
+    expect(gateway.searched).toEqual([]);
     await waitFor(() => expect(gateway.searched).toEqual(["remains", "lightweight"]));
     expect(screen.getAllByText("Searching").length).toBeGreaterThan(0);
     expect(screen.queryByRole("option", { name: /a-quiet-interface-3/ })).not.toBeInTheDocument();
@@ -655,7 +659,7 @@ describe("mdbase editor", () => {
     render(<App gateway={gateway} />);
 
     await screen.findByText("4 notes · 2 files");
-    await user.type(screen.getByRole("combobox", { name: "Search notes and files" }), "Record 3 remains");
+    fireEvent.change(screen.getByRole("combobox", { name: "Search notes and files" }), { target: { value: "Record 3 remains" } });
     const retry = await screen.findByRole("button", { name: "Retry search" });
     expect(retry).toHaveAttribute("title", "The body search failed.");
     expect(screen.getByText(/found so far · incomplete/)).toBeInTheDocument();
