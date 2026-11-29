@@ -816,6 +816,28 @@ describePg("cloud-copy bootstrap", () => {
     return {device_id:who.device,challenge,sig:hex(sign(null,digest,who.key))};
   }
   async function refresh(who:Who,collection:string){return app.inject({method:"POST",url:`/v1/next/collections/${collection}/log-token`,headers:who.headers,payload:await refreshProof(who,collection)});}
+  it("lists the last effective membership for this account within a mixed policy row", async () => {
+    const who = await installation();
+    const collection = randomUUID();
+    const account = who.connector.user_id;
+    expect((await serviceCreate(await session(account), collection)).statusCode).toBe(200);
+    await approveScope(who, collection);
+
+    await policy(collection, [
+      { op: "member-set", account, role: "viewer" },
+      { op: "member-set", account, role: "editor" },
+      { op: "member-remove", account: randomUUID() }
+    ]);
+    await db.query("UPDATE installation_collection_scopes SET file_actions='{read}' WHERE connector_id=$1 AND collection_id=$2",
+      [who.connector.id, collection]);
+    const list = () => app.inject({method: "GET", url: "/v1/next/collections?include=file_actions", headers: who.headers});
+    expect((await list()).json().collections).toEqual([
+      { collection_id: collection, display_name: "New collection", role: "editor", file_actions: ["read"] }
+    ]);
+    await policy(collection, [{ op: "member-remove", account }], false);
+    expect((await listed(who)).json().collections).toEqual([]);
+  });
+
   it("requires requested create consent and atomically scopes only the new UUID to its creator",async()=>{
     const who=await installation(),collection=randomUUID(),calls=deployments.calls;
     const denied=await create(who,await proof(who,collection)); expect(denied.statusCode,denied.body).toBe(409);expect(denied.json().error.code).toBe("installation_create_consent_required");expect(deployments.calls).toBe(calls);expect(await registered(collection)).toBe(false);

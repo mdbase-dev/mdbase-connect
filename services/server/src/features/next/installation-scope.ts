@@ -2,7 +2,7 @@
 // their account's inventory and their device's historical enrolments.
 import type { DatabaseConnection } from "../../database-types.js";
 import type { ConnectorIdentity } from "../../platform/request-authentication.js";
-import { CreateError } from "./bootstrap-common.js";
+import { CreateError, latestMembership, membershipFilters } from "./bootstrap-common.js";
 import type { NextControlPlaneConfig } from "./policy-keys.js";
 
 /** The server's Private device gate: the bootstrap flag and the operator's switch. */
@@ -93,24 +93,18 @@ export async function installationCollections(client: DatabaseConnection, accoun
   const rows = await client.query<{collection_id:string;display_name:string;role:"owner"|"editor"|"viewer";file_actions?:string[]}>(
     `SELECT n.collection_id,
        COALESCE(n.display_name,'New collection') AS display_name,
-       member.role${fileActions ? `,
-       COALESCE((SELECT s.file_actions FROM installation_collection_scopes s WHERE s.connector_id=$2 AND s.collection_id=n.collection_id),'{}') AS file_actions` : ""}
+       member.role${fileActions ? ", COALESCE(scope.file_actions,'{}') AS file_actions" : ""}
      FROM next_collections n JOIN users owner ON owner.id=n.owner_user_id
-     CROSS JOIN LATERAL (
-       SELECT e.value->>'op' AS op,e.value->>'role' AS role
-       FROM next_policy_outbox o LEFT JOIN next_policy_batches b ON b.id=o.batch_id
-       CROSS JOIN LATERAL jsonb_array_elements(o.ops->'ops') WITH ORDINALITY e(value,ord)
-       WHERE o.collection_id=n.collection_id AND e.value->>'account'=$1
-         AND (e.value->>'op'='member-remove' OR (e.value->>'op'='member-set' AND b.state='appended' AND b.lost_at IS NULL))
-       ORDER BY CASE WHEN b.state='appended' AND b.lost_at IS NULL THEN 0 ELSE 1 END DESC,
-         b.seq DESC NULLS LAST,o.id DESC,e.ord DESC LIMIT 1
-     ) member
+     LEFT JOIN installation_collection_scopes scope
+       ON scope.connector_id=$2 AND scope.collection_id=n.collection_id AND scope.private_device=($4::text='private')
+     CROSS JOIN LATERAL (${latestMembership("n.collection_id", "$5", "$6", "$1")}) member
      WHERE n.runtime='next' AND n.sync=$4::text AND n.left_sync_at IS NULL
        AND owner.suspended_at IS NULL AND member.op='member-set'
        AND NOT EXISTS (SELECT 1 FROM next_collection_deletion_facts d WHERE d.collection_id=n.collection_id)
-       AND ($2::uuid IS NULL OR EXISTS (SELECT 1 FROM installation_collection_scopes s WHERE s.connector_id=$2 AND s.collection_id=n.collection_id AND s.private_device=($4::text='private')))
+       AND ($2::uuid IS NULL OR scope.connector_id IS NOT NULL)
        AND ($3::uuid IS NULL OR NOT EXISTS (SELECT 1 FROM next_policy_outbox o WHERE o.collection_id=n.collection_id AND o.ops->'ops' @> jsonb_build_array(jsonb_build_object('op','device-revoke','device',$3::uuid::text))))
-     ORDER BY n.collection_id LIMIT 1001`, [account,connector??null,device??null,mode]
+     ORDER BY n.collection_id LIMIT 1001`,
+    [account, connector ?? null, device ?? null, mode, ...membershipFilters(account)]
   );
   if (rows.rows.length>1000) throw new CreateError(409,"installation_scope_limit");
   return rows.rows;
