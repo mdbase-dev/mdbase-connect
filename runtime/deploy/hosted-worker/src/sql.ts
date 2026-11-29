@@ -28,6 +28,16 @@ const RESOURCE_METADATA = "SELECT path, length(CAST(doc AS BLOB)) FROM st_res WH
 const RESOURCE_METADATA_FIRST = "SELECT path, octet_length(doc) FROM st_res WHERE ?1 IS NULL ORDER BY path LIMIT ?2";
 const RESOURCE_METADATA_AFTER = "SELECT path, octet_length(doc) FROM st_res WHERE path > ?1 ORDER BY path LIMIT ?2";
 
+// SqlStore::resource_paths_page bounds the projected path before Rust copies it.
+const PATH_COLUMNS = "SELECT CASE WHEN typeof(path) = 'text' AND length(CAST(path AS BLOB)) <= 4096 THEN path ELSE NULL END, CASE WHEN typeof(path) = 'text' THEN length(CAST(path AS BLOB)) ELSE NULL END FROM st_res";
+const PATH_PAGE = PATH_COLUMNS + " WHERE (?1 IS NULL OR path > ?1) AND (?2 IS NULL OR substr(path, 1, length(?2)) = ?2) ORDER BY path LIMIT ?3";
+// In the binary path index, replacing the final slash with the next ASCII
+// byte gives the exclusive upper bound for the entire folder.
+const FOLDER_COLUMNS = PATH_COLUMNS.replaceAll("length(CAST(path AS BLOB))", "octet_length(path)");
+const FOLDER_END = " AND path < (substr(?2, 1, length(?2) - 1) || '0') ORDER BY path LIMIT ?3";
+const FOLDER_FIRST = FOLDER_COLUMNS + " WHERE path >= ?2" + FOLDER_END;
+const FOLDER_AFTER = FOLDER_COLUMNS + " WHERE path > ?1" + FOLDER_END;
+
 type Ex = { memory: WebAssembly.Memory; alloc(n: number): number };
 type Val = null | number | string | ArrayBuffer;
 
@@ -189,6 +199,17 @@ function execIndexStatement(storage: DurableObjectStorage, stmt: { sql: string; 
     if (after === null) return storage.sql.exec(RESOURCE_METADATA_FIRST, after, limit);
     if (typeof after === "string") return storage.sql.exec(RESOURCE_METADATA_AFTER, after, limit);
   }
+  // SQLite length() stops at NUL. Keep unusual bindings on the original SQL.
+  // A continuation inside this folder can seek strictly past its last path.
+  if (stmt.sql === PATH_PAGE && stmt.params.length === 3) {
+    const [after, folder, limit] = stmt.params;
+    if (typeof folder === "string" && folder.endsWith("/") && !folder.includes("\0")) {
+      if (after === null || (typeof after === "string" && after.startsWith(folder))) {
+        return storage.sql.exec(after === null ? FOLDER_FIRST : FOLDER_AFTER,
+          after, folder, limit);
+      }
+    }
+  }
   return storage.sql.exec(stmt.sql, ...stmt.params);
 }
 
@@ -292,9 +313,10 @@ export function resetIndex(storage: DurableObjectStorage): void {
 
 export function sqlHost(storage: DurableObjectStorage, ex: () => Ex) {
   return (p: number, n: number): bigint => {
-    // Copy out before running SQL: Wasm memory can grow under us later.
+    // runIndex decodes all bindings before executing SQL. The borrowed input
+    // is fully consumed before alloc can grow Wasm memory.
     const reply = n > MAX_BYTES ? error(new Fail(FULL, "request over budget"))
-      : runIndex(storage, new Uint8Array(ex().memory.buffer, p, n).slice());
+      : runIndex(storage, new Uint8Array(ex().memory.buffer, p, n));
     const ptr = ex().alloc(reply.length);
     new Uint8Array(ex().memory.buffer, ptr, reply.length).set(reply);
     return (BigInt(ptr) << 32n) | BigInt(reply.length);

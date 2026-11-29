@@ -1,12 +1,11 @@
 // Linux, Node 24. Pass the base revision's src/app.ts as the first argument.
 import assert from "node:assert/strict";
-import { once } from "node:events";
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
-import WebSocket from "ws";
+import { allocated, arms, cpuClock, order, profiler, quantile } from "./workerd-metrics.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const body = readFileSync(resolve(root, "../../conformance/wire/client/submit-request.cbor"));
@@ -71,41 +70,6 @@ const name = "frame-reader-bench";
 const mf = new Miniflare(convertV4MiniflareOptions({ name, modules: true,
   script: compiled.outputFiles[0].text, compatibilityDate: "2026-10-05", inspectorPort: 0 }));
 
-function cpuClock() {
-  const children = readFileSync(`/proc/self/task/${process.pid}/children`, "utf8").trim().split(/\s+/);
-  const workers = children.filter(pid => readFileSync(`/proc/${pid}/comm`, "utf8").trim() === "workerd");
-  assert.equal(workers.length, 1);
-  const tasks = `/proc/${workers[0]}/task`;
-  return () => readdirSync(tasks).reduce((ms, tid) => {
-    try { return ms + Number(readFileSync(`${tasks}/${tid}/schedstat`, "utf8").split(" ")[0]) / 1e6; }
-    catch (err) { if (err.code === "ENOENT") return ms; throw err; }
-  }, 0);
-}
-
-async function profiler() {
-  const url = await mf.getInspectorURL();
-  url.protocol = "http:";
-  const targets = await (await fetch(new URL("/json/list", url))).json();
-  const target = targets.find(t => t.id === "core:user:" + name);
-  const socket = new WebSocket(target.webSocketDebuggerUrl);
-  await once(socket, "open");
-  let id = 0;
-  return { close: () => socket.terminate(), async command(method, params = {}) {
-    socket.send(JSON.stringify({ id: ++id, method, params }));
-    for (;;) {
-      const [message] = await once(socket, "message");
-      const reply = JSON.parse(message);
-      if (reply.id !== id) continue;
-      assert.ok(!reply.error, JSON.stringify(reply.error));
-      return reply.result;
-    }
-  } };
-}
-
-const arms = ["before", "after"];
-const order = i => i % 2 ? ["after", "before"] : arms;
-const quantile = (values, p) => [...values].sort((a, b) => a-b)[Math.ceil(p * values.length) - 1];
-const allocated = node => node.children.reduce((n, child) => n + allocated(child), node.selfSize);
 let cdp;
 try {
   await mf.ready;
@@ -131,7 +95,7 @@ try {
       }
     }
     // Separate allocation samples. V8 excludes external ArrayBuffer storage.
-    cdp = await profiler();
+    cdp = await profiler(mf, name);
     for (let pair = 0; pair < 32; pair++) for (const arm of order(pair)) {
       await cdp.command("HeapProfiler.startSampling", { samplingInterval: 4096,
         includeObjectsCollectedByMinorGC: true, includeObjectsCollectedByMajorGC: true });

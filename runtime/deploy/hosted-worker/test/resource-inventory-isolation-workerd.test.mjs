@@ -11,6 +11,44 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const rust = readFileSync(new URL("../../../crates/store-file/src/sql.rs", import.meta.url), "utf8");
 const literal = prefix => JSON.parse([...rust.matchAll(/"([^"\n]*)"/g)].map(m => m[0]).find(s => JSON.parse(s).startsWith(prefix)));
 const queries = [literal("SELECT path, length(CAST(doc AS BLOB))"), literal("SELECT path, doc FROM st_res WHERE path >=")];
+const folderQuery = rust.match(/"(SELECT CASE WHEN typeof\(path\).*?LIMIT \?3)"/s)[1].replace(/\\\n\s*/g, "");
+
+// Compare the entire ABI reply, including changes(), rowid, nulls and byte
+// lengths, with the canonical SQL executed verbatim (leading whitespace).
+function folderPages(storage, run, query) {
+  const sql = storage.sql;
+  const prefix = "notes/%_文/";
+  storage.transactionSync(() => {
+    for (let i = 0; i < 256; i++) {
+      sql.exec("INSERT INTO st_res VALUES(?, 'x')", prefix + String(i).padStart(3, "0"));
+    }
+    for (const p of [prefix, prefix + "é", prefix + "e\u0301", prefix + "📝", prefix + "\0tail",
+      prefix + "x".repeat(4096), "notes/%_文0", "notes/xx文/a", "outside"]) {
+      sql.exec("INSERT INTO st_res VALUES(?, 'x')", p);
+    }
+    sql.exec("INSERT INTO st_res VALUES(CAST(? || X'ff' AS TEXT), 'x')", prefix);
+    sql.exec("INSERT INTO st_res VALUES(CAST(? AS BLOB), 'x')", prefix);
+  });
+  const cursors = [];
+  const measured = { sql: { exec(...args) {
+    const cursor = sql.exec(...args);
+    cursors.push(cursor);
+    return cursor;
+  } } };
+  const checks = [
+    [null, prefix, 129], [prefix + "253", prefix, 129], [prefix + "📝", prefix, 1],
+    ["a", prefix, 3], ["z", prefix, 3], [null, "notes/%_文0/", 3],
+    [null, null, 1], [null, "", 1], [null, "notes/%_文", 1], [null, "notes/\0/", 1],
+  ];
+  for (const params of checks) {
+    const original = run(storage, " " + query, params);
+    const result = run(storage, query, params);
+    if (original[8] !== 2 || result.length !== original.length ||
+        !result.every((v, i) => v === original[i])) throw Error("folder page differs");
+  }
+  run(measured, query, [prefix + "253", prefix, 2]);
+  return { calls: cursors.length, rows: cursors[0].rowsRead };
+}
 const compiled = await build({ stdin: { resolveDir: root, contents: `
 import { DurableObject } from "cloudflare:workers";
 import { runIndex } from "./src/sql.ts";
@@ -19,8 +57,11 @@ const magic=[77,68,66,73,68,88,0,1], enc=new TextEncoder(), dec=new TextDecoder(
 const u32=n=>{const b=new Uint8Array(4);new DataView(b.buffer).setUint32(0,n,true);return [...b];};
 const data=s=>{const b=enc.encode(s);return [...u32(b.length),...b];};
 const param=v=>v===null?[0]:typeof v==="number"?[1,...new Uint8Array(new BigInt64Array([BigInt(v)]).buffer)]:[3,...data(v)];
+function run(storage,sql,params){
+ return runIndex(storage,Uint8Array.from([...magic,0,1,...u32(1),...data(sql),...u32(params.length),...params.flatMap(param)]));
+}
 function read(storage,sql,params=[]){
- const bytes=runIndex(storage,Uint8Array.from([...magic,0,1,...u32(1),...data(sql),...u32(params.length),...params.flatMap(param)]));
+ const bytes=run(storage,sql,params);
  if(bytes[8]!==2)throw Error("actual index reply refused");
  const v=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);let at=13;
  const columns=v.getUint32(at,true);at+=20;const n=v.getUint32(at,true);at+=4;
@@ -31,6 +72,7 @@ function read(storage,sql,params=[]){
 export class Probe extends DurableObject {
  async fetch(request){
   const sql=this.ctx.storage.sql, trace=[];sql.exec("CREATE TABLE st_res(path TEXT PRIMARY KEY,doc TEXT NOT NULL) WITHOUT ROWID");
+  if(new URL(request.url).pathname === "/folders") return Response.json((${folderPages})(this.ctx.storage,run,${JSON.stringify(folderQuery)}));
   this.ctx.storage.transactionSync(()=>{for(let i=0;i<80;i++)sql.exec("INSERT INTO st_res VALUES(?,?)",'r'+String(i).padStart(3,'0'),'x'.repeat(60000));});
   const inventory=read(this.ctx.storage,metadata,[null,256]);trace.push("metadata");
   // Earliest possible same-owner writer: queued BEFORE any range SELECT.
@@ -56,7 +98,7 @@ export class Probe extends DurableObject {
 export default{fetch(r,e){return e.PROBE.getByName(new URL(r.url).pathname).fetch(r);}};
 ` }, bundle: true, write: false, format: "esm", platform: "browser", external: ["cloudflare:workers"] });
 
-test("resource groups share one DO synchronous view; a queued writer cannot interleave", async () => {
+test("resource groups share one DO synchronous view; a queued writer cannot interleave", async t => {
   const prefix = fileURLToPath(new URL("../.test-state/resource-isolation-", import.meta.url));
   mkdirSync(dirname(prefix), { recursive: true });
   const scratch = mkdtempSync(prefix), old = process.env.TMPDIR;
@@ -75,6 +117,9 @@ test("resource groups share one DO synchronous view; a queued writer cannot inte
     assert.deepEqual(await call("/unsafe?yield"), { matched: false, groups: 3, writtenBeforeReturn: true,
       trace: ["metadata", "write", "group", "group", "group", "read-return"], after: true,
       next: [["r079", 60001]], rowsRead: 1, done: [] });
+    await t.test("folder pages match canonical SQL and seek directly past the cursor", async () => {
+      assert.deepEqual(await call("/folders"), { calls: 2, rows: 2 });
+    });
     passed = true;
   } finally {
     await mf.dispose();
