@@ -121,7 +121,7 @@ function LinkPropertyHarness({ initial = { author: "[[People/grace]]", reviewers
       ["author", { field: "author", many: false, targetTypes: ["person"], format: "markdown" }],
       ["reviewers", { field: "reviewers", many: true, targetTypes: ["person"], format: "wikilink" }]
     ]),
-    suggestions,
+    getSuggestions: () => suggestions,
     types: [],
     targets,
     currentPath: "Books/compilers.md",

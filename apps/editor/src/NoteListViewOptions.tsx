@@ -6,9 +6,9 @@ import { Menu, useMenuTrigger } from "@mdbase-dev/ui/menu";
 import { defaultSortDirection, noteSortDirections, noteSortKey, noteSortOptions, type NoteSort, type NoteSortPreference, type SortField } from "./note-sort";
 import { command, commandDefinitions } from "./editor-commands";
 
-export function NoteListViewOptions({ sort, fields, scopeLabel, compact, onSort, onClearScope, onCompact }: {
+export function NoteListViewOptions({ sort, getFields, scopeLabel, compact, onSort, onClearScope, onCompact }: {
   sort: NoteSort;
-  fields: readonly SortField[];
+  getFields: () => readonly SortField[];
   scopeLabel?: string;
   compact: boolean;
   onSort: (sort: NoteSortPreference) => void;
@@ -24,7 +24,7 @@ export function NoteListViewOptions({ sort, fields, scopeLabel, compact, onSort,
   };
 
   const activeKey = noteSortKey(sort);
-  const options = noteSortOptions(fields);
+  const options = noteSortOptions(open ? getFields() : []);
   const sortOption = (option: { key: string; label: string }) => <button
     key={option.key}
     className="mdbase-menu-item"

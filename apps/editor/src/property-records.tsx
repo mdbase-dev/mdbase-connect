@@ -38,13 +38,13 @@ export function usePropertyRecords(links: PropertyLinks | undefined, values: Jso
   const { onOpen, onCreate } = links;
   const records: PropertyRecords = {
     describe(path) {
-      const known = linkSuggestionAt(links.suggestions, path);
+      const known = linkSuggestionAt(links.getSuggestions(), path);
       return known && { title: known.title, icon: icon(known.types) };
     },
     search(query, property) {
       const rule = property === undefined ? undefined : links.properties.get(property);
       // Only records of the property's types, and never the record itself.
-      return linkMatches(links.suggestions, query, undefined, MATCH_LIMIT, {
+      return linkMatches(links.getSuggestions(), query, undefined, MATCH_LIMIT, {
         currentPath: links.currentPath, recentPaths: links.recentPaths, allowedTypes: rule?.targetTypes,
         excludedPaths: links.currentPath ? new Set([links.currentPath]) : undefined
       })
@@ -58,7 +58,7 @@ export function usePropertyRecords(links: PropertyLinks | undefined, values: Jso
     },
     link: (path, title, property) => linkValue(path, title, links.properties.get(property)?.format ?? "wikilink"),
     // A link may lead to a file, which has no note to show.
-    ...(onOpen ? { open: (path: string) => { if (linkSuggestionAt(links.suggestions, path)) onOpen(path); } } : {}),
+    ...(onOpen ? { open: (path: string) => { if (linkSuggestionAt(links.getSuggestions(), path)) onOpen(path); } } : {}),
     ...(targets ? {
       resolve(link: string) {
         const raw = resolvableLinkValue(link);

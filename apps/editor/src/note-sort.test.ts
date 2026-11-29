@@ -133,9 +133,9 @@ describe("sort preference", () => {
 
   it("keeps a field choice while the field is out of scope", () => {
     const preference = { key: "field:due", direction: "desc" } as const;
-    expect(resolveNoteSort(preference, [due])).toEqual({ key: "field", field: due, direction: "desc" });
-    expect(resolveNoteSort(preference, [])).toEqual(defaultNoteSort);
-    expect(resolveNoteSort({ key: "title", direction: "desc" }, [])).toEqual({ key: "title", direction: "desc" });
+    expect(resolveNoteSort(preference, () => [due])).toEqual({ key: "field", field: due, direction: "desc" });
+    expect(resolveNoteSort(preference, () => [])).toEqual(defaultNoteSort);
+    expect(resolveNoteSort({ key: "title", direction: "desc" }, () => { throw new Error("built-in sorts need no fields"); })).toEqual({ key: "title", direction: "desc" });
   });
 
   it("persists per collection and repairs unreadable values", () => {

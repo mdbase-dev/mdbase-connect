@@ -36,7 +36,8 @@ export function ContextMenu({ label, getItems, children, className = "", style, 
   const trigger = useRef<HTMLButtonElement>(null);
   const id = useId();
   const restoreFocus = useRef<HTMLElement | undefined>(undefined);
-  const [position, setPosition] = useState<MenuPosition>();
+  // A row mounts its menu on first use and keeps it mounted for the closing transition.
+  const [position, setPosition] = useState<MenuPosition | null>();
   const press = useRef<{ timer: number; x: number; y: number; opened: boolean } | undefined>(undefined);
   const cancelPress = () => {
     if (press.current) clearTimeout(press.current.timer);
@@ -44,7 +45,7 @@ export function ContextMenu({ label, getItems, children, className = "", style, 
   };
 
   const close = (restore = false) => {
-    setPosition(undefined);
+    setPosition(null);
     if (restore) restoreFocus.current?.focus();
   };
 
@@ -125,9 +126,9 @@ export function ContextMenu({ label, getItems, children, className = "", style, 
       aria-expanded={Boolean(position)}
       onClick={() => position ? close(true) : openBeside(trigger.current!)}
     ><MoreHorizontal aria-hidden="true" /></button>}
-    <Menu open={Boolean(position)} id={id} label={label} triggerRef={root} point={position} onClose={close}>
+    {position !== undefined && <Menu open={Boolean(position)} id={id} label={label} triggerRef={root} point={position ?? undefined} onClose={close}>
       <ContextMenuItems getItems={getItems} close={close} />
-    </Menu>
+    </Menu>}
   </div>;
 }
 

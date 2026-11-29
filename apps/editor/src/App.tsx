@@ -1149,8 +1149,11 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     if (noteFilter.kind === "tag") return taggedPaths ? searchedNotes.filter((note) => taggedPaths.has(note.path)) : [];
     return searchedNotes.filter((note) => noteHasType(note, noteFilter.value));
   }, [taggedPaths, noteFilter, searchedNotes, i18n.locale]);
-  const noteSortFields = useMemo(() => sortableFields(visibleNotes, typeDescriptors), [visibleNotes, typeDescriptors, i18n.locale]);
-  const noteSort = useMemo(() => resolveNoteSort(noteSortPreference, noteSortFields), [noteSortFields, noteSortPreference]);
+  const getSortFields = useMemo(() => {
+    let fields: ReturnType<typeof sortableFields> | undefined;
+    return () => fields ??= sortableFields(visibleNotes, typeDescriptors);
+  }, [visibleNotes, typeDescriptors, i18n.locale]);
+  const noteSort = useMemo(() => resolveNoteSort(noteSortPreference, getSortFields), [getSortFields, noteSortPreference]);
   const chooseNoteSort = useCallback((preference: NoteSortPreference) => {
     setNoteSortPreference(preference);
     if (description) saveNoteSort(description.collectionId, preference);
@@ -1200,7 +1203,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   } });
   // What every link property and link suggestion of this collection works with.
   const linking: RecordLinking = {
-    get suggestions() { return getLinkOptions(); },
+    getSuggestions: getLinkOptions,
     types: typeDescriptors,
     recentPaths,
     onOpen: (path) => navigateToNote(path),
@@ -2300,7 +2303,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
       } : {})
     }, { focus: focusMode ? t`Exit focus mode` : t`Focus mode`, "attach-file": attachFileAction.label }).concat(canCreateNotes && !mutationsFrozen ? newNoteTypes.slice(1).map(({ id, name, type, detail }) => ({
       id, label: t`New ${name}`, hint: detail, run: () => openNewNoteOfType(type)
-    })) : [], noteViewCommands(chooseNoteSort, setNoteFilter, () => { setSearch(""); setNoteFilter(undefined); }, tagFacets, typeFacets, noteSortFields));
+    })) : [], noteViewCommands(chooseNoteSort, setNoteFilter, () => { setSearch(""); setNoteFilter(undefined); }, tagFacets, typeFacets, getSortFields()));
     const commandContext = multipleSelected ? t`Selected notes` : document && !openNew ? noteTitle(document, typeDescriptors) : undefined;
     const noteCommandIds = new Set(["rename", "open-in-new-tab", "open-beside", "move", "duplicate", "delete", "copy-link", "copy-path", "attach-file", "pin", "unpin", "focus", "properties", "comments", "comment", "outline", "backlinks", "check-note", "move-selected", "delete-selected", "add-tag", "remove-tag", "set-property", "clear-selection"]);
     for (const entry of quickOpenCommands) if (noteCommandIds.has(entry.id)) entry.context = commandContext;
@@ -2676,7 +2679,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
         searchQuery={deferredSearch}
         searchContexts={searchContexts}
         sort={noteSort}
-        sortFields={noteSortFields}
+        getSortFields={getSortFields}
         scopeLabel={filterScopeLabel(noteFilter)}
         collectionName={filterLabel(noteFilter, t`All notes`)}
         onSearch={setSearch}

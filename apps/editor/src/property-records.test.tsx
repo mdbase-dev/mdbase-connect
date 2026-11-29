@@ -84,7 +84,7 @@ function Harness({ initial = { author: "[[People/grace]]", reviewers: ["[[People
   }, "Books/compilers.md"), []);
   const links = useMemo<PropertyLinks>(() => ({
     properties: rules,
-    suggestions,
+    getSuggestions: () => suggestions,
     types: [],
     targets,
     currentPath: "Books/compilers.md",

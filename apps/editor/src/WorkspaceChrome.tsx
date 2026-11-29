@@ -142,7 +142,7 @@ export function OutlinePanel({ body, onReveal, onClose }: { body: string; onReve
   const headings = useMemo(() => noteHeadings(body), [body]);
   return <Dialog open title={t`Document outline`} className="outline-panel" onClose={onClose}>
     <nav aria-label={t`Document outline`}>
-      {headings.length ? headings.map((heading) => <button key={heading.line} className={`outline-level-${heading.level}`} onClick={() => { onClose(); onReveal(heading.line); }}><span className="outline-hash" aria-hidden="true">{"#".repeat(heading.level)}</span>{heading.text}</button>) : <p className="outline-empty"><Trans>No headings yet.</Trans></p>}
+      {headings.length ? headings.map((heading) => <button key={heading.line} data-marker={"#".repeat(heading.level)} onClick={() => { onClose(); onReveal(heading.line); }}>{heading.text}</button>) : <p className="outline-empty"><Trans>No headings yet.</Trans></p>}
     </nav>
   </Dialog>;
 }

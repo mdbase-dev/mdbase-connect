@@ -93,6 +93,10 @@
   text-align: left;
 }
 
+.outline-panel nav button::before {
+  content: attr(data-marker) / "";
+}
+
 .move-note-dialog label {
   display: block;
   margin: var(--space-4) 0 var(--space-2);
