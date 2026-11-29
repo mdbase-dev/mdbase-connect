@@ -876,10 +876,11 @@ function isNativeLoopbackUrl(value: string): boolean {
  * so it identifies no publisher. */
 export function isLoopbackHttpOrigin(value: unknown): value is string {
   if (typeof value !== "string") return false;
-  try {
-    const url = new URL(value);
-    return url.protocol === "http:" && isLoopback(url.hostname) && url.origin === value;
-  } catch { return false; }
+  const match = /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::(0|[1-9][0-9]{0,4}))?$/.exec(value);
+  if (!match) return false;
+  // URL.origin omits the default HTTP port and rejects ports above 65535.
+  const port = match[1];
+  return port === undefined || (port !== "80" && Number(port) <= 65535);
 }
 
 function secureOrAllowedLocal(url: URL, allowLocal: boolean): boolean {
