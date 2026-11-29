@@ -386,7 +386,7 @@ export function CodeEditor({
       EditorView.updateListener.of((update) => {
         if (update.docChanged && !syncing.current) {
           const doc = update.state.doc;
-          const next = restoreLineSeparators(doc.toString(), lineSeparator);
+          const next = doc.sliceString(0, doc.length, lineSeparator);
           lastChange.current = { doc, value: next };
           onChangeRef.current?.(next);
         }
