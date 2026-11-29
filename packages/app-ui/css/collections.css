@@ -891,12 +891,14 @@
   .mdbase-collections-button,
   .mdbase-collections-button.is-quiet,
   .mdbase-collections-trigger,
-  .mdbase-collections-link {
+  .mdbase-collections-link,
+  .mdbase-collections-switcher-dialog :is(button, input, a[href]) {
     min-width: 44px;
     min-height: 44px;
   }
 
-  .mdbase-collections-link {
+  .mdbase-collections-link,
+  .mdbase-collections-switcher-dialog a[href] {
     display: inline-flex;
     align-items: center;
   }

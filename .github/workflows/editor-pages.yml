@@ -103,6 +103,7 @@ jobs:
         if: steps.playwright-cache.outputs.cache-hit == 'true'
         run: pnpm exec playwright install chromium && pnpm exec playwright install --with-deps webkit
         timeout-minutes: 15
+      - run: pnpm --filter @mdbase/connect-ui test:touch-targets
       - run: pnpm --filter mdbase-editor test:e2e
       - run: pnpm --filter mdbase-editor build
         env:
