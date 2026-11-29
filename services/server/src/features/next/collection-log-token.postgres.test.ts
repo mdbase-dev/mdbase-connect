@@ -270,6 +270,26 @@ describePg("collection log-token refresh", () => {
     expect((await refresh(owner, c, await proof(owner, c))).statusCode).toBe(200);
   });
 
+  it("checks the matching operation inside a candidate row and its collection", async () => {
+    const who = await identity(), other = await identity();
+    const c = await collection(who, "private", [who]);
+    const elsewhere = await collection(who, "private", [who]);
+    await queueNextPolicy(db, elsewhere, [{ op: "device-revoke", device: who.device }]);
+    expect((await refresh(who, c, await proof(who, c))).statusCode).toBe(200);
+    // Only the account removal before this fresh device's enrolment matches.
+    // A later revoke in the same row is for a different device.
+    const fresh = await identity(who.connector.user_id);
+    await queueNextPolicy(db, c, [
+      { op: "member-remove", account: who.connector.user_id },
+      { op: "member-set", account: who.connector.user_id, role: "owner" },
+      enrol(fresh),
+      { op: "device-revoke", device: other.device }
+    ]);
+    await appendPending(c);
+    expect((await refresh(fresh, c, await proof(fresh, c))).statusCode).toBe(200);
+    expect((await refresh(who, c, await proof(who, c))).json().error.code).toBe("device_revoked");
+  });
+
   it("orders implicit revocation against enrollment inside an appended batch", async () => {
     const owner = await identity(), member = await identity();
     const c = await collection(owner, "private", [owner, member]);
