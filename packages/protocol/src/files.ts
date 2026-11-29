@@ -446,7 +446,8 @@ function canonicalHeader(header: FileFrameHeader): FileFrameHeader {
 function parseHeader(bytes: Uint8Array): FileFrameHeader {
   let source: string;
   try {
-    source = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    // Preserve any BOM so JSON parsing rejects the noncanonical header.
+    source = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
   } catch {
     throw new FileFrameError("invalid_header", "File frame header is not valid UTF-8");
   }
@@ -647,7 +648,7 @@ export function decodeRelayFileFrame(bytes: Uint8Array): RelayFileFrame {
   let source: string;
   let parsed: unknown;
   try {
-    source = new TextDecoder("utf-8", { fatal: true }).decode(headerBytes);
+    source = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(headerBytes);
     parsed = JSON.parse(source);
   } catch {
     throw new RelayFileFrameError("invalid_header", "Relay file frame header is not valid JSON");
