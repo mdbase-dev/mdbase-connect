@@ -68,6 +68,23 @@ pub struct Journal {
 }
 
 impl Journal {
+    /// Prepare a new journal from the inventory captured when the runtime froze.
+    pub(crate) fn from_inventory(
+        mode: Mode,
+        (records, resources): crate::runtime::Inventory,
+    ) -> Self {
+        Self {
+            schema_version: SCHEMA_VERSION,
+            mode,
+            records: records
+                .into_iter()
+                .map(|(id, path)| (B16(id).to_uuid_string(), path))
+                .collect(),
+            resources,
+            created: None,
+        }
+    }
+
     /// The journal's path for a collection.
     pub fn path(collections_dir: &Path, id: &str) -> PathBuf {
         collections_dir.join(format!("{id}.adopt.json"))

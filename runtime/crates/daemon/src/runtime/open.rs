@@ -452,6 +452,59 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "paired release benchmark of sync.enable journal preparation"]
+    fn bench_adopt_journal_from_frozen_inventory() {
+        use crate::adopt::{Journal, Mode, SCHEMA_VERSION};
+        use std::{hint::black_box, time::Instant};
+
+        let baseline = |(records, resources): crate::runtime::Inventory| Journal {
+            schema_version: SCHEMA_VERSION,
+            mode: Mode::CloudCopy,
+            records: records
+                .iter()
+                .map(|(id, path)| (crate::secrets::uuid_string(id), path.clone()))
+                .collect(),
+            resources,
+            created: None,
+        };
+        for files in [32, 1024, 10_000] {
+            let dir = crate::testutil::TestDir::new("adopt-journal-bench");
+            let cfg = rescan_fixture(dir.path(), files);
+            let (rep, _lock) = open_rescan_fixture(&cfg);
+            let inventory = super::super::inventory(&rep).unwrap();
+            assert_eq!(inventory.0.len(), files);
+            let expected = baseline(inventory.clone());
+            let expected_bytes = serde_json::to_vec(&expected).unwrap();
+            let mut samples = [Vec::new(), Vec::new()];
+            for pair in 0..45 {
+                for variant in [pair % 2, 1 - pair % 2] {
+                    let input = black_box(inventory.clone());
+                    let start = Instant::now();
+                    let journal = if variant == 0 {
+                        baseline(input)
+                    } else {
+                        Journal::from_inventory(Mode::CloudCopy, input)
+                    };
+                    let bytes = serde_json::to_vec(black_box(&journal)).unwrap();
+                    let elapsed = start.elapsed();
+                    assert_eq!(journal, expected);
+                    assert_eq!(bytes, expected_bytes);
+                    if pair >= 4 {
+                        samples[variant].push(elapsed);
+                    }
+                }
+            }
+            for (label, mut times) in ["baseline", "candidate"].into_iter().zip(samples) {
+                times.sort_unstable();
+                println!(
+                    "{files} files {label}: median {:?}, p95 {:?}",
+                    times[20], times[38]
+                );
+            }
+        }
+    }
+
+    #[test]
     #[ignore = "paired release benchmark of daemon telemetry after native reconciliation"]
     fn bench_telemetry_after_unchanged_rescan() {
         use std::{hint::black_box, time::Instant};
