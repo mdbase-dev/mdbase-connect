@@ -123,19 +123,26 @@ export function markdownPlainText(body: string, title = "", maximumLength = Numb
   const lines: string[] = [];
   let length = 0;
   let fenced = false;
-  for (const raw of body.split(/\r?\n/)) {
+  // Bounded excerpts can stop without splitting the rest of a long note.
+  for (let start = 0, end: number; start <= body.length; start = end + 1) {
+    end = body.indexOf("\n", start);
+    if (end === -1) end = body.length;
+    const lineEnd = end < body.length && body.charCodeAt(end - 1) === 13 ? end - 1 : end;
+    const raw = body.slice(start, lineEnd);
+    if (!raw) continue;
     if (/^\s*(```|~~~)/.test(raw)) {
       fenced = !fenced;
       continue;
     }
     if (fenced) continue;
-    const line = markdownReferenceText(raw)
-      .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
-      .replace(/^\s{0,3}(#{1,6}\s+|>\s?|[-*+]\s+\[[ xX]\]\s+|[-*+]\s+|\d+[.)]\s+)/, "")
-      .replace(/(\*\*|__|~~|`)/g, "")
-      .replace(/(^|[^\w*])[*_]([^*_]+)[*_](?=[^\w*]|$)/g, "$1$2")
-      .replace(/<[^>]+>/g, "")
-      .trim();
+    let line = raw;
+    if (line.includes("[")) line = markdownReferenceText(line);
+    if (line.includes("](")) line = line.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1");
+    line = line.replace(/^\s{0,3}(#{1,6}\s+|>\s?|[-*+]\s+\[[ xX]\]\s+|[-*+]\s+|\d+[.)]\s+)/, "");
+    if (/[*_~`]/.test(line)) line = line.replace(/(\*\*|__|~~|`)/g, "");
+    if (/[*_]/.test(line)) line = line.replace(/(^|[^\w*])[*_]([^*_]+)[*_](?=[^\w*]|$)/g, "$1$2");
+    if (line.includes("<")) line = line.replace(/<[^>]+>/g, "");
+    line = line.trim();
     if (!line || /^([-*_]\s*){3,}$/.test(line) || /^\|/.test(line)) continue;
     if (!lines.length && title && line.toLocaleLowerCase() === title.toLocaleLowerCase()) continue;
     lines.push(line);

@@ -4,6 +4,7 @@ import {
   createdBody,
   editableNote,
   folderTree,
+  markdownPlainText,
   noteExcerpt,
   noteHeadings,
   noteTags,
@@ -278,5 +279,52 @@ describe("noteExcerpt", () => {
 
   it("is empty for a body with no prose", () => {
     expect(excerpt("", "Only a title")).toBe("");
+  });
+
+  it("derives excerpts for a 10,000-note vault and reads replacement notes and types", () => {
+    const noteType = {
+      ...titleType,
+      collection: { display: { name_field: "title", description_field: "/summary/text" } }
+    };
+    const descriptors = [noteType];
+    const tail = "\nThis section comes after the excerpt.".repeat(600);
+    const notes = Array.from({ length: 10_000 }, (_, index) => ({
+      ...summary(`研究/Notes/Note ${index}.md`, { title: index, summary: { text: [] }, tags: ["#work/研究"] }, ["note"]),
+      body: `# Note ${index}\r\n\r\n> Café 📓 at [[研究/Notes|the lab]].\r\n\r\n`
+        + "This sentence adds detailed context for the next release. ".repeat(4) + (index % 50 === 0 ? tail : "")
+    }));
+    const expected = "Café 📓 at the lab. This sentence adds detailed context for the next release. "
+      + "This sentence adds detailed context for the next release. This sentence adds…";
+    expect(notes.map(note => noteExcerpt(note, descriptors))).toEqual(Array(10_000).fill(expected));
+
+    const changed = {
+      ...notes[0],
+      body: "# New title\r\n\r\n- [x] Résumé updated.",
+      effectiveFrontmatter: { ...notes[0].effectiveFrontmatter, summary: { text: "New description" } }
+    };
+    expect(noteExcerpt(changed, descriptors)).toBe("New description");
+    expect(noteExcerpt(changed, [titleType])).toBe("Résumé updated.");
+    expect(noteExcerpt(notes[0], descriptors)).toBe(expected);
+  });
+});
+
+describe("markdownPlainText", () => {
+  it("preserves line ending and fence handling for bounded and unbounded text", () => {
+    const body = "# CAFÉ\r\n\r\n~~~md\n# hidden\r\n~~~\r\n"
+      + "----\n| a table |\r\n![[cover.jpg]]\n"
+      + "  > **世界** 📓\n- [x] [[Notes/Ångström]]\r\nfinal\r";
+    expect(markdownPlainText(body, "café")).toBe("世界 📓 Ångström final");
+    expect(markdownPlainText(body, "café", Infinity, 1)).toBe("世界 📓");
+    expect(markdownPlainText(body, "café", 17)).toBe("世界 📓 Ångström…");
+  });
+
+  it("returns an empty string for empty bodies and bodies with no visible prose", () => {
+    expect(markdownPlainText("")).toBe("");
+    expect(markdownPlainText("\r\n![[photo.jpg]]\n---\n```\n# Hidden\n", "", 160)).toBe("");
+  });
+
+  it("keeps plain punctuation and strips Markdown markers in mixed prose", () => {
+    expect(markdownPlainText("Café (open at 9.30).\n  12) Checklist\n+ List item\n<b>HTML</b> and _emphasis_"))
+      .toBe("Café (open at 9.30). Checklist List item HTML and emphasis");
   });
 });
