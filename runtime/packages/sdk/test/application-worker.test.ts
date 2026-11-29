@@ -99,7 +99,7 @@ describe("private SDK Worker bounded lifecycle",()=>{
     const f=fixture(),start=vi.spyOn(f.host.session,"start").mockResolvedValue(f.host.session.getSnapshot());f.send(1,"start");await f.event("reply",1);f.send(1,"start");
     expect((await f.event("fatal",0))[4]).toEqual({code:"application_worker_binding"});await vi.waitFor(()=>expect(f.host.session.getSnapshot().status).toBe("closed"));expect(start).toHaveBeenCalledTimes(1);
   });
-  it.each(["cancelled reply","wrong request ID"] as const)("handles a Native authorization %s while a newer approval waits",async scenario=>{
+  it.each(["before next approval","during next approval","wrong request ID"] as const)("handles a cancelled Native authorization reply (%s)",async scenario=>{
     let callbacks:ApplicationWorkerSessionHost|undefined;
     const compose=WorkerSession.applicationWorkerSession;
     vi.spyOn(WorkerSession,"applicationWorkerSession").mockImplementation((declaration,packaged,host)=>{callbacks=host;return compose(declaration,packaged,host);});
@@ -116,6 +116,7 @@ describe("private SDK Worker bounded lifecycle",()=>{
     if(oldCall[2]!=="nativeAuthorization")throw new Error("missing cancelled approval call");
     first.abort();
     expect((await f.event("reply",1))[4]).toMatchObject({ok:false,problem:{code:"application_worker_fenced"}});
+    if(scenario==="before next approval")f.nativeReply(1,oldCall[4].rpc);
     f.send(2,"authorize");
     const currentCall=await f.event("nativeAuthorization",2);
     if(currentCall[2]!=="nativeAuthorization")throw new Error("missing current approval call");
@@ -124,7 +125,7 @@ describe("private SDK Worker bounded lifecycle",()=>{
       expect((await f.event("fatal",0))[4]).toEqual({code:"application_worker_binding"});
       return;
     }
-    f.nativeReply(1,oldCall[4].rpc);
+    if(scenario==="during next approval")f.nativeReply(1,oldCall[4].rpc);
     f.nativeReply(2,currentCall[4].rpc);
     expect((await f.event("reply",2))[4]).toMatchObject({ok:true});
     expect(f.events.some(value=>value[2]==="fatal")).toBe(false);
