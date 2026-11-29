@@ -35,7 +35,6 @@ interface RecentCreate {
   readonly size: number | null;
   readonly ext: string;
   readonly at: number;
-  paired: boolean;
 }
 
 /** Converts vault events for one collection root into `FileEvent`s. */
@@ -43,7 +42,8 @@ export class VaultEvents {
   private readonly refs: unknown[] = [];
   private readonly last = new Map<string, number>();
   private readonly own = new Map<string, number>();
-  private recent: RecentCreate[] = [];
+  private readonly recent: RecentCreate[] = [];
+  private oldestCreate = Infinity;
   private cookie = 1n;
   private started = false;
 
@@ -117,8 +117,10 @@ export class VaultEvents {
     const rel = this.toRel(f.path);
     if (rel === null) return;
     this.touch(rel);
-    this.prune();
-    this.recent.push({ path: rel, size: f.stat?.size ?? null, ext: ext(rel), at: this.now(), paired: false });
+    this.prune(this.now() - PAIR_WINDOW_MS);
+    const at = this.now();
+    this.oldestCreate = Math.min(this.oldestCreate, at);
+    this.recent.push({ path: rel, size: f.stat?.size ?? null, ext: ext(rel), at });
     this.send("Created", rel, null);
   }
 
@@ -129,26 +131,20 @@ export class VaultEvents {
     this.send("Changed", rel, null);
   }
 
-  /** A recent create is no longer a move candidate once its path is gone. */
-  private forget(rel: string): void {
-    this.recent = this.recent.filter((c) => c.path !== rel);
-  }
-
   private onDelete(f: ObsFile): void {
     const rel = this.toRel(f.path);
     if (rel === null) return;
     this.touch(rel);
     this.send("Removed", rel, null);
-    this.forget(rel);
-    this.prune();
+    this.prune(this.now() - PAIR_WINDOW_MS, rel);
     const size = f.stat?.size ?? null;
     if (size === null) return;
     const e = ext(rel);
     // The most recent unpaired create of the same size and extension.
     for (let i = this.recent.length - 1; i >= 0; i--) {
       const c = this.recent[i]!;
-      if (!c.paired && c.size === size && c.ext === e && c.path !== rel) {
-        c.paired = true;
+      if (c.size === size && c.ext === e) {
+        this.recent.splice(i, 1);
         const cookie = this.cookie++;
         this.send("RenamedFrom", rel, cookie);
         this.send("RenamedTo", c.path, cookie);
@@ -162,7 +158,7 @@ export class VaultEvents {
     const to = this.toRel(f.path);
     if (from !== null) {
       this.touch(from);
-      this.forget(from);
+      this.prune(-Infinity, from);
     }
     if (to !== null) this.touch(to);
     if (from !== null && to !== null) {
@@ -176,14 +172,23 @@ export class VaultEvents {
     }
   }
 
-  private prune(): void {
-    const cutoff = this.now() - PAIR_WINDOW_MS;
-    this.recent = this.recent.filter((c) => c.at >= cutoff);
+  private prune(cutoff: number, removedPath?: string): void {
+    if (removedPath === undefined && this.oldestCreate >= cutoff) return;
+    // Compact in arrival order for newest-first pairing. Date.now() may go
+    // backwards, so the earliest timestamp need not belong to the first entry.
+    let kept = 0;
+    let oldest = Infinity;
+    for (const c of this.recent) {
+      if (c.path === removedPath || c.at < cutoff) continue;
+      this.recent[kept++] = c;
+      oldest = Math.min(oldest, c.at);
+    }
+    this.recent.length = kept;
+    this.oldestCreate = oldest;
   }
 }
 
 function ext(p: string): string {
-  const b = p.slice(p.lastIndexOf("/") + 1);
-  const i = b.lastIndexOf(".");
-  return i > 0 ? b.slice(i + 1).toLowerCase() : "";
+  const dot = p.lastIndexOf(".");
+  return dot > p.lastIndexOf("/") + 1 ? p.slice(dot + 1).toLowerCase() : "";
 }
