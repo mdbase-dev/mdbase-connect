@@ -27,9 +27,9 @@ function request(stmts: Batch["stmts"], mode: Batch["mode"] = "Transaction"): Ui
     ...stmts.flatMap((s) => [...data(text.encode(s.sql)), ...u32(s.params.length), ...s.params.flatMap(value)])]);
 }
 const select = (sql = "SELECT 1", params: SqlValue[] = []) => request([{ sql, params }]);
-function memory(exports = sqlite3.wasm.exports) {
+function memory(exports = sqlite3.wasm.exports, wasm = sqlite3.wasm) {
   const db = new sqlite3.oo1.DB(":memory:");
-  const inner = SqliteIndex.open({ ...sqlite3, wasm: { ...sqlite3.wasm, exports } }, db, { pragmas: false });
+  const inner = SqliteIndex.open({ ...sqlite3, wasm: { ...wasm, exports } }, db, { pragmas: false });
   const index = new AppSqliteIndex(inner);
   return { db, inner, index, host: new AppBinaryIndexHost(index) };
 }
@@ -87,6 +87,93 @@ describe("app binary index (file ABI v1)", () => {
     const reply = host.run(select("SELECT ?,CAST(? AS REAL),?", vals));
     expect(reply.slice(37)).toEqual(Uint8Array.from(vals.flatMap(value)));
     index.close();
+  });
+  it("binds a packet subarray once across cached statements, including trailing empty values", () => {
+    const alloc = vi.fn(sqlite3.wasm.alloc);
+    const dealloc = vi.fn(sqlite3.wasm.dealloc);
+    const { host, db, index } = memory(sqlite3.wasm.exports, { ...sqlite3.wasm, alloc, dealloc });
+    const sql = "INSERT INTO t VALUES (?, ?)";
+    db.exec("CREATE TABLE t(a, b)");
+    const bytes = request([
+      { sql, params: [{ kind: "Text", value: "a\0雪𝄞" }, { kind: "Blob", value: Uint8Array.of(0, 255) }] },
+      { sql, params: [{ kind: "Text", value: "" }, { kind: "Blob", value: new Uint8Array() }] },
+    ]);
+    const padded = new Uint8Array(bytes.length + 10);
+    padded.set(bytes, 7);
+    try {
+      expect(host.run(padded.subarray(7, 7 + bytes.length))[8]).toBe(2);
+      expect(alloc).toHaveBeenCalledOnce();
+      expect(dealloc.mock.calls).toEqual([[alloc.mock.results[0]!.value]]);
+      expect(db.selectArrays("SELECT typeof(a), hex(a), typeof(b), hex(b) FROM t ORDER BY rowid")).toEqual([
+        ["text", "6100E99BAAF09D849E", "blob", "00FF"], ["text", "", "blob", ""],
+      ]);
+      alloc.mockClear();
+      expect(host.run(request([]))[8]).toBe(2);
+      expect(host.run(select("SELECT ?", [{ kind: "Integer", value: 42n }]))[8]).toBe(2);
+      expect(alloc).not.toHaveBeenCalled();
+    } finally { index.close(); }
+  });
+  it.each([false, true])("binds the validated snapshot after caller mutation (shared=%s)", shared => {
+    const { host, inner, index } = memory();
+    const vals: SqlValue[] = [
+      { kind: "Blob", value: Uint8Array.of(0, 255) }, { kind: "Integer", value: -(1n << 63n) },
+      { kind: "Text", value: "雪" }, { kind: "Real", value: 0.5 },
+    ];
+    const bytes = select("SELECT ?,?,?,?", vals);
+    const input = shared ? new Uint8Array(new SharedArrayBuffer(bytes.length)) : bytes.slice();
+    input.set(bytes);
+    const run = inner.run.bind(inner);
+    vi.spyOn(inner, "run").mockImplementation((batch, limits) => {
+      expect(batch.stmts.length).toBe(1);
+      expect(batch.stmts.some(s => s.sql === "SELECT ?,?,?,?")).toBe(true);
+      const params = vi.spyOn(batch.stmts[0]!, "params", "get");
+      input.fill(255);
+      const result = run(batch, limits);
+      expect(params).not.toHaveBeenCalled();
+      const inspected = batch.stmts[0]!.params;
+      expect(inspected).toEqual(vals);
+      const blob = inspected[0]!;
+      if (blob.kind !== "Blob") throw Error("expected blob");
+      new Uint8Array(blob.value.buffer).fill(42);
+      expect(run(batch, limits)).toEqual(result);
+      return result;
+    });
+    try {
+      expect(host.run(input).slice(37)).toEqual(Uint8Array.from(vals.flatMap(value)));
+    } finally { index.close(); }
+  });
+  it("releases packet bindings on a partial bind failure and rolls the transaction back", () => {
+    const alloc = vi.fn(sqlite3.wasm.alloc);
+    const dealloc = vi.fn(sqlite3.wasm.dealloc);
+    const { host, db, inner, index } = memory(sqlite3.wasm.exports, { ...sqlite3.wasm, alloc, dealloc });
+    const sql = "INSERT INTO t VALUES (?)";
+    db.exec("CREATE TABLE t(a)");
+    try {
+      const reply = host.run(request([
+        { sql, params: [{ kind: "Text", value: "first" }] },
+        { sql, params: [{ kind: "Text", value: "second" }, { kind: "Blob", value: Uint8Array.of(7) }] },
+      ]));
+      expectError(reply, 0);
+      expect([...reply.subarray(10, 15)]).toEqual([1, ...u32(1)]);
+      expect(host.needsRecovery).toBe(true);
+      expect(db.selectValue("SELECT count(*) FROM t")).toBe(0);
+      expect(dealloc.mock.calls).toEqual([[alloc.mock.results[0]!.value]]);
+      // Inspect the shared engine's cached statement after the app handle fenced.
+      inner.run({ mode: "Autocommit", stmts: [{ sql, params: [] }] });
+      expect(db.selectValue("SELECT typeof(a) FROM t")).toBe("null");
+    } finally { index.close(); }
+  });
+  it("rejects malformed UTF-8 in a bound value before executing an autocommit batch", () => {
+    const { host, db, index } = memory();
+    const bytes = request([
+      { sql: "CREATE TABLE t(a)", params: [] },
+      { sql: "INSERT INTO t VALUES (?)", params: [{ kind: "Text", value: "a" }] },
+    ], "Autocommit");
+    bytes[bytes.length - 1] = 255;
+    try {
+      expectError(host.run(bytes), 4);
+      expect(db.selectValue("SELECT count(*) FROM sqlite_master WHERE name='t'")).toBe(0);
+    } finally { index.close(); }
   });
   it("validates the complete batch before the first SQL effect, and fences malformed input", () => {
     const { host, db, inner, index } = memory();
