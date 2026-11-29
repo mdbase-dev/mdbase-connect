@@ -606,6 +606,8 @@ h1 {
 
 @keyframes auth-spin { to { transform: rotate(360deg); } }
 
+.language-setting { --control-height: 44px; }
+
 .minimal-auth-footer {
   display: flex;
   justify-content: center;
@@ -633,4 +635,17 @@ h1 {
 
 @media (prefers-reduced-motion: reduce) {
   .minimal-auth-shell * { transition: none; }
+}
+
+@media (max-width: 760px) {
+  :root { --control-height: 44px; }
+  .minimal-auth-shell :is(.auth-agreement, .auth-footnote) a {
+    display: inline-flex;
+    align-items: center;
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .auth-agreement, .device-panel .device-code-field input { min-height: 44px; }
+  .minimal-auth-footer a { min-width: 44px; }
+  .mdbase-select-option { min-height: 44px; }
 }

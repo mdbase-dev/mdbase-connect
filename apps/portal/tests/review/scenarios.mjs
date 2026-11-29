@@ -230,7 +230,20 @@ export const computerScenarios = [12, 1000].map(count => {
   return { name: `computers-${count}`, path: "/computers", ready: "Registered computers", state };
 });
 
+export const sharingScenarios = [12, 1000].map(count => {
+  const initial = state();
+  const [owner, member] = initial.members["hosted-0"];
+  initial.members["hosted-0"] = [owner, ...Array.from({ length: count - 1 }, (_, i) => ({
+    ...member, id: `member-${i}`, name: `Member ${i}`
+  }))];
+  initial.invitations["hosted-0"] = Array.from({ length: count }, (_, i) => ({
+    id: `invite-${i}`, collection_id: "hosted-0", target_mode: "email", submitted_email: `person${i}@example.com`,
+    role: "viewer", state: "pending", created_at: clock, expires_at: expires
+  }));
+  return { name: `sharing-${count}`, path: "/access?collection=hosted-0", ready: "Invite person", state: initial };
+});
+
 export function reviewScenario(name) {
   return scenarios.find(scenario => scenario.name === name) ?? performanceScenarios.find(scenario => scenario.name === name)
-    ?? computerScenarios.find(scenario => scenario.name === name);
+    ?? computerScenarios.find(scenario => scenario.name === name) ?? sharingScenarios.find(scenario => scenario.name === name);
 }
