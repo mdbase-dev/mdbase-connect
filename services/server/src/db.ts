@@ -45,7 +45,7 @@ export async function openDatabase(
               throw error;
             }
           },
-          release: () => client.release(failed)
+          release: (destroy = false) => client.release(failed || destroy)
         };
       }
     };
