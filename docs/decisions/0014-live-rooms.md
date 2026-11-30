@@ -345,8 +345,10 @@ before code:
 6. **Obsidian as a participant** through the fence protocol.
 7. **A scribe that vanishes silently.** The service drops a member when its
    connection closes, and has no other liveness check. In a LAB run a browser
-   whose network was cut stayed in its peers' roster for the whole two-minute
-   cut, while they sent it eight updates. Presence can live with a stale
+   was cut off at a proxy that kept its TCP connection open, and it stayed in
+   its peers' roster for the whole two-minute cut while they sent it eight
+   updates. A real network loss ends only when the transport gives up on an
+   unacknowledged send, and never if nobody sends. Presence can live with a stale
    entry; a room cannot, because a scribe in that state checkpoints nothing
    and nobody replaces it. The push socket already pings every 30 seconds and
    the platform answers without waking the collection's actor, so the service
