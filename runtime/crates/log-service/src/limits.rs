@@ -58,12 +58,11 @@ pub const EPH_RATE_MSGS: u64 = 30;
 pub const EPH_RATE_BYTES: u64 = 256 * 1024;
 /// Sessions per stream.
 pub const EPH_MAX_SESSIONS: usize = 64;
-/// Streams joined per connection.
-pub const EPH_MAX_STREAMS_PER_CONN: usize = 512;
+/// Streams joined per connection. Small enough that a hibernating host keeps a
+/// connection's whole membership in its socket attachment.
+pub const EPH_MAX_STREAMS_PER_CONN: usize = 32;
 /// Active streams per collection.
 pub const EPH_MAX_STREAMS: usize = 4096;
-/// Idle timeout.
-pub const EPH_IDLE_MS: i64 = 60_000;
 /// Server buffer per receiving session.
 pub const EPH_BUFFER_BYTES: usize = 256 * 1024;
 

@@ -6,7 +6,7 @@
   "client_name": "tasknotes",
   "client_version": "5.0.0",
   "features": [
-    "presence",
+    "presence-v1",
     "fence"
   ],
   "timezone": "Australia/Melbourne"

@@ -9,11 +9,16 @@ import { nonceFromHex, nonceRefusal, SpareNonces } from "./spare-nonces.js";
 
 const MAX_FRAME = 16 * 1024 * 1024, MAX_OBJECT = 9 * 1024 * 1024;
 const METHODS = new Set(["append", "read", "head", "subscribe", "unsubscribe", "put_object", "get_object", "has_objects", "put_snapshot", "get_snapshot", "endorse_snapshot", "stream_join", "stream_leave", "stream_send"]);
+/** Ephemeral stream calls: a stream membership belongs to a connection, and
+ * unary HTTPS has none, so these go to the push socket (`setStreamRoute`). */
+const STREAM_METHODS = new Set(["stream_join", "stream_leave", "stream_send"]);
 const FORBIDDEN = new Set(["host", "content-length", "transfer-encoding", "connection", "keep-alive", "upgrade", "te", "trailer", "expect", "range", "cookie", "authorization", "proxy-authorization", "origin", "referer", "accept-charset", "accept-encoding", "access-control-request-headers", "access-control-request-method", "date", "dnt", "permissions-policy", "set-cookie", "via"]);
 const utf8 = new TextEncoder();
 type MapValue = Map<CborValue, CborValue>;
 export class AppHttpLogError extends Error {
-  constructor(readonly reason: "binding" | "fenced" | "shape" | "unavailable" | "integrity" | AppServerOutcome, readonly server?: AppServerProblem) { super(`app log transport: ${reason}`); this.name = "AppHttpLogError"; }
+  /** `no_stream`: a stream call had no live push socket to travel on or got no
+   * answer there. It says nothing about the HTTPS path to the log. */
+  constructor(readonly reason: "binding" | "fenced" | "shape" | "unavailable" | "integrity" | "no_stream" | AppServerOutcome, readonly server?: AppServerProblem) { super(`app log transport: ${reason}`); this.name = "AppHttpLogError"; }
 }
 const error = (reason: AppHttpLogError["reason"]) => new AppHttpLogError(reason);
 /** A domain-specific proof, never a generic device signer reachable by grant clients. */
@@ -88,6 +93,8 @@ function proof(endpoint: number | bigint, originalCallId: bigint, method: string
   const digest = sha256(pre); pre.fill(0);
   return Object.freeze({ endpoint, originalCallId, frame: frame.slice(), token, method, path: "/v1/rpc", collection, nonce: nonce.slice(), bodyHash, tokenHash, digest });
 }
+/** Sends one stream call frame on the push socket and resolves with its response frame. */
+export type AppLogStreamRoute = (frame: Uint8Array, options: { signal: AbortSignal }) => Promise<Uint8Array>;
 interface Request { id: bigint; method: string; params: MapValue }
 interface Direct { url: string; headers: Headers; expires: number }
 
@@ -108,6 +115,10 @@ export class AppHttpLogTransport implements AppLogTransport {
   private readonly spares: SpareNonces;
   private responseId = 0;
   private readonly receiving = new Map<number, number>();
+  private streams: AppLogStreamRoute | null = null;
+  /** HOST ONLY: the push socket of this same authenticated generation, or null
+   * when there is none. Stream calls fail as unanswered without it. */
+  setStreamRoute(route: AppLogStreamRoute | null): void { this.streams = route; }
   /** Only active logical sends, with bytes admitted under the existing body /
    * range caps. Provisional network activity, never authenticated sync progress. */
   responseProgress(): readonly { id: number; bytes: number }[] {
@@ -294,6 +305,14 @@ export class AppHttpLogTransport implements AppLogTransport {
       frame = call.frame.slice(); sidecar = call.sidecar?.slice() ?? null;
       const request = this.request(frame);
       if (sidecar && request.method !== "put_object") throw error("shape");
+      if (STREAM_METHODS.has(request.method)) {
+        const route = this.streams;
+        if (!route) throw error("no_stream");
+        try { reply = await route(frame, options); } catch { throw error(options.signal.aborted || !this.isCurrent() ? "fenced" : "no_stream"); }
+        this.check(options.signal);
+        this.response(reply, request.id);
+        const out = reply; reply = null; return out;
+      }
       if (request.method === "put_object") {
         const size = number(request.params.get(3), MAX_OBJECT), ck = bytes(request.params.get(4), 32), inline = request.params.get(5);
         if (size === 0 || (sidecar !== null && (inline !== undefined || sidecar.length <= 1024 * 1024)) || (sidecar === null && size > 1024 * 1024)) throw error("shape");

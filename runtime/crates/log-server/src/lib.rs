@@ -282,18 +282,6 @@ impl Gateway {
         let pushes = self.with_hub(&n.collection, |h| h.on_commit(&n, &items));
         self.deliver(pushes);
     }
-
-    fn expire_streams(&self) {
-        let now = now_ms();
-        let pushes: Vec<Push> = self
-            .hubs
-            .lock()
-            .unwrap()
-            .values_mut()
-            .flat_map(|h| h.expire(now))
-            .collect();
-        self.deliver(pushes);
-    }
 }
 
 async fn ws_upgrade(State(gw): State<Arc<Gateway>>, ws: WebSocketUpgrade) -> Response {
@@ -740,16 +728,8 @@ pub fn testkit_config(label: &str, public_base: &str) -> mdbn_log_service::Confi
     }
 }
 
-/// Serve until the listener fails. Also runs the stream idle sweep.
+/// Serve until the listener fails.
 pub async fn serve(gw: Arc<Gateway>, listener: tokio::net::TcpListener) -> std::io::Result<()> {
-    let g = gw.clone();
-    tokio::spawn(async move {
-        let mut t = tokio::time::interval(Duration::from_secs(5));
-        loop {
-            t.tick().await;
-            g.expire_streams();
-        }
-    });
     axum::serve(listener, router(gw)).await
 }
 

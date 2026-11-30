@@ -2502,6 +2502,7 @@ AppExports@app-host/wasm-runtime.ts
   rt_app_log_reconnect: (endpoint: bigint, p: number, n: number) => number
   rt_app_log_reply: (id: bigint, p: number, n: number) => number
   rt_app_log_retire: () => void
+  rt_app_log_stream_link?: ((up: number) => number) | undefined
   rt_app_observations: () => bigint
   rt_app_open: (p: number, n: number) => bigint
   rt_app_open_local?: ((p: number, n: number) => bigint) | undefined
@@ -2563,10 +2564,10 @@ AppHttpLogError@app-host/http-log.ts
   cause?: unknown
   message: string
   name: string
-  readonly reason: 'binding' | 'unavailable' | 'integrity' | 'fenced' | AppServerOutcome | 'shape'
+  readonly reason: 'binding' | 'unavailable' | 'integrity' | 'fenced' | AppServerOutcome | 'shape' | 'no_stream'
   readonly server?: AppServerProblem | undefined
   stack?: string | undefined
-  static new (reason: 'binding' | 'fenced' | 'shape' | 'unavailable' | 'integrity' | AppServerOutcome, server?: AppServerProblem | undefined): AppHttpLogError
+  static new (reason: 'binding' | 'fenced' | 'shape' | 'unavailable' | 'integrity' | 'no_stream' | AppServerOutcome, server?: AppServerProblem | undefined): AppHttpLogError
   static captureStackTrace: (targetObject: object, constructorOpt?: Function) => void
   static prepareStackTrace: (err: Error, stackTraces: NodeJS.CallSite[]) => any
   static stackTraceLimit: number
@@ -2577,6 +2578,7 @@ AppHttpLogTransport@app-host/http-log.ts
   isCurrent: () => boolean
   responseProgress: () => readonly { id: number; bytes: number; }[]
   send: (call: AppLogCall, options: { signal: AbortSignal; }) => Promise<Uint8Array>
+  setStreamRoute: (route: AppLogStreamRoute | null) => void
   static new (authority: AppLogHttpAuthority, options?: AppLogHttpOptions): AppHttpLogTransport
 
 AppIndexedDbDeviceKeyOptions@app-host/device-key-idb.ts
@@ -2836,6 +2838,7 @@ AppLogPushChannel@app-host/log-push.ts
   close: () => void
   readonly live: boolean
   nudge: () => void
+  request: (frame: Uint8Array, options: { signal: AbortSignal; }) => Promise<Uint8Array>
   resume: () => void
   start: () => void
   suspend: () => void
@@ -2871,6 +2874,9 @@ AppLogRuntime@app-host/log-pump.ts
   logNoResponse: (id: bigint) => void
   retireLog: () => void
   takeLogCalls: () => readonly AppLogCall[]
+
+AppLogStreamRoute@app-host/http-log.ts
+  = (frame: Uint8Array, options: { signal: AbortSignal; }) => Promise<Uint8Array>
 
 AppLogToken@app-host/log-token-cache.ts
   readonly expires: number
@@ -3177,6 +3183,7 @@ AppWasmRuntime@app-host/wasm-runtime.ts
   requestLogHead: () => boolean
   resourceRejected: (port: ReturnType<WasmRuntime['connect']>, mutationId: string) => boolean
   retireLog: () => void
+  setLogStreamLink: (up: boolean) => boolean
   setupAccountKeyDeviceConsuming: (pin: AppAccountKeyPin, secret: Uint8Array) => AppAccountKeyDeviceSetupState
   setupResources: { (port: ReturnType<WasmRuntime['connect']>, operation: 'assess', manifest: unknown, expectedDigest?: undefined, decisions?: AppResourceDecisions): AppResourceAssessment; (port: ReturnType<WasmRuntime['connect']>, operation: 'apply', manifest: unknown, expectedDigest: string, decisions?: AppResourceDecisions): ModelResourcePlan; }
   shutdown: () => boolean
@@ -5016,6 +5023,7 @@ MemoryReplicaOptions@testing/memory-replica.ts
   fileFolders?: string[] | undefined
   grant?: string | undefined
   parse?: ((document: string) => { frontmatter: Record<string, PlainValue>; body: string; }) | undefined
+  presence?: false | undefined
   refuse?: w.Problem | undefined
   role?: 'owner' | 'editor' | 'viewer' | undefined
   runtimeVersion?: string | undefined
@@ -5298,6 +5306,7 @@ PresenceApi@presence.ts
   join: (record: Uuid, state: PlainValue) => Promise<void>
   leave: (record: Uuid) => Promise<void>
   subscribe: (record: Uuid, fn: (peers: Peer[]) => void) => () => void
+  supported: () => Promise<boolean>
   update: (record: Uuid, state: PlainValue) => void
   static new (client: MdbaseClient): PresenceApi
 

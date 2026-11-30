@@ -31,7 +31,7 @@ import { contractRecordWire, contractWritePlan, type ContractRecordView, type Co
 import { contractQueryResult, type ContractQueryOptions, type ContractQueryResult, type ContractRef } from "./contract-query.js";
 import { LiveListener, LiveQueryState, LiveResult } from "./live.js";
 import { RecordSet, type RecordSetOptions } from "./record-set.js";
-import { PresenceApi } from "./presence.js";
+import { PRESENCE_FEATURE, PresenceApi } from "./presence.js";
 import { rememberWitness, witnessesFor } from "./witness.js";
 import { API_VERSIONS, isReplicaResponseProblem, problemCodec, schemaToError, Session, withMutation, WriteRefusal } from "./session.js";
 import type { Connector } from "./transport/port.js";
@@ -111,7 +111,7 @@ export interface ClientOptions {
   app: { name: string; version: string };
   /** IANA time zone for this session's writes and queries. Defaults to the host's. */
   timezone?: string;
-  /** Extra features to request ("fence", "presence", ...). */
+  /** Extra features to request ("fence", ...). */
   features?: string[];
   /** Reconnect after the link drops (default on). */
   reconnect?: false | { minDelayMs?: number; maxDelayMs?: number };
@@ -752,7 +752,7 @@ export class MdbaseClient {
       versions: API_VERSIONS,
       clientName: opts.app.name,
       clientVersion: opts.app.version,
-      features: [...new Set([...(opts.features ?? []), "declared-collection-setup-v1", "file-stream-failure-v1", VALIDATE_PAGE, BASES_DISCOVERY_UNREADABLE, BASES_ROW_PROPERTIES, CONTRACT_QUERY_ORDER, CONTRACT_QUERY_ORDER_MTIME, SUBMIT_EXTERNAL_SOURCE])],
+      features: [...new Set([...(opts.features ?? []), PRESENCE_FEATURE, "declared-collection-setup-v1", "file-stream-failure-v1", VALIDATE_PAGE, BASES_DISCOVERY_UNREADABLE, BASES_ROW_PROPERTIES, CONTRACT_QUERY_ORDER, CONTRACT_QUERY_ORDER_MTIME, SUBMIT_EXTERNAL_SOURCE])],
       ...(tz ? { timezone: tz } : {}),
     };
   }

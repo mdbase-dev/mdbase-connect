@@ -765,6 +765,330 @@ async fn cloud_copy(log: &str, dir: &Path) -> CloudCopy {
     }
 }
 
+/// The policy pins the SDK fixture scripts take, encoded as the app runtime
+/// reads them.
+fn sdk_pins(cp: &ControlPlane) -> Vec<u8> {
+    mdbn_wire::cbor::encode(&Cbor::Array(vec![
+        Cbor::Array(vec![Cbor::Array(vec![
+            mdbn_replica::policy::key_id(&cp.root_pk().0).to_cbor(),
+            cp.root_pk().to_cbor(),
+        ])]),
+        Cbor::Array(vec![Cbor::Array(vec![
+            mdbn_replica::policy::key_id(&cp.transport_key().verifying_key().to_bytes()).to_cbor(),
+            B32(cp.transport_key().verifying_key().to_bytes()).to_cbor(),
+            mdbn_replica::policy::key_id(&cp.root_pk().0).to_cbor(),
+        ])]),
+    ]))
+    .unwrap()
+}
+
+/// A host session that asked for presence, with its outbound frames.
+async fn presence_host(
+    rt: &Runtime,
+) -> (
+    mdbn_replica::api::SessionId,
+    tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>,
+) {
+    use mdbn_wire::client::{ClientFrame, ClientRequest, HelloParams};
+    let hello = ClientFrame::Request(ClientRequest {
+        id: 0,
+        method: "hello".into(),
+        params: HelloParams {
+            versions: vec![mdbn_wire::common::Version { major: 1, minor: 0 }],
+            client_name: "sync-pair-presence".into(),
+            client_version: "0".into(),
+            features: Some(vec!["presence-v1".into()]),
+            timezone: None,
+        }
+        .to_cbor(),
+    })
+    .to_bytes()
+    .unwrap();
+    let (session, response, out) = rt
+        .hello(mdbn_replica::api::SessionAuth::Host, hello)
+        .await
+        .unwrap();
+    let session = session.unwrap_or_else(|| {
+        panic!(
+            "host hello refused: {:?}",
+            ClientFrame::from_bytes(&response)
+        )
+    });
+    (session, out)
+}
+
+/// One presence request on `session`: `{0: record}` or `{0: record, 1: state}`.
+fn presence_call(
+    rt: &Runtime,
+    session: mdbn_replica::api::SessionId,
+    id: u64,
+    method: &str,
+    record: Uuid,
+    state: Option<&str>,
+) {
+    use mdbn_wire::client::{ClientFrame, ClientRequest};
+    use mdbn_wire::common::Value;
+    let mut params = vec![(Cbor::Uint(0), record.to_cbor())];
+    if let Some(state) = state {
+        params.push((Cbor::Uint(1), Value::Text(state.into()).to_cbor()));
+    }
+    let frame = ClientFrame::Request(ClientRequest {
+        id,
+        method: method.into(),
+        params: Cbor::Map(params),
+    });
+    assert!(rt.frame(session, frame.to_bytes().unwrap()), "runtime gone");
+}
+
+/// Read `out` until a presence push for `record` lists exactly `want` (the
+/// peers' states, in any order). A refused request fails at once.
+async fn presence_until(
+    out: &mut tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>,
+    record: Uuid,
+    want: &[&str],
+    within: Duration,
+    what: &str,
+) -> Duration {
+    use mdbn_wire::client::{ClientFrame, Peer};
+    use mdbn_wire::common::Value;
+    let started = Instant::now();
+    let mut last = None;
+    loop {
+        let left = within
+            .checked_sub(started.elapsed())
+            .unwrap_or_else(|| panic!("{what}: wanted {want:?}, last saw {last:?}"));
+        let Ok(frame) = tokio::time::timeout(left, out.recv()).await else {
+            panic!("{what}: wanted {want:?}, last saw {last:?}");
+        };
+        match ClientFrame::from_bytes(&frame.expect("session closed")).unwrap() {
+            ClientFrame::Response(r) => {
+                assert!(r.problem.is_none(), "{what}: refused: {:?}", r.problem)
+            }
+            ClientFrame::Push(push) if push.kind == "presence" => {
+                let Cbor::Map(fields) = &push.payload else {
+                    panic!("presence push is not a map")
+                };
+                let field = |k| {
+                    fields
+                        .iter()
+                        .find(|(key, _)| *key == Cbor::Uint(k))
+                        .map(|(_, v)| v)
+                };
+                if field(0) != Some(&record.to_cbor()) {
+                    continue;
+                }
+                let Some(Cbor::Array(peers)) = field(1) else {
+                    panic!("presence push has no peers")
+                };
+                let mut states: Vec<String> = peers
+                    .iter()
+                    .map(|p| match Peer::from_cbor(p).unwrap().state {
+                        Value::Text(t) => t,
+                        other => panic!("unexpected presence state {other:?}"),
+                    })
+                    .collect();
+                states.sort();
+                let mut want: Vec<String> = want.iter().map(|s| s.to_string()).collect();
+                want.sort();
+                if states == want {
+                    return started.elapsed();
+                }
+                last = Some(states);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Presence between two desktops through the log service's ephemeral streams:
+/// each sees the other on a record, a change of state arrives after `idle` with
+/// nothing sent in between (long enough for a Durable Object host to
+/// hibernate), a leave empties the list, and so does the other desktop
+/// stopping without leaving.
+pub async fn run_presence(log: &str, dir: &Path, idle: Duration) {
+    let CloudCopy {
+        ra, rb, rh, pa, pb, ..
+    } = cloud_copy(log, dir).await;
+    // Both desktops hold the epoch key once a note has crossed.
+    std::fs::write(pa.join("open.md"), "open on both\n").unwrap();
+    converge(
+        &pb.join("open.md"),
+        "open on both\n",
+        Duration::from_secs(60),
+    )
+    .await;
+
+    let record = B16(random());
+    let wait = Duration::from_secs(20);
+    let (sa, mut out_a) = presence_host(&ra).await;
+    let (sb, mut out_b) = presence_host(&rb).await;
+    presence_call(&ra, sa, 1, "subscribe_presence", record, None);
+    presence_call(&ra, sa, 2, "presence_join", record, Some("a reading"));
+    presence_call(&rb, sb, 1, "subscribe_presence", record, None);
+    presence_call(&rb, sb, 2, "presence_join", record, Some("b reading"));
+    let t = presence_until(&mut out_a, record, &["b reading"], wait, "A sees B").await;
+    presence_until(&mut out_b, record, &["a reading"], wait, "B sees A").await;
+    println!("PASS: two desktops see each other on a record (A saw B after {t:?})");
+
+    tokio::time::sleep(idle).await;
+    presence_call(&rb, sb, 3, "presence_update", record, Some("b editing"));
+    let t = presence_until(
+        &mut out_a,
+        record,
+        &["b editing"],
+        wait,
+        "B's change after idling",
+    )
+    .await;
+    println!("PASS: a change of state after {idle:?} idle arrived in {t:?}");
+
+    presence_call(&ra, sa, 3, "presence_leave", record, None);
+    presence_until(&mut out_b, record, &[], wait, "A left").await;
+    presence_call(&ra, sa, 4, "presence_join", record, Some("a back"));
+    presence_until(&mut out_b, record, &["a back"], wait, "A rejoined").await;
+    presence_until(&mut out_a, record, &["b editing"], wait, "A sees B again").await;
+    println!("PASS: leaving empties the list and rejoining fills it");
+
+    tokio::time::sleep(idle).await;
+    // B goes without leaving: only its connection closing tells A.
+    rb.stop().await;
+    let t = presence_until(&mut out_a, record, &[], wait, "B's desktop stopped").await;
+    println!("PASS: a desktop that stopped after {idle:?} idle disappeared in {t:?}");
+    ra.stop().await;
+    rh.stop().await;
+}
+
+/// Presence between a desktop and the real SDK app runtime (run by `node` from
+/// `packages/sdk/scripts/app-presence-native-pair.mjs` with the app-runtime
+/// `wasm`), whose stream calls travel on the log's push socket: each sees the
+/// other, changes cross both ways after `idle`, the app drops out while its
+/// socket is suspended (every tab hidden) and returns when it resumes, and it
+/// disappears when its process closes without leaving.
+pub async fn run_presence_sdk(log: &str, dir: &Path, idle: Duration, node: &str, wasm: &str) {
+    std::fs::create_dir_all(dir).unwrap();
+    let cp = Arc::new(ControlPlane::new(CP_LABEL));
+    let c = B16(random());
+    let owner = B16(random());
+    let hosted = Dev::new("presence-hosted", DeviceKind::Hosted, SERVICE_ACCOUNT);
+    let escrow = Dev::new("presence-escrow", DeviceKind::Escrow, SERVICE_ACCOUNT);
+    let app = Dev::new("presence-sdk", DeviceKind::AppRuntime, owner);
+    let a = Dev::new("presence-a", DeviceKind::Desktop, owner);
+    let genesis = cp.policy_item(
+        c,
+        1,
+        B32([0; 32]),
+        vec![
+            PolicyOp::Genesis(Genesis {
+                owner,
+                root: mdbn_log_service::policy::key_id(&cp.root_pk()),
+                state: CState::CloudCopy,
+            }),
+            PolicyOp::MemberSet(MemberSet {
+                account: owner,
+                role: Role::Owner,
+            }),
+            hosted.enrol(),
+            escrow.enrol(),
+            a.enrol(),
+            app.enrol(),
+        ],
+        1,
+    );
+    let pin = mdbn_wire::hash::chain_hash(&genesis).0;
+    create_log(log, cp.clone(), c, genesis).await;
+    let rh = open(dir, log, &cp, c, &hosted, random(), pin);
+    let ra = open(dir, log, &cp, c, &a, random(), pin);
+
+    let record = B16(random());
+    let stage = dir.join("sdk-stage");
+    let command = dir.join("sdk-command");
+    let fixture = serde_json::json!({
+        "publicConformanceFixture": true,
+        "collection": c.to_uuid_string(),
+        "device": app.tk.id.to_uuid_string(),
+        "account": owner.to_uuid_string(),
+        "sign": mdbn_daemon::secrets::hex(&app.secrets().sign_sk),
+        "kem": mdbn_daemon::secrets::hex(&app.kem_sk),
+        "signPublic": mdbn_daemon::secrets::hex(&app.tk.pk().0),
+        "token": cp.device_token_for(&app.tk, now_ms() + 15 * 60_000, Some(c)),
+        "log": log,
+        "genesis": pin,
+        "root": mdbn_daemon::secrets::hex(&cp.root_pk().0),
+        "pins": mdbn_daemon::secrets::hex(&sdk_pins(&cp)),
+        "record": record.to_uuid_string(),
+        "stage": stage,
+        "command": command,
+    });
+    let path = dir.join("sdk-fixture.json");
+    std::fs::write(&path, serde_json::to_vec(&fixture).unwrap()).unwrap();
+    let script = std::env::current_exe()
+        .unwrap()
+        .ancestors()
+        .nth(4)
+        .unwrap()
+        .join("packages/sdk/scripts/app-presence-native-pair.mjs");
+    let mut child = tokio::process::Command::new(node)
+        .arg(script)
+        .arg(path)
+        .arg(wasm)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+
+    let wait = Duration::from_secs(60);
+    let (sa, mut out_a) = presence_host(&ra).await;
+    presence_call(&ra, sa, 1, "subscribe_presence", record, None);
+    presence_call(&ra, sa, 2, "presence_join", record, Some("a reading"));
+    let t = presence_until(&mut out_a, record, &["sdk reading"], wait, "A sees the app").await;
+    converge(&stage, "joined", wait).await;
+    println!("PASS: a desktop and the SDK app see each other (A saw the app after {t:?})");
+
+    tokio::time::sleep(idle).await;
+    presence_call(&ra, sa, 3, "presence_update", record, Some("a editing"));
+    std::fs::write(&command, "edit").unwrap();
+    let t = presence_until(
+        &mut out_a,
+        record,
+        &["sdk editing"],
+        wait,
+        "the app's change",
+    )
+    .await;
+    converge(&stage, "edited", wait).await;
+    println!("PASS: changes crossed both ways after {idle:?} idle (the app's in {t:?})");
+
+    std::fs::write(&command, "hide").unwrap();
+    let t = presence_until(&mut out_a, record, &[], wait, "the app's socket suspended").await;
+    converge(&stage, "hidden", wait).await;
+    println!("PASS: the app dropped out {t:?} after its push socket was suspended");
+    tokio::time::sleep(idle).await;
+    std::fs::write(&command, "show").unwrap();
+    let t = presence_until(
+        &mut out_a,
+        record,
+        &["sdk editing"],
+        wait,
+        "the app resumed",
+    )
+    .await;
+    converge(&stage, "shown", wait).await;
+    println!(
+        "PASS: the app returned {t:?} after its push socket resumed, and saw the desktop again"
+    );
+
+    tokio::time::sleep(idle).await;
+    std::fs::write(&command, "close").unwrap();
+    let t = presence_until(&mut out_a, record, &[], wait, "the app closed").await;
+    println!("PASS: the app disappeared {t:?} after closing without leaving");
+    let status = tokio::time::timeout(wait, child.wait())
+        .await
+        .expect("the SDK participant did not exit")
+        .unwrap();
+    assert!(status.success(), "the SDK participant failed: {status}");
+    ra.stop().await;
+    rh.stop().await;
+}
+
 /// Incompressible pseudo-random bytes for an attachment of `size`.
 fn noise(size: usize) -> Vec<u8> {
     let mut bin = vec![0u8; size];
@@ -1216,19 +1540,7 @@ pub async fn run_modes_sdk(log: &str, dir: &Path, sdk: Option<(&str, &str)>) {
     )
     .await;
     let mut sdk_child = if let Some((node, wasm)) = sdk {
-        let pins = mdbn_wire::cbor::encode(&Cbor::Array(vec![
-            Cbor::Array(vec![Cbor::Array(vec![
-                mdbn_replica::policy::key_id(&cp.root_pk().0).to_cbor(),
-                cp.root_pk().to_cbor(),
-            ])]),
-            Cbor::Array(vec![Cbor::Array(vec![
-                mdbn_replica::policy::key_id(&cp.transport_key().verifying_key().to_bytes())
-                    .to_cbor(),
-                B32(cp.transport_key().verifying_key().to_bytes()).to_cbor(),
-                mdbn_replica::policy::key_id(&cp.root_pk().0).to_cbor(),
-            ])]),
-        ]))
-        .unwrap();
+        let pins = sdk_pins(&cp);
         let fixture = serde_json::json!({"publicConformanceFixture":true,"collection":c.to_uuid_string(),"device":sdk_device.tk.id.to_uuid_string(),"sign":mdbn_daemon::secrets::hex(&sdk_device.secrets().sign_sk),"kem":mdbn_daemon::secrets::hex(&sdk_device.kem_sk),"signPublic":mdbn_daemon::secrets::hex(&sdk_device.tk.pk().0),"token":cp.device_token_for(&sdk_device.tk,now_ms()+15*60_000,Some(c)),"log":log,"genesis":pin,"root":mdbn_daemon::secrets::hex(&cp.root_pk().0),"pins":mdbn_daemon::secrets::hex(&pins),"stage":dir.join("sdk-stage"),"command":dir.join("sdk-command"),"original":mdbn_daemon::secrets::hex(&original)});
         let path = dir.join("sdk-fixture.json");
         std::fs::write(&path, serde_json::to_vec(&fixture).unwrap()).unwrap();

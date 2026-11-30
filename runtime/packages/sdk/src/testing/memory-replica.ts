@@ -73,8 +73,11 @@ export interface MemoryReplicaOptions {
    * are unknown, as on an older replica. `describe` lists them, after what
    * each type file says it implements. */
   contracts?: MemoryContract[];
-  /** Further `hello` features to grant when asked (default: `presence` and `fence`). */
+  /** Further `hello` features to grant when asked (default: `presence-v1` and `fence`). */
   features?: string[];
+  /** `false`: serve no presence, as the hosted replica and older runtimes do.
+   * The marker is not granted and the presence methods answer `unavailable`. */
+  presence?: false;
   /** Read a document's frontmatter and body. Default: one `key: JSON` line per
    * field, which is what `seedType` and the replica itself write. Pass the
    * app's YAML parser when the app writes type files or `document`s. */
@@ -607,7 +610,7 @@ export class MemoryReplica {
       grant,
       status: this.status(),
       features: (p.features ?? []).filter((x) =>
-        x === "presence" || x === "fence"
+        (x === "presence-v1" && this.opts.presence !== false) || x === "fence"
         || (this.opts.features !== undefined
           ? this.opts.features.includes(x)
           : x === "contract-query-order-v1"
@@ -1075,24 +1078,12 @@ export class MemoryReplica {
         c.conflicts = true;
         return null;
       case "presence_join":
-      case "presence_update": {
-        const id = uuidCodec.dec(m.get(0)!);
-        c.joined.set(id, m.get(1) ?? null);
-        this.pushPresence(id);
-        return null;
-      }
-      case "presence_leave": {
-        const id = uuidCodec.dec(m.get(0)!);
-        c.joined.delete(id);
-        this.pushPresence(id);
-        return null;
-      }
-      case "subscribe_presence": {
-        const id = uuidCodec.dec(m.get(0)!);
-        c.presence.add(id);
-        queueMicrotask(() => this.pushPresence(id, c));
-        return null;
-      }
+      case "presence_update":
+      case "presence_leave":
+      case "subscribe_presence":
+      case "unsubscribe_presence":
+        if (this.opts.presence === false) throw mdbaseError("unavailable", "presence is not implemented yet", "not_implemented");
+        return this.presence(c, method, uuidCodec.dec(m.get(0)!), m.get(1) ?? null);
       case "list_files": {
         const folder = m.get(0) as string | undefined;
         const files = [...this.files.values()]
@@ -1727,14 +1718,29 @@ export class MemoryReplica {
     for (const c of this.conns) if (c.status) this.push(c, "status", s);
   }
 
-  private pushPresence(record: w.Uuid, only?: Conn): void {
-    const peers: w.Peer[] = [];
-    for (const c of this.conns) {
-      const st = c.joined.get(record);
-      if (st !== undefined) peers.push({ session: c.pseudonym, state: st, lastSeen: Date.now() });
+  private presence(c: Conn, method: string, id: w.Uuid, state: CborValue): null {
+    if (method === "presence_update" && !c.joined.has(id)) throw mdbaseError("invalid_request", "join the record's presence first");
+    switch (method) {
+      case "presence_join":
+      case "presence_update": c.joined.set(id, state); this.pushPresence(id); break;
+      case "presence_leave": if (c.joined.delete(id)) this.pushPresence(id); break;
+      case "subscribe_presence": c.presence.add(id); queueMicrotask(() => this.pushPresence(id, c)); break;
+      default: c.presence.delete(id);
     }
-    const payload = w.presencePush.enc({ record, peers });
-    for (const c of only ? [only] : this.conns) if (c.presence.has(record)) this.push(c, "presence", payload);
+    return null;
+  }
+
+  /** Each watcher is shown everyone on the record but itself (§11). */
+  private pushPresence(record: w.Uuid, only?: Conn): void {
+    for (const watcher of only ? [only] : this.conns) {
+      if (!watcher.presence.has(record)) continue;
+      const peers: w.Peer[] = [];
+      for (const c of this.conns) {
+        const st = c.joined.get(record);
+        if (c !== watcher && st !== undefined) peers.push({ session: c.pseudonym, state: st, lastSeen: Date.now() });
+      }
+      this.push(watcher, "presence", w.presencePush.enc({ record, peers }));
+    }
   }
 
   /** Record a change and refresh live queries. */

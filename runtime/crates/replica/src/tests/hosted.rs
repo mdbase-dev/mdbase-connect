@@ -2782,3 +2782,28 @@ fn hosted_replicas_refuse_external_source_submit() {
         Some("external_source_forbidden")
     );
 }
+
+/// The hosted replica has no stream connection (`replica-client-api.md` §11):
+/// it neither admits the marker nor serves presence between only its own
+/// sessions.
+#[test]
+fn hosted_replica_does_not_serve_presence_yet() {
+    let svc = world();
+    let mut h = open(&svc, MemStore::new());
+    h.pump();
+    let mut ask = hello();
+    ask.features = Some(vec!["presence-v1".into()]);
+    let (s, granted) = h.r.hello(grant_auth(G1), ask).unwrap();
+    assert!(granted.features.is_empty());
+    let record = B16([7; 16]);
+    for refused in [
+        h.r.presence_join(s, record, mdbn_wire::common::Value::Null),
+        h.r.presence_update(s, record, mdbn_wire::common::Value::Null),
+        h.r.presence_leave(s, record),
+        h.r.subscribe_presence(s, record),
+        h.r.unsubscribe_presence(s, record),
+    ] {
+        let e = refused.unwrap_err();
+        assert_eq!(e.problem().reason.as_deref(), Some("not_implemented"));
+    }
+}

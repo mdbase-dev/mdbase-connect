@@ -4,8 +4,9 @@
 //! no buffered amount, so this object bounds what it hands each socket instead:
 //! at most [`WINDOW_BYTES`] per [`WINDOW_MS`]. Over budget, an `items` push is
 //! replaced by its `head` push (the client reads the items itself: a resync),
-//! ephemeral stream traffic is dropped, and state pushes (`head`, `closed`) are
-//! always sent, so a socket never misses that the log moved or ended.
+//! ephemeral stream messages are dropped, and state pushes (`head`, `closed`) and
+//! stream membership events are always sent, so a socket never misses that the
+//! log moved or ended, or that a device left a stream.
 
 use std::collections::BTreeMap;
 
@@ -51,7 +52,7 @@ impl PushBudget {
         }
         let fits = used.saturating_add(bytes) <= WINDOW_BYTES;
         let (verdict, charged) = match class {
-            PushClass::State => (Verdict::Send, bytes),
+            PushClass::State | PushClass::Membership => (Verdict::Send, bytes),
             _ if fits => (Verdict::Send, bytes),
             PushClass::Items => match fallback {
                 Some(head) => (Verdict::Resync, head),

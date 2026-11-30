@@ -1,6 +1,11 @@
 /**
- * Presence (`replica-client-api.md` §11): ephemeral per-record state (cursor,
- * selection, "editing"), relayed by the replica. Never touches the log.
+ * Presence (`replica-client-api.md` §11): who has a record open and what they
+ * are doing there (cursor, selection, "editing"), relayed by the replica.
+ * Never touches the log, and never a lock: it grants nobody the right to write.
+ *
+ * Nothing here runs on a timer. A peer is listed until it leaves, its app
+ * closes or its connection goes; while this replica is offline it lists only
+ * the sessions on this device.
  */
 import type { CborValue } from "./cbor.js";
 import { decodePlain, uuid as uuidCodec } from "./codec.js";
@@ -13,6 +18,9 @@ import { presencePush, Uuid } from "./wire.js";
 
 /** Presence state limit (§11). */
 export const MAX_PRESENCE_STATE = 4096;
+/** The `hello` marker of a replica that serves presence. The client asks for
+ * it on every connection; `PresenceApi.supported` says whether it was granted. */
+export const PRESENCE_FEATURE = "presence-v1";
 /** At most 10 updates per second per record; extra updates coalesce. */
 const MIN_INTERVAL_MS = 100;
 
@@ -64,6 +72,14 @@ export class PresenceApi {
     }
   }
 
+  /** Whether the connected replica serves presence. False on an older runtime
+   * and on a collection served by the hosted replica: `join` then rejects with
+   * `unavailable` and a subscription stays empty. */
+  async supported(): Promise<boolean> {
+    return (await this.client.ready()).hello.features.includes(PRESENCE_FEATURE);
+  }
+
+  /** Show this session on a record with `state` (any plain value up to 4 KiB). */
   async join(record: Uuid, state: PlainValue): Promise<void> {
     const v = toValue(state);
     this.check(v);
@@ -96,7 +112,10 @@ export class PresenceApi {
     await this.client.call("presence_leave", new Map([[0, uuidCodec.enc(record)]])).catch(() => {});
   }
 
-  /** Watch the peers on a record. Returns an unsubscribe function. */
+  /** Watch who else is on a record: every session but this one, on this device
+   * or another, each with a `session` pseudonym that lasts for its join, the
+   * `account` and `app` the replica vouches for when it knows them, and its
+   * state. Called at once and on every change. Returns an unsubscribe function. */
   subscribe(record: Uuid, fn: (peers: Peer[]) => void): () => void {
     let set = this.watchers.get(record);
     const first = !set;
@@ -112,8 +131,14 @@ export class PresenceApi {
         .catch(() => {});
     }
     return () => {
-      set!.delete(fn);
-      if (set!.size === 0) this.watchers.delete(record);
+      if (!set!.delete(fn) || set!.size > 0 || this.watchers.get(record) !== set) return;
+      this.watchers.delete(record);
+      // The last watcher went: the replica stops holding the record's stream
+      // for it. A replica that does not serve presence has no such method.
+      void this.client
+        .ready()
+        .then((s) => (s.hello.features.includes(PRESENCE_FEATURE) ? s.request("unsubscribe_presence", new Map([[0, uuidCodec.enc(record)]])) : undefined))
+        .catch(() => {});
     };
   }
 }
