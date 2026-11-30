@@ -194,4 +194,13 @@ describe("a link to a record in the Editor", () => {
     expect(editorRecordLink("https://editor.example/?server=https%3A%2F%2Fconnect.example&collection=c1", "tasks/renew passport.md"))
       .toBe("https://editor.example/?server=https%3A%2F%2Fconnect.example&collection=c1#note=tasks%2Frenew+passport.md");
   });
+
+  it.each([
+    "javascript:void(0)",
+    "https://user:example@editor.example/",
+    "mailto:editor@example.com",
+    "http://editor.example/"
+  ])("omits a record link for an unsupported collection URL (%s)", (url) => {
+    expect(editorRecordLink(url, "tasks/renew passport.md")).toBeNull();
+  });
 });

@@ -27,6 +27,7 @@ import {
   type MdbaseOperationRequest,
   type MdbaseAppManifest,
   type LegacyMdbaseAppManifest,
+  serviceUrl,
   validAuthorityTokenResponse
 } from "@mdbase-dev/connect-protocol";
 import { NEXT_CAPABILITY_FILE_ACTIONS } from "@mdbase-dev/connect-protocol/next-authorization";
@@ -321,27 +322,36 @@ export class ConnectGateway {
   async listConnectionsWithEditorLinks(connectionSetId: string): Promise<Array<ConnectionSummary & { editor_url: string | null }>> {
     const rows = await this.connectionSummaries(connectionSetId);
     return Promise.all(rows.map(async (row) => {
-      const editor = await this.editor(new URL(row.upstream_url).origin).catch((error: unknown) => {
+      let editorUrl: string | null = null;
+      try {
+        const editor = await this.editor(new URL(row.upstream_url).origin);
+        if (editor) {
+          const link = new URL("/", editor.origin);
+          link.searchParams.set("server", editor.server);
+          link.searchParams.set("collection", row.collection_id);
+          editorUrl = link.href;
+        }
+      } catch (error) {
         this.warn({ event: "editor_link_unavailable", reason: error instanceof Error ? error.message : String(error) });
-        return null;
-      });
-      if (!editor) return { ...summary(row), editor_url: null };
-      const link = new URL("/", editor.origin);
-      link.searchParams.set("server", editor.server);
-      link.searchParams.set("collection", row.collection_id);
-      return { ...summary(row), editor_url: link.href };
+      }
+      return { ...summary(row), editor_url: editorUrl };
     }));
   }
 
   private editor(server: string): Promise<EditorEntry | null> {
     const cached = this.editors.get(server);
     if (cached && cached.expires > Date.now()) return cached.editor;
-    const editor = fetch(`${server}/v1/ui-configuration`, { signal: AbortSignal.timeout(3_000) }).then(async (response) => {
+    const editor = fetch(`${server}/v1/ui-configuration`, {
+      redirect: "error",
+      cache: "no-store",
+      signal: AbortSignal.timeout(3_000)
+    }).then(async (response) => {
       if (!response.ok) throw new Error(`${server} UI configuration answered ${response.status}`);
       const { editor_url: url } = await response.json() as { editor_url?: unknown };
       if (url === null) return null;
       if (typeof url !== "string") throw new Error(`${server} UI configuration has no editor_url`);
-      const named = new URL(url);
+      const named = serviceUrl(url);
+      if (!named) throw new Error(`${server} UI configuration has an invalid editor_url`);
       return { origin: named.origin, server: named.searchParams.get("server") ?? server };
     });
     this.editors.set(server, { expires: Date.now() + 300_000, editor });

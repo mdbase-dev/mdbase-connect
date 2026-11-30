@@ -157,7 +157,8 @@ function ViewHeader({ host, connectionId, recordPath, display, onBack }: {
   const activity = useMdbaseMarkActivity();
   // The name and the Editor link are niceties: without them the header shows the mark alone.
   const name = useCollection(host, connectionId)?.name;
-  const editor = useEditorLink(host, connectionId);
+  const collectionLink = useEditorLink(host, connectionId);
+  const editor = collectionLink && recordPath ? editorRecordLink(collectionLink, recordPath) : collectionLink;
   return <header className="view-head">
     {onBack && <button type="button" className="mdbase-button is-tertiary view-back" onClick={onBack}>
       <span className="mdbase-button-label">{t({ message: "Back", context: "Returns from a record to the query results" })}</span>
@@ -167,7 +168,7 @@ function ViewHeader({ host, connectionId, recordPath, display, onBack }: {
       <span>{name || "mdbase"}</span>
     </span>
     <span className="view-head-actions">
-      {editor && <button type="button" className="mdbase-button is-tertiary" onClick={() => host.openLink(recordPath ? editorRecordLink(editor, recordPath) : editor)}>
+      {editor && <button type="button" className="mdbase-button is-tertiary" onClick={() => host.openLink(editor)}>
         <span className="mdbase-button-label">{t({ message: "Open in Editor", context: "Opens the record or collection in the mdbase Editor" })}</span>
       </button>}
       {display.canFill && <button type="button" className="mdbase-button is-tertiary" onClick={() => host.display(display.full ? "inline" : "fullscreen")}>

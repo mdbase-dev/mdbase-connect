@@ -204,4 +204,43 @@ describe("links to a collection in the Editor", () => {
       "https://quiet.example/v1/ui-configuration"
     ]);
   });
+
+  it("does not follow or cache configuration redirects", async () => {
+    const rows = [{ id: "a", upstream_url: "https://connect.example", collection_id: collectionId }];
+    const fetch = vi.fn(async () => Response.redirect("https://other.example/v1/ui-configuration"));
+    vi.stubGlobal("fetch", fetch);
+    const gateway = new ConnectGateway(
+      { query: async () => ({ rows }) } as any, new SecretBox(Buffer.alloc(32, 7)), new MemoryGrantKeyStore(),
+      "https://connect.example", {} as any, "https://mcp.example/callback", vi.fn()
+    );
+
+    await expect(gateway.listConnectionsWithEditorLinks("set")).resolves.toMatchObject([{ id: "a", editor_url: null }]);
+    expect(fetch).toHaveBeenCalledExactlyOnceWith("https://connect.example/v1/ui-configuration", {
+      redirect: "error", cache: "no-store", signal: expect.any(AbortSignal)
+    });
+  });
+
+  it.each([
+    ["unsupported scheme", "javascript:void(0)"],
+    ["embedded credentials", "https://user:example@editor.example/"],
+    ["opaque origin", "mailto:editor@example.com"],
+    ["non-loopback HTTP", "http://editor.example/"]
+  ])("omits a link with %s while preserving the other rows", async (_description, editorUrl) => {
+    const rows = [
+      { id: "a", upstream_url: "https://connect.example", collection_id: collectionId },
+      { id: "b", upstream_url: "https://other.example", collection_id: otherCollectionId }
+    ];
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => Response.json({
+      editor_url: url === "https://connect.example/v1/ui-configuration" ? editorUrl : "http://[::1]:4173/"
+    })));
+    const gateway = new ConnectGateway(
+      { query: async () => ({ rows }) } as any, new SecretBox(Buffer.alloc(32, 7)), new MemoryGrantKeyStore(),
+      "https://connect.example", {} as any, "https://mcp.example/callback", vi.fn()
+    );
+
+    await expect(gateway.listConnectionsWithEditorLinks("set")).resolves.toMatchObject([
+      { id: "a", editor_url: null },
+      { id: "b", editor_url: `http://[::1]:4173/?server=https%3A%2F%2Fother.example&collection=${otherCollectionId}` }
+    ]);
+  });
 });
