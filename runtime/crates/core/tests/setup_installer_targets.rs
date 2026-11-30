@@ -148,3 +148,45 @@ fn shared_installer_never_redirects_a_resource_onto_a_path_its_pack_declares() {
         ]
     );
 }
+#[test]
+fn shared_installer_places_newly_added_resources_in_configured_folders() {
+    let mut state = MemState::new();
+    state.insert_resource(
+        "mdbase.yaml",
+        "spec_version: '0.3.0'\nsettings:\n  types_folder: _mdbase/types\n  contracts_folder: _mdbase/contracts\n",
+    );
+    let mut initial = contract_setup("1.0.0", &[("1.0.0", "_contracts/example.note/1.0.0.md")]);
+    initial.resolve_installer_targets(&state).unwrap();
+    let assessment = assess_collection_resources(&state, &initial, &Default::default()).unwrap();
+    state.insert_resource(
+        mdbn_core::types::LOCK_PATH,
+        &assessment.type_packs[0].lock_document,
+    );
+    state.insert_resource(
+        "_mdbase/contracts/example.note/1.0.0.md",
+        &contract("1.0.0"),
+    );
+
+    let mut upgrade = contract_setup(
+        "2.0.0",
+        &[
+            ("1.0.0", "_contracts/example.note/1.0.0.md"),
+            ("1.1.0", "_contracts/example.note/1.1.0.md"),
+        ],
+    );
+    upgrade.resolve_installer_targets(&state).unwrap();
+    let assessment = assess_collection_resources(&state, &upgrade, &Default::default()).unwrap();
+    assert!(assessment.applicable);
+    let targets: Vec<_> = assessment.type_packs[0]
+        .resources
+        .iter()
+        .map(|resource| resource.target.as_str())
+        .collect();
+    assert_eq!(
+        targets,
+        [
+            "_mdbase/contracts/example.note/1.0.0.md",
+            "_mdbase/contracts/example.note/1.1.0.md"
+        ]
+    );
+}

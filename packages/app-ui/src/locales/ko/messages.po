@@ -371,6 +371,11 @@ msgctxt "Collection access interface"
 msgid "Can't open {collection}"
 msgstr "{collection}을(를) 열 수 없습니다"
 
+#: src/collections/copy.ts
+msgctxt "Collection access interface"
+msgid "Can't update automatically"
+msgstr "자동으로 업데이트할 수 없음"
+
 #: src/CommentsPanel.tsx
 #: src/ConfirmDialog.tsx
 #: src/Feedback.tsx
@@ -1176,6 +1181,11 @@ msgstr "결정 필요"
 msgid "Needs attention"
 msgstr "확인 필요"
 
+#: src/collections/copy.ts
+msgctxt "Collection access interface"
+msgid "Needs manual update"
+msgstr "수동 업데이트 필요"
+
 #: src/CommentsPanel.tsx
 msgid "New comment"
 msgstr "새 댓글"
@@ -1787,6 +1797,11 @@ msgstr "일부 항목은 가져온 후에 변경되었습니다. 최신 버전�
 msgctxt "Collection access interface"
 msgid "Some items get a new name because their names are already taken."
 msgstr "이름이 이미 사용 중이어서 일부 항목의 이름이 새로 지정됩니다."
+
+#: src/collections/copy.ts
+msgctxt "Collection access interface"
+msgid "Some items in this collection can't be updated automatically. Update them in your collection, then try again."
+msgstr "이 컬렉션의 일부 항목은 자동으로 업데이트할 수 없습니다. 컬렉션에서 업데이트한 다음 다시 시도하세요."
 
 #: src/collections/copy.ts
 msgctxt "Collection access interface"

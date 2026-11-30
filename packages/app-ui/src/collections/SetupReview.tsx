@@ -160,21 +160,27 @@ export function SetupReview({ ui, layout = "panel" }: { readonly ui: CollectionU
   }
   const { plan } = state;
   const refusal = plan.refusal ? describeError(plan.refusal.code) : null;
-  const refusalNotice: CollectionNotice | null = refusal
-    ? { ...actionNotice(refusal)!, control: problemControl(refusal, { collectionId: null, signedIn: true, open: true }) }
-    : null;
   const nothing = plan.status === "current" || (plan.changes.length === 0 && plan.conflicts.length === 0);
   const adoptable = Object.keys(plan.adoptable).length > 0;
+  const manualConflict = plan.refusal?.code === "setup_conflict" && !adoptable;
+  const refusalNotice: CollectionNotice | null = refusal
+    ? {
+      ...actionNotice(refusal)!,
+      ...(manualConflict ? { title: ui.copy.setupManualTitle, message: ui.copy.setupManualMessage } : {}),
+      control: problemControl(refusal, { collectionId: null, signedIn: true, open: true }),
+    }
+    : null;
   const applicable = !refusal && plan.canApply;
   const heading = layout === "page" ? "h2" : "h3";
   // NoticeBlock shows a refusal's own control, except `set_up` (this is setup).
   const refusalActs = !!refusalNotice?.control && refusalNotice.control.kind !== "set_up";
   // Never leave the review without a way forward.
   const stuck = !applicable && !adoptable && !refusalActs;
+  const keepFiles = adoptable || (stuck && plan.conflicts.length > 0 && ui.view.canChooseAnother);
   return <div className="mdbase-collections-setup">
     {state.notice && <NoticeBlock notice={state.notice} ui={ui} variant="inline" />}
     {refusalNotice ? <NoticeBlock notice={refusalNotice} ui={ui} /> : <p className="mdbase-collections-setup-summary">{nothing ? ui.copy.setupNothing : plan.summary}</p>}
-    <SetupLists plan={plan} heading={heading} changesTitle={ui.copy.setupChanges} conflictsTitle={ui.copy.setupConflicts} />
+    <SetupLists plan={plan} heading={heading} changesTitle={ui.copy.setupChanges} conflictsTitle={adoptable ? ui.copy.setupConflicts : ui.copy.setupBlocked} />
     <div className="mdbase-collections-actions">
       {applicable && <ActionButton tone="primary" progress={applying ? ui.copy.setupApplying : null} onClick={() => apply(plan)}>
         {nothing ? ui.copy.setupContinue : ui.copy.setupApply}
@@ -182,11 +188,11 @@ export function SetupReview({ ui, layout = "panel" }: { readonly ui: CollectionU
       {adoptable && <ActionButton tone="secondary" inert={applying} onClick={() => replan({ ...request.options, adopt: plan.adoptable })}>
         {ui.say("setupUseAppVersion")}
       </ActionButton>}
-      {adoptable && <ActionButton tone="secondary" inert={applying} onClick={ui.actions.chooseAnother}>
-        {ui.copy.setupKeepFiles}
-      </ActionButton>}
       {stuck && <ActionButton tone="primary" inert={ui.busy !== null} progress={ui.busy === "assess" ? ui.copy.setupChecking : null} onClick={recheck}>
         {ui.copy.tryAgain}
+      </ActionButton>}
+      {keepFiles && <ActionButton tone="secondary" inert={applying || ui.busy !== null} onClick={ui.actions.chooseAnother}>
+        {ui.copy.setupKeepFiles}
       </ActionButton>}
     </div>
   </div>;

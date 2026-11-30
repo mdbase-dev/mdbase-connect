@@ -371,6 +371,11 @@ msgctxt "Collection access interface"
 msgid "Can't open {collection}"
 msgstr "{collection} kann nicht geöffnet werden"
 
+#: src/collections/copy.ts
+msgctxt "Collection access interface"
+msgid "Can't update automatically"
+msgstr "Kann nicht automatisch aktualisiert werden"
+
 #: src/CommentsPanel.tsx
 #: src/ConfirmDialog.tsx
 #: src/Feedback.tsx
@@ -1176,6 +1181,11 @@ msgstr "Entscheidung erforderlich"
 msgid "Needs attention"
 msgstr "Aufmerksamkeit erforderlich"
 
+#: src/collections/copy.ts
+msgctxt "Collection access interface"
+msgid "Needs manual update"
+msgstr "Manuelle Aktualisierung erforderlich"
+
 #: src/CommentsPanel.tsx
 msgid "New comment"
 msgstr "Neuer Kommentar"
@@ -1787,6 +1797,11 @@ msgstr "Einige Einträge wurden nach der Übernahme geändert. Ihre neueren Vers
 msgctxt "Collection access interface"
 msgid "Some items get a new name because their names are already taken."
 msgstr "Einige Einträge erhalten einen neuen Namen, weil ihre Namen bereits vergeben sind."
+
+#: src/collections/copy.ts
+msgctxt "Collection access interface"
+msgid "Some items in this collection can't be updated automatically. Update them in your collection, then try again."
+msgstr "Einige Elemente in dieser Sammlung können nicht automatisch aktualisiert werden. Aktualisiere sie in deiner Sammlung und versuche es erneut."
 
 #: src/collections/copy.ts
 msgctxt "Collection access interface"

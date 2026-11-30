@@ -376,3 +376,175 @@ fn edited_stock_type_in_use_can_be_upgraded_by_choice() {
     let upgraded = f.state.resource(TASK).unwrap();
     assert!(upgraded.contains("0.3.0-rc.7") && upgraded.contains("A local task definition."));
 }
+
+#[test]
+fn already_upgraded_rc7_plugin_type_with_prior_lock_receipt_is_preserved() {
+    let mut f = Fixture::new();
+    install(&mut f, declaration(OLD));
+    // Simulate TaskNotes 5.1.0 upgrading the task type to 0.3.0-rc.7 in place
+    // with legacy nullable dates and custom statuses while mdbase.lock.yaml
+    // still holds the rc.20 origin_digest.
+    let rc7_plugin = PLUGIN
+        .replace("version: 5", "version: 6")
+        .replace("version: 0.3.0-rc.6", "version: 0.3.0-rc.7")
+        .replace(
+            "              - type: string\n                format: date\n",
+            "              - type: string\n                format: date\n              - type: string\n                format: local-date-time\n",
+        );
+    f.state.insert_resource(TASK, &rc7_plugin);
+    f.state.insert_record(
+        id(99),
+        "Tasks/Existing.md",
+        "---\ntags: [task]\nstatus: legacy-0\n---\n",
+    );
+    let record = f.state.record(&id(99));
+    install(&mut f, declaration(CURRENT));
+    assert_eq!(f.state.resource(TASK).as_deref(), Some(rc7_plugin.as_str()));
+    assert_eq!(f.state.record(&id(99)), record);
+}
+
+#[test]
+fn edited_rc5_and_rc3_types_in_use_can_be_upgraded_by_choice() {
+    let current = declaration(CURRENT);
+    let task_resource = current.type_packs[0]
+        .pack
+        .resources
+        .iter()
+        .find(|r| r.target == TASK)
+        .unwrap();
+    for version in ["0.3.0-rc.5", "0.3.0-rc.3"] {
+        let baseline = task_resource
+            .baselines
+            .iter()
+            .find(|b| b.document.contains(&format!("version: {version}")))
+            .unwrap();
+        // Add a custom status so list lengths differ from the stock baseline,
+        // causing 3-way merge to fail while the type is in use.
+        let edited = baseline
+            .document
+            .replace(
+                "          - cancelled\n",
+                "          - cancelled\n          - waiting\n",
+            )
+            .replace("A task managed by TaskNotes.", "Custom legacy tasks.");
+        let mut f = Fixture::new();
+        install(&mut f, declaration(OLD));
+        f.state.insert_resource(TASK, &edited);
+        f.state.insert_record(
+            id(101),
+            "Tasks/Legacy.md",
+            "---\ntags: [task]\nstatus: waiting\n---\n",
+        );
+        let record = f.state.record(&id(101));
+        let mut setup = declaration(CURRENT);
+        setup.resolve_installer_targets(&f.state).unwrap();
+        let assessment = assess_collection_setup(&f, &setup, &clock()).unwrap();
+        assert!(!assessment.applicable, "{version} should require review");
+        let task = assessment.type_packs[0]
+            .resources
+            .iter()
+            .find(|r| r.target == TASK)
+            .unwrap();
+        assert!(
+            task.in_use && task.replaceable(),
+            "{version}: in_use={} replaceable={} reason={:?}",
+            task.in_use,
+            task.replaceable(),
+            task.reason
+        );
+        apply_choice(&mut f, &setup, TASK, &edited);
+        assert_backup(&f, TASK, &edited);
+        let upgraded = f.state.resource(TASK).unwrap();
+        assert!(upgraded.contains("0.3.0-rc.7"));
+        assert!(upgraded.contains("Custom legacy tasks."));
+        assert!(upgraded.contains("waiting"));
+        assert!(!upgraded.contains("time_tracking:"));
+        assert!(!upgraded.contains("templating:"));
+        assert!(!upgraded.contains("move_on_archive:"));
+        assert!(!upgraded.contains("exclude_from_cycle:"));
+        assert_eq!(f.state.record(&id(101)), record);
+    }
+}
+
+#[test]
+fn rc6_semver_requirements_in_use_are_handled_cleanly() {
+    // `=0.3.0-rc.6` pins rc.6 and requires a reviewed upgrade to rc.7.
+    let mut f = plugin_fixture();
+    let pinned = PLUGIN.replace("version: 0.3.0-rc.6", "version: =0.3.0-rc.6");
+    f.state.insert_resource(TASK, &pinned);
+    f.state
+        .insert_record(id(99), "Tasks/Pinned.md", "---\ntags: [task]\n---\n");
+    let mut setup = declaration(CURRENT);
+    setup.resolve_installer_targets(&f.state).unwrap();
+    let assessment = assess_collection_setup(&f, &setup, &clock()).unwrap();
+    let task = assessment.type_packs[0]
+        .resources
+        .iter()
+        .find(|r| r.target == TASK)
+        .unwrap();
+    assert!(task.in_use && task.replaceable());
+    apply_choice(&mut f, &setup, TASK, &pinned);
+    assert!(f.state.resource(TASK).unwrap().contains("0.3.0-rc.7"));
+
+    // `^0.3.0-rc.6` already matches 0.3.0-rc.7 and is preserved without conflict.
+    let mut f = plugin_fixture();
+    let caret = PLUGIN.replace("version: 0.3.0-rc.6", "version: ^0.3.0-rc.6");
+    f.state.insert_resource(TASK, &caret);
+    f.state
+        .insert_record(id(100), "Tasks/Caret.md", "---\ntags: [task]\n---\n");
+    install(&mut f, declaration(CURRENT));
+    assert_eq!(f.state.resource(TASK).as_deref(), Some(caret.as_str()));
+}
+
+#[test]
+fn custom_mdbase_folder_upgrade_places_new_rc7_contract_in_configured_folder() {
+    let mut f = Fixture::new();
+    f.state.insert_resource(
+        "mdbase.yaml",
+        "spec_version: '0.3.0'\nsettings:\n  types_folder: _mdbase/types\n  contracts_folder: _mdbase/contracts\n",
+    );
+    install(&mut f, declaration(OLD));
+    let mdbase_task = "_mdbase/types/task.md";
+    let edited = f
+        .state
+        .resource(mdbase_task)
+        .unwrap()
+        .replace("A task managed by TaskNotes.", "Custom _mdbase tasks.");
+    f.state.insert_resource(mdbase_task, &edited);
+    f.state
+        .insert_record(id(99), "Tasks/Mdbase.md", "---\ntags: [task]\n---\n");
+    let mut setup = declaration(CURRENT);
+    setup.resolve_installer_targets(&f.state).unwrap();
+    assert_eq!(
+        setup.type_packs[0]
+            .options
+            .target_overrides
+            .get("_contracts/tasknotes.task/0.3.0-rc.7.md")
+            .map(String::as_str),
+        Some("_mdbase/contracts/tasknotes.task/0.3.0-rc.7.md")
+    );
+    let assessment = assess_collection_setup(&f, &setup, &clock()).unwrap();
+    let task = assessment.type_packs[0]
+        .resources
+        .iter()
+        .find(|r| r.target == mdbase_task)
+        .unwrap();
+    assert!(task.in_use && task.replaceable());
+    apply_choice(&mut f, &setup, mdbase_task, &edited);
+    assert!(
+        f.state
+            .resource("_mdbase/contracts/tasknotes.task/0.3.0-rc.7.md")
+            .is_some()
+    );
+    assert!(
+        f.state
+            .resource("_contracts/tasknotes.task/0.3.0-rc.7.md")
+            .is_none()
+    );
+    assert!(
+        f.state
+            .resource(mdbase_task)
+            .unwrap()
+            .contains("0.3.0-rc.7")
+    );
+}
