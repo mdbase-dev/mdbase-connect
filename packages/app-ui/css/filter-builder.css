@@ -199,8 +199,6 @@ button.mdbase-filter-seg-op:hover { color: var(--color-text); }
 .mdbase-filter-search > .mdbase-glyph { color: var(--color-text-muted); }
 .mdbase-filter-search input { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; outline: 0; color: var(--color-text); background: none; font: inherit; }
 .mdbase-filter-search input::placeholder { color: var(--color-placeholder); }
-.mdbase-filter-search:has(input:focus-visible),
-.mdbase-filter-check:has(input:focus-visible) { outline: var(--focus-ring); outline-offset: -2px; }
 .mdbase-filter-options { display: grid; gap: 1px; max-height: min(300px, 50dvh); overflow: auto; overscroll-behavior: contain; }
 .mdbase-filter-option {
   display: flex;
@@ -329,29 +327,10 @@ textarea.mdbase-filter-code { display: block; min-height: 56px; caret-color: var
 
 /* A fingertip target, as the shared controls have. */
 @media (pointer: coarse) {
-  .mdbase-filter-pill,
-  .mdbase-filter-group .mdbase-filter-pill { height: 46px; }
-
-  .mdbase-filter-match,
-  .mdbase-filter-add,
-  button.mdbase-filter-seg,
-  .mdbase-filter-group-chip,
-  .mdbase-filter-group-button,
-  .mdbase-filter-icon-button,
-  .mdbase-filter-menu .mdbase-menu-item,
-  .mdbase-filter-option,
-  .mdbase-filter-check,
-  .mdbase-filter-var,
-  .mdbase-filter-choice {
-    min-width: 44px;
-    min-height: 44px;
-  }
-
-  .mdbase-filter-search,
-  .mdbase-filter-step-head { height: 45px; }
-
-  .mdbase-filter-popover:has(.mdbase-calendar) { width: 328px; }
-
+  .mdbase-filter-pill, .mdbase-filter-match, .mdbase-filter-add { height: 32px; }
+  .mdbase-filter-group .mdbase-filter-pill, .mdbase-filter-group-chip { height: 30px; }
+  .mdbase-filter-menu .mdbase-menu-item, .mdbase-filter-option, .mdbase-filter-check { min-height: 40px; }
+  .mdbase-filter-foot > .mdbase-button { --control-height: 32px; }
   /* Below 16px, iOS zooms the page when a field takes the focus. */
   .mdbase-filter-popover :is(input:not([type="checkbox"]), textarea) { font-size: 16px; }
 }

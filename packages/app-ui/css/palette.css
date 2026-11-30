@@ -175,9 +175,6 @@
 .mdbase-command-icon svg { width: 18px; height: 18px; }
 
 @media (pointer: coarse) {
-  .mdbase-command-search input,
-  .mdbase-command-results > button { min-block-size: 44px; }
-
   .mdbase-command-results kbd,
   .mdbase-command-footer,
   .mdbase-command-alternate { display: none; }

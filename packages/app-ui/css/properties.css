@@ -54,20 +54,20 @@
 /* Beside a property the record is not valid without. */
 .mdbase-property-required {
   flex: none;
-  color: var(--color-text-muted);
+  color: var(--color-text-faint);
   text-decoration: none;
   cursor: default;
 }
 
 /* A value of a list is named by its place in it. */
 .mdbase-property-name[data-counted] > span {
-  color: var(--color-text-muted);
+  color: var(--color-text-faint);
   font-variant-numeric: tabular-nums;
 }
 
 /* A property that holds nothing is quieter than one that does. */
 .mdbase-property[data-empty] > .mdbase-property-name {
-  color: var(--color-text-muted);
+  color: var(--color-text-faint);
 }
 
 .mdbase-property-value {
@@ -86,7 +86,7 @@
 }
 
 .mdbase-property-static.is-empty {
-  color: var(--color-text-muted);
+  color: var(--color-text-faint);
 }
 
 /* Opens and folds a value that has parts of its own, and says how many it holds. */
@@ -99,7 +99,7 @@
   padding: 0 7px;
   border: 0;
   border-radius: var(--control-radius);
-  color: var(--color-text-muted);
+  color: var(--color-text-faint);
   background: none;
   font: inherit;
   cursor: pointer;
@@ -193,8 +193,7 @@ textarea.mdbase-property-input {
 
 .mdbase-property-input::placeholder,
 .mdbase-property-combo .mdbase-field::placeholder {
-  color: var(--color-placeholder);
-  opacity: 1;
+  color: var(--color-text-faint);
 }
 
 .mdbase-property-input:hover,
@@ -525,11 +524,6 @@ textarea.mdbase-property-input {
   .mdbase-properties-action,
   .mdbase-property-fold {
     height: 40px;
-  }
-
-  .mdbase-property-date.mdbase-date-field,
-  .mdbase-property-link-picker .mdbase-field {
-    min-height: 44px;
   }
 
   /* The row keeps room for its actions here, so the fold has the whole value. */
