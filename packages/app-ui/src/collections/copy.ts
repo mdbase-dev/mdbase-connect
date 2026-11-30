@@ -57,6 +57,7 @@ export const defaultCollectionCopy = {
   get setupApply() { return i18n._(msg({ message: "Set up", context: "Collection access interface" })); },
   get setupApplying() { return i18n._(msg({ message: "Setting up…", context: "Collection access interface" })); },
   get setupContinue() { return i18n._(msg({ message: "Continue", context: "Collection access interface" })); },
+  get setupKeepFiles() { return i18n._(msg({ message: "Keep my files and leave setup", context: "Collection access interface" })); },
   get setupUseAppVersion() { return i18n._({ ...msg({ message: "Use {app}'s version", context: "Collection access interface" }), values: { app: "{app}" } }); },
   get setupConflicts() { return i18n._(msg({ message: "Needs a decision", context: "Collection access interface" })); },
   get setupChanges() { return i18n._(msg({ message: "What changes", context: "Collection access interface" })); },

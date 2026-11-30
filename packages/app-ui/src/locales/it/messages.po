@@ -1037,6 +1037,11 @@ msgstr "Tieni un diario quotidiano"
 
 #: src/collections/copy.ts
 msgctxt "Collection access interface"
+msgid "Keep my files and leave setup"
+msgstr "Mantieni i miei file ed esci dalla configurazione"
+
+#: src/collections/copy.ts
+msgctxt "Collection access interface"
 msgid "Kept on your computers, not stored by mdbase"
 msgstr "Conservata sui propri computer, non archiviata da mdbase"
 

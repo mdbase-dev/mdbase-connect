@@ -242,7 +242,7 @@ describe("Private collection setup",()=>{
       "Add 2 sets of checks for this app's note properties.",
       "Update 2 note types for this app.",
       "Remove 2 note types for this app, which this app no longer uses.",
-      "Replace 2 note types for this app with this app's versions. Yours aren't kept.",
+      "Replace 2 note types for this app with this app's versions.",
       "Use your 2 existing shared formats for this app's notes, which already match this app's.",
       "Include this app's files when reading the collection.",
       "Adjust 2 collection settings this app needs.",

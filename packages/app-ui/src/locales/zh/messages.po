@@ -1037,6 +1037,11 @@ msgstr "坚持每日日记"
 
 #: src/collections/copy.ts
 msgctxt "Collection access interface"
+msgid "Keep my files and leave setup"
+msgstr "保留我的文件并退出设置"
+
+#: src/collections/copy.ts
+msgctxt "Collection access interface"
 msgid "Kept on your computers, not stored by mdbase"
 msgstr "保存在你的电脑上，不由 mdbase 存储"
 

@@ -15,6 +15,8 @@
 // Diagnostics are the cold path; boxing them would only complicate callers.
 #![allow(clippy::result_large_err)]
 
+pub(crate) mod history;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::contracts::{Version, jcs_digest};
@@ -546,18 +548,21 @@ pub struct PlannedResource {
     pub upgrade_baseline: Option<(Hash, Option<i64>)>,
     /// A kept seed type that records use: replacing it could orphan them.
     pub in_use: bool,
+    /// A reviewed upgrade retains the live type's membership and bindings.
+    pub reviewed_merge: bool,
 }
 
 impl PlannedResource {
     /// Whether a person may replace this target with the pack's version: a
     /// conflicting managed target the pack still declares (whether or not
     /// already installed), or a seed setup cannot upgrade (a conflict, or kept
-    /// with a reason) that no record relies on. Retired managed targets have no
+    /// with a reason) that is unused or has a membership-preserving migration.
+    /// Retired managed targets have no
     /// pack version to replace them with.
     pub fn replaceable(&self) -> bool {
         match self.mode {
             Mode::Managed => self.action == Action::Conflict && !self.source.is_empty(),
-            Mode::Seed => self.unresolved_seed() && !self.in_use,
+            Mode::Seed => self.unresolved_seed() && (!self.in_use || self.reviewed_merge),
         }
     }
 
@@ -829,22 +834,28 @@ pub fn assess_type_pack(
             reason: None,
             upgrade_baseline: None,
             in_use: false,
+            reviewed_merge: false,
         };
+        let history = history::predecessor(&pack.id, r);
+        let fits = |doc: &str, scope| {
+            implements_as_desired(&desired_state, &target, &r.document, doc, scope)
+        };
+        let adopt = opts.adopt.get(&target);
         match r.mode {
             Mode::Managed => {
-                plan_managed(r, entry, live.as_deref(), opts.adopt.get(&target), &mut p)
+                let known = p.live.filter(|d| history.is_some_and(|h| h.matches(*d)));
+                plan_managed(r, entry, live.as_deref(), adopt.or(known.as_ref()), &mut p)
             }
-            Mode::Seed => plan_seed(
-                r,
-                entry,
-                live.as_deref(),
-                opts.preserve_seed_targets.contains(&target),
-                opts.adopt.get(&target),
-                &|doc, scope| {
-                    implements_as_desired(&desired_state, &target, &r.document, doc, scope)
-                },
-                &mut p,
-            ),
+            Mode::Seed => {
+                let preserved = opts.preserve_seed_targets.contains(&target);
+                let upgraded = !preserved
+                    && history.zip(live.as_deref()).is_some_and(|(h, doc)| {
+                        history::plan_seed_upgrade(h, r, doc, adopt, &fits, &mut p)
+                    });
+                if !upgraded {
+                    plan_seed(r, entry, live.as_deref(), preserved, adopt, &fits, &mut p);
+                }
+            }
         }
         p.in_use = r.mode == Mode::Seed && p.unresolved_seed() && type_in_use(state, &target);
         if let Some(d) = &p.document {
@@ -889,6 +900,7 @@ pub fn assess_type_pack(
                 reason,
                 upgrade_baseline: None,
                 in_use: false,
+                reviewed_merge: false,
             });
         }
     }
@@ -1497,7 +1509,22 @@ pub fn apply_type_pack(
         return Err(e);
     }
     let mut ops = Vec::new();
-    for r in &a.resources {
+    for (index, r) in a.resources.iter().enumerate() {
+        if r.document.is_some()
+            && let Some(live) = r.live
+            && pack
+                .resources
+                .get(index)
+                .and_then(|resource| history::predecessor(&pack.id, resource))
+                .is_some()
+        {
+            let original = state
+                .resource(&r.target)
+                .ok_or_else(|| invalid("missing setup backup source"))?;
+            if let Some(backup) = history::backup(state, &r.target, live, &original)? {
+                ops.push(backup);
+            }
+        }
         match (&r.document, r.action) {
             // A create must not overwrite a target created concurrently
             // (intent.md §3.6 `must_not_exist`).

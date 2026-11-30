@@ -263,7 +263,7 @@ describe("scoped application configuration phase", () => {
     const replacing = { ...kept, action: "adopt" as const, reason: undefined };
     const chosenPlan = setupPlan({ ...pack("upgrade", [replacing]), review: { ...pack("upgrade", [replacing]).review, staged: [{ path: "_types/task.md", document: "app's" }] } }, input);
     expect(chosenPlan).toMatchObject({ status: "setup", canApply: true, conflicts: [], adoptable: {} });
-    expect(chosenPlan.changes.map(c => [c.kind, c.message])).toEqual([["adopt", "Replace the note type for this app with this app's version. Yours isn't kept."],
+    expect(chosenPlan.changes.map(c => [c.kind, c.message])).toEqual([["adopt", "Replace the note type for this app with this app's version."],
       ["record", "Create the starter note \"Welcome\"."]]);
     expect(chosenPlan.summary).not.toMatch(/Nothing already in it is changed/);
     // An identical existing type adopted without a write keeps its own wording.
@@ -551,7 +551,7 @@ describe("reviewable setup plan/apply", () => {
       const reviewed = await f.helper.plan({ adopt: blocked.adoptable, records: [{ path: "Welcome.md", document: welcome }, { path: "Taken.md", document: welcome }] });
       expect(reviewed).toMatchObject({ status: "setup", canApply: true, digest: adopted,
         records: [{ path: "Welcome.md", action: "create" }, { path: "Taken.md", action: "skip" }] });
-      expect(reviewed.changes.map(c => c.message)).toEqual(["Replace the note type for this app with this app's version. Yours isn't kept.", "Create the starter note \"Welcome\"."]);
+      expect(reviewed.changes.map(c => c.message)).toEqual(["Replace the note type for this app with this app's version.", "Create the starter note \"Welcome\"."]);
       expect(f.port.apply).not.toHaveBeenCalled();
       const submit = vi.spyOn(f.client, "submit");
       await f.helper.apply(reviewed);

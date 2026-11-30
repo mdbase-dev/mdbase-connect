@@ -1037,6 +1037,11 @@ msgstr "毎日の日記をつける"
 
 #: src/collections/copy.ts
 msgctxt "Collection access interface"
+msgid "Keep my files and leave setup"
+msgstr "ファイルをそのままにしてセットアップを終了"
+
+#: src/collections/copy.ts
+msgctxt "Collection access interface"
 msgid "Kept on your computers, not stored by mdbase"
 msgstr "お使いのコンピューターに保存され、mdbaseには保存されません"
 

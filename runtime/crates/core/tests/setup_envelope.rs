@@ -737,3 +737,5 @@ fn a_refused_setup_plan_names_the_definition_it_would_break() {
         ))
     );
 }
+
+mod tasknotes_upgrade;
