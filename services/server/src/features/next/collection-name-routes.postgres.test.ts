@@ -338,6 +338,21 @@ describePg.each(["cloud_copy", "private"] as const)("%s catalog rename", sync =>
     // Soft delete: the collection's row and label are retained, unreachable.
     expect(await name(f.collection)).toBe("Initial label");
   });
+  it("scopes legacy grant revocation to the collection owner", async () => {
+    const owner = await fixture();
+    const ownerGrant = await localGrantFixture(db);
+    const otherGrant = await localGrantFixture(db);
+    await db.query("UPDATE connectors SET user_id=$2 WHERE id=$1", [ownerGrant, owner.user]);
+    await db.query("UPDATE collections SET user_id=$2 WHERE id=$1", [ownerGrant, owner.user]);
+    await db.query("UPDATE grants SET user_id=$2 WHERE id=$1", [ownerGrant, owner.user]);
+    await db.query("UPDATE collections SET local_id=$1 WHERE id=ANY($2::uuid[])", [owner.collection, [ownerGrant, otherGrant]]);
+    await db.query("UPDATE grants SET activated_at=now() WHERE id=ANY($1::uuid[])", [[ownerGrant, otherGrant]]);
+
+    const reply = await remove(owner);
+    expect(reply.statusCode, reply.body).toBe(200);
+    expect((await db.query("SELECT id FROM grants WHERE id=ANY($1::uuid[]) AND revoked_at IS NULL", [[ownerGrant, otherGrant]])).rows)
+      .toEqual([{ id: otherGrant }]);
+  });
   it("lets the owner delete an orphaned collection with a Portal session and retires legacy and native revoking grants", async () => {
     const f = await fixture();
     const other = await fixture();
