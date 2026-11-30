@@ -662,11 +662,13 @@ pub fn folder_target_overrides(state: &dyn StateView, pack: &Pack) -> BTreeMap<S
 /// The installer's target decision for `pack` when the caller makes none: a
 /// pack not yet installed goes into the collection's configured folders
 /// ([`folder_target_overrides`]); an installed pack keeps the exact targets its
-/// lock receipt records. A path this pack version declares belongs to the
-/// resource that declares it, so an earlier version's receipt never redirects
-/// another resource onto it (a contract moved aside when a newer one took its
-/// path). Shared by the setup installer and the replica's type pack planner;
-/// like [`folder_target_overrides`], assessment uses it only when passed in.
+/// lock receipt records, while resources added by an upgrade follow the
+/// configured folders unless that path is already claimed. A path this pack
+/// version declares belongs to the resource that declares it, so an earlier
+/// version's receipt never redirects another resource onto it (a contract moved
+/// aside when a newer one took its path). Shared by the setup installer and the
+/// replica's type pack planner; like [`folder_target_overrides`], assessment
+/// uses it only when passed in.
 pub fn default_target_overrides(
     state: &dyn StateView,
     pack: &Pack,
@@ -685,22 +687,40 @@ pub fn default_target_overrides(
         .iter()
         .map(|resource| crate::paths::path_key(&resource.target))
         .collect();
-    Ok(pack
-        .resources
-        .iter()
-        .filter_map(|resource| {
-            receipt
-                .resources
-                .iter()
-                .find(|installed| {
-                    installed.source == resource.source
-                        && installed.kind == resource.kind
-                        && installed.target != resource.target
-                        && !declared.contains(&crate::paths::path_key(&installed.target))
-                })
-                .map(|installed| (resource.target.clone(), installed.target.clone()))
-        })
-        .collect())
+    let folder_overrides = folder_target_overrides(state, pack);
+    let mut out = BTreeMap::new();
+    let mut occupied = BTreeSet::new();
+    let mut unmatched = Vec::new();
+    for resource in &pack.resources {
+        if let Some(installed) = receipt.resources.iter().find(|installed| {
+            installed.source == resource.source && installed.kind == resource.kind
+        }) {
+            let kept = if installed.target != resource.target
+                && !declared.contains(&crate::paths::path_key(&installed.target))
+            {
+                out.insert(resource.target.clone(), installed.target.clone());
+                &installed.target
+            } else {
+                &resource.target
+            };
+            occupied.insert(crate::paths::path_key(kept));
+        } else {
+            unmatched.push(resource);
+        }
+    }
+    for resource in unmatched {
+        let target = folder_overrides.get(&resource.target).filter(|target| {
+            let key = crate::paths::path_key(target);
+            !declared.contains(&key) && !occupied.contains(&key)
+        });
+        if let Some(target) = target {
+            occupied.insert(crate::paths::path_key(target));
+            out.insert(resource.target.clone(), target.clone());
+        } else {
+            occupied.insert(crate::paths::path_key(&resource.target));
+        }
+    }
+    Ok(out)
 }
 
 /// Assess `pack` against `state` (read-only).
@@ -1214,6 +1234,9 @@ fn plan_seed(
     {
         match merge_type(&b.document, live, &r.document) {
             Ok(doc) => upgrade_seed(r, b, live, doc, p),
+            Err(_) if declares_contracts() && fits(live, ImplementationScope::Target) => {
+                // Already implements the desired contracts (e.g. upgraded in place by another tool).
+            }
             Err(why) => {
                 p.action = Action::Conflict;
                 p.reason = Some(format!("{}: {why}", r.target));

@@ -56,14 +56,75 @@ impl Predecessor {
     }
 }
 
-fn rc6_binding(binding: &Value) -> bool {
-    binding.get("contract").and_then(Value::as_str) == Some("tasknotes.task")
-        && binding.get("version").and_then(Value::as_str) == Some("0.3.0-rc.6")
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PredecessorBinding {
+    Rc6,
+    Legacy,
+}
+
+fn predecessor_binding(binding: &Value) -> Option<PredecessorBinding> {
+    if binding.get("contract").and_then(Value::as_str) != Some("tasknotes.task") {
+        return None;
+    }
+    let req =
+        crate::contracts::Requirement::parse(binding.get("version").and_then(Value::as_str)?)?;
+    let v = |s| Version::parse(s).expect("static version");
+    if req.matches(&v("0.3.0-rc.7")) {
+        return None;
+    }
+    if req.matches(&v("0.3.0-rc.6")) {
+        return Some(PredecessorBinding::Rc6);
+    }
+    if ["0.3.0-rc.5", "0.3.0-rc.4", "0.3.0-rc.3"]
+        .into_iter()
+        .any(|ver| req.matches(&v(ver)))
+    {
+        return Some(PredecessorBinding::Legacy);
+    }
+    None
+}
+
+/// Remove app-behaviour settings that moved from the rc.3–rc.5 binding into
+/// the TaskNotes settings record in rc.6 (rejected by rc.6/rc.7 binding_schema).
+fn strip_legacy_binding_settings(binding: &mut Map) {
+    let Some(Value::Map(policy)) = binding.get_mut("binding") else {
+        return;
+    };
+    for key in ["nlp", "templating", "time_tracking"] {
+        policy.remove(key);
+    }
+    if let Some(Value::Map(archive)) = policy.get_mut("archive") {
+        archive.remove("move_on_archive");
+        archive.remove("folder");
+    }
+    if let Some(Value::Map(recurrence)) = policy.get_mut("recurrence") {
+        recurrence.remove("reset_body_checkboxes");
+    }
+    if let Some(Value::Map(links)) = policy.get_mut("links") {
+        links.remove("write_format");
+    }
+    if let Some(Value::Map(status)) = policy.get_mut("status")
+        && let Some(Value::List(defs)) = status.get_mut("definitions")
+    {
+        for def in defs {
+            if let Value::Map(def) = def {
+                for key in [
+                    "next_status",
+                    "exclude_from_cycle",
+                    "auto_archive",
+                    "auto_archive_delay_minutes",
+                ] {
+                    def.remove(key);
+                }
+            }
+        }
+    }
 }
 
 /// Apply the v5 plugin's rc.7 delta at the field names from its own binding.
 /// Widening the existing date constraints retains nullable and custom forms.
-/// The legacy timestamp and nested time-entry/reminder constraints stay intact.
+/// Legacy rc.3–rc.5 bindings drop the app-behaviour keys moved to the settings
+/// record in rc.6; legacy timestamps and nested time-entry/reminder rules stay intact.
 fn upgrade_bound_task_type(source: &Document) -> Option<String> {
     let original = source.frontmatter();
     // The v5 legacy profile keeps the original coercing timestamp pattern.
@@ -72,15 +133,17 @@ fn upgrade_bound_task_type(source: &Document) -> Option<String> {
         .get("x-tasknotes-generator")
         .and_then(|g| g.get("legacy_compatibility"))
         .and_then(Value::as_bool)
-        == Some(true);
+        == Some(true)
+        || matches!(original.get("x-legacy-v0.2"), Some(Value::Map(_)));
     let mut updated = original.clone();
     let Value::List(bindings) = updated.get_mut("implements")? else {
         return None;
     };
-    let binding = bindings.iter_mut().find(|b| rc6_binding(b))?;
-    let Value::Map(binding) = binding else {
-        return None;
-    };
+    let (kind, binding) = bindings.iter_mut().find_map(|b| {
+        let kind = predecessor_binding(b)?;
+        let Value::Map(map) = b else { return None };
+        Some((kind, map))
+    })?;
     let fields = binding.get("fields")?;
     let roles: &[&str] = if legacy {
         &["due", "scheduled"]
@@ -92,6 +155,9 @@ fn upgrade_bound_task_type(source: &Document) -> Option<String> {
         .filter_map(|role| fields.get(role)?.as_str().map(str::to_owned))
         .collect();
     binding.insert("version", Value::string("0.3.0-rc.7"));
+    if kind == PredecessorBinding::Legacy {
+        strip_legacy_binding_settings(binding);
+    }
     let mut schema = updated.get_mut("schema")?;
     for key in ["value", "properties"] {
         let Value::Map(map) = schema else { return None };
@@ -101,7 +167,14 @@ fn upgrade_bound_task_type(source: &Document) -> Option<String> {
         return None;
     };
     for name in aliases {
-        let rule = properties.get_mut(&name)?;
+        let Some(rule) = properties.get_mut(&name) else {
+            // Nested field references (e.g. `dates.due`) live below a top-level
+            // property; leave their schema alone and let `fits` validate the ref.
+            if name.contains('.') || name.starts_with('/') {
+                continue;
+            }
+            return None;
+        };
         let local_datetime = Value::Map(
             [
                 ("type".into(), Value::string("string")),
@@ -119,7 +192,12 @@ fn upgrade_bound_task_type(source: &Document) -> Option<String> {
             .collect(),
         );
     }
-    if original.get("version") == Some(&Value::Int(5)) {
+    if original
+        .get("version")
+        .and_then(Value::as_number)
+        .and_then(crate::value::Number::as_i64)
+        .is_some_and(|v| (1..=5).contains(&v))
+    {
         updated.insert("version", Value::Int(6));
     }
     crate::writer::write(source, &crate::writer::diff(original, &updated), None).ok()
@@ -127,7 +205,7 @@ fn upgrade_bound_task_type(source: &Document) -> Option<String> {
 
 /// Exact stock predecessors take their published seed baseline. The captured
 /// plugin revision takes the binding-preserving migration. Other plugin bytes
-/// require a reviewed revision, even when the same migration is applicable.
+/// (rc.3–rc.6) require a reviewed revision, even when the same migration applies.
 pub(super) fn plan_seed_upgrade(
     history: &Predecessor,
     resource: &PackResource,
@@ -137,16 +215,20 @@ pub(super) fn plan_seed_upgrade(
     plan: &mut PlannedResource,
 ) -> bool {
     let digest = revision(live);
-    if resource.baselines.iter().any(|b| b.digest == digest) {
+    if resource
+        .baselines
+        .iter()
+        .any(|b| b.digest == digest || same_type_document(&b.document, live))
+    {
         return false;
     }
     let source = Document::parse(live, RecordFormat::Markdown);
-    let rc6 = source
+    let has_predecessor = source
         .frontmatter()
         .get("implements")
         .and_then(Value::as_list)
-        .is_some_and(|rows| rows.iter().any(rc6_binding));
-    if !rc6 || fits(live, ImplementationScope::Target) {
+        .is_some_and(|rows| rows.iter().any(|row| predecessor_binding(row).is_some()));
+    if !has_predecessor || fits(live, ImplementationScope::Target) {
         return false;
     }
     if let Some(doc) =

@@ -657,6 +657,27 @@ fn a_seed_that_cannot_merge_but_implements_the_pack_is_kept_as_it_is() {
 }
 
 #[test]
+fn a_known_origin_seed_that_cannot_merge_but_implements_the_pack_is_kept_as_it_is() {
+    let mut state = MemState::new();
+    let pack1 = seed_pack(1);
+    let a = assess_type_pack(&state, &pack1, &opts()).unwrap();
+    let (_, ops) = apply_type_pack(&state, &pack1, &opts(), &a.assessment_digest).unwrap();
+    apply(&mut state, ops);
+    let competing = SEED_V1.replace("description: A note.", "description: My notes.");
+    state.insert_resource(SEED, &competing);
+    let assessment = assess_type_pack(&state, &seed_pack(2), &opts()).unwrap();
+    assert!(assessment.applicable());
+    let p = assessment
+        .resources
+        .iter()
+        .find(|r| r.target == SEED)
+        .unwrap();
+    assert_eq!((p.action, p.reason.as_deref()), (Action::Preserve, None));
+    assert_eq!(p.origin, Some(revision(SEED_V1)));
+    assert!(!p.replaceable());
+}
+
+#[test]
 fn an_inferred_merge_must_still_implement_the_desired_contracts() {
     // The user dropped the implementation: the merge is clean but the result
     // no longer implements example.note, so it is not taken as an upgrade.

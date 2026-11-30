@@ -371,6 +371,11 @@ msgctxt "Collection access interface"
 msgid "Can't open {collection}"
 msgstr "无法打开 {collection}"
 
+#: src/collections/copy.ts
+msgctxt "Collection access interface"
+msgid "Can't update automatically"
+msgstr "无法自动更新"
+
 #: src/CommentsPanel.tsx
 #: src/ConfirmDialog.tsx
 #: src/Feedback.tsx
@@ -1176,6 +1181,11 @@ msgstr "需要决定"
 msgid "Needs attention"
 msgstr "需要处理"
 
+#: src/collections/copy.ts
+msgctxt "Collection access interface"
+msgid "Needs manual update"
+msgstr "需要手动更新"
+
 #: src/CommentsPanel.tsx
 msgid "New comment"
 msgstr "新评论"
@@ -1787,6 +1797,11 @@ msgstr "部分项目在导入后有所更改。它们的较新版本会添加在
 msgctxt "Collection access interface"
 msgid "Some items get a new name because their names are already taken."
 msgstr "部分项目的名称已被占用，因此会获得新名称。"
+
+#: src/collections/copy.ts
+msgctxt "Collection access interface"
+msgid "Some items in this collection can't be updated automatically. Update them in your collection, then try again."
+msgstr "此集合中的某些项目无法自动更新。请在你的集合中更新它们，然后重试。"
 
 #: src/collections/copy.ts
 msgctxt "Collection access interface"

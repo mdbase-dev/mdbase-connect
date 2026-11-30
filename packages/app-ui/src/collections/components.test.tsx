@@ -511,16 +511,21 @@ describe("setup review without a way forward", () => {
     expect(mdbase.setup.plan).toHaveBeenCalledTimes(2);
   });
 
-  it("offers Try again beside a refusal whose own control is setup itself, naming the conflicting target path", async () => {
+  it("shows manual-update copy and a leave-setup exit when no conflict is adoptable", async () => {
     const { mdbase, entry } = fakeMdbase(needsSetup, { status: "setup_required", selectedCollectionId: A });
     mdbase.setup.plan.mockResolvedValue({ ...base, status: "conflict", canApply: false, summary: "Some items can't be set up automatically.",
       conflicts: [{ target: "_contracts/org.example.task/1.0.0.md", message: "The shared format for this app's notes was changed after this app set it up, so it can't be updated automatically." }],
       refusal: { code: "setup_conflict", message: "Some items can't be set up automatically." } } as never);
     render(<CollectionGate mdbase={entry} app={app}>{() => null}</CollectionGate>);
     await flush();
+    expect(container.textContent).toContain("Can't update automatically");
+    expect(container.textContent).toContain("Needs manual update");
+    expect(container.textContent).not.toContain("Setup needs your decision");
+    expect(container.textContent).not.toContain("Needs a decision");
     expect(container.textContent).toContain("The shared format for this app's notes was changed after this app set it up");
     expect(container.querySelector(".mdbase-collections-setup-target")?.textContent).toBe("_contracts/org.example.task/1.0.0.md");
     expect(button("Try again")).toBeTruthy();
+    expect(button("Keep my files and leave setup")).toBeTruthy();
     expect(button("Choose a different collection")).toBeTruthy();
   });
 

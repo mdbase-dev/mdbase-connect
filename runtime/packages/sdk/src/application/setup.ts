@@ -184,7 +184,9 @@ export function setupPlan(assessed: AppResourceAssessment, input: {
           message: seed && r.kind === "type" && !r.installed
             ? `The existing note type at "${r.target}" differs from the one this app needs. ${canAdopt
               ? "You can replace it with this app's version."
-              : "Change the existing type to support this app, or rename it and update the notes that use it. Then run setup again."}`
+              : "Existing notes use this type, so setup won't replace it automatically. Change the existing type to support this app, or rename it and update the notes that use it. Then run setup again."}`
+            : seed && r.kind === "type" && !canAdopt
+              ? `Your ${thing.bare} has changes that can't be updated automatically while existing notes use it. Update "${r.target}" to support this app (for example, in the app or editor that manages it), then try setup again.`
             : canAdopt && seed ? `Your ${thing.bare} has changes that can't be combined with the version this app needs. You can replace it with this app's version.`
             : canAdopt && r.installed ? `${The} was changed after this app set it up. You can replace it with this app's version.`
               : canAdopt ? `This collection already has a ${thing.bare} that differs from the one this app needs. You can replace it with this app's version.`

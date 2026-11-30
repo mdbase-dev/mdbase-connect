@@ -250,10 +250,11 @@ describe("scoped application configuration phase", () => {
       conflicts: [{ target: "_contracts/example.base/1.0.0.md", adoptable: { digest },
         message: "The shared format for this app's notes was changed after this app set it up. You can replace it with this app's version." }],
     });
-    // Core withholds the digest of a type records use: it is never offered.
+    // Core withholds the digest of a type records use: it is never offered, and guidance names why and what to update.
     const { currentDigest: _digest, ...inUse } = kept;
     expect(setupPlan(pack("upgrade", [inUse]), input)).toMatchObject({ canApply: false, adoptable: {}, refusal: { code: "setup_conflict",
-      message: expect.stringContaining("can't be set up automatically") } });
+      message: expect.stringContaining("can't be set up automatically") },
+      conflicts: [{ target: "_types/task.md", message: expect.stringContaining("while existing notes use it") }] });
     const existing = { ...kept, action: "conflict", installed: false };
     expect(setupPlan(pack("upgrade", [existing]), input)).toMatchObject({ canApply: false, adoptable: { "_types/task.md": digest },
       conflicts: [{ message: 'The existing note type at "_types/task.md" differs from the one this app needs. You can replace it with this app\'s version.' }] });
