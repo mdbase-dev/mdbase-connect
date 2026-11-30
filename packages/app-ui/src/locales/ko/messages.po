@@ -1037,6 +1037,11 @@ msgstr "매일 일기 쓰기"
 
 #: src/collections/copy.ts
 msgctxt "Collection access interface"
+msgid "Keep my files and leave setup"
+msgstr "내 파일을 유지하고 설정 종료"
+
+#: src/collections/copy.ts
+msgctxt "Collection access interface"
 msgid "Kept on your computers, not stored by mdbase"
 msgstr "컴퓨터에 보관되며 mdbase에는 저장되지 않습니다"
 

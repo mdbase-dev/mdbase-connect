@@ -27,6 +27,7 @@ pub use decisions::{
     reviewed_collection_setup_source_requirements, reviewed_resource_adoptions,
 };
 mod installer;
+mod predecessors;
 mod records;
 mod resources;
 pub use records::{SetupStarterAssessment, SetupStarterRecord, validate_setup_starter_records};
@@ -67,7 +68,7 @@ pub struct CollectionSetup {
 pub struct SetupFileAssessment {
     /// Exact current Ordinary holder.
     pub file: StoredFile,
-    /// promote or retain.
+    /// promote, retain, or backup before installing a historical schema successor.
     pub action: &'static str,
     /// Typed source admission diagnostic, never observed source/parser text.
     pub diagnostic: Option<String>,
@@ -551,6 +552,7 @@ fn promotions(
 }
 struct StagedProvisions<'a> {
     overlay: Overlay<'a>,
+    backup_files: Vec<StoredFile>,
     configuration: ConfigurationPlan,
     type_packs: Vec<Assessment>,
     operations: Vec<Op>,
@@ -591,6 +593,7 @@ fn stage_resource_provisions<'a>(
     let mut overlay = Overlay::new(state);
     let mut operations = Vec::new();
     let mut type_packs = Vec::new();
+    let mut backup_files = Vec::new();
     if configuration.applicable() {
         if let Some(doc) = &configuration.document {
             let r = ResourcePut {
@@ -613,7 +616,18 @@ fn stage_resource_provisions<'a>(
                     })
                     .map(|(target, digest)| (target.clone(), *digest)),
             );
-            let a = packs::assess_type_pack(&overlay, &pack.pack, &options).map_err(Box::new)?;
+            let mut a =
+                packs::assess_type_pack(&overlay, &pack.pack, &options).map_err(Box::new)?;
+            if replace_files {
+                predecessors::stage_schema_files(
+                    &mut overlay,
+                    pack,
+                    &mut a,
+                    adopt,
+                    &mut backup_files,
+                    &mut operations,
+                )?;
+            }
             if !a.applicable() {
                 type_packs.push(a);
                 continue;
@@ -630,6 +644,7 @@ fn stage_resource_provisions<'a>(
         && type_packs.iter().all(Assessment::applicable);
     Ok(StagedProvisions {
         overlay,
+        backup_files,
         configuration,
         type_packs,
         operations,
@@ -676,7 +691,13 @@ fn source_requirements(
         ProvisionLock::parse(&lock)?;
     }
     let files = if staged.applicable {
-        promotion_candidates(view, &staged.overlay)?
+        let mut files = promotion_candidates(view, &staged.overlay)?;
+        files.extend(staged.backup_files);
+        if files.len() > MAX_SETUP_FILES {
+            return Err(limit());
+        }
+        files.sort_by_key(|f| f.id);
+        files
     } else {
         Vec::new()
     };
@@ -710,19 +731,57 @@ fn assess_setup(
     let head = view.collection_revision();
     let StagedProvisions {
         mut overlay,
+        backup_files,
         configuration,
         type_packs,
         mut operations,
         applicable,
     } = stage_provisions(state, setup, clock, adopt)?;
     let provision_digest = setup.input_digest();
-    let (files, file_ops) = if applicable {
+    let (mut files, file_ops) = if applicable {
         promotions(view, &mut overlay, clock)?
     } else {
         (Vec::new(), Vec::new())
     };
     if applicable {
         operations.extend(file_ops);
+        if files.len() + backup_files.len() > MAX_SETUP_FILES {
+            return Err(limit());
+        }
+        let mut bytes: u64 = files
+            .iter()
+            .filter(|f| f.source_digest.is_some())
+            .map(|f| f.file.content.size())
+            .sum();
+        for file in backup_files {
+            bytes += file.content.size();
+            if bytes > MAX_SETUP_SOURCE_BYTES as u64 {
+                return Err(limit());
+            }
+            let SetupSourceObservation::Utf8(doc) =
+                view.source(&file, RECORD_SOURCE_CAP_BYTES as usize)?
+            else {
+                return Err(unavailable());
+            };
+            let digest = file.content.plain_hash();
+            if doc.len() as u64 != file.content.size()
+                || revision(&doc) != digest
+                || state.file(&file.id).as_ref() != Some(&file)
+            {
+                return Err(unavailable());
+            }
+            if let Some(op) =
+                packs::history::backup(&overlay, &file.path, digest, &doc).map_err(Box::new)?
+            {
+                operations.extend(stage_resources(&mut overlay, vec![op], false)?);
+            }
+            files.push(SetupFileAssessment {
+                file,
+                action: "backup",
+                diagnostic: None,
+                source_digest: Some(digest),
+            });
+        }
     }
     let prior_lock = state.resource(PROVISION_LOCK_PATH);
     let mut ledger = prior_lock

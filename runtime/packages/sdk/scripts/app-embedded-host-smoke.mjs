@@ -54,7 +54,7 @@ const host = `<!doctype html><meta charset="utf-8"><title>Embedding host</title>
       const mdbase = createMdbase({ ...declaration, storage: { applicationNamespace: namespace } }, options);
       const view = () => { const s = mdbase.getSnapshot(); return { status: s.status, problem: s.problem, selection: s.selection.problem, phase: s.phase.kind }; };
       const started = await mdbase.start().then(view, error => ({ error: error.reason ?? error.code ?? String(error) }));
-      const opened = embedded ? await mdbase.unsynced.open().then(view, error => ({ error: error.reason ?? error.code ?? String(error) })) : null;
+      const opened = embedded && started.status === "signed_out" ? await mdbase.unsynced.open().then(view, error => ({ error: error.reason ?? error.code ?? String(error) })) : null;
       return { href: location.href, secure: isSecureContext, started, opened, after: view(), factory };
     };
     parent.postMessage("engine-ready", "*");

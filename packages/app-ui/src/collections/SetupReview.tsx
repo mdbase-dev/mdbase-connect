@@ -182,6 +182,9 @@ export function SetupReview({ ui, layout = "panel" }: { readonly ui: CollectionU
       {adoptable && <ActionButton tone="secondary" inert={applying} onClick={() => replan({ ...request.options, adopt: plan.adoptable })}>
         {ui.say("setupUseAppVersion")}
       </ActionButton>}
+      {adoptable && <ActionButton tone="secondary" inert={applying} onClick={ui.actions.chooseAnother}>
+        {ui.copy.setupKeepFiles}
+      </ActionButton>}
       {stuck && <ActionButton tone="primary" inert={ui.busy !== null} progress={ui.busy === "assess" ? ui.copy.setupChecking : null} onClick={recheck}>
         {ui.copy.tryAgain}
       </ActionButton>}

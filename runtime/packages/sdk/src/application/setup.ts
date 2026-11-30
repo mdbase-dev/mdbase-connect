@@ -162,8 +162,8 @@ export function setupPlan(assessed: AppResourceAssessment, input: {
       case "adopt":
         if (replaced.has(r.target)) {
           addChange(`resource:adopt-replace:${thing.key}`, "adopt", r.target, n => n === 1
-            ? `Replace ${thing.the} with this app's version. Yours isn't kept.`
-            : `Replace ${n} ${thing.many} with this app's versions. Yours aren't kept.`, true);
+            ? `Replace ${thing.the} with this app's version.`
+            : `Replace ${n} ${thing.many} with this app's versions.`, true);
         } else {
           addChange(`resource:adopt-match:${thing.key}`, "adopt", r.target, n => n === 1
             ? `Use your existing ${thing.bare}, which already matches this app's.`

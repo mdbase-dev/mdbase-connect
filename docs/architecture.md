@@ -132,3 +132,11 @@ dependency direction, and quality gates are enforced by
 `pnpm check:architecture` (TypeScript/server boundaries) and
 `cargo xtask arch` (Rust crate boundaries and WASM portability). See
 [code-quality.md](code-quality.md) and [maintainability.md](maintainability.md).
+
+### TaskNotes setup from a plugin collection
+
+Core records the rc.20 schema revisions and the v5 plugin profile alongside the rc.23 destination revisions in `runtime/crates/core/src/packs/history.rs`. The stock seed uses the pack's published upgrade baselines. For the captured plugin seed, the rc.7 delta updates both bound task date fields and preserves field aliases, status and priority definitions, and note membership. A different revision needs explicit approval before the installer applies that delta. The setup review can also exit to collection selection with the files intact.
+
+An ordinary schema has no pack receipt. The full setup planner checks its canonical target, resource kind and content revision, then requests its authenticated source through the existing bounded capture. Apply verifies the bytes and commits the recovery copy, guarded file deletion, new schema and pack receipt in one mutation. A reviewed replacement of an unknown revision uses the same guards. Resource-only planning cannot perform this ordinary-file conversion.
+
+Recovery copies of the affected type and schemas live under `<types_folder>/setup-backups/<old SHA-256>/<original filename>.bak`. Each contains the complete original text. The extension keeps the copy out of type discovery. Setup reuses an identical copy and refuses an occupied backup path with different content. The existing setup receipts record digests and installation state.

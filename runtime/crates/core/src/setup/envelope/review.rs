@@ -85,10 +85,9 @@ pub fn collection_setup_review(
         .iter()
         .filter_map(|op| match op {
             Op::ResourcePut(r)
-                if !matches!(
-                    r.path.as_str(),
-                    "mdbase.yaml" | crate::types::LOCK_PATH | "mdbase.provisions.yaml"
-                ) =>
+                if type_packs
+                    .iter()
+                    .any(|a| a.resources.iter().any(|row| row.target == r.path)) =>
             {
                 Some(obj(vec![
                     ("path", Value::string(r.path.clone())),
@@ -142,6 +141,7 @@ mod tests {
             origin: None,
             reason: Some("kept".to_owned()),
             upgrade_baseline: None,
+            reviewed_merge: false,
             in_use,
         };
         assert!(row(&kept(false), true, None).get("currentDigest").is_some());
@@ -162,6 +162,7 @@ mod tests {
             origin: None,
             reason: Some("modified".to_owned()),
             upgrade_baseline: None,
+            reviewed_merge: false,
             in_use: false,
         };
         assert!(

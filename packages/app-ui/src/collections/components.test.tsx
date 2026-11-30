@@ -533,7 +533,7 @@ describe("setup review without a way forward", () => {
         message: "Your note type for this app has changes that can't be combined with the version this app needs. You can replace it with this app's version." }],
       refusal: { code: "setup_conflict", message } } as never).mockResolvedValueOnce({ ...base, status: "setup", canApply: true,
       summary: "This app will make 1 change to this collection.", staged: [{ path: "_types/task.md", document: "app's" }],
-      changes: [{ kind: "adopt", target: "_types/task.md", message: "Replace the note type for this app with this app's version. Yours isn't kept." }] } as never);
+      changes: [{ kind: "adopt", target: "_types/task.md", message: "Replace the note type for this app with this app's version." }] } as never);
     render(<CollectionGate mdbase={entry} app={app}>{() => null}</CollectionGate>);
     await flush();
     expect(container.textContent).toContain("can't be combined with the version this app needs");
@@ -543,8 +543,22 @@ describe("setup review without a way forward", () => {
     act(() => button("Use TaskNotes's version").click());
     await flush();
     expect(mdbase.setup.plan).toHaveBeenLastCalledWith(expect.objectContaining({ adopt: { "_types/task.md": live } }));
-    expect(container.textContent).toContain("Yours isn't kept.");
+    expect(container.textContent).toContain("Replace the note type");
     expect(button("Set up")).toBeTruthy();
+  });
+
+  it("keeps the files and exits setup without adopting or applying", async () => {
+    const { mdbase, entry } = fakeMdbase(needsSetup, { status: "setup_required", selectedCollectionId: A });
+    mdbase.setup.plan.mockResolvedValue({ ...base, status: "conflict", canApply: false, summary: "Review setup.",
+      conflicts: [{ target: "_types/task.md", message: "Review this type." }], adoptable: { "_types/task.md": "digest" },
+      refusal: { code: "setup_conflict", message: "Review setup." } } as never);
+    render(<CollectionGate mdbase={entry} app={app}>{() => null}</CollectionGate>);
+    await flush();
+    act(() => button("Keep my files and leave setup").click());
+    await flush();
+    expect(mdbase.chooseAnother).toHaveBeenCalledOnce();
+    expect(mdbase.setup.apply).not.toHaveBeenCalled();
+    expect(mdbase.setup.plan).toHaveBeenCalledTimes(1);
   });
 
   it("handles mixed adoptable and non-adoptable setup conflicts, showing each target path", async () => {
@@ -557,7 +571,7 @@ describe("setup review without a way forward", () => {
         { target: "_contracts/org.example.task/1.0.0.md", message: "The shared format for this app's notes was changed after this app set it up, so it can't be updated automatically." },
       ],
       refusal: { code: "setup_conflict", message } } as never).mockResolvedValueOnce({ ...base, status: "conflict", canApply: false, summary: message, adoptable: {},
-      changes: [{ kind: "adopt", target: "_types/task.md", message: "Replace the note type for this app with this app's version. Yours isn't kept." }],
+      changes: [{ kind: "adopt", target: "_types/task.md", message: "Replace the note type for this app with this app's version." }],
       conflicts: [
         { target: "_contracts/org.example.task/1.0.0.md", message: "The shared format for this app's notes was changed after this app set it up, so it can't be updated automatically." },
       ],

@@ -344,7 +344,7 @@ fn assess_with_usage(
         let replacing = adopted.contains_key(&row.target);
         if row.mode == Mode::Seed && (replacing || row.replaceable()) {
             row.in_use = in_use(&row.target)?;
-            if replacing && row.in_use {
+            if replacing && row.in_use && !row.reviewed_merge {
                 return Err(invalid());
             }
         }
