@@ -12,7 +12,6 @@ const SRC = new URL("../src/", import.meta.url).pathname;
  * remove it here. Adding a new unserved request fails this test. */
 const UNSERVED: Record<string, string> = {
   report_witnesses: "proposed; best effort, an unknown_method answer is ignored",
-  unsubscribe_presence: "served by runtimes that grant presence-v1; sent only after that grant",
   describe_typing: "not in the native frame dispatch",
   account_key_setup: "not in the native frame dispatch",
   account_key_status: "not in the native frame dispatch",
