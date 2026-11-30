@@ -33,7 +33,7 @@ function leader(approval:{openPortal?:()=>AppWebSignInPortal;startCollectionCons
   const view=():AppInstallationSignInView=>({requestId:"44444444-4444-4444-8444-444444444444",installationId:installation,deviceId:"55555555-5555-4555-8555-555555555555",appId,kind:"app-runtime",
     verificationUri:`${cpOrigin}/pair/44444444-4444-4444-8444-444444444444`,state,accountId:state==="pending"?null:account,accountEmail:state==="pending"?null:"person@example.test",
     collectionSelection:state==="paired"?{requestId:"44444444-4444-4444-8444-444444444444",selectedCollectionId:X,createdCollectionIds:[]}:null,collectionIds:state==="paired"?[X,Y]:[],createCollections:false,requestedCreateCollections:false});
-  const flow={view,isCurrent:()=>true,collectionConsentView:()=>null,
+  const flow={view,isCurrent:()=>true,collectionConsentView:()=>null,replacementPending:()=>false,scopedInstallationReferences:()=>[],
     listApprovedCollections:vi.fn(async()=>[{collectionId:X,displayName:"Notes",role:"owner" as const},{collectionId:Y,displayName:"Work",role:"owner" as const}]),
     confirmedSelection:()=>({accountId:account,installationId:installation}),close:vi.fn(async()=>{}),
     signOutInstallation:vi.fn(async()=>{state="pending";return "revoked" as const;}),hasWebPushChannel:()=>false,

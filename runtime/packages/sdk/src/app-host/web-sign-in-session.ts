@@ -3,7 +3,7 @@
  * Collection adapters run in the trusted owner Worker, never in a redirect. */
 import type { AppNativeAuthorizationPort, AppNativeAuthorizationContext, AppNativePreparation } from "./native-sign-in.js";
 import { appServerOutcome, isAppServerProblem, sanitizeAppServerProblem, MIN_SERVER_RETRY_MS, MAX_SERVER_RETRY_MS, type AppServerProblem } from "./cp-problem.js";
-import { AppProtectedInstallationSignIn, replaceRefusedAppInstallation, AppInstallationSignInError, type AppInstallationSignInOptions, type AppInstallationSignInView, type AppInstallationCollection, type AppFileAction, type AppInstallationFileAccessRequest, type AppInstallationFileAccessOutcome } from "./installation-sign-in.js";
+import { AppProtectedInstallationSignIn, installationRecovery, replaceRefusedAppInstallation, AppInstallationSignInError, type AppInstallationSignInOptions, type AppInstallationSignInView, type AppInstallationCollection, type AppFileAction, type AppInstallationFileAccessRequest, type AppInstallationFileAccessOutcome, type ScopedInstallationPaired, type ScopedInstallationReference } from "./installation-sign-in.js";
 import { AppWebCloudCopyHost } from "./cloud-copy-host.js";
 import { AppCollectionDeleteError, collectionDeleteError } from "./collection-delete.js";
 import { webSignInProblem, type AppWebSignInProblemDetail } from "./web-sign-in-problem.js";
@@ -213,9 +213,23 @@ type ReceiptRead = Readonly<{
   acknowledged: boolean;
 }>;
 
-export let authorizeAppWebInstallation: <Connection>(session: AppWebSignInSession<Connection>, options: {readonly collectionHint?: string | null}, recoverScope: boolean) => Promise<AppWebSignInSnapshot>;
+interface ScopedReplacement {
+  childPaired: ScopedInstallationPaired;
+  stopChildren(): Promise<void>;
+}
+export let authorizeAppWebInstallation: <Connection>(session: AppWebSignInSession<Connection>, options: {readonly collectionHint?: string | null}, recoverScope: boolean, scoped: ScopedReplacement) => Promise<AppWebSignInSnapshot>;
+export let webSignInRecovery: {
+  references<Connection>(session: AppWebSignInSession<Connection>): readonly ScopedInstallationReference[];
+  paired<Connection>(session: AppWebSignInSession<Connection>, accountId: string): boolean;
+};
 export class AppWebSignInSession<Connection> {
-  static { authorizeAppWebInstallation = (session, options, recoverScope) => session.authorizeInstallation(options, recoverScope); }
+  static {
+    authorizeAppWebInstallation = (session, options, recoverScope, scoped) => session.authorizeInstallation(options, recoverScope, scoped);
+    webSignInRecovery = {
+      references: session => session.flow ? installationRecovery.references(session.flow) : [],
+      paired: (session, accountId) => session.scopedInstallationPaired(accountId),
+    };
+  }
   private readonly lifetime = new AbortController();
   // Origin store closes only AFTER native shutdown, not on the host abort.
   // Replaced by signOut, so Sign in works again in the same session.
@@ -409,7 +423,10 @@ export class AppWebSignInSession<Connection> {
       // Local ledger only: the pairing request is created by the sign-in
       // gesture (authorize), never by a page load.
       const view = this.flow.view();
-      if (view.state === "paired") {
+      if (installationRecovery.replacementPending(this.flow)) {
+        for (const id of view.collectionIds) this.removedScopes.add(id);
+        this.publish({status: "blocked", problem: "installation_removed", collections: Object.freeze([])});
+      } else if (view.state === "paired") {
         // Restored scoped actors load only their OWN protected metadata here.
         // Their ordinary native receipt/ACK/custody opens when selected; never
         // initialize one native engine per restored recovery reference.
@@ -442,13 +459,13 @@ export class AppWebSignInSession<Connection> {
   authorize(options: {readonly collectionHint?: string | null} = {}): Promise<AppWebSignInSnapshot> {
     return this.authorizeInstallation(options, false);
   }
-  private authorizeInstallation(options: {readonly collectionHint?: string | null}, recoverScope: boolean): Promise<AppWebSignInSnapshot> {
+  private authorizeInstallation(options: {readonly collectionHint?: string | null}, recoverScope: boolean, scoped?: ScopedReplacement): Promise<AppWebSignInSnapshot> {
     this.check();
     if (this.authorizationRateLimit && Date.now() < this.authorizationRetryAt) return Promise.reject(this.authorizationRateLimit);
     const poll = this.pending !== null && this.pending === this.polling ? this.pending : null;
     if (!this.flow || (this.pending && !poll)) return Promise.reject(failure("busy"));
     const portal = this.options.openPortal();
-    if (!poll) return this.beginAuthorization(portal, options, recoverScope);
+    if (!poll) return this.beginAuthorization(portal, options, recoverScope, scoped);
     // A background approval poll holds the session: let it settle, then use
     // this gesture's window. Only a session still waiting for approval restarts.
     return poll.catch(() => {}).then(() => {
@@ -456,17 +473,17 @@ export class AppWebSignInSession<Connection> {
       if (this.pending) { portal.close(); throw failure("busy"); }
       const status = this.base.status;
       if (status !== "authorizing" && status !== "signed_out") { portal.close(); return this.getSnapshot(); }
-      return this.beginAuthorization(portal, options, recoverScope);
+      return this.beginAuthorization(portal, options, recoverScope, scoped);
     });
   }
-  private beginAuthorization(portal: AppWebSignInPortal, options: {readonly collectionHint?: string | null}, recoverScope: boolean): Promise<AppWebSignInSnapshot> {
+  private beginAuthorization(portal: AppWebSignInPortal, options: {readonly collectionHint?: string | null}, recoverScope: boolean, scoped?: ScopedReplacement): Promise<AppWebSignInSnapshot> {
     const hint = {collectionHint: options.collectionHint ?? null};
     this.restoredPending = false;
     this.authorizationStartedAt = performance.now();
     this.publish({timing: Object.freeze({firstScreenMs: null, readyMs: null}), approval: null});
     return this.operation(async () => {
       try {
-        if (this.base.problem === "installation_removed") await this.replaceRemovedInstallation();
+        if (this.base.problem === "installation_removed" || installationRecovery.replacementPending(this.flow!)) await this.replaceRemovedInstallation(scoped);
         let verificationUri: string | null = null;
         if (this.flow!.view().state === "paired") {
           await this.openDevice(); this.check();
@@ -478,7 +495,7 @@ export class AppWebSignInSession<Connection> {
           } catch (error) {
             if (!await this.handleRemovedInstallation(error)) throw error;
             if (recoverScope) { portal.close(); return this.getSnapshot(); }
-            await this.replaceRemovedInstallation();
+            await this.replaceRemovedInstallation(scoped);
           }
         }
         if (verificationUri === null) {
@@ -823,20 +840,21 @@ export class AppWebSignInSession<Connection> {
     await this.closeSlots(); this.check(); this.changed();
     return true;
   }
-  private async replaceRemovedInstallation(): Promise<void> {
+  private async replaceRemovedInstallation(scoped?: ScopedReplacement): Promise<void> {
     const flow = this.flow!;
     try {
       await replaceRefusedAppInstallation(flow, async () => {
+        await scoped?.stopChildren();
         await this.closeSlots(); this.check();
-        await this.installationLease?.release();
-        this.installationLease = null; this.installation = null; this.check();
-      });
+      }, scoped?.childPaired);
     }
     catch (error) {
       if (!flow.isCurrent()) this.flow = null;
       throw error;
     }
     this.check();
+    await this.installationLease?.release();
+    this.installationLease = null; this.installation = null; this.check();
     this.attested = false; this.acknowledged = false; this.freshApproval = false;
     this.fileAccess = null; this.forgotten.clear(); this.removedScopes.clear();
     this.publish({status: "signed_out", problem: null, fileAccess: undefined});
@@ -1169,9 +1187,15 @@ export class AppWebSignInSession<Connection> {
   /** SDK composition metadata only. Protected references never loan the
    * original credential/keys or carry consent into a fresh installation. */
   scopeRecoveryContext(): Readonly<{accountId: string; accountLabel: string | null; references: Readonly<Record<string, string | null>>}> | null {
-    if (!this.flow || !this.installation || this.flow.view().state !== "paired") return null;
+    if (!this.flow || !this.installation || installationRecovery.replacementPending(this.flow)) return null;
     const view = this.flow.view();
+    if (view.state !== "paired") return null;
     return Object.freeze({accountId: this.installation.scope.account, accountLabel: view.accountEmail ?? (view.accountLogin ? `@${view.accountLogin}` : null), references: this.flow.collectionRecoveries()});
+  }
+  private scopedInstallationPaired(accountId: string): boolean {
+    if (this.pending || !this.flow || installationRecovery.replacementPending(this.flow)) return false;
+    const view = this.flow.view();
+    return view.state === "paired" && view.accountId === accountId;
   }
   /** Explicit recovery gesture, after terminal access removal. Stop/fence and
    * erase ONLY the old collection scope before allocating its fresh local slot.
@@ -1180,7 +1204,12 @@ export class AppWebSignInSession<Connection> {
     this.check();
     if (this.pending) return this.pending.catch(() => {}).then(() => this.prepareScopedRecovery(collectionId, expectedReplacement));
     return this.operation(async () => {
-      if (!this.flow || !this.installation || this.consentPending || this.flow.view().state !== "paired" || !this.flow.view().collectionIds.includes(collectionId)) throw failure("binding");
+      if (!this.flow || !this.installation || this.consentPending || this.flow.view().state !== "paired" || installationRecovery.replacementPending(this.flow)) throw failure("binding");
+      if (expectedReplacement !== undefined) {
+        const reference = await installationRecovery.replaceRetained(this.flow, this.installation, collectionId, expectedReplacement); this.check();
+        if (reference !== null) return Object.freeze({accountId: this.installation.scope.account, reference});
+      }
+      if (!this.flow.view().collectionIds.includes(collectionId)) throw failure("binding");
       const refs = this.flow.collectionRecoveries(), slot = this.slots.get(collectionId);
       if (expectedReplacement === undefined && !Object.hasOwn(refs, collectionId) && !this.scopeWasRemoved(collectionId)) throw failure("binding");
       if (slot) {await this.closeSlot(slot); this.check(); this.deleteSlot(slot);}

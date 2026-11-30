@@ -400,6 +400,7 @@ describe("owned cloud-copy outcome composition (IDB/native/CP stand-ins, actual 
         const c = await collectionFixture("join"); await c.host.close();
         const requestId = "77777777-7777-4777-8777-777777777777";
         const flow = {
+            replacementPending: () => false,
             view: () => ({state: "paired", requestId, collectionSelection: null, collectionIds: [c.options.scope.collection]}),
             start: vi.fn(async () => ({state: "paired"})),
             confirmedSelection: () => ({accountId: c.options.scope.account, installationId: c.options.scope.installation}),

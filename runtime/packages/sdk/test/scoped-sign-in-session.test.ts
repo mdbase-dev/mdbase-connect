@@ -86,6 +86,7 @@ async function fixture(device:string|null=null, rootCollections=[sibling]) {
       const ids=isRoot?rootCollections:[target];
       return respond({collections:ids.map(id=>({collection_id:id,display_name:id===target?"Target":"Sibling",role:"owner"}))});
     }
+    if(path==="/v1/next/installation" && init?.method==="DELETE") return respond({ok:true,revoked:true,collections:1,fence:"closed"});
     const id=path.split("/")[3]!,consent=consents.get(id);
     if(consent){
       const {request:r,owner}=consent,base={request_id:id,account_id:owner.account,connector_id:owner.connector,device_id:r.device_id,installation_id:r.installation_id,kind:"app-runtime",challenge:"cd".repeat(32),approval_mode:"password-ak1",app_id:appId,app_origin:origin,expires_at:Date.now()+600000,account_email:"a@example.test",account_selection_confirmed:true,...(r.recovery_collection_id?{recovery_collection_id:r.recovery_collection_id}:{})};
@@ -96,7 +97,7 @@ async function fixture(device:string|null=null, rootCollections=[sibling]) {
     const row=rows.get(id)!;
     if(path.endsWith("/attest")){row.proof=body;trace.push(`attest:${row.account}`);return respond({ok:true});}
     if(!row.account)return respond({status:"pending"},202);
-    const selected={request_id:id,account_id:row.account,connector_id:row.connector,device_id:row.request.device_id,installation_id:row.request.installation_id,kind:"app-runtime",challenge:"ab".repeat(32),approval_mode:"password-ak1",app_id:appId,app_origin:origin,expires_at:Date.now()+600000,account_email:row.account===A?"a@example.test":"b@example.test",account_selection_confirmed:true,recovery_collection_id:target};
+    const selected={request_id:id,account_id:row.account,connector_id:row.connector,device_id:row.request.device_id,installation_id:row.request.installation_id,kind:"app-runtime",challenge:"ab".repeat(32),approval_mode:"password-ak1",app_id:appId,app_origin:origin,expires_at:Date.now()+600000,account_email:row.account===A?"a@example.test":"b@example.test",account_selection_confirmed:true,...(row.request.recovery_collection_id?{recovery_collection_id:row.request.recovery_collection_id}:{})};
     if(!row.proof)return respond({status:"account_selected",...selected},202);
     // A recovery that asked for device access is approved as that one device scope, as Connect does.
     const scope=row.request.requested_private_device?{collection_ids:[],create_collections:false,private_device_collection_ids:[target]}:{collection_ids:[target],create_collections:false,selected_collection_id:target,created_collection_ids:[]};
@@ -117,9 +118,10 @@ async function fixture(device:string|null=null, rootCollections=[sibling]) {
     return {attestInstallation:()=>flow.attest({runtime,custody,persistence,installation:p.installation}),completeInstallationSignIn:()=>flow.acknowledge({runtime,custody,persistence,installation:p.installation}),close:async()=>{trace.push(`host-close:${view.installationId}`);}} as unknown as AppWebCloudCopyHost;
   });
   const erase=vi.spyOn(erasure,"eraseAppInstallationData").mockImplementation(async p=>{
-    trace.push(`erase:${p.owner}`);expect(p.isolated).toBe(true);
+    trace.push(`erase:${p.owner}`);expect(p.isolated === true).toBe(p.owner !== rootOwner);
     if(eraseFailure)return {ledger:false,complete:false};ledgers.delete(p.owner!);return {ledger:true,complete:!partialErase};
   });
+  vi.spyOn(erasure,"eraseInstallationStores").mockResolvedValue(true);
   vi.spyOn(erasure,"eraseAppCollectionAccess").mockResolvedValue(true);
   const openCollection=vi.fn(async (p:Parameters<AppWebSignInSessionOptions<{id:string;isCurrent():boolean}>["openCollection"]>[0])=>({state:"ready" as const,connection:{id:p.scope.collection,isCurrent:()=>!p.signal.aborted},close:async()=>{}}));
   const sessionOptions:AppWebSignInSessionOptions<{id:string;isCurrent():boolean}>={appId,appName:"Scoped notes",origin,cpOrigin,environment:"production",release,owner:rootOwner,signal:parent.signal,fetch:fetcher,locks:locks.port,autoSelect:"never",loadRuntime:async()=>new Uint8Array([1]),openPortal,openCollection,...(device?{freshRequestedPrivateDevice:true}:{})};
@@ -128,6 +130,50 @@ async function fixture(device:string|null=null, rootCollections=[sibling]) {
   return {session,parent,read,ledgers,root,rows,starts,requests,trace,windows,hostOpen,erase,openCollection,fetcher,guardHeld,locks,options:sessionOptions,setAccount:(value:string)=>{portalAccount=value;},setFailure:(value:typeof failure)=>{failure=value;},setRootRefusal:(status:number,code:string)=>{rootRefusal={status,code};},failErase:()=>{eraseFailure=true;},failPartialErase:()=>{partialErase=true;}};
 }
 describe("composed scoped browser recovery",()=>{
+  it.each(["same account", "different account", "pending child"] as const)("handles root recovery with %s", async scenario => {
+    const f = await fixture();
+    let session = f.session;
+    try {
+      f.setAccount(A);
+      await session.authorize({collectionHint: target});
+      const completed = scenario !== "pending child";
+      if (completed) await vi.advanceTimersByTimeAsync(1000);
+      const owner = `${rootOwner}:scope:${f.read().collectionRecoveries[target]}`;
+      expect(!!f.read(owner).token).toBe(completed);
+      await session.close();
+      session = new AppScopedSignInSession(f.options);
+      await session.start();
+      f.setRootRefusal(401, "invalid_connector");
+      await session.refreshCollectionList();
+      if (!completed) {
+        await expect(session.authorize()).rejects.toMatchObject({reason: "recovery_required"});
+        expect(f.read().installationId).toBe(f.root.installationId);
+        expect(f.starts).toHaveLength(1);
+        return;
+      }
+      await session.openCollection(target);
+      const priorConnection = session.connection(target);
+      expect(priorConnection?.isCurrent()).toBe(true);
+      const rootAccount = scenario === "same account" ? A : B;
+      f.setAccount(rootAccount);
+      await session.authorize();
+      expect(priorConnection?.isCurrent()).toBe(false);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(f.read().installationId).not.toBe(f.root.installationId);
+      expect(f.read().token).toMatch(/^idev_/);
+      const childInstallationId = f.read(owner).installationId;
+      await session.close();
+      session = new AppScopedSignInSession(f.options);
+      await session.start();
+      await session.openCollection(target);
+      expect(session.viewFor(target).signIn).toMatchObject({accountId: rootAccount,
+        installationId: rootAccount === A ? childInstallationId : f.read().installationId});
+      expect(session.connection(target)?.isCurrent()).toBe(true);
+      expect((await session.signOut()).signOutResult?.local).toBe("erased");
+      expect(f.ledgers.has(owner)).toBe(false);
+    } finally { await session.close(); }
+  });
+
   it.each(["listing", "consent"] as const)("recovers an approved collection after the root installation is refused during %s", async source => {
     const f = await fixture(null, [target, sibling]);
     try {
