@@ -25,7 +25,7 @@ import type { FileAction } from "../files.js";
 import { mobileGrantReturnUrl } from "../application/return-url.js";
 import { urlOrigin } from "../app-host/app-origin.js";
 import { selectAppEnvironment } from "../app-host/app-environment.js";
-import type { AppInstallationCollection } from "../app-host/installation-sign-in.js";
+import type { AppInstallationCollection, AppInstallationTimerChannel } from "../app-host/installation-sign-in.js";
 import { applicationDeclaration, type MdbaseApplicationDeclaration } from "../application/declaration.js";
 import { applicationStorageNamespace, applicationStorageOwner } from "../application/storage-scope.js";
 import { compileApplicationManifest } from "../application/manifest.js";
@@ -46,6 +46,9 @@ import type { Connector } from "../transport/port.js";
 import { registerNextRelayFence } from "../transport/read-fence-policy.js";
 import { relayPipeCarrier } from "../transport/relay-pipe.js";
 import { MdbasePeopleClient } from "../people.js";
+import { TimersApi } from "../timers.js";
+import { appTimerPortClient, attachAppTimerReceiver } from "../app-host/timer-port.js";
+import type { AppReplicaScope } from "../app-host/owner.js";
 import type { MdbaseClient } from "../client.js";
 import { appGrantPeopleAuthority } from "./people.js";
 import { privateCollectionSetup, type MdbasePrivateSetup } from "./setup.js";
@@ -585,9 +588,11 @@ export class MdbaseAppGrants {
     await this.withLock(id, "commit", async () => {
       const store = await this.store();
       if (epoch !== this.epoch) throw grantChanged();
-      if (from.previous && !sameRevision(from.previous, await store.getGrant(id))) throw grantChanged();
+      const stored = await store.getGrant(id);
+      if (from.previous && !sameRevision(from.previous, stored)) throw grantChanged();
       from.check?.();
-      await store.putGrant(next);
+      // A refresh keeps the grant's push channel; a new consent starts without one.
+      await store.putGrant(from.previous && stored?.timerChannel ? { ...next, timerChannel: stored.timerChannel } : next);
       const written = await store.getGrant(id);
       if (!written || !equalBytes(next.noisePublicKey, written.noisePublicKey) || !equalBytes(next.refresh, written.refresh)) throw grantChanged();
       // Commit and cache publication share the writer lock. The cache's original
@@ -916,6 +921,39 @@ export class MdbaseAppGrants {
       accessToken: (c, force) => this.accessToken(c, force),
       holds: (c) => !this.forgotten.has(c),
     }));
+  }
+
+  /**
+   * Opaque timers for a Private collection, over `client` (opened with
+   * `connector(collection)`) and this grant's access token: the same `TimersApi`
+   * as a cloud copy's. Connect accepts them once a computer has reported
+   * approving the grant with `background.schedule` (policy.md §5.1). The push
+   * channel's registration is kept with the stored grant.
+   */
+  async timers(client: Pick<MdbaseClient, "collection" | "currentSession">, options: {
+    readonly scope: Readonly<AppReplicaScope>; readonly generation: string; readonly criteria: readonly string[];
+    readonly signal: AbortSignal; isCurrent(): boolean;
+  }): Promise<TimersApi> {
+    const session = client.currentSession(), original = session && originalAppGrant(session);
+    if (!original || original.collection !== client.collection || options.scope.collection !== client.collection) throw grantChanged();
+    let channel = (await this.assertCurrent(original)).timerChannel ?? null;
+    const journal = {
+      read: () => channel,
+      write: (value: AppInstallationTimerChannel | null) => this.withLock(original.collection, "commit", async () => {
+        const store = await this.store(), current = await this.assertCurrent(original);
+        const { timerChannel: _previous, ...rest } = current;
+        await store.putGrant(value === null ? rest : { ...rest, timerChannel: value });
+        channel = value;
+      }),
+    };
+    const port = new MessageChannel();
+    attachAppTimerReceiver(port.port1, {
+      scope: options.scope, generation: options.generation, grantId: original.collection, route: "grant", cpOrigin: this.cpOrigin,
+      signal: options.signal, isCurrent: () => options.isCurrent(), fetch: this.fetcher, journal,
+      bearer: async () => { await this.assertCurrent(original); return this.accessToken(original.collection); },
+    });
+    return new TimersApi(appTimerPortClient(port.port2, { scope: options.scope, generation: options.generation },
+      { signal: options.signal, onClose: () => {} }), { criteria: options.criteria });
   }
 
   /**

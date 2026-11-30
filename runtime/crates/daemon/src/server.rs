@@ -141,6 +141,9 @@ pub struct Daemon {
     confirmer: std::sync::RwLock<Arc<dyn crate::confirm::Confirmer>>,
     /// Grants with an automatic sealed-scope publication task in flight.
     grant_publications: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    /// Private grant approvals (grant, log position) reported to the control
+    /// plane, or being reported, while the daemon runs.
+    grant_reports: std::sync::Mutex<std::collections::BTreeSet<(String, u64)>>,
     /// Weak self for automatic publication retries from `&self` feed handling.
     self_weak: std::sync::OnceLock<std::sync::Weak<Daemon>>,
     /// The localhost link for the Obsidian runtime.

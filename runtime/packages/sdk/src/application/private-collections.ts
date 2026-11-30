@@ -29,9 +29,11 @@ import type { MdbaseSetupPlan, MdbaseSetupPlanOptions } from "./setup.js";
 import { bindApplicationFileAccess, type FileAccessDeclaration } from "./file-access.js";
 import { performanceMark } from "../performance-mark.js";
 import { fieldOf } from "../plain.js";
+import { declaredTimerCriteria } from "./timer-criteria.js";
+import type { ApplicationNotifications } from "@mdbase-dev/connect-protocol";
 
 /** The grant operations this controller uses (a fake in tests). */
-export type ApplicationPrivateGrants = Pick<MdbaseAppGrants, "collections" | "availability" | "waitForAvailable" | "connector" | "people" | "setup" | "forget" | "forgetAllGrants" | "authorize"> & Partial<Pick<MdbaseAppGrants,"prepareAuthorization" | "verifiedStoredNativeGrant">>;
+export type ApplicationPrivateGrants = Pick<MdbaseAppGrants, "collections" | "availability" | "waitForAvailable" | "connector" | "people" | "setup" | "forget" | "forgetAllGrants" | "authorize"> & Partial<Pick<MdbaseAppGrants,"prepareAuthorization" | "verifiedStoredNativeGrant" | "timers">>;
 
 export interface ApplicationPrivateCollectionsOptions {
   readonly declaration: MdbaseApplicationDeclaration;
@@ -312,11 +314,17 @@ export class ApplicationPrivateCollections {
       open.setup = grants.setup(client);
       bindApplicationFileAccess(client.files, this.options.fileAccess,
         () => this.list.find(c => c.collectionId === collectionId)?.fileActions ?? []);
+      const connectionScope = Object.freeze({ account: scope.account, installation: scope.installation, collection: collectionId });
+      const generation = crypto.randomUUID(), isCurrent = () => this.open === open && !signal.aborted && !this.closed;
+      // Reminders use the grant's own timers: opaque, scheduled by Connect once
+      // a computer reports approving the grant (policy.md §5.1).
+      const criteria = declaredTimerCriteria((this.options.declaration.manifest as { notifications?: ApplicationNotifications } | undefined)?.notifications);
+      const timers = criteria.length && grants.timers ? await grants.timers(client, { scope: connectionScope, generation, criteria, signal, isCurrent }) : undefined;
+      if (this.open !== open || signal.aborted) return;
       open.connection = Object.freeze({
         id: collectionId, displayName: this.list.find(c => c.collectionId === collectionId)?.displayName ?? "Collection",
-        scope: Object.freeze({ account: scope.account, installation: scope.installation, collection: collectionId }),
-        generation: crypto.randomUUID(), records: client, files: client.files, people: grants.people(collectionId, client),
-        isCurrent: () => this.open === open && !signal.aborted && !this.closed,
+        scope: connectionScope, generation, records: client, files: client.files, people: grants.people(collectionId, client),
+        ...(timers ? { timers } : {}), isCurrent,
       });
       performanceMark("mdbase:open:stage:checking_setup");
       await this.assessOpen(open);

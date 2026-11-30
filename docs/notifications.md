@@ -399,10 +399,15 @@ same for local, synced and end-to-end collections.
     Connect metric") counts those deletions.
   - **Alert.** `timer_event_consumer_lag` is logged when a consumer's oldest
     unhandled event is over an hour old. Alert on it.
-- **Fail-closed grants.** Timer calls, channel registration, event consumption
-  and push and webhook delivery all use one grant resolver. Until the
-  mdbase-next resolver checks device approval, it treats every grant on a
-  `sync = private` collection as unusable.
+- **Device-approved grants.** Timer calls, channel registration, event
+  consumption and push and webhook delivery all use one grant resolver. A grant
+  on a Private (`e2e`) collection is usable only after a computer serving the
+  collection reports its sealed approval (`POST /v1/next/grants/:grant/approval`,
+  [next-grant-policy.md](next-grant-policy.md)), and only for the operations
+  that approval kept: without `background.schedule` it can list timers but not
+  schedule them. The daemon reports each approval it applies, including ones
+  already in the log when it starts. Until a report arrives the grant is
+  unusable (`403`, reason `grant_not_usable` for channels).
 - **Cutover.** `pnpm --filter @mdbase/connect-server next:timers copy-hosted
   <collection>` copies a hosted collection's active timers. It reads
   `MDBASE_NEXT_PROVIDER_DATABASE_URL`.
