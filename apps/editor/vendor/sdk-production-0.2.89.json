@@ -1,20 +1,20 @@
 {
   "schema": "tnapp/production-sdk-original/1",
-  "artifact": "sdk-b8b8b45a-production-0.2.85.tgz",
-  "version": "0.2.85",
-  "sourceCommit": "b8b8b45a7aa3c00ce7f95ca1a6e475cd37f548a6",
+  "artifact": "sdk-f17f2bbe-production-0.2.89.tgz",
+  "version": "0.2.89",
+  "sourceCommit": "f17f2bbeca3efe711a57de684fe6bf1e8e59a3b9",
   "environment": "production",
   "bytes": 5045733,
-  "sha256": "020605c95485678513d2f2e2394bb616d477096194f76cb3d7e5205b3b12d90f",
-  "sri": "sha512-qv6Oc1tMSNBoegQDc36luM45Cd1qmNKI+ksiiY4s3gi0Gr4A7zWbXa23hXWPg1bdTblBw4Sqf0wqzLRBxq+wKA==",
+  "sha256": "f2ec310f347a049b05a45b0ea1cbaad2df8d438d1d55ec5cdcaf4d075ecb7f33",
+  "sri": "sha512-A1kBUKpQuxp3giWjpTACQjjRDOIf61xK0Zxq0kc/cI59BUDARXaMk7OLiqEoKxCQvdniMUD0uS0DLtICzFdMBw==",
   "publication": {
     "repository": "mdbase-dev/mdbase-connect",
     "workflow": ".github/workflows/publish-sdk-npm.yml",
-    "ref": "refs/tags/v0.2.85",
-    "npm": "@mdbase-dev/sdk@0.2.85",
-    "integrity": "sha512-qv6Oc1tMSNBoegQDc36luM45Cd1qmNKI+ksiiY4s3gi0Gr4A7zWbXa23hXWPg1bdTblBw4Sqf0wqzLRBxq+wKA==",
-    "tarball": "https://registry.npmjs.org/@mdbase-dev/sdk/-/sdk-0.2.85.tgz",
-    "attestations": "https://registry.npmjs.org/-/npm/v1/attestations/@mdbase-dev%2fsdk@0.2.85"
+    "ref": "refs/tags/v0.2.89",
+    "npm": "@mdbase-dev/sdk@0.2.89",
+    "integrity": "sha512-A1kBUKpQuxp3giWjpTACQjjRDOIf61xK0Zxq0kc/cI59BUDARXaMk7OLiqEoKxCQvdniMUD0uS0DLtICzFdMBw==",
+    "tarball": "https://registry.npmjs.org/@mdbase-dev/sdk/-/sdk-0.2.89.tgz",
+    "attestations": "https://registry.npmjs.org/-/npm/v1/attestations/@mdbase-dev%2fsdk@0.2.89"
   },
   "trust": {
     "package": "@mdbase-dev/sdk",
@@ -43,6 +43,6 @@
       "sha256": "081b6408f029ab88df8f53b4d723242b84ed4cec463fdb00ec23593463e95a14"
     }
   ],
-  "artifactFacts": "sdk-b8b8b45a-production-0.2.85.facts.json",
-  "artifactFactsSha256": "f5a8741a01889d698ee45a16d2d3081d143a229b02fca8be53deb35693777ad9"
+  "artifactFacts": "sdk-f17f2bbe-production-0.2.89.facts.json",
+  "artifactFactsSha256": "44c6118f612cd8f0d15e2ec1a7a002af1ea286f59f0040b310a8063f26efe9fd"
 }

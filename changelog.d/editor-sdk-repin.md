@@ -1,3 +1,3 @@
 ## Changed
 
-- Pin the Editor, the shared app UI's development SDK and the MCP service to the original production SDK 0.2.85 from b8b8b45a7aa3c00ce7f95ca1a6e475cd37f548a6, and the Editor to its byte-identical bundled protocol.
+- Pin the Editor, the shared app UI's development SDK and the MCP service to the original production SDK 0.2.89 from f17f2bbeca3efe711a57de684fe6bf1e8e59a3b9, and the Editor to its byte-identical bundled protocol.
