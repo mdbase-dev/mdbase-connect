@@ -5649,6 +5649,9 @@ Resyncing@wire.ts
   phase: ResyncPhase
   positions: number
 
+RetainedCollectionRecoveries@app-host/installation-sign-in.ts
+  = { [x: string]: Record<string, string>; }
+
 RuntimeInfo@runtime/wasm.ts
   abiMajor: number
   runtimeVersion: string
@@ -5780,10 +5783,12 @@ State@app-host/installation-sign-in.ts
   proof: Proof | null
   recoveryFor?: { accountId: string; collectionId: string; } | undefined
   renewal: { requestId: string; secret: string; } | null
+  replacementPending?: true | undefined
   requestedCreateCollections: boolean
   requestedPrivateDevice?: true | undefined
   requestId: string
   requestSent?: string | undefined
+  retainedCollectionRecoveries?: RetainedCollectionRecoveries | undefined
   secret: string
   selection: Selection | null
   timerChannel?: AppInstallationTimerChannel | undefined

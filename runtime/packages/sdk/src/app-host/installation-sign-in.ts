@@ -14,6 +14,7 @@ import type { AppCloudCopyHostSession } from "./cloud-copy-host.js";
 import type { AppDeviceCustodyPersistence } from "./device-registration.js";
 import type { AppDeviceKeyCustodyPin } from "./device-key-custody.js";
 import { appServerOutcome, appServerProblem, type AppServerOutcome, type AppServerProblem } from "./cp-problem.js";
+import { eraseInstallationStores } from "./sign-out-erase.js";
 import type { AppNoiseCustodyResult, AppWasmRuntime, AppDeviceRegistrationReceipt } from "./wasm-runtime.js";
 export class AppInstallationSignInError extends Error {
   constructor(readonly reason: "binding" | "fenced" | "busy" | "open_in_another_tab" | "account_confirmation_required" | "recovery_account_mismatch" | "outcome_unknown" | "unavailable" | "response" | "refused" | "expired" | "recovery_required" | AppServerOutcome, readonly server?: AppServerProblem) {
@@ -153,6 +154,15 @@ function collectionListing(value: unknown): readonly AppInstallationCollection[]
   }));
 }
 
+export interface ScopedInstallationReference {
+  readonly accountId: string;
+  readonly collectionId: string;
+  readonly reference: string;
+}
+type RetainedCollectionRecoveries = Record<string, Record<string, string>>;
+const MAX_SCOPED_INSTALLATIONS = 1000;
+export type ScopedInstallationPaired = (reference: ScopedInstallationReference) => boolean;
+
 interface State {
   version: 3; requestId: string; installationId: string; deviceId: string; secret: string;
   renewal: {requestId: string; secret: string} | null;
@@ -175,6 +185,10 @@ interface State {
   /** Retired collection scopes and explicit fresh local installation-slot IDs.
    * References only: never copied credentials, keys, approvals or readiness. */
   collectionRecoveries?: Record<string, string | null>;
+  /** Completed child slots carried over from a previous root. */
+  retainedCollectionRecoveries?: RetainedCollectionRecoveries;
+  /** A refused installation whose replacement has started. */
+  replacementPending?: true;
   /** Constraint of a fresh scoped recovery slot, not carried consent. */
   recoveryFor?: {accountId: string; collectionId: string};
   timerConsent?: AppInstallationTimerConsent;
@@ -299,9 +313,21 @@ function collectionHint(options: AppInstallationStartOptions): string | null {
 function verificationUri(value: unknown, base: string, hint: string | null): string | null {
   return value === base || (hint !== null && value === `${base}?collection_hint=${hint}`) ? value as string : null;
 }
-export let replaceRefusedAppInstallation: (flow: AppProtectedInstallationSignIn, stop: () => Promise<void>) => Promise<void>;
+export let replaceRefusedAppInstallation: (flow: AppProtectedInstallationSignIn, stop: () => Promise<void>, childPaired?: ScopedInstallationPaired) => Promise<void>;
+export let installationRecovery: {
+  replacementPending(flow: AppProtectedInstallationSignIn): boolean;
+  references(flow: AppProtectedInstallationSignIn): readonly ScopedInstallationReference[];
+  replaceRetained(flow: AppProtectedInstallationSignIn, installation: AppInstallationCustodyAuthority, collection: string, expected: string): Promise<string | null>;
+};
 export class AppProtectedInstallationSignIn {
-  static { replaceRefusedAppInstallation = (flow, stop) => flow.replaceRefusedInstallation(stop); }
+  static {
+    replaceRefusedAppInstallation = (flow, stop, childPaired) => flow.replaceRefusedInstallation(stop, childPaired);
+    installationRecovery = {
+      replacementPending: flow => flow.replacementPending(),
+      references: flow => flow.scopedInstallationReferences(),
+      replaceRetained: (flow, installation, collection, expected) => flow.replaceRetainedCollectionInstallation(installation, collection, expected),
+    };
+  }
   private closed = false;
   private busy = false;
   private nativeAcknowledged = false;
@@ -362,7 +388,7 @@ export class AppProtectedInstallationSignIn {
     const fields = `${base},requestedCreateCollections,collectionIds,createCollections,consentRequest`;
     const r = legacy ? {...object(parsed, base), version: 3, renewal: null, requestedCreateCollections: false, collectionIds: [], createCollections: false, consentRequest: null}
       : parsed?.version === 2 ? {...object(parsed, fields), version: 3, renewal: null}
-      : object(parsed, `${fields},renewal${Object.hasOwn(parsed, "collectionSelection") ? ",collectionSelection" : ""}${Object.hasOwn(parsed,"timerConsent") ? ",timerConsent" : ""}${Object.hasOwn(parsed,"timerChannel") ? ",timerChannel" : ""}${Object.hasOwn(parsed,"owner") ? ",owner" : ""}${Object.hasOwn(parsed,"collectionListing") ? ",collectionListing" : ""}${Object.hasOwn(parsed,"collectionRecoveries") ? ",collectionRecoveries" : ""}${Object.hasOwn(parsed,"recoveryFor") ? ",recoveryFor" : ""}${Object.hasOwn(parsed,"nativeAuthorization") ? ",nativeAuthorization" : ""}${Object.hasOwn(parsed,"nativeSelection") ? ",nativeSelection" : ""}${Object.hasOwn(parsed,"nativeGrants") ? ",nativeGrants" : ""}${Object.hasOwn(parsed,"requestedPrivateDevice") ? ",requestedPrivateDevice" : ""}${Object.hasOwn(parsed,"privateDeviceCollectionIds") ? ",privateDeviceCollectionIds" : ""}${Object.hasOwn(parsed,"requestSent") ? ",requestSent" : ""}`);
+      : object(parsed, `${fields},renewal${Object.hasOwn(parsed, "collectionSelection") ? ",collectionSelection" : ""}${Object.hasOwn(parsed,"timerConsent") ? ",timerConsent" : ""}${Object.hasOwn(parsed,"timerChannel") ? ",timerChannel" : ""}${Object.hasOwn(parsed,"owner") ? ",owner" : ""}${Object.hasOwn(parsed,"collectionListing") ? ",collectionListing" : ""}${Object.hasOwn(parsed,"collectionRecoveries") ? ",collectionRecoveries" : ""}${Object.hasOwn(parsed,"retainedCollectionRecoveries") ? ",retainedCollectionRecoveries" : ""}${Object.hasOwn(parsed,"replacementPending") ? ",replacementPending" : ""}${Object.hasOwn(parsed,"recoveryFor") ? ",recoveryFor" : ""}${Object.hasOwn(parsed,"nativeAuthorization") ? ",nativeAuthorization" : ""}${Object.hasOwn(parsed,"nativeSelection") ? ",nativeSelection" : ""}${Object.hasOwn(parsed,"nativeGrants") ? ",nativeGrants" : ""}${Object.hasOwn(parsed,"requestedPrivateDevice") ? ",requestedPrivateDevice" : ""}${Object.hasOwn(parsed,"privateDeviceCollectionIds") ? ",privateDeviceCollectionIds" : ""}${Object.hasOwn(parsed,"requestSent") ? ",requestSent" : ""}`);
     if (r.version !== 3 || r.appId !== p.appId || (r as {owner?: unknown}).owner !== p.owner || r.kind !== (p.installationKind ?? "app-runtime") || r.origin !== p.origin || r.cpOrigin !== p.cpOrigin || r.environment !== p.environment || typeof r.confirmed !== "boolean" || typeof r.nativeStarted !== "boolean") throw fail("recovery_required");
     const s = r as unknown as State;
     if (typeof s.requestedCreateCollections !== "boolean" || typeof s.createCollections !== "boolean" ||
@@ -431,7 +457,26 @@ export class AppProtectedInstallationSignIn {
     if (s.collectionRecoveries !== undefined) {
       if (!s.token || !s.confirmed || !s.selection || !s.proof || !s.collectionRecoveries || typeof s.collectionRecoveries !== "object" || Array.isArray(s.collectionRecoveries)) throw fail("recovery_required");
       const entries = Object.entries(s.collectionRecoveries);
-      if (entries.length > 1000 || entries.some(([collection, replacement]) => !(s.collectionIds.includes(id(collection)) || s.nativeGrants?.some(c=>c.collection_id===collection)) || (replacement !== null && !id(replacement)))) throw fail("recovery_required");
+      if (entries.length > MAX_SCOPED_INSTALLATIONS || entries.some(([collection, replacement]) => !(s.collectionIds.includes(id(collection)) || s.nativeGrants?.some(c=>c.collection_id===collection)) || (replacement !== null && !id(replacement)))) throw fail("recovery_required");
+    }
+    if (s.replacementPending !== undefined && (s.replacementPending !== true || !s.token || !s.confirmed)) throw fail("recovery_required");
+    if (s.retainedCollectionRecoveries !== undefined) {
+      const retained = s.retainedCollectionRecoveries;
+      if (s.recoveryFor || !retained || typeof retained !== "object" || Array.isArray(retained)) throw fail("recovery_required");
+      const references = Object.values(s.collectionRecoveries ?? {}).filter(reference => reference !== null);
+      const seen = new Set(references);
+      if (seen.size !== references.length) throw fail("recovery_required");
+      for (const [account, collections] of Object.entries(retained)) {
+        id(account);
+        if (!collections || typeof collections !== "object" || Array.isArray(collections)) throw fail("recovery_required");
+        const entries = Object.entries(collections);
+        if (!entries.length || seen.size + entries.length > MAX_SCOPED_INSTALLATIONS) throw fail("recovery_required");
+        for (const [collection, reference] of entries) {
+          id(collection); id(reference);
+          if (seen.has(reference) || (account === s.selection?.accountId && Object.hasOwn(s.collectionRecoveries ?? {}, collection))) throw fail("recovery_required");
+          seen.add(reference);
+        }
+      }
     }
     if (s.nativeAuthorization) {
       const a = object(s.nativeAuthorization, "requestId,authorizationId,applicationId,manifestDigest");
@@ -542,20 +587,35 @@ export class AppProtectedInstallationSignIn {
     let hint: string | null; try { hint = collectionHint(options); } catch (error) { return Promise.reject(error); }
     return this.exclusive(() => this.startRequest(hint));
   }
-  /** Replace the protected identity in place under the sign-in ledger lease.
-   * The old replica and custody stores remain under the original IDs.
-   */
-  private replaceRefusedInstallation(stop: () => Promise<void>): Promise<void> {
+  /** Replace the protected identity under the same sign-in ledger lease. */
+  private replaceRefusedInstallation(stop: () => Promise<void>, childPaired?: ScopedInstallationPaired): Promise<void> {
     return this.exclusive(async () => {
-      if (!this.credentialRefused || !this.state.token ||
-          Object.values(this.state.collectionRecoveries ?? {}).some(reference => reference !== null)) throw fail("recovery_required");
+      const state = this.state;
+      if (!(this.credentialRefused || state.replacementPending) || !state.token) throw fail("recovery_required");
+      const scoped = this.scopedInstallationReferences();
+      if (scoped.some(reference => !childPaired?.(reference))) throw fail("recovery_required");
+      const selected = this.confirmedSelection();
+      const collectionIds = [...state.collectionIds, ...(state.nativeGrants ?? []).map(grant => grant.collection_id)];
+      if (!state.replacementPending) {
+        // Keep the scope on disk until erasure succeeds, including across reloads.
+        await this.saveWithRecoveryMetadata({...state, replacementPending: true});
+      }
       await stop();
-      await this.save(AppProtectedInstallationSignIn.freshState(this.options));
+      if (!await eraseInstallationStores({...selected, collectionIds})) throw fail("recovery_required");
+      if (scoped.some(reference => !childPaired?.(reference))) throw fail("recovery_required");
+      const fresh = AppProtectedInstallationSignIn.freshState(this.options);
+      if (scoped.length) {
+        const retained: RetainedCollectionRecoveries = {};
+        for (const {accountId, collectionId, reference} of scoped) (retained[accountId] ??= {})[collectionId] = reference;
+        fresh.retainedCollectionRecoveries = retained;
+      }
+      await this.save(fresh);
       this.credentialRefused = false;
       this.nativeAcknowledged = false;
       this.closedPairing = null;
     });
   }
+  private replacementPending(): boolean { this.check(); return this.state.replacementPending === true; }
 
   /** Explicit user retry after an exact typed expiry. Renew ONLY the pairing
    * window; installation/device/account/challenge/keys/proof remain original.
@@ -945,7 +1005,37 @@ export class AppProtectedInstallationSignIn {
   /** Protected references to retired scopes. Each non-null value identifies a
    * separate original installation ledger, never a replacement credential. */
   collectionRecoveries(): Readonly<Record<string, string | null>> {
-    this.check(); return Object.freeze({...this.state.collectionRecoveries});
+    this.check(); return Object.freeze({...this.retainedRecoveriesForAccount(), ...this.state.collectionRecoveries});
+  }
+  private scopedInstallationReferences(): readonly ScopedInstallationReference[] {
+    this.check();
+    const refs: ScopedInstallationReference[] = [];
+    for (const [accountId, collections] of Object.entries(this.state.retainedCollectionRecoveries ?? {})) {
+      for (const [collectionId, reference] of Object.entries(collections)) refs.push({accountId, collectionId, reference});
+    }
+    const accountId = this.state.selection?.accountId;
+    if (accountId) for (const [collectionId, reference] of Object.entries(this.state.collectionRecoveries ?? {})) {
+      if (reference !== null) refs.push({accountId, collectionId, reference});
+    }
+    return refs;
+  }
+  private retainedRecoveriesForAccount(): Record<string, string> | undefined {
+    const {token, selection, retainedCollectionRecoveries} = this.state;
+    return token && selection ? retainedCollectionRecoveries?.[selection.accountId] : undefined;
+  }
+  private replaceRetainedCollectionInstallation(installation: AppInstallationCustodyAuthority, collection: string, expected: string): Promise<string | null> {
+    const check = this.consentGuard(installation);
+    return this.exclusive(async () => {
+      check(); id(collection); id(expected);
+      const retained = this.retainedRecoveriesForAccount();
+      if (!retained?.[collection]) return null;
+      if (retained[collection] !== expected) throw fail("fenced");
+      const reference = crypto.randomUUID();
+      await this.saveWithRecoveryMetadata({...this.state, retainedCollectionRecoveries: {
+        ...this.state.retainedCollectionRecoveries, [installation.scope.account]: {...retained, [collection]: reference},
+      }});
+      check(); return reference;
+    });
   }
   retireCollectionScope(installation: AppInstallationCustodyAuthority, collection: string, expectedReplacement: string | null = null): Promise<void> {
     const check = this.consentGuard(installation);
@@ -968,12 +1058,15 @@ export class AppProtectedInstallationSignIn {
       if (!Object.hasOwn(this.state.collectionRecoveries ?? {}, collection)) throw fail("binding");
       const existing = this.state.collectionRecoveries![collection];
       if (existing !== null) return existing!; // pending/unknown retries keep the SAME fresh slot
+      if (this.scopedInstallationReferences().length >= MAX_SCOPED_INSTALLATIONS) throw fail("recovery_required");
       const replacement = crypto.randomUUID();
       await this.saveRecovery(collection, replacement); check(); return replacement;
     });
   }
-  private async saveRecovery(collection: string, replacement: string | null): Promise<void> {
-    const state = {...this.state, collectionRecoveries: {...this.state.collectionRecoveries, [collection]: replacement}};
+  private saveRecovery(collection: string, replacement: string | null): Promise<void> {
+    return this.saveWithRecoveryMetadata({...this.state, collectionRecoveries: {...this.state.collectionRecoveries, [collection]: replacement}});
+  }
+  private async saveWithRecoveryMetadata(state: State): Promise<void> {
     // Recovery metadata shares the original ledger bound; discard only display
     // cache if necessary, never the original receipt or unrelated scope state.
     if (new TextEncoder().encode(JSON.stringify(state)).length > 128 * 1024) delete state.collectionListing;

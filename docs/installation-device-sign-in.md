@@ -42,6 +42,14 @@ The installation bearer is admitted only by:
 
 It is not a desktop/controller bearer and is not admitted by ordinary connector management, inventory, relay, grant approval, device re-registration, private bootstrap or account-key routes. The one exception is opt-in per server and per collection: where the operator has set `MDBASE_NEXT_PRIVATE_APP_DEVICES=1`, an application whose registered manifest declares `offline.replica`, with the person's explicit Private device consent for a collection, may enrol its own device in that private collection and read the account-key status and sealed bundle (`docs/installation-private-device.md`). No publisher or first-party check stands behind this; the person's consent in the portal is the control. Every other private bootstrap and account-key route still refuses it, and with the switch off all of them do. CP/log requests omit cookies. Log calls receive only the log token, never the installation credential. The public registration receipt must be protected before native acknowledgement/adoption. Device approval does not establish keyed/readable/Saved state.
 
+## Browser recovery
+
+The web SDK keeps the original installation scope in its protected ledger
+until local cleanup completes. If cleanup is interrupted, the next recovery
+attempt resumes it before creating a new installation. Root recovery waits for
+pending collection-specific sign-ins. It preserves completed slots under their
+original account for collection routing and sign-out.
+
 ## Qualification
 
 The focused real-PostgreSQL suite covers original-request replay/concurrent exchange/lost response, original binding and key drift, wrong secret/account, denial/expiry/session revocation/suspension, strict refusal, fixed first-party Origin identity, attested-key fingerprint binding, nearly-expired approval extension, explicit same-actor expired/denied renewal, concurrent renewal, daily retention and independent window deletion, credential scoping/revocation and unchanged daemon behavior. Browser/SDK protected installation lifecycle, authenticated immutable release intake, complete TaskNotes task/view flow and LAB deployment remain separate work.

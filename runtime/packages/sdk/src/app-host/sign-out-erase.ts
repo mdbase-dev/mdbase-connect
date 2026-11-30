@@ -86,17 +86,17 @@ export async function eraseUnattestedDeviceCustody(scope: AppDeviceCustodyScope)
   } catch { return false; }
 }
 
-/** Exact database names for this scope, plus (where `indexedDB.databases()`
- * exists) collection-scoped stores of the same installation whose collection
- * is no longer listed, matched by the full account/connector/device/installation prefix. */
 /** installation-store database names: [current slot, unlabelled v1 slot]. */
 function ledgerNames(scope: AppSignOutEraseScope): readonly [string, string] {
   const cp = encodeURIComponent(scope.cpOrigin), unlabelled = `mdbase.app.installation.v1.${cp}.${scope.appId}`;
   return [scope.owner === undefined ? unlabelled : `mdbase.app.installation.v2.${cp}.${encodeURIComponent(scope.owner)}.${scope.appId}`, unlabelled];
 }
-async function otherDatabaseNames(scope: AppSignOutEraseScope, ledger: string, unlabelled: string): Promise<string[]> {
-  const others = new Set<string>(scope.isolated ? [] : scope.databases);
-  if (!scope.isolated && scope.storageNamespace === undefined) others.add(unlabelled); // an earlier unlabelled slot of this app (removed below when it is the current one)
+type InstallationStores = Pick<AppSignOutEraseScope, "cpOrigin" | "accountId" | "connectorId" | "deviceId" | "installationId" | "collectionIds">;
+
+/** Include collection stores no longer listed when the browser can enumerate
+ * them, using the full account/connector/device/installation prefix. */
+async function installationDatabaseNames(scope: InstallationStores): Promise<string[]> {
+  const others = new Set<string>();
   const { accountId: account, connectorId: connector, deviceId: device, installationId: installation } = scope;
   if (account && connector && device && installation) {
     for (const name of deviceCustodyDatabaseNames({ accountId: account, connectorId: connector, deviceId: device, installationId: installation })) others.add(name);
@@ -113,7 +113,6 @@ async function otherDatabaseNames(scope: AppSignOutEraseScope, ledger: string, u
       for (const { name } of found) if (name && scoped.some(p => name.startsWith(p))) others.add(name);
     }
   }
-  others.delete(ledger);
   return [...others];
 }
 
@@ -163,12 +162,26 @@ export async function eraseAppInstallationData(scope: AppSignOutEraseScope): Pro
   const [current, unlabelled] = ledgerNames(scope);
   // The ledger first: it alone decides whether a reload restores the session.
   const ledger = await deleteDatabase(current);
-  let others: string[] | null = null;
-  try { others = await otherDatabaseNames(scope, current, unlabelled); } catch { /* malformed scope: leftovers reported below */ }
+  const others = new Set<string>(scope.isolated ? [] : scope.databases);
+  if (!scope.isolated && scope.storageNamespace === undefined) others.add(unlabelled);
+  others.delete(current);
   // Preserve legacy default erasure. Namespace callers share the cache DB,
   // so they remove only their CP/connector/device records below.
-  const results = others ? await Promise.all([...others, ...(scope.isolated || scope.storageNamespace !== undefined ? [] : [LOG_TOKEN_DATABASE])].map(deleteDatabase)) : [false];
-  const tokens = scope.storageNamespace === undefined ? true : await bounded(eraseAppLogTokens(scope), false);
-  const replicas = scope.accountId && scope.installationId ? await removeReplicas(scope.accountId, scope.installationId).catch(() => false) : true;
-  return Object.freeze({ ledger, complete: ledger && tokens && replicas && results.every(Boolean) });
+  if (!scope.isolated && scope.storageNamespace === undefined) others.add(LOG_TOKEN_DATABASE);
+  const [results, complete] = await Promise.all([
+    Promise.all([...others].map(deleteDatabase)),
+    eraseInstallationStores(scope, scope.storageNamespace !== undefined),
+  ]);
+  return Object.freeze({ ledger, complete: ledger && complete && results.every(Boolean) });
+}
+
+/** Erase the exact installation while its protected ledger still records it. */
+export async function eraseInstallationStores(scope: InstallationStores, scopedTokens = true): Promise<boolean> {
+  if (!globalThis.indexedDB) return false;
+  const databases = installationDatabaseNames(scope)
+    .then(names => Promise.all(names.map(deleteDatabase)))
+    .then(results => results.every(Boolean), () => false);
+  const tokens = scopedTokens ? bounded(eraseAppLogTokens(scope), false) : true;
+  const replicas = scope.accountId && scope.installationId ? removeReplicas(scope.accountId, scope.installationId).catch(() => false) : true;
+  return (await Promise.all([databases, tokens, replicas])).every(Boolean);
 }

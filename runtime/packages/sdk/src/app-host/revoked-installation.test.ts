@@ -56,6 +56,7 @@ function fixture() {
       return respond({pairing_id: id, pairing_secret: request.pairing_secret, verification_uri: `${cpOrigin}/pair/${id}`, expires_in: 600, installation_device: true, app_id: appId, app_origin: origin, app_name: "Notes"}, 201);
     }
     if (path === "/v1/next/collections") return respond({collections: [{collection_id: collection, display_name: "Notes", role: "owner"}]});
+    if (path === "/v1/next/installation" && init?.method === "DELETE") return respond({ok: true, revoked: true, collections: 1, fence: "closed"});
     const id = path.split("/")[3]!, pairing = pairings.get(id)!;
     expect(auth).toBe(`Bearer ${pairing.request.pairing_secret}`);
     if (path.endsWith("/attest")) { pairing.proof = body; return respond({ok: true}); }
@@ -85,11 +86,77 @@ function fixture() {
     ...options, release, openPortal, loadRuntime: async () => Uint8Array.of(1),
     openCollection: async ({scope, signal}) => ({state: "ready", connection: {scope, isCurrent: () => !signal.aborted}, close: async () => {}}),
   });
-  return {options, session, posts, refused, openPortal,
+  return {options, session, posts, refused, openPortal, pairings,
     revoke: (status = 401, code = invalidConnector) => revoked.set(`Bearer ${[...pairings.values()][0]!.token}`, {status, code})};
 }
 
 describe("revoked web installation", () => {
+  it.each(["uninterrupted", "after a cleanup retry"])("erases the previous installation's stores at sign-out (%s)", async scenario => {
+    const f = fixture();
+    let session = f.session();
+    const replicas = new Set<string>();
+    let failRemoval = scenario === "after a cleanup retry";
+    vi.stubGlobal("navigator", {storage: {getDirectory: async () => ({
+      async *keys() { yield* replicas; },
+      async removeEntry(name: string) {
+        if (failRemoval) throw new DOMException("Storage is busy", "InvalidStateError");
+        replicas.delete(name);
+      },
+    })}});
+    try {
+      await session.start();
+      await session.authorize();
+      session.setForeground(false);
+      session.setForeground(true);
+      await vi.waitFor(() => expect(session.getSnapshot().collections).toHaveLength(1));
+      const {request, connector} = [...f.pairings.values()][0]!;
+      const {installation_id: installation, device_id: device} = request;
+      const scope = [account, connector, device, installation].join(".");
+      const keys = scope.replaceAll("-", "");
+      const oldDatabases = [
+        `mdbase.app.device-keys.v1.${keys}`, `mdbase.app.device-key-kek.v1.${keys}`,
+        `mdbase.app.noise.v1.${installation}.${connector}.${device}`,
+        `mdbase.app.cloud-copy-outcome.v1.${scope}.${collection}.join`,
+        `mdbase.app.private-bootstrap.v1.${scope}.${collection}.enrol`,
+      ];
+      for (const name of oldDatabases) {
+        await new Promise<void>((resolve, reject) => {
+          const open = indexedDB.open(name);
+          open.onsuccess = () => { open.result.close(); resolve(); };
+          open.onerror = () => reject(open.error);
+        });
+      }
+      const unrelatedReplica = `.mdbase-app-${account}-${crypto.randomUUID()}-${collection}`;
+      replicas.add(unrelatedReplica);
+      replicas.add(`.mdbase-app-${account}-${installation}-${collection}`);
+      expect((await indexedDB.databases()).map(database => database.name)).toEqual(expect.arrayContaining(oldDatabases));
+
+      f.revoke();
+      await session.refreshCollectionList();
+      if (failRemoval) {
+        await expect(session.authorize()).rejects.toMatchObject({reason: "recovery_required"});
+        expect(f.pairings.size).toBe(1);
+        await session.close();
+        session = f.session();
+        expect(await session.start()).toMatchObject({problem: "installation_removed", signIn: {installationId: installation}});
+        failRemoval = false;
+      }
+      await session.authorize();
+      const replacement = [...f.pairings.values()][1]!.request.installation_id;
+      expect(replacement).not.toBe(installation);
+      session.setForeground(false);
+      session.setForeground(true);
+      await vi.waitFor(() => expect(session.getSnapshot().signIn).toMatchObject({state: "paired", installationId: replacement}));
+      await session.close();
+      session = f.session();
+      await session.start();
+      const signedOut = await session.signOut();
+      expect(signedOut.signOutResult?.local).toBe("erased");
+      expect([...replicas]).toEqual([unrelatedReplica]);
+      expect((await indexedDB.databases()).map(database => database.name).filter(name => oldDatabases.includes(name ?? ""))).toEqual([]);
+    } finally { await session.close(); }
+  });
+
   it("requires a refusal of the stored bearer before replacing the protected identity", async () => {
     const f = fixture();
     const flow = await AppProtectedInstallationSignIn.open({...f.options, mode: "open"});
