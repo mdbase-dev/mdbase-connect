@@ -42,6 +42,11 @@ will read it; the SDK does not interpret it.
 - A peer stays listed until it leaves, its app closes or its connection to the
   collection ends. Nothing expires on a clock, and nothing is sent while
   nothing changes.
+- A peer whose network drops without closing the connection notices within
+  about 40 seconds and shows only local sessions, but everyone else keeps
+  listing it until the service sees that connection end. That can take minutes.
+  Treat the list as "was here recently", never as proof that someone is
+  reachable now.
 - While this device is offline the list holds only sessions on this device. It
   fills again when the connection is back.
 - A web app whose tabs are all hidden suspends its connection after pending

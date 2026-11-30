@@ -343,6 +343,17 @@ before code:
 5. **Message size.** State transfer is chunked at 16 KiB. Whether the 64 KiB
    profile limit is worth negotiating depends on measured join times.
 6. **Obsidian as a participant** through the fence protocol.
+7. **A scribe that vanishes silently.** The service drops a member when its
+   connection closes, and has no other liveness check. In a LAB run a browser
+   whose network was cut stayed in its peers' roster for the whole two-minute
+   cut, while they sent it eight updates. Presence can live with a stale
+   entry; a room cannot, because a scribe in that state checkpoints nothing
+   and nobody replaces it. The push socket already pings every 30 seconds and
+   the platform answers without waking the collection's actor, so the service
+   can read each socket's last answered ping when it handles a join or a send
+   and drop members that have been quiet for longer than two ping intervals.
+   That costs nothing while a stream is idle. Decide this before rooms depend
+   on the join order.
 
 ## Build order
 
