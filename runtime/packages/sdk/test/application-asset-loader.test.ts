@@ -1,4 +1,5 @@
 import {afterEach,describe,expect,it,vi} from "vitest";
+import pins from "../src/application/asset-pins.json" with {type:"json"};
 import {applicationAssetLoader,type ApplicationAsset} from "../src/application/asset-loader.js";
 const bytes=new Uint8Array([0,97,115,109,1,0,0,0]);
 const origin="https://app.test",url=`${origin}/assets/runtime.wasm`;
@@ -6,6 +7,14 @@ async function asset():Promise<ApplicationAsset>{const digest=new Uint8Array(awa
 const signal=()=>new AbortController().signal;
 afterEach(()=>{vi.restoreAllMocks();vi.unstubAllGlobals();});
 describe("SDK-private bundled asset intake (transport integrity, not release authentication)",()=>{
+  it("admits both published descriptors and rejects a bound larger than this release",()=>{
+    const host={origin,environment:"production" as const};
+    for(const descriptor of [pins.runtime,pins.sqlite]){
+      expect(()=>applicationAssetLoader({...descriptor,url},host)).not.toThrow();
+    }
+    const maxBytes=Math.max(pins.runtime.maxBytes,pins.sqlite.maxBytes)+1;
+    expect(()=>applicationAssetLoader({...pins.runtime,url,maxBytes},host)).toThrow();
+  });
   it.each(["staging","production"] as const)("%s reads exact immutable packaged bytes with no credentials or redirect retry",async environment=>{
     const fetcher=vi.fn(async()=>new Response(bytes,{headers:{"content-length":String(bytes.length)}}));
     const source={...await asset()},load=applicationAssetLoader(source,{origin,environment,fetch:fetcher}),caller=signal();source.url="https://foreign.test/changed";source.sha256="0".repeat(64);

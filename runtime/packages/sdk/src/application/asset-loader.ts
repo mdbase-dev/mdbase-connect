@@ -1,3 +1,4 @@
+import pins from "./asset-pins.json" with {type:"json"};
 import {isAppOrigin,urlOrigin} from "../app-host/app-origin.js";
 import {isMdbaseError,mdbaseError} from "../errors.js";
 import {applicationEnvironmentAllowed,localApplicationEnvironment,localApplicationOrigin} from "./local-build.js";
@@ -15,6 +16,9 @@ export interface ApplicationAssetHost {
   readonly environment:"lab"|"staging"|"production"|"local";
   readonly fetch?:typeof fetch;
 }
+// Bound descriptor intake by the artifacts this SDK ships. Each response is
+// still bounded by its own exact packaged byte count before hashing.
+const maxPackagedAssetBytes=Math.max(pins.runtime.maxBytes,pins.sqlite.maxBytes);
 const error=(reason:string)=>mdbaseError("unavailable","application asset unavailable",reason);
 const fenced=()=>mdbaseError("cancelled","application asset read fenced","application_asset_fenced");
 function check(signal:AbortSignal):void{if(signal.aborted)throw fenced();}
@@ -32,7 +36,7 @@ export function applicationAssetLoader(input:ApplicationAsset,source:Application
   if(!isAppOrigin(host.origin)||origin.protocol!==url.protocol
     ||!applicationEnvironmentAllowed(host.environment)||(localApplicationEnvironment(host.environment)&&!localApplicationOrigin(host.origin))||urlOrigin(url)!==host.origin||url.username||url.password||url.search||url.hash
     ||!/^[0-9a-f]{64}$/.test(asset.sha256)||!Number.isSafeInteger(asset.bytes)||asset.bytes<1
-    ||!Number.isSafeInteger(asset.maxBytes)||asset.maxBytes<asset.bytes||asset.maxBytes>4*1024*1024)throw error("application_asset_binding");
+    ||!Number.isSafeInteger(asset.maxBytes)||asset.maxBytes<asset.bytes||asset.maxBytes>maxPackagedAssetBytes)throw error("application_asset_binding");
   const fetcher=host.fetch??globalThis.fetch;
   if(typeof fetcher!=="function")throw error("application_asset_unavailable");
   // Public executable bytes only, never collection data or custody. Partition
