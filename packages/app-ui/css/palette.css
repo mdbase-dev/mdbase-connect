@@ -40,11 +40,6 @@
   color: var(--color-text-muted);
 }
 
-.mdbase-command-search:has(input:focus-visible) {
-  outline: var(--focus-ring);
-  outline-offset: -2px;
-}
-
 .mdbase-command-results {
   min-height: 0;
   height: 380px;
@@ -86,8 +81,7 @@
 
 .mdbase-command-results > button[aria-selected="true"] {
   color: var(--color-text);
-  background: color-mix(in oklab, var(--color-text) 12%, var(--color-surface-overlay));
-  box-shadow: inset 0 0 0 1px var(--color-accent);
+  background: var(--color-selected);
 }
 
 @media (forced-colors: active) {
@@ -116,11 +110,6 @@
   max-width: 100%;
   font-size: var(--font-size-ui);
   font-weight: var(--font-weight-medium);
-}
-
-/* The selected fill is deep enough that muted text on it falls below 4.5:1. */
-.mdbase-command-results > button[aria-selected="true"] :is(small, kbd, .mdbase-command-alternate) {
-  color: var(--color-text-soft);
 }
 
 .mdbase-command-results mark {
