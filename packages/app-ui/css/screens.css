@@ -206,7 +206,7 @@ body:has(> main.mdbase-opening, > * > main.mdbase-opening) {
   height: 42px;
   margin-top: 24px;
   padding: 0 14px 0 16px;
-  border: 1px solid var(--color-control-border);
+  border: 1px solid var(--color-border-strong);
   border-radius: var(--control-radius);
   color: var(--color-text);
   background: var(--color-surface);
@@ -215,10 +215,6 @@ body:has(> main.mdbase-opening, > * > main.mdbase-opening) {
   font-weight: var(--font-weight-semibold);
   cursor: pointer;
   transition: border-color var(--motion-quick) var(--ease-standard), background var(--motion-quick) var(--ease-standard);
-}
-
-@media (pointer: coarse) {
-  .mdbase-connect-action { min-height: 44px; }
 }
 
 .mdbase-connect-action:hover:not(:disabled) {

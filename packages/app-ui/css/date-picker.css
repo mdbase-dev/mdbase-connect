@@ -151,7 +151,7 @@
 }
 
 .mdbase-date-field[data-empty] {
-  color: var(--color-placeholder);
+  color: var(--color-text-faint);
 }
 
 .mdbase-date-popover {
@@ -160,23 +160,18 @@
 }
 
 @media (pointer: coarse) {
-  .mdbase-calendar-week {
-    grid-template-columns: repeat(7, minmax(0, 1fr));
-  }
-
   .mdbase-calendar-day {
-    width: min(100%, 44px);
-    height: 44px;
+    width: 36px;
+    height: 36px;
   }
 
   .mdbase-date-popover {
-    width: 328px;
+    width: 270px;
   }
 
   .mdbase-calendar-step,
-  .mdbase-calendar-quick,
-  .mdbase-date-field {
-    min-inline-size: 44px;
-    min-block-size: 44px;
+  .mdbase-calendar-quick {
+    min-width: 36px;
+    height: 36px;
   }
 }
