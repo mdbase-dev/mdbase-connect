@@ -87,11 +87,14 @@ async function ownedSessionCollection(client: DatabaseConnection, owner: Session
  * #653 hook queues each log grant revoke), their tokens, installation scopes and
  * native background grants. Membership and device enrolment stay in policy;
  * the deletion fact already refuses their log tokens and bootstrap. */
-async function revokeCollectionAccess(client: DatabaseConnection, collection: string): Promise<void> {
+async function revokeCollectionAccess(client: DatabaseConnection, collection: string, ownerUserId: string): Promise<void> {
   const revoked = await client.query<{ id: string }>(
     `UPDATE grants SET revoked_at=COALESCE(revoked_at,now())
-     WHERE revoked_at IS NULL AND (hosted_collection_id=$1 OR next_collection_id=$1 OR collection_id IN (SELECT id FROM collections WHERE local_id=$1))
-     RETURNING id`, [collection]);
+     WHERE revoked_at IS NULL AND (
+       hosted_collection_id=$1 OR next_collection_id=$1 OR
+       collection_id IN (SELECT id FROM collections WHERE local_id=$1 AND user_id=$2)
+     )
+     RETURNING id`, [collection, ownerUserId]);
   const ids = revoked.rows.map(row => row.id);
   if (ids.length) for (const table of ["access_tokens", "refresh_tokens"] as const) {
     await client.query(`UPDATE ${table} SET revoked_at=COALESCE(revoked_at,now()) WHERE grant_id=ANY($1::uuid[])`, [ids]);
@@ -192,7 +195,7 @@ export function registerCollectionNameRoutes(
           : await ownedSessionCollection(client, actor.owner, collection);
         if (confirmName !== current) throw new CreateError(409, "collection_name_mismatch");
         const recorded = await recordCollectionDeletionIntent(client, collection, actorUserId);
-        await revokeCollectionAccess(client, collection);
+        await revokeCollectionAccess(client, collection, actorUserId);
         await audit(client, actorUserId, "next_collection.deleted", collection, { deletion_id: recorded.deletionId });
         return recorded;
       });
