@@ -429,7 +429,7 @@ it('accounts for ALL static bytes plus SOURCE-owned headers/redirects; refuses t
   };
   const staleAsset=staleEdge(path=>path==='/assets/a.js');
   assert.equal((await verifyHosting({origin,inventory:f.inventory,deployment,policy,fetchImpl:staleAsset})).ok,true,'unchanged asset may keep previous headers on the alias');
-  const immutableStale=await verifyHosting({origin:deployment.url,inventory:f.inventory,deployment,policy,fetchImpl:staleAsset});
+  const immutableStale=await verifyHosting({origin:deployment.url,inventory:f.inventory,deployment,policy,fetchImpl:staleAsset,sleep:async()=>{}});
   assert.equal(immutableStale.ok,false,'the immutable URL proves the policy on every file');
   assert.deepEqual(immutableStale.failures.find(x=>x.path==='/assets/a.js'),{path:'/assets/a.js',reason:'trusted-live-header-policy-failed',
    detail:'Live source-owned header policy mismatch: Content-Security-Policy'},'the report names the rule, never the served value');
@@ -439,6 +439,74 @@ it('accounts for ALL static bytes plus SOURCE-owned headers/redirects; refuses t
   await assert.rejects(assertHostingSource(f.root,f.inventory,policy),/changed/);
   await assert.rejects(verifyHosting({origin,inventory:[...f.inventory,{path:'nested/_headers',bytes:0,sha256:sha('')}],deployment,policy}),/Unreviewed/);
   await assert.rejects(verifyHosting({origin,inventory:[...f.inventory,{path:'_routes.json',bytes:2,sha256:sha('{}')}],deployment,policy}),/Unreviewed executing/);
+ }finally{await rm(f.root,{recursive:true,force:true});}
+});
+it('re-observes only immutable assets missing source-owned policy and records the bound',async()=>{
+ const f=await fixture();
+ const path='/assets/a.js',name='strict-transport-security';
+ const expected='max-age=31536000; includeSubDomains';
+ async function observe(values,mutate=()=>{},settings={}) {
+  const delays=[],otherPaths=new Set(),serve=transport(f.files);
+  let count=0;
+  const fetchImpl=async(url,init)=>{
+   const response=await serve(url,init);
+   const requested=new URL(url).pathname;
+   if(requested!==path) {
+    assert.ok(!otherPaths.has(requested),'only the mismatched asset is rechecked');
+    otherPaths.add(requested);
+    return response;
+   }
+   const value=values[Math.min(count++,values.length-1)];
+   if(value===null)response.headers.delete(name);
+   else response.headers.set(name,value);
+   return mutate(response,value)??response;
+  };
+  const report=await verifyHosting({origin:deployment.url,inventory:f.inventory,deployment,policy,fetchImpl,
+   sleep:async ms=>{delays.push(ms);},...settings});
+  return {report,delays,count};
+ }
+ try {
+  const settled=await observe([null,'max-age=31536000',expected]);
+  assert.equal(settled.report.ok,true);
+  assert.deepEqual(settled.delays,[30000,30000]);
+  assert.equal(settled.report.headerAttempts,3);
+  assert.deepEqual(settled.report.headerAttemptsByPath,{[path]:3});
+  assert.equal(settled.count,3);
+  const stuck=await observe(['max-age=31536000']);
+  assert.equal(stuck.report.ok,false);
+  assert.deepEqual(stuck.delays,[30000,30000,30000]);
+  assert.deepEqual(stuck.report.headerAttemptsByPath,{[path]:4});
+  assert.equal(stuck.report.failures[0].reason,'trusted-live-header-policy-failed');
+  for(const [value,mutate] of [
+   ['max-age=0'],[expected+'; preload'],[expected+', '+expected],
+   [null,r=>r.headers.set('x-frame-options','ALLOW')],
+   [null,r=>r.headers.set('content-type','text/plain')],
+  ]) {
+   const wrong=await observe([value],mutate);
+   assert.equal(wrong.report.ok,false);
+   assert.deepEqual(wrong.delays,[]);
+   assert.equal(wrong.count,1);
+   assert.deepEqual(wrong.report.headerAttemptsByPath,{[path]:1});
+  }
+  const changed=await observe([null,expected],(r,value)=>value && new Response('changed',{headers:r.headers}));
+  assert.equal(changed.report.ok,false);
+  assert.equal(changed.report.failures[0].reason,'length-mismatch');
+  assert.equal(changed.count,2);
+  const conflict=await observe([null,'max-age=0',expected]);
+  assert.equal(conflict.report.ok,false);
+  assert.deepEqual(conflict.delays,[30000]);
+  const initialBytes=settled.report.verified.reduce((sum,item)=>sum+item.bytes,0);
+  const exhausted=await observe([null,expected],undefined,{maxTotalResponseBytes:initialBytes});
+  assert.equal(exhausted.report.ok,false);
+  assert.equal(exhausted.report.failures[0].reason,'total-response-limit');
+  assert.equal(exhausted.count,1);
+  const deadline=await observe([null],undefined,{totalTimeoutMs:5000});
+  assert.equal(deadline.report.ok,false);
+  assert.deepEqual(deadline.delays,[]);
+  const short=await observe([null],undefined,{headerMaxAttempts:2,headerRetryDelayMs:1000});
+  assert.equal(short.report.ok,false);
+  assert.deepEqual(short.delays,[1000]);
+  assert.deepEqual(short.report.headerAttemptsByPath,{[path]:2});
  }finally{await rm(f.root,{recursive:true,force:true});}
 });
 it('judges hosting controls by the candidate commit, not a main that moved after selection',async()=>{
