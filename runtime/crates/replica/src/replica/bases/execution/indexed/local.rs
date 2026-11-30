@@ -51,17 +51,20 @@ impl<S: Store> Replica<S> {
         ledger
             .retain(bytes * 2 + record.path.len() as u64 + 512)
             .map_err(failure)?;
-        let (document, footprint) = ledger
+        let parsed = ledger
             .admit(|work| {
                 if !work.charge(bytes, bytes) {
                     return Err(work.failure().expect("pending source parse"));
                 }
-                Document::parse_at_bounded(&record.path, &record.source)
-                    .map_err(|_| EvaluationFailure::BudgetExceeded("pending_source_structure"))
+                Ok(Document::parse_at_bounded(&record.path, &record.source).ok())
             })
             .map_err(failure)?;
         // As the confirmed projection does: a record whose frontmatter cannot
-        // be read is skipped, never matched as if it had no properties.
+        // be read, or exceeds the structural limits, is skipped, never matched
+        // as if it had no properties.
+        let Some((document, footprint)) = parsed else {
+            return Ok(None);
+        };
         if document.problem().is_some() {
             return Ok(None);
         }

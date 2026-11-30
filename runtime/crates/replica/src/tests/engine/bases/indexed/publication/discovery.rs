@@ -916,6 +916,43 @@ fn an_unreadable_record_is_named_and_every_other_view_is_still_discovered() {
     assert_eq!(views, LATE);
 }
 #[test]
+fn a_note_over_the_frontmatter_limits_is_named_and_every_other_view_is_still_discovered() {
+    // tasknotes-app: a highlight that captured a whole book as its 120 KB
+    // frontmatter quote refused discovery of every view in the collection.
+    let (mut r, session) = inventory_actor(&tiny_notes(4));
+    let quote = "x".repeat(70 * 1024);
+    store_document(
+        &mut r,
+        task_id(2),
+        format!("---\nquote: \"{quote}\"\n---\n"),
+    );
+    // Request version 1 still refuses the whole discovery.
+    let refused = r
+        .encode_bases_discovery_page(
+            session,
+            Some("UTC"),
+            128,
+            None,
+            crate::replica::UnreadableSources::Refuse,
+            |_, _, _| Ok(()),
+        )
+        .unwrap_err();
+    assert_eq!(
+        refused.problem().reason.as_deref(),
+        Some("query_budget_exceeded")
+    );
+    let (views, unreadable) = report_all(&mut r, session);
+    assert_eq!(
+        unreadable,
+        vec![(
+            task_id(2),
+            "Notes/2.md".to_owned(),
+            "record_frontmatter_limit_exceeded"
+        )]
+    );
+    assert_eq!(views, LATE);
+}
+#[test]
 fn a_page_names_at_most_32_unreadable_records_and_the_next_page_continues() {
     let ids: Vec<_> = (1..=40).map(task_id).collect();
     let records: Vec<_> = ids

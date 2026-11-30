@@ -410,29 +410,37 @@ fn an_unready_projection_rechecks_coverage_only_when_a_record_changes() {
 
 #[test]
 fn an_unreadable_record_is_covered_but_never_served() {
-    let p = probe(false);
-    let statements = maintenance(&p, &tx(record("---\ntags: [unclosed\n---\n"))).unwrap();
-    let row = statements
-        .iter()
-        .find(|s| s.sql.starts_with("INSERT OR REPLACE INTO st_qraw("))
-        .expect("an unreadable record keeps a row");
-    assert!(matches!(
-        row.params.as_slice(),
-        [.., SqlValue::Blob(fields), SqlValue::Blob(tags)] if fields.is_empty() && tags.is_empty()
-    ));
-    // Stale candidate facts go; none are written, and coverage is certified.
-    assert!(statements.iter().any(
-        |s| s.sql == "DELETE FROM st_qraw_fact WHERE id IN (?)" && s.params == [blob(&[1; 16])]
-    ));
-    assert!(
-        statements
+    // Frontmatter that does not parse, and frontmatter over the structural
+    // limits (one value over 64 KiB, tasknotes-app).
+    let oversized = format!("---\nquote: \"{}\"\n---\n", "x".repeat(70 * 1024));
+    for doc in ["---\ntags: [unclosed\n---\n", oversized.as_str()] {
+        let p = probe(false);
+        let statements = maintenance(&p, &tx(record(doc))).unwrap();
+        let row = statements
             .iter()
-            .all(|s| !s.sql.starts_with("INSERT OR FAIL INTO st_qraw_fact"))
-    );
-    assert_eq!(statements.last().unwrap().sql, COVERAGE);
-    assert!(
-        statements
-            .iter()
-            .all(|s| s.sql != "UPDATE st_qraw_state SET ready=0 WHERE slot=0")
-    );
+            .find(|s| s.sql.starts_with("INSERT OR REPLACE INTO st_qraw("))
+            .expect("an unreadable record keeps a row");
+        assert!(matches!(
+            row.params.as_slice(),
+            [.., SqlValue::Blob(fields), SqlValue::Blob(tags)] if fields.is_empty() && tags.is_empty()
+        ));
+        // Stale candidate facts go; none are written, and coverage is certified.
+        assert!(
+            statements
+                .iter()
+                .any(|s| s.sql == "DELETE FROM st_qraw_fact WHERE id IN (?)"
+                    && s.params == [blob(&[1; 16])])
+        );
+        assert!(
+            statements
+                .iter()
+                .all(|s| !s.sql.starts_with("INSERT OR FAIL INTO st_qraw_fact"))
+        );
+        assert_eq!(statements.last().unwrap().sql, COVERAGE);
+        assert!(
+            statements
+                .iter()
+                .all(|s| s.sql != "UPDATE st_qraw_state SET ready=0 WHERE slot=0")
+        );
+    }
 }

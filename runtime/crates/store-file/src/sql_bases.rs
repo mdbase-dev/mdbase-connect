@@ -34,7 +34,8 @@ const MAX_RECORD_BLOB: i64 = 4 << 20;
 const MAX_TX_TAG_STEPS: u64 = 64_000_000;
 // Increment when the raw encoding or source observation algorithm changes.
 // +1: an unreadable record is a skipped row, not missing coverage.
-const VERSION: i64 = 257 + BASES_TAG_CAPTURE_VERSION as i64;
+// +1: so is a record whose frontmatter exceeds the structural limits.
+const VERSION: i64 = 258 + BASES_TAG_CAPTURE_VERSION as i64;
 
 fn blob(bytes: &[u8]) -> SqlValue {
     SqlValue::Blob(bytes.to_vec())
@@ -83,7 +84,11 @@ fn capture(
     {
         return None;
     }
-    let (document, _) = Document::parse_at_bounded(&row.path, &row.doc).ok()?;
+    // Frontmatter over the structural limits is unreadable like frontmatter
+    // that does not parse, not missing coverage for the whole projection.
+    let Ok((document, _)) = Document::parse_at_bounded(&row.path, &row.doc) else {
+        return Some(Payload::unreadable());
+    };
     if document.problem().is_some() {
         return Some(Payload::unreadable());
     }

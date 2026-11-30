@@ -257,7 +257,26 @@ fn write_file(app: &mut App, session: SessionId, id: B16, path: &str, doc: &str,
 /// confirmed or still pending, and the view reads its other records.
 #[test]
 fn an_unreadable_plain_note_does_not_stop_a_view_reading_its_records() {
-    let path = scratch("bases_unreadable_plain_note").join("app.db");
+    an_unreadable_note_is_skipped(
+        "bases_unreadable_plain_note",
+        "---\ntitle: Invalid frontmatter test\ntags: [unclosed\n---\n",
+    );
+}
+
+/// tasknotes-app: a highlight that captured a whole book as a 120 KB quote
+/// exceeds the 64 KiB frontmatter value limit. The Bases engine cannot read it
+/// either, so it is skipped the same way rather than refusing every view.
+#[test]
+fn a_note_over_the_frontmatter_limits_does_not_stop_a_view_reading_its_records() {
+    let quote = "x".repeat(70 * 1024);
+    an_unreadable_note_is_skipped(
+        "bases_oversized_frontmatter_note",
+        &format!("---\nquote: \"{quote}\"\n---\n"),
+    );
+}
+
+fn an_unreadable_note_is_skipped(name: &str, invalid: &str) {
+    let path = scratch(name).join("app.db");
     let service = log();
     let probe = Rc::new(Probe::default());
     let (mut app, session, index) = open(&path, probe.clone());
@@ -265,7 +284,6 @@ fn an_unreadable_plain_note_does_not_stop_a_view_reading_its_records() {
     configure_resources(&mut app, session, &service);
     let source = "views:\n  - type: table\n    order: [file.name]\n    sort: [{property: file.name, direction: ASC}]\n";
     let task = B16([70; 16]);
-    let invalid = "---\ntitle: Invalid frontmatter test\ntags: [unclosed\n---\n";
     submit(
         &mut app,
         session,

@@ -385,32 +385,42 @@ impl<S: Store> Replica<S> {
                 {
                     return Err(stale_discovery());
                 }
-                let (document, footprint) = ledger
+                let parsed = ledger
                     .admit(|work| {
                         if !work.charge(row.doc.len() as u64, row.doc.len() as u64) {
                             return Err(work.failure().expect("discovery source"));
                         }
-                        Document::parse_at_bounded(&row.path, &row.doc)
-                            .map_err(|_| EvaluationFailure::BudgetExceeded("base_source_structure"))
+                        Ok(Document::parse_at_bounded(&row.path, &row.doc).ok())
                     })
                     .map_err(failure)?;
-                ledger
-                    .retain(footprint.estimated_heap_bytes)
-                    .map_err(failure)?;
-                let classified = ledger
-                    .admit(|work| {
-                        if !work.charge(footprint.values, footprint.estimated_heap_bytes) {
-                            return Err(work.failure().expect("discovery structure"));
-                        }
-                        classify_base_record(
-                            self.bases_read_catalog(),
-                            &row.path,
-                            &document,
-                            &entry.clock,
-                            work,
-                        )
-                    })
-                    .map_err(failure)?;
+                let classified = match &parsed {
+                    // Frontmatter over the structural limits (a 120 KB quote,
+                    // tasknotes-app) is this record's own content, like
+                    // frontmatter that does not parse: unreadable, not a
+                    // refusal of every other record's views.
+                    None => BaseRecord::Unreadable(EvaluationFailure::BudgetExceeded(
+                        "record_frontmatter_limit_exceeded",
+                    )),
+                    Some((document, footprint)) => {
+                        ledger
+                            .retain(footprint.estimated_heap_bytes)
+                            .map_err(failure)?;
+                        ledger
+                            .admit(|work| {
+                                if !work.charge(footprint.values, footprint.estimated_heap_bytes) {
+                                    return Err(work.failure().expect("discovery structure"));
+                                }
+                                classify_base_record(
+                                    self.bases_read_catalog(),
+                                    &row.path,
+                                    document,
+                                    &entry.clock,
+                                    work,
+                                )
+                            })
+                            .map_err(failure)?
+                    }
+                };
                 let base = match classified {
                     BaseRecord::NotBase => None,
                     BaseRecord::Base(base) => Some(base),
