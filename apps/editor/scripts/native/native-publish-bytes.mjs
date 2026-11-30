@@ -348,7 +348,8 @@ async function fetchBytes(item, route, origin, transport, limits, budget) {
  * an empty failures list as full publication, hosting-policy or admission proof.
  * Malformed input throws; retrieval failures retain safe reasons, not bodies.
  */
-export async function verifyServedBytes(approvedExactHttpsOrigin, expected, options = {}) {
+// The hosting verifier shares this byte budget across observations of one origin.
+export async function verifyServedBytes(approvedExactHttpsOrigin, expected, options = {}, budget = {bytes: 0}) {
   const limits = limitsFor(options);
   const origin = exactOrigin(approvedExactHttpsOrigin);
   const inventory = validateInventory(expected, limits);
@@ -361,7 +362,6 @@ export async function verifyServedBytes(approvedExactHttpsOrigin, expected, opti
   const unverified = inventory.filter((item) => CONTROLS.has(path.posix.basename(item.path)))
     .map((item) => ({...item, reason: "hosting-control-requires-trusted-policy-check"}));
   const assets = inventory.filter((item) => routes.has(item.path));
-  const budget = {bytes: 0};
   const deadline = performance.now() + limits.totalTimeoutMs;
   let publicationExhausted = false;
   const timeLeft = () => publicationExhausted ? 0 : Math.max(0, deadline - performance.now());
