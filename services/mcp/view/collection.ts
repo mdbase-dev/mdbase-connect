@@ -1,3 +1,4 @@
+import { serviceUrl } from "@mdbase-dev/connect-protocol";
 import type { JsonSchema } from "@mdbase-dev/ui/properties";
 import { useEffect, useState } from "react";
 import type { Host } from "./host";
@@ -42,13 +43,14 @@ export function editorLink(host: Host, connectionId: string): Promise<string | n
   return listed.then((result) => {
     const connections = Array.isArray(result.connections) ? result.connections.filter(isObject) : [];
     const link = connections.find((connection) => connection.id === connectionId)?.editor_url;
-    return typeof link === "string" ? link : null;
+    return typeof link === "string" && serviceUrl(link) ? link : null;
   });
 }
 
 /** A link that opens one record in the Editor, from the link that opens its collection. */
-export function editorRecordLink(collectionLink: string, path: string): string {
-  const url = new URL(collectionLink);
+export function editorRecordLink(collectionLink: string, path: string): string | null {
+  const url = serviceUrl(collectionLink);
+  if (!url) return null;
   url.hash = new URLSearchParams({ note: path }).toString();
   return url.href;
 }
