@@ -138,6 +138,6 @@ A member's grant is bound to the membership policy it was approved under: removi
 - Timer control storage keeps the stable Connect UUID; the resolver can translate a current log UUID supplied by a hosted shim.
 
 ## Tests / deployment
-`src/features/next/grant-policy.postgres.test.ts` is included by Server CI's existing `vitest run src/features/next` Postgres step. Run Postgres suites sequentially to avoid the database-wide migration advisory lock's 5s timeout across isolated-schema test setups. The suite uses only an explicitly approved local disposable test database and owns/drops its schema.
+`src/features/next/grant-policy.postgres.test.ts` is included by Server CI's existing `vitest run src/features/next` Postgres step. Approved isolated schemas use schema-scoped migration locks. The suite uses only an explicitly approved local disposable test database and owns/drops its schema.
 
 Migration 0057 is additive. pg-mem can model the binding schema, not PL/pgSQL trigger behavior; real PostgreSQL tests qualify grant publication, narrowing, rollback, concurrency, bulk revoke, cascading deletion, reactivation and route/report mapping. No production or LAB deploy is part of this change.

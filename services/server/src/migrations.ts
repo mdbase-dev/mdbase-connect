@@ -12,8 +12,8 @@ import type {
   DatabaseQueryable
 } from "./database-types.js";
 import { bootstrapLegacyBaseline } from "./legacy-baseline.js";
+import { acquireMigrationLock, MIGRATION_LOCK_ID } from "./migration-lock.js";
 
-const MIGRATION_LOCK_ID = 1_291_842_019;
 // Data-only repair: the schema is usable before it runs, but pre-#531 inventory
 // writers can undo it. Keep its published SQL/checksum immutable and execute
 // after the corrected server fleet has drained every predecessor instance.
@@ -137,26 +137,8 @@ export async function runControlPlaneMigrations(
 ): Promise<MigrationEvidence> {
   const connection = await pool.connect();
   let legacyContractScopedGrantsRetired = 0;
-  const lockParameters = [MIGRATION_LOCK_ID];
-  let lockArguments = "$1";
-  let lockAcquired = false;
   try {
-    if (options.lock) {
-      if (options.isolatedTestSchema) {
-        const schema = (await connection.query<{ schema: string | null }>(
-          "SELECT current_schema() AS schema"
-        )).rows[0]?.schema;
-        if (!schema || schema === "public" || schema === "information_schema" || schema.startsWith("pg_")) {
-          throw new Error("Isolated migration locks require a private test schema.");
-        }
-        // PostgreSQL's two-int lock namespace is separate from the production
-        // bigint lock. Hash the actual schema, not an unvalidated URL hint.
-        lockParameters.push(createHash("sha256").update(schema).digest().readInt32BE(0));
-        lockArguments = "$1::integer, $2::integer";
-      }
-      await connection.query(`SELECT pg_advisory_lock(${lockArguments})`, lockParameters);
-      lockAcquired = true;
-    }
+    if (options.lock) await acquireMigrationLock(connection, options.isolatedTestSchema);
     await ensureMigrationLedger(connection);
     await establishLegacyBaseline(connection);
     await applySqlMigrations(
@@ -172,12 +154,9 @@ export async function runControlPlaneMigrations(
       await backfillLegacyAccountCreationEmailClaims(connection);
     }
   } finally {
-    if (lockAcquired) {
-      await connection
-        .query(`SELECT pg_advisory_unlock(${lockArguments})`, lockParameters)
-        .catch(() => undefined);
-    }
-    connection.release();
+    // End the owning session, including when a query's outcome is unknown.
+    // PostgreSQL releases its session locks even after a failed migration.
+    connection.release(options.lock);
   }
   return { legacyContractScopedGrantsRetired };
 }

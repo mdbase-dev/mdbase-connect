@@ -9,7 +9,17 @@ Migrations live in `services/server/migrations` and run in filename order. The
 `schema_migrations` ledger records each filename and SHA-256 checksum. Applied
 files are immutable: the migration command fails if an existing filename has
 different contents. The runner takes a PostgreSQL advisory lock, so concurrent
-pre-deploy jobs serialize safely.
+pre-deploy jobs serialize safely. It tries the lock once per second. Set
+`MDBASE_CONNECT_MIGRATION_LOCK_WAIT_MS` to the total wait in milliseconds
+(default 180000, or three minutes). Zero makes one immediate attempt.
+
+On timeout the command exits with status 1 and writes one JSON line to stderr.
+`holders` lists matching sessions, including any waiters (`granted: false`).
+An empty list means the contention cleared before inspection. A null list means
+the catalog query failed. Restricted or missing session details are marked
+`activity_details_unavailable`. Client addresses are classified in the database.
+Client-supplied application names other than the Connect pool name, `psql` and
+the empty string are redacted.
 
 The pre-versioned schema is recorded once as `0000_legacy_baseline`. Its
 bootstrap exists only to create an empty database or import an installation
