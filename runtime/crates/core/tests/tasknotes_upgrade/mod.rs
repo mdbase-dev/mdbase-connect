@@ -344,3 +344,35 @@ fn ordinary_schema_replacement_requires_authenticated_backup_bytes() {
     assert_eq!(f.state.file(&original.id), Some(original));
     assert!(f.state.resource(mdbn_core::types::LOCK_PATH).is_none());
 }
+
+#[test]
+fn edited_stock_type_in_use_can_be_upgraded_by_choice() {
+    let mut f = plugin_fixture();
+    let old = declaration(OLD);
+    let seed = old.type_packs[0]
+        .pack
+        .resources
+        .iter()
+        .find(|r| r.target == TASK)
+        .unwrap();
+    let edited = seed
+        .document
+        .replace("A task managed by TaskNotes.", "A local task definition.");
+    f.state.insert_resource(TASK, &edited);
+    f.state
+        .insert_record(id(99), "Tasks/Mine.md", "---\ntags: [task]\n---\n");
+    let mut setup = declaration(CURRENT);
+    setup.resolve_installer_targets(&f.state).unwrap();
+    let assessment = assess_collection_setup(&f, &setup, &clock()).unwrap();
+    assert!(!assessment.applicable);
+    let task = assessment.type_packs[0]
+        .resources
+        .iter()
+        .find(|r| r.target == TASK)
+        .unwrap();
+    assert!(task.in_use && task.replaceable());
+    apply_choice(&mut f, &setup, TASK, &edited);
+    assert_backup(&f, TASK, &edited);
+    let upgraded = f.state.resource(TASK).unwrap();
+    assert!(upgraded.contains("0.3.0-rc.7") && upgraded.contains("A local task definition."));
+}

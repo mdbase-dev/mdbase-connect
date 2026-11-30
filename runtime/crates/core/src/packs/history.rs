@@ -64,17 +64,15 @@ fn rc6_binding(binding: &Value) -> bool {
 /// Apply the v5 plugin's rc.7 delta at the field names from its own binding.
 /// Widening the existing date constraints retains nullable and custom forms.
 /// The legacy timestamp and nested time-entry/reminder constraints stay intact.
-fn upgrade_plugin_profile(source: &Document) -> Option<String> {
+fn upgrade_bound_task_type(source: &Document) -> Option<String> {
     let original = source.frontmatter();
-    if original.get("version") != Some(&Value::Int(5))
-        || original
-            .get("x-tasknotes-generator")?
-            .get("legacy_compatibility")?
-            .as_bool()
-            != Some(true)
-    {
-        return None;
-    }
+    // The v5 legacy profile keeps the original coercing timestamp pattern.
+    // The stock/non-legacy profile widens created/modified timestamps too.
+    let legacy = original
+        .get("x-tasknotes-generator")
+        .and_then(|g| g.get("legacy_compatibility"))
+        .and_then(Value::as_bool)
+        == Some(true);
     let mut updated = original.clone();
     let Value::List(bindings) = updated.get_mut("implements")? else {
         return None;
@@ -84,8 +82,15 @@ fn upgrade_plugin_profile(source: &Document) -> Option<String> {
         return None;
     };
     let fields = binding.get("fields")?;
-    let aliases = ["due", "scheduled"]
-        .map(|role| fields.get(role).and_then(Value::as_str).map(str::to_owned));
+    let roles: &[&str] = if legacy {
+        &["due", "scheduled"]
+    } else {
+        &["due", "scheduled", "dateCreated", "dateModified"]
+    };
+    let aliases: BTreeSet<_> = roles
+        .iter()
+        .filter_map(|role| fields.get(role)?.as_str().map(str::to_owned))
+        .collect();
     binding.insert("version", Value::string("0.3.0-rc.7"));
     let mut schema = updated.get_mut("schema")?;
     for key in ["value", "properties"] {
@@ -95,7 +100,7 @@ fn upgrade_plugin_profile(source: &Document) -> Option<String> {
     let Value::Map(properties) = schema else {
         return None;
     };
-    for name in aliases.into_iter().flatten().collect::<BTreeSet<_>>() {
+    for name in aliases {
         let rule = properties.get_mut(&name)?;
         let local_datetime = Value::Map(
             [
@@ -114,7 +119,9 @@ fn upgrade_plugin_profile(source: &Document) -> Option<String> {
             .collect(),
         );
     }
-    updated.insert("version", Value::Int(6));
+    if original.get("version") == Some(&Value::Int(5)) {
+        updated.insert("version", Value::Int(6));
+    }
     crate::writer::write(source, &crate::writer::diff(original, &updated), None).ok()
 }
 
@@ -143,7 +150,7 @@ pub(super) fn plan_seed_upgrade(
         return false;
     }
     if let Some(doc) =
-        upgrade_plugin_profile(&source).filter(|doc| fits(doc, ImplementationScope::Target))
+        upgrade_bound_task_type(&source).filter(|doc| fits(doc, ImplementationScope::Target))
     {
         plan.reviewed_merge = true;
         if adopt.map_or_else(|| history.matches(digest), |choice| *choice == digest) {
