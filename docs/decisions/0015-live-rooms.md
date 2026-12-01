@@ -1,12 +1,13 @@
-# ADR 0014: Live rooms
+# ADR 0015: Live rooms
 
 - Status: proposed (second draft; nothing here is implemented)
 - Date: 2026-12-01
 
-The runtime contracts already cite this ADR for two commitments: a room
-materializes through the ordinary write path (`runtime/docs/contracts/log-entry.md`
-§9, `intent.md` §7), and selections use positions relative to text
-(`replica-client-api.md` §11). This draft keeps both.
+This was drafted as ADR 0014 and renumbered when the SDK draft checkpoint
+decision took that number. The runtime contracts already cite this ADR for two
+commitments: a room materializes through the ordinary write path
+(`runtime/docs/contracts/log-entry.md` §9, `intent.md` §7), and selections use
+positions relative to text (`replica-client-api.md` §11). This draft keeps both.
 
 The first draft made one participant, the scribe, the only bridge between the
 room and the log. This draft replaces that with a rule every participant
@@ -234,7 +235,7 @@ people are in it. Today each of them autosaves separately.
 
 A checkpoint is larger than today's autosave by its Yjs update, and that holds
 for someone editing alone, because a peer that was cut off may still hold their
-text. Measured with Yjs 13.6 (`0014-live-rooms/size.mjs`): 365 characters typed
+text. Measured with Yjs 13.6 (`0015-live-rooms/size.mjs`): 365 characters typed
 in one run add 383 bytes; the same with a correction every 20 keys add 875
 bytes. The update must be built from the Yjs updates made since the shadow's
 position, not from the whole live document: Yjs encodes a document's entire
@@ -301,12 +302,15 @@ before code:
   it until then. The service could mark a drop to the receiver, as it does
   membership, which would close the window.
 - **A crashed tab** loses what it typed since its last delivered update or
-  checkpoint. Persisting the live document locally would close that, and in
-  this design a stale document reconciles by reading the log; not designed yet.
+  checkpoint, unless the app opted the record into the SDK's draft checkpoints
+  (ADR 0014). Those keep the draft as text with the revision it was made
+  against, and on reopen the person chooses. Keeping the draft is then an
+  ordinary edit typed into the live document, so the room needs no storage of
+  its own and no Yjs state is persisted.
 
 ## 11. Evidence
 
-`0014-live-rooms/sim.mjs` models §2 to §6 with real Yjs documents: a lossy,
+`0015-live-rooms/sim.mjs` models §2 to §6 with real Yjs documents: a lossy,
 reordering stream; people joining, leaving, crashing, losing the stream and
 returning; replicas at different log positions; outside writers going through a
 port of the runtime's line merge (`merge_body`); several members checkpointing
@@ -383,7 +387,11 @@ and `node run.mjs`.
    release, with `sig` to follow. A viewer holds the stream key, so without
    `sig` a viewer colluding with the service could inject text that a writer's
    checkpoint then saves.
-4. **Persisting the live document** for crash recovery (§10).
+4. **Draft checkpoints in a room.** ADR 0014 advances a draft's base only on an
+   acknowledged save by this session. In a room another member may save this
+   session's text. The room module has to tell the draft checkpoint that the
+   text is saved when the shadow comes to contain it, or a reload offers a
+   draft that is already in the record.
 5. **Message size.** State transfer is chunked at 16 KiB. Whether the 64 KiB
    profile limit is worth negotiating depends on measured join times.
 6. **Obsidian as a participant** through the fence protocol

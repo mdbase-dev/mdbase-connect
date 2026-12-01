@@ -1632,7 +1632,7 @@ presence-entry = {
   announces its sessions there.
 
 Selections SHOULD use positions relative to text, for example Yjs relative
-positions once rooms exist, not absolute offsets (ADR 0014).
+positions once rooms exist, not absolute offsets (ADR 0015).
 
 ## 12. Transports
 
