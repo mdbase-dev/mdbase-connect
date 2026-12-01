@@ -794,7 +794,7 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
     const source = new Uint8Array([0, 104, 105, 0]).subarray(1, 3);
     const file = await f.gateway.uploadFile("attachments/hi.txt", source, { transferId, onProgress: progress });
     expect(upload).toHaveBeenCalledTimes(1);
-    expect(upload).toHaveBeenCalledWith("attachments/hi.txt", source, expect.objectContaining({ transferId, signal: expect.any(AbortSignal) }));
+    expect(upload).toHaveBeenCalledWith("attachments/hi.txt", source, expect.objectContaining({ transferId, signal: undefined }));
     expect(file).toMatchObject({ path: "attachments/hi.txt", size: 2 });
     expect(await (await f.gateway.readFile(file)).text()).toBe("hi");
     expect(progress).toHaveBeenCalledWith(expect.objectContaining({ phase: "uploading", transferredBytes: 2, totalBytes: 2 }));
@@ -819,6 +819,70 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
     expect(upload).toHaveBeenCalledTimes(3);
     // Retirement did not replay the upload; the SDK still owns its exact ID.
     expect((await f.client.awaitReceipt(thirdWrite.mutationId)).mutation).toBe(thirdWrite.mutationId);
+  });
+
+  it("finishes a native upload that progresses for more than 45 seconds", async () => {
+    const f = await fixture();
+    const transfer = f.client.currentSession();
+    const request = transfer.request.bind(transfer);
+    const source = new Uint8Array(2 * 1024 * 1024);
+    const progress = vi.fn();
+    vi.useFakeTimers();
+    // Native AbortSignal.timeout uses a host clock outside Vitest's fake timers.
+    const deadline = vi.spyOn(AbortSignal, "timeout").mockImplementation(ms => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(new DOMException("Timed out", "TimeoutError")), ms);
+      return controller.signal;
+    });
+    const releases: Array<() => void> = [];
+    vi.spyOn(transfer, "request").mockImplementation(async (method, params, options) => {
+      if (method === "upload_chunk") {
+        await new Promise<void>(resolve => releases.push(resolve));
+        options?.signal?.throwIfAborted();
+      }
+      return request(method, params, options);
+    });
+    try {
+      const done = vi.fn();
+      void f.gateway.uploadFile("attachments/slow.bin", source, { onProgress: progress }).then(done, done);
+      await vi.waitFor(() => expect(releases).toHaveLength(2));
+      await vi.advanceTimersByTimeAsync(25_000);
+      releases[0]!();
+      await vi.waitFor(() => expect(progress).toHaveBeenCalledWith(expect.objectContaining({ transferredBytes: 1024 * 1024 })));
+      await vi.advanceTimersByTimeAsync(25_000);
+      releases[1]!();
+      await vi.waitFor(() => expect(done).toHaveBeenCalled());
+      expect(done).toHaveBeenCalledWith(expect.objectContaining({ path: "attachments/slow.bin", size: source.byteLength }));
+      expect(progress).toHaveBeenCalledWith(expect.objectContaining({ transferredBytes: source.byteLength }));
+    } finally { deadline.mockRestore(); vi.useRealTimers(); }
+  });
+
+  it("stops waiting on an idle upload while its original SDK transfer can still finish", async () => {
+    const f = await fixture();
+    const transfer = f.client.currentSession();
+    const request = transfer.request.bind(transfer);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let submitting = false;
+    vi.spyOn(transfer, "request").mockImplementation(async (method, params, options) => {
+      if (method === "commit_upload") { submitting = true; await gate; }
+      return request(method, params, options);
+    });
+    const upload = vi.spyOn(f.client.files, "upload");
+    vi.useFakeTimers();
+    try {
+      const outcome = vi.fn();
+      void f.gateway.uploadFile("attachments/stalled.txt", new Uint8Array([1])).then(outcome, outcome);
+      await vi.waitFor(() => expect(submitting).toBe(true));
+      await vi.advanceTimersByTimeAsync(45_001);
+      expect(outcome).toHaveBeenCalledWith(expect.objectContaining({
+        code: "outcome_unknown", mutationId: upload.mock.calls[0]![2]!.mutationId
+      }));
+      release();
+      const write = await upload.mock.results[0]!.value;
+      expect(await f.client.files.get(write.fileId)).toMatchObject({ path: "attachments/stalled.txt" });
+      expect(upload).toHaveBeenCalledTimes(1);
+    } finally { release(); vi.useRealTimers(); }
   });
 
   it("handles an abort before the first upload race observes it", async () => {
