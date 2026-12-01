@@ -1,3 +1,4 @@
+import { webSignInProblem } from "../src/app-host/web-sign-in-problem.js";
 import { describeError } from "../src/describe-error.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -250,8 +251,8 @@ describe("first-party cloud-copy CP bootstrap (protocol/native/persistence stand
         const attempt = f.create().bootstrap({ signal: f.signal });
         await expect(attempt).rejects.toMatchObject({reason: "account_collection_quota_exceeded", retryable: false});
         const error = await attempt.catch(error => error);
-        const problem = structuredClone(error.server);
-        expect(describeError({problem: error.reason, problemDetail: {server: problem}})?.message)
+        const {problem, detail} = webSignInProblem(error);
+        expect(describeError(structuredClone({problem, problemDetail: detail}))?.message)
             .toContain("You are using 4 synced collections. The limit for the Open Beta plan is 3.");
         expect(f.fetch).toHaveBeenCalledTimes(2);
         expect(f.persistence.completed).not.toHaveBeenCalled();

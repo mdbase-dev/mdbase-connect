@@ -16,7 +16,7 @@ import { registrationRefusal, registrationRefusalMessage } from "./application/r
 import { ACCOUNT_COLLECTION_QUOTA_MESSAGE } from "./collection-quota-copy.generated.js";
 import { isCollectionUnavailableReason, type CollectionUnavailableReason } from "./collection-availability.js";
 import { fieldOf } from "./plain.js";
-import { DEFAULT_UPDATE_URL, MAX_SERVER_RETRY_MS, MIN_SERVER_RETRY_MS, sanitizeAppServerProblem, trustedUpdateUrl } from "./app-host/cp-problem.js";
+import { DEFAULT_UPDATE_URL, MAX_SERVER_RETRY_MS, MIN_SERVER_RETRY_MS, type AppServerProblem, sanitizeAppServerProblem, trustedUpdateUrl } from "./app-host/cp-problem.js";
 
 export type MdbaseErrorAction =
   | "retry" | "wait" | "reload" | "sign_in" | "approve" | "choose_collection" | "set_up"
@@ -414,7 +414,7 @@ export function problemCodeOf(code: string): ProblemCode | null {
   return null;
 }
 
-interface Found { quota?: NonNullable<ReturnType<typeof sanitizeAppServerProblem>>["details"]; codes: string[]; retryAfterMs: number | null; updateUrl: string | null; refusal?: ReturnType<typeof registrationRefusal>; hasServer?: boolean }
+interface Found { quota?: AppServerProblem["details"]; codes: string[]; retryAfterMs: number | null; updateUrl: string | null; refusal?: ReturnType<typeof registrationRefusal>; hasServer?: boolean }
 
 function availabilityReason(o: Record<string, unknown>): CollectionUnavailableReason | null {
   const availability = fieldOf(o.details, "availability");
