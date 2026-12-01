@@ -1,3 +1,4 @@
+import {requestTimeout, timedRequestError} from "./request-timeout.js";
 /** First-party DEVICE-phase private bootstrap. Fixed domains/routes, one explicit
  * attempt. Authenticated response metadata is NOT native policy/keyed/readiness. */
 import { loopbackHttpOrigin } from "../application/local-build.js";
@@ -65,7 +66,7 @@ export class AppCpPrivateBootstrap {
  private markerCopy():AppPrivateEnrolOperationMarker {const m=this.marker;if(!m)throw fail("binding");return Object.freeze({...m,sasCommitment:new Uint8Array(m.sasCommitment),signPublicKey:new Uint8Array(m.signPublicKey),kemPublicKey:new Uint8Array(m.kemPublicKey),noisePublicKey:new Uint8Array(m.noisePublicKey)});}
  private check(signal:AbortSignal):void {if(!this.current()||signal.aborted){this.close();throw fail("fenced");}}
  private async json(path:"/v1/next/devices/challenge"|"/v1/next/collections/private"|`/v1/next/collections/${string}/private/devices`,bearer:string,body:string|undefined,signal:AbortSignal):Promise<Record<string,unknown>> {
-  this.check(signal);const controller=new AbortController(),abort=()=>controller.abort(),timer=setTimeout(abort,15000);(timer as {unref?:()=>void}).unref?.();signal.addEventListener("abort",abort,{once:true});this.lifetime.signal.addEventListener("abort",abort,{once:true});
+  this.check(signal);const controller=new AbortController(),abort=()=>controller.abort(),timer=setTimeout(() => controller.abort(requestTimeout),15000);(timer as {unref?:()=>void}).unref?.();signal.addEventListener("abort",abort,{once:true});this.lifetime.signal.addEventListener("abort",abort,{once:true});
   const buffer=new Uint8Array(1024*1024);let count=0,reader:ReadableStreamDefaultReader<Uint8Array>|null=null,response:Response|null=null;
   try {
    const request=this.fetchImpl;response=await request(`${this.origin(this.scope.cpOrigin)}${path}`,{method:"POST",headers:{authorization:`Bearer ${bearer}`,...(body===undefined?{}:{"content-type":"application/json"})},body,signal:controller.signal,redirect:"error",credentials:"omit",cache:"default",referrerPolicy:"no-referrer"});this.check(signal);if(controller.signal.aborted||!response.ok)throw fail("unavailable");
@@ -73,7 +74,7 @@ export class AppCpPrivateBootstrap {
    const length=response.headers.get("content-length");if(length!==null&&/^(0|[1-9][0-9]*)$/.test(length)&&Number(length)>buffer.length){controller.abort();throw fail("response");}if(!response.body)throw fail("response");reader=response.body.getReader();
    for(;;){const {done,value}=await reader.read();try{this.check(signal);if(controller.signal.aborted)throw fail("unavailable");if(done)break;if(count+value.length>buffer.length){controller.abort();throw fail("response");}buffer.set(value,count);count+=value.length;}finally{value?.fill(0);}}
    return object(JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(buffer.subarray(0,count))));
-  }catch(e){this.check(signal);if(e instanceof AppPrivateBootstrapError)throw e;throw fail("unavailable");}finally{buffer.fill(0);void(reader?.cancel()??response?.body?.cancel())?.catch(()=>{});reader?.releaseLock();clearTimeout(timer);signal.removeEventListener("abort",abort);this.lifetime.signal.removeEventListener("abort",abort);}
+  }catch(e){this.check(signal);throw timedRequestError(e instanceof AppPrivateBootstrapError ? e : fail("unavailable"),controller.signal.reason);}finally{buffer.fill(0);void(reader?.cancel()??response?.body?.cancel())?.catch(()=>{});reader?.releaseLock();clearTimeout(timer);signal.removeEventListener("abort",abort);this.lifetime.signal.removeEventListener("abort",abort);}
  }
  private copy(metadata:AppPrivateBootstrapMetadata):AppPrivateBootstrapMetadata {
   if(metadata.displayName!==this.displayName||metadata.collection!==this.scope.collection||metadata.deviceId!==this.scope.deviceId||metadata.logOrigin!==this.scope.logOrigin||!equal(metadata.rootPublicKey,this.root)||!(metadata.genesisItem instanceof Uint8Array)||!metadata.genesisItem.length||metadata.genesisItem.length>256*1024||metadata.expectedGenesis.length!==71||!/^sha256:[0-9a-f]{64}$/.test(metadata.expectedGenesis)||metadata.approval!==(this.scope.purpose==="create"?"creator":"pending"))throw fail("response");

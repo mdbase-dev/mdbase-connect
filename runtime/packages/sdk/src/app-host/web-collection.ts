@@ -1,3 +1,4 @@
+import {isTimedRequestError} from "./request-timeout.js";
 /** Concrete protected native collection composition. Runs in the original owned
  * Worker. One UI data client, SDK-owned journal/control, no duplicate leases or
  * app-private installation controller. Native host retains SQL close LAST. */
@@ -593,7 +594,7 @@ export function createAppWebCollectionAdapter(source: AppWebCollectionAdapterOpt
           check();
         } catch (error) {
           if (error instanceof AppAccountKeyUnlockError && current() && locked) {
-            locked = {mode: locked.mode, unlocking: false, problem: error.reason}; changed();
+            locked = {mode: locked.mode, unlocking: false, problem: error.reason, ...(isTimedRequestError(error) ? {requestDeadline:true} : {})}; changed();
             return;
           }
           await close(); throw error;

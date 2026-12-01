@@ -1,3 +1,4 @@
+import {isTimedRequestError} from "./request-timeout.js";
 /** Public diagnostic vocabulary only. Never inspect messages, stacks, causes,
  * response details or arbitrary name/reason properties on adapter exceptions.
  * The one cause read is the SDK's own device-open refusal, and only through
@@ -20,6 +21,7 @@ import type { RegistrationRefusal } from "../application/registration-refusal.js
 import type { RelayCloseDiagnostic } from "../transport/relay-close.js";
 
 export interface AppWebSignInProblemDetail {
+  readonly requestDeadline?: true;
   readonly name: string;
   readonly code: string | null;
   /** Sanitized server refusal (status, problem code/reason, retry, update URL). */
@@ -36,7 +38,7 @@ export interface AppWebSignInProblemDetail {
 const reasons = new Set(["binding", "fenced", "busy", "open_in_another_tab", "account_confirmation_required", "recovery_account_mismatch", "outcome_unknown", "response", "refused", "expired", "recovery_required", "unavailable", "collection_migrating", "collection_not_yet_migrated", "account_suspended", "update_required", "private_device_limit", "private_device_not_allowed"]);
 const domCodes = new Set(["AbortError", "ConstraintError", "DataCloneError", "InvalidStateError", "NotAllowedError", "NotFoundError", "NotReadableError", "OperationError", "QuotaExceededError", "SecurityError", "TimeoutError", "TransactionInactiveError", "UnknownError", "VersionError"]);
 const stages = new Set<AppCloudCopyHostStage>(["device_open", "push_nonce", "local_read_without_log", "read_connect", "read_catch_up", "read_query", "key_wait_offline", "close_fence"]);
-type Extra = Pick<AppWebSignInProblemDetail, "server" | "stage" | "cause">;
+type Extra = Pick<AppWebSignInProblemDetail, "server" | "stage" | "cause" | "requestDeadline">;
 const result = (problem: string, name: string, code: string | null, extra: Extra = {}) => Object.freeze({problem, detail: Object.freeze({name, code, ...Object.fromEntries(Object.entries(extra).filter(([, v]) => v !== undefined))})});
 /** A host refusal's own bounded stage, and for `device_open` the class of what failed. */
 function hostExtra(error: AppCloudCopyHostError): Pick<Extra, "stage" | "cause"> {
@@ -67,7 +69,7 @@ export function webSignInProblem(error: unknown): Readonly<{problem: string; det
         const server = ("server" in error ? sanitizeAppServerProblem(error.server) : null) ?? undefined;
         // A cold catch-up stall is diagnostic detail, not a new app-facing
         // problem/copy key or permission to retry any other refusal.
-        const extra: Extra = {server, ...(error instanceof AppCloudCopyHostError ? hostExtra(error) : {})};
+        const extra: Extra = {...(isTimedRequestError(error) || (error instanceof AppCloudCopyHostError && isTimedRequestError(error.cause)) ? {requestDeadline:true} : {}), server, ...(error instanceof AppCloudCopyHostError ? hostExtra(error) : {})};
         if (code === "sync_stalled") return result("unavailable", name, code, extra);
         return reasons.has(code) ? result(code, name, code, extra) : result("open_failed", name, null, extra);
       }

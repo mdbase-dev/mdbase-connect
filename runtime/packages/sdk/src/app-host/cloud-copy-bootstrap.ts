@@ -1,3 +1,4 @@
+import {requestTimeout, timedRequestError} from "./request-timeout.js";
 /** First-party original-device CLOUD COPY HTTP bootstrap. No hosted-first,
  * seed loan, generic signer, runtime roots/keys discovery or readiness inference. */
 import { uuidToBytes } from "../codec.js";
@@ -398,7 +399,7 @@ export class AppCpCloudCopyBootstrap {
         this.check(signal);
         const ctrl = new AbortController(),
             abort = () => ctrl.abort(),
-            timer = setTimeout(abort, 15000);
+            timer = setTimeout(() => ctrl.abort(requestTimeout), 15000);
         (timer as { unref?: () => void }).unref?.();
         signal.addEventListener("abort", abort, { once: true });
         this.lifetime.signal.addEventListener("abort", abort, { once: true });
@@ -478,8 +479,7 @@ export class AppCpCloudCopyBootstrap {
             }
         } catch (e) {
             this.check(signal);
-            if (e instanceof AppCloudCopyBootstrapError) throw e;
-            throw fail("unavailable", true);
+            throw timedRequestError(e instanceof AppCloudCopyBootstrapError ? e : fail("unavailable", true), ctrl.signal.reason);
         } finally {
             buffer.fill(0);
             void (reader?.cancel() ?? response?.body?.cancel())?.catch(

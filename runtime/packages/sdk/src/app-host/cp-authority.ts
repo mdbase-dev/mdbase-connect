@@ -1,3 +1,4 @@
+import {requestTimeout, timedRequestError} from "./request-timeout.js";
 /** Enrolled-device CP log-token refresh + protected WASM proof authority.
  * Not registration, account login, key custody storage or readiness admission. */
 import { loopbackHttpOrigin } from "../application/local-build.js";
@@ -82,7 +83,7 @@ export class AppCpLogAuthority implements AppLogHttpAuthority {
   private async json(path: string, bearer: string, body: string | undefined, parent: AbortSignal): Promise<Record<string, unknown>> {
     this.check(parent); const ctrl = new AbortController(), abort = () => ctrl.abort();
     parent.addEventListener("abort", abort, { once: true }); this.lifetime.signal.addEventListener("abort", abort, { once: true });
-    const timer = setTimeout(abort, 15_000); (timer as { unref?: () => void }).unref?.();
+    const timer = setTimeout(() => ctrl.abort(requestTimeout), 15_000); (timer as { unref?: () => void }).unref?.();
     let response: Response | null = null, reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
     const bytes = new Uint8Array(32 * 1024); let count = 0;
     try {
@@ -100,7 +101,7 @@ export class AppCpLogAuthority implements AppLogHttpAuthority {
       }
       if (!response.ok) throw refused(appServerProblem(response.status, appServerBody(bytes.subarray(0, count)), response.headers));
       return object(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, count))));
-    } catch (e) { this.check(parent); if (e instanceof AppCpAuthorityError) throw e; throw fail("unavailable"); }
+    } catch (e) { this.check(parent); throw timedRequestError(e instanceof AppCpAuthorityError ? e : fail("unavailable"), ctrl.signal.reason); }
     finally { bytes.fill(0); void (reader?.cancel() ?? response?.body?.cancel())?.catch(() => {}); reader?.releaseLock(); clearTimeout(timer); parent.removeEventListener("abort", abort); this.lifetime.signal.removeEventListener("abort", abort); }
   }
   /** Exactly one fresh challenge + mint attempt; no hidden retry/timers. Current

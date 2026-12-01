@@ -18,6 +18,36 @@ function fixture(registered=declaration,compiledManifest=Manifest.compileApplica
 }
 afterEach(async()=>{for(const stop of cleanup.splice(0))await stop();vi.unstubAllGlobals();vi.restoreAllMocks();});
 describe("SDK singleton original lifecycle",()=>{
+ it.each([true,false])("forwards only a real inner account-key request deadline across the Worker reply (expired=%s)",async expired=>{
+  const {readAccountKeyMode}=await import("../src/app-host/account-key-host.js");
+  const {applicationWorkerReplyProblem}=await import("../src/application/worker-host.js");
+  const f=fixture(applicationDeclaration({...declaration,version:"1.2.3"}));
+  const mark=vi.spyOn(performance,"mark");
+  const pending=f.app.start();
+  const result=expect(pending).rejects.toMatchObject({code:"unavailable"});
+  await f.entered.promise;
+  // The production account-key port owns the 15-second budget. Only its
+  // fetch implementation is synthetic. Both failures give the app unavailable.
+  const id="33333333-3333-4333-8333-333333333333";
+  vi.useFakeTimers({toFake:["setTimeout","clearTimeout"]});
+  try {
+    const request=readAccountKeyMode({accountId:id,connectorId:id,deviceId:id,collection:id,cpOrigin:"https://cp.example.test",
+      isCurrent:()=>true,connectorBearer:async()=>"fixture"},{signal:new AbortController().signal,
+      fetch:async(_url,init)=>{
+        if(!expired)throw new TypeError("fixture offline");
+        return new Promise<Response>((_,reject)=>init!.signal!.addEventListener("abort",()=>reject(new TypeError("fixture aborted"))));
+      }});
+    const reply=request.then(()=>{throw Error("expected failure");},applicationWorkerReplyProblem);
+    await vi.advanceTimersByTimeAsync(15_000);
+    const problem=await reply;
+    expect(problem).toEqual(expired?{code:"unavailable",requestDeadline:true}:{code:"unavailable"});
+    f.send("reply",f.requests[0]![2] as number,{ok:false,problem});
+    await result;
+    const observed=mark.mock.calls.filter(([name])=>name==="mdbase:sdk:diagnostic");
+    expect(observed).toHaveLength(expired?1:0);
+    if(expired)expect(observed[0]![1]?.detail).toMatchObject({operation:"connect",app_version:"1.2.3",progressing:false,bytes_moved:0});
+  }finally{vi.useRealTimers();}
+ });
  it("marks opening stages as worker snapshots arrive even when subscribers batch their reads",async()=>{
   const f=fixture(),mark=vi.spyOn(performance,"mark"),changed=vi.fn();
   const id="33333333-3333-4333-8333-333333333333",other="44444444-4444-4444-8444-444444444444";

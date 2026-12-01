@@ -20,7 +20,7 @@ import type { AppAccountKeySecret } from "./account-key-host.js";
  * Display only: `mode` is the account-key mode from the status route (only
  * `password` can be unlocked here), `problem` the stable code of the last
  * failed unlock. Never a key, a secret or evidence of either. */
-export type AppWebCollectionLock = Readonly<{mode: "password" | "strict" | "none"; unlocking: boolean; problem: string | null}>;
+export type AppWebCollectionLock = Readonly<{mode: "password" | "strict" | "none"; unlocking: boolean; problem: string | null; requestDeadline?: true}>;
 export interface AppWebCollectionConnection<Connection> {
   /** Actual native/current setup assessment, not discovery or enrollment.
    * `needs_unlock`: a Private collection without its key on this device; no
@@ -1051,7 +1051,7 @@ export class AppWebSignInSession<Connection> {
     const lock = selected.locked;
     if (!lock || typeof lock !== "object" || !["password", "strict", "none"].includes(lock.mode) || typeof lock.unlocking !== "boolean" ||
       (lock.problem !== null && (typeof lock.problem !== "string" || !/^[a-z][a-z0-9_]{0,63}$/.test(lock.problem)))) throw failure("response");
-    return {status: state, unlock: Object.freeze({mode: lock.mode, unlocking: lock.unlocking, problem: lock.problem})};
+    return {status: state, unlock: Object.freeze({mode: lock.mode, unlocking: lock.unlocking, problem: lock.problem, ...(lock.requestDeadline === true ? {requestDeadline:true as const} : {})})};
   }
   /** Unlock a held Private collection that reads `needs_unlock` with the
    * account key (encryption password or recovery key). Resolves with its view:

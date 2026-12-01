@@ -1,3 +1,4 @@
+import {requestTimeout, timedRequestError} from "./request-timeout.js";
 /** Account-key (AK1) unlock of ONE adopted Private collection on a first-party
  * installation device. Runs in the owned Worker. Reaches only the fixed status,
  * challenge and fetch routes over the installation bearer; the fetch proof is
@@ -152,7 +153,7 @@ export class AppCpAccountKeyControl implements AccountKeyControlPort {
     const parent = options.signal ?? this.lifetime.signal; this.check(parent);
     const bearer = await this.session.connectorBearer({signal: parent}); this.check(parent);
     if (typeof bearer !== "string" || !bearer || bearer.length > 16384 || /[^\x21-\x7e]/.test(bearer)) throw unavailable("binding");
-    const ctrl = new AbortController(), abort = () => ctrl.abort(), timer = setTimeout(abort, REQUEST_MS); (timer as {unref?: () => void}).unref?.();
+    const ctrl = new AbortController(), abort = () => ctrl.abort(), timer = setTimeout(() => ctrl.abort(requestTimeout), REQUEST_MS); (timer as {unref?: () => void}).unref?.();
     parent.addEventListener("abort", abort, {once: true}); this.lifetime.signal.addEventListener("abort", abort, {once: true});
     const buffer = new Uint8Array(MAX_BODY); let count = 0, response: Response | null = null, reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
     try {
@@ -176,6 +177,9 @@ export class AppCpAccountKeyControl implements AccountKeyControlPort {
       if (!response.ok) throw appServerProblem(response.status, body, response.headers);
       if (!body || typeof body !== "object" || Array.isArray(body)) throw unavailable("response");
       return body as Record<string, unknown>;
+    } catch (error) {
+      if (ctrl.signal.reason === requestTimeout) throw timedRequestError(unavailable("timeout"), requestTimeout);
+      throw error;
     } finally {
       buffer.fill(0); void (reader?.cancel() ?? response?.body?.cancel())?.catch(() => {}); try { reader?.releaseLock(); } catch { /* cancelled */ }
       clearTimeout(timer); parent.removeEventListener("abort", abort); this.lifetime.signal.removeEventListener("abort", abort);
@@ -222,7 +226,7 @@ function problem(error: unknown): AppAccountKeyUnlockError | null {
     case "rate_limited": return new AppAccountKeyUnlockError("rate_limited", undefined, error.retryAfterMs);
     case "cancelled": return null;
     default: return error.reason === "account_key_proof_unavailable" ? new AppAccountKeyUnlockError("unlock_unavailable")
-      : new AppAccountKeyUnlockError("unavailable", error.reason ?? error.code, error.retryAfterMs);
+      : timedRequestError(new AppAccountKeyUnlockError("unavailable", error.reason ?? error.code, error.retryAfterMs), error);
   }
 }
 
@@ -292,7 +296,7 @@ export async function unlockPrivateDevice(session: AppAccountKeySession, native:
         try { state = native.unlockConsuming(loan); } finally { loan.fill(0); }
         const until = Date.now() + settleMs; let delay = 100;
         while (state.state === "pending") {
-          if (Date.now() >= until) { refusal = "grant_pending"; throw unavailable("grant_pending"); }
+          if (Date.now() >= until) { refusal = "grant_pending"; throw timedRequestError(unavailable("grant_pending"), requestTimeout); }
           await native.drive({signal: turn}); current();
           state = native.status();
           if (state.state !== "pending") break;

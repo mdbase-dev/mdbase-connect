@@ -27,7 +27,7 @@ function markName(): string {
   } catch { /* source-only builds have no release metadata */ }
   return "mdbase:sdk:diagnostic";
 }
-export const observationStart = (): number => globalThis.performance?.now() ?? 0;
+export const observationStart = (): number => globalThis.performance?.now?.() ?? 0;
 
 /** Deliver to active User Timing observers only. Never retain a timeline of
  * these events in ordinary sessions, and never perform network I/O here. */

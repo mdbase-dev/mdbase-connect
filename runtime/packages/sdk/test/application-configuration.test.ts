@@ -400,7 +400,7 @@ describe("scoped application configuration phase", () => {
         const request = { signal, intent };
         await f.helper.configure(request);
         return snapshot;
-      }, intent);
+      }, { operation: "setup" }, intent);
       const result = setupResult(applying, () => snapshot);
       await entered.promise;
       await vi.advanceTimersByTimeAsync(120_000);

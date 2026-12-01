@@ -24,7 +24,7 @@ export type ApplicationWorkerBootstrap=readonly[typeof APPLICATION_WORKER_PROTOC
  * the person closed the held approval window), not an operation/RPC.
  * Original asynchronous operations retain the sole positive-ID slot. */
 export type ApplicationWorkerRequest=readonly[typeof APPLICATION_WORKER_PROTOCOL,string,number,ApplicationWorkerAction,ApplicationWorkerPayload];
-export interface ApplicationWorkerProblem {readonly code:string}
+export interface ApplicationWorkerProblem {readonly code:string; readonly requestDeadline?:true}
 /** Private transport snapshot, NOT aggregate semantic READY. The SDK UI owner
  * must join current native evidence and all declaration-required facets. */
 export type ApplicationWorkerEvent=

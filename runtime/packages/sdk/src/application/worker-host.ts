@@ -1,3 +1,4 @@
+import {isTimedRequestError} from "../app-host/request-timeout.js";
 import {nativeAuthorizationCall,nativeAuthorizationReply,nativePreparation,type NativeAuthorizationCall,type NativeAuthorizationResult} from "./native-authorization-rpc.js";
 import type {AppNativeAuthorizationPort} from "../app-host/native-sign-in.js";
 import type {NativeCompletion} from "../app-grant/native-completion.js";
@@ -21,9 +22,10 @@ import type {AppWebSignInSnapshot} from "../app-host/web-sign-in-session.js";
  * unavailable Worker. Same vocabulary as the session snapshot's problem. */
 export function applicationWorkerReplyProblem(error:unknown):ApplicationWorkerProblem {
   const problem=applicationWorkerProblem(error);
-  if(problem.code!=="application_worker_unavailable")return problem;
+  const deadline = isTimedRequestError(error) ? {requestDeadline:true as const} : {};
+  if(problem.code!=="application_worker_unavailable")return Object.freeze({...problem,...deadline});
   const native=webSignInProblem(error).problem;
-  return native==="open_failed"?problem:Object.freeze({code:native});
+  return Object.freeze({code:native==="open_failed"?problem.code:native,...deadline});
 }
 
 /** Wipe the Worker's copy of a typed account-key secret: after its one use, or

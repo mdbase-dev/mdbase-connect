@@ -3272,7 +3272,7 @@ AppWebCollectionConnection@app-host/web-sign-in-session.ts
   readonly failure?: unknown
   readonly health?: AppLogHealth | null | undefined
   readonly live?: boolean | null | undefined
-  readonly locked?: Readonly<{ mode: 'password' | 'strict' | 'none'; unlocking: boolean; problem: string | null; }> | null | undefined
+  readonly locked?: Readonly<{ mode: 'password' | 'strict' | 'none'; unlocking: boolean; problem: string | null; requestDeadline?: true; }> | null | undefined
   readonly problem?: AppServerProblem | null | undefined
   readonly state: 'setup_required' | 'ready' | 'needs_unlock'
   subscribe?: ((listener: () => void) => () => void) | undefined
@@ -3302,7 +3302,7 @@ AppWebCollectionHandoff@app-host/web-collection.ts
   readonly timerPort?: MessagePort | undefined
 
 AppWebCollectionLock@app-host/web-sign-in-session.ts
-  = { readonly mode: 'password' | 'strict' | 'none'; readonly unlocking: boolean; readonly problem: string | null; }
+  = { readonly mode: 'password' | 'strict' | 'none'; readonly unlocking: boolean; readonly problem: string | null; readonly requestDeadline?: true | undefined; }
 
 AppWebCollectionView@app-host/web-sign-in-session.ts
   readonly live: boolean | null
@@ -3311,7 +3311,7 @@ AppWebCollectionView@app-host/web-sign-in-session.ts
   readonly problemDetail?: AppWebSignInProblemDetail | undefined
   readonly status: 'setup_required' | 'ready' | 'opening' | 'needs_unlock' | 'blocked' | 'unselected'
   readonly transport: AppLogHealth | null
-  readonly unlock?: Readonly<{ mode: 'password' | 'strict' | 'none'; unlocking: boolean; problem: string | null; }> | null | undefined
+  readonly unlock?: Readonly<{ mode: 'password' | 'strict' | 'none'; unlocking: boolean; problem: string | null; requestDeadline?: true; }> | null | undefined
 
 AppWebDeviceKeyCustody@app-host/device-key-custody.ts
   openNativeDevice: (runtime: Pick<AppWasmRuntime, 'openDeviceConsuming' | 'retireLog'>, options: AppOpenOriginalDeviceOptions) => Promise<AppNoiseCustodyResult>
@@ -3347,6 +3347,7 @@ AppWebSignInProblemDetail@app-host/web-sign-in-problem.ts
   readonly name: string
   readonly registration?: RegistrationRefusal | undefined
   readonly relay?: RelayCloseDiagnostic | undefined
+  readonly requestDeadline?: true | undefined
   readonly server?: AppServerProblem | undefined
   readonly stage?: AppCloudCopyHostStage | undefined
 
@@ -3430,7 +3431,7 @@ AppWebSignInSnapshot@app-host/web-sign-in-session.ts
   readonly status: 'starting' | 'closed' | 'setup_required' | 'ready' | 'signed_out' | 'authorizing' | 'opening' | 'needs_unlock' | 'blocked' | 'not_started' | 'unselected'
   readonly timing: Readonly<{ firstScreenMs: number | null; readyMs: number | null; }> | null
   readonly transport?: AppLogHealth | null | undefined
-  readonly unlock?: Readonly<{ mode: 'password' | 'strict' | 'none'; unlocking: boolean; problem: string | null; }> | null | undefined
+  readonly unlock?: Readonly<{ mode: 'password' | 'strict' | 'none'; unlocking: boolean; problem: string | null; requestDeadline?: true; }> | null | undefined
   readonly unsynced?: Readonly<{ collectionId: string; sessionStatus: AppWebSignInSnapshot['status']; }> | null | undefined
   readonly unsyncedWork?: Readonly<{ since: number; }> | null | undefined
 
@@ -4540,7 +4541,7 @@ MdbaseApplicationSnapshot@application/entry.ts
   readonly sync?: MdbaseSync | null | undefined
   readonly timing: Readonly<{ firstScreenMs: number | null; readyMs: number | null; }> | null
   readonly transport?: AppLogHealth | null | undefined
-  readonly unlock?: Readonly<{ mode: 'password' | 'strict' | 'none'; unlocking: boolean; problem: string | null; }> | null | undefined
+  readonly unlock?: Readonly<{ mode: 'password' | 'strict' | 'none'; unlocking: boolean; problem: string | null; requestDeadline?: true; }> | null | undefined
   readonly unsynced?: Readonly<{ collectionId: string; sessionStatus: AppWebSignInSnapshot['status']; }> | null | undefined
   readonly unsyncedWork?: Readonly<{ since: number; }> | null | undefined
 
@@ -4878,7 +4879,7 @@ MdbaseSnapshot@application/front-door.ts
   readonly sync: MdbaseSync | null
   readonly timing: Readonly<{ firstScreenMs: number | null; readyMs: number | null; }> | null
   readonly transport?: AppLogHealth | null | undefined
-  readonly unlock?: Readonly<{ mode: 'password' | 'strict' | 'none'; unlocking: boolean; problem: string | null; }> | null | undefined
+  readonly unlock?: Readonly<{ mode: 'password' | 'strict' | 'none'; unlocking: boolean; problem: string | null; requestDeadline?: true; }> | null | undefined
   readonly unsynced?: Readonly<{ collectionId: string; sessionStatus: AppWebSignInSnapshot['status']; }> | null | undefined
   readonly unsyncedWork?: Readonly<{ since: number; }> | null | undefined
 

@@ -1,3 +1,4 @@
+import {requestTimeout, timedRequestError} from "./request-timeout.js";
 /** First-party unary LS HTTP + staged object transfers. No account/key custody defaults. */
 import { loopbackHttpOrigin } from "../application/local-build.js";
 import { sha256 } from "@noble/hashes/sha2.js";
@@ -160,7 +161,7 @@ export class AppHttpLogTransport implements AppLogTransport {
     this.check(parent);
     const ctrl = new AbortController(), abort = () => ctrl.abort();
     parent.addEventListener("abort", abort, { once: true });
-    const timer = setTimeout(abort, milliseconds); (timer as { unref?: () => void }).unref?.();
+    const timer = setTimeout(() => ctrl.abort(requestTimeout), milliseconds); (timer as { unref?: () => void }).unref?.();
     try {
       // Free-function invocation also works with browser/Worker native fetch.
       const fetchImpl = this.fetchImpl;
@@ -172,7 +173,7 @@ export class AppHttpLogTransport implements AppLogTransport {
       if (!this.isCurrent() || parent.aborted) { void r.body?.cancel().catch(() => {}); throw error("fenced"); }
       // Keep abort/timeout active through body consumption, not just headers.
       return this.withCleanup(r, () => { clearTimeout(timer); parent.removeEventListener("abort", abort); });
-    } catch { clearTimeout(timer); parent.removeEventListener("abort", abort); throw error(parent.aborted || !this.isCurrent() ? "fenced" : "unavailable"); }
+    } catch { clearTimeout(timer); parent.removeEventListener("abort", abort); throw timedRequestError(error(parent.aborted || !this.isCurrent() ? "fenced" : "unavailable"), ctrl.signal.reason); }
   }
   private cleanups = new WeakMap<Response, () => void>();
   private withCleanup(r: Response, cleanup: () => void): Response { this.cleanups.set(r, cleanup); return r; }

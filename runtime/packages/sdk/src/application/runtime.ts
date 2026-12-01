@@ -1,4 +1,3 @@
-import {emitRequestObservation, observationStart} from "./request-observation.js";
 import type {AppWebSignInPortal,AppWebSignInSnapshot} from "../app-host/web-sign-in-session.js";
 import {isAppOpeningProgress} from "../app-host/opening-progress.js";
 import type {AppWebCollectionHandoff} from "../app-host/web-collection.js";
@@ -84,6 +83,7 @@ export class ApplicationRuntime {
     this.cpOrigin=input.cpOrigin;this.app={name:input.declaration.name,version:input.declaration.version??"1"};this.lab=serviceLoopbackAllowed(input.declaration.environment);
     this.scope=new ApplicationScope(input.compiledManifest,this.app,this.lifetime.signal,input.typeIssues,id=>consentedFileActions(this.raw,id));
     this.worker=new ApplicationWorkerClient(input.port,input.binding,{
+      appVersion:input.declaration.version,
       snapshot:value=>{if(!this.closed){this.raw=value;this.followSession();this.publish();}},
       handoff:(value,caller)=>{const epoch=this.epoch;return this.scope.adopt(value,caller,()=>!this.closed&&this.epoch===epoch).then(()=>{this.portsFailed=null;},error=>{this.portsFailed=value.scope.collection;throw error;});},
       attached:value=>this.attached(value),
@@ -159,7 +159,7 @@ export class ApplicationRuntime {
       // request returns and its deadline listener is removed.
       const signal=options?.signal?AbortSignal.any([bounded,options.signal]):bounded;
       return this.queue(()=>work({signal,intent}),signal);
-    },intent);
+    },{operation:kind,appVersion:this.app.version},intent);
   }
   subscribe(listener:()=>void):()=>void{this.listeners.add(listener);return()=>{this.listeners.delete(listener);};}
   private publish():void {
@@ -207,19 +207,10 @@ export class ApplicationRuntime {
     if(this.pending)return Promise.reject(new ApplicationRuntimeError("application_busy"));
     // A native open inside this action reads opening until complete() assesses it.
     this.assessing=true;
-    const start=observationStart();
     const pending=Promise.resolve().then(async()=>{
       if(this.closed||caller.aborted)throw new ApplicationRuntimeError("application_fenced");
       const result=await work();
-      if(result.problem==="outcome_unknown" || result.problemDetail?.code==="sync_stalled" || result.problemDetail?.code==="TimeoutError"){
-        emitRequestObservation(start,{operation:"control",appVersion:this.app.version});
-      }
       if(this.closed||caller.aborted)throw new ApplicationRuntimeError("application_fenced");return result;
-    }).catch(error=>{
-      if(error instanceof ApplicationWorkerReplyError && (error.code==="outcome_unknown" || error.code==="collection_delete_outcome_unknown")){
-        emitRequestObservation(start,{operation:"control",appVersion:this.app.version});
-      }
-      throw error;
     }).finally(async()=>{
       if(this.assessing||this.retiring){this.assessing=false;this.retiring=false;this.publish();}
       await this.worker.drain();
@@ -376,7 +367,7 @@ export class ApplicationRuntime {
       // Detach even if the caller has gone. Its wait can end while the
       // original cleanup stays queued behind another action.
       const cleanup=detach();
-      await withRequestDeadline(DEADLINE_MS.control,caller,()=>cleanup);
+      await withRequestDeadline(DEADLINE_MS.control,caller,()=>cleanup,{operation:"control",appVersion:this.app.version});
     }
   }
   assess(options:MdbaseApplicationRequestOptions={}):Promise<MdbaseApplicationReadinessSnapshot>{
