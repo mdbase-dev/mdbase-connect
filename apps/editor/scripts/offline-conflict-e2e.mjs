@@ -173,12 +173,12 @@ async function dropFilesAndReload(page, collectionId) {
   await page.reload({ waitUntil: "domcontentloaded" });
   for (const { name, text } of examples) {
     await fileRow(name).waitFor();
-    const source = await page.evaluate(async ({ collectionId, name }) => {
+    const bytes = await page.evaluate(async ({ collectionId, name }) => {
       const { sdk } = await import("/local-sdk/application/editor.js");
       const file = await sdk.connection(collectionId).files.download({ path: "Attachments/" + name });
-      return new TextDecoder().decode(file);
+      return Array.from(file);
     }, { collectionId, name });
-    assert.equal(source, text);
+    assert.deepEqual(bytes, Array.from(new TextEncoder().encode(text)), name);
   }
   console.log("ok - both files dropped on All notes survived reload with their original bytes");
 }
