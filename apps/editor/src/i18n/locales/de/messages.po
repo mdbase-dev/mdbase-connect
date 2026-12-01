@@ -1197,6 +1197,18 @@ msgstr "Datei wird angehängt…"
 msgid "Attaching files is not available for this collection in mdbase editor yet."
 msgstr "Dateien können für diese Sammlung im mdbase-Editor noch nicht angehängt werden."
 
+#: src/AttachmentUpload.tsx
+msgid "Attachment access granted. Choose files again to open the file picker."
+msgstr "Anhangzugriff gewährt. Wähle erneut Dateien aus, um die Dateiauswahl zu öffnen."
+
+#: src/AttachmentUpload.tsx
+msgid "Attachment access request cancelled."
+msgstr "Die Anfrage für den Anhangzugriff wurde abgebrochen."
+
+#: src/AttachmentUpload.tsx
+msgid "Attachment access was declined."
+msgstr "Der Anhangzugriff wurde abgelehnt."
+
 #. placeholder {0}: upload.name
 #: src/AttachmentUpload.tsx
 msgid "Attachment progress for {0}"
@@ -2051,6 +2063,10 @@ msgstr "Umgeschriebene Links in „{0}“ konnten nicht neu geladen werden. {1}"
 msgid "Couldn’t rename “{0}”. {message}"
 msgstr "„{0}“ konnte nicht umbenannt werden. {message}"
 
+#: src/AttachmentUpload.tsx
+msgid "Couldn’t request attachment access. Try again."
+msgstr "Der Anhangzugriff konnte nicht angefragt werden. Versuche es erneut."
+
 #. placeholder {0}: session.draft.title || session.document.path
 #. placeholder {1}: gatewayError(error)
 #: src/use-note-actions.ts
@@ -2455,6 +2471,10 @@ msgstr "Bearbeitung"
 #: src/App.tsx
 msgid "Editing is paused until you restore or discard these edits. They stay in this browser for up to seven days, or until saved or discarded. Restoring does not overwrite a newer version without review."
 msgstr "Die Bearbeitung ist pausiert, bis Sie diese Änderungen wiederherstellen oder verwerfen. Sie bleiben in diesem Browser bis zu sieben Tage oder bis zum Speichern oder Verwerfen erhalten. Beim Wiederherstellen wird eine neuere Version nicht ohne Prüfung überschrieben."
+
+#: src/native-gateway.ts
+msgid "Editor adds the files you choose to this collection."
+msgstr "Der Editor fügt die ausgewählten Dateien dieser Sammlung hinzu."
 
 #: src/App.tsx
 msgid "Editor panes"
@@ -6652,6 +6672,10 @@ msgstr "Hochladen"
 #: src/NoteList.tsx
 msgid "Upload files"
 msgstr "Dateien hochladen"
+
+#: src/App.tsx
+msgid "Upload files (asks for access)…"
+msgstr "Dateien hochladen (fragt nach Zugriff)…"
 
 #: src/editor-commands.ts
 #: src/NoteList.tsx

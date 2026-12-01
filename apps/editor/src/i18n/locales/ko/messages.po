@@ -1197,6 +1197,18 @@ msgstr "파일 첨부 중…"
 msgid "Attaching files is not available for this collection in mdbase editor yet."
 msgstr "mdbase editor에서는 아직 이 컬렉션에 파일을 첨부할 수 없습니다."
 
+#: src/AttachmentUpload.tsx
+msgid "Attachment access granted. Choose files again to open the file picker."
+msgstr "첨부 권한이 부여되었습니다. 파일 선택을 다시 눌러 파일 선택기를 여세요."
+
+#: src/AttachmentUpload.tsx
+msgid "Attachment access request cancelled."
+msgstr "첨부 권한 요청이 취소되었습니다."
+
+#: src/AttachmentUpload.tsx
+msgid "Attachment access was declined."
+msgstr "첨부 권한이 거부되었습니다."
+
 #. placeholder {0}: upload.name
 #: src/AttachmentUpload.tsx
 msgid "Attachment progress for {0}"
@@ -2051,6 +2063,10 @@ msgstr "“{0}”의 다시 작성된 링크를 새로고침하지 못했습니�
 msgid "Couldn’t rename “{0}”. {message}"
 msgstr "“{0}”의 이름을 바꾸지 못했습니다. {message}"
 
+#: src/AttachmentUpload.tsx
+msgid "Couldn’t request attachment access. Try again."
+msgstr "첨부 권한을 요청할 수 없습니다. 다시 시도하세요."
+
 #. placeholder {0}: session.draft.title || session.document.path
 #. placeholder {1}: gatewayError(error)
 #: src/use-note-actions.ts
@@ -2455,6 +2471,10 @@ msgstr "편집"
 #: src/App.tsx
 msgid "Editing is paused until you restore or discard these edits. They stay in this browser for up to seven days, or until saved or discarded. Restoring does not overwrite a newer version without review."
 msgstr "이 편집 내용을 복원하거나 버릴 때까지 편집이 일시 중지됩니다. 이 내용은 저장하거나 버릴 때까지 최대 7일 동안 이 브라우저에 보관됩니다. 복원해도 검토 없이 최신 버전을 덮어쓰지 않습니다."
+
+#: src/native-gateway.ts
+msgid "Editor adds the files you choose to this collection."
+msgstr "편집기는 선택한 파일을 이 컬렉션에 추가합니다."
 
 #: src/App.tsx
 msgid "Editor panes"
@@ -6652,6 +6672,10 @@ msgstr "업로드"
 #: src/NoteList.tsx
 msgid "Upload files"
 msgstr "파일 업로드"
+
+#: src/App.tsx
+msgid "Upload files (asks for access)…"
+msgstr "파일 업로드(권한 요청)…"
 
 #: src/editor-commands.ts
 #: src/NoteList.tsx

@@ -1197,6 +1197,18 @@ msgstr "Ajout du fichier joint…"
 msgid "Attaching files is not available for this collection in mdbase editor yet."
 msgstr "La jonction de fichiers n’est pas encore disponible pour cette collection dans l’éditeur mdbase."
 
+#: src/AttachmentUpload.tsx
+msgid "Attachment access granted. Choose files again to open the file picker."
+msgstr "Accès aux pièces jointes accordé. Choisissez à nouveau des fichiers pour ouvrir le sélecteur."
+
+#: src/AttachmentUpload.tsx
+msgid "Attachment access request cancelled."
+msgstr "La demande d’accès aux pièces jointes a été annulée."
+
+#: src/AttachmentUpload.tsx
+msgid "Attachment access was declined."
+msgstr "L’accès aux pièces jointes a été refusé."
+
 #. placeholder {0}: upload.name
 #: src/AttachmentUpload.tsx
 msgid "Attachment progress for {0}"
@@ -2051,6 +2063,10 @@ msgstr "Impossible de recharger les liens réécrits dans « {0} ». {1}"
 msgid "Couldn’t rename “{0}”. {message}"
 msgstr "Impossible de renommer « {0} ». {message}"
 
+#: src/AttachmentUpload.tsx
+msgid "Couldn’t request attachment access. Try again."
+msgstr "Impossible de demander l’accès aux pièces jointes. Réessayez."
+
 #. placeholder {0}: session.draft.title || session.document.path
 #. placeholder {1}: gatewayError(error)
 #: src/use-note-actions.ts
@@ -2455,6 +2471,10 @@ msgstr "Édition"
 #: src/App.tsx
 msgid "Editing is paused until you restore or discard these edits. They stay in this browser for up to seven days, or until saved or discarded. Restoring does not overwrite a newer version without review."
 msgstr "L’édition est suspendue jusqu’à ce que vous restauriez ou abandonniez ces modifications. Elles restent dans ce navigateur pendant sept jours au maximum, ou jusqu’à leur enregistrement ou leur abandon. La restauration n’écrase pas une version plus récente sans examen préalable."
+
+#: src/native-gateway.ts
+msgid "Editor adds the files you choose to this collection."
+msgstr "L’éditeur ajoute à cette collection les fichiers que vous choisissez."
 
 #: src/App.tsx
 msgid "Editor panes"
@@ -6652,6 +6672,10 @@ msgstr "Importer"
 #: src/NoteList.tsx
 msgid "Upload files"
 msgstr "Importer des fichiers"
+
+#: src/App.tsx
+msgid "Upload files (asks for access)…"
+msgstr "Importer des fichiers (demande un accès)…"
 
 #: src/editor-commands.ts
 #: src/NoteList.tsx

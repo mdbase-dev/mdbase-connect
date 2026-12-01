@@ -1197,6 +1197,18 @@ msgstr "Allegato in corso…"
 msgid "Attaching files is not available for this collection in mdbase editor yet."
 msgstr "Allegare file non è ancora disponibile per questa raccolta nell'editor mdbase."
 
+#: src/AttachmentUpload.tsx
+msgid "Attachment access granted. Choose files again to open the file picker."
+msgstr "Accesso agli allegati concesso. Scegli di nuovo i file per aprire la finestra di selezione."
+
+#: src/AttachmentUpload.tsx
+msgid "Attachment access request cancelled."
+msgstr "Richiesta di accesso agli allegati annullata."
+
+#: src/AttachmentUpload.tsx
+msgid "Attachment access was declined."
+msgstr "Accesso agli allegati negato."
+
 #. placeholder {0}: upload.name
 #: src/AttachmentUpload.tsx
 msgid "Attachment progress for {0}"
@@ -2051,6 +2063,10 @@ msgstr "Impossibile ricaricare i collegamenti riscritti in \"{0}\". {1}"
 msgid "Couldn’t rename “{0}”. {message}"
 msgstr "Impossibile rinominare \"{0}\". {message}"
 
+#: src/AttachmentUpload.tsx
+msgid "Couldn’t request attachment access. Try again."
+msgstr "Impossibile richiedere l’accesso agli allegati. Riprova."
+
 #. placeholder {0}: session.draft.title || session.document.path
 #. placeholder {1}: gatewayError(error)
 #: src/use-note-actions.ts
@@ -2455,6 +2471,10 @@ msgstr "Modifica"
 #: src/App.tsx
 msgid "Editing is paused until you restore or discard these edits. They stay in this browser for up to seven days, or until saved or discarded. Restoring does not overwrite a newer version without review."
 msgstr "La modifica è sospesa finché queste modifiche non vengono ripristinate o scartate. Rimangono in questo browser per un massimo di sette giorni, o fino al salvataggio o allo scarto. Il ripristino non sovrascrive una versione più recente senza revisione."
+
+#: src/native-gateway.ts
+msgid "Editor adds the files you choose to this collection."
+msgstr "L’editor aggiunge a questa raccolta i file che scegli."
 
 #: src/App.tsx
 msgid "Editor panes"
@@ -6652,6 +6672,10 @@ msgstr "Carica"
 #: src/NoteList.tsx
 msgid "Upload files"
 msgstr "Carica file"
+
+#: src/App.tsx
+msgid "Upload files (asks for access)…"
+msgstr "Carica file (richiede accesso)…"
 
 #: src/editor-commands.ts
 #: src/NoteList.tsx
