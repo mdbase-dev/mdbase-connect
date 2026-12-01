@@ -75,6 +75,11 @@ export function serviceKind(request: FastifyRequest, tokens: { hosted?: string; 
 const PUBLIC_REQUESTS_PER_MINUTE = 600;
 const SERVICE_REQUESTS_PER_MINUTE = 12_000;
 const SERVICE_BUCKET = "service:";
+const DEVICE_READ_BUCKET = "service-device:";
+const DEVICE_READ_ROUTE = "/internal/v1/next/collections/:id/service-devices/:kind";
+// A cold open reads and rechecks the record. Allow bursts of opens and policy wakes.
+const DEVICE_READS_PER_MINUTE = 60;
+const collectionId = z.uuid();
 
 /** `keyGenerator` and `max` for the global one-minute limiter. */
 export function globalRateLimitKeying(tokens: { hosted?: string; escrow?: string } | undefined) {
@@ -82,9 +87,16 @@ export function globalRateLimitKeying(tokens: { hosted?: string; escrow?: string
     keyGenerator(request: FastifyRequest): string {
       const kind = tokens && request.url.startsWith("/internal/") && request.routeOptions.config?.rateLimit === undefined
         ? serviceKind(request, tokens) : null;
-      return kind ? SERVICE_BUCKET + kind : normalizeIP(request.ip);
+      if (!kind) return normalizeIP(request.ip);
+      if (request.routeOptions.url === DEVICE_READ_ROUTE) {
+        const { id } = request.params as { id: string };
+        if (!collectionId.safeParse(id).success) return normalizeIP(request.ip);
+        return DEVICE_READ_BUCKET + kind + ":" + id.toLowerCase();
+      }
+      return SERVICE_BUCKET + kind;
     },
     max: (_request: FastifyRequest, key: string): number =>
+      key.startsWith(DEVICE_READ_BUCKET) ? DEVICE_READS_PER_MINUTE :
       key.startsWith(SERVICE_BUCKET) ? SERVICE_REQUESTS_PER_MINUTE : PUBLIC_REQUESTS_PER_MINUTE
   };
 }
@@ -186,7 +198,7 @@ export function registerNextHostedRoutes(
 
   // A deployment reads only its own kind's record, and only while the collection is
   // standard: a collection that left sync, or never was cloud copy, has no service device.
-  app.get("/internal/v1/next/collections/:id/service-devices/:kind", async (request, reply) => {
+  app.get(DEVICE_READ_ROUTE, async (request, reply) => {
     reply.header("cache-control", "no-store");
     const caller = callerKind(request);
     if (!caller) return reply.code(401).send(apiError("invalid_internal_token", "Internal token required."));
