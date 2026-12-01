@@ -3952,6 +3952,10 @@ msgid "note link"
 msgstr "Notizlink"
 
 #: src/App.tsx
+msgid "Note moved elsewhere"
+msgstr "Notiz wurde verschoben"
+
+#: src/App.tsx
 msgid "note path"
 msgstr "Notizpfad"
 
@@ -4166,6 +4170,10 @@ msgstr "Dateien öffnen"
 #: src/QuickOpen.tsx
 msgid "Open in new tab"
 msgstr "In neuem Tab öffnen"
+
+#: src/App.tsx
+msgid "Open moved note"
+msgstr "Verschobene Notiz öffnen"
 
 #: src/ConnectionScreens.tsx
 msgid "open notes"
@@ -6279,6 +6287,11 @@ msgstr "Diese Notiz wurde verschoben, bevor die Prüfung der Umbenennung beginne
 #: src/use-note-actions.ts
 msgid "This note moved before the rename could begin."
 msgstr "Diese Notiz wurde verschoben, bevor die Umbenennung beginnen konnte."
+
+#. placeholder {0}: session.movedTo
+#: src/App.tsx
+msgid "This note moved to {0}."
+msgstr "Diese Notiz wurde nach {0} verschoben."
 
 #: src/App.tsx
 msgid "This note was deleted in another app or on another device."

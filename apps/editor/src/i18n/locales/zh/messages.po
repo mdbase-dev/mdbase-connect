@@ -3952,6 +3952,10 @@ msgid "note link"
 msgstr "笔记链接"
 
 #: src/App.tsx
+msgid "Note moved elsewhere"
+msgstr "笔记已在别处移动"
+
+#: src/App.tsx
 msgid "note path"
 msgstr "笔记路径"
 
@@ -4166,6 +4170,10 @@ msgstr "打开文件"
 #: src/QuickOpen.tsx
 msgid "Open in new tab"
 msgstr "在新标签页中打开"
+
+#: src/App.tsx
+msgid "Open moved note"
+msgstr "打开移动后的笔记"
 
 #: src/ConnectionScreens.tsx
 msgid "open notes"
@@ -6279,6 +6287,11 @@ msgstr "重命名检查开始前，此笔记已被移动。"
 #: src/use-note-actions.ts
 msgid "This note moved before the rename could begin."
 msgstr "重命名开始前，此笔记已被移动。"
+
+#. placeholder {0}: session.movedTo
+#: src/App.tsx
+msgid "This note moved to {0}."
+msgstr "此笔记已移至 {0}。"
 
 #: src/App.tsx
 msgid "This note was deleted in another app or on another device."

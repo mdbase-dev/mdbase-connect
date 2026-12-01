@@ -3952,6 +3952,10 @@ msgid "note link"
 msgstr "ссылка на заметку"
 
 #: src/App.tsx
+msgid "Note moved elsewhere"
+msgstr "Заметка перемещена в другом месте"
+
+#: src/App.tsx
 msgid "note path"
 msgstr "путь к заметке"
 
@@ -4166,6 +4170,10 @@ msgstr "открывать файлы"
 #: src/QuickOpen.tsx
 msgid "Open in new tab"
 msgstr "Открыть в новой вкладке"
+
+#: src/App.tsx
+msgid "Open moved note"
+msgstr "Открыть перемещённую заметку"
 
 #: src/ConnectionScreens.tsx
 msgid "open notes"
@@ -6279,6 +6287,11 @@ msgstr "Заметку переместили до начала проверки
 #: src/use-note-actions.ts
 msgid "This note moved before the rename could begin."
 msgstr "Заметку переместили до начала переименования."
+
+#. placeholder {0}: session.movedTo
+#: src/App.tsx
+msgid "This note moved to {0}."
+msgstr "Заметка перемещена в {0}."
 
 #: src/App.tsx
 msgid "This note was deleted in another app or on another device."
