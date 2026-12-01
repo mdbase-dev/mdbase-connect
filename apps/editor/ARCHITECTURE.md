@@ -101,6 +101,9 @@ while the SDK retains custody of the original transfer and mutation identity.
 
 ## Note editing
 
+The outline, excerpts and word count share a line scanner in `note.ts` that
+skips fenced code and lets a bounded excerpt stop as soon as it has enough text.
+
 `NoteSessionStore` owns one session per open or background-saving note. A
 session contains the authoritative remote document, persisted draft, live
 draft, save state, conflict state, and mutation activity. React state mirrors
