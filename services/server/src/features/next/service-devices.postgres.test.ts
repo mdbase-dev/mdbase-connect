@@ -1,6 +1,7 @@
 import { generateKeyPairSync, verify, createHash, sign } from "node:crypto";
 import { randomUUID } from "node:crypto";
 import Fastify from "fastify";
+import rateLimit from "@fastify/rate-limit";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDatabase, type DatabasePool } from "../../db.js";
@@ -78,6 +79,7 @@ describePostgres("service devices", () => {
     const transport = generateKeyPairSync("ed25519").privateKey;
     const log = new LogServiceClient({ url: "https://log.example.test", tokenIssuerKeyPem: issuer.privateKey.export({ format: "pem", type: "pkcs8" }).toString(),
       transportKeyPem: transport.export({ format: "pem", type: "pkcs8" }).toString() }, async () => { throw new Error("no network"); });
+    await app.register(rateLimit, { global: false });
     registerNextHostedRoutes(app, { db, tokens: { hosted, escrow }, log, now: () => NOW });
   }, 60_000);
 
@@ -249,6 +251,7 @@ describePostgres("service devices", () => {
       transportKeyPem: transport.export({ format: "pem", type: "pkcs8" }).toString() }, async () => { throw new Error("no network"); });
     const mint = log.mintToken.bind(log);
     log.mintToken = (claims) => { events.push("minted"); return mint(claims); };
+    await probed.register(rateLimit, { global: false });
     registerNextHostedRoutes(probed, { db: probe, tokens: { hosted, escrow }, log, now: () => NOW });
     const response = await probed.inject({ method: "POST", url: `/internal/v1/next/service-devices/${devices.hosted.device_id}/log-token`, headers: { authorization: `Bearer ${hosted}` }, payload: { collection: ids.standard } });
     expect(response.statusCode, response.body).toBe(200);
