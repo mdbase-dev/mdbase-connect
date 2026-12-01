@@ -9,6 +9,7 @@ import { pkceChallenge, randomToken, safeEqual, tokenHash, type SecretBox } from
 export const MCP_SCOPES = ["mdbase:read", "mdbase:write"] as const;
 export type McpScope = typeof MCP_SCOPES[number];
 
+const REFRESH_TOKEN_LIFETIME_MS = 30 * 24 * 60 * 60_000;
 const AUTHORIZATION_LIFETIME_MS = 10 * 60_000;
 // Registration and authorization are open by specification, so the state they
 // create is bounded here: authorizations in progress are capped, expired ones
@@ -159,7 +160,7 @@ export class OAuthService {
     return this.beginUpstream("initial", setId, scopes, requestId, null);
   }
 
-  /** Removes authorization state that can no longer complete and registrations that never received a token. */
+  /** Retires abandoned sets and removes unused OAuth state and keys. */
   async pruneExpiredState(now = Date.now()): Promise<void> {
     const expired = new Date(now - EXPIRED_AUTHORIZATION_RETENTION_MS);
     // A connection set gains a connection before any code or token is issued for
@@ -169,6 +170,16 @@ export class OAuthService {
        WHERE id IN (SELECT connection_set_id FROM mcp_authorization_requests WHERE expires_at < $1)
          AND id NOT IN (SELECT connection_set_id FROM mcp_connections)`,
       [expired]
+    );
+    // Keep the set for one full refresh lifetime after its last token expires.
+    await this.db.query(
+      `DELETE FROM mcp_connection_sets WHERE id IN (
+         SELECT connection_set_id FROM (
+           SELECT connection_set_id, MAX(expires_at) AS last_expiry
+           FROM mcp_refresh_tokens GROUP BY connection_set_id
+         ) AS families WHERE last_expiry < $1
+       )`,
+      [new Date(now - REFRESH_TOKEN_LIFETIME_MS)]
     );
     await this.db.query("DELETE FROM mcp_authorization_requests WHERE expires_at < $1", [expired]);
     await this.db.query("DELETE FROM mcp_upstream_authorizations WHERE expires_at < $1", [expired]);
@@ -385,15 +396,7 @@ export class OAuthService {
       const now = new Date();
       if (refresh.used_at) {
         if (now.getTime() - new Date(refresh.used_at).getTime() > REFRESH_REUSE_GRACE_MS) {
-          // A rotated token came back, so it or its successor is held by someone
-          // else. Revoke the whole family: every token issued from one
-          // authorization shares its connection set.
-          for (const table of ["mcp_refresh_tokens", "mcp_access_tokens"]) {
-            await transaction.query(
-              `UPDATE ${table} SET revoked_at = $2 WHERE connection_set_id = $1 AND revoked_at IS NULL`,
-              [refresh.connection_set_id, now]
-            );
-          }
+          await transaction.query("DELETE FROM mcp_connection_sets WHERE id = $1", [refresh.connection_set_id]);
           await transaction.query("COMMIT");
         }
         throw new OAuthError("invalid_grant", "The refresh token was already used.");
@@ -410,6 +413,25 @@ export class OAuthService {
       throw error;
     } finally {
       transaction.release();
+    }
+  }
+
+  async revokeToken(input: unknown): Promise<void> {
+    const { token, client_id } = z.object({
+      token: z.string().min(1),
+      client_id: z.string().min(1)
+    }).parse(input);
+    const params = [tokenHash(token), client_id];
+    // Token type hints are advisory. Both token types have distinct issuer-assigned prefixes.
+    if (token.startsWith("mrf_")) {
+      await this.db.query(
+        `DELETE FROM mcp_connection_sets WHERE id = (
+           SELECT connection_set_id FROM mcp_refresh_tokens WHERE token_hash = $1 AND client_id = $2
+             AND used_at IS NULL AND revoked_at IS NULL AND expires_at > now()
+         )`, params
+      );
+    } else {
+      await this.db.query("DELETE FROM mcp_access_tokens WHERE token_hash = $1 AND client_id = $2", params);
     }
   }
 
@@ -568,7 +590,7 @@ export class OAuthService {
         input.connection_set_id,
         input.resource,
         JSON.stringify(input.scopes),
-        new Date(Date.now() + 30 * 24 * 60 * 60_000)
+        new Date(Date.now() + REFRESH_TOKEN_LIFETIME_MS)
       ]
     );
     return {
