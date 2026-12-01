@@ -26,6 +26,7 @@ import { urlOrigin } from "../app-host/app-origin.js";
 import type { MdbaseApplicationDeclaration } from "./declaration.js";
 import type { MdbaseApplicationConnection, MdbaseApplicationReadinessSnapshot } from "./entry.js";
 import type { MdbaseSetupPlan, MdbaseSetupPlanOptions } from "./setup.js";
+import { performanceMark } from "../performance-mark.js";
 import { fieldOf } from "../plain.js";
 
 /** The grant operations this controller uses (a fake in tests). */
@@ -312,6 +313,7 @@ export class ApplicationPrivateCollections {
         generation: crypto.randomUUID(), records: client, files: client.files, people: grants.people(collectionId, client),
         isCurrent: () => this.open === open && !signal.aborted && !this.closed,
       });
+      performanceMark("mdbase:open:stage:checking_setup");
       await this.assessOpen(open);
       // Link failure alone cannot say whether access ended or the computer is
       // offline. Recheck the grant-backed availability; never infer authority
