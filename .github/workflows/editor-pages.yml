@@ -47,8 +47,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: editor-pages-${{ github.event_name == 'workflow_dispatch' && inputs.target || github.ref }}
-  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+  # A shared main group can also discard older pending pushes. Give each push its own run.
+  group: editor-pages-${{ github.event_name == 'workflow_dispatch' && inputs.target || github.event_name == 'push' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # PRs and main pushes test only. Ops dispatches immutable main ancestors.
 jobs:
