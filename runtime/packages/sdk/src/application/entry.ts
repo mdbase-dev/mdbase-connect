@@ -760,6 +760,7 @@ export class MdbaseEntry {
       if(privateId)return Promise.resolve(Object.freeze({status:"unavailable",reason:"private_relay"}));
       const granted=()=>grantedResult(connection.files,declaration,consented());
       if(!missing.length)return Promise.resolve(granted());
+      if(native?.unsynced?.collectionId===id)return Promise.resolve(Object.freeze({status:"unavailable",reason:"until_connected"}));
       const {portal,signal}=this.reservePortal(options);
       return awaitFileAccess({granted,native:()=>runtime.getNativeSnapshot(),
         start:()=>runtime.queue(()=>runtime.requestFileAccess(portal,id,missing,options.reason,{signal})),

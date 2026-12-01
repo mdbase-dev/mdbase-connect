@@ -4424,7 +4424,7 @@ MdbaseAccessRequestOptions@application/file-access.ts
   readonly signal?: AbortSignal | undefined
 
 MdbaseAccessResult@application/file-access.ts
-  = { readonly status: 'granted'; readonly actions: readonly FileAction[]; } | { readonly status: 'declined'; } | { readonly status: 'cancelled'; } | { readonly status: 'unavailable'; readonly reason: 'private_relay'; }
+  = { readonly status: 'granted'; readonly actions: readonly FileAction[]; } | { readonly status: 'declined'; } | { readonly status: 'cancelled'; } | { readonly status: 'unavailable'; readonly reason: 'private_relay' | 'until_connected'; }
 
 MdbaseAppGrants@app-grant/client.ts
   authorize: (o: MdbaseAuthorizeOptions) => Promise<{ collectionId: string; }>

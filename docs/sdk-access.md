@@ -54,3 +54,7 @@ narrowed by it.
 On a Private relay connection, a valid file access request returns
 `{status: "unavailable", reason: "private_relay"}`. The relay collection chooser
 does not collect a separate choice for optional file actions.
+
+In the browser's unsynced collection, asking for an optional file action
+returns `{status: "unavailable", reason: "until_connected"}`. A request for
+required actions still returns the connection's current actions.
