@@ -161,7 +161,7 @@ describePg("native starter onboarding", () => {
     const response = await onboard(who);
     expect(response.statusCode).toBe(429);
     expect(response.json().error.code).toBe("account_collection_quota_exceeded");
-    expect(response.json().error.message).toBe(ACCOUNT_COLLECTION_QUOTA_MESSAGE);
+    expect(response.json().error).toMatchObject({message: ACCOUNT_COLLECTION_QUOTA_MESSAGE, details: {limit: 1, used: 1, plan: "free_v1"}});
     expect(port.seal.mock.calls).toHaveLength(calls);
     expect((await db.query("SELECT 1 FROM next_collections WHERE collection_id=$1", [who.starter])).rows).toEqual([]);
     expect((await reservation(who)).provisioning_started_at).toBeNull();

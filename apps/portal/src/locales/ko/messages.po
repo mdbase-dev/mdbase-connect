@@ -3884,8 +3884,8 @@ msgid "Your account has reached its synced collection limit."
 msgstr "계정의 동기화 컬렉션 한도에 도달했습니다."
 
 #: src/collection-quota-copy.generated.ts
-msgid "Your account has reached its synced collection limit. Open an existing collection, delete one you own if Delete is available, or, if you're on the Free plan, upgrade to Plus from your mdbase account page."
-msgstr "계정의 동기화된 컬렉션 수가 한도에 도달했습니다. 기존 컬렉션을 열거나, 삭제 기능을 사용할 수 있다면 소유한 컬렉션을 삭제하거나, Free 요금제를 사용 중이라면 mdbase 계정 페이지에서 Plus로 업그레이드하세요."
+msgid "Your account has reached its synced collection limit. Open an existing collection or delete one you own if Delete is available."
+msgstr "계정의 동기화 컬렉션 수가 한도에 도달했습니다. 기존 컬렉션을 열거나 삭제 옵션이 있는 경우 소유한 컬렉션을 삭제하세요."
 
 #: src/onboarding-view.tsx
 msgid "Your account is ready. Create a collection now, or continue without one."

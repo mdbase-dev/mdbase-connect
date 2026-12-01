@@ -3884,8 +3884,8 @@ msgid "Your account has reached its synced collection limit."
 msgstr "Ihr Konto hat das Limit für synchronisierte Sammlungen erreicht."
 
 #: src/collection-quota-copy.generated.ts
-msgid "Your account has reached its synced collection limit. Open an existing collection, delete one you own if Delete is available, or, if you're on the Free plan, upgrade to Plus from your mdbase account page."
-msgstr "Ihr Konto hat das Limit für synchronisierte Sammlungen erreicht. Öffnen Sie eine vorhandene Sammlung, löschen Sie eine eigene, falls „Löschen“ verfügbar ist, oder wechseln Sie, wenn Sie den Free-Tarif nutzen, auf Ihrer mdbase-Kontoseite zu Plus."
+msgid "Your account has reached its synced collection limit. Open an existing collection or delete one you own if Delete is available."
+msgstr "Dein Konto hat das Limit für synchronisierte Sammlungen erreicht. Öffne eine vorhandene Sammlung oder lösche eine eigene, wenn die Option zum Löschen verfügbar ist."
 
 #: src/onboarding-view.tsx
 msgid "Your account is ready. Create a collection now, or continue without one."

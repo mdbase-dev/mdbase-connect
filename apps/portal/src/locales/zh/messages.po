@@ -3884,8 +3884,8 @@ msgid "Your account has reached its synced collection limit."
 msgstr "你的账户已达到同步集合数量上限。"
 
 #: src/collection-quota-copy.generated.ts
-msgid "Your account has reached its synced collection limit. Open an existing collection, delete one you own if Delete is available, or, if you're on the Free plan, upgrade to Plus from your mdbase account page."
-msgstr "你的账户已达到同步集合数量上限。请打开现有集合；如果有删除功能，可删除你拥有的集合；如果你使用的是 Free 方案，也可以在 mdbase 账户页面升级到 Plus。"
+msgid "Your account has reached its synced collection limit. Open an existing collection or delete one you own if Delete is available."
+msgstr "你的账户已达到同步集合数量上限。请打开现有集合，或在允许删除时删除一个自己拥有的集合。"
 
 #: src/onboarding-view.tsx
 msgid "Your account is ready. Create a collection now, or continue without one."

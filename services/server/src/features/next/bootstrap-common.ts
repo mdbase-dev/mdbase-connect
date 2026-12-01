@@ -21,7 +21,7 @@ export type Connector = { id: string; user_id: string; installation_device_id?: 
 export const isLockTimeout = (error: unknown) => ["55P03", "57014"].includes(String((error as { code?: unknown } | null)?.code));
 
 export class CreateError extends Error {
-  constructor(readonly status: number, readonly code: string) { super(code); }
+  constructor(readonly status: number, readonly code: string, readonly details?: {limit: number; used: number; plan: string | null}) { super(code); }
 }
 
 /** Refuse a collection ID that another account holds in any collection table; the
@@ -165,7 +165,7 @@ export function refuse(reply: FastifyReply, error: unknown, message: string) {
     const status = error.status === 502 ? 503 : error.status;
     return reply.code(status).send(apiError(error.code, error.code === "account_collection_quota_exceeded"
       ? ACCOUNT_COLLECTION_QUOTA_MESSAGE
-      : message));
+      : message, error.details));
   }
   if (isLockTimeout(error)) return reply.code(503).send(apiError("busy", message));
   throw error;

@@ -116,7 +116,9 @@ export async function registerNextCollection(
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended('next-collection-quota:' || $1::uuid::text, 0))", [input.ownerUserId]);
     const entitlement = await effectiveEntitlement(client, input.ownerUserId);
     if (!entitlement) throw new HostedEntitlementRequiredError();
-    if (await nativeCollectionQuotaUsage(client, input.ownerUserId) >= entitlement.maxHostedCollections) throw new CreateError(429, "account_collection_quota_exceeded");
+    const used = await nativeCollectionQuotaUsage(client, input.ownerUserId);
+    const limit = entitlement.maxHostedCollections;
+    if (used >= limit) throw new CreateError(429, "account_collection_quota_exceeded", { limit, used, plan: entitlement.collectionLimitPlan });
   }
   await refuseCollectionIdOfOther(client, input.collectionId, input.ownerUserId);
   await client.query(
