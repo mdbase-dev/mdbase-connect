@@ -133,6 +133,9 @@ dependency direction, and quality gates are enforced by
 `cargo xtask arch` (Rust crate boundaries and WASM portability). See
 [code-quality.md](code-quality.md) and [maintainability.md](maintainability.md).
 
+The proposed [npm release line](npm-release-line.md) binds the six SDK, UI,
+translation and protocol package identities to one qualified build and version.
+
 ### TaskNotes setup from a plugin collection
 
 Core records the rc.20 schema revisions and the v5 plugin profile alongside the rc.23 destination revisions in `runtime/crates/core/src/packs/history.rs`. The stock seed uses the pack's published upgrade baselines. For the captured plugin seed, the rc.7 delta updates both bound task date fields and preserves field aliases, status and priority definitions, and note membership. A different revision needs explicit approval before the installer applies that delta. The setup review can also exit to collection selection with the files intact.
