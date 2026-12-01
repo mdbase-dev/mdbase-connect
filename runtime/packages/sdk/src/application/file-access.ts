@@ -91,8 +91,10 @@ export async function awaitFileAccess(port:FileAccessPort,portal:{close():void;r
     if(current.state==="granted")return finish(port.granted());
     if(current.state==="declined")return finish(DECLINED);
     if(current.state==="expired"||last||signal.aborted)return finish(CANCELLED);
-    last=await tick(signal,portal);
+    const closed=await tick(signal,portal);
     if(signal.aborted)return finish(CANCELLED);
-    await port.poll(id).catch(()=>{});
+    // Only a completed receipt read can establish that a closed window left
+    // the request pending. A skipped or failed read has no such meaning.
+    try {await port.poll(id);last=closed;} catch {last=false;}
   }
 }

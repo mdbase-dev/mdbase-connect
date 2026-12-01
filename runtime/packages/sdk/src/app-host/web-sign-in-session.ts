@@ -532,13 +532,15 @@ export class AppWebSignInSession<Connection> {
     }, true);
   }
   /** One read of the current file access request. Lost reads stay pending
-   * until the request expires; a busy session answers with the current view. */
+   * until the request expires. A skipped or failed read rejects so callers can
+   * distinguish it from a confirmed pending outcome. */
   pollFileAccess(requestId: string): Promise<AppWebSignInSnapshot> {
     const request = this.fileAccess;
-    if (!request || request.requestId !== requestId || this.pending || !this.flow || !this.installation) return Promise.resolve(this.getSnapshot());
+    if (!request || request.requestId !== requestId || !this.flow || !this.installation) return Promise.resolve(this.getSnapshot());
     return this.operation(async () => {
       let outcome: AppInstallationFileAccessOutcome = {state: "pending"};
-      try { outcome = await this.flow!.exchangeFileAccess(this.installation!, request); } catch { /* still pending until it expires */ }
+      try { outcome = await this.flow!.exchangeFileAccess(this.installation!, request); }
+      catch (error) { if (Date.now() < request.expiresAt) throw error; }
       this.check();
       if (this.fileAccess !== request || (outcome.state === "pending" && Date.now() < request.expiresAt)) return this.getSnapshot();
       this.fileAccess = null; this.closeApprovalWindow();
