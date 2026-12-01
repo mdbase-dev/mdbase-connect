@@ -18,7 +18,7 @@ export type MdbaseAccessResult=
   |{readonly status:"granted";readonly actions:readonly FileAction[]}
   |{readonly status:"declined"}
   |{readonly status:"cancelled"}
-  |{readonly status:"unavailable";readonly reason:"private_relay"};
+  |{readonly status:"unavailable";readonly reason:"private_relay"|"until_connected"};
 
 export const FILE_ACTIONS:readonly FileAction[]=["list","read","add","replace","move","delete"];
 export interface FileAccessDeclaration {readonly required:readonly FileAction[];readonly optional:readonly FileAction[]}

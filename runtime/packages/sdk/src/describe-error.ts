@@ -321,7 +321,7 @@ const READINESS: Readonly<Record<string, ProblemCode>> = Object.assign(Object.cr
 });
 
 /** Not problems: the SDK handled them, or the person chose them. describeError returns null. */
-export const NON_PROBLEM_CODES = ["application_registration_id_superseded", "application_closing", "cancelled", "aborted", "private_relay"] as const;
+export const NON_PROBLEM_CODES = ["application_registration_id_superseded", "application_closing", "cancelled", "aborted", "private_relay", "until_connected"] as const;
 const NON_PROBLEMS: ReadonlySet<string> = new Set<string>(NON_PROBLEM_CODES);
 
 /** Published inventory of codec/protocol internals, test fakes and developer
