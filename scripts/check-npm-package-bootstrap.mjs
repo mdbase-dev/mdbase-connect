@@ -1,5 +1,6 @@
 import { pathToFileURL } from "node:url";
 
+import { sdkPackages } from "./lib/sdk-publication.mjs";
 import { publicPackages } from "./public-packages.mjs";
 
 const DEFAULT_REGISTRY = "https://registry.npmjs.org";
@@ -10,7 +11,7 @@ export async function findUnbootstrappedPackages({
 } = {}) {
   if (typeof fetchImpl !== "function") throw new Error("fetch is unavailable");
 
-  const packages = await publicPackages();
+  const packages = [...await publicPackages(), ...Object.values(sdkPackages).map(name => ({ name }))];
   const results = await Promise.all(
     packages.map(async ({ name }) => {
       const response = await fetchImpl(packageMetadataUrl(registry, name), {
@@ -43,7 +44,7 @@ async function main() {
       "::error::Public npm packages must exist before trusted publishing can release them.",
       ...missing.map((name) => `- ${name}`),
       "Publish each package once with an interactive scope-owner session, configure publish-npm.yml as its trusted publisher, and rerun this check before creating a release tag.",
-      "See docs/releasing.md for the exact bootstrap procedure.",
+      "See the NEEDS CALLUM checklist in docs/continuous-sdk-release.md.",
       "",
     ].join("\n"),
   );

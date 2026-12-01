@@ -9,16 +9,9 @@
     "certificateIssuer": "https://token.actions.githubusercontent.com"
   },
   "sdkPublication": {
-    "workflow": "publish-sdk-npm.yml",
+    "workflow": "publish-npm.yml",
     "ready": true,
     "productionRegistry": "https://registry.npmjs.org/",
-    "prerelease": {
-      "tagPrefix": "sdk-v",
-      "assets": {
-        "staging": "sdk-staging.tgz",
-        "lab": "sdk-lab.tgz"
-      }
-    },
     "environments": {
       "production": {
         "package": "@mdbase-dev/sdk",

@@ -30,7 +30,7 @@ test("reports every public package absent from the registry", async () => {
   });
 
   assert.deepEqual(missing, ["@mdbase-dev/connect-protocol"]);
-  assert.equal(requested.length, 3);
+  assert.equal(requested.length, 6);
   assert.ok(requested.some((url) => url.endsWith("%40mdbase-dev%2Fi18n")));
 });
 

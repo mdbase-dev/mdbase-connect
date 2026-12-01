@@ -82,16 +82,15 @@ not retroactively locked. Check each release's `immutable` API field when
 assessing older evidence. Draft releases and their assets remain editable until
 publication.
 
-Both publishers upload every release asset before publishing the draft:
+`desktop-release.yml` passes all `release-artifacts/*` files to one
+`gh release create` invocation. With attached assets, GitHub CLI creates a
+draft, uploads the files, then publishes it. The subsequent website job
+dispatches a notification.
 
-- `desktop-release.yml` passes all `release-artifacts/*` files to one
-  `gh release create` invocation. With attached assets, GitHub CLI creates a
-  draft, uploads the files, then publishes it. The subsequent website job only
-  dispatches a notification.
-- `publish-sdk-npm.yml` calls `scripts/publish-sdk-prerelease.mjs`, which creates
-  a draft, uploads both staging/LAB tarballs and their two Sigstore bundles,
-  rechecks the tag commit, then publishes the release (a prerelease only for a
-  suffixed version).
+Historical `sdk-v*` releases retain their staging and LAB archives and Sigstore
+bundles for consumers pinned to those versions. The [continuous npm publisher](continuous-sdk-release.md)
+uses a protected candidate tag, six npm provenance attestations and an attested
+payload receipt for each new release set.
 
 Keep every asset upload before publication. Failed or unknown publication is
 an investigation boundary, never permission to replace assets or move a tag.

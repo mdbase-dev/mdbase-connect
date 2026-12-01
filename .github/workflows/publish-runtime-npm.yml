@@ -2,7 +2,7 @@ name: Publish runtime npm package
 
 # Runtime packages have independent versions from the legacy Connect packages.
 # Publish an already-built, reviewed archive unchanged; do not rebuild SDK trust
-# assets in the publishing job. SDK publication uses publish-sdk-npm.yml.
+# assets in the publishing job. SDK publication uses publish-npm.yml.
 on:
   workflow_dispatch:
     inputs:

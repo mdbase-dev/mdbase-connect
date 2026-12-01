@@ -118,7 +118,7 @@ test("semver orders every release above the legacy beta line and 0.0.x bootstrap
   assert.equal(compareVersions("0.1.10", "0.1.9"), 1);
   assert.equal(compareVersions("0.2.0", "0.1.99"), 1);
   assert.equal(compareVersions("0.1.1", "0.1.1"), 0);
-  for (const version of ["0.2.0-beta.1", "0.1.0-rc.1", "garbage", "0.1.0-beta.01", "01.0.0", "v0.1.0"]) {
+  for (const version of ["0.2.0-beta.1", "0.1.0-rc.01", "garbage", "0.1.0-beta.01", "01.0.0", "v0.1.0"]) {
     assert.throws(() => compareVersions(version, "0.1.0"), /release-owner review/);
   }
 });
@@ -130,7 +130,10 @@ test("the first release after the beta line is 0.1.0; later releases bump patch,
   assert.equal(nextVersion(["0.1.10", "0.1.0-beta.215"], true), "0.2.0");
   assert.equal(nextVersion(["0.9007199254740999.3"], true), "0.9007199254741000.0");
   assert.throws(() => nextVersion(["1.0.0"], false), /release-owner decision/);
-  assert.throws(() => nextVersion(["0.1.0", "0.1.0-rc.1"], false), /release-owner review/);
+  assert.equal(nextVersion(["0.4.0", "0.4.1-rc.10"], false), "0.4.1");
+  assert.equal(compareVersions("0.4.1-rc.10", "0.4.1-rc.2"), 1);
+  assert.equal(compareVersions("0.4.1-rc.10", "0.4.1"), -1);
+  assert.equal(compareVersions("0.1.0-rc.1", "0.1.0-beta.99"), 1);
 });
 
 test("allocation bumps by the changelog fragments added since the highest release's tag", () => {

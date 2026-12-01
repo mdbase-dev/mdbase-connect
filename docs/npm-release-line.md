@@ -88,11 +88,12 @@ wrong build alias and prerelease transitive dependencies.
 
 1. Move the source pack and qualification jobs into `publish-npm.yml` and
    retire `publish-sdk-npm.yml` and its Ops dispatch. Before activation the
-   supervisor configures npm trusted publishing for the six names, verifies
+   npm org admin configures trusted publishing for the six names, verifies
    historical baselines against their original workflow, and removes the SDK's
    stale `next` pointer (0.1.0-beta.154). Bootstrap the two new registry
    identities only after verifying their exact names are new and their existing
    qualified SDK source and trust match. Registry errors cannot establish absence.
+   Follow the [NEEDS CALLUM cutover checklist](continuous-sdk-release.md#needs-callum--npm-cutover).
    Retain existing immutable `sdk-v*` releases
    and the SDK pins in parked apps so they can build and roll back at their old pins.
 2. Start with [Obsidian #278](https://github.com/mdbase-dev/mdbase-obsidian/pull/278).

@@ -31,13 +31,10 @@ export function refreshSdkRuntimePin(file, manifest, commit) {
 
 export function validateSdkPublication(publication, root) {
   assert.deepEqual(Object.keys(publication).sort(),
-    ["environments", "prerelease", "productionRegistry", "ready", "workflow"]);
-  assert.equal(publication.workflow, "publish-sdk-npm.yml");
+    ["environments", "productionRegistry", "ready", "workflow"]);
+  assert.equal(publication.workflow, "publish-npm.yml");
   assert.equal(typeof publication.ready, "boolean");
   assert.equal(publication.productionRegistry, "https://registry.npmjs.org/");
-  assert.deepEqual(publication.prerelease, {
-    tagPrefix: "sdk-v", assets: { staging: "sdk-staging.tgz", lab: "sdk-lab.tgz" },
-  });
   assert.deepEqual(Object.keys(publication.environments).sort(), Object.keys(sdkPackages).sort());
   const hashes = new Set();
   for (const [environment, packageName] of Object.entries(sdkPackages)) {
@@ -85,27 +82,14 @@ export function exactSdkVersion(specifier) {
   return specifier;
 }
 
-export function sdkTarball(publication, environment) {
-  sdkTarget(publication, environment);
-  return environment === "production" ? "sdk-production.tgz" : publication.prerelease.assets[environment];
-}
-
-export function sdkReleaseTag(publication, version) {
-  return publication.prerelease.tagPrefix + exactSdkVersion(version);
-}
-
 export function verifySdkArchive(archive, environment, version, commit, publication) {
   const member = name => JSON.parse(execFileSync("tar", ["-xOf", archive, `package/${name}`], { encoding: "utf8" }));
   const manifest = member("package.json");
   assert.equal(manifest.name, sdkTarget(publication, environment).package);
   assert.equal(manifest.version, exactSdkVersion(version));
-  if (environment === "production") {
-    assert.notEqual(manifest.private, true);
-    assert.equal(manifest.publishConfig?.registry, publication.productionRegistry);
-  } else {
-    assert.equal(manifest.private, true);
-    assert.equal(manifest.publishConfig, undefined);
-  }
+  assert.notEqual(manifest.private, true);
+  assert.equal(manifest.publishConfig?.registry, publication.productionRegistry);
+  assert.equal(manifest.dependencies["@mdbase-dev/connect-protocol"], version);
   const provenance = member("dist/native/provenance.json");
   assert.match(commit, /^[a-f0-9]{40}$/);
   assert.equal(provenance.schema, "mdbase-sdk/npm-publication/1");

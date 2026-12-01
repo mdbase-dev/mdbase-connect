@@ -85,35 +85,7 @@ restore drill and platform signing and notarization gates were retired on
 
 ### Continuous SDK publication
 
-For existing SDK/workspace npm packages, use
-[continuous SDK publication](continuous-sdk-release.md). Qualified changes on
-main publish with CI-computed versions; manual main dispatches default to dry
-run. This supersedes the historical npm tag-ref/`production_verified_commit`
-steps below, not the server image or other client procedures. The reviewed
-prebuilt runtime archive workflow is unchanged. No version PR or operator tag
-is needed for these SDK publications.
-
-### First publication of a new npm package
-
-npm trusted publishing cannot create a package. Before publishing a release that
-adds a public package, a scope owner must bootstrap that package once:
-
-1. Run the full local package verification above and pack the package from the
-   exact reviewed commit.
-2. For an enabled semantic-v2 candidate, first complete the production verification
-   and exact-candidate guard described in [the release contract](release-contract.md#public-client-release-publication);
-   bootstrap publication is also public and must not precede enablement.
-   Authenticate interactively with `npm login` and publish that audited tarball
-   with `npm publish <tarball> --access public --tag latest`.
-3. Configure `publish-npm.yml` in `mdbase-dev/mdbase-connect` as the package's
-   GitHub Actions trusted publisher, restricted to the `npm` environment and
-   the `npm publish` operation.
-4. Run `pnpm check:npm-bootstrap` before dispatching client publication.
-
-The publication workflow runs the same check before publishing anything. This keeps a
-missing first-time bootstrap from leaving a release partially published. All
-subsequent publications use short-lived GitHub OIDC credentials and provenance;
-do not add a long-lived npm publication token to the repository.
+The [continuous npm publisher](continuous-sdk-release.md) qualifies one release candidate and promotes its files on the production commit. The release supervisor owns activation and recovery. New SDK package names need a one-time scope-owner bootstrap before enabling trusted publishing. The environment packages share the `npm` GitHub environment and `publish-npm.yml` workflow.
 
 Canonical public artifacts use each platform's trust channel:
 
