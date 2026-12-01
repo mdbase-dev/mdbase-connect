@@ -45,7 +45,8 @@ export interface RecordCheckpointOptions {
     store?: RecordCheckpointStore;
     /** Import an existing app draft on first open. Remove its old copy only after open succeeds. */
     importDraft?: {
-        baseBody: string;
+        /** Null when the older app did not record a base. */
+        baseBody: string | null;
         baseRevision?: string;
         baseFrontmatter?: JsonObject;
         body: string;
@@ -58,7 +59,7 @@ export interface RecordSessionSnapshot {
         readonly stored: boolean;
         readonly baseFrontmatter: JsonObject;
         readonly needsReview: boolean;
-        readonly baseBody: string;
+        readonly baseBody: string | null;
         readonly baseRevision: string | null;
         readonly problem: Problem | null;
     };

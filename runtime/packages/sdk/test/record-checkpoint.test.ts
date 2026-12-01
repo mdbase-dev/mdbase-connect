@@ -163,8 +163,8 @@ describe("device-local record draft", () => {
     it("scopes draft storage and imports old text behind the same review", async () => {
         const f = fixture();
         const a = await (await f.open()).records.open(f.record.id, { checkpoint: { ...f.checkpoint,
-            importDraft: { body: "Older reader draft", baseBody: "Earlier" } } });
-        expect(a.session.getSnapshot()).toMatchObject({ checkpoint: { needsReview: true, baseBody: "Earlier", baseRevision: null } });
+            importDraft: { body: "Older reader draft", baseBody: null } } });
+        expect(a.session.getSnapshot()).toMatchObject({ checkpoint: { needsReview: true, baseBody: null, baseRevision: null } });
         const b = await (await f.open()).records.open(f.record.id, { checkpoint: { scope: "other app" } });
         expect(b.session.getSnapshot()).toMatchObject({ body: "Original", checkpoint: { needsReview: false } });
         a.release();

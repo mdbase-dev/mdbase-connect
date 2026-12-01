@@ -7,7 +7,7 @@ import type { Problem } from "../wire.js";
 import type { RecordCheckpointEntry, RecordCheckpointStore, RecordRecoveryRef } from "./types.js";
 
 export interface DraftBase {
-    body: string;
+    body: string | null;
     revision: string | null;
     frontmatter: JsonObject;
 }
@@ -102,7 +102,7 @@ export class DraftCheckpoint {
         if (!entry) return null;
         if (entry.value.length * 2 > MAX_BYTES) throw mdbaseError("invalid_request", "The stored draft exceeds the record session budget.");
         const draft: StoredDraft = JSON.parse(entry.value);
-        if (draft.version !== 1 || typeof draft.body !== "string" || typeof draft.base?.body !== "string" ||
+        if (draft.version !== 1 || typeof draft.body !== "string" || (draft.base?.body !== null && typeof draft.base?.body !== "string") ||
             (draft.capture && draft.capture.ref.recordId !== recordId)) {
             throw mdbaseError("invalid_request", "The stored record draft cannot be read.");
         }

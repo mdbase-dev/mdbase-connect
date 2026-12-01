@@ -336,7 +336,7 @@ export class RecordSessionImpl {
     ): void {
         let bytes =
             retainedBytes(base) +
-            (this.draftBase && this.draftBase.body !== base.body ? textBytes(this.draftBase.body) : 0) +
+            (this.draftBase?.body && this.draftBase.body !== base.body ? textBytes(this.draftBase.body) : 0) +
             (this.draftBase && this.draftBase.frontmatter !== base.frontmatter ? JSON.stringify(this.draftBase.frontmatter).length * 2 : 0) +
             textBytes(body) +
             encode(new Map([...patch].map(([k, v]) => [k, v ?? null])))
@@ -369,7 +369,7 @@ export class RecordSessionImpl {
         this.snapshot = Object.freeze({
             ...(this.checkpoint ? { checkpoint: { needsReview: this.needsReview, stored: this.checkpoint.stored,
                 baseFrontmatter: structuredClone(this.draftBase?.frontmatter ?? this.base.frontmatter),
-                baseBody: this.draftBase?.body ?? this.base.body!, baseRevision: this.draftBase ? this.draftBase.revision : this.base.revision,
+                baseBody: this.draftBase ? this.draftBase.body : this.base.body!, baseRevision: this.draftBase ? this.draftBase.revision : this.base.revision,
                 problem: this.checkpoint.problem } } : {}),
             state: this.state,
             body: this.body,

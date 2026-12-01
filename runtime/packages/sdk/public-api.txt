@@ -5474,7 +5474,7 @@ RecordCheckpointEntry@records/types.ts
   readonly value: string
 
 RecordCheckpointOptions@records/types.ts
-  importDraft?: { baseBody: string; baseRevision?: string; baseFrontmatter?: JsonObject; body: string; fields?: JsonObject; recovery?: RecordRecoveryRef; } | undefined
+  importDraft?: { baseBody: string | null; baseRevision?: string; baseFrontmatter?: JsonObject; body: string; fields?: JsonObject; recovery?: RecordRecoveryRef; } | undefined
   scope: string
   store?: RecordCheckpointStore | undefined
 
@@ -5545,7 +5545,7 @@ RecordSession@records/types.ts
 
 RecordSessionSnapshot@records/types.ts
   readonly body: string
-  readonly checkpoint?: { readonly stored: boolean; readonly baseFrontmatter: JsonObject; readonly needsReview: boolean; readonly baseBody: string; readonly baseRevision: string | null; readonly problem: Problem | null; } | undefined
+  readonly checkpoint?: { readonly stored: boolean; readonly baseFrontmatter: JsonObject; readonly needsReview: boolean; readonly baseBody: string | null; readonly baseRevision: string | null; readonly problem: Problem | null; } | undefined
   readonly dirty: boolean
   readonly frontmatter: JsonObject
   readonly lastReceipt: Receipt | null
