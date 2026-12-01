@@ -3,10 +3,11 @@ import { connect, type Connector, type FramePort } from "../src/thin-client.js";
 import { MemoryReplica } from "../src/testing/index.js";
 import { clientFrame } from "../src/wire.js";
 
-it.each([false, true])("releases the upload lane when Stop races commit (captured=%s)", async captured => {
+it.each([[false, false], [true, false], [true, true]])("releases the upload lane when Stop races commit (captured=%s, lost abort reply=%s)", async (captured, loseAbortReply) => {
   const replica = new MemoryReplica({ confirmDelayMs: null }), base = replica.connector();
   let reachedCommit!: () => void;
   const committing = new Promise<void>(resolve => { reachedCommit = resolve; });
+  let abortId: number | undefined;
   let active = false, commits = 0, aborted = 0, blocked: number | undefined;
   const connector: Connector = {
     description: base.description,
@@ -27,7 +28,7 @@ it.each([false, true])("releases the upload lane when Stop races commit (capture
               }
               active = true;
             }
-            if (request.method === "abort_upload") { active = false; aborted++; }
+            if (request.method === "abort_upload") { active = false; aborted++; abortId = request.id; }
             if (request.method === "commit_upload" && commits++ === 0) {
               blocked = request.id;
               if (captured) opened.port.send(frame);
@@ -40,7 +41,7 @@ it.each([false, true])("releases the upload lane when Stop races commit (capture
       };
       opened.port.onframe = frame => {
         const response = clientFrame.dec(frame);
-        if (response.kind === "response" && response.id === blocked) return;
+        if (response.kind === "response" && (response.id === blocked || (loseAbortReply && response.id === abortId))) return;
         port.onframe?.(frame);
       };
       opened.port.onclose = error => port.onclose?.(error);
@@ -50,8 +51,9 @@ it.each([false, true])("releases the upload lane when Stop races commit (capture
   const client = await connect({ connector, app: { name: "upload-cancel", version: "test" }, reconnect: false });
   try {
     const stop = new AbortController();
-    const first = client.files.upload("files/stopped.bin", new Uint8Array([1, 2]), { signal: stop.signal });
-    const outcome = expect(first).rejects.toMatchObject({ code: "cancelled" });
+    const mutationId = crypto.randomUUID();
+    const first = client.files.upload("files/stopped.bin", new Uint8Array([1, 2]), { signal: stop.signal, mutationId });
+    const outcome = expect(first).rejects.toMatchObject({ code: "cancelled", mutationId, message: "commit_upload cancelled" });
     await committing;
     stop.abort();
     await outcome;
