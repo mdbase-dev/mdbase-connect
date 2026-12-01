@@ -271,6 +271,36 @@ fn a_generation_zero_base_installs_on_every_replica_with_legacy_ids() {
     }
 }
 
+/// 257 MiB selects the LAB folder's 1,024 buckets. Generate a single document
+/// per read so the test never holds the corpus in memory.
+#[test]
+fn large_folder_adoption_reports_the_ref_limit_before_the_first_put() {
+    struct Folder;
+    impl crate::AdoptSource for Folder {
+        fn records(&mut self) -> Result<crate::AdoptRecords, String> {
+            Ok(crate::AdoptRecords {
+                records: (0..257u128)
+                    .map(|n| (B16(n.to_be_bytes()), format!("{n}.md")))
+                    .collect(),
+                ..Default::default()
+            })
+        }
+
+        fn read(&mut self, _: &str) -> Result<Option<String>, String> {
+            Ok(Some("a".repeat(1 << 20)))
+        }
+    }
+
+    let (svc, mut a) = fresh();
+    a.r.begin_adopt(Box::new(Folder));
+    settle(&mut [&mut a]);
+    assert_eq!(
+        a.r.adopt_status(),
+        Some(crate::AdoptStatus::Failed(crate::ADOPTION_REF_LIMIT.into()))
+    );
+    assert!(svc.objects(&COL).is_empty(), "no folder object uploaded");
+}
+
 #[test]
 fn a_generation_zero_with_ref_indices_installs() {
     let (svc, mut a) = fresh();

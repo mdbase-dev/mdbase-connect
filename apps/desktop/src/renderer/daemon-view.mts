@@ -172,7 +172,7 @@ export function presentCollection(collection: CollectionLike): CollectionPresent
     case "failed": {
       // The daemon owns the recovery instructions, including the manual rejoin
       // boundary. Keep its notice intact through the existing status projection.
-      const recovery = collection.reason === "sync_revoked" || collection.reason === "storage_fault"
+      const recovery = collection.reason === "adopt_failed" || collection.reason === "sync_revoked" || collection.reason === "storage_fault"
         ? collection.notices?.find((notice) => notice.code === collection.reason)?.message
         : undefined;
       return { ...base, status: t(i18n)`Stopped`, detail: t(i18n)`${recovery ?? reasonText(collection.reason) ?? missingOpenReason()} Your files are untouched.` };

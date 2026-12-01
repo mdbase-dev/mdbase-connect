@@ -200,6 +200,12 @@ impl Gen0Writer {
         self.refs.len() + self.sections.iter().map(|(_, c)| c.len()).sum::<usize>()
     }
 
+    /// Exact reference count after sealing resources for a folder adoption:
+    /// one complete window per bucket, no attachment objects, then the fixed sections.
+    pub(super) fn folder_ref_count(&self) -> usize {
+        self.retained_refs() + self.buckets() as usize * self.bucketed().len() + FINISH_CHUNKS
+    }
+
     /// The bucket of an ID at this writer's bits.
     pub fn bucket_of(&self, id: &Uuid) -> u64 {
         u64::from(bucket16(id)) >> (16 - self.bits)

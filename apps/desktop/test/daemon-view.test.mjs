@@ -165,3 +165,11 @@ test("revoked collection shows manual recovery even with stale connecting teleme
   assert.match(view.detail, /separate mdbase profile/);
   assert.equal(view.holds, 19);
 });
+
+test("a terminal folder size notice replaces the generic adoption retry prompt", () => {
+  const message = "This folder exceeds the initial snapshot reference limit.";
+  const view = presentCollection({ mode: "synced", state: "failed", reason: "adopt_failed",
+    notices: [{ code: "adopt_failed", message }] });
+  assert.ok(view.detail.includes(message));
+  assert.doesNotMatch(view.detail, /again/i);
+});
