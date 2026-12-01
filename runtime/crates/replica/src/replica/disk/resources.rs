@@ -14,7 +14,6 @@ const INVENTORY: usize = 1024;
 const OPERATIONS: usize = 64;
 const BYTES: usize = 8 * 1024 * 1024;
 const DOCUMENT: usize = 1024 * 1024;
-const WORK: usize = 65536;
 pub(super) const RESOURCE_INGEST_DEFERRED: &str = "Resource ingestion deferred: incomplete, unstable, invalid, over-budget or previously refused registry; original observations retained.";
 
 fn checked_insert(map: &mut BTreeMap<String, String>, path: &str, doc: &str) -> bool {
@@ -91,9 +90,6 @@ impl<S: Store> Replica<S> {
                     .filter(|path| current.is_resource_path(path))
                     .cloned()
             }));
-        if observations.len() > WORK {
-            return Ok(None);
-        }
         self.store
             .defer_disk_observations(&observations.iter().map(|o| o.token).collect::<Vec<_>>())?;
         let mut sources = BTreeMap::new();
@@ -219,41 +215,32 @@ impl<S: Store> Replica<S> {
                 targets.insert(target);
             }
         }
-        let mut work = 0usize;
-        for target in targets {
-            let mut found = None;
-            for (index, o) in observations.iter().enumerate() {
-                work += 1;
-                if work > WORK {
-                    self.resource_ingest_paths.insert(0, target.clone());
-                    return Ok(None);
-                }
-                if o.path == target {
-                    if found.is_some() {
-                        self.resource_ingest_paths.insert(0, target.clone());
-                        return Ok(None);
-                    }
-                    found = Some(index);
-                }
+        // One pass over the round, whatever its size: a first scan carries
+        // every file in the folder beside its definitions.
+        let mut found = BTreeMap::new();
+        for (index, o) in observations.iter().enumerate() {
+            if targets.contains(&o.path) && found.insert(o.path.clone(), index).is_some() {
+                self.resource_ingest_paths.insert(0, o.path.clone());
+                return Ok(None);
             }
-            if let Some(index) = found {
-                let o = &mut observations[index];
-                if o.now.is_some() {
-                    let Some(text) = self
-                        .store
-                        .resource_observation_text_async(o, DOCUMENT)
-                        .await?
-                    else {
-                        self.resource_ingest_paths.insert(0, o.path.clone());
-                        return Ok(None);
-                    };
-                    self.check_apply_store_health()?;
-                    o.now = Some(Observed::Text(text));
-                }
-                if !apply(&mut sources, o) {
+        }
+        for index in found.into_values() {
+            let o = &mut observations[index];
+            if o.now.is_some() {
+                let Some(text) = self
+                    .store
+                    .resource_observation_text_async(o, DOCUMENT)
+                    .await?
+                else {
                     self.resource_ingest_paths.insert(0, o.path.clone());
                     return Ok(None);
-                }
+                };
+                self.check_apply_store_health()?;
+                o.now = Some(Observed::Text(text));
+            }
+            if !apply(&mut sources, o) {
+                self.resource_ingest_paths.insert(0, o.path.clone());
+                return Ok(None);
             }
         }
         let staged = Catalog::load(sources.iter().map(|(p, d)| (p.as_str(), d.as_str())));
