@@ -1169,14 +1169,14 @@ test("account session revocation sticks after reload", async ({ page }) => {
 });
 
 test("signup creates the starter collection and hands off to the configured Editor", async ({ page, baseURL }) => {
-  await page.route("http://127.0.0.1:4802/?demo=300", route => route.fulfill({ contentType: "text/html", body: "<h1>Editor handoff</h1>" }));
+  await page.route("http://127.0.0.1:4802/", route => route.fulfill({ contentType: "text/html", body: "<h1>Editor handoff</h1>" }));
   await openScenario(page, "signup-agreements");
   await page.getByRole("textbox", { name: "Name", exact: true }).fill("Maya Chen");
   await page.getByLabel("Password", { exact: true }).fill("a-long-local-review-password");
   await page.getByLabel("Confirm password", { exact: true }).fill("a-long-local-review-password");
   await page.getByRole("checkbox", { name: /I agree to the/ }).check();
   await page.getByRole("button", { name: "Create account", exact: true }).click();
-  await expect(page).toHaveURL("http://127.0.0.1:4802/?demo=300");
+  await expect(page).toHaveURL("http://127.0.0.1:4802/");
   await expect(page.getByRole("heading", { name: "Editor handoff" })).toBeVisible();
   await page.goto(`${baseURL}/collections`);
   await expect(page.getByText("My first collection", { exact: true }).first()).toBeVisible();

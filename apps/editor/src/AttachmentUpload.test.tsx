@@ -1,18 +1,20 @@
 import { act, renderHook } from "./test/locale";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { attachmentUploadFailure, availableAttachmentPath, useAttachmentUpload } from "./AttachmentUpload";
 import { MdbaseConnectError } from "./connect-types";
 import { connectProblem } from "./connect-types";
 import { CollectionMutationScope } from "./collection-mutation-scope";
-import { DemoCollectionGateway } from "./demo-gateway";
+import { closeNativeFixtures, nativeGatewayFixture } from "./test/native-fixture";
 import { FileInventoryController } from "./file-inventory-controller";
 import { NoteSession, noteRecordAdapter } from "./note-session";
 
-function harness() {
-  const gateway = new DemoCollectionGateway(10);
+afterEach(closeNativeFixtures);
+
+async function harness() {
+  const gateway = await nativeGatewayFixture();
   const inventory = new FileInventoryController(gateway);
   const scope = new CollectionMutationScope();
-  scope.changeOwner("demo");
+  scope.changeOwner(gateway.sessionSnapshot().connections[0]!.collectionId);
   let active: NoteSession | undefined = new NoteSession({ path: "Notes/note.md", revision: "1", body: "# Note\n\nBody",
     types: [], frontmatter: {}, effectiveFrontmatter: {}, file: { path: "Notes/note.md" } }, () => [], noteRecordAdapter(gateway));
   const setNotice = vi.fn();
@@ -72,7 +74,7 @@ describe("shared attachment pipeline", () => {
   });
 
   it("shares path reservations with the menu and publishes every committed file to the inventory", async () => {
-    const { result, inventory, gateway } = harness();
+    const { result, inventory, gateway } = await harness();
     const upload = vi.spyOn(gateway, "uploadFile");
     const screenshot = new File(["pixels"], "Screenshot.png", { type: "image/png" });
     let reference!: string;
@@ -91,7 +93,7 @@ describe("shared attachment pipeline", () => {
   });
 
   it("leaves file size/type validation to the gateway, reports errors, and reuses a failed reservation on retry", async () => {
-    const { result, gateway, inventory } = harness();
+    const { result, gateway, inventory } = await harness();
     const upload = vi.spyOn(gateway, "uploadFile");
     upload.mockRejectedValueOnce(new Error("Unsupported media type or file too large."));
     const source = new File(["content"], "paper.pdf", { type: "application/pdf" });
@@ -105,7 +107,7 @@ describe("shared attachment pipeline", () => {
   });
 
   it("drains a transfer while frozen without publishing it to another collection or blocking the switch", async () => {
-    const { result, gateway, scope, inventory } = harness();
+    const { result, gateway, scope, inventory } = await harness();
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
     const original = gateway.uploadFile.bind(gateway);
@@ -122,14 +124,14 @@ describe("shared attachment pipeline", () => {
   });
 
   it("uses the same plain-language error copy for menu uploads", async () => {
-    const { result, gateway, setNotice } = harness();
+    const { result, gateway, setNotice } = await harness();
     vi.spyOn(gateway, "uploadFile").mockRejectedValue(new Error("The file exceeds this gateway’s per-file limit."));
     await act(async () => result.current.attach([new File(["pdf"], "scan.pdf", { type: "application/pdf" })]));
     expect(setNotice).toHaveBeenLastCalledWith("scan.pdf is too large to upload.");
   });
 
   it("carries on past a rejected file and names every file that failed", async () => {
-    const { result, gateway, setNotice } = harness();
+    const { result, gateway, setNotice } = await harness();
     const original = gateway.uploadFile.bind(gateway);
     const upload = vi.spyOn(gateway, "uploadFile").mockImplementation(async (path, ...rest) => {
       if (/\.(?:md|json)$/u.test(path)) throw new Error("rejected");
@@ -139,7 +141,7 @@ describe("shared attachment pipeline", () => {
     await act(async () => result.current.attach(names.map((name) => new File(["x"], name))));
     expect(upload).toHaveBeenCalledTimes(5);
     expect(result.current.insertion?.text).toBe([
-      "[pic.png](<Attachments/pic.png>)", "[plain.txt](<Attachments/plain.txt>)", "[page.html](<Attachments/page.html>)"
+      "![pic.png](<Attachments/pic.png>)", "[plain.txt](<Attachments/plain.txt>)", "[page.html](<Attachments/page.html>)"
     ].join("\n"));
     expect(setNotice).toHaveBeenLastCalledWith(
       "Uploaded 3 of 5 files. Couldn’t upload note.md. Files ending in .md are notes, so they can’t be attached. Couldn’t upload data.json."
@@ -147,7 +149,7 @@ describe("shared attachment pipeline", () => {
   });
 
   it("names every failed file when nothing uploads", async () => {
-    const { result, gateway, setNotice } = harness();
+    const { result, gateway, setNotice } = await harness();
     vi.spyOn(gateway, "uploadFile").mockRejectedValue(new Error("rejected"));
     await act(async () => result.current.attach([new File(["x"], "a.json"), new File(["x"], "b.json")]));
     expect(result.current.insertion).toBeUndefined();
@@ -155,7 +157,7 @@ describe("shared attachment pipeline", () => {
   });
 
   it("ties a queued insertion to the note editor it was uploaded for", async () => {
-    const { result } = harness();
+    const { result } = await harness();
     await act(async () => result.current.attach([new File(["x"], "plain.txt")]));
     const editorKey = result.current.insertion!.editorKey;
     act(() => result.current.keepInsertionFor(editorKey));
@@ -165,7 +167,7 @@ describe("shared attachment pipeline", () => {
   });
 
   it("does not insert into a different note after an in-flight upload", async () => {
-    const { result, gateway, changeNote, inventory } = harness();
+    const { result, gateway, changeNote, inventory } = await harness();
     const original = gateway.uploadFile.bind(gateway);
     vi.spyOn(gateway, "uploadFile").mockImplementation(async (...args) => { changeNote(); return original(...args); });
     await act(async () => {
@@ -177,7 +179,7 @@ describe("shared attachment pipeline", () => {
   });
 
   it("uploads files directly into the collection without requiring or editing a note", async () => {
-    const { result, gateway, inventory, setNotice, changeNote } = harness();
+    const { result, gateway, inventory, setNotice, changeNote } = await harness();
     changeNote(); // no active note session
     const upload = vi.spyOn(gateway, "uploadFile");
     const html = new File(["<h1>Hi</h1>"], "page.html", { type: "text/html" });
@@ -192,7 +194,7 @@ describe("shared attachment pipeline", () => {
   });
 
   it("reports an interrupted collection upload and drains without starting the remaining files", async () => {
-    const { result, gateway, scope, setNotice, inventory } = harness();
+    const { result, gateway, scope, setNotice, inventory } = await harness();
     const original = gateway.uploadFile.bind(gateway);
     let release!: () => void;
     const pending = new Promise<void>(resolve => { release = resolve; });

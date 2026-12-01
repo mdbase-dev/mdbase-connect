@@ -1,13 +1,14 @@
+import { openLocalCollection, reloadLocalCollection } from "./local-collection";
 import { expect, type Page } from "@playwright/test";
 import { installAuthRoutes, test } from "./auth-portal";
 
 for (const width of [1440, 390]) {
   test(`direct Types entry loads source and preserves a local draft at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
-    await page.goto("?demo=300&surface=types");
+    await openLocalCollection(page, 300, "?surface=types");
     await expect(page.getByRole("textbox", { name: "title field name" })).toBeVisible();
     await expect(page.getByRole("alert")).toHaveCount(0);
-    await page.reload();
+    await reloadLocalCollection(page);
     await expect(page.getByRole("textbox", { name: "title field name" })).toBeVisible();
     await expect(page.getByRole("alert")).toHaveCount(0);
     await page.getByRole("textbox", { name: "title field name" }).fill("summary");
@@ -20,7 +21,7 @@ for (const width of [1440, 390]) {
 for (const width of [1440, 390]) {
   test(`quiet screen controls stay aligned and operable at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 1000 });
-    await page.goto("?demo=300&surface=settings");
+    await openLocalCollection(page, 300, "?surface=settings");
     await expect(page.getByRole("heading", { name: "Settings" })).toBeVisible();
     const geometry = await page.locator(".settings-document").evaluate((document) => {
       const section = document.querySelector(".settings-intro")!;
@@ -71,8 +72,8 @@ for (const width of [1440, 390]) {
   });
 }
 
-async function openDemoForLayout(page: Page, surface = "notes") {
-  await page.goto(`?demo=300&surface=${surface}`);
+async function openCollectionForLayout(page: Page, surface = "notes") {
+  await openLocalCollection(page, 300, `?surface=${surface}`);
   if (surface === "notes") await expect(page.getByRole("textbox", { name: "Note title", exact: true }))
     .toHaveValue("The shape of useful tools");
 }
@@ -114,11 +115,11 @@ test.describe("responsive themed view readiness", () => {
         await expectReadyLayout(page, family);
       });
 
-      await openDemoForLayout(page);
+      await openCollectionForLayout(page);
       await expect(page.getByRole("textbox", { name: "Note body", exact: true })).toBeEditable();
-      await expect(page.getByRole("img", { name: "A durable piece of frontmatter" })).toBeVisible();
+      await expect(page.getByRole("textbox", { name: "Note body", exact: true })).toContainText("Good tools leave room");
       await expect(page.getByRole("region", { name: "Linked from", exact: true })).toBeVisible();
-      await checkView("Note with image and footer");
+      await checkView("Note with backlinks and footer");
 
       if (mobile) await page.getByRole("button", { name: "Back to notes", exact: true }).click();
       const list = page.getByRole("listbox", { name: "Collection notes and files" });
@@ -132,7 +133,7 @@ test.describe("responsive themed view readiness", () => {
       await expect(rail.getByRole("group", { name: "Folders" })).toHaveAttribute("aria-busy", "false");
       await checkView("Collection rail");
 
-      await openDemoForLayout(page);
+      await openCollectionForLayout(page);
       if (mobile) {
         await page.getByRole("button", { name: "Back to notes", exact: true }).click();
         await page.getByRole("button", { name: "Collections", exact: true }).click();
@@ -144,11 +145,11 @@ test.describe("responsive themed view readiness", () => {
       await page.getByRole("heading", { name: "Fields", exact: true }).click();
       await checkView("Types");
 
-      await openDemoForLayout(page, "settings");
+      await openCollectionForLayout(page, "settings");
       await expect(page.getByRole("main", { name: "Editor settings" })).toBeVisible();
       await checkView("Settings");
 
-      await openDemoForLayout(page);
+      await openCollectionForLayout(page);
       if (mobile) await page.getByRole("button", { name: "Back to notes", exact: true }).click();
       await page.getByRole("option", { name: /A quiet interface 3/ }).click();
       if (mobile) {
@@ -163,7 +164,7 @@ test.describe("responsive themed view readiness", () => {
       await expect(page.getByRole("tab", { name: "Fields", exact: true })).toBeVisible();
       await checkView("Properties");
 
-      await openDemoForLayout(page);
+      await openCollectionForLayout(page);
       await page.keyboard.press("Control+p");
       await page.getByRole("combobox", { name: "Find a note or action" }).fill(">");
       await expect(page.getByRole("dialog", { name: "Quick open" }).getByRole("option").first()).toContainText("Rename");

@@ -24,7 +24,7 @@ Pending onboarding stays pending; failed onboarding can
 be retried successfully. These fixtures do not claim to implement sync or custody.
 
 The fake UI configuration and onboarding handoff point to
-`http://127.0.0.1:4802/?demo=300`. Start the Editor there with
+`http://127.0.0.1:4802/`. Start the Editor there with
 `pnpm --filter mdbase-editor build:e2e` then
 `pnpm --filter mdbase-editor preview --port 4802 --strictPort`, or set
 `REVIEW_EDITOR_URL` to your own local Editor URL. Onboarding hands off to this full demo URL, not a real collection grant.

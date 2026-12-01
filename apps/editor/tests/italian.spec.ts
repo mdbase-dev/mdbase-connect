@@ -1,3 +1,4 @@
+import { openLocalCollection } from "./local-collection";
 import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "./auth-portal";
 
@@ -22,12 +23,12 @@ async function chooseItalian(page: Page, picker: Locator, storageKey: string, ma
 test("Italian editor picker loads its own chunk and renders singular/plural notes", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  await page.goto("?demo=1&surface=settings");
+  await openLocalCollection(page, 1, "?surface=settings");
   await chooseItalian(page, page.getByRole("combobox", { name: "Interface language", exact: true }),
     "mdbase-editor:locale", "Le note non vengono tradotte.");
   await expect(page.getByText("Scegli la lingua dell'interfaccia in questo browser. Le note non vengono tradotte.")).toBeVisible();
   for (const [count, label] of [[1, "1 nota"], [2, "3 note"]] as const) {
-    await page.goto(`?demo=${count}`);
+    await openLocalCollection(page, count);
     if (count === 1) await page.getByRole("button", { name: /^Mostra note in Notes,/ }).click();
     await expect(page.locator(".list-header p")).toContainText(label);
     await expect(page.locator("html")).toHaveAttribute("lang", "it");

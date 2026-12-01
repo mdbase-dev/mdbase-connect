@@ -1,5 +1,6 @@
 import { MdbasePeopleClient, type MdbaseApplicationConnection } from "@mdbase-dev/sdk";
 import { createApplicationFixture, createTestApp, MemoryReplica, type MemoryReplicaOptions, type TestAppCollection, type TestAppOptions } from "@mdbase-dev/sdk/testing";
+import { NativeEditorGateway } from "../native-gateway";
 import { vi } from "vitest";
 import manifest from "../../public/.well-known/mdbase-app.json";
 
@@ -45,6 +46,13 @@ export async function readyFixture(options: MemoryReplicaOptions = {}, seed?: (r
   const app = await testApp({ collections: [{ id: native.replica.collection, name: "Notes" }, ...others] });
   app.controls.setConnections([native.connection]);
   return { ...app, ...native };
+}
+
+export async function nativeGatewayFixture() {
+  const { mdbase, connection } = await readyFixture();
+  const gateway = new NativeEditorGateway(mdbase, connection);
+  owned.push({ close: () => gateway.dispose() });
+  return gateway;
 }
 
 /** Work before connecting: an application fixture with a "Notes" collection and

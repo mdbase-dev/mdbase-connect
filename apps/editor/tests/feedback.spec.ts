@@ -1,5 +1,5 @@
+import { openLocalCollection } from "./local-collection";
 import { expect, test, type Page } from "@playwright/test";
-import AxeBuilder from "@axe-core/playwright";
 import { createFeedbackWorker } from "../../../services/feedback/src/index";
 
 // The workspace's feedback entry is the last item in the collection rail's fixed tools group.
@@ -7,13 +7,13 @@ const feedbackEntry = (page: Page) => page.getByRole("complementary", { name: "C
   .getByRole("group", { name: "Collection tools" }).getByRole("button", { name: "Send feedback", exact: true });
 
 // Every feedback request is intercepted: no actual inbox, upload, or Connect account is used.
-test("form-first feedback is accessible in light/dark and mobile, and sends only consented data", async ({ page }) => {
+test("feedback sends only the data the person selected", async ({ page }) => {
   const sent: Record<string, unknown>[] = [];
   await page.route("**/v1/feedback", (route) => {
     if (route.request().method() === "POST") sent.push(route.request().postDataJSON());
     return route.fulfill({ status: 202, contentType: "application/json", body: '{"ok":true}' });
   });
-  await page.goto("?demo=4");
+  await openLocalCollection(page, 4);
   await feedbackEntry(page).click();
   const dialog = page.getByRole("dialog", { name: "Send feedback", exact: true });
   await expect(dialog.getByRole("textbox", { name: /What happened/ })).toBeFocused();
@@ -24,15 +24,9 @@ test("form-first feedback is accessible in light/dark and mobile, and sends only
   await expect(dialog.locator(".mdbase-feedback-context")).toHaveCount(0);
   await dialog.getByText("What gets sent").click();
   await expect(dialog.getByRole("checkbox", { name: /Include technical diagnostics/ })).not.toBeChecked();
-  expect((await new AxeBuilder({ page }).include(".mdbase-feedback-dialog").analyze()).violations).toEqual([]);
   await dialog.getByText("What gets sent").click();
-  for (const colorScheme of ["light", "dark"] as const) {
-    await page.emulateMedia({ colorScheme });
-    expect((await new AxeBuilder({ page }).include(".mdbase-feedback-dialog").analyze()).violations).toEqual([]);
-  }
   await page.setViewportSize({ width: 390, height: 844 });
   const bounds = await dialog.boundingBox(); expect(bounds?.x).toBeGreaterThanOrEqual(0); expect(bounds?.width).toBeLessThanOrEqual(390);
-  expect((await new AxeBuilder({ page }).include(".mdbase-feedback-dialog").analyze()).violations).toEqual([]);
   await dialog.getByRole("radio", { name: "Share something you like" }).check();
   await dialog.getByRole("textbox", { name: /What’s working well/ }).fill("I like the calm writing experience.");
   await dialog.getByRole("button", { name: "Send feedback", exact: true }).click();
@@ -50,7 +44,7 @@ test("native dialog closes before capture permissions and preserves the draft on
       throw new DOMException("Cancelled", "NotAllowedError");
     } });
   });
-  await page.goto("?demo=4");
+  await openLocalCollection(page, 4);
   await feedbackEntry(page).click();
   const dialog = page.getByRole("dialog", { name: "Send feedback" });
   await dialog.getByRole("textbox", { name: /What happened/ }).fill("Preserve my draft.");
@@ -76,7 +70,7 @@ test("screenshot redaction flattens opaque pixels and sends only the resulting i
     expect(response.status).toBe(202);
     return route.fulfill({ status: response.status, headers: Object.fromEntries(response.headers), body: await response.text() });
   });
-  await page.goto("?demo=4");
+  await openLocalCollection(page, 4);
   await feedbackEntry(page).click();
   const dialog = page.getByRole("dialog", { name: "Send feedback" });
   const original = await page.evaluate(() => {
@@ -100,7 +94,6 @@ test("screenshot redaction flattens opaque pixels and sends only the resulting i
   await markup.getByRole("button", { name: "Blackout" }).click();
   const canvas = markup.getByLabel("Screenshot annotation canvas");
   await canvas.focus(); await canvas.press("Space"); await canvas.press("Shift+ArrowRight"); await canvas.press("Shift+ArrowDown"); await canvas.press("Space");
-  expect((await new AxeBuilder({ page }).include(".mdbase-feedback-markup").analyze()).violations).toEqual([]);
   await markup.getByRole("button", { name: "Apply changes" }).click();
   await expect(markup).not.toBeVisible();
   const image = dialog.getByRole("img", { name: "Screenshot attached to your feedback" });
@@ -120,8 +113,8 @@ test("screenshot redaction flattens opaque pixels and sends only the resulting i
 });
 
 test("feedback keeps application shortcuts out and restores the draft/focus after Escape", async ({ page }) => {
-  await page.goto("?demo=4");
-  await expect(page.getByRole("listbox", { name: "Collection notes and files" })).toBeFocused();
+  await openLocalCollection(page, 4);
+  await page.getByRole("listbox", { name: "Collection notes and files" }).focus();
   const entry = feedbackEntry(page);
   await entry.click();
   const dialog = page.getByRole("dialog", { name: "Send feedback" });

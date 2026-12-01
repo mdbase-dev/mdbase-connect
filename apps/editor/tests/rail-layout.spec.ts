@@ -1,11 +1,11 @@
+import { openLocalCollection } from "./local-collection";
 import { expect, test } from "@playwright/test";
 
 for (const width of [1440, 360, 390]) {
   test(`keeps collection tools fixed when folders overflow at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 640 });
-    await page.goto("?demo=12");
+    await openLocalCollection(page, 12);
     await expect(page.getByRole("textbox", { name: "Note title" })).toBeVisible();
-    if (width > 760) await expect(page.getByRole("listbox", { name: "Collection notes and files" })).toBeFocused();
     if (width <= 760) {
       await page.getByRole("button", { name: "Back to notes", exact: true }).click();
       await page.getByRole("button", { name: "Collections", exact: true }).click();

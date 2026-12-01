@@ -1,3 +1,4 @@
+import { openLocalCollection } from "./local-collection";
 import { expect, test } from "@playwright/test";
 import { openingNoteSettled } from "./note-body";
 
@@ -7,7 +8,7 @@ for (const width of [1440, 390]) for (const theme of ["light", "dark"] as const)
 
     test("reaches list commands without editing on arrival and preserves explicit writing", async ({ page }, testInfo) => {
       await page.emulateMedia({ colorScheme: theme, reducedMotion: motion });
-      await page.goto("?demo=40");
+      await openLocalCollection(page, 40);
       const body = page.getByRole("textbox", { name: "Note body", exact: true });
       await expect(body).toBeVisible();
       await page.evaluate(() => document.fonts.ready);
@@ -58,7 +59,7 @@ for (const width of [1440, 390]) for (const theme of ["light", "dark"] as const)
 
     test("previews readable references without moving the main pane and commits with Enter", async ({ page }, testInfo) => {
       await page.emulateMedia({ colorScheme: theme, reducedMotion: motion });
-      await page.goto("?demo=40");
+      await openLocalCollection(page, 40);
       const body = page.locator(".code-editor-writer .cm-content");
       await expect(body).toBeVisible();
       await page.evaluate(() => document.fonts.ready);

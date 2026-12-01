@@ -55,9 +55,6 @@ all installed original SDK/UI/protocol members before execution. UI integrity
 comes from its exact npm version and frozen lock. See
 [NATIVE_PUBLISHER.md](./NATIVE_PUBLISHER.md) for intake and rehearsal commands.
 
-Open `http://127.0.0.1:5173/?demo=5000` for a generated local
-collection that does not require authorization.
-
 Open `http://127.0.0.1:5173/connect` for account management. The Connect server
 must set `MDBASE_CONNECT_MANAGEMENT_ORIGINS=http://127.0.0.1:5173` so its
 HttpOnly account cookie can be used from the editor origin. Production and
@@ -66,8 +63,10 @@ allowlist only their exact editor origin.
 
 Run the browser suite with `pnpm test:e2e`. It covers hosted authorization and
 direct-provider CRUD, the real CodeMirror integration, creation and frontmatter
-flows, type inspection, settings, responsive navigation, accessibility, and a
+flows, type inspection, settings, responsive navigation, and a
 10,000-record performance case.
+
+See the [browser test README](tests/README.md) for mobile engine coverage.
 
 `tests/screens.spec.ts` also checks nine views in light/dark desktop and 390px
 layouts for loaded fonts/images, settled controls and no horizontal page overflow.

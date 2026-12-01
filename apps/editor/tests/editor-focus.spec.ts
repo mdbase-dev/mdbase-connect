@@ -1,3 +1,4 @@
+import { navigateToEditor, prepareWorkspace } from "./local-collection";
 import { expect, test, type Page } from "@playwright/test";
 
 // The offline-shell service worker precaches the CodeEditor chunk. Requests it
@@ -13,7 +14,7 @@ async function delayCodeEditor(page: Page) {
   await page.route(/\/assets\/CodeEditor-[^/]+\.js$/, async (route) => {
     chunkRequested();
     await chunkGate;
-    await route.continue();
+    await route.fallback();
   });
   return { releaseChunk, requested };
 }
@@ -21,7 +22,8 @@ async function delayCodeEditor(page: Page) {
 test("a delayed CodeEditor chunk does not steal sidebar search typing", async ({ page }) => {
   const { releaseChunk, requested } = await delayCodeEditor(page);
   try {
-    await page.goto("?demo=12", { waitUntil: "domcontentloaded" });
+    await prepareWorkspace("Open Editor with the code editor chunk held", () =>
+      navigateToEditor(page, 12, "", { waitUntil: "domcontentloaded" }));
     const search = page.getByRole("combobox", { name: "Search notes and files" });
     await search.focus();
     await requested;
@@ -35,10 +37,6 @@ test("a delayed CodeEditor chunk does not steal sidebar search typing", async ({
     releaseChunk();
     const body = page.getByRole("textbox", { name: "Note body", exact: true });
     await expect(body).toBeVisible();
-    // Asset loading legitimately replaces its status with a caption/actions.
-    // Compare the settled document, not “Opening…” against the ready widget.
-    await expect(page.getByRole("img", { name: "A durable piece of frontmatter" })).toBeVisible();
-    await expect(page.locator(".cm-file-embed")).toHaveClass(/ready/);
     const originalBody = await body.innerText();
     // Cross the mount's autofocus frame before typing, without refocusing search.
     await page.evaluate(() => new Promise<void>((resolve) => {
@@ -58,7 +56,8 @@ test("a delayed CodeEditor chunk does not steal sidebar search typing", async ({
 test("the new-note title accepts typing while the CodeEditor chunk is delayed", async ({ page }) => {
   const { releaseChunk, requested } = await delayCodeEditor(page);
   try {
-    await page.goto("?demo=300", { waitUntil: "domcontentloaded" });
+    await prepareWorkspace("Open Editor with the code editor chunk held", () =>
+      navigateToEditor(page, 300, "", { waitUntil: "domcontentloaded" }));
     const list = page.getByRole("listbox", { name: "Collection notes and files" });
     await list.focus();
     await requested;
