@@ -137,19 +137,22 @@ fn plan_folder_buckets(
     let preferred = writer.buckets();
     writer.fit_folder_buckets()?;
     let buckets = writer.buckets() as usize;
-    let mut plan: BucketPlan = (0..buckets).map(|_| Vec::new()).collect();
-    // Cover the chunk header and the row array before counting its members.
-    let mut folded_sizes = (writer.buckets() < preferred).then(|| vec![64u64; buckets]);
-    for (id, path, rev, doc_bytes) in records {
-        let b = writer.bucket_of(&id) as usize;
-        if let Some(sizes) = &mut folded_sizes {
-            // Either section fits this allowance: ID, revision, sizes, CBOR
-            // keys and length headers cost less than 128 bytes per record.
-            sizes[b] += doc_bytes + path.len() as u64 + 128;
-            if sizes[b] > MAX_FOLDED_CHUNK_BYTES || plan[b].len() >= super::gen0::MAX_CALL_ROWS {
+    if writer.buckets() < preferred {
+        // Cover the chunk header and row array. Either section's ID, revision,
+        // sizes, CBOR keys and length headers cost less than 128 bytes per row.
+        let mut usage = vec![(0usize, 64u64); buckets];
+        for (id, path, _, doc_bytes) in &records {
+            let (rows, bytes) = &mut usage[writer.bucket_of(id) as usize];
+            *rows += 1;
+            *bytes += doc_bytes + path.len() as u64 + 128;
+            if *bytes > MAX_FOLDED_CHUNK_BYTES || *rows > super::gen0::MAX_CALL_ROWS {
                 return None;
             }
         }
+    }
+    let mut plan: BucketPlan = (0..buckets).map(|_| Vec::new()).collect();
+    for (id, path, rev, _) in records {
+        let b = writer.bucket_of(&id) as usize;
         plan[b].push((id, path, rev));
     }
     Some(plan)
