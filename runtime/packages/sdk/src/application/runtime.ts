@@ -5,7 +5,7 @@ import type {ApplicationDeclarationSnapshot} from "./declaration.js";
 import type {compileApplicationManifest} from "./manifest.js";
 import type {MdbaseApplicationConnection,MdbaseApplicationProblem,MdbaseApplicationReadinessSnapshot,MdbaseApplicationRequestOptions,MdbaseApplicationSnapshot as PublicSnapshot,MdbaseSignOutOptions,MdbaseUnlockSecret} from "./entry.js";
 import {DEADLINE_MS,withRequestDeadline} from "../request-deadline.js";
-import {mdbaseError} from "../errors.js";
+import {type MdbaseErrorContext,mdbaseError} from "../errors.js";
 import {performanceMark} from "../performance-mark.js";
 import {APPLICATION_WORKER_MAX_SECRET_BYTES,type ApplicationWorkerUnlockPayload} from "./worker-protocol.js";
 import {pendingWrites,signOutPendingWritesError} from "./sign-out.js";
@@ -151,13 +151,14 @@ export class ApplicationRuntime {
   /** One caller budget covers admission, the original RPC and handoff. The
    * action still owns its real drain after delivery expires. */
   queueRequest<T>(kind:"connect"|"control"|"read"|"write"|"setup"|"consent",options:MdbaseApplicationRequestOptions|undefined,
-    work:(request:{readonly signal:AbortSignal})=>Promise<T>):Promise<T>{
+    work:(request:{readonly signal:AbortSignal;readonly intent:MdbaseErrorContext})=>Promise<T>):Promise<T>{
+    const intent:MdbaseErrorContext={};
     return withRequestDeadline(DEADLINE_MS[kind],options?.signal,bounded=>{
       // Held portals still observe their original caller after the finite
       // request returns and its deadline listener is removed.
       const signal=options?.signal?AbortSignal.any([bounded,options.signal]):bounded;
-      return this.queue(()=>work({signal}),signal);
-    });
+      return this.queue(()=>work({signal,intent}),signal);
+    },intent);
   }
   subscribe(listener:()=>void):()=>void{this.listeners.add(listener);return()=>{this.listeners.delete(listener);};}
   private publish():void {
@@ -373,7 +374,7 @@ export class ApplicationRuntime {
     return this.action(async()=>{await this.scope.assess({signal:caller});return this.settled();},caller).then(value=>value.readiness);
   }
   configure(options:MdbaseApplicationRequestOptions={}):Promise<MdbaseApplicationSnapshot>{
-    const caller=this.signal(options);return this.action(async()=>{await this.scope.configure({signal:caller});return this.settled();},caller);
+    const caller=this.signal(options);return this.action(async()=>{await this.scope.configure({...options,signal:caller});return this.settled();},caller);
   }
   /** Read-only review plan of the open collection; no snapshot publication. */
   planSetup(options:MdbaseSetupPlanOptions={}):Promise<MdbaseSetupPlan>{
@@ -382,7 +383,7 @@ export class ApplicationRuntime {
     return this.scope.planSetup({...options,signal:caller});
   }
   applySetup(plan:MdbaseSetupPlan,options:MdbaseApplicationRequestOptions={}):Promise<MdbaseApplicationSnapshot>{
-    const caller=this.signal(options);return this.action(async()=>{await this.scope.applySetup(plan,{signal:caller});return this.settled();},caller);
+    const caller=this.signal(options);return this.action(async()=>{await this.scope.applySetup(plan,{...options,signal:caller});return this.settled();},caller);
   }
   /** Stop waiting for Connect: signed out again, or the collection list when signed in. */
   cancelAuthorization(options:MdbaseApplicationRequestOptions={}):Promise<MdbaseApplicationSnapshot>{

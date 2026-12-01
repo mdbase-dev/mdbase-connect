@@ -5,7 +5,7 @@
  * A session does not reconnect. {@link MdbaseClient} owns reconnection and
  * re-subscription.
  */
-import { DEADLINE_MS, requestTimeoutMs, withRequestDeadline } from "./request-deadline.js";
+import { DEADLINE_MS, requestIdentity, requestTimeoutMs, withRequestDeadline } from "./request-deadline.js";
 import type { CborValue } from "./cbor.js";
 import { Codec, SchemaError } from "./codec.js";
 import { isMdbaseError, mdbaseError, MdbaseError, type MdbaseErrorContext } from "./errors.js";
@@ -190,7 +190,7 @@ export class Session {
     opts: { signal?: AbortSignal; codec?: Codec<T> } = {},
   ): Promise<T> {
     return withRequestDeadline(requestTimeoutMs(method, params), opts.signal,
-      signal => this.dispatch(method, params, { ...opts, signal }));
+      signal => this.dispatch(method, params, { ...opts, signal }), requestIdentity(method, params));
   }
 
   private dispatch<T>(method: string, params: CborValue, opts: { signal?: AbortSignal; codec?: Codec<T> }): Promise<T> {

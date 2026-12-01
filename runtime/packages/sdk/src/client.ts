@@ -1,4 +1,4 @@
-import { DEADLINE_MS, requestTimeoutMs, withRequestDeadline } from "./request-deadline.js";
+import { DEADLINE_MS, requestIdentity, requestTimeoutMs, withRequestDeadline } from "./request-deadline.js";
 import { performanceMark } from "./performance-mark.js";
 
 /**
@@ -908,7 +908,7 @@ export class MdbaseClient {
     o: { signal?: AbortSignal; codec?: Codec<T>; retry?: boolean } = {},
   ): Promise<CborValue | Plain<T>> {
     return withRequestDeadline(requestTimeoutMs(method, p), o.signal,
-      signal => this.callOnSession(method, p, { ...o, signal }));
+      signal => this.callOnSession(method, p, { ...o, signal }), requestIdentity(method, p));
   }
 
   private async callOnSession<T>(
