@@ -543,7 +543,10 @@ of 100,000 notes at 3,120 bytes each and 250,000 at 1,500 bytes each. The
 250,000-note layout at 3,120 bytes each exceeds the ceiling. The heaviest
 bucket determines admission, with less than 512 MiB of row data across 256
 combined buckets. A folder outside these bounds is refused before upload.
-Existing bases retain the bucket count in their signed manifest.
+Existing bases retain the bucket count in their signed manifest. The first ordinary
+snapshot recalculates the layout from document bytes. For the unchanged 100k
+LAB corpus it uses 1,024 buckets and 3,078 chunk refs, producing an indexed
+manifest that hosted readers currently refuse to install.
 
 1. The adopting replica builds a snapshot of the folder with `seq = 0` and
    `chain = 0…0`, uploads its chunks and manifest, and appends a `base` item.

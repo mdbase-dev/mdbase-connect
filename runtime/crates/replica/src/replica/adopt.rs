@@ -48,7 +48,7 @@ const MAX_ATTEMPTS: u32 = 8;
 pub const ADOPTION_REF_LIMIT: &str = "This folder is too large to turn on sync: its initial base needs more than the log service limit of 1,024 object references.";
 
 /// Static reason for a bucket that cannot be sealed within the folder writer's bounds.
-pub const ADOPTION_BUCKET_LIMIT: &str = "This folder cannot turn on sync because one initial snapshot bucket exceeds its row or byte limit.";
+pub const ADOPTION_BUCKET_LIMIT: &str = "This folder is too large to turn on sync with the current snapshot layout. At least one bucket would exceed its row or byte limit.";
 
 /// What generation 0 adopts: records with their IDs, resource paths and the
 /// file-inclusion settings (`None`: the default inclusion).
