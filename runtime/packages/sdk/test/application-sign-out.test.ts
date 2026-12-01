@@ -24,7 +24,7 @@ const paired={status:"unselected",signIn,collections:[{collectionId:A,displayNam
 const signedOut={status:"signed_out",signIn:null,collections:[],selectedCollectionId:null,problem:null,timing:null};
 
 class FakeWorker {
-  static all:FakeWorker[]=[];static snapshot:unknown=paired;
+  static all:FakeWorker[]=[];static snapshot:unknown=paired;static server:"revoked"|"incomplete"="revoked";
   readonly terminate=vi.fn();readonly requests:unknown[][]=[];bootstrap:unknown[]=[];port:MessagePort|null=null;binding="";
   constructor(){FakeWorker.all.push(this);}
   addEventListener(){}removeEventListener(){}
@@ -33,7 +33,7 @@ class FakeWorker {
     port.addEventListener("message",event=>{
       const request=event.data as unknown[],action=request[3];if(action==="foreground")return;
       this.requests.push(request);
-      const snapshot=action==="close"?{...signedOut,status:"closed"}:action==="signOut"?{...signedOut,signOutResult:{server:"revoked",local:"erased",webPush:false}}:FakeWorker.snapshot;
+      const snapshot=action==="close"?{...signedOut,status:"closed"}:action==="signOut"?{...signedOut,signOutResult:{server:FakeWorker.server,local:"erased",webPush:false}}:FakeWorker.snapshot;
       port.postMessage([schema,this.binding,"reply",request[2],{ok:true,snapshot}]);
     });port.start();
   }
@@ -46,7 +46,7 @@ const page=(href=`${origin}/`,storage?:{applicationNamespace:string})=>{
   vi.stubGlobal("window",next);vi.stubGlobal("location",next.location);
   const entry=new MdbaseEntry({...declaration,...(storage?{storage}:{})});return {entry,app:entry.mdbase};
 };
-beforeEach(()=>{FakeWorker.all=[];FakeWorker.snapshot=paired;store.clear();vi.stubGlobal("Worker",FakeWorker);vi.stubGlobal("localStorage",localStorage);
+beforeEach(()=>{FakeWorker.all=[];FakeWorker.snapshot=paired;FakeWorker.server="revoked";store.clear();vi.stubGlobal("Worker",FakeWorker);vi.stubGlobal("localStorage",localStorage);
   // A browser page also has locks, storage and IndexedDB (entry capability probe).
   vi.stubGlobal("indexedDB",new IDBFactory());vi.stubGlobal("navigator",{locks:{request:async(_n:unknown,_o:unknown,cb:(l:unknown)=>unknown)=>cb({})},storage:{getDirectory:async()=>({}),persisted:async()=>false,persist:async()=>false}});});
 afterEach(()=>{vi.unstubAllGlobals();vi.restoreAllMocks();});
@@ -90,6 +90,17 @@ describe("sign out (UX-011)",()=>{
     FakeWorker.snapshot={...signedOut,signIn:{...signIn,state:"pending",accountId:null}};
     expect((await app.start()).status).toBe("signed_out");
     expect(FakeWorker.all).toHaveLength(2);expect(FakeWorker.all[1]!.requests.map(r=>r[3])).toEqual(["start"]);
+  });
+  it("explains unconfirmed revocation in the signed-out phase after erasing locally", async () => {
+    FakeWorker.server = "incomplete";
+    const {app} = page();
+    await app.start();
+    const result = await app.signOut!();
+    expect(result.signOutResult).toMatchObject({server: "incomplete", local: "erased"});
+    expect(result.phase).toMatchObject({kind: "signed_out", notice: {
+      key: "sign_out_unconfirmed", action: "none", message: expect.stringContaining("Apps"),
+    }});
+    expect(app.getSnapshot().phase).toEqual(result.phase);
   });
   it("refuses while writes are unconfirmed, erasing nothing; discard signs out anyway",async()=>{
     vi.spyOn(console,"error").mockImplementation(()=>{});
