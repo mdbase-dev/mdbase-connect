@@ -366,7 +366,7 @@ pub(super) fn run(
                 // Writers first: every frame queued before this command has been
                 // handled; closing the sessions admits nothing after it.
                 if let Some(session) = active_log.take() {
-                    rep.retire_authenticated_log(session.authenticated());
+                    log_delivery::retire(&mut rep, session.authenticated());
                 }
                 for s in outs.keys().copied().collect::<Vec<_>>() {
                     frames.close(&mut rep, s);
@@ -460,7 +460,7 @@ pub(super) fn run(
                 // Classify original in-flight outcomes while the Store is still
                 // alive, before cancellation/join drops the transport and actor.
                 if let Some(session) = active_log.take() {
-                    rep.retire_authenticated_log(session.authenticated());
+                    log_delivery::retire(&mut rep, session.authenticated());
                 }
                 for s in outs.keys().copied().collect::<Vec<_>>() {
                     frames.close(&mut rep, s);

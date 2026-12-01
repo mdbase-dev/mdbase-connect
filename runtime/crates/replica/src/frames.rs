@@ -1328,6 +1328,7 @@ fn dispatch(api: &mut dyn ClientApi, s: SessionId, method: &str, params: &Cbor) 
         }
         "presence_leave" => unit(api.presence_leave(s, dec(req(m?, 0)?)?)),
         "subscribe_presence" => unit(api.subscribe_presence(s, dec(req(m?, 0)?)?)),
+        "unsubscribe_presence" => unit(api.unsubscribe_presence(s, dec(req(m?, 0)?)?)),
         "fence_report" => {
             let m = m?;
             let list = match req(m, 0)? {

@@ -329,6 +329,42 @@ describe("presence", () => {
     a.close();
     b.close();
   });
+
+  it("a session is not its own peer, and the last unsubscribe tells the replica", async () => {
+    const { replica, client } = setup();
+    const rec = replica.seed({ path: "a.md" });
+    const a = await client();
+    const b = await client();
+    expect(await a.presence.supported()).toBe(true);
+    const seen: unknown[][] = [];
+    const stop = a.presence.subscribe(rec.id, (p) => seen.push(p.map((x) => x.state)));
+    const also = a.presence.subscribe(rec.id, () => {});
+    await a.presence.join(rec.id, { cursor: 1 });
+    await b.presence.join(rec.id, { cursor: 2 });
+    await until(() => seen.some((p) => p.length === 1));
+    expect(seen.every((p) => p.every((state) => JSON.stringify(state) === JSON.stringify({ cursor: 2 })))).toBe(true);
+    // One watcher left: still subscribed. Both gone: the replica stops pushing.
+    stop(); stop();
+    await b.presence.leave(rec.id);
+    await new Promise((r) => setTimeout(r, 20));
+    also();
+    await new Promise((r) => setTimeout(r, 20));
+    const before = seen.length;
+    await b.presence.join(rec.id, { cursor: 3 });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(seen.length).toBe(before);
+    a.close();
+    b.close();
+  });
+
+  it("says so when the replica does not serve presence", async () => {
+    const { replica, client } = setup({ presence: false });
+    const rec = replica.seed({ path: "a.md" });
+    const a = await client();
+    expect(await a.presence.supported()).toBe(false);
+    await expect(a.presence.join(rec.id, { cursor: 1 })).rejects.toMatchObject({ code: "unavailable", reason: "not_implemented" });
+    a.close();
+  });
 });
 
 import { encode, toHex } from "../src/cbor.js";

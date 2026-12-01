@@ -601,6 +601,9 @@ impl ClientApi for Mock {
     fn subscribe_presence(&mut self, _: SessionId, _: Uuid) -> ApiResult<()> {
         Ok(())
     }
+    fn unsubscribe_presence(&mut self, _: SessionId, _: Uuid) -> ApiResult<()> {
+        Ok(())
+    }
     fn fence_report(&mut self, s: SessionId, editors: Vec<FenceEditor>) -> ApiResult<()> {
         // Ask the client to apply an edit to the first open file.
         if let Some(e) = editors.first() {

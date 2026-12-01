@@ -92,7 +92,8 @@ public SDK without a new lease RPC:
 
 Sharing is per UUID/client, not across devices or independent clients. Revision
 CAS protects save attempts; it does not exclude another editor. Writer's lease
-flow does not need presence. The current native Replica presence RPCs return
-`not_yet("presence")`, even though its hello can admit the `presence` marker;
-negotiation alone is not a live presence implementation or write authority.
+flow does not need presence. Presence (`client.presence`, marker `presence-v1`)
+shows who else has the record open and what they say they are doing; it is
+never a lock or write authority, and a peer shown as editing does not make a
+save conflict less possible.
 This mapping does not qualify Writer's native UI/runtime integration.

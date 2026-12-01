@@ -18,6 +18,14 @@
 //! with the conflict recorded; a binary attachment dropped on A is uploaded,
 //! fetched and placed byte-identical on B, then renamed and deleted there. On disk, the losing device's edit is held, not
 //! overwritten, so the two folders differ there by design.
+//!
+//! `--presence <seconds>` runs presence instead: two desktops see each other on
+//! a record through the service's ephemeral streams, staying silent for that
+//! long between steps (15 outlasts a Durable Object's memory). With
+//! `--sdk-node <node> --sdk-wasm <app-runtime.wasm>` it first runs a desktop
+//! against the real SDK app runtime, whose stream calls use the log's push
+//! socket (`packages/sdk/scripts/app-presence-native-pair.mjs`; build the SDK
+//! first).
 #![allow(clippy::disallowed_methods, clippy::disallowed_types)]
 
 use std::path::PathBuf;
@@ -42,7 +50,15 @@ async fn main() {
     let attach_bytes = arg("--attach-bytes")
         .map(|v| v.parse().expect("--attach-bytes"))
         .unwrap_or(600_000);
-    if let (Some(node), Some(wasm)) = (arg("--sdk-node"), arg("--sdk-wasm")) {
+    if let Some(idle) = arg("--presence") {
+        // Presence only; the argument is how long the desktops stay silent
+        // between steps, in seconds (15 outlasts a Durable Object's memory).
+        let idle = std::time::Duration::from_secs(idle.parse().expect("--presence <seconds>"));
+        if let (Some(node), Some(wasm)) = (arg("--sdk-node"), arg("--sdk-wasm")) {
+            scenario::run_presence_sdk(&log, &dir.join("sdk"), idle, &node, &wasm).await;
+        }
+        scenario::run_presence(&log, &dir, idle).await;
+    } else if let (Some(node), Some(wasm)) = (arg("--sdk-node"), arg("--sdk-wasm")) {
         scenario::run_modes_sdk(&log, &dir, Some((&node, &wasm))).await;
     } else {
         scenario::run(&log, &dir, attach_bytes).await;

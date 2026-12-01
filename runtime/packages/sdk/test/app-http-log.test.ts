@@ -227,4 +227,22 @@ describe("bounded verified ranged download", () => {
     let gets = 0; const g = fixture((url, init) => { if (!url.startsWith(OBJECT_ORIGIN)) return binary(response(body(init).get(1)!, directResult())); gets++; return new Response(null, { status: 503 }); });
     await expect(g.send(get())).rejects.toMatchObject({ reason: "unavailable" }); expect(gets).toBe(5);
   });
+  it("sends stream calls on the push socket route, never over HTTPS, and a missing or failing route is no_stream", async () => {
+    const f = fixture(() => { throw Error("a stream call must not reach HTTPS"); });
+    const stream = (method: string, id = 9) => request(method, new Map<number, CborValue>([[0, uuidToBytes(COLLECTION)], [1, new Uint8Array(16).fill(5)]]), id);
+    await expect(f.send(stream("stream_join"))).rejects.toMatchObject({ reason: "no_stream" });
+    const route = vi.fn(async (frame: Uint8Array) => response((decode(frame) as M).get(1)!, new Map<number, CborValue>([[0, []]])));
+    f.transport.setStreamRoute(route);
+    for (const method of ["stream_join", "stream_send", "stream_leave"]) expect((decode(await f.send(stream(method))) as M).get(1)).toBe(9);
+    expect(route).toHaveBeenCalledTimes(3);
+    // The answer must be for this call; a lost socket is an unanswered call.
+    route.mockResolvedValueOnce(response(8, null));
+    await expect(f.send(stream("stream_send"))).rejects.toMatchObject({ reason: "shape" });
+    route.mockRejectedValueOnce(new Error("app log push: lost"));
+    await expect(f.send(stream("stream_send"))).rejects.toMatchObject({ reason: "no_stream" });
+    f.transport.setStreamRoute(null);
+    await expect(f.send(stream("stream_leave"))).rejects.toMatchObject({ reason: "no_stream" });
+    expect(f.fetch).not.toHaveBeenCalled();
+    expect(f.proofs).toEqual([]);
+  });
 });

@@ -1211,13 +1211,42 @@ struct Attachment {
     /// [`CLOSE_EXPIRED`] on its next frame or push; never by a timer.
     #[serde(default)]
     exp: Option<i64>,
-    /// Opened with a browser `n` nonce: push only (`hello`, `subscribe`,
-    /// `unsubscribe`). Browser requests go over signed HTTPS.
+    /// Opened with a browser `n` nonce: pushes and ephemeral streams only
+    /// ([`PUSH_ONLY_METHODS`]). Browser log requests go over signed HTTPS.
     #[serde(default)]
     push_only: bool,
+    /// The streams this socket has joined, as concatenated hex IDs
+    /// (≤ `EPH_MAX_STREAMS_PER_CONN`, so about 1 KiB). Without it a hibernation
+    /// would drop the device from its streams with no `left` event.
+    #[serde(default)]
+    streams: String,
 }
 
-const PUSH_ONLY_METHODS: [&str; 3] = ["hello", "subscribe", "unsubscribe"];
+/// What a browser socket may call. Stream membership belongs to a connection,
+/// so the stream methods cannot go over HTTPS like the rest.
+const PUSH_ONLY_METHODS: [&str; 6] = [
+    "hello",
+    "subscribe",
+    "unsubscribe",
+    "stream_join",
+    "stream_leave",
+    "stream_send",
+];
+
+fn streams_to(streams: &[B16]) -> String {
+    streams.iter().map(|s| s.to_hex()).collect()
+}
+fn streams_from(s: &str) -> Vec<B16> {
+    s.as_bytes()
+        .chunks_exact(32)
+        .filter_map(|c| {
+            unhex(std::str::from_utf8(c).ok()?)?
+                .try_into()
+                .ok()
+                .map(B16)
+        })
+        .collect()
+}
 
 /// Close codes (application range). The client reconnects after `EXPIRED` with a
 /// fresh token, and never after `FORBIDDEN` or `GONE`.
@@ -1297,13 +1326,19 @@ impl Host {
                 if a.push_only {
                     self.push_only.borrow_mut().insert(a.id);
                 }
+                let dev = match p {
+                    Some(Principal::Device { id, .. }) => Some(id),
+                    _ => None,
+                };
                 if let Some(inline) = a.sub {
-                    let dev = match p {
-                        Some(Principal::Device { id, .. }) => Some(id),
-                        _ => None,
-                    };
                     hub.subscribe(a.id, dev, Some(inline));
                     s.collections.insert(c);
+                }
+                if let Some(dev) = dev {
+                    for stream in streams_from(&a.streams) {
+                        hub.restore_member(a.id, dev, stream, now_ms());
+                        s.collections.insert(c);
+                    }
                 }
                 socks.insert(a.id, ws);
                 sess.insert(a.id, (s, a.sub));
@@ -1636,9 +1671,27 @@ impl LogActor {
 
     fn on_close(&self, ws: &WebSocket) {
         if let Ok(Some(att)) = ws.deserialize_attachment::<Attachment>() {
+            // A close can be the first event after a hibernation: rebuild the hub
+            // first, so the streams this socket had joined see it leave.
+            let own = self.svc.backend.own();
+            if let Some(c) = own {
+                self.host.restore(c);
+            }
             let s = self.host.sessions.borrow_mut().remove(&att.id);
             if let Some((s, _)) = s {
                 session::close(&self.host, &s);
+            } else if let (Some(c), Some(Principal::Device { id: device, .. })) =
+                (own, principal_from(&att.principal))
+            {
+                // The runtime no longer lists a closing socket, so `restore`
+                // did not see it. Its streams are in its attachment.
+                let pushes = self.host.with_hub(&c, |hub| {
+                    for stream in streams_from(&att.streams) {
+                        hub.restore_member(att.id, device, stream, now_ms());
+                    }
+                    hub.disconnect(att.id)
+                });
+                self.host.deliver(pushes);
             }
             self.host.expiry.borrow_mut().remove(&att.id);
             self.host.push_only.borrow_mut().remove(&att.id);
@@ -1647,6 +1700,13 @@ impl LogActor {
     }
 
     fn save_attachment(&self, ws: &WebSocket, s: &Session, sub: Option<u64>) {
+        let streams = self
+            .host
+            .hub
+            .borrow()
+            .as_ref()
+            .map(|h| streams_to(&h.streams_of(s.id)))
+            .unwrap_or_default();
         let _ = ws.serialize_attachment(Attachment {
             id: s.id,
             principal: principal_to(&s.principal),
@@ -1654,6 +1714,7 @@ impl LogActor {
             sub,
             exp: self.host.expiry.borrow().get(&s.id).copied(),
             push_only: self.host.push_only.borrow().contains(&s.id),
+            streams,
         });
     }
 }
@@ -2193,7 +2254,12 @@ impl LogActor {
         if let Some(e) = exp_now {
             self.host.expiry.borrow_mut().insert(s.id, e);
         }
-        if before != (s.principal, s.nonce) || sub_now != sub_before || exp_now != exp_before {
+        let streams_changed = matches!(method, "stream_join" | "stream_leave");
+        if before != (s.principal, s.nonce)
+            || sub_now != sub_before
+            || exp_now != exp_before
+            || streams_changed
+        {
             self.save_attachment(&ws, &s, sub_now);
         }
         self.host.sessions.borrow_mut().insert(s.id, (s, sub_now));

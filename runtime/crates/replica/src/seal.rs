@@ -119,6 +119,27 @@ pub trait Sealer {
     }
     /// The idempotency token for a mutation ID (`log-entry.md` §7).
     fn idem_token(&self, mutation: &Uuid) -> Option<B16>;
+    /// The ephemeral stream ID of `record` under the CURRENT held epoch
+    /// (`log-service-api.md` §8.1): a pseudonym, so no key leaves custody.
+    /// `None` when this device holds no current key or custody has no streams.
+    fn stream_id(
+        &self,
+        _purpose: crate::crypto::keys::StreamPurpose,
+        _record: &Uuid,
+    ) -> Option<B16> {
+        None
+    }
+    /// Seal an unsigned ephemeral stream message under the CURRENT held epoch:
+    /// sets `epoch`, `salt` and `body` (`sealed-envelope.md` §9). Received
+    /// messages open with [`Sealer::open`].
+    fn seal_ephemeral(
+        &self,
+        _item: &mut Item,
+        _plain: &[u8],
+        _entropy: &mut dyn CsprngEntropy,
+    ) -> Result<(), SealError> {
+        Err(SealError::Failed("ephemeral streams unsupported".into()))
+    }
     /// Seal `plain` into `item` under the current epoch: sets `epoch`, `salt` and
     /// `body` (the AEAD binds the rest of the header), then signs. `compress` is false
     /// for entries in `e2e` collections and for entries with `on_behalf`.
@@ -528,6 +549,24 @@ impl Sealer for KeyringSealer {
             &keys::idem_key(k1, &self.collection),
             mutation,
         ))
+    }
+
+    fn stream_id(&self, purpose: keys::StreamPurpose, record: &Uuid) -> Option<B16> {
+        let key = self.key(self.current_epoch()?)?;
+        Some(keys::stream_id(key, &self.collection, purpose, record))
+    }
+
+    fn seal_ephemeral(
+        &self,
+        item: &mut Item,
+        plain: &[u8],
+        entropy: &mut dyn CsprngEntropy,
+    ) -> Result<(), SealError> {
+        let epoch = self.current_epoch().ok_or(SealError::NotKeyed)?;
+        let key = Zeroizing::new(*self.key(epoch).ok_or(SealError::NotKeyed)?.expose());
+        item.epoch = Some(epoch);
+        crate::crypto::seal::seal_item_body(&key, item, plain, false, entropy)?;
+        Ok(())
     }
 
     fn seal(
@@ -1247,6 +1286,35 @@ mod plain {
             let mut t = [0u8; 16];
             t.copy_from_slice(&h.0[..16]);
             Some(B16(t))
+        }
+        fn stream_id(
+            &self,
+            purpose: crate::crypto::keys::StreamPurpose,
+            record: &Uuid,
+        ) -> Option<B16> {
+            let epoch = self.current_epoch()?;
+            let mut m = vec![purpose as u8];
+            m.extend_from_slice(&epoch.to_be_bytes());
+            m.extend_from_slice(&record.0);
+            let h: Hash = mdbn_wire::hash::h("test/stream-id", &m);
+            let mut t = [0u8; 16];
+            t.copy_from_slice(&h.0[..16]);
+            Some(B16(t))
+        }
+        fn seal_ephemeral(
+            &self,
+            item: &mut Item,
+            plain: &[u8],
+            entropy: &mut dyn CsprngEntropy,
+        ) -> Result<(), SealError> {
+            let epoch = self.current_epoch().ok_or(SealError::NotKeyed)?;
+            let mut salt = [0u8; 16];
+            entropy.fill(&mut salt);
+            item.epoch = Some(epoch);
+            item.salt = Some(B16(salt));
+            item.body = Bytes(plain.to_vec());
+            item.sig = None;
+            Ok(())
         }
         fn seal(
             &mut self,

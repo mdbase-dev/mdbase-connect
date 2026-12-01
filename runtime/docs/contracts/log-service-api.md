@@ -502,8 +502,14 @@ stream-event = { 0: uuid, 1: bstr .size 16, 2: uuid, 3: &( joined: 0, left: 1 ) 
 - **No persistence, no history, no replay.** A session that joins late sees only later
   messages, plus `stream-event`s. It asks peers for current state through the stream
   itself, as Yjs awareness does.
-- **Leaving.** A session leaves when it says so, when its connection closes, or after
-  60 s without a message. Each departure pushes `left`.
+- **Leaving.** A session leaves when it says so or when its connection closes.
+  Each departure pushes `left`. There is no idle timeout: a member that only
+  listens stays joined, and nobody sends to keep a membership alive.
+- **Membership is reliable.** `stream-event`s are never dropped under
+  backpressure and a session's membership survives the service's own
+  hibernation or restart for as long as its connection does, so replicas track
+  who is joined from the join result and the events alone. Only `stream-msg`
+  is best-effort.
 - **Enforcement.** The service enforces membership (active devices only) and the
   limits below. It never reads messages, which are sealed (`sealed-envelope.md` §9).
 
@@ -515,9 +521,8 @@ stream-event = { 0: uuid, 1: bstr .size 16, 2: uuid, 3: &( joined: 0, left: 1 ) 
 | Message size | 16 KiB (a future room profile may negotiate 64 KiB) |
 | Send rate per session per stream | 30 messages/s and 256 KiB/s |
 | Sessions per stream | 64 |
-| Streams joined per connection | 512 |
+| Streams joined per connection | 32 |
 | Active streams per collection | 4,096 |
-| Idle timeout | 60 s |
 | Server buffer per receiving session | 256 KiB; beyond it, the oldest queued messages are dropped |
 
 ## 9. Subscribe and push
@@ -640,7 +645,12 @@ Both candidates implement the same contract.
 - **Append.** Runs inside the object, single-threaded. Output gates hold the response
   until the storage write is durable, which gives I1 and the ack-after-durable rule.
 - **WebSockets** terminate at the object (hibernation API), so push and ephemeral
-  streams are local to the actor.
+  streams are local to the actor. Each socket's subscription and joined streams
+  are kept in its attachment and rebuilt after a hibernation.
+- **Browser sockets.** A socket opened with a single-use HTTP nonce takes only
+  `hello`, `subscribe`, `unsubscribe` and the three stream methods. Stream
+  membership belongs to a connection, so those cannot go over signed HTTPS like
+  a browser's other requests.
 - **Objects** live in R2 under `c/<collection>/<address>`, with pre-signed URLs for
   large transfers.
 - **Size.** Item storage per object is bounded by compaction. The tail since the older

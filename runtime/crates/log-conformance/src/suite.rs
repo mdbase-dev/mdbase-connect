@@ -1858,6 +1858,22 @@ async fn ephemeral_streams(t: &Target) -> Result<(), String> {
         }
     }
     ensure!(left, "no left event");
+    // So does a connection that closes without leaving (§8.2).
+    let cb2 = fx.connect(&fx.b).await?;
+    join(&cb2, &jp).await.map_err(e2s)?;
+    ca.drain().await;
+    cb2.close();
+    let mut left = false;
+    while let Some(p) = ca.push(Duration::from_secs(5)).await {
+        if p.kind == "stream_event"
+            && StreamEvent::from_cbor(&p.payload)
+                .is_ok_and(|e| e.device == fx.b.id && e.event == StreamEventKind::Left)
+        {
+            left = true;
+            break;
+        }
+    }
+    ensure!(left, "no left event for a closed connection");
     // Sessions per stream: 64.
     let s2 = B16([7; 16]);
     let mut conns = Vec::new();
