@@ -33,5 +33,4 @@ they do not pretend a demo record is a hosted collection. Use an unused `PORT` f
 
 Before either server, run `pnpm install --frozen-lockfile`, then build
 `@mdbase-dev/i18n`, `@mdbase-dev/connect-protocol`, `@mdbase-dev/connect`, and
-`@mdbase-dev/ui`. The Editor intentionally uses its exact published UI pin;
-reviewing portal workspace UI does not silently substitute it in the Editor.
+`@mdbase-dev/ui`. The portal and Editor both consume the workspace UI.

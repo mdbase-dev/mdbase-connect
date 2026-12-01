@@ -7,7 +7,7 @@ import { publicationInventory, serializeInventory } from './publisher.mjs';
 import { SELF_HOSTED, planned, selfHostedInventory } from './self-hosted.mjs';
 const output=resolve(process.argv[2]);
 const plan=JSON.parse(await readFile(join(output,'plan.json'),'utf8'));
-await compareInstalled(process.cwd(),plan.sdkTrust.archives);
+await compareInstalled(process.cwd(),plan.sdkTrust.archives,{workspaceUi:plan.sdkTrust.workspaceUi});
 delete process.env.GITHUB_TOKEN;
 const run=args=>execFileSync('pnpm',args,{stdio:'inherit',env:{...process.env,
   MDBASE_ENV:plan.target,VITE_MDBASE_ENV:plan.target,MDBASE_EDITOR_ORIGIN:plan.origin,

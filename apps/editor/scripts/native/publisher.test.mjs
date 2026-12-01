@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmod, cp, readFile, mkdtemp, writeFile, mkdir, rm } from 'node:fs/promises';
+import { chmod, cp, symlink, readFile, mkdtemp, writeFile, mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -48,12 +48,13 @@ it('admits an exact clean ancestor even when main and the dispatch SHA move ahea
   for(const patch of [{SOURCE_SHA:'abcd'},{GITHUB_EVENT_NAME:'push'},{GITHUB_REF:'refs/tags/v1'},{TARGET:'lab'}])assert.throws(()=>assertDispatch({...env,...patch}));
  }finally{await rm(root,{recursive:true,force:true});}
 });
-async function originalsFixture() {
+async function originalsFixture({historical=false}={}) {
  const root=await mkdtemp(join(tmpdir(),'editor-originals-')),app=join(root,'apps/editor');
  await mkdir(app,{recursive:true});
  await cp(join(repoRoot,'apps/editor/vendor'),join(app,'vendor'),{recursive:true});
  await cp(join(repoRoot,'config'),join(root,'config'),{recursive:true});
  const pkg=JSON.parse(await readFile(join(repoRoot,'apps/editor/package.json'),'utf8'));
+ if(historical)pkg.dependencies['@mdbase-dev/ui']='0.2.103';
  await writeFile(join(app,'package.json'),JSON.stringify(pkg));
  let lock=await readFile(join(repoRoot,'pnpm-lock.yaml'),'utf8');
  const productionPath='apps/editor/'+pkg.dependencies['@mdbase-dev/sdk'].slice('file:'.length);
@@ -67,20 +68,25 @@ async function originalsFixture() {
  await writeFile(join(uiDir,'index.js'),'export const value=1;');
  const ui=execFileSync('tar',['-czf','-','-C',join(root,'ui'),'package']);
  const integrity='sha512-'+createHash('sha512').update(ui).digest('base64');
- const entry=lock.split(`\n  '@mdbase-dev/ui@${pkg.dependencies['@mdbase-dev/ui']}':\n`)[1].split(/\n  [^ ]/)[0];
- lock=lock.replace(entry,entry.replace(/sha512-[A-Za-z0-9+/]+=*/,integrity));
+ if(historical) {
+  const importer=lock.split('\n  apps/editor:\n')[1].split(/\n  [^ ]/)[0];
+  lock=lock.replace(importer,importer.replace("'@mdbase-dev/ui':\n        specifier: workspace:*\n        version: link:../../packages/app-ui",
+    "'@mdbase-dev/ui':\n        specifier: 0.2.103\n        version: 0.2.103"));
+  lock=lock.replace('\npackages:\n', "\npackages:\n\n  '@mdbase-dev/ui@0.2.103':\n    resolution: {integrity: "+integrity+"}\n");
+ }
  await writeFile(join(root,'pnpm-lock.yaml'),lock);
- for(const [name,bytes] of [['@mdbase-dev/sdk',(await productionPin(root)).bytes],['@mdbase-dev/ui',ui],
+ for(const [name,bytes] of [['@mdbase-dev/sdk',(await productionPin(root)).bytes],...(historical?[['@mdbase-dev/ui',ui]]:[]),
   ['@mdbase-dev/connect-protocol',await readFile(join(app,pkg.dependencies['@mdbase-dev/connect-protocol'].slice(5)))]]) {
   const installed=join(app,'node_modules',name);await mkdir(installed,{recursive:true});
   execFileSync('tar',['-xzf','-','--strip-components=1','-C',installed],{input:bytes});
  }
+ if(!historical)await symlink(join(root,'packages/app-ui'),join(app,'node_modules/@mdbase-dev/ui'),'dir');
  const options={target:'production',repoRoot:root,hashes,fetchImpl:async()=>new Response(ui),
   authenticate:async()=>({kind:'test-double'})};
  return {root,app,options};
 }
 it('binds current repin metadata, frozen SDK/UI/protocol pins and every installed original member',async()=>{
- const f=await originalsFixture();
+ const f=await originalsFixture({historical:true});
  try {
   const plan=await loadOriginals({...f.options,installed:true});
   assert.equal(plan.release.assetSha256,hashes.EDITOR_TRUST_ASSET_SHA256);
@@ -97,6 +103,22 @@ it('binds current repin metadata, frozen SDK/UI/protocol pins and every installe
   await writeFile(path,'export const value=1;');await writeFile(join(f.app,'node_modules/@mdbase-dev/ui/extra'),'extra');
   await assert.rejects(compareInstalled(f.root,plan.archives,{fetchImpl:f.options.fetchImpl}),/ALL installed/);
   await assert.rejects(loadOriginals({...f.options,fetchImpl:async()=>new Response('wrong UI')}),/UI registry archive integrity/);
+ }finally{await rm(f.root,{recursive:true,force:true});}
+});
+it('builds workspace UI from the admitted checkout and validates its installed link before execution',async()=>{
+ const f=await originalsFixture();
+ try {
+  const options={...f.options,installed:true,fetchImpl:async()=>assert.fail('unexpected registry request')};
+  const plan=await loadOriginals(options);
+  assert.equal(plan.workspaceUi,true);
+  assert.equal(plan.archives.ui,undefined);
+  const installed=join(f.app,'node_modules/@mdbase-dev/ui');
+  await rm(installed);
+  await mkdir(installed);
+  await assert.rejects(loadOriginals(options),/resolve to the candidate workspace/);
+  const lock=join(f.root,'pnpm-lock.yaml');
+  await writeFile(lock,(await readFile(lock,'utf8')).replaceAll('link:../../packages/app-ui','link:../../packages/other'));
+  await assert.rejects(loadOriginals(options),/UI frozen workspace link mismatch/);
  }finally{await rm(f.root,{recursive:true,force:true});}
 });
 it('checks exact npm integrity and authenticated publisher source before accepting the production archive',async()=>{

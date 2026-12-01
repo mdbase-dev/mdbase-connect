@@ -69,9 +69,10 @@ Both targets require the packaged trust hash, packaged provenance, and raw
 and the protected environment's `EDITOR_TRUST_ASSET_SHA256`. No trust roots or
 policy keys are generated or changed by this publisher.
 
-UI uses the exact npm version in `package.json` and SHA512 integrity in the
-ordinary frozen lock. The guard downloads that archive from npmjs, checks its
-identity and integrity, and inventories it. The direct protocol archive must be byte-identical to the
+The Editor builds UI from `packages/app-ui` at the admitted source commit. The guard
+checks the package identity and frozen workspace link. Before build hooks execute,
+the installed UI must resolve to that directory. Historical main ancestors
+with an exact registry pin still require its frozen SHA512 and archive inventory. The direct protocol archive must be byte-identical to the
 protocol archive bundled in the authenticated SDK, including the production
 metadata's `bundledDependencies` SHA256 and length. Staging must bundle the same
 protocol bytes. A self-consistent independent manifest/lock change is refused. There are no additional UI, SDK or protocol hash
@@ -83,7 +84,7 @@ archive and frozen lock. Those are the
 inputs this guard reads; staging follows the same version automatically. The
 pin tests derive the version instead of asserting a historical SDK. The ops
 repin must not patch publisher test fixtures or preserve separate native
-approvals. UI repins change only the manifest and regenerated lock.
+approvals.
 
 ## Build, upload and verification
 
@@ -101,7 +102,7 @@ approvals. UI repins change only the manifest and regenerated lock.
    GitHub environment, persisted checkout credentials, deployment secrets or
    OIDC permissions. SDK authentication and original inventories precede install.
 2. Frozen install disables lifecycle and pnpmfile hooks. Every installed original
-   SDK/UI/protocol member is compared before any dependency execution. Installer
+   SDK/protocol archive member is compared before any dependency execution. Installer
    dependency/CLI namespaces are ignored only if the archive owns no member in
    them. Bundled SDK dependencies remain included.
 3. The build runs once, with explicit target-specific public feedback URL and

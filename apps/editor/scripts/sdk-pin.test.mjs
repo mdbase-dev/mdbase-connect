@@ -20,11 +20,10 @@ it('reads exactly the metadata and archive written by the SDK repin and binds th
  assert.equal(facts.source,pin.sourceCommit);assert.equal(facts.sha256,pin.sha256);
  assert.equal(facts.packagedTrustModuleSha256,pin.packagedTrustModuleSha256);
 });
-it('takes the exact npm UI version and its integrity from the ordinary manifest and frozen lock',async()=>{
- const pkg=await json('package.json'),version=pkg.dependencies['@mdbase-dev/ui'];
- assert.match(version,/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/);
+it('links Editor UI to the workspace package in the frozen lock',async()=>{
+ const pkg=await json('package.json');
+ assert.equal(pkg.dependencies['@mdbase-dev/ui'],'workspace:*');
  const lock=parse(await readFile(new URL('../../../pnpm-lock.yaml',import.meta.url),'utf8'));
- const dependency=lock.importers['apps/editor'].dependencies['@mdbase-dev/ui'];
- assert.equal(dependency.specifier,version);assert.equal(dependency.version.split('(')[0],version);
- assert.match(lock.packages['@mdbase-dev/ui@'+version].resolution.integrity,/^sha512-[A-Za-z0-9+/]{86}==$/);
+ assert.deepEqual(lock.importers['apps/editor'].dependencies['@mdbase-dev/ui'],
+  {specifier:'workspace:*',version:'link:../../packages/app-ui'});
 });

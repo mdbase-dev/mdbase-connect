@@ -79,7 +79,11 @@ export async function productionPin(repoRoot) {
   equal([facts.source,facts.sha256,facts.packagedTrustModuleSha256],[pin.sourceCommit,pin.sha256,pin.packagedTrustModuleSha256],'committed SDK facts mismatch');
   return {pin,bytes,spec};
 }
-export async function compareInstalled(repoRoot,archives,{fetchImpl=fetch}={}) {
+export async function compareInstalled(repoRoot,archives,{fetchImpl=fetch,workspaceUi=false}={}) {
+  if (workspaceUi) {
+    const installed = await realpath(join(repoRoot, 'apps/editor/node_modules', packages.ui));
+    equal(installed, join(repoRoot, 'packages/app-ui'), 'UI must resolve to the candidate workspace');
+  }
   for(const [key,archive] of Object.entries(archives)) {
     const bytes=archive.path.startsWith('https:')?await archiveBytes(archive.path,fetchImpl):await regular(repoRoot,archive.path);
     requireValue(hash(bytes)===archive.sha256,'installed comparison archive mismatch');
@@ -100,6 +104,22 @@ export function assertProtocolArchive(pin, sdkBytes, protocolBytes) {
   requireValue(bundled.length===dependency.bytes && hash(bundled)===dependency.sha256,'SDK bundled protocol metadata mismatch');
   requireValue(protocolBytes.equals(bundled),'direct protocol must be byte-identical to authenticated SDK bundled protocol');
 }
+async function registryUi(version, lock, importer, fetchImpl) {
+  requireValue(/^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(version??''),'UI must be an exact npm version');
+  const entry=lock.split(`\n  '${packages.ui}@${version}':\n`)[1]?.split(/\n  [^ ]/)[0];
+  const integrity=/resolution: \{integrity: (sha512-[A-Za-z0-9+/]+={0,2})\}/.exec(entry??'')?.[1];
+  const frozenUi=importer?.split(`'${packages.ui}':\n        specifier: ${version}\n        version: `)[1]?.split('\n')[0]?.split('(')[0];
+  requireValue(integrity && frozenUi===version,'UI frozen version/integrity missing');
+  const uiPath=`https://registry.npmjs.org/@mdbase-dev/ui/-/ui-${version}.tgz`;
+  const response=await fetchImpl(uiPath,{redirect:'error',signal:AbortSignal.timeout(30000)});
+  requireValue(response.ok,'UI registry archive unavailable');
+  const uiBytes=Buffer.from(await response.arrayBuffer());
+  equal('sha512-'+hash(uiBytes,'sha512'),integrity,'UI registry archive integrity mismatch');
+  const ui=JSON.parse(memberBytes(uiBytes,originalMembers(uiBytes),'package.json'));
+  requireValue(ui.name===packages.ui && ui.version===version,'UI package identity mismatch');
+  return ['ui',uiPath,uiBytes];
+}
+
 export async function loadOriginals({target,repoRoot,hashes,installed=false,fetchImpl=fetch,authenticate=authenticateProduction,stage=stagingArchive}) {
   requireValue(['staging','production'].includes(target),'unknown target');
   protectedHashes(hashes??{});
@@ -131,17 +151,18 @@ export async function loadOriginals({target,repoRoot,hashes,installed=false,fetc
   if(target==='staging')assertProtocolArchive(pin,sdkBytes,protocolBytes);
   frozenFile(packages.protocol,protocolSpec,protocolBytes);
   const version=pkg.dependencies[packages.ui];
-  requireValue(/^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(version??''),'UI must be an exact npm version');
-  const entry=lock.split(`\n  '${packages.ui}@${version}':\n`)[1]?.split(/\n  [^ ]/)[0];
-  const integrity=/resolution: \{integrity: (sha512-[A-Za-z0-9+/]+={0,2})\}/.exec(entry??'')?.[1];
-  const frozenUi=importer?.split(`'${packages.ui}':\n        specifier: ${version}\n        version: `)[1]?.split('\n')[0]?.split('(')[0];
-  requireValue(integrity && frozenUi===version,'UI frozen version/integrity missing');
-  const uiPath=`https://registry.npmjs.org/@mdbase-dev/ui/-/ui-${version}.tgz`;
-  const response=await fetchImpl(uiPath,{redirect:'error',signal:AbortSignal.timeout(30000)});
-  requireValue(response.ok,'UI registry archive unavailable');
-  const uiBytes=Buffer.from(await response.arrayBuffer());
-  equal('sha512-'+hash(uiBytes,'sha512'),integrity,'UI registry archive integrity mismatch');
-  for(const [key,path,bytes] of [['sdk',sdkPath,sdkBytes],['protocol',protocolPath,protocolBytes],['ui',uiPath,uiBytes]]) {
+  const inputs = [['sdk',sdkPath,sdkBytes],['protocol',protocolPath,protocolBytes]];
+  const workspaceUi = version === 'workspace:*';
+  if (workspaceUi) {
+    requireValue(importer?.includes("'@mdbase-dev/ui':\n        specifier: workspace:*\n        version: link:../../packages/app-ui\n"),
+      'UI frozen workspace link mismatch');
+    const ui = JSON.parse(await regular(repoRoot, 'packages/app-ui/package.json'));
+    requireValue(ui.name === packages.ui, 'UI workspace identity mismatch');
+  } else {
+    // Older main ancestors remain eligible for publication with their original npm pin.
+    inputs.push(await registryUi(version, lock, importer, fetchImpl));
+  }
+  for(const [key,path,bytes] of inputs) {
     originals[key]=originalMembers(bytes);
     archives[key]={path,bytes:bytes.length,sha256:hash(bytes),sri:'sha512-'+hash(bytes,'sha512'),members:originals[key].length};
   }
@@ -151,8 +172,6 @@ export async function loadOriginals({target,repoRoot,hashes,installed=false,fetc
   const trust=publication.environments[target];
   requireValue(manifest.name===trust.package && manifest.version===pin.version,'SDK package/version/target mismatch');
   requireValue(target==='production' ? manifest.private!==true && manifest.publishConfig?.registry==='https://registry.npmjs.org/' : manifest.private===true && manifest.publishConfig===undefined,'SDK distribution policy mismatch');
-  const ui=JSON.parse(memberBytes(uiBytes,originals.ui,'package.json'));
-  requireValue(ui.name===packages.ui && ui.version===version,'UI package identity mismatch');
   const provenance=JSON.parse(member('dist/native/provenance.json'));
   equal(provenance.trust,trust,'SDK provenance trust differs from release components');
   requireValue(provenance.schema==='mdbase-sdk/npm-publication/1' && provenance.environment===target && provenance.commit===pin.sourceCommit,'SDK provenance identity mismatch');
@@ -181,8 +200,8 @@ export async function loadOriginals({target,repoRoot,hashes,installed=false,fetc
     requireValue(pin.sha256===hash(bytes) && pin.bytes===bytes.length,'native asset integrity mismatch');
     nativeAssets[name]={sha256:hash(bytes),bytes:bytes.length};
   }
-  if(installed)await compareInstalled(repoRoot,archives,{fetchImpl});
-  return {environment:target,release,nativeAssets,archives,authentication,lockSha256:hash(lockBytes),protectedHashes:hashes,
+  if(installed)await compareInstalled(repoRoot,archives,{fetchImpl,workspaceUi});
+  return {environment:target,release,nativeAssets,archives,...(workspaceUi ? {workspaceUi:true} : {}),authentication,lockSha256:hash(lockBytes),protectedHashes:hashes,
     production:{path:productionPath,sri:pin.sri},trustModuleSha256:hash(module),
     appOrigin:target==='staging'?'https://editor-staging.mdbase.dev':'https://editor.mdbase.dev'};
 }
