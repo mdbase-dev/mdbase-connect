@@ -1,4 +1,6 @@
 import {afterEach,describe,expect,it,vi} from "vitest";
+import {DEADLINE_MS} from "../src/request-deadline.js";
+import {ApplicationUiConnections} from "../src/application/ui-connections.js";
 import {ApplicationRuntime,type MdbaseApplicationSnapshot} from "../src/application/runtime.js";
 import {applicationDeclaration,rebindApplicationDeclaration} from "../src/application/declaration.js";
 import * as Manifest from "../src/application/manifest.js";
@@ -160,6 +162,36 @@ describe("SDK singleton original lifecycle",()=>{
  });
  it("retains enclosing singleton action after caller abort until original Worker reply drains",async()=>{
   const f=fixture(),caller=new AbortController(),pending=f.app.start({signal:caller.signal}),refused=expect(pending).rejects.toMatchObject({code:"application_worker_fenced"});await f.entered.promise;caller.abort();await new Promise(r=>setTimeout(r,10));await expect(f.app.start()).rejects.toMatchObject({code:"application_busy"});expect(f.requests).toHaveLength(1);f.send("reply",1,{ok:true,snapshot});await refused;
+ });
+ it("drains a late transfer-source handoff on its original owner before detaching it",async()=>{
+  const f=fixture(),work=vi.fn(),entered=deferred<void>(),finish=deferred<void>();
+  const source=vi.spyOn(ApplicationUiConnections.prototype,"adopt").mockImplementation(async(_value,{caller})=>{
+    expect(caller.aborted).toBe(true);
+    entered.resolve();
+    await finish.promise;
+    throw new Error("source fenced");
+  });
+  const openScope=vi.spyOn((f.app as unknown as {scope:import("../src/application/scope.js").ApplicationScope}).scope,"adopt");
+  vi.useFakeTimers();
+  try{
+    const result=expect(f.app.withUnsyncedSource(work)).rejects.toMatchObject({code:"outcome_unknown",reason:"request_deadline"});
+    await f.entered.promise;
+    await vi.advanceTimersByTimeAsync(DEADLINE_MS.connect);
+    await result;
+    expect(f.requests.map(r=>r[3])).toEqual(["attachUnsynced"]);
+    vi.useRealTimers();
+    f.send("handoff",1,{declaredFixture:true});
+    f.send("reply",1,{ok:true,snapshot});
+    await entered.promise;
+    expect(f.requests).toHaveLength(1);
+    finish.resolve();
+    await vi.waitFor(()=>expect(f.requests.map(r=>r[3])).toEqual(["attachUnsynced","detachUnsynced"]));
+    f.send("reply",2,{ok:true,snapshot});
+    expect(source).toHaveBeenCalledOnce();
+    expect(openScope).not.toHaveBeenCalled();
+    expect(work).not.toHaveBeenCalled();
+    expect(f.release).not.toHaveBeenCalled();
+  }finally{vi.useRealTimers();}
  });
  it("does not publish closed/release Worker before original terminal ACK",async()=>{
   const f=fixture(),closed=f.app.close();expect(f.app.close()).toBe(closed);expect(f.app.getSnapshot().status).toBe("blocked");expect(f.app.getSnapshot().problem).toBe("application_closing");await f.entered.promise;expect(f.release).not.toHaveBeenCalled();f.send("reply",1,{ok:true,snapshot:{...snapshot,status:"closed"}});await closed;expect(f.app.getSnapshot().status).toBe("closed");expect(f.release).toHaveBeenCalledOnce();
