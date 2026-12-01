@@ -58,6 +58,10 @@ gateways implement these semantics. Hydration requires an explicit successful
 structure-completion state; a stopped or failed list request is not treated as
 complete.
 
+Upload progress renews the Editor’s 45-second wait. When that wait expires,
+the SDK retains the original transfer and mutation ID. User cancellation
+reaches the SDK separately.
+
 ## Collection files
 
 Files are a collection-scoped index and an on-demand asset pipeline, not note

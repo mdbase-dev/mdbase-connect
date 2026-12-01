@@ -485,7 +485,8 @@ export class NativeEditorGateway implements CollectionGateway {
 
   async uploadFile(path: string, source: MdbaseFileSource, { signal, onProgress, transferId }: FileUploadRequest = {}): Promise<CollectionFile> {
     await this.checkWritable();
-    const current = this.signal(signal);
+    this.check();
+    signal?.throwIfAborted();
     // Unknown/older grants stay closed. The native replica checks folder scope
     // and every actual operation; this UI gate never grants authority.
     if (!this.connection.files.grant?.actions.includes("add"))
@@ -493,6 +494,18 @@ export class NativeEditorGateway implements CollectionGateway {
     const bytes = ArrayBuffer.isView(source)
       ? new Uint8Array(source.buffer, source.byteOffset, source.byteLength) : source;
     const mutationId = uuidv7();
+    // Only the caller cancels the SDK transfer. The Editor can stop waiting
+    // while the original mutation continues on the replica.
+    const idle = new AbortController();
+    const current = signal ? AbortSignal.any([signal, idle.signal]) : idle.signal;
+    let timer: ReturnType<typeof setTimeout>;
+    const resetDeadline = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => idle.abort(new DOMException("Upload stalled", "TimeoutError")), 45_000);
+    };
+    resetDeadline();
+    let lastProgress: wire.TransferProgress | undefined;
+    let waiting = true;
     let rejectAbort!: (error: MdbaseError) => void;
     const aborted = new Promise<never>((_resolve, reject) => { rejectAbort = reject; });
     void aborted.catch(() => {});
@@ -505,11 +518,16 @@ export class NativeEditorGateway implements CollectionGateway {
     const settle = <T>(operation: Promise<T>) => Promise.race([operation, aborted]);
     try {
       const write = await settle(this.connection.files.upload(path, bytes, {
-        signal: current, mutationId,
+        signal, mutationId,
         ...(transferId ? { transferId } : {}),
-        ...(onProgress ? { onProgress: (progress: wire.TransferProgress) => {
-          if (!current.aborted && this.current()) onProgress({ phase: "uploading", transferredBytes: progress.done, totalBytes: progress.total });
-        } } : {})
+        onProgress: progress => {
+          if (!waiting || current.aborted || !this.current()) return;
+          if (!lastProgress || progress.phase !== lastProgress.phase || progress.done > lastProgress.done) {
+            lastProgress = progress;
+            resetDeadline();
+          }
+          onProgress?.({ phase: "uploading", transferredBytes: progress.done, totalBytes: progress.total });
+        }
       }));
       try {
         this.check();
@@ -530,6 +548,8 @@ export class NativeEditorGateway implements CollectionGateway {
         { mutationId: write.mutationId, cause: error });
       }
     } finally {
+      waiting = false;
+      clearTimeout(timer!);
       current.removeEventListener("abort", onAbort);
     }
   }
