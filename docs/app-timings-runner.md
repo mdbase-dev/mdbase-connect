@@ -34,7 +34,7 @@ A start-only schedule is incomplete.
 
 Install Node 24, the exact Playwright version pinned in the repo, and Chromium's
 OS dependencies and browser (`playwright install-deps chromium` then
-`playwright install chromium`). Copy `run.mjs` and `results.mjs` from
+`playwright install chromium`). Copy `run.mjs`, `results.mjs` and `diagnostics.mjs` from
 `scripts/app-timings/` into `/opt/app-timings/`, install `@playwright/test` at the
 same version, and run as an unprivileged runner user. Browser files must be
 installed for that same user. No browser workload runs on the minipc.

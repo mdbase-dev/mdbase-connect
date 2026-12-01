@@ -92,3 +92,16 @@ test('setup and skipped warm cells have distinct failures and a nonempty stage l
     assert.equal(payload.duration_ms, 0);
   }
 });
+
+test('omits diagnostics by default and bounds the enabled run across visits', () => {
+  const item = {operation:'upload', elapsed_ms:600_000, progressing:false, bytes_moved:2 ** 40,
+    app_version:'1.2.3-beta.1', sdk_version:'2.0.0'};
+  const diagnostics = [item, {...item, path:'private.md'}, {...item, elapsed_ms:600_001},
+    {...item, bytes_moved:-1}, {...item, progressing:0}, {...item, app_version:'1.2.3+private'},
+    {...item, sdk_version:null}, {...item, operation:'private'}];
+  const samples = [{...sample(10), diagnostics}];
+  for (const flag of [undefined, false, 'true']) assert.equal(result('app.warm', samples, at, flag).diagnostics, undefined);
+  assert.deepEqual(result('app.warm', samples, at, true).diagnostics, [item]);
+  samples.push({...sample(20), diagnostics:Array(33).fill(item)});
+  assert.equal(result('app.warm', samples, at, true).diagnostics.length, 32);
+});

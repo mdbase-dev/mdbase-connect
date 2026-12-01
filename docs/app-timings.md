@@ -147,3 +147,27 @@ Run aggregation/privacy tests with `node --test scripts/app-
 timings/results.test.mjs` (also included in `pnpm test`). Browser validation
 belongs on the dedicated VM. The suite uses the repository's existing
 `@playwright/test`; no new framework or browser dependency is added.
+
+## SDK diagnostics
+
+The runner's private local configuration may set `"sdk_diagnostics": true`
+after release approval. The default is off. Only the fixed app origin's top
+document is observed. The runner accepts the production SDK's mark, validates
+its six fields before posting, and keeps at most 32 per run. Missing or
+unsupported release versions are skipped. The existing timings bearer stays in
+the runner process. The collect-only command writes the same envelope locally.
+
+To qualify a candidate without a runner configuration, build the SDK's
+`mdbn-trust` test verifier and install the repo's Chromium and SDK test
+dependencies. Pass the path to `ops/lib/timings.js` from the intended
+mdbase-cloud-ops revision to the local qualification script.
+
+```sh
+node scripts/app-timings/qualify-diagnostics.mjs "$worker_validator"
+```
+
+The script provisions in-memory replicas in fresh Chromium contexts, packages
+synthetic production, staging and LAB release metadata, and intercepts browser
+requests locally. It prints the production fixture's v1 envelopes after they
+pass the Worker's validator. The successful and uncertain progressing transfers
+take about 130 seconds. The stalled transfer runs alongside them.

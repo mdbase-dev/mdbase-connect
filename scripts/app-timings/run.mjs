@@ -4,11 +4,13 @@ import {appendFileSync} from 'node:fs';
 import {resolve, dirname, join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {chromium} from '@playwright/test';
+import {instrumentDiagnostics} from './diagnostics.mjs';
 import {apps, sizes, result, median, measuredStages} from './results.mjs';
 
 const configPath = resolve(process.argv[2] ?? '');
 const config = JSON.parse(await readFile(configPath, 'utf8'));
 const collectOnly = process.argv[3] === '--collect-only';
+const sdkDiagnostics = config.sdk_diagnostics === true;
 const warmSamples = config.samples ?? 3;
 if (!Number.isInteger(warmSamples) || warmSamples < 3 || warmSamples > 7) throw Error('invalid_sample_count');
 // Cold record windows per size. Their sum over the apps, with the warm visits,
@@ -105,7 +107,7 @@ async function visit(page, app, collection, cold, collectionName, timeout) {
         .filter(entry => entry.name.startsWith('mdbase:open:stage:'))
         .map(entry => ({stage: entry.name.slice('mdbase:open:stage:'.length), at: entry.startTime}));
       return {
-        ...window.appTimings, timeOrigin: performance.timeOrigin, endedAt: performance.now(),
+        firstRecords: window.appTimings.firstRecords, lcp: window.appTimings.lcp, timeOrigin: performance.timeOrigin, endedAt: performance.now(),
         ttfb: nav.responseStart - nav.requestStart,
         fcp: performance.getEntriesByName('first-contentful-paint')[0]?.startTime,
         marks, firstQuery: query?.startTime, opening,
@@ -119,7 +121,9 @@ async function visit(page, app, collection, cold, collectionName, timeout) {
     const heap = metrics.metrics.find(metric => metric.name === 'JSHeapUsedSize')?.value;
     if (build === 'unavailable') error ??= {stage: 'revision', code: 'revision_missing'};
     if (stages.fcp === undefined || stages.lcp === undefined || !Number.isFinite(heap)) error ??= {stage: 'measurement', code: 'metrics_missing'};
-    return {stages, revision: build, heap_bytes: heap, ...(error ? {error} : {})};
+    const diagnostics = sdkDiagnostics && new URL(page.url()).origin === apps[app].origin
+      ? await page.evaluate(() => window.readSdkTimingDiagnostics?.()) : undefined;
+    return {stages, revision: build, heap_bytes: heap, diagnostics, ...(error ? {error} : {})};
   } catch {
     return failed('measurement', 'browser_unavailable', build);
   }
@@ -176,6 +180,7 @@ try {
       });
       try {
         const page = context.pages()[0] ?? await context.newPage();
+        await instrumentDiagnostics(page, apps[app].origin, sdkDiagnostics);
         await instrument(page, apps[app].selector);
         const cold = await visit(page, app, config.collections[size], true, config.collection_names[size], coldWindowMs[size]);
         samples.cold.push(cold);
@@ -198,7 +203,7 @@ try {
       }
     }
     for (const mode of ['cold', 'warm']) {
-      const timing = result(`${app}.${size}.${mode}`, samples[mode], checkedAt[mode]);
+      const timing = result(`${app}.${size}.${mode}`, samples[mode], checkedAt[mode], sdkDiagnostics);
       const heaps = samples[mode].map(sample => sample.heap_bytes).filter(Number.isFinite);
       report.push({timing, samples: samples[mode].filter(sample => sample.visited !== false).length, heap_bytes_median: heaps.length ? median(heaps) : null});
       await writeFile(output, JSON.stringify(report, null, 2) + '\n', {mode: 0o600});

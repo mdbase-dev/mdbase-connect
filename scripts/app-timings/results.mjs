@@ -1,3 +1,4 @@
+import {runDiagnostics} from './diagnostics.mjs';
 export const apps = {
   editor: {origin: 'https://editor.mdbase.dev', selector: '.note-row:not(.file-row)'},
   writer: {origin: 'https://writer.mdbase.dev', selector: '.manuscript-row'},
@@ -50,7 +51,7 @@ export function measuredStages(observation, approvalEpoch) {
   }
   return stages;
 }
-export function result(component, samples, checkedAt) {
+export function result(component, samples, checkedAt, sdkDiagnostics = false) {
   const failure = samples.find(sample => sample.error);
   const revisions = new Set(samples.map(sample => sample.revision));
   const invalid = samples.some(sample => Object.values(sample.stages).some(value => !Number.isFinite(value) || value < 0));
@@ -70,6 +71,10 @@ export function result(component, samples, checkedAt) {
   };
   for (const value of [component, body.revision, ...stages.map(stage => stage.name), ...(error ? [error.stage, error.code] : [])]) {
     if (!token.test(value)) throw Error('invalid_result_token');
+  }
+  if (sdkDiagnostics === true) {
+    const diagnostics = runDiagnostics(samples);
+    if (diagnostics.length) body.diagnostics = diagnostics;
   }
   return body;
 }
