@@ -117,6 +117,27 @@ fn waiting_is_not_fatal_and_adopt_error_text_is_discarded() {
 }
 
 #[tokio::test]
+async fn adoption_ref_limit_survives_reopen() {
+    let s = status(IncidentKind::WaitingForKey, None);
+    let failed = mdbn_replica::AdoptStatus::Failed(mdbn_replica::ADOPTION_REF_LIMIT.into());
+    let failure = Failure::project(&s, &Some(failed)).unwrap();
+    let dir = crate::testutil::TestDir::new("adoption-limit");
+    crate::fsutil::ensure_private_dir(dir.path()).unwrap();
+    retain_and_stop(
+        &Shared::default(),
+        dir.path(),
+        failure,
+        || {},
+        async { Vec::new() },
+        async {},
+    )
+    .await;
+    let recovered = Failure::load(dir.path()).unwrap().unwrap();
+    assert_eq!(recovered.cause, Some(Cause::AdoptionRefLimit));
+    assert_eq!(recovered.generation, Some(0));
+}
+
+#[tokio::test]
 async fn failure_is_durable_before_stop_and_survives_reopen() {
     let dir = crate::testutil::TestDir::new("fatal-durable");
     crate::fsutil::ensure_private_dir(dir.path()).unwrap();

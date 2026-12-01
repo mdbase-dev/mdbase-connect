@@ -220,7 +220,7 @@ const CollectionCard = memo(function CollectionCard({ collection, deviceNames, c
         <span><Trans>Check this code matches on your other computer:</Trans></span>
         <strong className="approval-code">{groupedApprovalCode(collection.approval_code)}</strong>
       </div> : collection.mode === "synced_e2e" && collection.state === "opening" && collection.sync?.last_error === "waiting_for_key" && <p role="status">{t(i18n)`Preparing comparison code…`}</p>}
-      {collection.notices.filter((notice) => !["file_held", "collection_deleted", "sync_revoked", "resource_ingest_deferred", "resource_ingest_paths_omitted"].includes(notice.code)).map((notice, index) => <small key={`${notice.code}:${notice.path ?? index}`} className="collection-notice">{notice.path && <><code>{notice.path}</code>{": "}</>}{notice.message}</small>)}
+      {collection.notices.filter((notice) => !(collection.state === "failed" && collection.reason === "adopt_failed" && notice.code === "adopt_failed") && !["file_held", "collection_deleted", "sync_revoked", "resource_ingest_deferred", "resource_ingest_paths_omitted"].includes(notice.code)).map((notice, index) => <small key={`${notice.code}:${notice.path ?? index}`} className="collection-notice">{notice.path && <><code>{notice.path}</code>{": "}</>}{notice.message}</small>)}
       {previousSyncNotices.length > 0 && <details className="mdbase-disclosure collection-history">
         <summary><Trans>Technical details</Trans></summary>
         <p><Trans>From the last sync attempt, not a current file check.</Trans></p>

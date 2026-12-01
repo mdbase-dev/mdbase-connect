@@ -44,6 +44,9 @@ use crate::store::Store;
 /// append) before adopt reports [`AdoptStatus::Failed`].
 const MAX_ATTEMPTS: u32 = 8;
 
+/// Static reason safe to retain in a local sync diagnostic.
+pub const ADOPTION_REF_LIMIT: &str = "This folder is too large to turn on sync: its initial base needs more than the log service limit of 1,024 object references.";
+
 /// What generation 0 adopts: records with their IDs, resource paths and the
 /// file-inclusion settings (`None`: the default inclusion).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -213,8 +216,9 @@ impl<S: Store> Replica<S> {
                 Phase::Done => return false,
                 Phase::Failed(_) => return true,
                 Phase::Ready => match self.adopt_begin_build(adopt) {
-                    Ok(s) => {
-                        adopt.phase = Phase::Sealing(Box::new(s));
+                    Ok(phase) => {
+                        adopt.phase = phase;
+                        self.status_dirty = true;
                         continue;
                     }
                     Err(e) => Step::Restart(e),
@@ -268,7 +272,7 @@ impl<S: Store> Replica<S> {
 
     /// Inventory, digest and the resources' chunks. Documents the source cannot
     /// read as admissible record text are left out (ingested after the base).
-    fn adopt_begin_build(&mut self, adopt: &mut Adopt) -> Result<Sealing, String> {
+    fn adopt_begin_build(&mut self, adopt: &mut Adopt) -> Result<Phase, String> {
         let source = adopt
             .source
             .as_deref_mut()
@@ -340,6 +344,9 @@ impl<S: Store> Replica<S> {
         let objects = writer
             .resources(self.sealer.as_mut(), self.host.entropy.as_mut(), resources)
             .map_err(|e| format!("seal resources: {e:?}"))?;
+        if writer.folder_base_ref_count() > mdbn_wire::log_service::MAX_REFS_PER_ITEM {
+            return Ok(Phase::Failed(ADOPTION_REF_LIMIT.into()));
+        }
         let mut s = Sealing {
             writer: Some(writer),
             plan,
@@ -354,7 +361,7 @@ impl<S: Store> Replica<S> {
             manifest_sent: false,
         };
         self.adopt_put(&mut s, objects);
-        Ok(s)
+        Ok(Phase::Sealing(Box::new(s)))
     }
 
     fn adopt_put(&mut self, s: &mut Sealing, objects: Vec<Gen0Object>) {
@@ -490,10 +497,10 @@ impl<S: Store> Replica<S> {
                 self.cfg.device_id,
             ) {
                 Ok((objects, manifest)) => {
-                    if !manifest.ref_indices.is_empty() {
-                        return Step::Fail(
-                            "the folder is too large for one generation-0 base".into(),
-                        );
+                    if !manifest.ref_indices.is_empty()
+                        || manifest.base_refs.len() > mdbn_wire::log_service::MAX_REFS_PER_ITEM
+                    {
+                        return Step::Fail(ADOPTION_REF_LIMIT.into());
                     }
                     self.adopt_put(s, objects);
                     s.manifest = Some(manifest);
