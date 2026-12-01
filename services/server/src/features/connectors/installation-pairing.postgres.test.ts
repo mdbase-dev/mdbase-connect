@@ -557,11 +557,11 @@ describePg("installation device sign-in on daemon pairing", () => {
     expect((await db.query("SELECT collection_id FROM installation_collection_scopes WHERE connector_id=$1",[p.selected.connector_id])).rows).toEqual([]);
     expect((await p.flow.exchange()).json().status).toBe("awaiting_approval");
   });
-  async function nativeApp(optional: ("add"|"move")[] = []) {
+  async function nativeApp(optional: ("add"|"delete")[] = []) {
     const family = `dev.example.native-${randomUUID()}`;
     const mobile = "capacitor://app.tasknotes.dev";
     const declaration=registerApplicationManifest({manifest_version:1,id:family,name:"[test] Native Notes",distribution:"web",homepage:webOrigin,
-      redirect_uris:[`${webOrigin}/callback`,`${family}://auth/callback`,`${mobile}/callback`],installation_origins:{lab:{mobile:[mobile]}},requirements:{contracts:[],access:"full_collection",capabilities:{contract_version:2,required:["collection.read"]},files:{required:["list","read"],...(optional.length ? {optional} : {}),scope:{kind:"collection"}}}});
+      redirect_uris:[`${webOrigin}/callback`,`${family}://auth/callback`,`${mobile}/callback`],installation_origins:{lab:{mobile:[mobile]}},requirements:{contracts:[],access:"full_collection",capabilities:{contract_version:2,required:optional.length ? ["collection.read","records.create","records.delete"] : ["collection.read"]},files:{required:["list","read"],...(optional.length ? {optional} : {}),scope:{kind:"collection"}}}});
     const registered=await upsertApplication(db,declaration);
     apps.set(registered.id,{name:"[test] Native Notes",web:webOrigin,mobile});
     return registered.id;
@@ -596,11 +596,11 @@ describePg("installation device sign-in on daemon pairing", () => {
     return app.inject({method:"POST",url:`${p.flow.base}/approve`,headers:p.owner.headers,payload:{fingerprint:clientFingerprint(Buffer.from(p.proof.payload.sign_pk,"hex")),collection_ids:[],create_collections:false,selected_collection_id:collection,selected_collection_kind:"private",private_file_actions:reviewed}});
   }
   it.each([true,false])("records only optional actions displayed at Private approval (reviewed=%s)", async reviewed => {
-    const p=await prepared("app-runtime",false,undefined,undefined,await nativeApp(["add","move"]));
+    const p=await prepared("app-runtime",false,undefined,undefined,await nativeApp(["add","delete"]));
     const collection=await scopeCollection(p.owner.user,p.owner.user,"private"), n=await nativeCompanion(p);
     expect((await n.attach()).statusCode).toBe(200);
     const shown=(await app.inject({method:"GET",url:p.flow.base,headers:p.owner.headers})).json().pairing.private_file_actions;
-    expect(shown).toEqual(["add","move"]);
+    expect(shown).toEqual(["add","delete"]);
     expect((await approvePrivate(p,collection,["add"])).statusCode).toBe(409);
     const approved=await approvePrivate(p,collection,reviewed ? shown : undefined);
     expect(approved.statusCode,approved.body).toBe(200);
