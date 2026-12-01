@@ -56,7 +56,15 @@ fn append_base(svc: &FakeLogService, payload: &BasePayload, refs: Vec<B32>) -> u
 
 /// Append a base whose refs are already stored.
 fn append_base_only(svc: &FakeLogService, payload: &BasePayload, refs: Vec<B32>) -> u64 {
-    let mut c = svc.client(B16([101; 16]));
+    let request = base_append(svc, payload, refs);
+    let seq = request.expect_seq;
+    svc.client(B16([101; 16]))
+        .call(LogRequest::Append(request))
+        .unwrap();
+    seq
+}
+
+fn base_append(svc: &FakeLogService, payload: &BasePayload, refs: Vec<B32>) -> AppendParams {
     let (seq, prev) = svc.head(&COL);
     let item = Item {
         kind: ItemKind::Base,
@@ -72,14 +80,12 @@ fn append_base_only(svc: &FakeLogService, payload: &BasePayload, refs: Vec<B32>)
         body: Bytes(payload.to_bytes().unwrap()),
         sig: Some(B64([0; 64])),
     };
-    c.call(LogRequest::Append(AppendParams {
+    AppendParams {
         collection: COL,
         expect_seq: seq + 1,
         expect_prev: prev,
         items: vec![Bytes(item.to_bytes().unwrap())],
-    }))
-    .unwrap();
-    seq + 1
+    }
 }
 
 fn spec() -> Gen0Base {
@@ -102,6 +108,32 @@ fn read_to(a: &mut Node, p: u64) {
         head_chain: B32([0; 32]),
     });
     settle(&mut [a]);
+}
+
+#[test]
+fn fake_accepts_1024_item_refs_and_refuses_1025() {
+    use crate::log::{LogError, LogErrorCode};
+
+    let (svc, _node) = fresh();
+    let (payload, _) = build_base(B16([1; 16]), &spec(), &parts).unwrap();
+    let mut refs = Vec::new();
+    for i in 0..1025u16 {
+        let bytes = blob_part(COL, &i.to_be_bytes());
+        refs.push(mdbn_wire::hash::sha256(&bytes));
+        svc.put_object(&COL, bytes);
+    }
+    let seq = append_base_only(&svc, &payload, refs[..1024].to_vec());
+    let head = svc.head(&COL);
+    assert_eq!(head.0, seq);
+    let request = base_append(&svc, &payload, refs);
+    let error = svc
+        .client(B16([101; 16]))
+        .call(LogRequest::Append(request))
+        .unwrap_err();
+    assert!(
+        matches!(error, LogError::Service { code: LogErrorCode::TooLarge, reason: Some(reason), .. } if reason == "refs")
+    );
+    assert_eq!(svc.head(&COL), head);
 }
 
 #[test]
