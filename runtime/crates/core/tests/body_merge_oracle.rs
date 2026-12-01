@@ -58,10 +58,11 @@ impl Side {
     /// This side's lines for base lines `lo..hi` and the gaps `lo..=hi`.
     fn chunk(&self, base: &[String], lo: usize, hi: usize) -> Vec<String> {
         let mut out = Vec::new();
-        for i in lo..hi {
-            out.extend(self.inserted[i].iter().cloned());
-            if self.kept[i] {
-                out.push(base[i].clone());
+        let lines = self.inserted[lo..hi].iter().zip(&self.kept[lo..hi]);
+        for ((inserted, kept), line) in lines.zip(&base[lo..hi]) {
+            out.extend(inserted.iter().cloned());
+            if *kept {
+                out.push(line.clone());
             }
         }
         out.extend(self.inserted[hi].iter().cloned());

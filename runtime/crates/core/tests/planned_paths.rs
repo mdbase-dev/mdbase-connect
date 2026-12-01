@@ -263,7 +263,7 @@ fn accepted_plans_keep_paths_valid_and_keys_unique() {
                 0..=2 => {
                     let rid = id(next);
                     next += 1;
-                    let ty: &str = *r.pick(TYPES);
+                    let ty = *r.pick(TYPES);
                     create_by_title(rid, ty, &gen_name(&mut r))
                 }
                 3 => {
@@ -272,7 +272,7 @@ fn accepted_plans_keep_paths_valid_and_keys_unique() {
                     Op::Create(Create {
                         id: rid,
                         path: Some({
-                            let folder: &str = *r.pick(FOLDERS);
+                            let folder = *r.pick(FOLDERS);
                             format!("{folder}/{}.md", gen_name(&mut r))
                         }),
                         frontmatter: title("t"),
@@ -286,7 +286,7 @@ fn accepted_plans_keep_paths_valid_and_keys_unique() {
                         id: rid,
                         from,
                         to: {
-                            let folder: &str = *r.pick(FOLDERS);
+                            let folder = *r.pick(FOLDERS);
                             format!("{folder}/{}.md", gen_name(&mut r))
                         },
                         update_refs: r.chance(1, 2),
