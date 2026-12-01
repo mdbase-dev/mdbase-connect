@@ -54,6 +54,11 @@ describe("mdbase MCP gateway", () => {
       authorization_servers: ["https://mcp.example"],
       scopes_supported: ["mdbase:read", "mdbase:write"]
     });
+    const server = await app.inject({ url: "/.well-known/oauth-authorization-server" });
+    expect(server.json()).toMatchObject({
+      revocation_endpoint: "https://mcp.example/oauth/revoke",
+      revocation_endpoint_auth_methods_supported: ["none"]
+    });
     const manifest = await app.inject({ method: "GET", url: "/.well-known/mdbase-app.json" });
     expect(manifest.statusCode).toBe(200);
     expect(parseVersionedAppManifest(manifest.json()).contractVersion).toBe(2);
@@ -294,18 +299,47 @@ describe("mdbase MCP gateway", () => {
     } finally { await fixture.app.close(); await fixture.db.end(); }
   });
 
-  it("keeps native connections bound to the earlier gateway-wide installation working", async () => {
+  it("revokes one native sign-in on the earlier gateway-wide installation and keeps another working", async () => {
     let shared = "";
     const fixture = await nativeOAuth({ mutateToken: token => { token.native_completion.application_installation_id = shared; } });
     try {
       const keys = new PostgresGrantKeyStore(fixture.db, testConfig().masterKey);
-      shared = await applicationInstallationId(await keys.create(`mcp-application-identity:v3:https://connect.example:${applicationId}`));
-      expect((await fixture.callback()).statusCode).toBe(302);
+      const sharedHandle = `mcp-application-identity:v3:https://connect.example:${applicationId}`;
+      shared = await applicationInstallationId(await keys.create(sharedHandle));
+      const tokens = await completeSignIn(fixture);
       const row = (await fixture.db.query("SELECT id, connection_set_id FROM mcp_connections")).rows[0];
       await fixture.db.query("UPDATE mcp_connections SET access_expires_at = now() - interval '1 second'");
       // Binding and refresh pass; only the (fake) route has no device.
       await expect(fixture.gateway.operation(row.connection_set_id, row.id, "query", {})).rejects.toMatchObject({ code: "no_device_registered" });
       expect(fixture.upstream.refreshProofs).toHaveLength(1);
+      await fixture.oauth.beginAuthorization({
+        ...Object.fromEntries(authorizeQuery(fixture.clientId)), code_challenge: pkceChallenge(fixture.verifier)
+      });
+      const otherTokens = await completeSignIn(fixture, fixture.upstream.authorizationProofs[1]!.binding.state, "second-upstream-code");
+      const otherContext = (await fixture.oauth.authenticate(otherTokens.access_token))!;
+      fixture.upstream.fetch.mockClear();
+      const revoke = (token: string, clientId = fixture.clientId) => fixture.app.inject({
+        method: "POST", url: "/oauth/revoke",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        payload: new URLSearchParams({ token, client_id: clientId, token_type_hint: "access_token" }).toString()
+      });
+      expect((await revoke(tokens.refresh_token, "another-client")).statusCode).toBe(200);
+      expect(await fixture.oauth.authenticate(tokens.access_token)).not.toBeNull();
+      expect((await revoke(tokens.access_token)).statusCode).toBe(200);
+      expect(await fixture.oauth.authenticate(tokens.access_token)).toBeNull();
+      expect(await fixture.gateway.listConnections(row.connection_set_id)).toHaveLength(1);
+      for (const token of [tokens.refresh_token, tokens.refresh_token, "unknown-token"]) {
+        const response = await revoke(token);
+        expect(response.statusCode).toBe(200);
+        expect(response.body).toBe("");
+      }
+      expect(await fixture.gateway.listConnections(row.connection_set_id)).toEqual([]);
+      await fixture.oauth.pruneExpiredState(Date.now() + 24 * 60 * 60_000);
+      expect(await keys.get(sharedHandle)).not.toBeNull();
+      expect(await fixture.oauth.authenticate(otherTokens.access_token)).toEqual(otherContext);
+      expect(await fixture.gateway.listConnections(otherContext.connectionSetId)).toHaveLength(1);
+      expect(await keys.get(`mcp-installation:${row.connection_set_id}`)).toBeNull();
+      expect(fixture.upstream.fetch).not.toHaveBeenCalled();
     } finally { await fixture.app.close(); await fixture.db.end(); }
   });
 
@@ -861,6 +895,26 @@ describe("open OAuth endpoints", () => {
     } finally { await app.close(); await db.end(); }
   });
 
+  it("prunes a set one refresh lifetime after its latest refresh token expires", async () => {
+    const fixture = await nativeOAuth();
+    const { db, oauth, gateway } = fixture;
+    onTestFinished(async () => { await fixture.app.close(); await db.end(); });
+    const tokens = await completeSignIn(fixture);
+    const context = (await oauth.authenticate(tokens.access_token))!;
+    await oauth.exchangeToken({ grant_type: "refresh_token", refresh_token: tokens.refresh_token, client_id: fixture.clientId });
+    const day = 24 * 60 * 60_000;
+    const now = Date.now();
+    await db.query("UPDATE mcp_refresh_tokens SET expires_at=$1 WHERE used_at IS NOT NULL", [new Date(now - 31 * day)]);
+    await oauth.pruneExpiredState(now);
+    expect(await gateway.listConnections(context.connectionSetId)).toHaveLength(1);
+    await db.query("UPDATE mcp_refresh_tokens SET expires_at=$1 WHERE used_at IS NULL", [new Date(now - 30 * day)]);
+    await oauth.pruneExpiredState(now);
+    expect(await gateway.listConnections(context.connectionSetId)).toHaveLength(1);
+    await oauth.pruneExpiredState(now + 1);
+    expect(await gateway.listConnections(context.connectionSetId)).toEqual([]);
+    expect(await oauth.authenticate(tokens.access_token)).toBeNull();
+  });
+
   it("removes expired authorizations and never-used registrations but keeps live connections", async () => {
     const fixture = await nativeOAuth();
     const { app, db, oauth, gateway } = fixture;
@@ -950,8 +1004,8 @@ describe("refresh token rotation", () => {
       expect(await oauth.authenticate(third.json().access_token)).toBeNull();
       expect(await oauth.authenticate(first.access_token)).toBeNull();
       expect((await refresh(third.json().refresh_token)).statusCode).toBe(400);
-      for (const table of ["mcp_refresh_tokens", "mcp_access_tokens"]) {
-        expect((await db.query(`SELECT id FROM ${table} WHERE revoked_at IS NULL`)).rows).toEqual([]);
+      for (const table of ["mcp_connection_sets", "mcp_connections", "mcp_refresh_tokens", "mcp_access_tokens"]) {
+        expect((await db.query(`SELECT id FROM ${table}`)).rows).toEqual([]);
       }
     } finally { await app.close(); await db.end(); }
   });
@@ -986,10 +1040,23 @@ async function nativeOAuth(options: Parameters<typeof fakeUpstream>[1] = {}) {
     response_type: "code", client_id: clientId, redirect_uri: "https://client.example/callback",
     code_challenge: pkceChallenge(verifier), code_challenge_method: "S256", state: "host-state"
   });
-  const callback = (state = upstream.authorizationProofs[0]!.binding.state!) => runtime.app.inject({
-    method: "GET", url: `/oauth/connect/callback?${new URLSearchParams({ state, code: "first-upstream-code" })}`
+  const callback = (state = upstream.authorizationProofs[0]!.binding.state!, code = "first-upstream-code") => runtime.app.inject({
+    method: "GET", url: `/oauth/connect/callback?${new URLSearchParams({ state, code })}`
   });
   return { ...runtime, db, upstream, callback, clientId, verifier };
+}
+
+async function completeSignIn(fixture: Awaited<ReturnType<typeof nativeOAuth>>, state?: string, upstreamCode?: string) {
+  const callback = await fixture.callback(state, upstreamCode);
+  expect(callback.statusCode).toBe(302);
+  const response = await fixture.app.inject({
+    method: "POST", url: "/oauth/token", payload: {
+      grant_type: "authorization_code", code: new URL(callback.headers.location!).searchParams.get("code"),
+      client_id: fixture.clientId, redirect_uri: "https://client.example/callback", code_verifier: fixture.verifier
+    }
+  });
+  expect(response.statusCode).toBe(200);
+  return response.json<{ access_token: string; refresh_token: string }>();
 }
 
 async function fakeUpstream(realFetch: typeof fetch, options: {
@@ -1094,7 +1161,7 @@ async function fakeUpstream(realFetch: typeof fetch, options: {
         } } : {})
       };
       if (typeof options.native === "function" ? options.native() : options.native) {
-        const binding = authorizationProofs[0]!.binding;
+        const binding = authorizationProofs[second ? 1 : 0]!.binding;
         token.encryption = null;
         delete token.authority;
         token.application_origin = "https://mcp.example";
@@ -1110,7 +1177,7 @@ async function fakeUpstream(realFetch: typeof fetch, options: {
           collection_id: token.collection_id,
           grant_id: token.grant_id,
           grant_signing_public_key: binding.grant_signing_public_key,
-          client_noise_public_key: noiseKeys[0]
+          client_noise_public_key: noiseKeys[second ? 1 : 0]
         };
       }
       options.mutateToken?.(token);

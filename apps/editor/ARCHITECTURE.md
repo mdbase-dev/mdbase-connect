@@ -51,6 +51,9 @@ An accepted mutation is overlaid onto older results so stale pagination cannot
 roll the UI backwards. The overlay is retired after a refresh that began after
 that mutation; otherwise an old local value could hide a later remote edit.
 
+A pending delete owns one removal overlay. Confirmation commits that overlay,
+and refusal rolls it back to reveal the latest observed row.
+
 Structure and content are intentionally separate. The complete folder and
 metadata index becomes usable first. Note bodies hydrate only on demand: for
 titles taken from note text and for unlinked mentions. Both the connect and demo
@@ -100,6 +103,9 @@ and file readback. If that wait expires, Editor reports an unconfirmed outcome
 while the SDK retains custody of the original transfer and mutation identity.
 
 ## Note editing
+
+The outline, excerpts and word count share a line scanner in `note.ts` that
+skips fenced code and lets a bounded excerpt stop as soon as it has enough text.
 
 `NoteSessionStore` owns one session per open or background-saving note. A
 session contains the authoritative remote document, persisted draft, live

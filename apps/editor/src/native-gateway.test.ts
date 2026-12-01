@@ -495,6 +495,29 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
     observation.close();
   });
 
+  it.each(["confirmed", "refused"] as const)("reconciles a %s native note deletion with the next collection read", async outcome => {
+    const { gateway } = await fixture({}, seedNotes);
+    const index = new CollectionIndexController(gateway);
+    const path = "notes/plan.md";
+    try {
+      await index.reload();
+      const base = await gateway.read(path);
+      const removal = index.stageRemoval(path);
+      if (outcome === "confirmed") {
+        await gateway.delete(path, base.revision);
+        removal?.commit();
+        await index.reload();
+        expect(index.getSnapshot().notes.map(note => note.path)).toEqual(["notes/ideas.md"]);
+      } else {
+        const revised = await gateway.updateDocument(path, "---\ntitle: Revised plan\n---\nPlan", base.revision);
+        await expect(gateway.delete(path, base.revision)).rejects.toThrow();
+        await index.reload();
+        removal?.rollback();
+        expect(index.getSnapshot().notes.find(note => note.path === path)?.revision).toBe(revised.revision);
+      }
+    } finally { index.reset(); }
+  });
+
   it("an upserted note is published once, not again when it commits", async () => {
     const f = await fixture({}, seedNotes);
     const index = new CollectionIndexController(f.gateway);

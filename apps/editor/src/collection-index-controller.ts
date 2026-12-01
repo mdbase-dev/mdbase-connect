@@ -84,12 +84,7 @@ export class CollectionIndexController {
     void this.observation?.optimistic([note], previousPath === note.path ? [] : [previousPath]).commit();
   }
   create(note: NoteSummary): void { this.upsert(note); }
-  stageRemoval(path: string): void {
-    const note = this.state.notes.find(note => note.path === path);
-    if (note) this.observation?.optimistic([note]);
-  }
-  commitRemoval(path: string): void { void this.observation?.optimistic([], [path]).commit(); }
-  rollbackRemoval(note: NoteSummary): void { this.upsert(note); }
+  stageRemoval(path: string) { return this.observation?.optimistic([], [path]); }
   reset(): void {
     const observation = this.observation;
     this.observation = undefined;
