@@ -148,7 +148,7 @@ export class RecordsApi implements Records {
                 );
             slot = {
                 session: null as unknown as RecordSessionImpl,
-                checkpoint: options.checkpoint,
+                checkpoint: options.checkpoint ? { scope: options.checkpoint.scope, store: options.checkpoint.store } : undefined,
                 leases: 0,
                 bytes: 0,
                 policy,

@@ -93,7 +93,7 @@ export class RecordSessionImpl {
         if (!options.scope.trim())
             throw mdbaseError("invalid_request", "Record drafts require an application storage scope.");
         const key = JSON.stringify([options.scope, this.client.hello.grant.account ?? null, this.client.collection, this.id]);
-        this.checkpoint = await DraftCheckpoint.open(options.store ?? browserDraftStore, key, () => this.storedDraft(), () => this.publish());
+        this.checkpoint = await DraftCheckpoint.open(options.store ?? browserDraftStore, key, this.keepDraft, () => this.publish());
         let draft = this.checkpoint.read(this.id);
         const imported = options.importDraft;
         if (!draft && imported) {
@@ -131,7 +131,7 @@ export class RecordSessionImpl {
                 body: capture.body, patch: packPatch(capture.patch) } : null };
     }
     keepDraft = async (): Promise<void> => {
-        if (!this.choosing) await this.checkpoint?.flush();
+        if (!this.choosing) await this.checkpoint?.write(this.storedDraft());
     };
     private reviewRequired() {
         return refusal("conflict", "Choose which draft to keep before editing.", "record_draft_review");

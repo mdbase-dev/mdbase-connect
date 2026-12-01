@@ -83,15 +83,15 @@ export class DraftCheckpoint {
         private readonly store: RecordCheckpointStore,
         private readonly key: string,
         private initial: RecordCheckpointEntry | null,
-        private readonly snapshot: () => StoredDraft | null,
+        private readonly keepDraft: () => Promise<void>,
         private readonly publish: () => void,
     ) {
         this.revision = initial?.revision ?? null;
         this.contentHash = initial ? revisionOf(initial.value) : null;
         this.storedVersion = initial ? this.version : -1;
     }
-    static async open(store: RecordCheckpointStore, key: string, snapshot: () => StoredDraft | null, publish: () => void) {
-        return new DraftCheckpoint(store, key, await store.read(key), snapshot, publish);
+    static async open(store: RecordCheckpointStore, key: string, keepDraft: () => Promise<void>, publish: () => void) {
+        return new DraftCheckpoint(store, key, await store.read(key), keepDraft, publish);
     }
     get stored(): boolean {
         return this.storedVersion === this.version;
@@ -129,17 +129,14 @@ export class DraftCheckpoint {
     private flushBackground = (): void => {
         if (this.background) return;
         const version = this.version;
-        this.background = this.flush().catch(() => {}).finally(() => {
+        this.background = this.keepDraft().catch(() => {}).finally(() => {
             this.background = undefined;
             if (version !== this.version) this.flushBackground();
         });
     };
-    flush(): Promise<void> {
+    async write(draft: StoredDraft | null, checkCurrent = false): Promise<void> {
         clearTimeout(this.timer);
         this.timer = undefined;
-        return this.write(this.snapshot());
-    }
-    async write(draft: StoredDraft | null, checkCurrent = false): Promise<void> {
         const version = this.version;
         const payload = draft === null ? null : JSON.stringify(draft);
         const pending = this.tail.then(async () => {

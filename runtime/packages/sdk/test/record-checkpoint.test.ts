@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { connect } from "../src/thin-client.js";
 import { mdbaseError } from "../src/errors.js";
 import { MemoryReplica } from "../src/testing/index.js";
+import { browserDraftStore } from "../src/records/checkpoint.js";
 import { clientFrame } from "../src/wire.js";
 import type { Connector } from "../src/transport/port.js";
 import { memoryWriteLedgerStore, type MdbaseClient, type RecordCheckpointStore } from "../src/index.js";
@@ -155,6 +156,36 @@ describe("device-local record draft", () => {
             a.release();
             const b = await (await f.open()).records.open(f.record.id, { checkpoint: f.checkpoint });
             expect(b.session.getSnapshot()).toMatchObject({ checkpoint: { needsReview: true }, frontmatter: { title: "Leaving" } });
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it("does not queue an older draft when the page hides during an explicit discard", async () => {
+        const win = new EventTarget();
+        vi.stubGlobal("window", win);
+        vi.stubGlobal("document", new EventTarget());
+        try {
+            const f = fixture();
+            const store: RecordCheckpointStore = {
+                read: key => browserDraftStore.read(key),
+                replace(key, expected, next) {
+                    // The transaction has started, but the session still projects the reviewed draft.
+                    if (!next) win.dispatchEvent(new Event("pagehide"));
+                    return browserDraftStore.replace(key, expected, next);
+                },
+            };
+            const checkpoint = { ...f.checkpoint, store };
+            const a = await (await f.open()).records.open(f.record.id, {
+                checkpoint: { ...checkpoint, importDraft: { body: "Discard this", baseBody: "Original" } },
+            });
+            const replace = vi.spyOn(store, "replace");
+            await a.session.reviewDraft("theirs");
+            // Wait for earlier page-hide work, including any stale write behind the discard.
+            await a.session.keepDraft();
+            expect(replace.mock.calls.map(([, , entry]) => entry)).toEqual([null]);
+            const b = await (await f.open()).records.open(f.record.id, { checkpoint });
+            expect(b.session.getSnapshot()).toMatchObject({ body: "Original", checkpoint: { needsReview: false } });
         } finally {
             vi.unstubAllGlobals();
         }
