@@ -7,6 +7,8 @@ import { MdbaseError } from "@mdbase-dev/sdk";
 import { connectProblem } from "./connect-types";
 import { App } from "./App";
 import { DemoCollectionGateway } from "./demo-gateway";
+import { NativeEditorGateway } from "./native-gateway";
+import { closeNativeFixtures, readyFixture } from "./test/native-fixture";
 import type {
   CollectionGateway,
   CollectionSessionSnapshot,
@@ -245,6 +247,35 @@ describe("mdbase editor", () => {
     expect(files.some((file) => file.path === "Notes/Attachments/cover.png" && file.mediaType === "image/png")).toBe(true);
     expect(await screen.findByRole("option", { name: /^cover\.png/ })).toBeInTheDocument();
   });
+
+  it.each(["Upload files (asks for access)…", "Request attachment access"])(
+    "offers %s on an ordinary installation and keeps the picker closed after a refusal", async label => {
+      const { mdbase, connection } = await readyFixture({}, replica => {
+        replica.seed({ path: "Notes/plan.md", body: "Plan" });
+      });
+      vi.spyOn(connection.files, "grant", "get").mockReturnValue({ actions: ["list", "read"], scope: { kind: "collection" } });
+      const requestAccess = vi.fn(async () => ({ status: "declined" as const }));
+      const reauthorize = vi.fn(mdbase.reauthorize);
+      const gateway = new NativeEditorGateway({ ...mdbase, requestAccess, reauthorize }, connection);
+      try {
+        const picker = vi.spyOn(HTMLInputElement.prototype, "click");
+        const upload = vi.spyOn(gateway, "uploadFile");
+        const user = userEvent.setup();
+        render(<App gateway={gateway} />);
+        await screen.findByRole("textbox", { name: "Note body" });
+        await user.click(screen.getByRole("button", { name: label.startsWith("Upload") ? "New menu" : "More note actions" }));
+        await user.click(screen.getByRole("menuitem", { name: label }));
+        expect(await screen.findByText("Attachment access was declined.")).toBeVisible();
+        expect(requestAccess).toHaveBeenCalledOnce();
+        expect(reauthorize).not.toHaveBeenCalled();
+        expect(picker).not.toHaveBeenCalled();
+        expect(upload).not.toHaveBeenCalled();
+      } finally {
+        gateway.dispose();
+        closeNativeFixtures();
+      }
+    }
+  );
 
   it("inserts an attachment link only into the note it was uploaded for", async () => {
     const gateway = new DemoCollectionGateway(3);
@@ -1097,6 +1128,57 @@ describe("mdbase editor", () => {
     expect(gateway.events.indexOf("save:end")).toBeLessThan(gateway.events.indexOf("delete"));
     await waitFor(() => expect(screen.queryByRole("option", { name: /The shape of useful tools/ })).not.toBeInTheDocument());
     expect((await gateway.list()).notes.some((note) => note.path === "Notes/the-shape-of-useful-tools.md")).toBe(false);
+  });
+
+  it.each(["upload", "delete"] as const)("settles a native %s when the collection chooser drains and stays here", async action => {
+    const path = "notes/plan.md";
+    const { mdbase, connection } = await readyFixture({}, replica => {
+      replica.seed({ path, frontmatter: { title: "Plan" }, body: "# Plan\n\nOn the page\n" });
+    });
+    const gateway = new NativeEditorGateway(mdbase, connection);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let leave!: () => boolean | Promise<boolean>;
+    const user = userEvent.setup();
+    const view = render(<App gateway={gateway} collectionSwitcher={beforeLeave => {
+      leave = () => beforeLeave("choose_another");
+      return null;
+    }} />);
+    try {
+      await screen.findByRole("textbox", { name: "Note body" }, { timeout: 10_000 });
+      if (action === "upload") {
+        const send = gateway.uploadFile.bind(gateway);
+        const upload = vi.spyOn(gateway, "uploadFile").mockImplementation(async (...args) => { await gate; return send(...args); });
+        fireEvent.drop(screen.getByRole("listbox", { name: "Collection notes and files" }), {
+          dataTransfer: { types: ["Files"], files: [new File(["text"], "paper.txt")] }
+        });
+        await waitFor(() => expect(upload).toHaveBeenCalledTimes(1));
+      } else {
+        const remove = gateway.delete.bind(gateway);
+        const deleting = vi.spyOn(gateway, "delete").mockImplementation(async (...args) => { await gate; return remove(...args); });
+        await user.click(screen.getByLabelText("More note actions"));
+        await user.click(screen.getByRole("menuitem", { name: "Delete" }));
+        await waitFor(() => expect(deleting).toHaveBeenCalledTimes(1));
+      }
+      await act(async () => {
+        const drained = leave();
+        release();
+        expect(await drained).toBe(true);
+      });
+      if (action === "upload") {
+        expect(await screen.findByText("Uploaded “paper.txt”.")).toBeVisible();
+        await user.click(screen.getByRole("button", { name: "New menu" }));
+        expect(screen.getByRole("menuitem", { name: "Upload files…" })).toBeEnabled();
+      } else {
+        expect(await screen.findByRole("button", { name: "Undo" })).toBeVisible();
+        expect(screen.queryByText(/Deleting .*…/)).toBeNull();
+      }
+    } finally {
+      release();
+      view.unmount();
+      gateway.dispose();
+      closeNativeFixtures();
+    }
   });
 
   it("restores a deleted note without reloading the collection", async () => {

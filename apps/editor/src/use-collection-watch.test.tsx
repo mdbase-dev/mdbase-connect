@@ -17,7 +17,7 @@ function setup() {
     } as any,
     files: { reload: vi.fn(async () => []), remove: vi.fn() } as any,
     assets: { invalidate: vi.fn() } as any,
-    refreshCachedNote: vi.fn(async () => {}), noteDeleted: vi.fn(), refreshDescription: vi.fn(async () => {}),
+    refreshCachedNote: vi.fn(async () => {}), noteRemoved: vi.fn(), refreshDescription: vi.fn(async () => {}),
     setConnectionState: vi.fn(), setConnectionIssue: vi.fn(), setNotice: vi.fn()
   };
   const hook = renderHook(() => useCollectionWatch(input));
@@ -39,7 +39,7 @@ describe("observation app effects", () => {
     const f = setup();
     f.emit("mdbase.record.modified");
     f.emit("mdbase.record.deleted");
-    expect(f.input.noteDeleted).toHaveBeenCalledExactlyOnceWith("a.md");
+    expect(f.input.noteRemoved).toHaveBeenCalledExactlyOnceWith("a.md");
     await flush();
     expect(f.input.refreshCachedNote).not.toHaveBeenCalled();
   });

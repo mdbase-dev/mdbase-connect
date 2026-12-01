@@ -339,6 +339,7 @@ fn local_edits_and_deletes_keep_body_searches_exact() {
                     include: None,
                     wait: None,
                     validation: None,
+                    source: None,
                 },
             )
             .unwrap();

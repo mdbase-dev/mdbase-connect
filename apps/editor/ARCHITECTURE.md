@@ -34,6 +34,10 @@ request generations, snapshot tokens, mutation queues, or authoritative note
 documents. Infrastructure implements `CollectionGateway`; it does not reach
 into React.
 
+Editor formats SDK error codes in the active locale and preserves field
+diagnostics. Errors created within Editor carry their translated operation-specific
+message through the same gateway boundary.
+
 ## Collection index
 
 `CollectionIndexController` is the single authority for the visible collection
@@ -51,12 +55,19 @@ An accepted mutation is overlaid onto older results so stale pagination cannot
 roll the UI backwards. The overlay is retired after a refresh that began after
 that mutation; otherwise an old local value could hide a later remote edit.
 
+A pending delete owns one removal overlay. Confirmation commits that overlay,
+and refusal rolls it back to reveal the latest observed row.
+
 Structure and content are intentionally separate. The complete folder and
 metadata index becomes usable first. Note bodies hydrate only on demand: for
 titles taken from note text and for unlinked mentions. Both the connect and demo
 gateways implement these semantics. Hydration requires an explicit successful
 structure-completion state; a stopped or failed list request is not treated as
 complete.
+
+Upload progress renews the Editor’s 45-second wait. When that wait expires,
+the SDK retains the original transfer and mutation ID. User cancellation
+reaches the SDK separately.
 
 ## Collection files
 
@@ -79,7 +90,10 @@ Markdown embed discovery uses the CodeMirror Markdown syntax tree so examples
 inside code are not fetched. One resolver handles standard image destinations,
 relative paths, and wiki embeds with deterministic normalized matching; unsafe
 schemes, traversal, and ambiguous basenames remain unresolved. The attachment menu, clipboard images and file drops share one upload pipeline
-and the same note-relative attachment location. Paste/drop uses view-local,
+and the same note-relative attachment location. For an installation collection, each picker, drop or paste
+gesture asks the SDK for `files:add` before any upload. The SDK owns the
+decision for that collection. A declined or cancelled request ends the batch.
+Relay grants and work before connecting use their existing file grants. Paste/drop uses view-local,
 edit-mapped insertion anchors (drop coordinates, not the current selection).
 Image upload widgets occupy their own block even mid-paragraph; completed image
 references are separated from prose by line breaks. Upload and failure widgets
@@ -113,6 +127,9 @@ the active session only for rendering; it is not a second source of truth.
 flushes, property updates, rename, and delete cannot race each other. A change
 made during an active save schedules exactly one follow-up save. Navigation and
 collection switching flush through the same coordinator.
+
+When the watch reports a rename, the open source becomes read-only. It keeps
+its draft, offers the destination and tracks later moves until the user opens it.
 
 Optimistic index changes are made only through `CollectionIndexController`.
 Delete uses a staged tombstone until the remote operation succeeds and restores
@@ -225,6 +242,10 @@ outside it:
   notes and writes each one once, after which it is an ordinary note session;
 - `Brand.tsx` and the dialog/menu components are reusable presentation.
 
+The Types list stays readable with collection read access. Editors whose grant
+lacks the declared `definitions.manage` capability can request an access update
+from that list. Viewers keep the read-only view.
+
 Heavy editor and type workspaces are lazy-loaded. The metadata-icon glyph CSS
 is owned by `PhosphorIcon`, whose only consumer is the lazy Types workspace;
 the writing/loading shell uses SVG icons and does not load the icon-picker font
@@ -233,6 +254,9 @@ source when the collection becomes ready; loaded/dirty drafts and failed reads
 are not automatically replaced or retried. Pending source is a loading state,
 not a YAML validation error. An application error boundary
 contains unexpected render failures and offers recovery.
+
+Accepted uploads and deletes publish their completion while the collection still owns
+their scope token, including while the chooser drains. A freeze blocks the next write.
 
 Portal `ConnectApp.tsx` owns account navigation and control-plane actions.
 Its management client sends browser credentials only to its own Connect

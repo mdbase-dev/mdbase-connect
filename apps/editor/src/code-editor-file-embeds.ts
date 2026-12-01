@@ -3,7 +3,7 @@ import { BlockWidget, renderedBlocks } from "@mdbase-dev/ui/live-preview";
 import { i18n } from "@lingui/core";
 import { EditorSelection, EditorState, StateEffect, StateField, Transaction, type Extension, type Text } from "@codemirror/state";
 import { isolateHistory } from "@codemirror/commands";
-import { attachmentUploadFailure, type AttachmentUploader, type AttachmentUploadFailure } from "./AttachmentUpload";
+import { attachmentUploadFailure, type AttachmentUploadGesture, type AttachmentUploadFailure } from "./AttachmentUpload";
 import { Decoration, EditorView, ViewPlugin, WidgetType } from "@codemirror/view";
 import type { FileAssetSnapshot } from "./file-asset-store";
 import { formatFileSize } from "./collection-browser";
@@ -274,7 +274,7 @@ export function blockAttachmentInsertion(doc: Text, from: number, to: number, re
 }
 
 /** Paste/drop shares the menu's uploader, but owns only editor-local insertion anchors. */
-export function attachmentCapture(uploader: () => AttachmentUploader | undefined): Extension {
+export function attachmentCapture(uploader: () => AttachmentUploadGesture | undefined): Extension {
   return [pendingAttachments, EditorView.decorations.compute([pendingAttachments, EditorState.readOnly], (state) =>
     Decoration.set(state.field(pendingAttachments).map((job) => {
       const block = isImageAttachment(job.file);
@@ -297,22 +297,29 @@ export function attachmentCapture(uploader: () => AttachmentUploader | undefined
     add(files: readonly File[], position: number) {
       const jobs = files.map((file): PendingAttachment => {
         const id = ++this.sequence;
-        return { id, file, position, retry: () => void this.run(id), remove: () => {
+        return { id, file, position, retry: () => void this.uploadJobs([id]), remove: () => {
           if (!this.destroyed && this.enabled()) this.view.dispatch({ effects: removeAttachment.of(id) });
         } };
       });
       this.view.dispatch({ effects: jobs.map((job) => changeAttachment.of(job)) });
       // Preserve ordering for files dropped at the same anchor.
-      void (async () => { for (const job of jobs) await this.run(job.id); })();
+      void this.uploadJobs(jobs.map(job => job.id));
     }
-    async run(id: number) {
+    async uploadJobs(ids: number[]) {
+      const gesture = uploader();
+      if (!gesture || !await gesture.requestAccess()) {
+        if (!this.destroyed) this.view.dispatch({ effects: ids.map(id => removeAttachment.of(id)) });
+        return;
+      }
+      for (const id of ids) await this.run(id, gesture);
+    }
+    async run(id: number, gesture: AttachmentUploadGesture) {
       if (this.destroyed || !this.enabled()) return;
-      const upload = uploader()!;
       const job = this.view.state.field(pendingAttachments).find((job) => job.id === id);
       if (!job) return;
       this.view.dispatch({ effects: changeAttachment.of({ ...job, error: undefined }) });
       try {
-        const reference = await upload(job.file);
+        const reference = await gesture.uploadReference(job.file);
         if (this.destroyed) return;
         const current = this.view.state.field(pendingAttachments).find((job) => job.id === id);
         if (!current) return; // Removal/navigation must never insert a late reference.

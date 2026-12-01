@@ -126,6 +126,7 @@ struct MetaStage {
 struct OwnResolution {
     own: bool,
     own_match: bool,
+    own_submitted: bool,
     relocated_from: Option<u64>,
     local_web_owner: Option<Uuid>,
 }
@@ -1415,6 +1416,7 @@ impl<S: Store> Replica<S> {
             &t,
             catalog_changed,
             own.own_match,
+            own.own_submitted,
             changed,
             &mut tx,
         )?;
@@ -1915,6 +1917,7 @@ impl<S: Store> Replica<S> {
             .and_then(super::local_web::pending_owner);
         let own_match = own
             && (!hosted || pending.as_ref().map(|r| r.grant) == Some(payload.mutation.on_behalf));
+        let own_submitted = pending.as_ref().is_some_and(|r| r.submitted);
         let relocated_from = if own_match {
             self.resurrected_resolution(&payload.mutation.id)
                 .map(|(old, meta)| {
@@ -1952,6 +1955,7 @@ impl<S: Store> Replica<S> {
         Ok(OwnResolution {
             own,
             own_match,
+            own_submitted,
             relocated_from,
             local_web_owner,
         })
@@ -1968,6 +1972,7 @@ impl<S: Store> Replica<S> {
         t: &impl Fn(&Text) -> CResult<String>,
         catalog_changed: bool,
         own_match: bool,
+        own_submitted: bool,
         changed: &mut BTreeSet<String>,
         tx: &mut Tx,
     ) -> Result<ChangeStage, StoreError> {
@@ -2006,7 +2011,7 @@ impl<S: Store> Replica<S> {
                 changed.insert(resource_key(p));
             }
         }
-        if own_match && payload.mutation.origin == self.cfg.replica_id {
+        if own_match && !own_submitted && payload.mutation.origin == self.cfg.replica_id {
             self.prepare_conflict_holds(&payload.mutation, conflicts, tx, &t)?;
         }
         // A confirmed change of a record whose refused bytes the disk keeps.
@@ -2054,6 +2059,7 @@ impl<S: Store> Replica<S> {
         let OwnResolution {
             own,
             own_match,
+            own_submitted: _,
             relocated_from,
             local_web_owner,
         } = resolution;

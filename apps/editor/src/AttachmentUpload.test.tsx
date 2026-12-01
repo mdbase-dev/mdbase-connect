@@ -112,10 +112,10 @@ describe("shared attachment pipeline", () => {
     vi.spyOn(gateway, "uploadFile").mockImplementation(async (...args) => { await gate; return original(...args); });
     let upload!: Promise<string>;
     act(() => { upload = result.current.uploadReference(new File(["pixels"], "image.png", { type: "image/png" })); });
-    const failure = expect(upload).rejects.toThrow("collection changed");
+    const failure = expect(upload).rejects.toThrow("The file was uploaded");
     scope.freeze();
     await act(async () => { release(); await scope.drain(); await failure; });
-    expect(inventory.getSnapshot().files).toEqual([]);
+    expect(inventory.getSnapshot().files.map(file => file.path)).toEqual(["Notes/Attachments/image.png"]);
     scope.changeOwner("other");
     act(() => result.current.reset());
     expect(result.current.insertion).toBeUndefined();
@@ -203,7 +203,7 @@ describe("shared attachment pipeline", () => {
     await act(async () => { release(); await transfer; await scope.drain(); });
     expect(upload).toHaveBeenCalledTimes(1);
     expect(result.current.upload).toBeUndefined();
-    expect(inventory.getSnapshot().files).toEqual([]);
-    expect(setNotice).toHaveBeenLastCalledWith("The collection changed before this operation completed.");
+    expect(inventory.getSnapshot().files.map(file => file.path)).toEqual(["Attachments/a.txt"]);
+    expect(setNotice).toHaveBeenLastCalledWith("Uploaded 1 of 2 files. Collection mutations are temporarily disabled.");
   });
 });

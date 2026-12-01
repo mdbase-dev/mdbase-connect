@@ -1,3 +1,4 @@
+import { EditorGatewayError } from "./gateway";
 import { t } from "@lingui/core/macro";
 import { isMdbaseError, MdbaseError, revisionOf, type MdbaseClient, type PlainValue, type RecordView, type Write, type wire } from "@mdbase-dev/sdk";
 import type { JsonObject } from "./connect-types";
@@ -149,9 +150,9 @@ export class NextEditorRecords {
     const record = this.seen.get(key)?.record ?? await this.client.get({ path }, { include: noteInclude, signal });
     this.check(signal);
     if (record.path !== path || record.revision !== revision)
-      throw new MdbaseError({ code: "conflict", reason: "revision_mismatch", recovery: "refresh", message: t`This note changed after it was opened. Reload before saving.` });
+      throw new EditorGatewayError({ code: "conflict", reason: "revision_mismatch", recovery: "refresh", message: t`This note changed after it was opened. Reload before saving.` });
     if (record.state.hold || record.state.unresolved)
-      throw new MdbaseError({ code: "conflict", reason: "protected_edit", recovery: "resolve_conflict", message: t`Resolve this note's protected edit before changing it.` });
+      throw new EditorGatewayError({ code: "conflict", reason: "protected_edit", recovery: "resolve_conflict", message: t`Resolve this note's protected edit before changing it.` });
     completeSource(record);
     return record;
   }
@@ -206,7 +207,7 @@ export class NextEditorRecords {
     this.check(signal);
     if (receipt.mutation !== mutation.mutationId) throw new Error(t`The native receipt changed its mutation identity.`);
     if (receipt.state === "unknown")
-      throw new MdbaseError({ code: "outcome_unknown", recovery: "resolve_outcome", message: t`This note change is not confirmed. Check the interrupted operation before trying again.` });
+      throw new EditorGatewayError({ code: "outcome_unknown", recovery: "resolve_outcome", message: t`This note change is not confirmed. Check the interrupted operation before trying again.` });
     if (receipt.state === "rejected" || receipt.status === "conflicted") this.unknown.delete(mutation.mutationId);
     if (receipt.state === "rejected")
       throw new Refused(receipt.problem ?? { code: "conflict", recovery: "resolve_conflict", message: t`The note change was rejected.` });
@@ -217,7 +218,7 @@ export class NextEditorRecords {
     this.check(signal);
     if (record.id !== mutation.recordId) throw new Error(t`The saved note changed its record identity.`);
     if (record.state.hold || record.state.unresolved)
-      throw new MdbaseError({ code: "outcome_unknown", reason: "unqualified_readback", recovery: "resolve_outcome", message: t`The current note is protected. Keep the original operation for recovery before reporting it as saved.` });
+      throw new EditorGatewayError({ code: "outcome_unknown", reason: "unqualified_readback", recovery: "resolve_outcome", message: t`The current note is protected. Keep the original operation for recovery before reporting it as saved.` });
     this.unknown.delete(mutation.mutationId);
     return this.remember(record, receipt.state === "pending");
   }
@@ -249,7 +250,7 @@ export class NextEditorRecords {
 
   private check(signal: AbortSignal): void {
     if (!this.isCurrent())
-      throw new MdbaseError({ code: "cancelled", recovery: "none", message: t`This collection is no longer open in mdbase editor.` });
+      throw new EditorGatewayError({ code: "cancelled", recovery: "none", message: t`This collection is no longer open in mdbase editor.` });
     signal.throwIfAborted();
   }
 
@@ -271,7 +272,7 @@ function completeSource(record: RecordView): asserts record is RecordView & { bo
 }
 /** The log refused the write: a plain failure, nothing to recover. */
 class Refused extends MdbaseError {}
-function unsupported(message: string): MdbaseError { return new MdbaseError({ code: "invalid_request", recovery: "fix_request", reason: "unsupported", message }); }
+function unsupported(message: string): MdbaseError { return new EditorGatewayError({ code: "invalid_request", recovery: "fix_request", reason: "unsupported", message }); }
 
 function waitForTurn(previous: Promise<void>, signal: AbortSignal): Promise<void> {
   signal.throwIfAborted();

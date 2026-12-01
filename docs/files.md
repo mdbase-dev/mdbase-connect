@@ -1,5 +1,7 @@
 # Collection files
 
+> **Historical.** This page describes the retired Connect client. For the current SDK, see [SDK file uploads](file-upload-attempt-policy.md).
+
 Status: implemented pre-release protocol 1; wire compatibility may still change
 
 ## Purpose
