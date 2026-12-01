@@ -143,6 +143,40 @@ describe("device-local record draft", () => {
         expect(update).not.toHaveBeenCalled();
     });
 
+    it("reads the peer copy when a recovered pending save is rejected during refresh", async () => {
+        const f = fixture();
+        f.replica.setOnline(false);
+        const first = await f.open();
+        vi.spyOn(first, "awaitReceipt").mockImplementation(async mutation => ({ mutation, state: "pending" }));
+        const a = await first.records.open(f.record.id, { checkpoint: f.checkpoint });
+        a.session.setBody("Offline note");
+        expect(await a.session.flush()).toMatchObject({ ok: true, saved: "on_device" });
+        const mutation = a.session.getSnapshot().recovery!.mutationId;
+        a.release();
+        first.close();
+
+        const second = await f.open();
+        let settle!: () => void;
+        const settling = new Promise<void>(resolve => { settle = resolve; });
+        const lookup = second.awaitReceipt.bind(second);
+        const receipt = vi.spyOn(second, "awaitReceipt").mockImplementation(async (...args) => {
+            await settling;
+            return lookup(...args);
+        });
+        const b = await second.records.open(f.record.id, { checkpoint: f.checkpoint });
+        await vi.waitFor(() => expect(receipt).toHaveBeenCalled());
+        f.replica.reject(mutation, { code: "conflict", reason: "revision", recovery: "refresh", message: "Newer note" });
+        f.replica.editElsewhere(f.record.id, { body: "Peer note" });
+        await new Promise(resolve => setTimeout(resolve, 10));
+        settle();
+        await vi.waitFor(() => expect(b.session.getSnapshot()).toMatchObject({
+            recovery: null, body: "Offline note", remote: { body: "Peer note" },
+            checkpoint: { needsReview: true, baseBody: "Original" },
+        }));
+        await b.session.reviewDraft("theirs");
+        expect(b.session.getSnapshot().body).toBe("Peer note");
+    });
+
     it("flushes field edits on page hide before the idle timer and removes the listener on release", async () => {
         const win = new EventTarget();
         vi.stubGlobal("window", win);

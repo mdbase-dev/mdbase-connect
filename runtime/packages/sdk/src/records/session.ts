@@ -761,7 +761,7 @@ export class RecordSessionImpl {
             if (this.checkpoint && this.captured && this.why.code === "not_found")
                 this.why = refusal("outcome_unknown", "The runtime has no receipt for the original mutation.", "record_receipt_pending").toProblem();
             if (this.checkpoint && !this.checkpoint?.problem) await this.keepDraft().catch(() => {});
-            if (!this.captured && this.why.code === "conflict" && !this.remote) {
+            if (!this.captured && !this.remote && (this.needsReview || this.why.code === "conflict")) {
                 // A CAS can fail after the pre-check. Resolution needs the
                 // actual current source, never the stale pre-submit base.
                 try {
@@ -830,6 +830,8 @@ export class RecordSessionImpl {
             // The original outcome is now known. Retain its genuine lastReceipt;
             // no new intent is produced until explicit conflict resolution.
             this.captured = null;
+            // Discard the speculative peer copy shown while the receipt was pending.
+            this.remote = null;
             throw receipt.problem
                 ? new MdbaseError(receipt.problem)
                 : refusal(
