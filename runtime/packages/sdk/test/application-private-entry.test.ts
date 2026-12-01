@@ -11,12 +11,13 @@ const P="cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 const opened:{close:ReturnType<typeof vi.fn>}[]=[];
 /** Holds the grant list read (from local storage) until released. */
 const gate:{wait:Promise<void>|null;error:unknown;wipeError:unknown}={wait:null,error:null,wipeError:null};
+const assessPrivateSetup=vi.fn(async()=>"ready");
 vi.mock("../src/app-grant/client.js",()=>({MdbaseAppGrants:class{
   verifiedStoredNativeGrant=async(binding:{client_noise_public_key:string})=>binding.client_noise_public_key===storedKey;
   collections=async(options?:{bindings?:readonly {collection_id:string}[]})=>{await gate.wait;if(options?.bindings && !options.bindings.some(c=>c.collection_id===P))return [];return [{collectionId:P,displayName:"Private notes",operations:[],role:"owner",availability:{state:"available"}}];};
   availability=async()=>({state:"available"});waitForAvailable=async()=>({state:"available"});
   connector=()=>({key:storedKey});people=()=>({});forget=async()=>{};forgetAllGrants=async()=>{if(gate.wipeError)throw gate.wipeError;};authorize=async()=>({collectionId:P});
-  setup=()=>({assess:async()=>"ready",plan:async()=>({}),apply:async()=>"ready"});
+  setup=()=>({assess:assessPrivateSetup,plan:async()=>({}),apply:async()=>"ready"});
 }}));
 vi.mock("../src/client.js",()=>({connect:async({connector}:{connector:{key:string}})=>{
   if(gate.error)throw gate.error;
@@ -79,6 +80,30 @@ beforeEach(()=>{
 afterEach(()=>{vi.unstubAllGlobals();});
 
 describe("Private collections",()=>{
+  it("marks the setup check when opening a Private collection, once per open",async()=>{
+    const app=reload();
+    await app.start();
+    await vi.waitFor(()=>expect(app.getSnapshot().collections.some(c=>c.collectionId===P)).toBe(true));
+    const mark=vi.fn();
+    vi.stubGlobal("performance",{mark});
+    const stages=()=>mark.mock.calls.filter(([name])=>name.startsWith("mdbase:open:stage:"));
+    const setupMark=["mdbase:open:stage:checking_setup"];
+    let stagesAtAssessment:unknown;
+    assessPrivateSetup.mockImplementationOnce(async()=>{
+      stagesAtAssessment=stages();
+      return "ready";
+    });
+    await app.select(P);
+    await vi.waitFor(()=>expect(app.getSnapshot().phase.kind).toBe("ready"));
+    expect(stagesAtAssessment).toEqual([setupMark]);
+    await app.assess();
+    expect(stages()).toEqual([setupMark]);
+    await app.chooseAnother();
+    await app.select(P);
+    await vi.waitFor(()=>expect(app.getSnapshot().phase.kind).toBe("ready"));
+    expect(stages()).toEqual([setupMark,setupMark]);
+    FakeWorker.snapshot={...paired,status:"closed"};await app.close();
+  });
   it("reopens once when Add replaces the selected Private grant, not when its binding stays the same",async()=>{
     const app=reload();Object.assign(window,{open:()=>({location:{href:"about:blank"},closed:false,close(){}})});
     await app.start();

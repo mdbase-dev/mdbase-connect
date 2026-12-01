@@ -12,6 +12,10 @@ identifiers, detail payloads, network requests or telemetry collectors.
 | `mdbase:open:ready` | The entry exposes a ready phase with a current, usable local connection. |
 | `mdbase:query:first-result` | This records client finishes its first successful ordinary or contract query, or first live snapshot, including an empty result. |
 
+A page-side Private relay open marks `checking_setup` when the connected client
+starts its initial setup assessment. Replica stages such as `replaying` apply
+only when the page opens a replica.
+
 Failed queries do not mark success. Pagination uses ordinary queries. A new client
 has its own first result. Readiness checks can query before the app renders, so
 first-result does not imply visible records or complete background synchronization.
