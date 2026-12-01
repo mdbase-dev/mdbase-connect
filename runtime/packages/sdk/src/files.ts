@@ -321,7 +321,7 @@ export class FilesApi {
           continue;
         }
         this.progress.delete(transfer);
-        await this.abortUpload(transfer).catch(() => {});
+        await this.releaseUpload(transfer, AbortSignal.timeout(1000)).catch(() => {});
         // A captured commit survives lane cleanup; its mutation ID resolves the outcome.
         throw withMutation(e, "upload", { mutationId: open.mutationId });
       }
@@ -379,7 +379,11 @@ export class FilesApi {
 
   /** Release the upload lane. An already captured write remains durable; use its receipt to resolve the outcome. */
   abortUpload(transferId: Uuid): Promise<void> {
-    return this.client.call("abort_upload", m([[0, uuidCodec.enc(transferId)]])).then(() => {});
+    return this.releaseUpload(transferId);
+  }
+
+  private releaseUpload(transferId: Uuid, signal?: AbortSignal): Promise<void> {
+    return this.client.call("abort_upload", m([[0, uuidCodec.enc(transferId)]]), { signal }).then(() => {});
   }
 
   /**
