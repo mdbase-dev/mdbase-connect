@@ -4664,6 +4664,7 @@ MdbaseError@errors.ts
   readonly issues?: Issue[] | undefined
   message: string
   readonly mutationId?: string | undefined
+  readonly mutationIds?: readonly string[] | undefined
   name: string
   readonly reason?: string | undefined
   readonly recovery: 'fix_request' | 'refresh' | 'resolve_conflict' | 'reauthorize' | 'repair_collection' | 'retry' | 'free_space' | 'upgrade' | 'resolve_outcome' | 'none' | 'contact_support'
@@ -4682,6 +4683,7 @@ MdbaseErrorAction@describe-error.ts
 MdbaseErrorContext@errors.ts
   cause?: unknown
   mutationId?: string | undefined
+  mutationIds?: readonly string[] | undefined
 
 MdbaseErrorDescription@describe-error.ts
   readonly action: MdbaseErrorAction
@@ -4844,6 +4846,7 @@ MdbaseSetupRefusalCode@application/setup.ts
   = 'setup_forbidden' | 'setup_conflict' | 'setup_unresolved' | 'setup_records_forbidden' | 'installed_newer' | 'setup_downgrade'
 
 MdbaseSetupResult@application/front-door.ts
+  readonly mutationId?: string | undefined
   readonly outcome: 'unknown' | 'changed' | 'applied'
   readonly snapshot: MdbaseSnapshot
 

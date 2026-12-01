@@ -4,7 +4,8 @@ import type {AppWebCollectionHandoff} from "../app-host/web-collection.js";
 import type {ApplicationDeclarationSnapshot} from "./declaration.js";
 import type {compileApplicationManifest} from "./manifest.js";
 import type {MdbaseApplicationConnection,MdbaseApplicationProblem,MdbaseApplicationReadinessSnapshot,MdbaseApplicationRequestOptions,MdbaseApplicationSnapshot as PublicSnapshot,MdbaseSignOutOptions,MdbaseUnlockSecret} from "./entry.js";
-import {mdbaseError} from "../errors.js";
+import {DEADLINE_MS,withRequestDeadline} from "../request-deadline.js";
+import {type MdbaseErrorContext,mdbaseError} from "../errors.js";
 import {performanceMark} from "../performance-mark.js";
 import {APPLICATION_WORKER_MAX_SECRET_BYTES,type ApplicationWorkerUnlockPayload} from "./worker-protocol.js";
 import {pendingWrites,signOutPendingWritesError} from "./sign-out.js";
@@ -74,9 +75,6 @@ const emptyReadiness=():MdbaseApplicationReadinessSnapshot=>{
 export class ApplicationRuntime {
   private readonly lifetime=new AbortController();private readonly scope:ApplicationScope;
   private readonly worker:ApplicationWorkerClient;private readonly cpOrigin:string;private readonly lab:boolean;private readonly appName:string;
-  /** Set while this tab attaches the unsynced collection as a transfer source:
-   * that request's ports go to the source, not the open collection. */
-  private sourceAdopt:((value:AppWebCollectionHandoff,caller:AbortSignal)=>Promise<void>)|null=null;
   private readonly listeners=new Set<()=>void>();private readonly unsubscribe:()=>void;
   private raw:AppWebSignInSnapshot=Object.freeze({status:"not_started",collections:Object.freeze([]),selectedCollectionId:null,signIn:null,problem:null,timing:null});
   private snapshot:MdbaseApplicationSnapshot=Object.freeze({...this.raw,readiness:emptyReadiness()});
@@ -86,7 +84,7 @@ export class ApplicationRuntime {
     this.scope=new ApplicationScope(input.compiledManifest,{name:input.declaration.name,version:"1"},this.lifetime.signal,input.typeIssues,id=>consentedFileActions(this.raw,id));
     this.worker=new ApplicationWorkerClient(input.port,input.binding,{
       snapshot:value=>{if(!this.closed){this.raw=value;this.followSession();this.publish();}},
-      handoff:(value,caller)=>{if(this.sourceAdopt)return this.sourceAdopt(value,caller);const epoch=this.epoch;return this.scope.adopt(value,caller,()=>!this.closed&&this.epoch===epoch).then(()=>{this.portsFailed=null;},error=>{this.portsFailed=value.scope.collection;throw error;});},
+      handoff:(value,caller)=>{const epoch=this.epoch;return this.scope.adopt(value,caller,()=>!this.closed&&this.epoch===epoch).then(()=>{this.portsFailed=null;},error=>{this.portsFailed=value.scope.collection;throw error;});},
       attached:value=>this.attached(value),
       releaseWorker:input.releaseWorker,
       ...(input.nativeAuthorization?{nativeAuthorization:input.nativeAuthorization}:{}),
@@ -131,9 +129,37 @@ export class ApplicationRuntime {
   getSnapshot():MdbaseApplicationSnapshot{return this.snapshot;}
   /** Native session view (what is actually open), before readiness demotion. */
   getNativeSnapshot():AppWebSignInSnapshot{return this.raw;}
+  private readonly turnEnded=new EventTarget();
   /** Start work after the current action drains. Ordering only: no retry,
    * no second slot and no overlap with the original Worker request. */
-  async queue<T>(work:()=>Promise<T>):Promise<T>{while(this.pending&&!this.closed)await this.pending.catch(()=>{});return work();}
+  async queue<T>(work:()=>Promise<T>,signal?:AbortSignal):Promise<T>{
+    while(this.pending&&!this.closed){
+      signal?.throwIfAborted();
+      await new Promise<void>(resolve=>{
+        const wake=()=>{
+          this.turnEnded.removeEventListener("end",wake);
+          signal?.removeEventListener("abort",wake);
+          resolve();
+        };
+        this.turnEnded.addEventListener("end",wake);
+        signal?.addEventListener("abort",wake,{once:true});
+      });
+    }
+    signal?.throwIfAborted();
+    return work();
+  }
+  /** One caller budget covers admission, the original RPC and handoff. The
+   * action still owns its real drain after delivery expires. */
+  queueRequest<T>(kind:"connect"|"control"|"read"|"write"|"setup"|"consent",options:MdbaseApplicationRequestOptions|undefined,
+    work:(request:{readonly signal:AbortSignal;readonly intent:MdbaseErrorContext})=>Promise<T>):Promise<T>{
+    const intent:MdbaseErrorContext={};
+    return withRequestDeadline(DEADLINE_MS[kind],options?.signal,bounded=>{
+      // Held portals still observe their original caller after the finite
+      // request returns and its deadline listener is removed.
+      const signal=options?.signal?AbortSignal.any([bounded,options.signal]):bounded;
+      return this.queue(()=>work({signal,intent}),signal);
+    },intent);
+  }
   subscribe(listener:()=>void):()=>void{this.listeners.add(listener);return()=>{this.listeners.delete(listener);};}
   private publish():void {
     if(this.closed){this.snapshot=Object.freeze({...this.raw,status:this.stopped?"closed":"blocked",problem:this.stopped?null:this.stopFailed?"application_stop_failed":"application_closing",selectedCollectionId:null,unlock:null,readiness:emptyReadiness()});}
@@ -184,7 +210,13 @@ export class ApplicationRuntime {
       if(this.closed||caller.aborted)throw new ApplicationRuntimeError("application_fenced");
       const result=await work();
       if(this.closed||caller.aborted)throw new ApplicationRuntimeError("application_fenced");return result;
-    }).finally(async()=>{if(this.assessing||this.retiring){this.assessing=false;this.retiring=false;this.publish();}await this.worker.drain();if(this.pending===pending)this.pending=null;});this.pending=pending;return pending;
+    }).finally(async()=>{
+      if(this.assessing||this.retiring){this.assessing=false;this.retiring=false;this.publish();}
+      await this.worker.drain();
+      this.pending=null;
+      this.turnEnded.dispatchEvent(new Event("end"));
+    });
+    this.pending=pending;return pending;
   }
   private async complete(value:AppWebSignInSnapshot,caller:AbortSignal):Promise<MdbaseApplicationSnapshot>{
     if(this.closed||caller.aborted)throw new ApplicationRuntimeError("application_fenced");
@@ -264,11 +296,14 @@ export class ApplicationRuntime {
    * unsynced collection as a retired copy and start the next one empty. False
    * while another tab still shows it (transfer again from there to finish). */
   async retireUnsynced(source:string,destination:string,options:MdbaseApplicationRequestOptions={}):Promise<boolean>{
-    const caller=this.signal(options);let retired=true;
-    await this.queue(()=>this.action(async()=>{
-      try{return this.complete(await this.worker.request("retireUnsynced",[source,destination],caller),caller);}
-      catch(error){if(error instanceof ApplicationWorkerReplyError&&error.code==="application_worker_busy"){retired=false;return this.snapshot;}throw error;}
-    },caller));
+    let retired=true;
+    await this.queueRequest("write",options,request=>{
+      const caller=this.signal(request);
+      return this.action(async()=>{
+        try{return this.complete(await this.worker.request("retireUnsynced",[source,destination],caller),caller);}
+        catch(error){if(error instanceof ApplicationWorkerReplyError&&error.code==="application_worker_busy"){retired=false;return this.snapshot;}throw error;}
+      },caller);
+    });
     return retired;
   }
   /** Erase the unsynced collection from this browser. A tab that showed it
@@ -294,17 +329,44 @@ export class ApplicationRuntime {
   async withUnsyncedSource<T>(work:(source:MdbaseApplicationConnection,signal:AbortSignal)=>Promise<T>,options:MdbaseApplicationRequestOptions={}):Promise<T>{
     const caller=this.signal(options),ui=new ApplicationUiConnections({name:this.appName,version:"1"},caller);
     let adopted:Promise<MdbaseApplicationConnection>|null=null;
-    try{
+    const attach=(value:AppWebCollectionHandoff,signal:AbortSignal)=>{
+      adopted=ui.adopt(value,{caller:signal,isCurrent:()=>!this.closed&&!caller.aborted});
+      return adopted.then(()=>{});
+    };
+    const detach=async()=>{
+      await ui.close().catch(()=>{});
+      if(this.closed)return;
+      const signal=this.lifetime.signal;
       await this.queue(()=>this.action(async()=>{
-        this.sourceAdopt=(value,signal)=>{adopted=ui.adopt(value,{caller:signal,isCurrent:()=>!this.closed&&!caller.aborted});return adopted.then(()=>{});};
-        try{await this.worker.request("attachUnsynced",null,caller);}finally{this.sourceAdopt=null;}
+        if(adopted)await this.worker.request("detachUnsynced",null,signal);
         return this.snapshot;
-      },caller));
+      },signal),signal).catch(()=>{});
+    };
+    try{
+      await this.queueRequest("connect",options,request=>{
+        const signal=this.signal(request);
+        return this.action(async()=>{
+          await this.worker.request("attachUnsynced",null,signal,undefined,attach);
+          return this.snapshot;
+        },signal).catch(async error=>{
+          // A late handoff still belongs to this attach. After its real drain,
+          // release only a source for which this tab actually received ports.
+          if(adopted)await detach();
+          throw error;
+        });
+      });
+    }catch(error){
+      void ui.close().catch(()=>{});
+      throw error;
+    }
+    try{
       if(!adopted)throw new ApplicationRuntimeError("application_connection_unavailable");
       return await work(await adopted,caller);
     }finally{
-      await ui.close().catch(()=>{});
-      if(!this.closed){const signal=this.lifetime.signal;await this.queue(()=>this.action(async()=>{await this.worker.request("detachUnsynced",null,signal);return this.snapshot;},signal)).catch(()=>{});}
+      // Detach even if the caller has gone. Its wait can end while the
+      // original cleanup stays queued behind another action.
+      const cleanup=detach();
+      await withRequestDeadline(DEADLINE_MS.control,caller,()=>cleanup);
     }
   }
   assess(options:MdbaseApplicationRequestOptions={}):Promise<MdbaseApplicationReadinessSnapshot>{
@@ -312,7 +374,7 @@ export class ApplicationRuntime {
     return this.action(async()=>{await this.scope.assess({signal:caller});return this.settled();},caller).then(value=>value.readiness);
   }
   configure(options:MdbaseApplicationRequestOptions={}):Promise<MdbaseApplicationSnapshot>{
-    const caller=this.signal(options);return this.action(async()=>{await this.scope.configure({signal:caller});return this.settled();},caller);
+    const caller=this.signal(options);return this.action(async()=>{await this.scope.configure({...options,signal:caller});return this.settled();},caller);
   }
   /** Read-only review plan of the open collection; no snapshot publication. */
   planSetup(options:MdbaseSetupPlanOptions={}):Promise<MdbaseSetupPlan>{
@@ -321,7 +383,7 @@ export class ApplicationRuntime {
     return this.scope.planSetup({...options,signal:caller});
   }
   applySetup(plan:MdbaseSetupPlan,options:MdbaseApplicationRequestOptions={}):Promise<MdbaseApplicationSnapshot>{
-    const caller=this.signal(options);return this.action(async()=>{await this.scope.applySetup(plan,{signal:caller});return this.settled();},caller);
+    const caller=this.signal(options);return this.action(async()=>{await this.scope.applySetup(plan,{...options,signal:caller});return this.settled();},caller);
   }
   /** Stop waiting for Connect: signed out again, or the collection list when signed in. */
   cancelAuthorization(options:MdbaseApplicationRequestOptions={}):Promise<MdbaseApplicationSnapshot>{
@@ -368,8 +430,8 @@ export class ApplicationRuntime {
     const caller=this.signal(options);
     return this.action(async()=>{this.raw=await this.worker.request("requestFileAccess",[collectionId,actions,reason],caller,portal);this.publish();return this.snapshot;},caller).catch(error=>{portal.close();throw error;});
   }
-  pollFileAccess(requestId:string):Promise<MdbaseApplicationSnapshot>{
-    const caller=this.lifetime.signal;
+  pollFileAccess(requestId:string,options:MdbaseApplicationRequestOptions):Promise<MdbaseApplicationSnapshot>{
+    const caller=this.signal(options);
     return this.action(async()=>{this.raw=await this.worker.request("pollFileAccess",requestId,caller);this.publish();return this.snapshot;},caller);
   }
   setForeground(active:boolean):void{if(!this.closed)this.worker.setForeground(active);}
@@ -378,12 +440,12 @@ export class ApplicationRuntime {
    * fences this runtime for good; the entry builds a fresh one to resume. */
   abandon():void{
     if(this.closed)return;
-    this.closed=true;this.stopped=true;++this.epoch;this.unsubscribe();this.listeners.clear();
+    this.closed=true;this.turnEnded.dispatchEvent(new Event("end"));this.stopped=true;++this.epoch;this.unsubscribe();this.listeners.clear();
     this.closing=Promise.resolve();this.worker.abandon();this.lifetime.abort();
   }
   close():Promise<void>{
     if(this.closing)return this.closing;
-    this.closed=true;++this.epoch;this.lifetime.abort();this.unsubscribe();
+    this.closed=true;this.turnEnded.dispatchEvent(new Event("end"));++this.epoch;this.lifetime.abort();this.unsubscribe();
     // Begin native terminal close concurrently with UI/helper drains. A held
     // native READ must not prevent its own original lifetime shutdown signal.
     this.closing=Promise.resolve().then(async()=>{

@@ -77,7 +77,7 @@ export interface MdbaseSetupPlan {
 export async function setupResult(applying: Promise<MdbaseSnapshot>, current: () => MdbaseSnapshot): Promise<MdbaseSetupResult> {
   try { return Object.freeze({ outcome: "applied" as const, snapshot: await applying }); } catch (error) {
     if (isMdbaseError(error, "conflict") && error.reason === "setup_changed") return Object.freeze({ outcome: "changed" as const, snapshot: current() });
-    if (isMdbaseError(error, "outcome_unknown")) return Object.freeze({ outcome: "unknown" as const, snapshot: current() });
+    if (isMdbaseError(error, "outcome_unknown")) return Object.freeze({ outcome: "unknown" as const, snapshot: current(), ...(error.mutationId ? { mutationId: error.mutationId } : {}) });
     throw error;
   }
 }

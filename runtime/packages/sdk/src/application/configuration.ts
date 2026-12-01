@@ -1,8 +1,8 @@
 import type { MdbaseClient } from "../client.js";
-import type { Session } from "../session.js";
+import { type Session, withMutation } from "../session.js";
 import type { Op } from "../wire.js";
 import type { Receipt } from "../plain.js";
-import { MdbaseError, isMdbaseError, mdbaseError } from "../errors.js";
+import { type MdbaseErrorContext, MdbaseError, isMdbaseError, mdbaseError } from "../errors.js";
 import { decode, modelResourcePlan } from "../app-host/collection-setup-journal.js";
 import type { ModelResourceSetupJournal, ModelSetupIntent } from "../app-host/collection-setup-types.js";
 import { catalogFingerprint, localCommitSignal, statusStamp } from "../app-host/collection-readiness.js";
@@ -31,6 +31,7 @@ export type ApplicationConfigurationResources = AppResourceSetupPort;
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const hash = /^sha256:[0-9a-f]{64}$/;
 const failure = (reason: string) => mdbaseError("unavailable", "application configuration unavailable", `configuration_${reason}`);
+type SetupOptions = MdbaseApplicationRequestOptions & { readonly intent?: MdbaseErrorContext };
 interface SetupRequest {
   readonly decisions?: AppResourceDecisions;
   /** The reviewed plan digest; a different assessment refuses `setup_changed`. */
@@ -266,11 +267,12 @@ export function createApplicationConfiguration(source: ApplicationConfigurationI
   }
   /** Settle the retained journal before any new work: confirm an earlier
    * operation, or record a finally rejected one (which applied nothing). */
-  async function recover(signal: AbortSignal, session: Session) {
+  async function recover(signal: AbortSignal, session: Session, context?: MdbaseErrorContext) {
     let original = await input.journal.load(readSignal);
     check(signal, session);
     if (!original) return { journaled: false, previous: null };
     original = decode(original, input.scope);
+    if (context) context.mutationId = original.mutationId;
     if (original.version === 1 || original.phase === "prepared") throw failure("recovery_required");
     if (original.phase === "attempted" && (original.version === 3 || original.version === 4) && input.journal.recordResourceRejected) {
       const receipt = await input.client.awaitReceipt(original.mutationId, { timeoutMs: 120000, signal: readSignal });
@@ -298,7 +300,7 @@ export function createApplicationConfiguration(source: ApplicationConfigurationI
     assessed = await reviewed(resources!.assess(manifest, readSignal, next), next);
     return { assessed, manifest, newer };
   }
-  async function perform(explicit: boolean, signal: AbortSignal, request: SetupRequest = {}) {
+  async function perform(explicit: boolean, signal: AbortSignal, request: SetupRequest = {}, context?: MdbaseErrorContext) {
     check(signal);
     const session = await input.client.readyForRead(readSignal);
     check(signal, session);
@@ -308,7 +310,7 @@ export function createApplicationConfiguration(source: ApplicationConfigurationI
       stops.push(input.client.onStatus(status => { if (localCommitSignal(status)) lastStamp = null; invalidate(); }), input.client.onLink(invalidate));
     }
     dirty = false;
-    const { journaled, previous } = await recover(signal, session);
+    const { journaled, previous } = await recover(signal, session, context);
     if (!resources) throw failure("unsupported");
     // Taken before assessing: a change after it shows as a different catalog.
     let catalog: string | null = null;
@@ -347,6 +349,7 @@ export function createApplicationConfiguration(source: ApplicationConfigurationI
       intent = decode(intent, input.scope);
       if ((intent.version !== 3 && intent.version !== 4) || intent.phase !== "prepared"
         || JSON.stringify(intent.plan) !== JSON.stringify(plan)) throw failure("recovery_required");
+      if (context) context.mutationId = intent.mutationId;
       const attempted = decode(await input.journal.recordResourceAttempt(intent.mutationId, readSignal), input.scope);
       check(signal, session);
       if ((attempted.version !== 3 && attempted.version !== 4) || attempted.mutationId !== intent.mutationId || attempted.phase !== "attempted"
@@ -403,12 +406,12 @@ export function createApplicationConfiguration(source: ApplicationConfigurationI
     void work.finally(() => { if (pending === work) pending = null; }).catch(() => {});
     return work;
   }
-  async function planning(options: MdbaseSetupPlanOptions): Promise<MdbaseSetupPlan> {
+  async function planning(options: MdbaseSetupPlanOptions & SetupOptions): Promise<MdbaseSetupPlan> {
     const records = setupRecords(options.records), decisions = resourceDecisions(options.adopt === undefined ? {} : { adopt: options.adopt });
     const signal = AbortSignal.any([readSignal, ...(options.signal ? [options.signal] : [])]);
     const session = await input.client.readyForRead(readSignal);
     check(signal, session);
-    await recover(signal, session);
+    await recover(signal, session, options.intent);
     if (!resources) throw failure("unsupported");
     const { assessed, newer } = await effective(decisions, true);
     check(signal, session);
@@ -427,7 +430,7 @@ export function createApplicationConfiguration(source: ApplicationConfigurationI
     plans.set(result, Object.freeze({ decisions, records: records.filter(r => occupied.some(o => o.path === r.path && o.free)) }));
     return result;
   }
-  function run(explicit: boolean, options: MdbaseApplicationRequestOptions = {}, request?: SetupRequest, unasked = false): Promise<MdbaseApplicationFacetSnapshot> {
+  function run(explicit: boolean, options: SetupOptions = {}, request?: SetupRequest, unasked = false): Promise<MdbaseApplicationFacetSnapshot> {
     try { check(options.signal); } catch (error) { return Promise.reject(error); }
     // A background re-assessment is not the caller's conflict: wait for it.
     if (pending && pending === background) {
@@ -436,7 +439,8 @@ export function createApplicationConfiguration(source: ApplicationConfigurationI
     }
     if (pending) return Promise.reject(failure("busy"));
     const signal = AbortSignal.any([readSignal, ...(options.signal ? [options.signal] : [])]);
-    const work = Promise.resolve().then(() => perform(explicit, signal, request)).catch(error => {
+    const intent = options.intent ?? {};
+    const work = Promise.resolve().then(() => perform(explicit, signal, request, intent)).catch(error => {
       const fenced = readSignal.aborted || signal.aborted;
       // A change during the assessment re-assesses; a background re-assessment
       // (nobody asked) that failed retries a few times. Only a settled failure is a problem.
@@ -448,6 +452,8 @@ export function createApplicationConfiguration(source: ApplicationConfigurationI
       if (retry && busy(error)) { dirty = true; failures = Math.min(failures + 1, 4); }
       if (!fenced && !timedOut && !dirty && unasked && failures < 5 && !closed && input.isCurrent() === true) { failures++; dirty = true; retry = true; }
       publish(retry ? snapshot(null, true) : snapshot(fenced ? "configuration_fenced" : timedOut ? "configuration_busy_timeout" : "configuration_unavailable"));
+      if (intent.mutationId && isMdbaseError(error, "outcome_unknown") && !error.mutationId)
+        throw withMutation(error, "setup", intent);
       throw error;
     });
     pending = work;
