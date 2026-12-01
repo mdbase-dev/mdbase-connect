@@ -3071,6 +3071,7 @@ AppSaveState@app-host/status.ts
 
 AppServerProblem@app-host/cp-problem.ts
   readonly code: string | null
+  readonly details?: Readonly<{ limit: number; used: number; plan: string | null; }> | undefined
   readonly reason: string | null
   readonly retryAfterMs: number | null
   readonly status: number
@@ -4439,7 +4440,7 @@ MdbaseAccessRequestOptions@application/file-access.ts
   readonly signal?: AbortSignal | undefined
 
 MdbaseAccessResult@application/file-access.ts
-  = { readonly status: 'granted'; readonly actions: readonly FileAction[]; } | { readonly status: 'declined'; } | { readonly status: 'cancelled'; readonly reason: FileAccessCancellationReason; } | { readonly status: 'outcome_unknown'; readonly requestId: string | null; } | { readonly status: 'unavailable'; readonly reason: 'private_relay'; }
+  = { readonly status: 'granted'; readonly actions: readonly FileAction[]; } | { readonly status: 'declined'; } | { readonly status: 'cancelled'; readonly reason: FileAccessCancellationReason; } | { readonly status: 'outcome_unknown'; readonly requestId: string | null; } | { readonly status: 'unavailable'; readonly reason: 'private_relay' | 'until_connected'; }
 
 MdbaseAppGrants@app-grant/client.ts
   authorize: (o: MdbaseAuthorizeOptions) => Promise<{ collectionId: string; }>
@@ -5123,7 +5124,7 @@ MutationSource@wire.ts
   = 'api' | 'external'
 
 NON_PROBLEM_CODES@describe-error.ts
-  : readonly ['application_registration_id_superseded', 'application_closing', 'cancelled', 'aborted', 'private_relay']
+  : readonly ['application_registration_id_superseded', 'application_closing', 'cancelled', 'aborted', 'private_relay', 'until_connected']
 
 NextBridge@transport/next-relay.ts
   openPipe: (collection: string, target: NextRouteTarget, options?: { signal?: AbortSignal; }) => Promise<AuthenticatedRelayByteDuplex>
