@@ -81,8 +81,11 @@ use digest::{DigestIndex, state_digest_within};
 use install::{ChunkError, chunk_queue};
 pub(crate) use install_chunk::ChunkRows;
 
-/// Target plaintext per records chunk.
-pub(super) const TARGET_CHUNK: u64 = 512 << 10;
+/// Target plaintext per records chunk. Every chunk is one object write, and the
+/// log service takes those one at a time: at 512 KiB a 300 MiB folder was 1,024
+/// of them. Markdown seals to about a third of its size, so a chunk of this
+/// target still travels inline (under 1 MiB).
+pub(super) const TARGET_CHUNK: u64 = 2 << 20;
 /// Snapshot chunks fetched in parallel during an install. Matches the browser
 /// log pump's `MAX_CONCURRENT` so one pump turn fetches a wave of chunks and
 /// stages them in manifest order inside one deferred-durability window.

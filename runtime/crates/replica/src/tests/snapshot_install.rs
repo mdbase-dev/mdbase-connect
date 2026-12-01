@@ -71,7 +71,7 @@ fn submit(a: &mut Node, ops: Vec<Op>) {
 
 /// A multi-chunk collection with a resource catalog (so `Resources` must decode
 /// before `Records` for `record_meta` to match) and enough record bytes to
-/// split into multiple 512 KiB buckets (> 2 waves of `CHUNKS_IN_FLIGHT`).
+/// split into multiple 2 MiB buckets (> 2 waves of `CHUNKS_IN_FLIGHT`).
 fn multi_wave_snapshot(svc: &FakeLogService) -> Node {
     let mut a = node(svc, 1, MemStore::new());
     settle(&mut [&mut a]);
@@ -97,7 +97,7 @@ fn multi_wave_snapshot(svc: &FakeLogService) -> Node {
     );
     settle(&mut [&mut a]);
     let pad = "x".repeat(48 * 1024);
-    for batch in 0..7u8 {
+    for batch in 0..25u8 {
         let mut ops = Vec::new();
         for j in 0..10u8 {
             let n = batch * 10 + j + 1;
@@ -412,7 +412,7 @@ fn out_of_order_chunk_replies_stage_in_manifest_order_with_one_window_per_wave()
     // proving `Resources` and `Index` were staged before `Records`.
     let a_recs = a.r.confirmed_records().unwrap();
     let c_recs = c.r.confirmed_records().unwrap();
-    assert_eq!(c_recs.len(), 70);
+    assert_eq!(c_recs.len(), 250);
     assert_eq!(c_recs, a_recs);
 }
 
@@ -496,7 +496,7 @@ fn missing_chunk_mid_wave_cancels_siblings_and_falls_back_cleanly() {
     let mut a = multi_wave_snapshot(&svc);
     let older = a.r.head().seq;
     let before_objs: Vec<B32> = svc.objects(&COL).into_iter().map(|(h, _)| h).collect();
-    a.create(99, "tasks/extra.md", "---\nstatus: extra\n---\nextra\n");
+    a.create(251, "tasks/extra.md", "---\nstatus: extra\n---\nextra\n");
     settle(&mut [&mut a]);
     a.r.build_snapshot_now().unwrap();
     settle(&mut [&mut a]);

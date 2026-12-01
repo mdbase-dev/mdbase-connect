@@ -3653,6 +3653,70 @@ fn adopt_seals_the_folder_as_generation_zero_with_its_record_ids() {
     assert_eq!(r.path, "notes/2.md", "the second device has the adopted ID");
 }
 
+/// Turning sync on uploads the folder as generation-0 objects, three per record
+/// bucket, and the log service takes object writes one at a time. 8 MiB of notes
+/// is four buckets (19 objects), not sixteen (55).
+#[test]
+fn adopt_uploads_an_8_mib_folder_in_few_objects() {
+    use crate::log::{LogClient, LogPort, LogRequest};
+    use crate::replica::adopt::{AdoptRecords, AdoptSource, AdoptStatus};
+    struct Folder(Rc<RefCell<Disk>>, Vec<(Uuid, String)>);
+    impl AdoptSource for Folder {
+        fn records(&mut self) -> Result<AdoptRecords, String> {
+            Ok(AdoptRecords {
+                records: self.1.clone(),
+                resources: vec![],
+                settings: None,
+            })
+        }
+        fn read(&mut self, path: &str) -> Result<Option<String>, String> {
+            Ok(self.0.borrow().files.get(path).cloned())
+        }
+    }
+    let svc = FakeLogService::new();
+    let mut a = node(&svc, 1);
+    // 256 notes of 32 KiB: 8 MiB of documents.
+    let body = "lorem ipsum dolor sit amet ".repeat(32 * 1024 / 27);
+    let mut records = Vec::new();
+    for n in 0..256u32 {
+        let digest = mdbn_wire::hash::sha256(&n.to_be_bytes());
+        let id = B16(digest.0[..16].try_into().unwrap());
+        let path = format!("notes/{n}.md");
+        a.disk
+            .borrow_mut()
+            .files
+            .insert(path.clone(), format!("{n}\n{body}"));
+        records.push((id, path));
+    }
+    a.r.begin_adopt(Box::new(Folder(a.disk.clone(), records)));
+    let mut uploads = 0;
+    for _ in 0..200 {
+        if a.r.adopt_status() == Some(AdoptStatus::Done) {
+            break;
+        }
+        for push in a.log.poll_pushes() {
+            a.r.on_log_push(push);
+        }
+        let calls = a.r.take_log_calls();
+        uploads += calls
+            .iter()
+            .filter(|c| matches!(c.request, LogRequest::PutObject { .. }))
+            .count();
+        for call in calls {
+            let reply = a.log.call(call.request);
+            a.r.on_log_reply(call.id, reply);
+        }
+        a.r.tick();
+    }
+    assert_eq!(a.r.adopt_status(), Some(AdoptStatus::Done));
+    settle(&mut [&mut a]);
+    assert_eq!(a.r.store().record_count().unwrap(), 256);
+    assert!(
+        uploads <= 24,
+        "8 MiB of notes took {uploads} object uploads"
+    );
+}
+
 /// The takeover's record-ID map names a file's ID at its
 /// first local ingest; an ID another record already holds is never reused.
 #[test]
