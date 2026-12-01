@@ -137,8 +137,7 @@ impl<S: Store> Replica<S> {
             if let Some(e) = view.error() {
                 return Err(super::submit::store_err(e));
             }
-            super::check_paths(result)
-                .map_err(|r| ApiError::from(super::submit::rejection_problem(&r)))?
+            result.map_err(|r| ApiError::from(super::submit::rejection_problem(&r)))?
         };
         super::attachment_upload::entry_plain(m.clone(), &planned, None)?;
         let mut touches = crate::plan::runtime_mutation_keys(&m);

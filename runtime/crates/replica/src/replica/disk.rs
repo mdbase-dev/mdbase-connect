@@ -1506,7 +1506,6 @@ impl<S: Store> Replica<S> {
             }
             r
         };
-        let planned = super::check_paths(planned);
         let planned = match planned {
             Ok(p) => p,
             Err(rej) => {

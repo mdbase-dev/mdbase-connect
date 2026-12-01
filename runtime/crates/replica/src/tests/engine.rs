@@ -1367,8 +1367,11 @@ fn unsafe_paths_rejected_and_void() {
 
     let svc = FakeLogService::new();
     let mut a = node(&svc, 1, MemStore::new());
+    // The path policy is the planner's: the test planner does not have it.
+    a.r.planner = Box::new(crate::plan::CorePlanner);
     settle(&mut [&mut a]);
-    let r = a.create(1, ".obsidian/plugins/x/main.md", "evil");
+    // A record path the portable policy refuses: a reserved device name.
+    let r = a.create(1, "notes/aux.md", "evil");
     assert_eq!(r.state, ReceiptState::Rejected);
     assert_eq!(
         r.problem.as_ref().and_then(|p| p.reason.as_deref()),
