@@ -2031,6 +2031,10 @@ msgstr "이 버전을 불러오지 못했습니다. {0}"
 msgid "Couldn’t open “{path}”. {0}"
 msgstr "“{path}”을(를) 열지 못했습니다. {0}"
 
+#: src/AttachmentUpload.tsx
+msgid "Couldn’t open the file picker."
+msgstr "파일 선택 창을 열 수 없습니다."
+
 #: src/EmbedPdfViewer.tsx
 #: src/FileViewer.tsx
 msgid "Couldn’t preview {filename}"
@@ -6681,6 +6685,7 @@ msgstr "{0} 업로드 중…"
 msgid "Uploading {name} took too long. Try again."
 msgstr "{name} 업로드 시간이 초과되었습니다. 다시 시도하세요."
 
+#: src/AttachmentUpload.tsx
 #: src/NoteList.tsx
 msgid "Uploading files…"
 msgstr "파일 업로드 중…"

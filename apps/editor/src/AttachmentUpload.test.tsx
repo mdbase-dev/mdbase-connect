@@ -190,4 +190,20 @@ describe("shared attachment pipeline", () => {
     expect(inventory.getSnapshot().files.map((file) => file.path)).toEqual(["Attachments/page.html", "Resources/page.html"]);
     expect(setNotice).toHaveBeenLastCalledWith("Uploaded “page.html”.", "success");
   });
+
+  it("reports an interrupted collection upload and drains without starting the remaining files", async () => {
+    const { result, gateway, scope, setNotice, inventory } = harness();
+    const original = gateway.uploadFile.bind(gateway);
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const upload = vi.spyOn(gateway, "uploadFile").mockImplementation(async (...args) => { await pending; return original(...args); });
+    let transfer!: Promise<void>;
+    act(() => { transfer = result.current.uploadFiles([new File(["a"], "a.txt"), new File(["b"], "b.txt")]); });
+    scope.freeze();
+    await act(async () => { release(); await transfer; await scope.drain(); });
+    expect(upload).toHaveBeenCalledTimes(1);
+    expect(result.current.upload).toBeUndefined();
+    expect(inventory.getSnapshot().files).toEqual([]);
+    expect(setNotice).toHaveBeenLastCalledWith("The collection changed before this operation completed.");
+  });
 });

@@ -798,6 +798,20 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
     expect((await f.client.awaitReceipt(thirdWrite.mutationId)).mutation).toBe(thirdWrite.mutationId);
   });
 
+  it("handles an abort before the first upload race observes it", async () => {
+    const f = await fixture();
+    const controller = new AbortController();
+    const failure = new Error("Upload setup failed");
+    vi.spyOn(f.client.files, "upload").mockImplementationOnce(() => {
+      controller.abort();
+      throw failure;
+    });
+
+    await expect(f.gateway.uploadFile("attachments/aborted.txt", new Blob(["x"]), { signal: controller.signal })).rejects.toBe(failure);
+    // Give Vitest a turn to report an unhandled rejection from the abort promise.
+    await new Promise<void>(resolve => setImmediate(resolve));
+  });
+
   it("maps native preflight rewrites and broken links", async () => {
     const f = await fixture({}, (replica) => {
       replica.seed({ path: "notes/target.md", body: "Target\n" });

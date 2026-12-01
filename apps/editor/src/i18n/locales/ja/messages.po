@@ -2031,6 +2031,10 @@ msgstr "このバージョンを読み込めませんでした。{0}"
 msgid "Couldn’t open “{path}”. {0}"
 msgstr "「{path}」を開けませんでした。{0}"
 
+#: src/AttachmentUpload.tsx
+msgid "Couldn’t open the file picker."
+msgstr "ファイル選択画面を開けませんでした。"
+
 #: src/EmbedPdfViewer.tsx
 #: src/FileViewer.tsx
 msgid "Couldn’t preview {filename}"
@@ -6681,6 +6685,7 @@ msgstr "{0}をアップロード中…"
 msgid "Uploading {name} took too long. Try again."
 msgstr "{name}のアップロードがタイムアウトしました。再試行してください。"
 
+#: src/AttachmentUpload.tsx
 #: src/NoteList.tsx
 msgid "Uploading files…"
 msgstr "ファイルをアップロード中…"

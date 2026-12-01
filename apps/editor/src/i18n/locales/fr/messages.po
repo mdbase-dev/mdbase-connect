@@ -2031,6 +2031,10 @@ msgstr "Impossible de charger cette version. {0}"
 msgid "Couldn’t open “{path}”. {0}"
 msgstr "Impossible d’ouvrir « {path} ». {0}"
 
+#: src/AttachmentUpload.tsx
+msgid "Couldn’t open the file picker."
+msgstr "Impossible d’ouvrir le sélecteur de fichiers."
+
 #: src/EmbedPdfViewer.tsx
 #: src/FileViewer.tsx
 msgid "Couldn’t preview {filename}"
@@ -6681,6 +6685,7 @@ msgstr "Envoi de {0}…"
 msgid "Uploading {name} took too long. Try again."
 msgstr "L’envoi de {name} a pris trop de temps. Réessayez."
 
+#: src/AttachmentUpload.tsx
 #: src/NoteList.tsx
 msgid "Uploading files…"
 msgstr "Importation des fichiers…"
