@@ -495,6 +495,7 @@ export class NativeEditorGateway implements CollectionGateway {
     const mutationId = uuidv7();
     let rejectAbort!: (error: MdbaseError) => void;
     const aborted = new Promise<never>((_resolve, reject) => { rejectAbort = reject; });
+    void aborted.catch(() => {});
     const onAbort = () => rejectAbort(new MdbaseError({
       code: "outcome_unknown", recovery: "resolve_outcome", message: t`The file upload outcome is unknown.`
     }, { mutationId, cause: current.reason }));
