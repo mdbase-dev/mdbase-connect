@@ -19,6 +19,8 @@ A versioned checkpoint contains the original revision, body and frontmatter need
 
 ## Adoption and verification
 
-Reader adopts this contract in its source-note editor, annotation editor and extension source-note editor. Import existing unsaved drafts before removing their old storage entries. Each adoption replaces its persistence and reload decisions with the session's snapshot and explicit choice. Writer, Journal and TaskNotes follow separately. Editor adoption depends on the decision to use SDK record sessions.
+Reader adopts this contract in its source-note editor, annotation editor and extension source-note editor. Import existing unsaved drafts before removing their old storage entries. The extension keeps its checkpoints in browser-session storage. Each adoption replaces its persistence and reload decisions with the session's snapshot and explicit choice.
+
+After Reader, track Editor's adoption in a separate issue. Editor keeps its local record session until the SDK checkpoint is available. Remove its unreachable recovery state machine and migrate editing to the SDK session. Writer, Journal and TaskNotes follow in separate changes.
 
 Exercise reload after typing and page hide, remote changes during a draft, field unsets, save acknowledgement with newer typing, uncertain and pending receipts, competing windows, storage failure and isolation across accounts and collections. In the Reader #455 regression, reopening must preserve the original base and make zero writes until the person chooses.
