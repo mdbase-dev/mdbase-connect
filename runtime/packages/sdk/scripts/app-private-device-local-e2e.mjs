@@ -435,7 +435,8 @@ async function runStack() {
   section("the app (Chromium, the SDK's local application build, real app-runtime WASM)");
   const appPort = await availableTcpPort(), appOrigin = `http://127.0.0.1:${appPort}`;
   const manifest = { manifest_version: 1, id: "dev.mdbase.e2e.private-device", name: "Private device e2e", homepage: appOrigin, redirect_uris: [`${appOrigin}/callback`],
-    requirements: { access: "full_collection", contracts: [], capabilities: { contract_version: 2, required: ["collection.read", "records.create", "records.edit"], optional: ["offline.replica"] } } };
+    requirements: { access: "full_collection", contracts: [], capabilities: { contract_version: 2, required: ["collection.read", "records.create", "records.edit"], optional: ["offline.replica"] },
+      ...(editor ? { files: { required: ["list", "read", "add"], optional: [], scope: { kind: "collection" } } } : {}) } };
   const declaration = { id: "private-device-e2e", name: "Private device e2e", origin: appOrigin, environment: "local", manifest };
   const appDirectory = join(run, "app"); mkdirSync(appDirectory);
   writeFileSync(join(appDirectory, "page.mjs"), PAGE.replace("SDK_INDEX", JSON.stringify(join(sdkLocal, "dist/index.js"))));
