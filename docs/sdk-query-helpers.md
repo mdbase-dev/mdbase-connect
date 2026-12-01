@@ -1,5 +1,7 @@
 # Client query helpers
 
+> **Historical.** This page describes the retired Connect client. For the current SDK, see [reading and querying records](sdk-reading.md).
+
 These helpers use existing operations. Query/link helpers and readMany's legacy
 path require no authority upgrade; revision-bearing readMany uses an explicitly
 advertised extension of `read`. Collection semantics and authorization remain
