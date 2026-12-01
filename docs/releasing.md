@@ -19,13 +19,17 @@ version-preparation step and source manifests are never bumped by hand.
 
 ## Local package verification
 
+The dependency audit runs daily and on main. Pull requests and merge groups
+check the candidate lockfile against the latest main advisory dataset. High
+and critical advisories block when their publication is more than seven days
+old. Use `pnpm audit:dependencies` for an on-demand registry check.
+
 From the repository root:
 
 ```bash
 pnpm install --frozen-lockfile
 pnpm version:check
 pnpm check:release-readiness
-pnpm audit:dependencies
 pnpm check:changelog
 pnpm check:generated
 pnpm check:architecture
