@@ -78,3 +78,16 @@ test("system runner only accepts a separator at the command boundary", async () 
     [resolve(repoRoot, "test/system/run.mjs"), "--list", "--"]
   ), error => error.code === 2 && error.stderr.includes("Unknown option: --"));
 });
+
+test("the Linux package fixtures resolve from pinned bases and dated or GA archives", async () => {
+  const dockerfile = await readFile(resolve(repoRoot, "apps/desktop/test/linux-packages/Dockerfile"), "utf8");
+  const bases = [...dockerfile.matchAll(/^FROM (\S+) AS (\w+)$/gm)];
+  assert.deepEqual(bases.map(match => match[2]), ["node", "builder", "deb", "rpm"]);
+  for (const [, image] of bases.filter(match => match[2] !== "builder")) {
+    assert.match(image, /@sha256:[0-9a-f]{64}$/);
+  }
+  assert.match(dockerfile, /snapshot\.debian\.org\/archive\/debian\/\d{8}T\d{6}Z/);
+  assert.match(dockerfile, /snapshot\.ubuntu\.com\/ubuntu\/\d{8}T\d{6}Z/);
+  assert.match(dockerfile, /\/fedora\/linux\/releases\/44\/Everything\/\$basearch\/os\//);
+  assert.doesNotMatch(dockerfile, /archive\.ubuntu\.com|deb\.debian\.org|^metalink=/m);
+});
