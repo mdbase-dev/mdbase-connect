@@ -8,7 +8,7 @@ import { decodeCbor, uuidBytes, type Decoded } from "./policy-wire.js";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { DatabasePool, DatabaseQueryable } from "../../database-types.js";
-import { apiError } from "../../platform/http-errors.js";
+import { apiError, RateLimitError } from "../../platform/http-errors.js";
 import { bearerToken } from "../../platform/request-authentication.js";
 import { safeEqual } from "../../security.js";
 import { LOG_TOKEN_LIFETIME_MS, type LogServiceClient } from "./log-service-client.js";
@@ -75,8 +75,6 @@ export function serviceKind(request: FastifyRequest, tokens: { hosted?: string; 
 const PUBLIC_REQUESTS_PER_MINUTE = 600;
 const SERVICE_REQUESTS_PER_MINUTE = 12_000;
 const SERVICE_BUCKET = "service:";
-const DEVICE_READ_BUCKET = "service-device:";
-const DEVICE_READ_ROUTE = "/internal/v1/next/collections/:id/service-devices/:kind";
 // A cold open reads and rechecks the record. Allow bursts of opens and policy wakes.
 const DEVICE_READS_PER_MINUTE = 60;
 const collectionId = z.uuid();
@@ -87,16 +85,9 @@ export function globalRateLimitKeying(tokens: { hosted?: string; escrow?: string
     keyGenerator(request: FastifyRequest): string {
       const kind = tokens && request.url.startsWith("/internal/") && request.routeOptions.config?.rateLimit === undefined
         ? serviceKind(request, tokens) : null;
-      if (!kind) return normalizeIP(request.ip);
-      if (request.routeOptions.url === DEVICE_READ_ROUTE) {
-        const { id } = request.params as { id: string };
-        if (!collectionId.safeParse(id).success) return normalizeIP(request.ip);
-        return DEVICE_READ_BUCKET + kind + ":" + id.toLowerCase();
-      }
-      return SERVICE_BUCKET + kind;
+      return kind ? SERVICE_BUCKET + kind : normalizeIP(request.ip);
     },
     max: (_request: FastifyRequest, key: string): number =>
-      key.startsWith(DEVICE_READ_BUCKET) ? DEVICE_READS_PER_MINUTE :
       key.startsWith(SERVICE_BUCKET) ? SERVICE_REQUESTS_PER_MINUTE : PUBLIC_REQUESTS_PER_MINUTE
   };
 }
@@ -198,11 +189,32 @@ export function registerNextHostedRoutes(
 
   // A deployment reads only its own kind's record, and only while the collection is
   // standard: a collection that left sync, or never was cloud copy, has no service device.
-  app.get(DEVICE_READ_ROUTE, async (request, reply) => {
+  const deviceReadLimit = app.createRateLimit({
+    max: DEVICE_READS_PER_MINUTE,
+    timeWindow: "1 minute",
+    keyGenerator(request) {
+      const caller = callerKind(request);
+      const { id } = request.params as { id: string };
+      return caller && collectionId.safeParse(id).success ? caller + ":" + id.toLowerCase() : "";
+    },
+    allowList: [""], // Unauthenticated or invalid requests only use the ordinary global limiter.
+  });
+  app.get("/internal/v1/next/collections/:id/service-devices/:kind", {
+    // Fastify appends the global limiter to onRequest. A local refusal stops here;
+    // each admitted lookup also consumes its service's shared one-minute budget.
+    async onRequest(request, reply) {
+      const limit = await deviceReadLimit(request);
+      if (!limit.isAllowed && limit.isExceeded) {
+        reply.headers({ "retry-after": limit.ttlInSeconds, "x-ratelimit-limit": limit.max,
+          "x-ratelimit-remaining": 0, "x-ratelimit-reset": limit.ttlInSeconds });
+        throw new RateLimitError(limit.ttlInSeconds * 1000);
+      }
+    }
+  }, async (request, reply) => {
     reply.header("cache-control", "no-store");
     const caller = callerKind(request);
     if (!caller) return reply.code(401).send(apiError("invalid_internal_token", "Internal token required."));
-    const { id, kind } = z.object({ id: z.uuid(), kind: z.enum(["hosted", "escrow"]) }).parse(request.params);
+    const { id, kind } = z.object({ id: collectionId, kind: z.enum(["hosted", "escrow"]) }).parse(request.params);
     if (kind !== caller) return reply.code(403).send(apiError("wrong_service_kind", "This token reads only its own kind of service device."));
     try {
       const wire = await withCurrentRecord(options.db, id, { kind }, async (record, client) => {
