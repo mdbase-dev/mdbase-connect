@@ -1,3 +1,4 @@
+import { isMdbaseError } from "@mdbase-dev/sdk";
 import { t } from "@lingui/core/macro";
 import { MdbaseConnectError, type CollectionTypeDescriptor, type ConnectOutcome, type JsonObject } from "./connect-types";
 import { MdbaseRecordSession } from "./record-session";
@@ -142,6 +143,12 @@ async function outcome(operation: () => Promise<NoteDocument>): Promise<ConnectO
     return connectSuccess(await operation());
   } catch (error) {
     if (error instanceof MdbaseConnectError) return connectFailure(error.problem);
+    if (isMdbaseError(error, "not_found")) return connectFailure(connectProblem("file_not_found", gatewayError(error)));
+    if (isMdbaseError(error, "outcome_unknown") && error.mutationId) {
+      return connectFailure(connectProblem("operation_outcome_unknown", gatewayError(error), {
+        operationOutcome: "unknown", details: { request_id: error.mutationId }
+      }));
+    }
     if (error instanceof Error) return connectFailure(connectProblem("operation_failed", gatewayError(error)));
     throw error;
   }
