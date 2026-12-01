@@ -89,6 +89,22 @@ describe("write ledger", () => {
     expect(await store.list()).toEqual([]);
   });
 
+  it("turns a write reported as never captured pending again once the replica holds it", async () => {
+    // Another tab stored its intent and its submit is still on the way.
+    const replica = new MemoryReplica({ confirmDelayMs: null }), store = memoryWriteLedgerStore();
+    const id = "0192f3a4-6000-7abc-8def-0123456789ab";
+    await store.put({ mutationId: id, records: [], createdAt: Date.now(), state: "pending" });
+    const watching = await open(replica, store);
+    await until(() => watching.ledger.getSnapshot().rejected.length === 1);
+    const writing = await open(replica, memoryWriteLedgerStore());
+    await writing.create({ path: "notes/late.md", body: "z" }, { mutationId: id });
+    await until(() => watching.ledger.getSnapshot().pending.some((e) => e.mutationId === id));
+    expect(watching.ledger.getSnapshot().rejected).toEqual([]);
+    replica.confirmAll();
+    await until(() => watching.ledger.getSnapshot().saveState === "saved");
+    expect(await store.list()).toEqual([]);
+  });
+
   it("shows a write another tab of the session made as unsaved until it confirms", async () => {
     const replica = new MemoryReplica({ confirmDelayMs: null });
     const watching = await open(replica, memoryWriteLedgerStore()), writing = await open(replica, memoryWriteLedgerStore());

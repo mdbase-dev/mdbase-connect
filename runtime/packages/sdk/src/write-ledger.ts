@@ -69,6 +69,14 @@ const targets = (ops: readonly object[]): Uuid[] => [...new Set(ops.flatMap((op)
   const o = op as { id?: unknown; record?: unknown }, id = o.id ?? o.record;
   return typeof id === "string" ? [id] : [];
 }))];
+/** A write whose intent an earlier session stored and the replica never captured.
+ * Spike: it borrows `unavailable` and is recognised by its message, because a new
+ * reason is a public word that needs copy (describe-error.ts) and a decision. */
+const NOT_CAPTURED: Problem = {
+  code: "unavailable", recovery: "retry",
+  message: "This change was not saved: the app stopped before the device stored it.",
+};
+const notCaptured = (e: WriteLedgerEntry | undefined): boolean => e?.state === "rejected" && e.problem?.message === NOT_CAPTURED.message;
 const entry = (mutationId: Uuid, records: readonly Uuid[], state: WriteLedgerEntry["state"], problem?: Problem, createdAt = Date.now()): WriteLedgerEntry =>
   problem ? { mutationId, records, createdAt, state, problem } : { mutationId, records, createdAt, state };
 
@@ -134,7 +142,9 @@ export class WriteLedger implements WriteLedgerView {
   observe(r: Receipt): void {
     const e = this.entries.get(r.mutation), records = e?.records ?? (r.records ?? []).map((v) => v.id);
     if (r.state === "confirmed") { if (e) void this.drop(r.mutation); }
-    else if (r.state === "pending") { if (!e) void this.set(entry(r.mutation, records, "pending")); }
+    // A write reported as never captured that the replica holds after all (another
+    // tab's submit was still on its way) is pending again.
+    else if (r.state === "pending") { if (!e || notCaptured(e)) void this.set(entry(r.mutation, records, "pending", undefined, e?.createdAt)); }
     else if (e?.state !== "rejected")
       void this.set(entry(r.mutation, records, "rejected", r.problem ?? (r.state === "unknown"
         ? { code: "outcome_unknown", recovery: "resolve_outcome", message: "mutation unknown" }
@@ -154,7 +164,7 @@ export class WriteLedger implements WriteLedgerView {
       this.changed();
       // Stored-pending entries the replica no longer lists settled while closed.
       const live = new Set(pending?.map((p) => p.receipt.mutation));
-      if (pending) await Promise.all(stored.filter((e) => e.state === "pending" && !live.has(e.mutationId)).map((e) => this.settle(e.mutationId)));
+      if (pending) await Promise.all(stored.filter((e) => e.state === "pending" && !live.has(e.mutationId)).map((e) => this.settle(e.mutationId, true)));
     } finally {
       this.restored = true;
       this.changed();
@@ -174,17 +184,29 @@ export class WriteLedger implements WriteLedgerView {
   async adopt(): Promise<void> {
     const pending = await this.native.pendingWrites().catch(() => null);
     let added = false;
-    for (const p of pending ?? [])
-      if (!this.entries.has(p.receipt.mutation)) { this.entries.set(p.receipt.mutation, entry(p.receipt.mutation, targets(p.ops), "pending")); added = true; }
+    for (const p of pending ?? []) {
+      const e = this.entries.get(p.receipt.mutation);
+      if (!e) { this.entries.set(p.receipt.mutation, entry(p.receipt.mutation, targets(p.ops), "pending")); added = true; }
+      else if (notCaptured(e)) void this.set(entry(e.mutationId, e.records, "pending", undefined, e.createdAt));
+    }
     if (added) this.changed();
   }
 
-  /** @internal A submit call failed: ask the replica whether it captured the write. */
-  async settle(id: Uuid): Promise<void> {
+  /** @internal A submit call failed, or (`stored`) an earlier session left the
+   * entry: ask the replica whether it captured the write. */
+  async settle(id: Uuid, stored = false): Promise<void> {
     try { this.observe(await this.native.receipt(id)); }
     catch (error) {
-      // The replica has no record of it: it never captured the write.
-      if (isMdbaseError(error, "not_found") && this.entries.get(id)?.state === "pending") await this.drop(id);
+      const e = this.entries.get(id);
+      if (!isMdbaseError(error, "not_found") || e?.state !== "pending") return;
+      // The replica has no record of it: it never captured the write. A submit of
+      // this session told its caller so. An entry an earlier session stored has no
+      // caller left (the page reloaded, or its runtime died between storing the
+      // intent and capturing the write), so it stays, refused, until the app
+      // acknowledges it. A confirmed receipt is only pruned after 180 days and
+      // 10,000 entries, so "no receipt" does not mean "confirmed long ago".
+      if (stored) await this.set(entry(id, e.records, "rejected", NOT_CAPTURED, e.createdAt));
+      else await this.drop(id);
     }
   }
 
