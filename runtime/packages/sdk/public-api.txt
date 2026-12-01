@@ -3980,6 +3980,9 @@ FenceReportEntry@wire.ts
   dirty: boolean
   path: string
 
+FileAccessCancellationReason@application/file-access.ts
+  = 'closed' | 'expired' | 'aborted'
+
 FileAction@files.ts
   = 'delete' | 'list' | 'read' | 'add' | 'replace' | 'move'
 
@@ -4428,7 +4431,7 @@ MdbaseAccessRequestOptions@application/file-access.ts
   readonly signal?: AbortSignal | undefined
 
 MdbaseAccessResult@application/file-access.ts
-  = { readonly status: 'granted'; readonly actions: readonly FileAction[]; } | { readonly status: 'declined'; } | { readonly status: 'cancelled'; readonly reason: 'closed' | 'aborted' | 'expired'; } | { readonly status: 'outcome_unknown'; readonly requestId: string | null; }
+  = { readonly status: 'granted'; readonly actions: readonly FileAction[]; } | { readonly status: 'declined'; } | { readonly status: 'cancelled'; readonly reason: FileAccessCancellationReason; } | { readonly status: 'outcome_unknown'; readonly requestId: string | null; }
 
 MdbaseAppGrants@app-grant/client.ts
   authorize: (o: MdbaseAuthorizeOptions) => Promise<{ collectionId: string; }>

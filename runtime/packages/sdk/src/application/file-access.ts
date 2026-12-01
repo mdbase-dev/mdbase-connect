@@ -11,13 +11,15 @@ export interface MdbaseAccessRequestOptions {
   /** Aborting closes the Connect window and resolves `cancelled`. */
   readonly signal?:AbortSignal;
 }
+type FileAccessCancellationReason = "closed" | "aborted" | "expired";
+
 /** `granted`: the open collection's connection may now use `actions` (every
  * file action it is allowed, reads included). `declined`: the person said no.
  * `cancelled`: a known stop. `outcome_unknown`: the receipt was unavailable. */
 export type MdbaseAccessResult=
   |{readonly status:"granted";readonly actions:readonly FileAction[]}
   |{readonly status:"declined"}
-  |{readonly status:"cancelled";readonly reason:"closed"|"aborted"|"expired"}
+  |{readonly status:"cancelled";readonly reason:FileAccessCancellationReason}
   |{readonly status:"outcome_unknown";readonly requestId:string|null};
 
 const ACTIONS:readonly FileAction[]=["list","read","add","replace","move","delete"];
@@ -68,7 +70,7 @@ interface FileAccessPort {
   native():AppWebSignInSnapshot;
   granted():MdbaseAccessResult;
 }
-const cancelled = (reason: "closed" | "aborted" | "expired"): MdbaseAccessResult => Object.freeze({status: "cancelled", reason});
+const cancelled = (reason: FileAccessCancellationReason): MdbaseAccessResult => Object.freeze({status: "cancelled", reason});
 const unknownOutcome = (requestId: string | null): MdbaseAccessResult => Object.freeze({status: "outcome_unknown", requestId});
 const DECLINED:MdbaseAccessResult=Object.freeze({status:"declined"});
 /** Wait up to 1.5 s, or until the person closes the window (true). */
