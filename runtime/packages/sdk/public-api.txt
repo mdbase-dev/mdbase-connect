@@ -4844,6 +4844,7 @@ MdbaseSetupRefusalCode@application/setup.ts
   = 'setup_forbidden' | 'setup_conflict' | 'setup_unresolved' | 'setup_records_forbidden' | 'installed_newer' | 'setup_downgrade'
 
 MdbaseSetupResult@application/front-door.ts
+  readonly mutationId?: string | undefined
   readonly outcome: 'unknown' | 'changed' | 'applied'
   readonly snapshot: MdbaseSnapshot
 

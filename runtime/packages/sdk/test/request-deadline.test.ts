@@ -3,6 +3,7 @@ import { connect, type Connector } from "../src/thin-client.js";
 import { memoryWriteLedgerStore } from "../src/write-ledger.js";
 import { MemoryReplica } from "../src/testing/index.js";
 import { clientFrame } from "../src/wire.js";
+import { uuid } from "../src/codec.js";
 import { uuidv7 } from "../src/values.js";
 
 afterEach(() => vi.useRealTimers());
@@ -71,6 +72,22 @@ describe("SDK request deadlines", () => {
       await vi.advanceTimersByTimeAsync(1);
       expect(rejected).toHaveBeenCalledWith(expect.objectContaining({ code: "unavailable", reason: "upload_stalled", mutationId }));
       expect(sent).not.toContain("commit_upload");
+    } finally { client.close(); }
+  });
+
+  it.each(["session", "client"] as const)("retains a direct %s request's original mutation ID", async layer => {
+    const { connector } = dropReply("receipt");
+    const client = await connect({ app, connector });
+    try {
+      vi.useFakeTimers();
+      const mutationId = uuidv7();
+      const params = new Map([[0, uuid.enc(mutationId)]]);
+      const request = layer === "session" ? client.currentSession().request("receipt", params) : client.call("receipt", params);
+      const result = expect(request).rejects.toMatchObject({ code: "outcome_unknown", mutationId });
+      await vi.advanceTimersByTimeAsync(0);
+      params.set(0, uuid.enc(uuidv7()));
+      await vi.advanceTimersByTimeAsync(30_000);
+      await result;
     } finally { client.close(); }
   });
 

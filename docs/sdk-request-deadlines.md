@@ -21,6 +21,10 @@ stays owned until the original reply and handoff finish. Terminal close can
 finish later when the Worker acknowledges shutdown. After an authorization
 handoff, its approval window follows the original consent flow.
 
+An uncertain setup apply returns `outcome: "unknown"` with `mutationId` once
+the setup journal has assigned it. Direct submit and receipt calls also retain
+the supplied wire mutation ID when their deadline expires.
+
 A request uses one budget through reconnection and retry. For a submit, the
 budget also covers persisting its intent. Expiry during persistence fences any
 later dispatch of that attempt. A receipt's

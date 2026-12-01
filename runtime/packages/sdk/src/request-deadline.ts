@@ -1,5 +1,6 @@
 import type { CborValue } from "./cbor.js";
-import { mdbaseError } from "./errors.js";
+import { uuidFromBytes } from "./codec.js";
+import { MdbaseError, mdbaseError, type MdbaseErrorContext } from "./errors.js";
 
 const bounded = new WeakSet<AbortSignal>();
 
@@ -17,11 +18,12 @@ export async function withRequestDeadline<T>(
   timeoutMs: number,
   caller: AbortSignal | undefined,
   operation: (signal: AbortSignal) => Promise<T>,
+  context?: MdbaseErrorContext,
 ): Promise<T> {
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 2_147_483_647) {
     throw mdbaseError("invalid_request", "Invalid request deadline.");
   }
-  const cancelled = () => mdbaseError("cancelled", "Request cancelled.");
+  const cancelled = () => new MdbaseError(mdbaseError("cancelled", "Request cancelled.").toProblem(), context);
   if (caller?.aborted) throw cancelled();
   if (caller && bounded.has(caller)) return operation(caller);
   const controller = new AbortController();
@@ -34,7 +36,7 @@ export async function withRequestDeadline<T>(
   });
   caller?.addEventListener("abort", abort, { once: true });
   const timer = setTimeout(() => controller.abort(
-    mdbaseError("outcome_unknown", "Request deadline elapsed.", "request_deadline"),
+    new MdbaseError(mdbaseError("outcome_unknown", "Request deadline elapsed.", "request_deadline").toProblem(), context),
   ), timeoutMs);
   try {
     return await Promise.race([stopped, operation(controller.signal)]);
@@ -73,4 +75,17 @@ export function requestTimeoutMs(method: string, params: CborValue): number {
     }
   }
   return DEADLINE_MS[requestClass(method)];
+}
+
+/** Capture the caller's original wire identity before dispatch or reconnect. */
+export function requestIdentity(method: string, params: CborValue): MdbaseErrorContext | undefined {
+  if (!(params instanceof Map)) return;
+  const fields = params as Map<number, CborValue>;
+  let bytes: CborValue | undefined;
+  switch (method) {
+    case "submit": bytes = fields.get(1); break;
+    case "open_upload": bytes = fields.get(6); break;
+    case "receipt": case "await": bytes = fields.get(0); break;
+  }
+  if (bytes instanceof Uint8Array && bytes.length === 16) return { mutationId: uuidFromBytes(bytes) };
 }
