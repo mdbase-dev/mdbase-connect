@@ -165,7 +165,7 @@ const desktopBinary = ensureDesktop(stack, tools.verifier, rebuild);
 const sdkLocal = ensureLocalSdk(stack, tools.verifier, runtimeWasm);
 const playwrightModule = process.env.PLAYWRIGHT_MODULE ?? join(runtimeRoot, "tools/browser-smokes/node_modules/playwright/index.mjs");
 if (!existsSync(playwrightModule)) throw Error(`Playwright not found at ${playwrightModule}; set PLAYWRIGHT_MODULE or install runtime/tools/browser-smokes`);
-const { chromium } = await import(pathToFileURL(playwrightModule).href);
+const { chromium, request } = await import(pathToFileURL(playwrightModule).href);
 const connectOrigin = stack.config.connectOrigin, logOrigin = stack.config.logOrigin;
 step(`local stack ${connectOrigin} (Connect), ${logOrigin} (log service)`);
 
@@ -283,6 +283,9 @@ async function runStack() {
   // ------------------------------------------------------------ the local stack
   section("local stack");
   const connectPort = await portFree(connectOrigin), logPort = await portFree(logOrigin);
+  // Cookies are host-scoped across ports. Only the portal uses this hostname;
+  // the SDK, Editor, log and hosted Worker keep their pinned IPv4 loopback URLs.
+  const portalOrigin = `http://localhost:${connectPort}`;
   const container = `private-device-e2e-${nonce}`, pgPassword = randomUUID();
   const docker = (...args) => execFileSync("docker", args, { encoding: "utf8", env: { ...process.env, POSTGRES_PASSWORD: pgPassword }, stdio: ["ignore", "pipe", "pipe"] }).trim();
   docker("run", "--rm", "-d", "--name", container, "--tmpfs", "/var/lib/postgresql", "-e", "POSTGRES_USER=mdbase",
@@ -308,6 +311,7 @@ async function runStack() {
   // Outbound cloud-copy service settings the listing route's mount requires; nothing listens there.
   const token = () => randomBytes(24).toString("hex");
   const serverEnv = { PATH: process.env.PATH, ...stack.serverEnv, PORT: String(connectInner), DATABASE_URL: databaseUrl,
+    MDBASE_CONNECT_MANAGEMENT_ORIGINS: portalOrigin,
     MDBASE_NEXT_CLOUD_COPY_BOOTSTRAP: "1", MDBASE_NEXT_HOSTED_SERVICE_URL: "http://127.0.0.1:9", MDBASE_NEXT_ESCROW_SERVICE_URL: "http://127.0.0.1:9",
     MDBASE_NEXT_HOSTED_SERVICE_TOKEN: token(), MDBASE_NEXT_ESCROW_SERVICE_TOKEN: token(), MDBASE_NEXT_HOSTED_INTERNAL_TOKEN: token(), MDBASE_NEXT_ESCROW_INTERNAL_TOKEN: token() };
   const startCloudServices = editor && await editor.cloudCopyServices({ checkout, run, sdkLocal, stack, env: serverEnv, cleanup });
@@ -333,10 +337,17 @@ async function runStack() {
   const rows = async (text, values = []) => (await pg.query(text, values)).rows;
 
   // ---------------------------------------------------- the account (dev sign-in)
-  const session = await fetch(`${connectOrigin}/v1/dev/session`, { method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ name: "Private device e2e", email: `private-device-${nonce}@example.test` }) });
-  const cookie = session.headers.get("set-cookie")?.split(";")[0];
-  if (!session.ok || !cookie) throw Error(`development sign-in failed (${session.status})`);
+  const portalSession = await request.newContext({ baseURL: portalOrigin });
+  cleanup.push(() => portalSession.dispose());
+  const session = await portalSession.post("/v1/dev/session", {
+    data: { name: "Private device e2e", email: `private-device-${nonce}@example.test` }
+  });
+  if (!session.ok()) throw Error(`development sign-in failed (${session.status()})`);
+  const { cookies } = await portalSession.storageState();
+  const sessionCookie = cookies.find(entry => entry.name === "mdbase_session");
+  assert.ok(sessionCookie, "local development sign-in issued the portal session");
+  assert.equal(sessionCookie.domain, new URL(portalOrigin).hostname);
+  assert.equal(sessionCookie.path, "/");
   // The development route leaves the account on the legacy backend. Every real
   // sign-up runs this same server function for a new account (MDBASE_NEW_ACCOUNT_BACKEND=next).
   const accountId = (await session.json()).user.id, writer = await pg.connect();
@@ -344,10 +355,9 @@ async function runStack() {
   catch (error) { await writer.query("ROLLBACK").catch(() => {}); throw error; } finally { writer.release(); }
   /** The portal's own requests, on the real routes, as the signed-in person. */
   const portal = async (method, path, body) => {
-    const reply = await fetch(`${connectOrigin}${path}`, { method, headers: { cookie, origin: connectOrigin, ...(body === undefined ? {} : { "content-type": "application/json" }) },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    const reply = await portalSession.fetch(path, { method, headers: { origin: portalOrigin }, data: body });
     const text = await reply.text(); let value = null; try { value = JSON.parse(text); } catch { /* not JSON */ }
-    return { status: reply.status, value, text };
+    return { status: reply.status(), value, text };
   };
 
   // ------------------------------------------------------- step 1: the desktop
@@ -467,6 +477,11 @@ async function runStack() {
   async function open(profile) {
     const context = await chromium.launchPersistentContext(join(run, "profiles", profile), { headless: true });
     browsers.add(context);
+    // The portal stand-in cannot complete a real login. Give the pairing popup
+    // the server-issued session, preserving its host, path and cookie flags.
+    await context.addCookies([sessionCookie]);
+    assert.ok((await context.cookies(portalOrigin)).some(entry => entry.name === sessionCookie.name), "the portal has its session");
+    assert.ok(!(await context.cookies([appOrigin, connectOrigin, logOrigin])).some(entry => entry.name === sessionCookie.name), "the Editor, SDK and log origins have no portal session");
     const page = context.pages()[0] ?? await context.newPage();
     const browserLog = createWriteStream(join(run, `browser-${profile}.log`), { flags: "a" });
     page.on("console", message => browserLog.write(`${message.type()}: ${message.text()}\n`));
@@ -482,14 +497,29 @@ async function runStack() {
   const since = (from, test) => connect_.exchanges.slice(from).filter(exchange => exchange.status !== null && test(exchange));
   const awaitExchange = (from, test, what) => poll(() => since(from, test).at(-1) ?? null, `${what} was never seen`, 600, 100);
 
+  async function openSignedInPairing(popup) {
+    // The SDK opens the pinned control plane, where the browser has no cookie.
+    // Resume its real login return URL on the signed-in portal hostname.
+    await popup.waitForURL(url => url.origin === connectOrigin && url.pathname === "/login", { timeout: 60_000 });
+    const target = new URL(new URL(popup.url()).searchParams.get("return_to"));
+    assert.equal(target.origin, connectOrigin);
+    assert.match(target.pathname, /^\/pair\/[0-9a-f-]+$/i);
+    const pair = new URL(portalOrigin);
+    pair.pathname = target.pathname;
+    pair.search = target.search;
+    const response = await popup.goto(pair.href);
+    assert.equal(response.status(), 200, "the signed-in portal served the pairing page");
+    assert.ok(popup.url() === pair.href, "the portal stayed on the pairing page");
+    return pair.pathname.split("/").pop();
+  }
+
   /** Sign the installation in. The click is the person's; `choose` is the
    * person's decision in the portal, made from what the portal would show. */
   async function signInApp(browser, choose) {
     const from = connect_.exchanges.length;
     await app(browser, "start");
     const [popup] = await Promise.all([browser.context.waitForEvent("page", { timeout: 60_000 }), browser.page.click("#sign-in")]);
-    await popup.waitForURL(url => url.pathname.startsWith("/pair/"), { timeout: 60_000 });
-    const pairingId = new URL(popup.url()).pathname.split("/").pop();
+    const pairingId = await openSignedInPairing(popup);
     const selected = await portal("POST", `/v1/pairing-requests/${pairingId}/select-account`);
     assert.equal(selected.status, 200, `select-account: ${selected.text}`);
     const shown = await poll(async () => {
@@ -786,9 +816,7 @@ async function runStack() {
     await browser.page.click("#approve");
     let pairingId = null, shown = null, decided = null;
     if (answer) {
-      const window_ = await popup;
-      // The SDK opens the window and then points it at the portal; the first load may be aborted.
-      pairingId = await poll(() => { const path = new URL(window_.url()).pathname; return path.startsWith("/pair/") ? path.split("/").pop() : null; }, "the approval window never reached the portal", 600, 100);
+      pairingId = await openSignedInPairing(await popup);
       const selected = await portal("POST", `/v1/pairing-requests/${pairingId}/select-account`);
       assert.equal(selected.status, 200, `select-account: ${selected.text}`);
       shown = await poll(async () => {
