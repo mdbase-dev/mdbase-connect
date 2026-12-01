@@ -86,8 +86,10 @@ test("the Linux package fixtures resolve from pinned bases and dated or GA archi
   for (const [, image] of bases.filter(match => match[2] !== "builder")) {
     assert.match(image, /@sha256:[0-9a-f]{64}$/);
   }
-  assert.match(dockerfile, /snapshot\.debian\.org\/archive\/debian\/\d{8}T\d{6}Z/);
-  assert.match(dockerfile, /snapshot\.ubuntu\.com\/ubuntu\/\d{8}T\d{6}Z/);
+  assert.match(dockerfile, /^ARG APT_SNAPSHOT=\d{8}T000000Z$/m);
+  assert.equal([...dockerfile.matchAll(/^ARG APT_SNAPSHOT$/gm)].length, 2);
+  assert.match(dockerfile, /snapshot\.debian\.org\/archive\/debian\/\$\{APT_SNAPSHOT\}/);
+  assert.match(dockerfile, /snapshot\.ubuntu\.com\/ubuntu\/\$\{APT_SNAPSHOT\}/);
   assert.match(dockerfile, /\/fedora\/linux\/releases\/44\/Everything\/\$basearch\/os\//);
   assert.doesNotMatch(dockerfile, /archive\.ubuntu\.com|deb\.debian\.org|^metalink=/m);
 });
