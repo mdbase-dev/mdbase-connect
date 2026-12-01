@@ -414,7 +414,8 @@ fn the_app_store_fenced_inside_a_window_still_closes_it() {
 }
 
 /// A compacted log with 20 control items (2 pages under `Paged`) and enough
-/// record bytes to split the snapshot into multiple waves of 6 chunks.
+/// record bytes (four 2 MiB buckets) to split the snapshot into multiple waves
+/// of 6 chunks.
 fn compacted_snapshot_log(dir: &Path) -> (r::fake::FakeLogService, u64) {
     let svc = r::fake::FakeLogService::new();
     let mut cp = r::testkit::TestControlPlane::signed(COL);
@@ -443,7 +444,7 @@ fn compacted_snapshot_log(dir: &Path) -> (r::fake::FakeLogService, u64) {
     settle(&mut writer, &mut client);
     let session = host_session(&mut writer);
     let pad = "x".repeat(48 * 1024);
-    for batch in 0..4u16 {
+    for batch in 0..16u16 {
         let ops = (0..10u16)
             .map(|j| {
                 let n = batch * 10 + j;
@@ -536,7 +537,7 @@ fn the_app_store_batches_snapshot_install_control_pages_and_chunk_waves() {
         }
         assert_eq!(reader.head().seq, head);
         assert_eq!(reader.stats.snapshots_installed, 1);
-        assert_eq!(reader.confirmed_records().unwrap().len(), 40);
+        assert_eq!(reader.confirmed_records().unwrap().len(), 160);
         assert!(reader.sync_status().incidents.is_empty());
         (commits.get().since(opened), control_pages, control_commits)
     };
