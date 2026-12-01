@@ -90,6 +90,19 @@ describe("device-local record draft", () => {
         expect(c.session.getSnapshot()).toMatchObject({ body: "Original", checkpoint: { stored: false, needsReview: false } });
     });
 
+    it("keeps the previous checkpoint when its replacement cannot be queued", async () => {
+        const key = crypto.randomUUID();
+        const first = { revision: crypto.randomUUID(), value: "First draft" };
+        await browserDraftStore.replace(key, null, first);
+        vi.spyOn(IDBObjectStore.prototype, "add").mockImplementationOnce(() => {
+            throw new DOMException("Storage unavailable", "QuotaExceededError");
+        });
+        await expect(browserDraftStore.replace(key, first.revision, {
+            revision: crypto.randomUUID(), value: "New draft",
+        })).rejects.toThrow("Storage unavailable");
+        expect(await browserDraftStore.read(key)).toEqual(first);
+    });
+
     it("retains the original identity and text if the runtime Worker dies before it captures submit", async () => {
         const f = fixture();
         const inner = f.replica.connector();
