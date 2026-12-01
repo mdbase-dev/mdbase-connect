@@ -230,6 +230,20 @@ describe("noteHeadings", () => {
     expect(noteHeadings(body)).toEqual([{ level: 2, text: "Real", line: 6 }]);
   });
 
+  it.each(["`", "~"])("requires a matching fence at least as long as the %s opener", (marker) => {
+    const other = marker === "~" ? "`" : "~";
+    const body = [
+      "# Start", marker.repeat(4) + "markdown", marker.repeat(3), "# Hidden",
+      other.repeat(5), "# Still hidden", marker.repeat(4) + " text",
+      marker.repeat(5) + "  ", "## End"
+    ].join("\r\n");
+    expect(noteHeadings(body)).toEqual([
+      { level: 1, text: "Start", line: 1 }, { level: 2, text: "End", line: 9 }
+    ]);
+    expect(markdownPlainText(body)).toBe("Start End");
+    expect(noteWordCount(body)).toBe(2);
+  });
+
   it("returns nothing for heading-less bodies", () => {
     expect(noteHeadings("")).toEqual([]);
     expect(noteHeadings("Just text.\nMore text.")).toEqual([]);

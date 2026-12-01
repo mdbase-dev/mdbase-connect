@@ -118,23 +118,33 @@ function markdownExcerpt(body: string, title = "", maximumLength = 160): string 
   return markdownPlainText(body, title, maximumLength);
 }
 
+/** Scan lazily so excerpts can stop once they have enough prose. */
+function* unfencedLines(body: string) {
+  let fence = "";
+  let number = 0;
+  for (let start = 0, end: number; start <= body.length; start = end + 1) {
+    number++;
+    end = body.indexOf("\n", start);
+    if (end === -1) end = body.length;
+    const lineEnd = end < body.length && body.charCodeAt(end - 1) === 13 ? end - 1 : end;
+    const line = body.slice(start, lineEnd);
+    const marker = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
+    if (fence) {
+      if (marker && marker[1].startsWith(fence) && /^[^\S\r\n\u2028\u2029]*$/.test(line.slice(marker[0].length))) fence = "";
+    } else if (marker) {
+      fence = marker[1];
+    } else {
+      yield { line, number };
+    }
+  }
+}
+
 /** Readable prose for excerpts/snippets, without Markdown presentation syntax. */
 export function markdownPlainText(body: string, title = "", maximumLength = Number.POSITIVE_INFINITY, maximumLines = Number.POSITIVE_INFINITY): string {
   const lines: string[] = [];
   let length = 0;
-  let fenced = false;
-  // Bounded excerpts can stop without splitting the rest of a long note.
-  for (let start = 0, end: number; start <= body.length; start = end + 1) {
-    end = body.indexOf("\n", start);
-    if (end === -1) end = body.length;
-    const lineEnd = end < body.length && body.charCodeAt(end - 1) === 13 ? end - 1 : end;
-    const raw = body.slice(start, lineEnd);
+  for (const { line: raw } of unfencedLines(body)) {
     if (!raw) continue;
-    if (/^\s*(```|~~~)/.test(raw)) {
-      fenced = !fenced;
-      continue;
-    }
-    if (fenced) continue;
     let line = raw;
     if (line.includes("[")) line = markdownReferenceText(line);
     if (line.includes("](")) line = line.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1");
@@ -349,27 +359,13 @@ export interface NoteHeading {
 
 // Match ordinary heading text from its last non-delimiter. The shortest
 // match still handles empty labels and multiple trailing hash groups.
-const outlineMarker = /^\s{0,3}(?:(#{1,6})\s+(.*[^\s#]|.+?)\s*#*\s*|(`{3,}|~{3,}).*)$/;
-// A closing fence accepts whitespace after its marker, but the suffix must
-// stay on one line, as with the opening fence's dot pattern.
-const backtickFenceEnd = /^\s{0,3}`{3,}[^\S\r\n\u2028\u2029]*$/;
-const tildeFenceEnd = /^\s{0,3}~{3,}[^\S\r\n\u2028\u2029]*$/;
+const outlineMarker = /^\s{0,3}(#{1,6})\s+(.*[^\s#]|.+?)\s*#*\s*$/;
 
 export function noteHeadings(body: string): NoteHeading[] {
   const headings: NoteHeading[] = [];
-  let fenceEnd: RegExp | undefined;
-  const lines = body.includes("\r\n") ? body.split(/\r?\n/) : body.split("\n");
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index];
-    if (!line) continue;
-    if (fenceEnd) {
-      if (fenceEnd.test(line)) fenceEnd = undefined;
-      continue;
-    }
+  for (const { line, number } of unfencedLines(body)) {
     const match = outlineMarker.exec(line);
-    if (!match) continue;
-    if (match[1]) headings.push({ level: match[1].length, text: cleanHeadingText(match[2]), line: index + 1 });
-    else fenceEnd = match[3][0] === "`" ? backtickFenceEnd : tildeFenceEnd;
+    if (match) headings.push({ level: match[1].length, text: cleanHeadingText(match[2]), line: number });
   }
   return headings;
 }
@@ -380,9 +376,7 @@ function cleanHeadingText(value: string): string {
 
 export function noteWordCount(body: string): number {
   if (!body.trim()) return 0;
-  const prose = body
-    .replace(/```[\s\S]*?```/g, " ")
-    .replace(/~~~[\s\S]*?~~~/g, " ")
+  const prose = Array.from(unfencedLines(body), ({ line }) => line).join("\n")
     .replace(/`[^`\n]*`/g, " ")
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/^\s{0,3}#{1,6}\s+/gm, "")
