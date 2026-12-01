@@ -9,6 +9,9 @@ import * as Y from "yjs";
 import { decode, encode } from "../cbor.js";
 
 export const PROFILE = "markdown-body-yjs-v13";
+/** The profile's number in room frames and checkpoints. A participant ignores
+ * frames of another number and reads such a checkpoint as an outside change. */
+export const PROFILE_ID = 1;
 
 /** Transaction origins the room uses on the live document. Any other origin
  * is someone typing. */
@@ -56,18 +59,18 @@ export function seed(shadow: Y.Doc, position: number, body: string): void {
   asEntry(shadow, position, (text) => text.insert(0, body));
 }
 
-/** A room checkpoint's `state`: the document it belongs to and the Yjs update
+/** A room checkpoint's `data`: the document it belongs to and the Yjs update
  * that carries the text it saves. */
-export function encodeState(anchor: number, update: Uint8Array): Uint8Array {
-  return encode(new Map<number, number | Uint8Array>([[0, anchor], [1, update]]));
+export function encodeData(anchor: number, update: Uint8Array): Uint8Array {
+  return encode(new Map<number, number | Uint8Array>([[0, PROFILE_ID], [1, anchor], [2, update]]));
 }
 
-function decodeState(bytes: Uint8Array): { anchor: number; update: Uint8Array } | null {
+function decodeData(bytes: Uint8Array): { anchor: number; update: Uint8Array } | null {
   try {
     const value = decode(bytes);
-    if (!(value instanceof Map)) return null;
-    const anchor = (value as Map<number, unknown>).get(0);
-    const update = (value as Map<number, unknown>).get(1);
+    if (!(value instanceof Map) || (value as Map<number, unknown>).get(0) !== PROFILE_ID) return null;
+    const anchor = (value as Map<number, unknown>).get(1);
+    const update = (value as Map<number, unknown>).get(2);
     return typeof anchor === "number" && update instanceof Uint8Array ? { anchor, update } : null;
   } catch {
     return null;
@@ -79,10 +82,10 @@ function decodeState(bytes: Uint8Array): { anchor: number; update: Uint8Array } 
  * it the shadow's text is `body`.
  */
 export function applyEntry(shadow: Y.Doc, anchor: number, position: number, body: string, room?: Uint8Array): void {
-  const state = room && decodeState(room);
-  if (state && state.anchor === anchor) {
+  const data = room && decodeData(room);
+  if (data && data.anchor === anchor) {
     try {
-      Y.applyUpdate(shadow, state.update, FROM_LOG);
+      Y.applyUpdate(shadow, data.update, FROM_LOG);
     } catch {
       // Not a Yjs update. The text below still comes from the entry's body.
     }
@@ -112,8 +115,19 @@ export interface Edit {
 }
 
 const lines = (text: string): string[] => text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
-/** A word, a line break, a run of other white space, or one other character. */
-const words = (text: string): string[] => text.match(/[\p{L}\p{N}_]+|\n|[^\S\n]+|[^]/gu) ?? [];
+/**
+ * A word, a line break, a run of spaces and tabs, or one other character.
+ *
+ * The classes are spelled out as code point ranges. A participant's Unicode
+ * tables differ between engines and releases and must not decide where a word
+ * ends. A word is ASCII letters, digits and `_`, and the characters from
+ * U+00C0 up except those of scripts written without spaces between words
+ * (Thai, Lao, Tibetan, Myanmar, Khmer, kana, CJK) and the punctuation blocks
+ * U+2000 to U+206F and U+FF00 to U+FFEF. Each excepted character is alone.
+ */
+const WORD =
+  /[0-9A-Za-z_\u00c0-\u0dff\u10a0-\u177f\u1800-\u1fff\u2070-\u2e7f\ua000-\uf8ff\ufb00-\ufeff\ufff0-\uffff\u{10000}-\u{1ffff}\u{40000}-\u{10ffff}]+|\n|[ \t]+|[^]/gu;
+const words = (text: string): string[] => text.match(WORD) ?? [];
 
 /**
  * The profile's diff: the edits that turn `a` into `b`, in ascending order.

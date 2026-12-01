@@ -2,7 +2,11 @@
 // log entries into the same Yjs items.
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
-import { applyEntry, diff, encodeState, forward, liveDoc, seed, shadowDoc, textOf, type Edit } from "../src/room/profile.js";
+import { decode, encode } from "../src/cbor.js";
+import { Frames } from "../src/room/messages.js";
+import { applyEntry, diff, encodeData, forward, liveDoc, seed, shadowDoc, textOf, type Edit } from "../src/room/profile.js";
+
+const hex = (bytes: Uint8Array): string => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 
 const apply = (text: string, edits: Edit[]): string => {
   for (let k = edits.length - 1; k >= 0; k--) text = text.slice(0, edits[k]!.start) + edits[k]!.insert + text.slice(edits[k]!.end);
@@ -38,6 +42,19 @@ describe("the profile's diff", () => {
     expect(diff("a\nb\nc\n", "a\nc\n")).toEqual([{ start: 2, end: 4, insert: "" }]);
     expect(diff("a\nb", "a\nb\nc")).toEqual([{ start: 2, end: 3, insert: "b\nc" }]);
     expect(diff("same", "same")).toEqual([]);
+  });
+
+  it("keeps accented words whole and splits scripts without spaces by character", () => {
+    expect(diff("call Zoë about the café\n", "call Zoé about the café tomorrow\n")).toEqual([
+      { start: 5, end: 8, insert: "Zoé" },
+      { start: 23, end: 23, insert: " tomorrow" },
+    ]);
+    expect(diff("読んだ本 — 山田さん、ありがとう\n", "読んだ本 — 田中さん、ありがとう\n")).toEqual([
+      { start: 7, end: 8, insert: "" },
+      { start: 9, end: 9, insert: "中" },
+    ]);
+    expect(diff("สวัสดีครับ\n", "สวัสดีค่ะ\n")).toEqual([{ start: 7, end: 10, insert: "่ะ" }]);
+    expect(diff("a\u00a0b c\n", "a\u00a0b d\n")).toEqual([{ start: 4, end: 5, insert: "d" }]);
   });
 
   it("never splits a surrogate pair", () => {
@@ -114,20 +131,71 @@ describe("applying the log", () => {
     const typed: Uint8Array[] = [];
     live.on("update", (update: Uint8Array) => typed.push(update));
     textOf(live).insert(4, "two\n");
-    applyEntry(shadow, 0, 1, "one\ntwo\n", encodeState(0, Y.mergeUpdates(typed)));
+    applyEntry(shadow, 0, 1, "one\ntwo\n", encodeData(0, Y.mergeUpdates(typed)));
     forward(shadow, live);
     expect(textOf(live).toString()).toBe("one\ntwo\n");
     // No import was needed: the only clients are the seed and the typist.
     expect([...Y.decodeStateVector(Y.encodeStateVector(shadow)).keys()].sort((x, y) => x - y)).toEqual([1, live.clientID]);
   });
 
-  it("imports a checkpoint of another document, or one that is not Yjs, as text", () => {
-    for (const room of [encodeState(9, new Uint8Array([0, 0])), encodeState(0, new Uint8Array([255, 1, 2])), new Uint8Array([1, 2, 3])]) {
+  it("imports a checkpoint of another document or profile, or one that is not Yjs, as text", () => {
+    const otherProfile = encode(new Map<number, number | Uint8Array>([[0, 2], [1, 0], [2, new Uint8Array([0, 0])]]));
+    for (const room of [encodeData(9, new Uint8Array([0, 0])), encodeData(0, new Uint8Array([255, 1, 2])), otherProfile, new Uint8Array([1, 2, 3])]) {
       const shadow = shadowDoc();
       seed(shadow, 0, "one\n");
       applyEntry(shadow, 0, 1, "one\ntwo\n", room);
       expect(textOf(shadow).toString()).toBe("one\ntwo\n");
       expect([...Y.decodeStateVector(Y.encodeStateVector(shadow)).keys()].sort((x, y) => x - y)).toEqual([1, 2]);
     }
+  });
+});
+
+// Every participant, on every engine and every release, must build these exact
+// bytes. If this fails, the change is a new profile, not a fix to this one.
+describe("the profile's fixed results", () => {
+  const bodies = [
+    "# Plan\n\n- [ ] buy milk\n- [ ] call Zoë about the café\n\nNotes — draft.\n",
+    "# Plan\n\n- [x] buy milk\n- [ ] call Zoë about the café tomorrow\n\nNotes — draft.\n",
+    "# Plan\n\n- [x] buy milk\n- [ ] 山田さんに手紙を書く\n\nNotes — draft.\nA new line 😀 here.\n",
+    "# Plan\n\n- [ ] 田中さんに手紙を書く\n\nA new line 😁 here.\n",
+  ];
+
+  it("diffs the same way", () => {
+    expect(diff(bodies[0]!, bodies[1]!)).toEqual([
+      { start: 11, end: 12, insert: "x" },
+      { start: 52, end: 52, insert: " tomorrow" },
+    ]);
+    expect(diff(bodies[1]!, bodies[2]!)).toEqual([
+      { start: 23, end: 62, insert: "- [ ] 山田さんに手紙を書く\n" },
+      { start: 78, end: 78, insert: "A new line 😀 here.\n" },
+    ]);
+    expect(diff(bodies[2]!, bodies[3]!)).toEqual([
+      { start: 8, end: 40, insert: "- [ ] 田中さんに手紙を書く\n" },
+      { start: 41, end: 56, insert: "" },
+      { start: 67, end: 69, insert: "😁" },
+    ]);
+  });
+
+  it("builds the same Yjs document from a seed at 41 and entries at 50, 53 and 56", () => {
+    const shadow = shadowDoc();
+    seed(shadow, 41, bodies[0]!);
+    bodies.slice(1).forEach((body, i) => applyEntry(shadow, 41, 50 + i * 3, body));
+    expect(textOf(shadow).toString()).toBe(bodies[3]);
+    expect(hex(Y.encodeStateAsUpdate(shadow))).toBe(
+      "04023900c4360c360d04f09f9881c436242a35252d205b205d20e794b0e4b8ade38195e38293e381abe6898be7b499e38292e69bb8e3818f0a043600842a440b41206e6577206c696e652081360a0284360c0720686572652e0ac12a342a3511023300c12a332a3409c12a0b2a0c01062a00040104626f6479082320506c616e0a0a812a0704812a0b28812a3301842a34010a812a350f0336020b0214113301000a2a02082d360f",
+    );
+  });
+
+  it("encodes a checkpoint's data and a frame the same way", () => {
+    expect(hex(encodeData(41, new Uint8Array([0, 0])))).toBe("a3000101182902420000");
+    const [frame] = new Frames().split({ t: "update", anchor: 41, update: new Uint8Array([0, 0]) });
+    const fields = decode(frame!) as Map<number, unknown>;
+    expect([...fields.keys()]).toEqual([0, 1, 2, 3, 4, 5]);
+    expect([fields.get(0), fields.get(2), fields.get(3), fields.get(4)]).toEqual([1, 0, 0, 1]);
+    expect(hex(fields.get(5) as Uint8Array)).toBe("a3000102182905420000");
+    // A frame of another profile is not this room's.
+    const other = encode(new Map([...fields].map(([key, value]) => [key, key === 0 ? 2 : value]) as [number, never][]));
+    expect(new Frames().join(other)).toBeNull();
+    expect(new Frames().join(frame!)).toEqual({ t: "update", anchor: 41, update: new Uint8Array([0, 0]) });
   });
 });

@@ -2,7 +2,7 @@
 // stream between the open sessions, and checkpoints that land when the test
 // says so. Run it under fake timers.
 import { vi } from "vitest";
-import { Room, type RoomCheckpoint, type RoomMember } from "../src/room/index.js";
+import { Room, type RoomCheckpoint, type RoomMember, type RoomUnsaved } from "../src/room/index.js";
 
 export interface LogEntry {
   revision: string;
@@ -164,6 +164,14 @@ export class Hub {
     return true;
   }
 
+  /** The session's replica jumps to the head without the entries between,
+   * as one that installed a snapshot does. */
+  skip(session: Session): RoomUnsaved | null {
+    session.seen = this.head;
+    const at = this.log[session.seen]!;
+    return session.room.reset({ position: session.seen, revision: at.revision, body: at.body });
+  }
+
   /** The log answers a session's checkpoint. */
   land(session: Session): void {
     const flight = session.flight;
@@ -172,7 +180,7 @@ export class Hub {
     const head = this.log[this.head]!;
     if (flight.checkpoint.ifRevision !== head.revision) return flight.resolve("refused");
     if (flight.checkpoint.base !== head.body) this.problems.push(`a checkpoint at ${head.revision} was made against another body`);
-    this.append(flight.checkpoint.body, flight.checkpoint.state);
+    this.append(flight.checkpoint.body, flight.checkpoint.data);
     flight.resolve("confirmed");
   }
 

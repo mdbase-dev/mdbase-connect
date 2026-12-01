@@ -634,10 +634,13 @@ A room checkpoint is an ordinary `entry` whose mutation carries `room`
 about it is special in the log. That is deliberate: ADR 0015's "materialize through
 the ordinary write path", and PLAN's "room checkpoints are ordinary body intents".
 
-- Concurrent checkpoints of identical text merge to a no-op.
-- A checkpoint that races an ordinary body write merges by the spec 12A body rules.
-  A body conflict rejects the checkpoint, and the room re-bases on the confirmed body
-  and checkpoints again.
+- A checkpoint carries `if_revision`, so it is never merged. Of two concurrent
+  checkpoints the first valid one is appended. The other is rejected and, like
+  every rejected mutation, never enters the log.
+- A checkpoint that reaches the head after an ordinary write to the record is
+  rejected the same way. The room reads that write as a log entry and
+  checkpoints again. An ordinary body write that reaches the head after a
+  checkpoint merges by the spec 12A body rules as usual.
 
 Ephemeral room traffic never enters the log (`log-service-api.md` §8).
 

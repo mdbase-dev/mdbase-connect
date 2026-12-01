@@ -16,7 +16,7 @@
 import * as Y from "yjs";
 import { mdbaseError } from "../errors.js";
 import { Frames, type Message } from "./messages.js";
-import { applyEntry, encodeState, forward, FROM_LOG, FROM_PEER, liveDoc, seed, shadowDoc, textOf } from "./profile.js";
+import { applyEntry, encodeData, forward, FROM_LOG, FROM_PEER, liveDoc, seed, shadowDoc, textOf } from "./profile.js";
 
 /** Someone on the record's room stream. */
 export interface RoomMember {
@@ -34,17 +34,30 @@ export interface RoomEntry {
   revision: string;
   /** The body the entry produced, when it changed the body. */
   body?: string;
-  /** The entry's room `state`, when it is a room checkpoint. */
+  /** The entry's room `data`, when it is a room checkpoint. */
   room?: Uint8Array;
 }
 
 /** A room checkpoint: an `update` of the body from `base` to `body`, refused
- * unless the record is still at `ifRevision`, carrying `state` in its `room`. */
+ * unless the record is still at `ifRevision`, carrying `data` in its `room`. */
 export interface RoomCheckpoint {
   base: string;
   body: string;
   ifRevision: string;
-  state: Uint8Array;
+  data: Uint8Array;
+}
+
+/**
+ * Text a room showed that the log lacks, handed back when the room can no
+ * longer save it as a checkpoint. Its owner writes it as an ordinary edit of
+ * `base`, which the writer merges by lines. A checkpoint that was on its way
+ * may still land with some of it.
+ */
+export interface RoomUnsaved {
+  /** The confirmed body the text was typed against. */
+  base: string;
+  /** The body as the room showed it. */
+  body: string;
 }
 
 export interface RoomPort {
@@ -161,6 +174,12 @@ export class Room {
    * takes a different document, which `subscribe` reports. */
   get text(): Y.Text | null {
     return this.docs ? textOf(this.docs.live) : null;
+  }
+
+  /** Whether this session has nothing left to save: the log holds everything
+   * its document shows. A viewer never has anything to save. */
+  get saved(): boolean {
+    return !this.self.writer || !this.ahead();
   }
 
   /** Called when `status` or `text` changes. */
@@ -290,19 +309,52 @@ export class Room {
   /** Resolves when the log holds everything this document does. Saves at once
    * rather than at the next pause. */
   flush(): Promise<void> {
-    if (this.saved()) return Promise.resolve();
+    if (this.saved) return Promise.resolve();
     return new Promise((resolve, reject) => {
       this.waiters.push({ resolve, reject });
       this.review();
     });
   }
 
-  /** Leave the room. Text that is not saved is dropped: `flush` first. */
-  close(): void {
-    if (this.state === "closed") return;
-    this.leave();
+  /**
+   * The replica's confirmed record moved without its entries: it installed a
+   * snapshot, or the log lost its tail. The shadow cannot follow, so the room
+   * drops its document and takes one again from `head`.
+   */
+  reset(head: RoomOptions["head"]): RoomUnsaved | null {
+    if (this.state === "closed") return null;
+    const unsaved = this.drop();
+    this.head = { position: head.position, revision: head.revision };
+    this.body = head.body;
+    this.awaitingEntry = false;
+    this.settle(unsaved, "the room's document was dropped before it was saved");
+    this.start();
+    return unsaved;
+  }
+
+  /** Leave the room. `flush` first to leave nothing unsaved. */
+  close(): RoomUnsaved | null {
+    if (this.state === "closed") return null;
+    const unsaved = this.drop();
     this.set("closed");
-    for (const waiter of this.waiters.splice(0)) waiter.reject(mdbaseError("cancelled", "the room was closed"));
+    this.settle(unsaved, "the room was closed before it was saved");
+    return unsaved;
+  }
+
+  /** Drop the document, and say what it showed that the log lacks. */
+  private drop(): RoomUnsaved | null {
+    const docs = this.docs;
+    const unsaved = docs && !this.saved ? { base: textOf(docs.shadow).toString(), body: textOf(docs.live).toString() } : null;
+    this.leave();
+    return unsaved;
+  }
+
+  /** Answer whoever waits in `flush` for a document that is gone. */
+  private settle(unsaved: RoomUnsaved | null, why: string): void {
+    for (const waiter of this.waiters.splice(0)) {
+      if (unsaved) waiter.reject(mdbaseError("cancelled", why));
+      else waiter.resolve();
+    }
   }
 
   private set(status: RoomStatus): void {
@@ -497,10 +549,6 @@ export class Room {
     return !!docs && textOf(docs.live).toString() !== textOf(docs.shadow).toString();
   }
 
-  /** Whether this session has nothing left to save. A viewer never has. */
-  private saved(): boolean {
-    return !this.self.writer || !this.ahead();
-  }
 
   /**
    * A Yjs update that takes the shadow to the live document, sized by what
@@ -577,7 +625,7 @@ export class Room {
   private review(): void {
     const docs = this.docs;
     if (!docs) return;
-    if (this.saved()) {
+    if (this.saved) {
       // A viewer goes on waiting while it shows text that is not saved.
       if (this.self.writer || !this.ahead()) this.disarm();
       for (const waiter of this.waiters.splice(0)) waiter.resolve();
@@ -604,8 +652,10 @@ export class Room {
     const settle = (after: () => void): void => {
       this.inFlight = false;
       if (this.docs === docs) after();
+      // The room has another document since, which may be waiting to save.
+      else this.review();
     };
-    this.port.checkpoint({ base, body, ifRevision: this.head.revision, state: encodeState(docs.anchor, this.unsaved(docs)) }).then(
+    this.port.checkpoint({ base, body, ifRevision: this.head.revision, data: encodeData(docs.anchor, this.unsaved(docs)) }).then(
       () =>
         settle(() => {
           // Confirmed or refused, a newer entry exists. Wait for it unless it

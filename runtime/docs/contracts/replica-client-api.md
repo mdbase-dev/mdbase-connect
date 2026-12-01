@@ -802,6 +802,7 @@ submit-params = {
   ? 8: &( pending: 0, confirmed: 1, published: 2 ),   ; wait: return now (default), after confirmation, or after local file publication
   ? 9: level,            ; validation: single-record check level for this write (default: the collection's settings.validation)
   ? 10: source,          ; source: api (default) or external (host-mirrored disk files; requires submit-external-source-v1)
+  ? 11: bstr,            ; room: checkpoint data of a live room (§15; requires room-v1)
 }
 submit-result = [+ receipt]     ; one per mutation (several when allow_partial)
 ```
@@ -843,6 +844,9 @@ replica may publish the optimistic view before log confirmation. It does not imp
 confirmation at the log. A deferred publication wait is capped at five minutes; if
 still unresolved then, it becomes `not_published`, and a later batch result cannot
 change that final receipt. Transport holds have the same five-minute ceiling.
+
+**Room checkpoints.** Key 11 makes the mutation a room checkpoint (§15,
+`intent.md` §7). Capture sets the mutation's `room` from it.
 
 **Idempotent resubmission.** Submitting a mutation ID the replica already knows returns
 its current receipt and does nothing else. If the client never got the first response,
@@ -1833,3 +1837,141 @@ later observes the expected bytes.
 
 **File-platform boundary.** When to route through the fence, and the fallbacks without the
 plugin, are `FilePlatform` and file-layer rules. This contract fixes only the messages.
+
+## 15. Rooms
+
+A room lets the app sessions that have one record open see each other's typing
+in its body (ADR 0015). The replica's part is small: it moves the room's frames
+between sessions, tells each session exactly what the log does to the record,
+and accepts the room's checkpoints. It never reads a frame or a checkpoint's
+`data`. What those hold, and what a session does with them, is
+`room-profile.md`.
+
+A producer that implements this section admits the hello marker `room-v1`. **No
+producer admits it yet.** The hosted replica will not at first, for the reason
+it does not serve presence (§11): it has no connection for a stream membership
+to belong to.
+
+Rooms use the ephemeral per-record streams of the log service
+(`log-service-api.md` §8, purpose 2).
+
+| Method | Params | Result |
+|---|---|---|
+| `room_join` | `{0: uuid record}` | `room-join-result`. Joining again returns the current state |
+| `room_send` | `{0: uuid record, 1: bstr frame}` | — . The session must have joined. `frame` is at most 12 KiB |
+| `room_leave` | `{0: uuid record}` | — . Also on session close |
+
+| Push | Meaning |
+|---|---|
+| `room-frame {0: uuid record, 1: bstr from, 2: bool writer, 3: bstr frame}` | a frame from another member, and whether its sender may write the record |
+| `room-members {0: uuid record, 1: [* room-member], 2: bool link, 3: bool writer}` | who else is reachable, whether the stream is, and whether this session may write the record; on every change |
+| `room-entry {0: uuid record, 1: seq, 2: hash, ? 3: tstr body, ? 4: bstr data, ? 5: bool reset}` | the log changed the record |
+| `room-end {0: uuid record, 1: tstr reason}` | the session is no longer joined: `removed` (the record is gone or can no longer hold a room) or `forbidden` |
+
+```cddl
+; ---- rooms (replica-client-api.md §15) ----
+room-join-result = {
+  0: bstr,               ; this session's member ID
+  1: bool,               ; writer: whether this session may write the record
+  2: room-head,
+  3: [* room-member],    ; the other members reachable now
+  4: bool,               ; link: whether the room's stream is joined
+}
+room-head = {
+  0: seq,                ; the last log position that changed the record (record-state confirmed_seq)
+  1: hash,               ; the record's confirmed revision
+  2: tstr,               ; its confirmed body
+}
+room-member = {
+  0: bstr,               ; member ID
+  1: bool,               ; writer
+}
+room-msg = {
+  0: 1,                  ; format version; a receiver ignores any other
+  1: bool,               ; writer: whether the sending session may write the record
+  2: bstr,               ; frame
+}
+```
+
+`room_join`, `room_send` and `room_leave` require `collection.read`: a viewer
+takes part and is shown the room. A record whose body is over 1 MiB, or that is
+not an indexed record, is refused with `too_large`. One replica serves at most
+16 records with rooms at a time and at most 16 joined sessions per record; past
+either, `room_join` fails with `rate_limited`.
+
+**The confirmed record, entry by entry.** A room is built from confirmed state
+only, never from the local view (§3).
+
+- `room-head` is the record as confirmed at the replica's applied position.
+- From then on the replica pushes one `room-entry` for every confirmed entry
+  that changes the record's bytes, in log order, none merged with another and
+  none left out. It carries the entry's position and the revision the entry
+  left. `body` is present when the entry changed the body, and `data` when the
+  entry's mutation carries `room` with `data`.
+- A push is sent only once the entry is durably applied, like every other push.
+- `reset`: the replica's confirmed record changed without the entries between.
+  It installed a snapshot or a base (`snapshot.md`), or the log lost its tail
+  (`log-entry.md` §3.3). The push then carries the record's new position,
+  revision and body, the position may be lower than the last one pushed, and
+  later entries continue from it. A replica that comes out of such a change
+  with the record at the position and revision it last pushed sends nothing.
+- Entries that do not change the record's bytes are not pushed. A rename alone
+  is not.
+
+**Members.** A member is another session on this replica that has joined the
+record, or another device on the record's room stream. One device is one
+member to other devices, however many of its sessions have joined.
+
+- A member ID is a device ID (16 bytes) for another device, and this device's
+  ID followed by the session's pseudonym (32 bytes) for a session of this
+  replica. IDs order as byte strings, a prefix first.
+- `writer` for a session of this replica is whether its grant and role allow
+  `records.edit`. For another device it is whether that device may write under
+  this replica's confirmed policy (`policy.md`). A device whose joined sessions
+  are all read-only is still listed as a writer; the profile tolerates a writer
+  that does nothing.
+- `room-members` is pushed when a member comes or goes, when a member's
+  `writer` changes, when the link comes or goes, and when this session's own
+  `writer` changes.
+
+**Frames.** `room_send` delivers the frame to the replica's other sessions
+joined on the record and, when the stream is joined and has another member,
+sends it on the stream sealed as a `room-msg` under the current epoch key and
+signed by the device (`sealed-envelope.md` §9).
+
+- `room-msg.writer` is the sending session's own `writer`. The sending replica
+  is the authority on what its apps may do.
+- A receiving replica verifies the signature, then pushes `room-frame` to every
+  joined session with `from` set to the sending device and `writer` true only
+  when both `room-msg.writer` is true and the signing device may write under
+  the receiver's confirmed policy.
+- Delivery is at most once and in order per sender. A replica sends at most 25
+  frames per second on one stream and queues up to 64 for it. A frame that does
+  not fit fails `room_send` with `rate_limited` and is not sent. The profile
+  repairs a lost frame like any other loss.
+- A replica that is the only member of the stream sends nothing on it.
+
+**The stream.** Joining, refusal, backoff, the link coming and going, and
+rejoining under a new stream ID after a rekey are as for presence (§11), with
+the same rules for events that overtake a join's answer. `link` is true while
+the stream is joined. After a rekey the members push shows the link gone and
+then back; sessions keep their documents across it.
+
+**Checkpoints.** A session saves the room's text with `submit` key 11 (§5):
+
+- the request is exactly one `update` op for the record, with a body edit and
+  `if_revision`, without `allow_partial` and with `source` `api`; anything else
+  is `invalid_request`, reason `room_checkpoint`;
+- capture sets the mutation's `room` to the record's room stream ID, the
+  SHA-256 of the bytes, and the bytes as `data` (`intent.md` §7);
+- `data` over 1 MiB is `too_large`.
+
+The receipt tells the room what happened. `rejected` with `conflict`, reason
+`revision`, means the record had changed first: the room applies the newer
+entries and saves again. Submit checks `if_revision` against the local view, so
+a session with another pending write to the record is refused at once, and
+saves again after that write's entry.
+
+A replica with no log service (local-only) serves rooms the same way: `link`
+is false, there are no other devices, and entries come from its own log.
+

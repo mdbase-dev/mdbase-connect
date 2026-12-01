@@ -512,6 +512,7 @@ stream-event = { 0: uuid, 1: bstr .size 16, 2: uuid, 3: &( joined: 0, left: 1 ) 
   is best-effort.
 - **Enforcement.** The service enforces membership (active devices only) and the
   limits below. It never reads messages, which are sealed (`sealed-envelope.md` §9).
+  A message may carry `sig`; the service does not verify it.
 
 **Limits** (initial values; the service may lower them under load and returns
 `rate_limited`):

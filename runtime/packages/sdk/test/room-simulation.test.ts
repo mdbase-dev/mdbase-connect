@@ -105,7 +105,7 @@ async function simulate(seed: number, options: Partial<Config>): Promise<{ probl
   let token = 0;
   const hub = new Hub(Array.from({ length: 4 }, () => `s${token++}\n`).join(""), R);
   hub.loss = cfg.loss;
-  const stats = { opened: 0, typed: 0, outside: 0, outsideConflict: 0, landed: 0, refused: 0, crashes: 0, leaves: 0 };
+  const stats = { opened: 0, typed: 0, outside: 0, outsideConflict: 0, landed: 0, refused: 0, crashes: 0, leaves: 0, skips: 0 };
   const inserted = new Set<string>();
   const deleted = new Set<string>();
   const maybeLost = new Set<string>();
@@ -186,7 +186,7 @@ async function simulate(seed: number, options: Partial<Config>): Promise<{ probl
       p.flight = null;
       const merged = mergeBody(hub.log[at]!.body, hub.body, flight.checkpoint.body);
       if (merged === null) return flight.resolve("refused");
-      if (merged !== hub.body) hub.append(merged, flight.checkpoint.state);
+      if (merged !== hub.body) hub.append(merged, flight.checkpoint.data);
       return flight.resolve("confirmed");
     }
     const before = hub.head;
@@ -203,6 +203,49 @@ async function simulate(seed: number, options: Partial<Config>): Promise<{ probl
     if (R() < 0.5) p.flight = null;
     hub.crash(p);
     stats.crashes++;
+  }
+
+  /** Text only `p` shows, which no other writer could save. */
+  const onlyIn = (p: Session): string[] => {
+    const kept = new Set(tokens(hub.body + alive().filter((q) => q !== p && q.member.writer).map((q) => q.text ?? "").join("")));
+    return tokens(p.text ?? "").filter((id) => !kept.has(id));
+  };
+
+  /** A replica that was away long enough to come back by snapshot: it jumps
+   * to the head without the entries between. After that long nothing it sent
+   * is still on its way, and the text it shows is what its replica had
+   * confirmed or what it alone holds, so only such sessions are picked. */
+  function skip(): void {
+    const c = alive().filter((s) => {
+      if (s.link || s.room.status !== "live" || s.seen >= hub.head - 1) return false;
+      const confirmed = hub.log[s.seen]!.body;
+      const own = onlyIn(s);
+      return tokens(s.text ?? "").every((id) => confirmed.includes(id) || (own.includes(id) && !hub.body.includes(id)));
+    });
+    if (!c.length) return;
+    const p = pick(c);
+    for (const session of hub.sessions) hub.drop(session);
+    const mine = onlyIn(p);
+    const unsaved = hub.skip(p);
+    stats.skips++;
+    if (!unsaved) return;
+    // The session writes it back the ordinary way, merged by lines.
+    const merged = mergeBody(unsaved.base, hub.body, unsaved.body);
+    if (merged === null) for (const id of mine) maybeLost.add(id);
+    else if (merged !== hub.body) hub.append(merged);
+  }
+
+  /** Save, then go. An app closes in the turn its flush resolves. Here a
+   * peer's typing can arrive in between, so look again before closing. */
+  function leave(p: Session): void {
+    void p.room.flush().then(
+      () => {
+        if (!p.alive) return;
+        if (p.room.saved) hub.close(p);
+        else leave(p);
+      },
+      () => {},
+    );
   }
 
   open();
@@ -231,17 +274,15 @@ async function simulate(seed: number, options: Partial<Config>): Promise<{ probl
         const p = pick(c);
         leaving.add(p);
         stats.leaves++;
-        void p.room.flush().then(
-          () => p.alive && hub.close(p),
-          () => {},
-        );
+        leave(p);
       }
     } else if (r < 92.7) {
       if (alive().length > 1) crash(pick(alive()));
     } else if (r < 95) {
       const c = alive().filter((s) => s.link);
       if (c.length) hub.setLink(pick(c), false);
-    } else if (r < 98) {
+    } else if (r < 95.6) skip();
+    else if (r < 98) {
       const c = alive().filter((s) => !s.link);
       if (c.length) hub.setLink(pick(c), true);
     } else if (hub.ghosts.size) hub.forget(pick([...hub.ghosts]));
