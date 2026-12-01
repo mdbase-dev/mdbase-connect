@@ -1,3 +1,4 @@
+import { emitRequestObservation, observationStart } from "../application/request-observation.js";
 /** Current selected-collection types/capabilities assessment. READ only.
  * The factory composes other manifest facets and ORIGINAL setup recovery. */
 import type { MdbaseClient, ChangesWatch } from "../client.js";
@@ -420,6 +421,7 @@ export class AppCollectionReadiness {
       this.retrySince ??= Date.now();
       if (Date.now() - this.retrySince >= 15000) {
         this.dirty = false;
+        emitRequestObservation(observationStart() - (Date.now() - this.retrySince), {operation:"setup", appVersion:this.client.appVersion});
         this.publish({checking: false, assessment: null, problem: problem("busy_timeout")});
         return true; // Handled, but no further automatic retry.
       }

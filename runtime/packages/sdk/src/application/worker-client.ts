@@ -1,3 +1,4 @@
+import {emitRequestObservation, observationStart} from "./request-observation.js";
 import {isAppOpeningProgress} from "../app-host/opening-progress.js";
 import {nativeAuthorizationCall, type NativeAuthorizationCall, type NativeAuthorizationResult} from "./native-authorization-rpc.js";
 import type {AppWebCollectionHandoff} from "../app-host/web-collection.js";
@@ -7,6 +8,7 @@ import {APPLICATION_WORKER_MAX_ID,APPLICATION_WORKER_PROTOCOL,ApplicationWorkerE
 /** SDK-private UI transport. These callbacks are SDK owners, never application
  * constructor options. Native physical stop must ACK before releaseWorker. */
 export interface ApplicationWorkerClientOwner {
+  readonly appVersion?:string;
   snapshot(value:AppWebSignInSnapshot):void;
   handoff(value:AppWebCollectionHandoff,caller:AbortSignal):Promise<void>;
   /** Ports for the collection another tab opened (or that was open when this
@@ -20,6 +22,7 @@ export class ApplicationWorkerReplyError extends Error {
   constructor(readonly code:string){super("SDK application operation unavailable");this.name="ApplicationWorkerReplyError";}
 }
 interface Slot {
+  readonly started:number;readonly action:ApplicationWorkerAction;
   readonly id:number;readonly caller:AbortSignal;readonly done:Promise<void>;finish():void;
   resolve(value:AppWebSignInSnapshot):void;reject(error:unknown):void;
   readonly adopt:ApplicationWorkerClientOwner["handoff"];
@@ -79,7 +82,7 @@ export class ApplicationWorkerClient {
     }
     let finish!:()=>void;const done=new Promise<void>(resolve=>{finish=resolve;});
     return new Promise((resolve,reject)=>{
-      const slot:Slot={id,caller,adopt,done,finish,resolve,reject,fenced:false,reply:false,handoff:null,cancel:()=>{
+      const slot:Slot={id,action,started:observationStart(),caller,adopt,done,finish,resolve,reject,fenced:false,reply:false,handoff:null,cancel:()=>{
         slot.fenced=true;reject(new ApplicationWorkerError("application_worker_fenced"));
         // Keep original active slot and all original operations until reply/drain.
       }};
@@ -193,13 +196,20 @@ export class ApplicationWorkerClient {
       }
       const slot=this.active;if(!slot||slot.id!==id||slot.reply)throw new ApplicationWorkerError("application_worker_binding");
       slot.reply=true;const snapshot=value.ok?nativeSnapshot(value.snapshot):null;
-      void this.settle(slot,snapshot,value.ok?null:Object.freeze({code:value.problem.code}));
+      void this.settle(slot,snapshot,value.ok?null:Object.freeze({code:value.problem.code, requestDeadline:value.problem.requestDeadline===true}));
     }catch{this.quarantine("application_worker_binding");}
   };
-  private async settle(slot:Slot,snapshot:AppWebSignInSnapshot|null,problem:{readonly code:string}|null):Promise<void>{
+  private async settle(slot:Slot,snapshot:AppWebSignInSnapshot|null,problem:{readonly code:string;readonly requestDeadline?:boolean}|null):Promise<void>{
     try{
       await slot.handoff;
       if(slot.fenced||slot.caller.aborted||this.stopping||this.fault)throw this.fault??new ApplicationWorkerError("application_worker_fenced");
+      const uncertain = problem?.code==="outcome_unknown" || problem?.code==="collection_delete_outcome_unknown";
+      const open = slot.action==="start" || slot.action==="select" || slot.action==="openUnsynced" || slot.action==="unlock";
+      if(uncertain || problem?.requestDeadline || (open && (snapshot?.problemDetail?.requestDeadline===true ||
+        snapshot?.problemDetail?.code==="sync_stalled" || snapshot?.problem==="outcome_unknown")) ||
+        (slot.action==="unlock" && snapshot?.unlock?.requestDeadline===true)){
+        emitRequestObservation(slot.started,{operation:open?"connect":"control",appVersion:this.owner.appVersion});
+      }
       if(problem)throw new ApplicationWorkerReplyError(problem.code);
       if(snapshot)slot.resolve(snapshot);
     }catch(error){slot.reject(error);}finally{

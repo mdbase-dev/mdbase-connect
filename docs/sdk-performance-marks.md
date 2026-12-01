@@ -28,3 +28,14 @@ Editor, Writer, TaskNotes web and Reader each pin packaged SDK artifacts and nee
 to repin to a release containing this change before these marks appear. This
 change does not repin or publish any app. Existing `mdbase:startup:*` measures
 retain their separate startup semantics.
+
+## Request diagnostics
+
+An active PerformanceObserver can listen for `mdbase:sdk:diagnostic:production`
+in a production-packaged SDK, or `mdbase:sdk:diagnostic` in other builds.
+The SDK reads its build environment from its verified release metadata. The SDK clears each mark immediately after delivery
+to observers is queued. It performs no network request. Detail contains only
+`operation`, `elapsed_ms`, `progressing`, `bytes_moved`, `app_version` and
+`sdk_version`. A missing or unsupported version is null locally. The synthetic
+runner accepts only validated release versions. An upload reports acknowledged
+transfer progress, while a stalled upload reports `progressing: false`.

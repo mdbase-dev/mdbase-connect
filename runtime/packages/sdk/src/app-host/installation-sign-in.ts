@@ -1,3 +1,4 @@
+import {requestTimeout, timedRequestError} from "./request-timeout.js";
 /** First-party protected installation sign-in. Internal until SAME original
  * native-owner/cloud-host composition is qualified. No app-grant authority,
  * ambient cookies, automatic polling/renewal or new-actor retry. */
@@ -528,7 +529,7 @@ export class AppProtectedInstallationSignIn {
    * A network failure may have committed: only explicit SAME-request reconcile. */
   private async json(path: string, secret: boolean, body?: unknown, auth?: {bearer: string; get?: boolean; patch?: boolean; delete?: boolean}): Promise<{status: number; value: Record<string, unknown>}> {
     this.check(); this.wrongAccountRequestId = null;
-    const ctrl = new AbortController(), abort = () => ctrl.abort(), timer = setTimeout(abort, 15000);
+    const ctrl = new AbortController(), abort = () => ctrl.abort(), timer = setTimeout(() => ctrl.abort(requestTimeout), 15000);
     this.lifetime.signal.addEventListener("abort", abort, {once: true});
     let response: Response | null = null, reader: ReadableStreamDefaultReader<Uint8Array> | null = null, drained = false, decoding = false;
     // Scoped metadata may contain 1000 UUIDs; discovery additionally contains
@@ -575,7 +576,7 @@ export class AppProtectedInstallationSignIn {
       this.check();
       const error = e instanceof AppInstallationSignInError ? e : fail(auth?.get && !ctrl.signal.aborted && !(e instanceof DOMException && e.name === "AbortError") ? decoding ? "response" : !response || response.ok ? "unavailable" : "refused" : "outcome_unknown");
       if (response && !response.ok) nonOkResponses.add(error);
-      throw error;
+      throw timedRequestError(error, ctrl.signal.reason);
     }
     // Cancel only an unfinished body: cancelling a drained one makes the browser
     // record a completed request as aborted.

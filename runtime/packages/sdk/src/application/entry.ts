@@ -767,7 +767,7 @@ export class MdbaseEntry {
         return awaitFileAccess({granted,native:()=>runtime.getNativeSnapshot(),
           start:()=>runtime.queue(()=>runtime.requestFileAccess(portal,id,missing,options.reason,{signal}),signal),
           poll:requestId=>runtime.queue(()=>runtime.pollFileAccess(requestId,{signal}),signal)},portal,signal);
-      }).catch(error=>{
+      },{operation:"consent",appVersion:this.declaration.version}).catch(error=>{
         if(lifetime.aborted)return Object.freeze({status:"cancelled" as const});
         throw error;
       });
@@ -990,7 +990,7 @@ export class MdbaseEntry {
       // runtime always requires its original terminal ACK and UI/helper drains.
       await this.initialization?.catch(()=>{});await this.runtime?.close();this.tabs?.release();
       {const {problemDetail:_stale,...previous}=this.snapshot;this.snapshot=Object.freeze({...previous,status:"closed",problem:null,selectedCollectionId:null});}this.runtime=null;this.notify();this.listeners.clear();this.nativeListeners.clear();
-    });return this.closing;
+    },{operation:"control",appVersion:this.declaration.version});return this.closing;
   }
   /** Which revisions of the unsynced collection's records are already in a
    * destination, shared by this browser's tabs. */

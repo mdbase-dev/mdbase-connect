@@ -1,3 +1,4 @@
+import { emitRequestObservation, observationStart } from "../application/request-observation.js";
 /**
  * Application grants for web apps: OAuth authorization code + PKCE against the
  * Connect portal, with the grant's Noise client key registered at consent
@@ -260,10 +261,10 @@ function staticKeyOf(grant: StoredAppGrant): StaticKey {
   };
 }
 
-function bounded(signal: AbortSignal | undefined, ms: number): { signal: AbortSignal; done(): void } {
+function bounded(signal: AbortSignal | undefined, ms: number, onTimeout: () => void): { signal: AbortSignal; done(): void } {
   const control = new AbortController();
   const abort = () => control.abort();
-  const timer = setTimeout(abort, ms);
+  const timer = setTimeout(() => { if (!control.signal.aborted) onTimeout(); abort(); }, ms);
   (timer as { unref?: () => void }).unref?.();
   signal?.addEventListener("abort", abort, { once: true });
   if (signal?.aborted) control.abort();
@@ -364,7 +365,8 @@ export class MdbaseAppGrants {
   }
 
   private async request(path: string, init: RequestInit, signal?: AbortSignal): Promise<{ status: number; body: Record<string, unknown> | null }> {
-    const budget = bounded(signal, REQUEST_MS);
+    const start = observationStart();
+    const budget = bounded(signal, REQUEST_MS, () => emitRequestObservation(start, {operation:"control", appVersion:this.declaration.version}));
     try {
       let res: Response;
       try {
@@ -529,7 +531,11 @@ export class MdbaseAppGrants {
         if (!code) return finish(() => reject(mdbaseError("unavailable", "the authorization callback has no code", "authorization_callback")));
         finish(() => resolve(code));
       });
-      const timer = setTimeout(() => finish(() => reject(mdbaseError("cancelled", "authorization timed out", "authorization_timed_out"))), timeoutMs);
+      const start = observationStart();
+      const timer = setTimeout(() => finish(() => {
+        emitRequestObservation(start, {operation:"consent", appVersion:this.declaration.version});
+        reject(mdbaseError("cancelled", "authorization timed out", "authorization_timed_out"));
+      }), timeoutMs);
       // A closed popup ends the wait after a short grace for its final callback.
       const watch = setInterval(() => {
         let closed = false;
@@ -797,6 +803,7 @@ export class MdbaseAppGrants {
    * (still `unavailable` on timeout); never waits on `sync_required` or `access_removed`.
    */
   async waitForAvailable(collection: string, o: MdbaseWaitOptions = {}): Promise<CollectionAvailability> {
+    const start = observationStart();
     const deadline = Date.now() + Math.min(Math.max(o.timeoutMs ?? 60_000, 0), 10 * 60_000);
     const interval = Math.max(o.intervalMs ?? 3_000, 1_000);
     let last: CollectionAvailability | null = null;
@@ -807,7 +814,10 @@ export class MdbaseAppGrants {
       last = now;
       if (now.state === "available" || (now.state === "unavailable" && (now.reason === "sync_required" || now.reason === "access_removed"))) return now;
       const left = deadline - Date.now();
-      if (left <= 0) return now;
+      if (left <= 0) {
+        emitRequestObservation(start, {operation:"connect", appVersion:this.declaration.version});
+        return now;
+      }
       await new Promise<void>((resolve) => {
         const t = setTimeout(done, Math.min(interval, left));
         function done() { clearTimeout(t); o.signal?.removeEventListener("abort", done); resolve(); }

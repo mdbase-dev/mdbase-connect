@@ -5,7 +5,7 @@
  * A session does not reconnect. {@link MdbaseClient} owns reconnection and
  * re-subscription.
  */
-import { DEADLINE_MS, requestIdentity, requestTimeoutMs, withRequestDeadline } from "./request-deadline.js";
+import { DEADLINE_MS, requestClass, requestIdentity, requestTimeoutMs, withRequestDeadline } from "./request-deadline.js";
 import type { CborValue } from "./cbor.js";
 import { Codec, SchemaError } from "./codec.js";
 import { isMdbaseError, mdbaseError, MdbaseError, type MdbaseErrorContext } from "./errors.js";
@@ -68,6 +68,7 @@ export class Session {
   private constructor(
     private port: FramePort,
     readonly hello: HelloResult,
+    private readonly appVersion: string,
   ) {
     port.onframe = (f) => this.onFrame(f);
     port.onclose = (e) => this.onClosed(e);
@@ -85,7 +86,7 @@ export class Session {
           throw bounded.reason;
         }
         return result;
-      });
+      }, { operation: "connect", appVersion: params.clientVersion });
     } catch (e) {
       if (isMdbaseError(e)) throw e;
       throw mdbaseError("unavailable", `cannot reach the replica (${connector.description}): ${String(e)}`);
@@ -104,7 +105,7 @@ export class Session {
       opened.port.close();
       throw schemaToError(e, "hello");
     }
-    const s = new Session(opened.port, hello);
+    const s = new Session(opened.port, hello, params.clientVersion);
     inheritOriginalAppGrant(opened.port,s);
     s.device = opened.device;
     return s;
@@ -131,7 +132,7 @@ export class Session {
   /** Internal READ bridge, only this session's actual held private port. Never
    * retries onto another session or exposes a guessed native session identifier. */
   async readAppBases(bytes: Uint8Array, signal?: AbortSignal): Promise<Uint8Array> {
-    return withRequestDeadline(DEADLINE_MS.read, signal, bounded => this.runReadAppBases(bytes, bounded));
+    return withRequestDeadline(DEADLINE_MS.read, signal, bounded => this.runReadAppBases(bytes, bounded), {operation: "read", appVersion: this.appVersion});
   }
 
   private async runReadAppBases(bytes: Uint8Array, signal: AbortSignal): Promise<Uint8Array> {
@@ -153,7 +154,7 @@ export class Session {
 
   /** Private native metadata READ on the original held session only. */
   async readAppBasesDiscovery(operation: "list-views" | "read-view-source", bytes: Uint8Array, signal?: AbortSignal): Promise<Uint8Array> {
-    return withRequestDeadline(DEADLINE_MS.read, signal, bounded => this.runReadAppBasesDiscovery(operation, bytes, bounded));
+    return withRequestDeadline(DEADLINE_MS.read, signal, bounded => this.runReadAppBasesDiscovery(operation, bytes, bounded), {operation: "read", appVersion: this.appVersion});
   }
 
   private async runReadAppBasesDiscovery(operation: "list-views" | "read-view-source", bytes: Uint8Array, signal: AbortSignal): Promise<Uint8Array> {
@@ -190,7 +191,7 @@ export class Session {
     opts: { signal?: AbortSignal; codec?: Codec<T> } = {},
   ): Promise<T> {
     return withRequestDeadline(requestTimeoutMs(method, params), opts.signal,
-      signal => this.dispatch(method, params, { ...opts, signal }), requestIdentity(method, params));
+      signal => this.dispatch(method, params, { ...opts, signal }), {operation:requestClass(method), appVersion:this.appVersion}, requestIdentity(method, params));
   }
 
   private dispatch<T>(method: string, params: CborValue, opts: { signal?: AbortSignal; codec?: Codec<T> }): Promise<T> {

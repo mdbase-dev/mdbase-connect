@@ -1,3 +1,4 @@
+import {emitRequestObservation, observationStart} from "./application/request-observation.js";
 import { connect, type ClientOptions, type MdbaseClient } from "./client.js";
 import { mdbaseError, type MdbaseError } from "./errors.js";
 import { framedPort, MAX_FRAME, type ByteChannel, type Connector } from "./transport/port.js";
@@ -20,9 +21,13 @@ export interface DirectOptions {
 const CONNECT_MS = 60_000;
 const REPLY_MS = 10_000;
 
-function handshakeDeadline(signal: AbortSignal | undefined, fail: (error: MdbaseError) => void) {
+function handshakeDeadline(signal: AbortSignal | undefined, fail: (error: MdbaseError) => void, appVersion?: string) {
+  const start = observationStart();
   const abort = () => fail(mdbaseError("cancelled", "Direct handshake cancelled"));
-  const expire = () => fail(mdbaseError("unavailable", "Direct handshake timed out"));
+  const expire = () => {
+    emitRequestObservation(start, {operation:"connect", appVersion});
+    fail(mdbaseError("unavailable", "Direct handshake timed out"));
+  };
   let timer = setTimeout(expire, CONNECT_MS);
   signal?.addEventListener("abort", abort, { once: true });
   return {
@@ -128,7 +133,7 @@ export async function connectDirect({ server, token, app, signal }: DirectOption
             else channel.onclose?.(error);
           },
         });
-        const deadline = handshakeDeadline(abortSignal, error => channel.onclose?.(error));
+        const deadline = handshakeDeadline(abortSignal, error => channel.onclose?.(error), app.version);
         port.onclose = error => {
           bearer = "";
           deadline.clear();

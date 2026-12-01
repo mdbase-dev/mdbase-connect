@@ -3272,7 +3272,7 @@ AppWebCollectionConnection@app-host/web-sign-in-session.ts
   readonly failure?: unknown
   readonly health?: AppLogHealth | null | undefined
   readonly live?: boolean | null | undefined
-  readonly locked?: Readonly<{ mode: 'password' | 'strict' | 'none'; unlocking: boolean; problem: string | null; }> | null | undefined
+  readonly locked?: Readonly<{ mode: 'password' | 'strict' | 'none'; unlocking: boolean; problem: string | null; requestDeadline?: true; }> | null | undefined
   readonly problem?: AppServerProblem | null | undefined
   readonly state: 'setup_required' | 'ready' | 'needs_unlock'
   subscribe?: ((listener: () => void) => () => void) | undefined
@@ -3302,7 +3302,7 @@ AppWebCollectionHandoff@app-host/web-collection.ts
   readonly timerPort?: MessagePort | undefined
 
 AppWebCollectionLock@app-host/web-sign-in-session.ts
-  = { readonly mode: 'password' | 'strict' | 'none'; readonly unlocking: boolean; readonly problem: string | null; }
+  = { readonly mode: 'password' | 'strict' | 'none'; readonly unlocking: boolean; readonly problem: string | null; readonly requestDeadline?: true | undefined; }
 
 AppWebCollectionView@app-host/web-sign-in-session.ts
   readonly live: boolean | null
@@ -3311,7 +3311,7 @@ AppWebCollectionView@app-host/web-sign-in-session.ts
   readonly problemDetail?: AppWebSignInProblemDetail | undefined
   readonly status: 'setup_required' | 'ready' | 'opening' | 'needs_unlock' | 'blocked' | 'unselected'
   readonly transport: AppLogHealth | null
-  readonly unlock?: Readonly<{ mode: 'password' | 'strict' | 'none'; unlocking: boolean; problem: string | null; }> | null | undefined
+  readonly unlock?: Readonly<{ mode: 'password' | 'strict' | 'none'; unlocking: boolean; problem: string | null; requestDeadline?: true; }> | null | undefined
 
 AppWebDeviceKeyCustody@app-host/device-key-custody.ts
   openNativeDevice: (runtime: Pick<AppWasmRuntime, 'openDeviceConsuming' | 'retireLog'>, options: AppOpenOriginalDeviceOptions) => Promise<AppNoiseCustodyResult>
@@ -3347,6 +3347,7 @@ AppWebSignInProblemDetail@app-host/web-sign-in-problem.ts
   readonly name: string
   readonly registration?: RegistrationRefusal | undefined
   readonly relay?: RelayCloseDiagnostic | undefined
+  readonly requestDeadline?: true | undefined
   readonly server?: AppServerProblem | undefined
   readonly stage?: AppCloudCopyHostStage | undefined
 
@@ -3430,7 +3431,7 @@ AppWebSignInSnapshot@app-host/web-sign-in-session.ts
   readonly status: 'starting' | 'closed' | 'setup_required' | 'ready' | 'signed_out' | 'authorizing' | 'opening' | 'needs_unlock' | 'blocked' | 'not_started' | 'unselected'
   readonly timing: Readonly<{ firstScreenMs: number | null; readyMs: number | null; }> | null
   readonly transport?: AppLogHealth | null | undefined
-  readonly unlock?: Readonly<{ mode: 'password' | 'strict' | 'none'; unlocking: boolean; problem: string | null; }> | null | undefined
+  readonly unlock?: Readonly<{ mode: 'password' | 'strict' | 'none'; unlocking: boolean; problem: string | null; requestDeadline?: true; }> | null | undefined
   readonly unsynced?: Readonly<{ collectionId: string; sessionStatus: AppWebSignInSnapshot['status']; }> | null | undefined
   readonly unsyncedWork?: Readonly<{ since: number; }> | null | undefined
 
@@ -4494,6 +4495,7 @@ MdbaseApplicationDeclaration@application/declaration.ts
   readonly name: string
   readonly origin: string
   readonly storage?: ApplicationStorageDeclaration | undefined
+  readonly version?: string | undefined
 
 MdbaseApplicationFacet@application/entry.ts
   = 'contracts' | 'capabilities' | 'configuration' | 'files' | 'people' | 'notifications'
@@ -4539,7 +4541,7 @@ MdbaseApplicationSnapshot@application/entry.ts
   readonly sync?: MdbaseSync | null | undefined
   readonly timing: Readonly<{ firstScreenMs: number | null; readyMs: number | null; }> | null
   readonly transport?: AppLogHealth | null | undefined
-  readonly unlock?: Readonly<{ mode: 'password' | 'strict' | 'none'; unlocking: boolean; problem: string | null; }> | null | undefined
+  readonly unlock?: Readonly<{ mode: 'password' | 'strict' | 'none'; unlocking: boolean; problem: string | null; requestDeadline?: true; }> | null | undefined
   readonly unsynced?: Readonly<{ collectionId: string; sessionStatus: AppWebSignInSnapshot['status']; }> | null | undefined
   readonly unsyncedWork?: Readonly<{ since: number; }> | null | undefined
 
@@ -4559,6 +4561,7 @@ MdbaseClient@client.ts
   readonly accountKey: { setup: (secret: Uint8Array) => Promise<Write>; unlock: (secret: Uint8Array) => Promise<void>; status: (o?: ReadOptions) => Promise<AccountKeyStatus>; }
   appliedPrefix: (seq: number, o?: ReadOptions) => Promise<AppliedPrefix>
   approveDevice: (device: Uuid, sas: string) => Promise<void>
+  readonly appVersion: string
   readonly authenticatedDevice: string | undefined
   awaitReceipt: (mutation: Uuid, o?: { timeoutMs?: number | undefined; signal?: AbortSignal | undefined; }) => Promise<Receipt>
   backlinks: (target: RecordRef, o?: { include?: Include; limit?: number; cursor?: string; signal?: AbortSignal; }) => Promise<BacklinksResult>
@@ -4876,7 +4879,7 @@ MdbaseSnapshot@application/front-door.ts
   readonly sync: MdbaseSync | null
   readonly timing: Readonly<{ firstScreenMs: number | null; readyMs: number | null; }> | null
   readonly transport?: AppLogHealth | null | undefined
-  readonly unlock?: Readonly<{ mode: 'password' | 'strict' | 'none'; unlocking: boolean; problem: string | null; }> | null | undefined
+  readonly unlock?: Readonly<{ mode: 'password' | 'strict' | 'none'; unlocking: boolean; problem: string | null; requestDeadline?: true; }> | null | undefined
   readonly unsynced?: Readonly<{ collectionId: string; sessionStatus: AppWebSignInSnapshot['status']; }> | null | undefined
   readonly unsyncedWork?: Readonly<{ since: number; }> | null | undefined
 
@@ -5736,7 +5739,7 @@ Session@session.ts
   readAppBases: (bytes: Uint8Array, signal?: AbortSignal) => Promise<Uint8Array>
   readAppBasesDiscovery: (operation: 'list-views' | 'read-view-source', bytes: Uint8Array, signal?: AbortSignal) => Promise<Uint8Array>
   request: <T = CborValue>(method: string, params: CborValue, opts?: { signal?: AbortSignal; codec?: Codec<T>; }) => Promise<T>
-  static new (port: FramePort, hello: HelloResult): Session
+  static new (port: FramePort, hello: HelloResult, appVersion: string): Session
   static open: (connector: Connector, params: HelloParams, signal?: AbortSignal) => Promise<Session>
 
 SetClient@record-set.ts
@@ -6056,6 +6059,7 @@ TimersApi@timers.ts
   static new (port: AppTimersPort, defaults?: TimersApiDefaults): TimersApi
 
 TimersApiDefaults@timers.ts
+  appVersion?: string | undefined
   criteria?: readonly string[] | undefined
 
 TransferProgress@wire.ts
@@ -6356,7 +6360,7 @@ appBrowserDirectAccess@app-host/browser-direct-access.ts
   : Readonly<{ snapshot(): AppBrowserDirectAccessSnapshot; check(options?: AppBrowserDirectAccessOptions): Promise<AppBrowserDirectAccessSnapshot>; request(options?: AppBrowserDirectAccessOptions): Promise<AppBrowserDirectAccessSnapshot>; disable(): void; }>
 
 appCollectionControlClient@app-host/collection-control.ts
-  : (port: MessagePort, source: AppCollectionControlBinding, options: { signal: AbortSignal; isCurrent(): boolean; onClose(): void; people?: boolean; }) => AppCollectionControlClient
+  : (port: MessagePort, source: AppCollectionControlBinding, options: { signal: AbortSignal; isCurrent(): boolean; onClose(): void; people?: boolean; appVersion?: string; }) => AppCollectionControlClient
 
 appInstallationLockName@app-host/owner.ts
   : (scope: AppInstallationScope) => string

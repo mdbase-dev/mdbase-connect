@@ -1,3 +1,4 @@
+import { emitRequestObservation, observationStart } from "./request-observation.js";
 import type { MdbaseClient } from "../client.js";
 import type { Session } from "../session.js";
 import type { Op } from "../wire.js";
@@ -92,17 +93,21 @@ const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, r
 /** A control request refused `busy` was never started: wait for the slot and
  * send it again. Still refused after SLOT_WAIT_MS: `configuration_busy_timeout`,
  * a recoverable problem. Never start a second automatic 15-second wait. */
-function patient<T extends object>(target: T): T {
+function patient<T extends object>(target: T, appVersion?: string): T {
   return new Proxy({} as T, { get(_unused, key) {
     const value: unknown = Reflect.get(target, key, target);
     if (typeof value !== "function") return value;
     return async (...args: unknown[]) => {
       const signal = args.find((arg): arg is AbortSignal => arg instanceof AbortSignal);
+      const started = observationStart();
       const until = Date.now() + SLOT_WAIT_MS;
       for (let delay = 25; ; delay = Math.min(delay * 2, 500)) {
         try { return await (value as (...a: unknown[]) => Promise<unknown>).apply(target, args); } catch (error) {
           if (!(error instanceof AppCollectionControlError && error.reason === "busy") || !signal) throw error;
-          if (Date.now() + delay > until) throw failure("busy_timeout");
+          if (Date.now() + delay > until) {
+            emitRequestObservation(started, {operation:"setup", appVersion});
+            throw failure("busy_timeout");
+          }
           await sleep(delay, signal);
         }
       }
@@ -117,8 +122,8 @@ const snapshot = (code: string | null = null, checking = false): MdbaseApplicati
  * before the canonical native binding lands; absence is explicitly unsupported. */
 export function createApplicationConfiguration(source: ApplicationConfigurationInput,
   resources?: ApplicationConfigurationResources) {
-  const input = Object.freeze({ ...source, scope: Object.freeze({ ...source.scope }), journal: patient(source.journal) });
-  if (resources) resources = patient(resources);
+  const input = Object.freeze({ ...source, scope: Object.freeze({ ...source.scope }), journal: patient(source.journal, source.client.appVersion) });
+  if (resources) resources = patient(resources, source.client.appVersion);
   if (Object.values(input.scope).some(id => !uuid.test(id) || /^0{8}-0{4}-0{4}-0{4}-0{12}$/.test(id))
     || !uuid.test(input.generation) || !["inspect", "approved-new", "reconcile-original"].includes(input.setupMode))
     throw failure("binding");

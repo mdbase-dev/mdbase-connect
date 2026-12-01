@@ -1,3 +1,4 @@
+import { emitRequestObservation, observationStart } from "../application/request-observation.js";
 /** Private setup is mediated by the original Native producer, never local resource writes. */
 import type { MdbaseClient } from "../client.js";
 import { MdbaseError, isMdbaseError, mdbaseError } from "../errors.js";
@@ -39,7 +40,10 @@ export function privateCollectionSetup(input:PrivateSetupInput):MdbasePrivateSet
   const noops=new WeakSet<MdbaseSetupPlan>();
   let busy=false;
   let release:Promise<void>|undefined;
-  async function exclusive<T>(work:()=>Promise<T>):Promise<T>{if(busy)throw mdbaseError("rate_limited","A setup operation is already running.");busy=true;try{if(release){await release;release=undefined;}return await work();}finally{busy=false;}}
+  async function exclusive<T>(work:()=>Promise<T>):Promise<T>{if(busy)throw mdbaseError("rate_limited","A setup operation is already running.");busy=true;const start=observationStart();try{if(release){await release;release=undefined;}return await work();}catch(error){
+    if(isMdbaseError(error,"outcome_unknown"))emitRequestObservation(start,{operation:"setup",appVersion:client.appVersion});
+    throw error;
+  }finally{busy=false;}}
   async function fence(s?:Session,signal?:AbortSignal){if(!s)await client.readyForRead(signal);await input.assertCurrent();if(signal?.aborted)throw mdbaseError("cancelled","Setup cancelled.");if(s&&(s.closed||client.currentSession()!==s))throw changed();}
   async function cancel(s:Session,ticket:Uint8Array){try{await setupRequest(s,"cancel",[[2,ticket]],AbortSignal.timeout(1000));}catch{/* no write is issued by cancel */}}
   async function native(options:MdbaseSetupPlanOptions={}):Promise<{s:Session;review:NativeSetupReview;options:MdbaseSetupPlanOptions}>{

@@ -1,3 +1,4 @@
+import {emitRequestObservation, observationStart} from "../application/request-observation.js";
 /** Generic owner-only setup journal/control channel, separate from the ONE native
  * UI data port. No SQL, host/session, ciphertext, signing or credential RPC. */
 import { AppCollectionSetupError, decode, modelPackPlan, modelResourcePlan, type AppCollectionSetupJournal } from "./collection-setup-journal.js";
@@ -304,6 +305,7 @@ export function appCollectionControlClient(port: MessagePort, source: AppCollect
   signal: AbortSignal; isCurrent(): boolean; onClose(): void;
   /** Set only for a handoff whose original Worker configured people authority. */
   people?: boolean;
+  appVersion?: string;
 }): AppCollectionControlClient {
   options = Object.freeze({...options});
   const original = pin(source);
@@ -349,11 +351,15 @@ export function appCollectionControlClient(port: MessagePort, source: AppCollect
     try { current(); if (signal.aborted) throw fail(); if (pending) throw fail("busy"); if (next > 0xffffffff) {close(); throw fail();} }
     catch (error) { return Promise.reject(error); }
     const id = next++;
+    const started = observationStart();
     return new Promise((resolve, reject) => {
       let settled = false;
       const abort = () => finish(undefined, fail(readAction(action) ? "fenced" : "outcome_unknown"));
       const finish = (value?: unknown, error?: unknown) => {
         if (settled) return; settled = true; signal.removeEventListener("abort", abort);
+        if (error instanceof AppCollectionControlError && error.reason === "outcome_unknown") {
+          emitRequestObservation(started, {operation:"control", appVersion:options.appVersion});
+        }
         if (error) reject(error); else resolve(value);
       };
       pending = {id, action, finish}; signal.addEventListener("abort", abort, {once: true});

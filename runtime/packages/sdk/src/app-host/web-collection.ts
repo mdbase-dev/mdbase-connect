@@ -1,3 +1,4 @@
+import {isTimedRequestError} from "./request-timeout.js";
 /** Concrete protected native collection composition. Runs in the original owned
  * Worker. One UI data client, SDK-owned journal/control, no duplicate leases or
  * app-private installation controller. Native host retains SQL close LAST. */
@@ -593,7 +594,7 @@ export function createAppWebCollectionAdapter(source: AppWebCollectionAdapterOpt
           check();
         } catch (error) {
           if (error instanceof AppAccountKeyUnlockError && current() && locked) {
-            locked = {mode: locked.mode, unlocking: false, problem: error.reason}; changed();
+            locked = {mode: locked.mode, unlocking: false, problem: error.reason, ...(isTimedRequestError(error) ? {requestDeadline:true} : {})}; changed();
             return;
           }
           await close(); throw error;
@@ -660,9 +661,9 @@ export async function openAppWebCollectionClient(handoff: AppWebCollectionHandof
   signal.addEventListener("abort", close, {once: true});
   try {
     connector = appLocalConnector(dataPort, {...scope, isCurrent: () => !stopped && !signal.aborted});
-    control = appCollectionControlClient(controlPort, {scope, generation}, {signal, isCurrent: () => !stopped, onClose: close,
+    control = appCollectionControlClient(controlPort, {scope, generation}, {signal, isCurrent: () => !stopped, onClose: close, appVersion:options.app.version,
       ...(peopleEnabled ? {people: true} : {})});
-    if(handoff.timerPort)timers=new TimersApi(appTimerPortClient(handoff.timerPort,{scope,generation},{signal,onClose:()=>{}}),{criteria:options.timerCriteria??[]});
+    if(handoff.timerPort)timers=new TimersApi(appTimerPortClient(handoff.timerPort,{scope,generation},{signal,onClose:()=>{}}),{criteria:options.timerCriteria??[], appVersion:options.app.version});
     client = await MdbaseClient.connect({app: options.app, connector, reconnect: false, signal, ledger: control.ledger});
     if (stopped || signal.aborted) {
       // An ignored-abort connect may deliver AFTER the earlier closer set
