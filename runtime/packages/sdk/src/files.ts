@@ -16,6 +16,21 @@ import { uuidv7 } from "./values.js";
 /** How long an upload or read waits for the replica's one attachment region (a
  * transfer holds it at most a minute without progress) before reporting it busy. */
 const REGION_BUSY_WAIT_MS = 90_000;
+/** Longer than the replica's region-busy budget. Applies only while an upload
+ * owns the FIFO slot, from its first source read through its commit reply. */
+const UPLOAD_STALL_MS = 120_000;
+
+/** Wait for a FIFO turn or a Blob read, neither of which accepts a signal. */
+function waitForUpload<T>(pending: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return pending;
+  return new Promise((resolve, reject) => {
+    const stop = () => reject(mdbaseError("cancelled", "upload aborted"));
+    if (signal.aborted) { stop(); return; }
+    signal.addEventListener("abort", stop, {once: true});
+    pending.then(resolve, reject).finally(() => signal.removeEventListener("abort", stop));
+  });
+}
+
 /** Whether `e` refused to open a transfer because the attachment region is in use:
  * nothing was opened, so opening again is safe. */
 function regionBusy(e: unknown, until: number): e is MdbaseError {
@@ -345,51 +360,91 @@ export class FilesApi {
    * Upload a file. Resumable: on a dropped link it reconnects and sends only the chunks
    * the replica lacks. Returns the `file_put` write: `confirmed` means the bytes are
    * durable in the collection. Concurrent calls run in FIFO order on the
-   * session's single upload lane; confirmation does not hold up the next upload.
+   * session's single upload lane. A queued caller can cancel immediately. Two
+   * minutes without progress ends the active transfer with `upload_stalled`.
+   * Confirmation runs outside the lane.
    */
   async upload(path: string, source: UploadSource, o: UploadOptions = {}): Promise<FileWrite> {
     const options = { ...o };
-    const upload = this.uploading.then(() => this.uploadQueued(path, source, options));
-    this.uploading = upload.then(() => {}, () => {});
+    const previous = this.uploading;
+    const upload = waitForUpload(previous, options.signal).then(() => this.uploadQueued(path, source, options));
+    // A skipped waiter may settle before its predecessor. Keep the next caller
+    // behind both, even when the skipped waiter was already aborted at enqueue.
+    const settled = upload.then(() => {}, () => {});
+    this.uploading = previous.then(() => settled);
     return upload;
   }
 
   private async uploadQueued(path: string, source: UploadSource, o: UploadOptions): Promise<FileWrite> {
     gates.get(this)?.check(o.fileId ? "replace" : "add");
     if (o.signal?.aborted) throw mdbaseError("cancelled", "upload aborted");
+    const stalled = new AbortController();
+    const signal = o.signal ? AbortSignal.any([o.signal, stalled.signal]) : stalled.signal;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let active = true;
+    const progress = () => {
+      if (!active || signal.aborted) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => stalled.abort(), UPLOAD_STALL_MS);
+    };
+    const mutationId = o.mutationId ?? uuidv7();
+    let commitSent = false;
+    progress();
+    try {
+      return await this.transfer(path, source, {...o, signal, mutationId}, progress, () => { commitSent = true; });
+    } catch (error) {
+      if (signal.aborted && signal.reason === stalled.signal.reason && isMdbaseError(error, "cancelled")) {
+        throw withMutation(mdbaseError(commitSent ? "outcome_unknown" : "unavailable",
+          "File upload made no progress for two minutes", "upload_stalled"), "upload", {mutationId});
+      }
+      throw error;
+    } finally { active = false; clearTimeout(timer); }
+  }
+
+  private async transfer(path: string, source: UploadSource, o: UploadOptions & {signal: AbortSignal; mutationId: Uuid},
+    progress: () => void, committing: () => void): Promise<FileWrite> {
     const size = sizeOf(source);
-    // The client's digest commitment, checked by the replica at commit.
     const h = sha256.create();
     const step = 4 * 1024 * 1024;
-    for (let off = 0; off < size; off += step) h.update(await sliceBytes(source, off, Math.min(size, off + step)));
+    for (let off = 0; off < size; off += step) {
+      h.update(await waitForUpload(sliceBytes(source, off, Math.min(size, off + step)), o.signal));
+      progress();
+    }
     const digest = hashFromBytes(h.digest());
     const transfer = o.transferId ?? uuidv7();
-    const open: OpenUploadParams = { transfer, path, size, digest, mutationId: o.mutationId ?? uuidv7() };
+    const open: OpenUploadParams = { transfer, path, size, digest, mutationId: o.mutationId };
     if (o.fileId) open.fileId = o.fileId;
     if (o.ifRevision) open.ifRevision = o.ifRevision;
-    if (o.onProgress) this.progress.set(transfer, o.onProgress);
-    const busyUntil = Date.now() + REGION_BUSY_WAIT_MS;
-    for (;;) {
-      try {
-        return await this.uploadOnce(source, size, open, o);
-      } catch (e) {
-        // Retry after a dropped link; the transfer survives on the replica.
-        if (isMdbaseError(e, "unavailable") && this.client.link === "reconnecting") continue;
-        // The replica's one attachment region is in use (often a file being read):
-        // nothing was opened, so wait as asked and open again, within a bound.
-        if (regionBusy(e, busyUntil)) {
-          await regionPause(e, "upload", o.signal);
-          continue;
-        }
-        this.progress.delete(transfer);
-        await this.releaseUpload(transfer, AbortSignal.timeout(1000)).catch(() => {});
-        // A captured commit survives lane cleanup; its mutation ID resolves the outcome.
-        throw withMutation(e, "upload", { mutationId: open.mutationId });
+    const observed = new Map<TransferProgress["phase"], number>();
+    const onProgress = (p: TransferProgress) => {
+      if (p.done > (observed.get(p.phase) ?? -1)) {
+        observed.set(p.phase, p.done);
+        progress();
       }
+      o.onProgress?.(p);
+    };
+    this.progress.set(transfer, onProgress);
+    const busyUntil = Date.now() + REGION_BUSY_WAIT_MS;
+    try {
+      for (;;) {
+        try {
+          return await this.uploadOnce(source, size, open, o, onProgress, committing);
+        } catch (e) {
+          // A dropped link may resume the same transfer. A busy region never opened it.
+          if (!o.signal.aborted && isMdbaseError(e, "unavailable") && this.client.link === "reconnecting") continue;
+          if (!regionBusy(e, busyUntil)) throw e;
+          await regionPause(e, "upload", o.signal);
+        }
+      }
+    } catch (e) {
+      this.progress.delete(transfer);
+      await this.releaseUpload(transfer, AbortSignal.timeout(1000)).catch(() => {});
+      throw withMutation(e, "upload", {mutationId: open.mutationId});
     }
   }
 
-  private async uploadOnce(source: UploadSource, size: number, open: OpenUploadParams, o: UploadOptions): Promise<FileWrite> {
+  private async uploadOnce(source: UploadSource, size: number, open: OpenUploadParams, o: UploadOptions,
+    onProgress: (p: TransferProgress) => void, committing: () => void): Promise<FileWrite> {
     const s = await this.session(o.signal);
     const sig = o.signal ? { signal: o.signal } : {};
     const opened = await s.request("open_upload", openUploadParams.enc(open), { codec: openUploadResult, ...sig });
@@ -413,24 +468,26 @@ export class FilesApi {
     for (let i = 0; i < chunks; i++) {
       if (have.has(i)) continue;
       const start = i * opened.chunkSize;
-      const bytes = await sliceBytes(source, start, Math.min(size, start + opened.chunkSize));
+      const bytes = await waitForUpload(sliceBytes(source, start, Math.min(size, start + opened.chunkSize)), o.signal);
       const p = s
         .request("upload_chunk", uploadChunkParams.enc({ transfer: open.transfer, index: i, bytes }), sig)
         .then(() => {
           done += bytes.length;
-          o.onProgress?.({ id: open.transfer, phase: "receiving", done: Math.min(done, size), total: size });
+          onProgress({ id: open.transfer, phase: "receiving", done: Math.min(done, size), total: size });
         });
       inflight.add(p);
       void p.finally(() => inflight.delete(p)).catch(() => {});
       if (inflight.size >= 4) await Promise.race(inflight);
     }
     await Promise.all(inflight);
+    committing();
     const r = await s.request("commit_upload", m([[0, uuidCodec.enc(open.transfer)]]), {
       codec: plainAnswer(receiptCodec),
       ...sig,
     });
     const w = Object.assign(this.client._track(r), { fileId: opened.fileId });
     if (o.onProgress) {
+      this.progress.set(open.transfer, o.onProgress);
       void w.confirmed.finally(() => this.progress.delete(open.transfer)).catch(() => {});
     } else {
       this.progress.delete(open.transfer);
