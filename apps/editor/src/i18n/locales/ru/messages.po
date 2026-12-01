@@ -5778,10 +5778,6 @@ msgstr "Каталог контрактов использует неподде�
 msgid "The contract field"
 msgstr "Поле контракта"
 
-#: src/native-gateway.ts
-msgid "The current file does not confirm this upload. Resolve its original operation before trying again."
-msgstr "Текущий файл не подтверждает эту загрузку. Разрешите исходную операцию перед повторной попыткой."
-
 #: src/next-editor-records.ts
 msgid "The current note is protected. Keep the original operation for recovery before reporting it as saved."
 msgstr "Текущая заметка защищена. Сохраните исходную операцию для восстановления, прежде чем сообщать об успешном сохранении."
@@ -6237,10 +6233,6 @@ msgstr "У файла нет метаданных подтверждения и�
 #: src/native-gateway.ts
 msgid "This file selection is no longer current."
 msgstr "Выбранный файл больше не актуален."
-
-#: src/native-gateway.ts
-msgid "This file upload is not confirmed. Resolve its original operation before trying again."
-msgstr "Загрузка файла не подтверждена. Разрешите исходную операцию перед повторной попыткой."
 
 #: src/folder-change.ts
 msgid "This folder contains attachments. Moving them cannot yet preserve embedded file references. Move the notes individually instead; attachments will stay in place."

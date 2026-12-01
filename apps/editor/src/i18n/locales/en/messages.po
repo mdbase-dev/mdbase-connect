@@ -5778,10 +5778,6 @@ msgstr "The contract catalog uses an unsupported version."
 msgid "The contract field"
 msgstr "The contract field"
 
-#: src/native-gateway.ts
-msgid "The current file does not confirm this upload. Resolve its original operation before trying again."
-msgstr "The current file does not confirm this upload. Resolve its original operation before trying again."
-
 #: src/next-editor-records.ts
 msgid "The current note is protected. Keep the original operation for recovery before reporting it as saved."
 msgstr "The current note is protected. Keep the original operation for recovery before reporting it as saved."
@@ -6237,10 +6233,6 @@ msgstr "This file has no native confirmation metadata. Reload its preview."
 #: src/native-gateway.ts
 msgid "This file selection is no longer current."
 msgstr "This file selection is no longer current."
-
-#: src/native-gateway.ts
-msgid "This file upload is not confirmed. Resolve its original operation before trying again."
-msgstr "This file upload is not confirmed. Resolve its original operation before trying again."
 
 #: src/folder-change.ts
 msgid "This folder contains attachments. Moving them cannot yet preserve embedded file references. Move the notes individually instead; attachments will stay in place."

@@ -5778,10 +5778,6 @@ msgstr "계약 카탈로그가 지원되지 않는 버전을 사용합니다."
 msgid "The contract field"
 msgstr "계약 필드"
 
-#: src/native-gateway.ts
-msgid "The current file does not confirm this upload. Resolve its original operation before trying again."
-msgstr "현재 파일에서는 업로드가 확인되지 않았습니다. 다시 시도하기 전에 원래 작업을 해결하세요."
-
 #: src/next-editor-records.ts
 msgid "The current note is protected. Keep the original operation for recovery before reporting it as saved."
 msgstr "현재 노트는 보호되어 있습니다. 저장된 것으로 알리기 전에 복구할 수 있도록 원래 작업을 유지하세요."
@@ -6237,10 +6233,6 @@ msgstr "이 파일에는 네이티브 확인 메타데이터가 없습니다. �
 #: src/native-gateway.ts
 msgid "This file selection is no longer current."
 msgstr "이 파일 선택은 더 이상 최신 상태가 아닙니다."
-
-#: src/native-gateway.ts
-msgid "This file upload is not confirmed. Resolve its original operation before trying again."
-msgstr "이 파일 업로드는 확인되지 않았습니다. 다시 시도하기 전에 원래 작업을 해결하세요."
 
 #: src/folder-change.ts
 msgid "This folder contains attachments. Moving them cannot yet preserve embedded file references. Move the notes individually instead; attachments will stay in place."

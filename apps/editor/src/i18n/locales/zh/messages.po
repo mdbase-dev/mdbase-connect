@@ -5778,10 +5778,6 @@ msgstr "契约资源目录使用了不支持的版本。"
 msgid "The contract field"
 msgstr "契约字段"
 
-#: src/native-gateway.ts
-msgid "The current file does not confirm this upload. Resolve its original operation before trying again."
-msgstr "当前文件无法确认此次上传。请先处理原始操作，再重试。"
-
 #: src/next-editor-records.ts
 msgid "The current note is protected. Keep the original operation for recovery before reporting it as saved."
 msgstr "当前笔记受保护。请保留原始操作以便恢复，之后才能报告为已保存。"
@@ -6237,10 +6233,6 @@ msgstr "此文件没有原生确认元数据。请重新加载预览。"
 #: src/native-gateway.ts
 msgid "This file selection is no longer current."
 msgstr "此文件选择已失效。"
-
-#: src/native-gateway.ts
-msgid "This file upload is not confirmed. Resolve its original operation before trying again."
-msgstr "此文件上传尚未确认。请先处理其原始操作，再重试。"
 
 #: src/folder-change.ts
 msgid "This folder contains attachments. Moving them cannot yet preserve embedded file references. Move the notes individually instead; attachments will stay in place."

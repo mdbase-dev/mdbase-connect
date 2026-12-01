@@ -9,6 +9,7 @@ import {
   type MdbaseApplicationConnection,
   type MdbaseApplicationDeclaration,
   type MdbaseClient,
+  type FileWrite,
   type TypePackPlan,
   type TypeSummary,
   type wire
@@ -513,11 +514,9 @@ export class NativeEditorGateway implements CollectionGateway {
       code: "outcome_unknown", recovery: "resolve_outcome", message: t`The file upload outcome is unknown.`
     }, { mutationId, cause: current.reason }));
     current.addEventListener("abort", onAbort, { once: true });
-    // The SDK can still be cleaning up a submitted transfer after its signal
-    // aborts. Bound the UI's wait and preserve the original mutation identity.
-    const settle = <T>(operation: Promise<T>) => Promise.race([operation, aborted]);
+    let write: FileWrite;
     try {
-      const write = await settle(this.connection.files.upload(path, bytes, {
+      write = await Promise.race([aborted, this.connection.files.upload(path, bytes, {
         signal, mutationId,
         ...(transferId ? { transferId } : {}),
         onProgress: progress => {
@@ -528,30 +527,16 @@ export class NativeEditorGateway implements CollectionGateway {
           }
           onProgress?.({ phase: "uploading", transferredBytes: progress.done, totalBytes: progress.total });
         }
-      }));
-      try {
-        this.check();
-        const receipt = await settle(this.client.awaitReceipt(write.mutationId, { timeoutMs: RECEIPT_TIMEOUT_MS, signal: current }));
-        this.check();
-        if (receipt.mutation !== write.mutationId || receipt.state !== "confirmed" || receipt.status !== "applied"
-          || (receipt.conflicts?.length ?? 0) !== 0 || receipt.published === "publishing" || receipt.published === "not_published")
-          throw new MdbaseError({ code: "outcome_unknown", recovery: "resolve_outcome", message: t`This file upload is not confirmed. Resolve its original operation before trying again.` });
-        const file = await settle(this.connection.files.get(write.fileId, { signal: current }));
-        this.check();
-        if (file.id !== write.fileId || file.confirmedSeq !== receipt.seq || file.hold || file.state === "pending_upload")
-          throw new MdbaseError({ code: "outcome_unknown", recovery: "resolve_outcome", message: t`The current file does not confirm this upload. Resolve its original operation before trying again.` });
-        return collectionFile(file);
-      } catch (error) {
-        // Receipt/readback/currentness failures retain the original mutation ID.
-        throw new MdbaseError(error instanceof MdbaseError ? error.toProblem()
-          : { code: "outcome_unknown", recovery: "resolve_outcome", message: t`The file upload outcome is unknown.` },
-        { mutationId: write.mutationId, cause: error });
-      }
+      })]);
     } finally {
       waiting = false;
       clearTimeout(timer!);
       current.removeEventListener("abort", onAbort);
     }
+    this.check(write.mutationId);
+    const file = await this.connection.files.settle(write, { signal });
+    this.check(write.mutationId);
+    return collectionFile(file);
   }
 
   async create(input: CreateNoteInput): Promise<NoteDocument> { await this.checkWritable(); return this.records.create(input); }
@@ -753,8 +738,8 @@ export class NativeEditorGateway implements CollectionGateway {
 
   private current(): boolean { return !this.disposed && this.client.link !== "closed" && this.connection.isCurrent(); }
 
-  private check(): void {
-    if (!this.current()) throw new MdbaseError({ code: "cancelled", recovery: "none", message: t`This collection is no longer open in mdbase editor.` });
+  private check(mutationId?: string): void {
+    if (!this.current()) throw new MdbaseError({ code: "cancelled", recovery: "none", message: t`This collection is no longer open in mdbase editor.` }, { mutationId });
   }
 
   private signal(extra?: AbortSignal, timeoutMs = 45_000): AbortSignal {
