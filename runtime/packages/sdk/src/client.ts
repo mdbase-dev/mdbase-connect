@@ -2012,18 +2012,17 @@ export class MdbaseClient {
     if (o.wait) p.wait = o.wait;
     if (o.validation) p.validation = o.validation;
     if (o.source) p.source = o.source;
-    // The ledger holds the intent before the replica can capture it.
-    if (!o.dryRun) {
-      this.startLedger();
-      await this.writeLedger.begin(mutationId, ops);
-    }
-    // Idempotent by mutation ID: safe to resubmit after a dropped link.
     let receipt: Receipt;
     try {
-      const receipts = await this.call("submit", submitParams.enc(p), {
-        codec: submitResult,
-        retry: true,
-        ...(o.signal ? { signal: o.signal } : {}),
+      const receipts = await withRequestDeadline(DEADLINE_MS.write, o.signal, async signal => {
+        // Persistence belongs to the same request budget. Its store can settle
+        // late, but an expired intent must never dispatch from that continuation.
+        if (!o.dryRun) {
+          this.startLedger();
+          await this.writeLedger.begin(mutationId, ops);
+          signal.throwIfAborted();
+        }
+        return this.call("submit", submitParams.enc(p), { codec: submitResult, retry: true, signal });
       });
       // One mutation has one receipt.
       if (receipts.length !== 1) throw mdbaseError("internal", "submit answered without exactly one receipt", "invalid_submit_response");
@@ -2033,7 +2032,12 @@ export class MdbaseClient {
       // cancellation and unknown/internal outcomes can follow capture, including
       // when delivered as response problems. A lost earlier attempt also lacks
       // response provenance (see call's retry boundary).
-      if (o.dryRun) throw e;
+      if (o.dryRun) {
+        if (isMdbaseError(e) && (e.code === "cancelled" || e.code === "outcome_unknown")) {
+          throw withMutation(e, "submit", { mutationId });
+        }
+        throw e;
+      }
       if (isReplicaResponseProblem(e) && [
         "invalid_request", "invalid_record", "not_found", "conflict",
         "unauthenticated", "forbidden", "collection_invalid", "rate_limited",

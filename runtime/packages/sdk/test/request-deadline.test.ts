@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { connect, type Connector } from "../src/thin-client.js";
+import { memoryWriteLedgerStore } from "../src/write-ledger.js";
 import { MemoryReplica } from "../src/testing/index.js";
 import { clientFrame } from "../src/wire.js";
 import { uuidv7 } from "../src/values.js";
@@ -83,6 +84,29 @@ describe("SDK request deadlines", () => {
       await result;
       expect(sent.filter(method => method === "submit")).toHaveLength(1);
     } finally { client.close(); }
+  });
+
+  it.each(["abort", "timeout"] as const)("settles %s during ledger persistence without a late submit", async stop => {
+    const { connector, sent } = dropReply("none");
+    let release!: () => void;
+    const written = new Promise<void>(resolve => { release = resolve; });
+    const ledger = { ...memoryWriteLedgerStore(), put: vi.fn(() => written) };
+    const client = await connect({ app, connector, ledger });
+    try {
+      vi.useFakeTimers();
+      const mutationId = uuidv7();
+      const caller = new AbortController();
+      const rejected = vi.fn();
+      void client.create({ path: "note.md", body: "test" }, { mutationId, signal: caller.signal }).catch(rejected);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ledger.put).toHaveBeenCalledOnce();
+      if (stop === "abort") caller.abort();
+      await vi.advanceTimersByTimeAsync(stop === "abort" ? 0 : 60_000);
+      expect(rejected).toHaveBeenCalledWith(expect.objectContaining({ code: stop === "abort" ? "cancelled" : "outcome_unknown", mutationId }));
+      release();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sent).not.toContain("submit");
+    } finally { release(); client.close(); }
   });
 
   it("retires a late connector reply after the initial hello deadline", async () => {
