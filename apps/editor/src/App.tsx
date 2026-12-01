@@ -2203,7 +2203,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
       notice={sessionSnapshot.status === "start_failed"
         ? sessionSnapshot.problem.message
         : sessionSnapshot.status === "destroyed"
-          ? "This editor session has been closed. Reload the editor to start a new session."
+          ? t`This editor session has been closed. Reload the editor to start a new session.`
           : notice?.message}
       missingCapabilities={missingCoreCapabilities(connectionSummary)}
       connections={sessionSnapshot.connections}

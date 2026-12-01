@@ -1398,6 +1398,10 @@ msgstr "노트 확인"
 msgid "Check the server address with the person who gave you the code. Pairing lets this editor read and edit notes while connected."
 msgstr "코드를 준 사람과 서버 주소를 확인하세요. 페어링하면 연결된 동안 이 편집기에서 노트를 읽고 수정할 수 있습니다."
 
+#: src/gateway.ts
+msgid "Check whether this change went through before trying again."
+msgstr "다시 시도하기 전에 변경 사항이 반영되었는지 확인하세요."
+
 #: src/next-editor-records.ts
 msgid "Check your unconfirmed change before making another one. Nothing new was saved."
 msgstr "확인되지 않은 변경사항을 확인한 후 다른 작업을 하세요. 새로 저장된 내용은 없습니다."
@@ -2559,6 +2563,10 @@ msgstr "항목 {0} 값"
 #: src/PropertiesPanel.tsx
 msgid "Exact Markdown source, including YAML frontmatter and body."
 msgstr "YAML 프런트매터와 본문을 포함한 정확한 Markdown 원본입니다."
+
+#: src/record-session.ts
+msgid "Exact recovery of the interrupted write is unavailable. No new write was attempted."
+msgstr "중단된 쓰기 작업을 원래대로 복구할 수 없습니다. 새 쓰기는 시도하지 않았습니다."
 
 #: src/TypeBrowser.tsx
 msgid "Existing note contents and fields stay unchanged."
@@ -5400,6 +5408,10 @@ msgctxt "settings view"
 msgid "Soften punctuation away from the active line and make tasks checkable."
 msgstr "현재 줄 바깥의 문장 부호를 약하게 표시하고 작업을 체크할 수 있게 합니다."
 
+#: src/gateway.ts
+msgid "Some information is invalid. Check it and try again."
+msgstr "일부 정보가 올바르지 않습니다. 확인한 후 다시 시도하세요."
+
 #: src/NoteListViewOptions.tsx
 msgid "Sort"
 msgstr "정렬"
@@ -5705,9 +5717,17 @@ msgstr "컬렉션 파일을 읽지 못했습니다."
 msgid "The collection has older unmanaged files at the pack’s managed paths."
 msgstr "팩이 관리하는 경로에 컬렉션의 오래된 비관리 파일이 있습니다."
 
+#: src/gateway.ts
+msgid "The collection is out of storage space."
+msgstr "컬렉션에 저장 공간이 남아 있지 않습니다."
+
 #: src/native-gateway.ts
 msgid "The collection listed a file twice."
 msgstr "컬렉션에서 같은 파일을 두 번 나열했습니다."
+
+#: src/gateway.ts
+msgid "The collection needs repair."
+msgstr "컬렉션을 복구해야 합니다."
 
 #: src/native-gateway.ts
 msgid "The collection repeated a file page."
@@ -5930,6 +5950,14 @@ msgstr "노트 텍스트를 복사할 수 없습니다. 대신 편집기에서 �
 msgid "The note’s text is replaced with this version from {when}. The text it has now stays in history, so you can restore it later."
 msgstr "노트의 텍스트가 {when}의 이 버전으로 바뀝니다. 현재 텍스트는 기록에 남아 있으므로 나중에 복원할 수 있습니다."
 
+#: src/gateway.ts
+msgid "The operation could not be completed."
+msgstr "작업을 완료할 수 없습니다."
+
+#: src/gateway.ts
+msgid "The operation was cancelled."
+msgstr "작업이 취소되었습니다."
+
 #: src/next-editor-records.ts
 msgid "The original complete note source is unavailable."
 msgstr "전체 노트 원본을 사용할 수 없습니다."
@@ -6122,6 +6150,7 @@ msgid "These properties must be persisted before this record is valid."
 msgstr "이 레코드가 유효하려면 이러한 속성을 저장해야 합니다."
 
 #: src/App.tsx
+#: src/gateway.ts
 #: src/use-note-actions.ts
 msgid "This application does not have permission to make that change."
 msgstr "이 애플리케이션에는 해당 변경을 수행할 권한이 없습니다."
@@ -6217,6 +6246,10 @@ msgstr "이 편집기 버전은 여기서 컬렉션을 열 수 없습니다"
 msgid "This editor session has been closed."
 msgstr "이 편집기 세션이 종료되었습니다."
 
+#: src/App.tsx
+msgid "This editor session has been closed. Reload the editor to start a new session."
+msgstr "이 편집기 세션이 종료되었습니다. 새 세션을 시작하려면 편집기를 새로 고치세요."
+
 #: src/TypeBrowser.tsx
 msgid "This exact contract is not available in the collection. Restore it or remove the implementation before saving."
 msgstr "이 정확한 계약은 컬렉션에서 사용할 수 없습니다. 저장하기 전에 복원하거나 구현에서 제거하세요."
@@ -6249,6 +6282,18 @@ msgstr "이 폴더에는 첨부 파일이 있습니다. 이동하면 삽입된 �
 #: src/NoteHistoryPanel.tsx
 msgid "This is the earliest version mdbase has for this note."
 msgstr "mdbase에 있는 이 노트의 가장 오래된 버전입니다."
+
+#: src/gateway.ts
+msgid "This item changed elsewhere. Review the latest version before trying again."
+msgstr "이 항목이 다른 곳에서 변경되었습니다. 다시 시도하기 전에 최신 버전을 확인하세요."
+
+#: src/gateway.ts
+msgid "This item exceeds the size limit."
+msgstr "이 항목은 크기 제한을 초과합니다."
+
+#: src/gateway.ts
+msgid "This item no longer exists."
+msgstr "이 항목은 더 이상 존재하지 않습니다."
 
 #: src/App.tsx
 msgid "This note already moved elsewhere."
@@ -6313,6 +6358,10 @@ msgstr "이 팩은 컬렉션 정의와 충돌합니다."
 msgid "This property is not declared by the note’s type."
 msgstr "이 속성은 노트 유형에 선언되어 있지 않습니다."
 
+#: src/record-session.ts
+msgid "This record changed elsewhere. Local changes are kept until the conflict is resolved."
+msgstr "이 레코드가 다른 곳에서 변경되었습니다. 충돌이 해결될 때까지 로컬 변경 사항은 유지됩니다."
+
 #: src/YourPersonPanel.tsx
 msgid "This record is already a person record. Reload these settings."
 msgstr "이 레코드는 이미 사람 레코드입니다. 설정을 새로고침하세요."
@@ -6320,6 +6369,10 @@ msgstr "이 레코드는 이미 사람 레코드입니다. 설정을 새로고�
 #: src/YourPersonPanel.tsx
 msgid "This record is already linked to another account. Linking it to yours means you will both see its assignments as your own. Only continue if this record really represents you."
 msgstr "이 레코드는 이미 다른 계정에 연결되어 있습니다. 내 계정에 연결하면 양쪽 모두 레코드 할당을 자신의 것으로 보게 됩니다. 이 레코드가 실제로 나를 나타내는 경우에만 계속하세요."
+
+#: src/record-session.ts
+msgid "This record no longer exists. Local changes are kept."
+msgstr "이 레코드는 더 이상 존재하지 않습니다. 로컬 변경 사항은 유지됩니다."
 
 #. placeholder {0}: formatList(conversionImpact)
 #. placeholder {0}: formatList(impact)
@@ -6637,6 +6690,10 @@ msgstr "이 컬렉션에서 {0}에 대한 접근 권한을 업데이트합니다
 msgid "Update definitions and continue"
 msgstr "정의 업데이트 후 계속"
 
+#: src/gateway.ts
+msgid "Update mdbase before trying again."
+msgstr "mdbase를 업데이트한 후 다시 시도하세요."
+
 #: src/YourPersonPanel.tsx
 msgid "Update the Person type?"
 msgstr "Person 유형을 업데이트할까요?"
@@ -6786,6 +6843,10 @@ msgstr "보기 설정"
 msgctxt "settings view"
 msgid "Vim key bindings"
 msgstr "Vim 키 바인딩"
+
+#: src/gateway.ts
+msgid "Wait a moment before trying again."
+msgstr "잠시 기다린 후 다시 시도하세요."
 
 #: src/App.tsx
 msgid "Wait for the complete note and attachment index before changing a folder."

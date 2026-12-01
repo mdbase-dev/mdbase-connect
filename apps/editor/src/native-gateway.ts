@@ -1,3 +1,4 @@
+import { EditorGatewayError } from "./gateway";
 import { t } from "@lingui/core/macro";
 import { isAlias, isMap, isScalar, parseDocument } from "yaml";
 import {
@@ -463,7 +464,7 @@ export class NativeEditorGateway implements CollectionGateway {
     // mutation and every settlement against this original borrowed scope.
     const isCurrent = () => this.current() && !current.aborted && fileAssetKey(file) === key;
     const check = () => {
-      if (!isCurrent()) throw new MdbaseError({ code: "cancelled", recovery: "none", message: t`This file selection is no longer current.` });
+      if (!isCurrent()) throw new EditorGatewayError({ code: "cancelled", recovery: "none", message: t`This file selection is no longer current.` });
     };
     check();
     try {
@@ -509,7 +510,7 @@ export class NativeEditorGateway implements CollectionGateway {
     let rejectAbort!: (error: MdbaseError) => void;
     const aborted = new Promise<never>((_resolve, reject) => { rejectAbort = reject; });
     void aborted.catch(() => {});
-    const onAbort = () => rejectAbort(new MdbaseError({
+    const onAbort = () => rejectAbort(new EditorGatewayError({
       code: "outcome_unknown", recovery: "resolve_outcome", message: t`The file upload outcome is unknown.`
     }, { mutationId, cause: current.reason }));
     current.addEventListener("abort", onAbort, { once: true });
@@ -535,15 +536,16 @@ export class NativeEditorGateway implements CollectionGateway {
         this.check();
         if (receipt.mutation !== write.mutationId || receipt.state !== "confirmed" || receipt.status !== "applied"
           || (receipt.conflicts?.length ?? 0) !== 0 || receipt.published === "publishing" || receipt.published === "not_published")
-          throw new MdbaseError({ code: "outcome_unknown", recovery: "resolve_outcome", message: t`This file upload is not confirmed. Resolve its original operation before trying again.` });
+          throw new EditorGatewayError({ code: "outcome_unknown", recovery: "resolve_outcome", message: t`This file upload is not confirmed. Resolve its original operation before trying again.` });
         const file = await settle(this.connection.files.get(write.fileId, { signal: current }));
         this.check();
         if (file.id !== write.fileId || file.confirmedSeq !== receipt.seq || file.hold || file.state === "pending_upload")
-          throw new MdbaseError({ code: "outcome_unknown", recovery: "resolve_outcome", message: t`The current file does not confirm this upload. Resolve its original operation before trying again.` });
+          throw new EditorGatewayError({ code: "outcome_unknown", recovery: "resolve_outcome", message: t`The current file does not confirm this upload. Resolve its original operation before trying again.` });
         return collectionFile(file);
       } catch (error) {
         // Receipt/readback/currentness failures retain the original mutation ID.
-        throw new MdbaseError(error instanceof MdbaseError ? error.toProblem()
+        const Problem = error instanceof MdbaseError && !(error instanceof EditorGatewayError) ? MdbaseError : EditorGatewayError;
+        throw new Problem(error instanceof MdbaseError ? error.toProblem()
           : { code: "outcome_unknown", recovery: "resolve_outcome", message: t`The file upload outcome is unknown.` },
         { mutationId: write.mutationId, cause: error });
       }
@@ -617,7 +619,7 @@ export class NativeEditorGateway implements CollectionGateway {
     const signal = this.signal();
     const type = (await this.client.describe({ signal })).types.find((candidate) => candidate.name === name);
     this.check();
-    if (!type) throw new MdbaseError({ code: "not_found", recovery: "refresh", message: t`The type ${name} is not defined in this collection.` });
+    if (!type) throw new EditorGatewayError({ code: "not_found", recovery: "refresh", message: t`The type ${name} is not defined in this collection.` });
     const resource = await this.client.resources.get(type.path, { signal });
     this.check();
     if (resource.text === undefined) throw unsupported(t`The collection did not return this type definition's source.`);
@@ -664,7 +666,7 @@ export class NativeEditorGateway implements CollectionGateway {
       plan = await this.client.typePacks.plan(provision, { installedBy: INSTALLED_BY, adopt: adoptResources, signal: this.signal() });
       this.check();
       if (plan.digest !== assessment.assessmentDigest) {
-        throw new MdbaseError({ code: "conflict", recovery: "refresh", reason: "concurrent_modification", message: t`The collection changed since this setup was reviewed. Review it again.` });
+        throw new EditorGatewayError({ code: "conflict", recovery: "refresh", reason: "concurrent_modification", message: t`The collection changed since this setup was reviewed. Review it again.` });
       }
     }
     const signal = this.signal();
@@ -681,9 +683,9 @@ export class NativeEditorGateway implements CollectionGateway {
     const receipt = await this.client.awaitReceipt(mutationId, { timeoutMs: RECEIPT_TIMEOUT_MS, signal });
     this.check();
     if (receipt.state === "rejected") throw receipt.problem ? new MdbaseError(receipt.problem) : new Error(t`The ${subject} was rejected.`);
-    if (receipt.status === "conflicted") throw new MdbaseError({ code: "conflict", recovery: "resolve_conflict", message: t`The ${subject} has a conflict. Resolve it before continuing.` });
+    if (receipt.status === "conflicted") throw new EditorGatewayError({ code: "conflict", recovery: "resolve_conflict", message: t`The ${subject} has a conflict. Resolve it before continuing.` });
     if (receipt.state !== "confirmed") {
-      throw new MdbaseError({ code: "outcome_unknown", recovery: "resolve_outcome", message: t`The ${subject} is not confirmed yet. Check the collection before trying again.` });
+      throw new EditorGatewayError({ code: "outcome_unknown", recovery: "resolve_outcome", message: t`The ${subject} is not confirmed yet. Check the collection before trying again.` });
     }
   }
 
@@ -692,11 +694,11 @@ export class NativeEditorGateway implements CollectionGateway {
     const resource = await this.client.resources.get(path, { signal });
     this.check();
     if (resource.text !== written) {
-      throw new MdbaseError({ code: "conflict", recovery: "refresh", reason: "concurrent_modification", message: t`This type changed after it was saved. Reload it before editing again.` });
+      throw new EditorGatewayError({ code: "conflict", recovery: "refresh", reason: "concurrent_modification", message: t`This type changed after it was saved. Reload it before editing again.` });
     }
     const type = (await this.client.describe({ signal })).types.find((candidate) => candidate.path === path);
     this.check();
-    if (!type) throw new MdbaseError({ code: "invalid_request", recovery: "fix_request", reason: "invalid_type_definition", message: t`The collection does not read this file as a type definition. Check its name and kind.` });
+    if (!type) throw new EditorGatewayError({ code: "invalid_request", recovery: "fix_request", reason: "invalid_type_definition", message: t`The collection does not read this file as a type definition. Check its name and kind.` });
     return { name: type.name, path, revision: resource.revision, document: resource.text };
   }
 
@@ -745,7 +747,7 @@ export class NativeEditorGateway implements CollectionGateway {
 
   private async checkWritable(): Promise<void> {
     this.check();
-    if (this.role() === "viewer") throw new MdbaseError({
+    if (this.role() === "viewer") throw new EditorGatewayError({
       code: "forbidden", recovery: "none", reason: "read_only",
       message: t`You have view access, so changes can't be saved.`
     });
@@ -754,7 +756,7 @@ export class NativeEditorGateway implements CollectionGateway {
   private current(): boolean { return !this.disposed && this.client.link !== "closed" && this.connection.isCurrent(); }
 
   private check(): void {
-    if (!this.current()) throw new MdbaseError({ code: "cancelled", recovery: "none", message: t`This collection is no longer open in mdbase editor.` });
+    if (!this.current()) throw new EditorGatewayError({ code: "cancelled", recovery: "none", message: t`This collection is no longer open in mdbase editor.` });
   }
 
   private signal(extra?: AbortSignal, timeoutMs = 45_000): AbortSignal {
@@ -786,7 +788,7 @@ function uniquePaths(values: ReadonlyArray<{ path: string }>): string[] {
 }
 
 function unsupported(message: string): MdbaseError {
-  return new MdbaseError({ code: "invalid_request", recovery: "fix_request", reason: "unsupported", message });
+  return new EditorGatewayError({ code: "invalid_request", recovery: "fix_request", reason: "unsupported", message });
 }
 
 function typeDescriptor(type: TypeSummary): EditorCollectionDescription["types"][number] {
