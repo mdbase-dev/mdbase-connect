@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Write, type FileWrite, type wire } from "../src/index.js";
 import { connect, type Connector, type FramePort } from "../src/thin-client.js";
 import { MemoryReplica } from "../src/testing/index.js";
@@ -89,6 +89,39 @@ describe("replica-owned upload identity", () => {
       expect(await client.files.download(a.fileId)).toEqual(Uint8Array.of(1, 2, 3));
       expect(await client.files.download(b.fileId)).toEqual(Uint8Array.of(4, 5));
     } finally { client.close(); }
+  });
+
+  it("cancels a queued upload immediately and releases the lane after a stalled source", async () => {
+    const observed = observe(new MemoryReplica({confirmDelayMs: null}), undefined, 1, true);
+    const client = await connect({connector: observed.connector, app});
+    const stop = new AbortController();
+    const source = new Blob([Uint8Array.of(1)]);
+    let resume!: (bytes: ArrayBuffer) => void;
+    const blocked = new Promise<ArrayBuffer>(resolve => { resume = resolve; });
+    vi.spyOn(source, "slice").mockReturnValue(Object.assign(new Blob(), {arrayBuffer: () => blocked}));
+    vi.useFakeTimers();
+    try {
+      const first = client.files.upload("stalled.bin", source).catch(e => e);
+      const queued = vi.fn();
+      const cancelled = client.files.upload("skipped.bin", Uint8Array.of(2), {signal: stop.signal}).catch(queued);
+      const next = client.files.upload("next.bin", Uint8Array.of(3));
+      void next.catch(() => {});
+      await vi.advanceTimersByTimeAsync(0);
+      stop.abort();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(queued).toHaveBeenCalledWith(expect.objectContaining({code: "cancelled"}));
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(await first).toMatchObject({reason: "upload_stalled"});
+      expect((await next).fileId).toBeTruthy();
+      resume(Uint8Array.of(1).buffer);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(observed.uploadPaths).toEqual(["next.bin"]);
+      await cancelled;
+    } finally {
+      resume(Uint8Array.of(1).buffer);
+      client.close();
+      vi.useRealTimers();
+    }
   });
 
   it("a failed or cancelled queued upload does not stop the next caller", async () => {
