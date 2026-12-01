@@ -63,7 +63,10 @@ Field notes:
   is used for diagnostics, for the rebase heuristic "has anything touched this
   record since?", and by the receipts horizon.
 - **`source`.**
-  - `external` is set only by the ingest path. A client cannot submit it.
+  - `external` is set by the ingest path, or by a non-hosted `Host` session
+    mirroring observed on-disk files through `submit` (`replica-client-api.md` §5).
+    Granted (`on_behalf`) and local web clients cannot submit `external` (policy V6
+    voids any `external` entry with `on_behalf`).
   - `external` operations are never rejected for validation (spec 04, SC0). They run
     no lifecycle.
   - Only `document`, `file_put`, `file_attach` (§3.9), `file_delete` and
@@ -942,7 +945,7 @@ room-checkpoint = {
 }
 ```
 
-A live room (future, ADR 0014) writes its body back as an **ordinary** `update`:
+A live room (future, ADR 0015) writes its body back as an **ordinary** `update`:
 - `body_edits` against `body_base`, with `source = api`;
 - `room` set;
 - issued by one participant after an idle period and when the room closes.

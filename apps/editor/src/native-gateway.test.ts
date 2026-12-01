@@ -1,3 +1,5 @@
+import { NoteSession, noteRecordAdapter } from "./note-session";
+import { pendingNoteRequestId } from "./pending-note-mutation";
 import { isMdbaseError, MdbaseError } from "@mdbase-dev/sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { editorPermissions } from "./gateway";
@@ -279,6 +281,44 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
     await expect(f.gateway.describe()).resolves.toMatchObject({ configuration: { settings: null } });
   });
 
+  it("keeps a native save attached to its original unknown receipt", async () => {
+    const f = await fixture({}, seedNotes);
+    const note = await f.gateway.read("notes/plan.md");
+    const session = new NoteSession(note, () => [], noteRecordAdapter(f.gateway));
+    const receipt = vi.spyOn(f.client, "awaitReceipt").mockImplementationOnce(async mutation => ({ mutation, state: "unknown" }));
+    try {
+      session.edit({ ...session.draft, body: "A pending edit" });
+      expect((await session.record.save()).ok).toBe(false);
+      const [mutation] = f.gateway.pendingNoteMutations();
+      expect(mutation).toBeDefined();
+      expect(session.pendingRequestId).toBe(mutation!.requestId);
+      expect((await session.record.save()).ok).toBe(true);
+      expect(receipt.mock.calls.map(([id]) => id)).toEqual([mutation!.requestId, mutation!.requestId]);
+      expect(session.pendingRequestId).toBeUndefined();
+    } finally { session.record.dispose(); }
+  });
+
+  it("recognizes a native not-found on reread without a watch notification", async () => {
+    const f = await fixture({}, seedNotes);
+    const base = await f.gateway.read("notes/plan.md");
+    const session = new NoteSession(base, () => [], noteRecordAdapter(f.gateway));
+    try {
+      f.replica.deleteElsewhere(base.path);
+      expect((await session.record.refresh()).ok).toBe(false);
+      expect(session.deletedElsewhere).toBe(true);
+    } finally { session.record.dispose(); }
+  });
+
+  it("identifies an unconfirmed native rename for exact recovery", async () => {
+    const f = await fixture({}, seedNotes);
+    const base = await f.gateway.read("notes/plan.md");
+    vi.spyOn(f.client, "awaitReceipt").mockImplementationOnce(async mutation => ({ mutation, state: "unknown" }));
+    const error: unknown = await f.gateway.rename(base.path, "notes/final.md", base.revision).catch(error => error);
+    const [mutation] = f.gateway.pendingNoteMutations();
+    expect(mutation).toBeDefined();
+    expect(pendingNoteRequestId(error)).toBe(mutation!.requestId);
+  });
+
   it("indexes complete native pages and reports exact record changes from the SDK watch", async () => {
     const f = await fixture({}, seedNotes);
     const observation = f.gateway.observe();
@@ -493,6 +533,29 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
     expect(observation.getSnapshot().total).toBe(2);
     expect(observation.getSnapshot().records).toContainEqual(plan);
     observation.close();
+  });
+
+  it.each(["confirmed", "refused"] as const)("reconciles a %s native note deletion with the next collection read", async outcome => {
+    const { gateway } = await fixture({}, seedNotes);
+    const index = new CollectionIndexController(gateway);
+    const path = "notes/plan.md";
+    try {
+      await index.reload();
+      const base = await gateway.read(path);
+      const removal = index.stageRemoval(path);
+      if (outcome === "confirmed") {
+        await gateway.delete(path, base.revision);
+        removal?.commit();
+        await index.reload();
+        expect(index.getSnapshot().notes.map(note => note.path)).toEqual(["notes/ideas.md"]);
+      } else {
+        const revised = await gateway.updateDocument(path, "---\ntitle: Revised plan\n---\nPlan", base.revision);
+        await expect(gateway.delete(path, base.revision)).rejects.toThrow();
+        await index.reload();
+        removal?.rollback();
+        expect(index.getSnapshot().notes.find(note => note.path === path)?.revision).toBe(revised.revision);
+      }
+    } finally { index.reset(); }
   });
 
   it("an upserted note is published once, not again when it commits", async () => {
@@ -718,7 +781,7 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
     const index = new CollectionIndexController(f.gateway);
     const files = new FileInventoryController(f.gateway);
     const input = { phase: "ready", index, files, assets: new FileAssetStore(f.gateway),
-      refreshCachedNote: vi.fn(async () => {}), noteDeleted: vi.fn(), refreshDescription: vi.fn(async () => {}),
+      refreshCachedNote: vi.fn(async () => {}), noteRemoved: vi.fn(), refreshDescription: vi.fn(async () => {}),
       setConnectionState: vi.fn(), setConnectionIssue: vi.fn(), setNotice: vi.fn() };
     const hook = renderHook(() => useCollectionWatch(input));
     const paths = () => files.getSnapshot().files.map(file => file.path);
@@ -771,7 +834,7 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
     const source = new Uint8Array([0, 104, 105, 0]).subarray(1, 3);
     const file = await f.gateway.uploadFile("attachments/hi.txt", source, { transferId, onProgress: progress });
     expect(upload).toHaveBeenCalledTimes(1);
-    expect(upload).toHaveBeenCalledWith("attachments/hi.txt", source, expect.objectContaining({ transferId, signal: expect.any(AbortSignal) }));
+    expect(upload).toHaveBeenCalledWith("attachments/hi.txt", source, expect.objectContaining({ transferId, signal: undefined }));
     expect(file).toMatchObject({ path: "attachments/hi.txt", size: 2 });
     expect(await (await f.gateway.readFile(file)).text()).toBe("hi");
     expect(progress).toHaveBeenCalledWith(expect.objectContaining({ phase: "uploading", transferredBytes: 2, totalBytes: 2 }));
@@ -796,6 +859,70 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
     expect(upload).toHaveBeenCalledTimes(3);
     // Retirement did not replay the upload; the SDK still owns its exact ID.
     expect((await f.client.awaitReceipt(thirdWrite.mutationId)).mutation).toBe(thirdWrite.mutationId);
+  });
+
+  it("finishes a native upload that progresses for more than 45 seconds", async () => {
+    const f = await fixture();
+    const transfer = f.client.currentSession();
+    const request = transfer.request.bind(transfer);
+    const source = new Uint8Array(2 * 1024 * 1024);
+    const progress = vi.fn();
+    vi.useFakeTimers();
+    // Native AbortSignal.timeout uses a host clock outside Vitest's fake timers.
+    const deadline = vi.spyOn(AbortSignal, "timeout").mockImplementation(ms => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(new DOMException("Timed out", "TimeoutError")), ms);
+      return controller.signal;
+    });
+    const releases: Array<() => void> = [];
+    vi.spyOn(transfer, "request").mockImplementation(async (method, params, options) => {
+      if (method === "upload_chunk") {
+        await new Promise<void>(resolve => releases.push(resolve));
+        options?.signal?.throwIfAborted();
+      }
+      return request(method, params, options);
+    });
+    try {
+      const done = vi.fn();
+      void f.gateway.uploadFile("attachments/slow.bin", source, { onProgress: progress }).then(done, done);
+      await vi.waitFor(() => expect(releases).toHaveLength(2));
+      await vi.advanceTimersByTimeAsync(25_000);
+      releases[0]!();
+      await vi.waitFor(() => expect(progress).toHaveBeenCalledWith(expect.objectContaining({ transferredBytes: 1024 * 1024 })));
+      await vi.advanceTimersByTimeAsync(25_000);
+      releases[1]!();
+      await vi.waitFor(() => expect(done).toHaveBeenCalled());
+      expect(done).toHaveBeenCalledWith(expect.objectContaining({ path: "attachments/slow.bin", size: source.byteLength }));
+      expect(progress).toHaveBeenCalledWith(expect.objectContaining({ transferredBytes: source.byteLength }));
+    } finally { deadline.mockRestore(); vi.useRealTimers(); }
+  });
+
+  it("stops waiting on an idle upload while its original SDK transfer can still finish", async () => {
+    const f = await fixture();
+    const transfer = f.client.currentSession();
+    const request = transfer.request.bind(transfer);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let submitting = false;
+    vi.spyOn(transfer, "request").mockImplementation(async (method, params, options) => {
+      if (method === "commit_upload") { submitting = true; await gate; }
+      return request(method, params, options);
+    });
+    const upload = vi.spyOn(f.client.files, "upload");
+    vi.useFakeTimers();
+    try {
+      const outcome = vi.fn();
+      void f.gateway.uploadFile("attachments/stalled.txt", new Uint8Array([1])).then(outcome, outcome);
+      await vi.waitFor(() => expect(submitting).toBe(true));
+      await vi.advanceTimersByTimeAsync(45_001);
+      expect(outcome).toHaveBeenCalledWith(expect.objectContaining({
+        code: "outcome_unknown", mutationId: upload.mock.calls[0]![2]!.mutationId
+      }));
+      release();
+      const write = await upload.mock.results[0]!.value;
+      expect(await f.client.files.get(write.fileId)).toMatchObject({ path: "attachments/stalled.txt" });
+      expect(upload).toHaveBeenCalledTimes(1);
+    } finally { release(); vi.useRealTimers(); }
   });
 
   it("handles an abort before the first upload race observes it", async () => {

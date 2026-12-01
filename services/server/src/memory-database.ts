@@ -82,6 +82,10 @@ export async function openMemoryDatabase(): Promise<DatabasePool> {
   // pg-mem cannot execute this one PostgreSQL locking CTE. Recognize its
   // private marker and preserve equivalent single-process test semantics.
   memory.public.interceptQueries((sql) => {
+    // pg-mem creates this empty schema from scratch and lacks PostgreSQL's NOT VALID syntax.
+    if (sql.includes("ADD CONSTRAINT reviewed_private_file_actions") && sql.includes(") NOT VALID;")) {
+      return memory.public.many(sql.replace(") NOT VALID;", ");"));
+    }
     // pg-mem cannot execute PL/pgSQL triggers. Schema-only compatibility:
     // the real Postgres grant-policy suite qualifies every revocation hook,
     // including raw bulk SQL and cascading deletes (never pg-mem).

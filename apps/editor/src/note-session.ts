@@ -1,3 +1,4 @@
+import { isMdbaseError } from "@mdbase-dev/sdk";
 import { t } from "@lingui/core/macro";
 import { MdbaseConnectError, type CollectionTypeDescriptor, type ConnectOutcome, type JsonObject } from "./connect-types";
 import { MdbaseRecordSession } from "./record-session";
@@ -41,6 +42,8 @@ export class NoteSession {
   deleted?: boolean;
   /** An earlier version is being written over the note; the editor takes no typing meanwhile. */
   restoring?: boolean;
+  /** Current destination of an externally moved note whose old text is still open. */
+  movedTo?: string;
   /** How many times the record session replaced the text itself; an editor showing the note takes each in whole. */
   replaced = 0;
 
@@ -140,6 +143,12 @@ async function outcome(operation: () => Promise<NoteDocument>): Promise<ConnectO
     return connectSuccess(await operation());
   } catch (error) {
     if (error instanceof MdbaseConnectError) return connectFailure(error.problem);
+    if (isMdbaseError(error, "not_found")) return connectFailure(connectProblem("file_not_found", gatewayError(error)));
+    if (isMdbaseError(error, "outcome_unknown") && error.mutationId) {
+      return connectFailure(connectProblem("operation_outcome_unknown", gatewayError(error), {
+        operationOutcome: "unknown", details: { request_id: error.mutationId }
+      }));
+    }
     if (error instanceof Error) return connectFailure(connectProblem("operation_failed", gatewayError(error)));
     throw error;
   }
@@ -180,9 +189,11 @@ export class NoteSessionStore {
     if (!session || this.active === session) this.active = undefined;
   }
 
-  move(from: string, to: string, session: NoteSession): void {
+  move(from: string, document: NoteDocument, session: NoteSession): void {
+    session.movedTo = undefined;
+    session.record.acceptMoved(document);
     if (this.sessions.get(from) === session) this.sessions.delete(from);
-    this.sessions.set(to, session);
+    this.sessions.set(document.path, session);
   }
 
   delete(path: string): boolean {

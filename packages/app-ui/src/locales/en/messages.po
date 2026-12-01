@@ -361,6 +361,11 @@ msgctxt "Collection access interface"
 msgid "Can view"
 msgstr "Can view"
 
+#: src/connection-notice.ts
+msgctxt "Collection sync status"
+msgid "Can't confirm this change was saved yet. Keep your copy."
+msgstr "Can't confirm this change was saved yet. Keep your copy."
+
 #: src/collections/copy.ts
 msgctxt "Collection access interface"
 msgid "Can't continue"
@@ -408,6 +413,11 @@ msgstr "CEL expression"
 msgctxt "Filter builder"
 msgid "Change operator"
 msgstr "Change operator"
+
+#: src/connection-notice.ts
+msgctxt "Collection sync status"
+msgid "Changes haven't reached the server"
+msgstr "Changes haven't reached the server"
 
 #: src/collections/copy.ts
 msgctxt "Collection access interface"
@@ -1181,6 +1191,11 @@ msgstr "Needs a decision"
 msgid "Needs attention"
 msgstr "Needs attention"
 
+#: src/connection-notice.ts
+msgctxt "Collection sync status"
+msgid "Needs attention"
+msgstr "Needs attention"
+
 #: src/collections/copy.ts
 msgctxt "Collection access interface"
 msgid "Needs manual update"
@@ -1292,6 +1307,11 @@ msgstr "Nothing resolved yet."
 msgctxt "Filter builder"
 msgid "Number"
 msgstr "Number"
+
+#: src/connection-notice.ts
+msgctxt "Collection sync status"
+msgid "Offline"
+msgstr "Offline"
 
 #: src/CollectionModeControl.tsx
 msgctxt "Collection storage mode"
@@ -1453,6 +1473,11 @@ msgstr "Read and annotate sources"
 #: src/CommentsPanel.tsx
 msgid "Reason for the suggestion"
 msgstr "Reason for the suggestion"
+
+#: src/connection-notice.ts
+msgctxt "Collection sync status"
+msgid "Reconnecting"
+msgstr "Reconnecting"
 
 #: src/CollectionModeControl.tsx
 msgctxt "Collection storage mode"
@@ -1620,6 +1645,11 @@ msgstr "Row options"
 #: src/SaveNotice.tsx
 msgid "Saved"
 msgstr "Saved"
+
+#: src/connection-notice.ts
+msgctxt "Collection sync status"
+msgid "Saved on this device"
+msgstr "Saved on this device"
 
 #: src/collections/copy.ts
 msgctxt "Collection access interface"

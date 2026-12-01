@@ -502,36 +502,6 @@
   grid-row: 1 / -1;
 }
 
-.type-access-prompt {
-  grid-column: 2 / -1;
-}
-
-.type-access-message {
-  max-width: 420px;
-}
-
-.type-access-message > svg {
-  width: 22px;
-  height: 22px;
-  margin-bottom: var(--space-3);
-  color: var(--accent);
-}
-
-.type-access-message h2 {
-  margin: 0 0 7px;
-  color: var(--ink);
-  font-size: var(--font-size-prose);
-}
-
-.type-access-message p {
-  line-height: 1.55;
-}
-
-.type-access-message button {
-  color: var(--accent);
-  font-weight: var(--font-weight-semibold);
-}
-
 .list-empty p,
 .empty-editor p {
   margin: 0 0 10px;

@@ -143,6 +143,7 @@ fn submit(documents: Vec<String>) -> SubmitParams {
         include: None,
         wait: None,
         validation: None,
+        source: None,
     }
 }
 #[test]

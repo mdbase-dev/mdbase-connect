@@ -840,8 +840,44 @@ await plan(${JSON.stringify(kind)}, ${JSON.stringify(planFile)}, process.env, {
       output: existsSync(output) ? readFileSync(output, "utf8") : "",
       plan: existsSync(planFile) ? JSON.parse(readFileSync(planFile, "utf8")) : undefined };
   };
-  return { execute, git, base, production, future, successor, diverged };
+  return { execute, git, directory, save, base, production, future, successor, diverged };
 }
+
+test("an Editor UI repin reserves no release on either publication line", context => {
+  const { directory, git, base, save, execute } = plannerFixture(context);
+  git("checkout", "--detach", base);
+  const workspace = "minimumReleaseAgeExclude:\n  - '@mdbase-dev/panels@0.4.0'\n  - '@mdbase-dev/ui@0.2.100'\n";
+  const editor = join(directory, "apps/editor/package.json");
+  mkdirSync(join(editor, ".."), { recursive: true });
+  writeFileSync(editor, JSON.stringify({ dependencies: { "@mdbase-dev/ui": "0.2.100" } }));
+  writeFileSync(join(directory, "pnpm-workspace.yaml"), workspace);
+  writeFileSync(join(directory, "pnpm-lock.yaml"), lock);
+  const baselineCommit = save();
+  writeFileSync(editor, JSON.stringify({ dependencies: { "@mdbase-dev/ui": "0.2.101" } }));
+  writeFileSync(join(directory, "pnpm-workspace.yaml"), workspace.replace("0.2.100", "0.2.101"));
+  writeFileSync(join(directory, "pnpm-lock.yaml"), lock.replaceAll("sdk-a.tgz", "sdk-b.tgz"));
+  const selected = save();
+  writeFileSync(join(directory, "packages/app-ui/component.ts"), "export const value = 1;");
+  const uiChange = save();
+  for (const kind of ["source", "workspace"]) {
+    const result = execute({ kind, baselineCommit, selected, run: selected });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(result.plan.packages, []);
+    assert.equal(result.plan.reservation, undefined);
+    const changed = execute({ kind, baselineCommit, selected: uiChange, run: uiChange });
+    assert.equal(changed.status, 0, changed.stderr);
+    assert.deepEqual(changed.plan.packages.map(item => item.name), kind === "workspace" ? ["@mdbase-dev/ui"] : []);
+  }
+});
+
+test("workspace build settings and UI pins outside the age exemption remain publication inputs", () => {
+  const path = "pnpm-workspace.yaml";
+  const before = "minimumReleaseAgeExclude:\n  - '@mdbase-dev/ui@0.2.100'\noverrides:\n  - '@mdbase-dev/ui@0.2.100'\n";
+  for (const after of [before.replaceAll("0.2.100", "0.2.101"), before + "nodeLinker: hoisted\n", undefined]) {
+    assert.equal(inputChanged(path, { directory: "packages/protocol" }, "workspace", "a", "b",
+      fakeGit({ files: { ["a:" + path]: before, ["b:" + path]: after } })), true);
+  }
+});
 
 for (const kind of ["source", "workspace"]) {
   test(`${kind} coordinator selects production, reserves one tag version and never waits for its own main commit`, async context => {

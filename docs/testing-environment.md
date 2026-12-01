@@ -60,6 +60,14 @@ and disposable tests use it for Compose invocation, readiness, restart,
 diagnostics, and cleanup. `scripts/lib/connect-test-environment.mjs` is a stable
 compatibility facade for consumer repositories.
 
+In disposable stacks with Docker-assigned ports, only the Connect service
+supports an in-place restart. The relay broker owns the network namespace
+and both host bindings. Restarting or recreating the broker can change the
+ports that the test client and Connect use. To exercise broker recovery,
+bring the stack down with `manager.down()`, call `manager.up()`, and read
+the new `manager.serverUrl` and `manager.natsPort` before reconnecting.
+Use `manager.reset()` when the test also needs a fresh database.
+
 ## Interactive environment
 
 Start the persistent development stack:

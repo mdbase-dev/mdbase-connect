@@ -153,9 +153,11 @@ other devices.* A user who loses every device loses the data, unless they turned
 cloud copy on. An optional offline recovery key (a paper key as an `escrow`-kind
 device the user holds) fits the design without changes. **Decision (product).**
 
-**Q21. Ephemeral messages are unsigned.** *Provisional: yes.* Members could forge
-each other's presence. Signing every presence update costs about 50 µs and 64 bytes.
-Revisit for rooms, where a forged update would change text.
+**Q21. Ephemeral messages are unsigned.** *Decided for presence: yes.* Members
+could forge each other's presence, which is low-stakes. *Decided for rooms: no.*
+A room update changes text and a viewer holds the epoch key, so room updates are
+signed by the sending device and receivers check the signer's role
+(`sealed-envelope.md` §9).
 
 **Q22. Noise over local IPC too.** *Provisional: yes, one authentication mechanism
 for local and remote clients.* The alternative, OS peer credentials plus a bearer

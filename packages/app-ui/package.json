@@ -140,6 +140,10 @@
       "types": "./dist/QuickCreate.d.ts",
       "import": "./dist/QuickCreate.js"
     },
+    "./connection-notice": {
+      "types": "./dist/connection-notice.d.ts",
+      "import": "./dist/connection-notice.js"
+    },
     "./save-notice": {
       "types": "./dist/SaveNotice.d.ts",
       "import": "./dist/SaveNotice.js"
@@ -242,7 +246,7 @@
     "@lingui/react": "6.9.0",
     "@lingui/vite-plugin": "6.9.0",
     "@mdbase-dev/i18n": "workspace:*",
-    "@mdbase-dev/sdk": "file:../../apps/editor/vendor/sdk-f92e5ef1-production-0.2.104.tgz",
+    "@mdbase-dev/sdk": "file:../../apps/editor/vendor/sdk-54b36a1b-production-0.2.109.tgz",
     "@rolldown/plugin-babel": "^0.2.4",
     "@types/jsdom": "^30.0.0",
     "@types/node": "^24.0.0",

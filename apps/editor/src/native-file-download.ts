@@ -1,5 +1,6 @@
+import { EditorGatewayError } from "./gateway";
 import { t } from "@lingui/core/macro";
-import { MdbaseError, type FilesApi, type FileView } from "@mdbase-dev/sdk";
+import { type FilesApi, type FileView } from "@mdbase-dev/sdk";
 
 /** Preserve the entire listed selection, not just the content digest: an ID can
  * be reused or its profile/path/confirmation can change without new bytes. */
@@ -32,7 +33,7 @@ export async function downloadNativeFile(
 ): Promise<Uint8Array> {
   // Snapshot scalars so caller mutation cannot silently retarget the request.
   const selected = { ...selection };
-  const cancelled = () => new MdbaseError({
+  const cancelled = () => new EditorGatewayError({
     code: "cancelled", recovery: "none", message: t`This file selection is no longer current.`
   });
   const check = () => {
@@ -44,7 +45,7 @@ export async function downloadNativeFile(
   if (!Number.isSafeInteger(selected.size) || selected.size < 0)
     throw new RangeError(t`The selected file has an invalid size.`);
   if (selected.size > maxBytes)
-    throw new MdbaseError({ code: "too_large", recovery: "none", message: t`This file exceeds the download limit.` });
+    throw new EditorGatewayError({ code: "too_large", recovery: "none", message: t`This file exceeds the download limit.` });
 
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   let metadataBarrier: Promise<void> | undefined;

@@ -1,0 +1,4 @@
+## Added
+
+- Presence: `client.presence` now shows who else has a record open, across devices, on hosted and private collections. The replica relays it over the log service's sealed per-record streams, sends nothing while nothing changes, and nothing at all while someone is alone on a record. Replicas that serve it grant the hello marker `presence-v1` (the SDK asks for it on every connection; `client.presence.supported()` reads the answer), and `unsubscribe_presence` joins the client API. A watcher's list no longer includes the watching session. The hosted replica does not serve presence yet and says so. See `docs/sdk-presence.md`.
+- Log service: stream membership now lasts as long as its connection (the 60 s idle timeout is gone), `joined` and `left` events are never dropped, a Durable Object keeps memberships across hibernation, a connection may join 32 streams (was 512), and browser push sockets may make the three stream calls.

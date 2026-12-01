@@ -1,6 +1,8 @@
 import { spawnSync } from "node:child_process";
 import { resolve, dirname, basename } from "node:path";
 
+import { fixtureImage } from "./image.mjs";
+
 // Run package-manager operations only inside disposable containers, never on the host.
 // Optional previous packages exercise a real upgrade, in addition to fresh install.
 const [deb, rpm, previousDeb, previousRpm] = process.argv.slice(2);
@@ -8,9 +10,9 @@ if (!deb || !rpm || Boolean(previousDeb) !== Boolean(previousRpm)) {
   throw new Error("Usage: node apps/desktop/test/linux-packages/verify.mjs current.deb current.rpm [previous.deb previous.rpm]");
 }
 
-for (const [format, artifact, previous, image] of [
-  ["deb", deb, previousDeb, "ubuntu:24.04"],
-  ["rpm", rpm, previousRpm, "fedora:44"]
+for (const [format, artifact, previous] of [
+  ["deb", deb, previousDeb],
+  ["rpm", rpm, previousRpm]
 ]) {
   const mounts = ["--volume", `${dirname(resolve(artifact))}:/packages:ro`];
   if (previous) mounts.push("--volume", `${dirname(resolve(previous))}:/previous:ro`);
@@ -28,10 +30,7 @@ for (const [format, artifact, previous, image] of [
     : "test \"$(rpm -qf --qf '%{NAME}' /usr/bin/mdbase)\" = mdbase-connect";
   const script = `
 set -eux
-${format === "deb" ? `export DEBIAN_FRONTEND=noninteractive
-apt-get update
-# Satisfy Electron's trash dependency without pulling in a KDE desktop.
-apt-get install -y --no-install-recommends trash-cli` : "dnf install -y --setopt=install_weak_deps=False util-linux"}
+export DEBIAN_FRONTEND=noninteractive
 package="$1"
 ${format === "rpm" ? `# Bundled native binaries must not own global links that collide with other apps.
 rpm -qpl "$package" > /tmp/package-files
@@ -66,7 +65,7 @@ ${remove}
 test ! -e /usr/bin/mdbase && test ! -L /usr/bin/mdbase` : ""}
 `;
   const result = spawnSync("docker", [
-    "run", "--rm", ...mounts, image, "sh", "-c", script, "verify-linux-packages",
+    "run", "--rm", ...mounts, fixtureImage(format), "sh", "-c", script, "verify-linux-packages",
     `/packages/${basename(artifact)}`,
     ...(previous ? [`/previous/${basename(previous)}`] : [])
   ], { stdio: "inherit" });

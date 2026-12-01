@@ -1,0 +1,15 @@
+# The disposable server needs its public URL before it starts. Let Docker bind
+# it on the broker's network namespace first, then start Connect in that namespace.
+services:
+  relay-broker:
+    ports:
+      - "127.0.0.1::8787"
+    networks:
+      default:
+        aliases: [connect]
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+  connect:
+    network_mode: service:relay-broker
+    ports: !reset []
+    extra_hosts: !reset []

@@ -65,6 +65,8 @@ const OPEN_BACKOFF_STEPS = 5;
 const OPEN_FAILURES_KEY = "service-open-failures";
 const OPEN_UNFINISHED_KEY = "service-open-unfinished";
 const OPEN_PARK_AFTER = 3;
+const APP_REFUSED_UNTIL = "app-refused-until";
+const APP_REFUSAL_TTL_MS = 60_000;
 class OpenParked extends Error {}
 const openRetryMs = (failures: number) =>
   REFRESH_MS * 2 ** Math.min(Math.max(0, Math.floor(failures)), OPEN_BACKOFF_STEPS) + Math.floor(Math.random() * 5_000);
@@ -358,7 +360,8 @@ export class HostedCollection extends DurableObject<Env> {
         console.warn(JSON.stringify({ event: "hosted_open_parked", role: this.escrow ? "escrow" : "hosted", unfinished, version }));
         throw new OpenParked("hosted_open_parked");
       }
-      const stored = await this.ctx.storage.get<unknown>(OPEN_FAILURES_KEY);
+      const previous = await this.ctx.storage.get<unknown>([OPEN_FAILURES_KEY, APP_REFUSED_UNTIL]);
+      const stored = previous.get(OPEN_FAILURES_KEY);
       openFailures = typeof stored === "number" && Number.isSafeInteger(stored) && stored > 0 ? stored : 0;
       // An isolate kill skips catch/finally. Commit its reservation before it can do work.
       await this.ctx.storage.put(OPEN_UNFINISHED_KEY, { version, count: unfinished + 1 });
@@ -468,6 +471,8 @@ export class HostedCollection extends DurableObject<Env> {
         await this.alarms.schedule(poll.at, () => !this.pitrClosed && this.alarms.current && this.logGen === gen && this.engine === engine, retry ?? undefined);
       }
       openingTrace.stage = "open_failure_clear";
+      if (previous.has(APP_REFUSED_UNTIL))
+        await this.ctx.storage.delete(APP_REFUSED_UNTIL);
       if (openFailures) await this.ctx.storage.delete(OPEN_FAILURES_KEY);
       await this.ctx.storage.delete(OPEN_UNFINISHED_KEY);
       // Only the request that started this opening can credit its cold sync.
@@ -555,8 +560,8 @@ export class HostedCollection extends DurableObject<Env> {
    * CP holds no current service device: deleted / left sync). Stop being a
    * background actor for it: drop the live engine and its sessions, drop the
    * rebuildable `st_*` cache (the migration ledger stays), forget the open
-   * backoff and cancel the alarm, so no timer wakes this collection again. Only a
-   * new CP activation or app connection re-evaluates custody; a transient
+   * backoff and cancel the alarm, so no timer wakes this collection again. A service
+   * wake or an app connection after the refusal TTL re-evaluates custody; a transient
    * refusal never reaches here and keeps its backed-off retry alarm. An escrow
    * without custody keeps its `st_*` tables: that refusal is this deployment's
    * setting, not a verdict on the collection. */
@@ -571,6 +576,9 @@ export class HostedCollection extends DurableObject<Env> {
       this.readers.clear();
     }
     if (!unconfiguredCustody(error)) resetIndex(this.ctx.storage);
+    if (!this.escrow && isPermanentCustodyRefusal(error)) {
+      await this.ctx.storage.put(APP_REFUSED_UNTIL, Date.now() + APP_REFUSAL_TTL_MS);
+    }
     await this.ctx.storage.delete(OPEN_FAILURES_KEY);
     await this.ctx.storage.delete(OPEN_UNFINISHED_KEY);
     await this.ctx.storage.deleteAlarm();
@@ -1030,6 +1038,27 @@ export class HostedCollection extends DurableObject<Env> {
     }
   }
 
+  private async appEngine(collection: string): Promise<Engine | null> {
+    if (!this.engine) {
+      this.requirePhysicalCollection(collection);
+      const records = await this.ctx.storage.get<string | number>([
+        "collection-mode-device", "service-collection", "hosted-replica-id", APP_REFUSED_UNTIL,
+      ]);
+      const until = records.get(APP_REFUSED_UNTIL);
+      if (typeof until === "number" && Date.now() < until) return null;
+      const device = records.get("collection-mode-device");
+      if (typeof device !== "string" || !UUID.test(device)) {
+        // Pre-marker production actors persisted their random replica UUID. Recheck
+        // this bound pair through the ordinary shared custody open after eviction.
+        const replica = records.get("hosted-replica-id");
+        if (records.get("service-collection") !== collection || typeof replica !== "string" ||
+            !UUID.test(replica) || replica === "00000000-0000-0000-0000-000000000000") return null;
+      }
+    }
+    try { return await this.ready(collection); }
+    catch (error) { if (isPermanentCustodyRefusal(error)) return null; throw error; }
+  }
+
   async fetch(request: Request): Promise<Response> {
     try { return await this.respond(request); }
     catch (error) { if (error instanceof OpenParked) return modeUnavailable(); this.noteTrap(error); throw error; }
@@ -1184,7 +1213,8 @@ export class HostedCollection extends DurableObject<Env> {
     }
     if (url.pathname.endsWith("/app") && !this.escrow && request.headers.get("upgrade") === "websocket") {
       // App sessions: Noise authenticates; live admission decides each step.
-      const engine = await this.ready(collection);
+      const engine = await this.appEngine(collection);
+      if (!engine) return new Response("not found", { status: 404, headers: { "cache-control": "no-store" } });
       if (!this.live) return new Response("not available", { status: 503 });
       this.noteActivity();
       // A backed-off actor may not have looked at the log for minutes: fetch the

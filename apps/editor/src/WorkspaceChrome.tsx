@@ -5,9 +5,7 @@ import { useMemo, useRef, useState, type CSSProperties, type ReactNode } from "r
 import { Dialog } from "@mdbase-dev/ui/dialog";
 import type { CollectionTypeDescriptor } from "./connect-types";
 import {
-  ArrowLeftIcon as ArrowLeft,
   ArrowLineLeftIcon as ArrowLineLeft,
-  BracketsCurlyIcon as Braces,
   CaretRightIcon as ChevronRight,
   LinkIcon as Link2,
   SidebarSimpleIcon as Sidebar,
@@ -171,23 +169,6 @@ export function InspectorFrame({ overlay, label, width, onClose, children }: {
 export function InspectorPanelLoading({ label }: { label: string }) {
   useLingui();
   return <aside className="properties-panel properties-panel-loading" aria-label={label} aria-busy="true"><strong>{label}</strong><p role="status"><Trans>Loading…</Trans></p></aside>;
-}
-
-export function TypeAccessPrompt({ leadingActions, onAuthorize, onBack }: {
-  leadingActions?: ReactNode;
-  onAuthorize: () => void;
-  onBack: () => void;
-}) {
-  useLingui();
-  return <main className="empty-editor type-access-prompt" aria-label={t`Type access`}>
-    <div className="empty-pane-actions"><button className="mobile-back icon-button" aria-label={t`Back to collections`} onClick={onBack}><ArrowLeft aria-hidden="true" /></button>{leadingActions}</div>
-    <div className="type-access-message">
-      <Braces aria-hidden="true" />
-      <h2><Trans>Type access needed</Trans></h2>
-      <p><Trans>Notes are ready. Allow type-definition access only if you want to inspect or manage collection types.</Trans></p>
-      <button onClick={onAuthorize}><Trans>Update access</Trans></button>
-    </div>
-  </main>;
 }
 
 export function EmptyEditor({ leadingActions, notice, onCreate, onRetry }: {

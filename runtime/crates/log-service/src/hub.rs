@@ -2,9 +2,9 @@
 //! per-record streams (§8).
 //!
 //! Nothing here is durable (I11). The Durable Object keeps one hub in memory and
-//! rebuilds subscriptions from WebSocket attachments after hibernation; the Postgres
-//! gateway keeps one hub per collection it serves, with connections routed to it by
-//! collection.
+//! rebuilds subscriptions and stream membership from WebSocket attachments after
+//! hibernation; the Postgres gateway keeps one hub per collection it serves, with
+//! connections routed to it by collection.
 
 use std::collections::BTreeMap;
 
@@ -29,8 +29,11 @@ pub enum PushClass {
     Items,
     /// `head`, `closed`: state; never dropped.
     State,
-    /// Ephemeral stream traffic: dropped first.
+    /// Ephemeral stream messages: dropped first.
     Ephemeral,
+    /// `stream_event`: who is joined. Never dropped: a session that missed a
+    /// `left` would show that device until it reconnected.
+    Membership,
 }
 
 /// A push addressed to a session.
@@ -55,7 +58,6 @@ struct Sub {
 #[derive(Debug, Clone)]
 struct Member {
     device: Uuid,
-    last_active: i64,
     msgs_milli: u64,
     bytes: u64,
     at: i64,
@@ -251,7 +253,7 @@ impl Hub {
                         event: ev,
                     },
                 ),
-                class: PushClass::Ephemeral,
+                class: PushClass::Membership,
                 fallback: None,
             })
             .collect()
@@ -265,7 +267,7 @@ impl Hub {
         stream: B16,
         now: i64,
     ) -> Result<(Vec<Uuid>, Vec<Push>)> {
-        let mut out = self.expire(now);
+        let mut out = Vec::new();
         let rl = |what: &str| ServiceError::reason(Code::RateLimited, what).retry(1000);
         let exists = self
             .streams
@@ -296,22 +298,45 @@ impl Hub {
                     .collect()
             })
             .unwrap_or_default();
-        let m = self.streams.entry(stream).or_default();
-        m.insert(
+        if !exists {
+            self.insert_member(s, device, stream, now);
+            out.extend(self.event(&stream, device, StreamEventKind::Joined, s));
+        }
+        Ok((others, out))
+    }
+
+    fn insert_member(&mut self, s: SessionId, device: Uuid, stream: B16, now: i64) {
+        self.streams.entry(stream).or_default().insert(
             s,
             Member {
                 device,
-                last_active: now,
                 msgs_milli: EPH_RATE_MSGS * 1000,
                 bytes: EPH_RATE_BYTES,
                 at: now,
             },
         );
-        if !exists {
-            *self.joined.entry(s).or_default() += 1;
-            out.extend(self.event(&stream, device, StreamEventKind::Joined, s));
+        *self.joined.entry(s).or_default() += 1;
+    }
+
+    /// For hosts that rebuild state: put a session back into a stream it had
+    /// joined, without events. The other members never saw it leave.
+    pub fn restore_member(&mut self, s: SessionId, device: Uuid, stream: B16, now: i64) {
+        if !self
+            .streams
+            .get(&stream)
+            .is_some_and(|m| m.contains_key(&s))
+        {
+            self.insert_member(s, device, stream, now);
         }
-        Ok((others, out))
+    }
+
+    /// The streams a session has joined (hosts persist them across hibernation).
+    pub fn streams_of(&self, s: SessionId) -> Vec<B16> {
+        self.streams
+            .iter()
+            .filter(|(_, m)| m.contains_key(&s))
+            .map(|(k, _)| *k)
+            .collect()
     }
 
     /// Leave a stream.
@@ -357,7 +382,7 @@ impl Hub {
         if message.len() > EPH_MAX_MESSAGE {
             return Err(ServiceError::reason(Code::TooLarge, "message"));
         }
-        let mut out = self.expire(now);
+        let mut out = Vec::new();
         let m = self
             .streams
             .get_mut(&stream)
@@ -386,7 +411,6 @@ impl Hub {
         }
         m.msgs_milli -= 1000;
         m.bytes -= len;
-        m.last_active = now;
         let from = m.device;
         let msg = StreamMsg {
             collection: self.collection,
@@ -413,35 +437,11 @@ impl Hub {
     /// A connection closed: leave everything.
     pub fn disconnect(&mut self, s: SessionId) -> Vec<Push> {
         self.subs.remove(&s);
-        let streams: Vec<B16> = self
-            .streams
-            .iter()
-            .filter(|(_, m)| m.contains_key(&s))
-            .map(|(k, _)| *k)
-            .collect();
         let mut out = Vec::new();
-        for st in streams {
+        for st in self.streams_of(s) {
             out.extend(self.leave(s, &st));
         }
         self.joined.remove(&s);
-        out
-    }
-
-    /// Sessions idle for 60 s leave their streams.
-    pub fn expire(&mut self, now: i64) -> Vec<Push> {
-        let idle: Vec<(SessionId, B16)> = self
-            .streams
-            .iter()
-            .flat_map(|(st, m)| {
-                m.iter()
-                    .filter(|(_, v)| now - v.last_active > EPH_IDLE_MS)
-                    .map(move |(s, _)| (*s, *st))
-            })
-            .collect();
-        let mut out = Vec::new();
-        for (s, st) in idle {
-            out.extend(self.leave(s, &st));
-        }
         out
     }
 

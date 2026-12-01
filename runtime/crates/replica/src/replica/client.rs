@@ -63,6 +63,16 @@ fn not_yet<T>(what: &str) -> ApiResult<T> {
 }
 
 impl<S: Store> Replica<S> {
+    /// The hosted replica has no stream connection to the log service yet
+    /// (`replica-client-api.md` §11): it neither admits the marker nor serves
+    /// the methods, rather than showing only the peers on its own actor.
+    fn presence_served(&self) -> ApiResult<()> {
+        if self.is_hosted() {
+            return not_yet("presence");
+        }
+        Ok(())
+    }
+
     /// Terminal apply faults require disposal of this instance and its sealer.
     /// Recover/reload durable storage, supply a fresh sealer, then `Replica::open`;
     /// reusing a failed logical cache or toggling a flag is NOT recovery.
@@ -587,6 +597,7 @@ impl<S: Store> Replica<S> {
             self.query_cursors.close(id);
             self.submitted_by.retain(|_, s| *s != id);
             self.drop_session_live(id);
+            self.presence_drop_session(id);
         }
     }
 
@@ -794,6 +805,10 @@ impl<S: Store> Replica<S> {
 /// (`Store::query_index_supported`); hosted `LogCache` and `MemStore` do not.
 const CONTRACT_QUERY_ORDER_MTIME_FEATURE: &str = "contract-query-order-mtime-v1";
 
+/// `submit` key 10 (`source = external`) for mirroring observed on-disk files
+/// without running `api` lifecycle. Granted only to non-hosted `Host` sessions.
+const SUBMIT_EXTERNAL_SOURCE_FEATURE: &str = "submit-external-source-v1";
+
 const LOCAL_WEB_FEATURES: &[&str] = &[
     "bases-discovery-unreadable-v1",
     "bases-row-properties-v1",
@@ -804,7 +819,6 @@ const LOCAL_WEB_FEATURES: &[&str] = &[
 /// `attachment-v1` is bare codec support only (`intent.md` §3.11); the
 /// qualified directions are decided per replica by `attachment_direction`.
 const GRANTABLE_FEATURES: &[&str] = &[
-    "presence",
     super::attachment_runtime::ATTACHMENT_V1_FEATURE,
     super::client_files::FILE_STREAM_FAILURE_FEATURE,
     "validate-page-v1",
@@ -949,6 +963,7 @@ impl<S: Store> ClientApi for Replica<S> {
                             .iter()
                             .any(|f| f == super::client_files::FILE_STREAM_FAILURE_FEATURE)
                     }),
+                app: params.client_name.clone(),
             },
         );
         let setup_supported = self
@@ -959,6 +974,11 @@ impl<S: Store> ClientApi for Replica<S> {
                 _ => None,
             })
             .is_some_and(|grant| self.supports_declared_setup(grant));
+        let external_source_supported = self
+            .sessions
+            .get(&id)
+            .is_some_and(|s| matches!(s.auth, SessionAuth::Host))
+            && !self.is_hosted();
         let mtime_order_supported = self.store.query_index_supported();
         let wanted = params.features.clone().unwrap_or_default();
         let head_witness = status
@@ -987,8 +1007,11 @@ impl<S: Store> ClientApi for Replica<S> {
                                     && f == CONTRACT_QUERY_ORDER_MTIME_FEATURE)
                         } else {
                             GRANTABLE_FEATURES.contains(&f.as_str())
+                                || (f == super::presence::FEATURE && !self.is_hosted())
                                 || (mtime_order_supported
                                     && f == CONTRACT_QUERY_ORDER_MTIME_FEATURE)
+                                || (external_source_supported
+                                    && f == SUBMIT_EXTERNAL_SOURCE_FEATURE)
                                 || (setup_supported
                                     && f == super::collection_setup::SETUP_RPC_FEATURE)
                                 || self.attachment_direction(f.as_str())
@@ -1010,6 +1033,7 @@ impl<S: Store> ClientApi for Replica<S> {
         self.query_cursors.close(session);
         self.submitted_by.retain(|_, s| *s != session);
         self.drop_session_live(session);
+        self.presence_drop_session(session);
         self.cancel_stale_approvals();
     }
 
@@ -1495,30 +1519,29 @@ impl<S: Store> ClientApi for Replica<S> {
         not_yet("set_materialization")
     }
 
-    fn presence_join(
-        &mut self,
-        _session: SessionId,
-        _record: Uuid,
-        _state: Value,
-    ) -> ApiResult<()> {
-        not_yet("presence")
+    fn presence_join(&mut self, session: SessionId, record: Uuid, state: Value) -> ApiResult<()> {
+        self.presence_served()?;
+        self.presence_join_now(session, record, state)
     }
 
-    fn presence_update(
-        &mut self,
-        _session: SessionId,
-        _record: Uuid,
-        _state: Value,
-    ) -> ApiResult<()> {
-        not_yet("presence")
+    fn presence_update(&mut self, session: SessionId, record: Uuid, state: Value) -> ApiResult<()> {
+        self.presence_served()?;
+        self.presence_update_now(session, record, state)
     }
 
-    fn presence_leave(&mut self, _session: SessionId, _record: Uuid) -> ApiResult<()> {
-        not_yet("presence")
+    fn presence_leave(&mut self, session: SessionId, record: Uuid) -> ApiResult<()> {
+        self.presence_served()?;
+        self.presence_leave_now(session, record)
     }
 
-    fn subscribe_presence(&mut self, _session: SessionId, _record: Uuid) -> ApiResult<()> {
-        not_yet("presence")
+    fn subscribe_presence(&mut self, session: SessionId, record: Uuid) -> ApiResult<()> {
+        self.presence_served()?;
+        self.presence_subscribe_now(session, record)
+    }
+
+    fn unsubscribe_presence(&mut self, session: SessionId, record: Uuid) -> ApiResult<()> {
+        self.presence_served()?;
+        self.presence_unsubscribe_now(session, record)
     }
 
     fn fence_report(&mut self, _session: SessionId, _editors: Vec<FenceEditor>) -> ApiResult<()> {

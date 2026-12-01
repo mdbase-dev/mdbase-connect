@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { replaceOpeningNoteBody } from "./note-body";
 
 test("note menus move with links, delete immediately, restore, and filter by tag/type", async ({ page }) => {
   await page.goto("?demo=4");
@@ -131,3 +132,13 @@ for (const [theme, width, height] of [["light", 1440, 1000], ["dark", 1440, 1000
     await page.screenshot({ path: test.info().outputPath(`file-row-fit-${theme}-${width}.png`) });
   });
 }
+
+test("outline skips a shorter marker inside a fenced code example", async ({ page }) => {
+  await page.goto("?demo=4");
+  const body = page.getByRole("textbox", { name: "Note body" });
+  await replaceOpeningNoteBody(body, ["# Start", "~~~~markdown", "~~~", "# Example only", "~~~~", "## After example"].join("\n"));
+  await page.getByRole("button", { name: "More note actions" }).click();
+  await page.getByRole("menuitem", { name: "Document outline" }).click();
+  const headings = page.getByRole("navigation", { name: "Document outline" }).getByRole("button");
+  await expect(headings).toHaveText(["Start", "After example"]);
+});

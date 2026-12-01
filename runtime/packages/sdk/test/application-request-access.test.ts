@@ -40,6 +40,27 @@ describe("requestAccess",()=>{
     expect(gate.allows("replace")).toBe(true);
     expect(()=>gate.check("add")).toThrow(expect.objectContaining({code:"forbidden",reason:"access_required"}));
   });
+  it("reads a recorded approval after the closed window's first poll fails",async()=>{
+    vi.useFakeTimers();
+    try {
+      const p=port(["granted"]);
+      p.poll.mockRejectedValueOnce(new Error("receipt temporarily unavailable"));
+      const result=awaitFileAccess(p,window(0),new AbortController().signal);
+      await vi.advanceTimersByTimeAsync(4000);
+      await expect(result).resolves.toMatchObject({status:"granted"});
+      expect(p.poll).toHaveBeenCalledTimes(2);
+    } finally {vi.useRealTimers();}
+  });
+  it("surfaces an unreadable final receipt after bounded reads",async()=>{
+    vi.useFakeTimers();
+    try {
+      const p=port([]),error=new Error("receipt unavailable");
+      p.poll.mockRejectedValue(error);
+      const outcome=expect(awaitFileAccess(p,window(0),new AbortController().signal)).rejects.toBe(error);
+      await vi.advanceTimersByTimeAsync(4000);
+      await outcome;expect(p.poll).toHaveBeenCalledTimes(3);
+    } finally {vi.useRealTimers();}
+  });
   it("refuses actions the manifest does not declare, and malformed reasons",()=>{
     expect(()=>missingFileActions(declared,{files:["delete"]},reason,[])).toThrow(expect.objectContaining({code:"forbidden",reason:"access_undeclared"}));
     expect(()=>missingFileActions(null,{files:["add"]},reason,[])).toThrow(expect.objectContaining({reason:"access_undeclared"}));

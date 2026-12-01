@@ -825,7 +825,7 @@ hello-params = {
   0: [+ version],        ; api versions the client supports
   1: tstr,               ; client name (app ID)
   2: tstr,               ; client version
-  ? 3: [* tstr],         ; features the client wants: "fence", "presence", "attachment-v1", ...
+  ? 3: [* tstr],         ; features the client wants: "fence", "presence-v1", "attachment-v1", ...
   ? 4: tstr,             ; timezone: IANA zone used for this session's writes and queries
 }
 hello-result = {
@@ -1075,6 +1075,7 @@ submit-params = {
   ? 7: include,          ; what to return in the optimistic record views
   ? 8: &( pending: 0, confirmed: 1, published: 2 ),   ; wait: return now (default), after confirmation, or after local file publication
   ? 9: level,            ; validation: single-record check level for this write (default: the collection's settings.validation)
+  ? 10: source,          ; source: api (default) or external (host-mirrored disk files; requires submit-external-source-v1)
 }
 submit-result = [+ receipt]     ; one per mutation (several when allow_partial)
 
@@ -1250,9 +1251,22 @@ materialization = {
 
 ; from docs/contracts/replica-client-api.md
 peer = {
-  0: bstr .size 16,      ; session: an opaque, per-session pseudonym
+  0: bstr .size 16,      ; session: an opaque pseudonym, new for every join
   ? 1: uuid,             ; account (display names come from the control plane)
-  ? 2: tstr,             ; app ID
+  ? 2: tstr,             ; app ID: a label, not an authority
   3: value,              ; state
   4: time-ms,            ; last_seen (the receiving replica's clock)
+}
+
+; from docs/contracts/replica-client-api.md
+presence-msg = {
+  0: 1,                      ; format version; a receiver ignores any other
+  1: [* bstr .size 16],      ; roster: every session of the sending replica joined on this record
+  2: [* presence-entry],     ; the state of some of them
+}
+presence-entry = {
+  0: bstr .size 16,          ; session pseudonym, one of the roster
+  ? 1: uuid,                 ; grant, when the session is a granted client
+  ? 2: tstr,                 ; app ID
+  3: value,                  ; state
 }

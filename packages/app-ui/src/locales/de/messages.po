@@ -361,6 +361,11 @@ msgctxt "Collection access interface"
 msgid "Can view"
 msgstr "Kann ansehen"
 
+#: src/connection-notice.ts
+msgctxt "Collection sync status"
+msgid "Can't confirm this change was saved yet. Keep your copy."
+msgstr "Es ist noch unklar, ob diese Änderung gespeichert wurde. Behalte deine Kopie."
+
 #: src/collections/copy.ts
 msgctxt "Collection access interface"
 msgid "Can't continue"
@@ -408,6 +413,11 @@ msgstr "CEL-Ausdruck"
 msgctxt "Filter builder"
 msgid "Change operator"
 msgstr "Operator ändern"
+
+#: src/connection-notice.ts
+msgctxt "Collection sync status"
+msgid "Changes haven't reached the server"
+msgstr "Änderungen haben den Server noch nicht erreicht"
 
 #: src/collections/copy.ts
 msgctxt "Collection access interface"
@@ -1181,6 +1191,11 @@ msgstr "Entscheidung erforderlich"
 msgid "Needs attention"
 msgstr "Aufmerksamkeit erforderlich"
 
+#: src/connection-notice.ts
+msgctxt "Collection sync status"
+msgid "Needs attention"
+msgstr "Bitte überprüfen"
+
 #: src/collections/copy.ts
 msgctxt "Collection access interface"
 msgid "Needs manual update"
@@ -1292,6 +1307,11 @@ msgstr "Noch nichts erledigt."
 msgctxt "Filter builder"
 msgid "Number"
 msgstr "Zahl"
+
+#: src/connection-notice.ts
+msgctxt "Collection sync status"
+msgid "Offline"
+msgstr "Keine Verbindung"
 
 #: src/CollectionModeControl.tsx
 msgctxt "Collection storage mode"
@@ -1453,6 +1473,11 @@ msgstr "Quellen lesen und annotieren"
 #: src/CommentsPanel.tsx
 msgid "Reason for the suggestion"
 msgstr "Grund für den Vorschlag"
+
+#: src/connection-notice.ts
+msgctxt "Collection sync status"
+msgid "Reconnecting"
+msgstr "Verbindung wird wiederhergestellt"
 
 #: src/CollectionModeControl.tsx
 msgctxt "Collection storage mode"
@@ -1620,6 +1645,11 @@ msgstr "Zeilenoptionen"
 #: src/SaveNotice.tsx
 msgid "Saved"
 msgstr "Gespeichert"
+
+#: src/connection-notice.ts
+msgctxt "Collection sync status"
+msgid "Saved on this device"
+msgstr "Auf diesem Gerät gespeichert"
 
 #: src/collections/copy.ts
 msgctxt "Collection access interface"

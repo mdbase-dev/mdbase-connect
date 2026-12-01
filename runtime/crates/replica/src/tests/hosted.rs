@@ -532,6 +532,7 @@ fn create(id: u8, path: &str, mutation: Option<Uuid>) -> SubmitParams {
         include: None,
         wait: None,
         validation: None,
+        source: None,
     }
 }
 
@@ -2724,4 +2725,85 @@ fn hosted_replicas_answer_no_history() {
     };
     let e = h.r.record_version(s, params).unwrap_err();
     assert_eq!(e.problem().reason.as_deref(), Some("history_unsupported"));
+}
+
+#[test]
+fn hosted_replicas_refuse_external_source_submit() {
+    let svc = world();
+    let mut h = open(&svc, MemStore::new());
+    h.pump();
+    let (host_s, host_hello) =
+        h.r.hello(
+            SessionAuth::Host,
+            HelloParams {
+                versions: vec![Version { major: 1, minor: 4 }],
+                client_name: "hosted-test".into(),
+                client_version: "1".into(),
+                features: Some(vec!["submit-external-source-v1".into()]),
+                timezone: None,
+            },
+        )
+        .unwrap();
+    assert!(
+        !host_hello
+            .features
+            .iter()
+            .any(|f| f == "submit-external-source-v1")
+    );
+    let err =
+        h.r.submit_logged(
+            host_s,
+            SubmitParams {
+                ops: vec![Op::Document(mdbn_wire::intent::Document {
+                    id: B16([1; 16]),
+                    base: None,
+                    new: Some(mdbn_wire::intent::DocVersion {
+                        path: "a.md".into(),
+                        doc: Text::Inline("blocked".into()),
+                    }),
+                    if_revision: None,
+                })],
+                mutation_id: None,
+                conflict_mode: None,
+                timezone: None,
+                allow_partial: None,
+                mutation_ids: None,
+                dry_run: None,
+                include: None,
+                wait: None,
+                validation: None,
+                source: Some(mdbn_wire::intent::Source::External),
+            },
+        )
+        .unwrap_err();
+    assert_eq!(err.code(), Some(ErrorCode::Forbidden));
+    assert_eq!(
+        err.problem().reason.as_deref(),
+        Some("external_source_forbidden")
+    );
+}
+
+/// The hosted replica has no stream connection (`replica-client-api.md` §11):
+/// it neither admits the marker nor serves presence between only its own
+/// sessions.
+#[test]
+fn hosted_replica_does_not_serve_presence_yet() {
+    let svc = world();
+    let mut h = open(&svc, MemStore::new());
+    h.pump();
+    let mut ask = hello();
+    ask.features = Some(vec!["presence-v1".into()]);
+    let (s, granted) = h.r.hello(grant_auth(G1), ask).unwrap();
+    assert!(granted.features.is_empty());
+    let record = B16([7; 16]);
+    for refused in [
+        h.r.presence_join(s, record, mdbn_wire::common::Value::Null),
+        h.r.presence_update(s, record, mdbn_wire::common::Value::Null),
+        h.r.presence_leave(s, record),
+        h.r.subscribe_presence(s, record),
+        h.r.unsubscribe_presence(s, record),
+    ] {
+        let e = refused.unwrap_err();
+        assert_eq!(e.problem().reason.as_deref(), Some("not_implemented"));
+    }
 }

@@ -3,7 +3,7 @@
 use crate::cbor::Cbor;
 use crate::common::{B16, Bytes, DataMap, Hash, Sem, Uuid, Value, Version};
 use crate::entry::{Conflict, Status};
-use crate::intent::{ConflictMode, Level, MediaClass, Op};
+use crate::intent::{ConflictMode, Level, MediaClass, Op, Source};
 use crate::policy::Role;
 use crate::schema::{Ann, SchemaError, Wire, type_err};
 use crate::snapshot::TextOrBlob;
@@ -863,6 +863,11 @@ wire_struct! {
         /// Validation level for this write's single-record checks; absent means
         /// the collection's `settings.validation` (spec 04).
         9 opt validation: Level,
+        /// Mutation source (`api` default, or `external` for host-mirrored on-disk
+        /// files). Only a non-hosted `Host` session may send `external`, and only
+        /// for external-allowed ops (`intent.md` §1). Clients must check the
+        /// `submit-external-source-v1` hello feature before sending `external`.
+        10 opt source: Source,
     }
 }
 
@@ -1125,6 +1130,30 @@ wire_struct! {
         3 req state: Value,
         /// Last seen.
         4 req last_seen: i64,
+    }
+}
+
+wire_struct! {
+    /// One session's state inside a presence message (replica-client-api.md §11).
+    pub struct PresenceEntry {
+        /// Session pseudonym, one of the roster.
+        0 req session: B16,
+        /// Grant, when the session is a granted client.
+        1 opt grant: Uuid,
+        /// App ID.
+        2 opt app: String,
+        /// State.
+        3 req state: Value,
+    }
+}
+
+wire_struct! {
+    /// The sealed body of a presence stream message (replica-client-api.md §11).
+    pub struct PresenceMsg [fmt = 1] {
+        /// Every session of the sending replica joined on this record.
+        1 req roster: Vec<B16>,
+        /// The state of some of them.
+        2 req entries: Vec<PresenceEntry>,
     }
 }
 

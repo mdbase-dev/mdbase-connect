@@ -1,5 +1,7 @@
 # Record editing session
 
+> **Historical.** This page describes the retired Connect client. For the current SDK, see [record editing](sdk-record-editing.md).
+
 `connection.records` and `MdbaseRecordSession` are root exports of
 `@mdbase-dev/connect`; custom transports (`MdbaseRecordSessionAdapter`) are in
 `/advanced`.

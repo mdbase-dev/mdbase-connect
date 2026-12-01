@@ -1,6 +1,6 @@
 {
   "source": {
-    "commit": "c106d4a6b427e2b9b39e725e5053d119d76833fd",
+    "commit": "3af3e8e1bb878be36a4efc654c70590c413fdb44",
     "path": "runtime/crates/replica/src/frames.rs"
   },
   "methods": [
@@ -61,6 +61,7 @@
     "subscribe_presence",
     "subscribe_status",
     "unsubscribe",
+    "unsubscribe_presence",
     "upload_chunk",
     "validate"
   ]

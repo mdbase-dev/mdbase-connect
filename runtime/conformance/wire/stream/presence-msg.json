@@ -1,0 +1,20 @@
+{
+  "_type": "PresenceMsg",
+  "fmt": 1,
+  "roster": [
+    "h'abababababababababababababababab'",
+    "h'cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd'"
+  ],
+  "entries": [
+    {
+      "_type": "PresenceEntry",
+      "session": "h'abababababababababababababababab'",
+      "grant": "h'6f1e2d3c4b5a49688776655443322110'",
+      "app": "mdbase-editor",
+      "state": [
+        ["cursor", 120],
+        ["editing", true]
+      ]
+    }
+  ]
+}

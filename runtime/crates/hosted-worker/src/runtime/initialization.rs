@@ -118,6 +118,7 @@ impl<S: Store> Engine<S> {
                 include: None,
                 wait: None,
                 validation: None,
+                source: None,
             },
         );
         self.replica.close(session);

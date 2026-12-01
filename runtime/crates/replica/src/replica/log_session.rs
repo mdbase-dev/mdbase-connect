@@ -151,14 +151,18 @@ impl<S: Store> Replica<S> {
     /// Retire ONLY this exact current session. Classify its original calls as
     /// unknown internally BEFORE replacement; do not reject old NoResponse via
     /// the current-session reply API or drop/re-plan the unknown append bytes.
-    pub fn retire_authenticated_log(&mut self, session: &AuthenticatedLogSession) {
+    ///
+    /// Returns whether `session` was the current one. A host whose streams ride
+    /// this session's connection then calls [`Replica::set_stream_link`] with
+    /// `false`: the service dropped its stream memberships with the socket.
+    pub fn retire_authenticated_log(&mut self, session: &AuthenticatedLogSession) -> bool {
         if !self
             .log_sessions
             .current
             .as_ref()
             .is_some_and(|current| Arc::ptr_eq(&current.0, &session.0))
         {
-            return;
+            return false;
         }
         self.attachment_read_retire_transport();
         self.log_sessions.current = None;
@@ -167,6 +171,7 @@ impl<S: Store> Replica<S> {
         for id in calls.into_keys() {
             self.on_log_reply(id, Err(LogError::NoResponse));
         }
+        true
     }
 
     /// Capture the original scope BEFORE sending or awaiting. No scope is minted

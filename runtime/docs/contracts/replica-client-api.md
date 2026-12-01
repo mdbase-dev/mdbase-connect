@@ -44,7 +44,7 @@ hello-params = {
   0: [+ version],        ; api versions the client supports
   1: tstr,               ; client name (app ID)
   2: tstr,               ; client version
-  ? 3: [* tstr],         ; features the client wants: "fence", "presence", "attachment-v1", ...
+  ? 3: [* tstr],         ; features the client wants: "fence", "presence-v1", "attachment-v1", ...
   ? 4: tstr,             ; timezone: IANA zone used for this session's writes and queries
 }
 hello-result = {
@@ -93,7 +93,7 @@ and **negotiated**. A failed hello or an unavailable current session is an error
 not a negative feature result. Absence of an unrequested marker says nothing about
 support. Do not use a prior session's hello to certify a new session.
 
-The current Replica producer's marker list is `presence`, `validate-page-v1`
+The current Replica producer's marker list is `presence-v1` (§11), `validate-page-v1`
 (`validate` pages, §4), `file-stream-failure-v1`, `bases-discovery-unreadable-v1`
 (app Bases discovery request version 2, which skips and names records it cannot
 classify instead of refusing), `bases-row-properties-v1` (app Bases execute
@@ -103,7 +103,9 @@ page sizes up to 1000, §4.1.1), `contract-query-order-mtime-v1` (indexed
 `file.mtime` ordering and `has(file.mtime)` / `!has(file.mtime)` index
 qualification in `query_contract_v1`, plus `file.mtime` exposure in queries,
 §3.1, §4.1.1; granted only by replicas whose store maintains the query index,
-not the hosted replica's `LogCache`) and `attachment-v1` (bare codec support), plus qualified `attachment-v1.read` and
+not the hosted replica's `LogCache`), `submit-external-source-v1` (`submit`
+key 10 `source = external` for mirroring observed on-disk files without running
+`api` lifecycle, §5; granted only to non-hosted `Host` sessions) and `attachment-v1` (bare codec support), plus qualified `attachment-v1.read` and
 `attachment-v1.materialize` directions when that replica admits them.
 `attachment-v1.write` is not granted by this producer. Directions are not implied
 by the bare codec marker. This source list is not a qualification of a deployed
@@ -799,6 +801,7 @@ submit-params = {
   ? 7: include,          ; what to return in the optimistic record views
   ? 8: &( pending: 0, confirmed: 1, published: 2 ),   ; wait: return now (default), after confirmation, or after local file publication
   ? 9: level,            ; validation: single-record check level for this write (default: the collection's settings.validation)
+  ? 10: source,          ; source: api (default) or external (host-mirrored disk files; requires submit-external-source-v1)
 }
 submit-result = [+ receipt]     ; one per mutation (several when allow_partial)
 ```
@@ -807,9 +810,19 @@ submit-result = [+ receipt]     ; one per mutation (several when allow_partial)
    (`policy.md` §5), then captures the mutation (`intent.md` §1):
    - the mutation ID, if the client sent none;
    - `origin`, the clock with the session or request time zone, and the seed;
-   - `on_behalf`, the session's grant.
+   - `on_behalf`, the session's grant;
+   - `source`, `api` by default, or `external` when key 10 requests `external` on a
+     non-hosted `Host` session. Granted (`on_behalf`), local web, and hosted sessions
+     are refused with `forbidden` / `external_source_forbidden` (policy V6 voids
+     `external` entries carrying `on_behalf`). Only external-allowed ops
+     (`document`, `file_put`, `file_delete`, `file_move`) are valid with
+     `source = external`; API-only ops such as `create` or `update` are rejected
+     with `invalid_request` / `external_op`. Replicas that support key 10 advertise
+     the `submit-external-source-v1` `hello` feature on eligible sessions; clients
+     fail closed (`upgrade_required` / `external_source_unsupported`) rather than
+     falling back to `api` when it is absent.
 
-   Clients never set those fields.
+   Clients never set `origin`, `clock`, `seed`, or `on_behalf`.
 2. **Optimistic plan.** The replica plans the mutation at its local view, applying the
    submit-time checks (`intent.md` §6) at the write's `validation` level, or else the
    collection's `settings.validation`. Only `error` rejects a single-record issue.
@@ -1517,38 +1530,109 @@ eviction does not introduce a persistent on-demand policy.
 
 ## 11. Presence
 
-**Current implementation:** the native Replica's join/update/leave/subscribe
-methods below return `not_yet("presence")`. An admitted hello `presence` marker
-is not proof that these RPCs are implemented. Writer's local editor lease flow
-does not require presence; presence is never an exclusive editing/write permit.
-The following describes the intended protocol, not a deployed qualification.
+Presence says who has a record open and what they are doing there. It is never
+an exclusive editing or write permit, and it never touches the log or the
+local store. Writer's local editor lease flow does not require it.
+
+A producer that implements this section admits the hello marker `presence-v1`.
+The earlier marker `presence` named a producer whose methods returned
+`not_yet("presence")`; no producer admits it any more.
+
+The hosted replica does not implement this section yet. It reaches the log
+service by unary requests and has no connection for a stream membership to
+belong to, so it could show its clients only each other. It does not admit the
+marker, and the five methods return `unavailable` with reason `not_implemented`.
 
 Presence uses the ephemeral per-record streams of the log service
-(`log-service-api.md` §8). Thin clients have no keys, so the replica relays for them.
+(`log-service-api.md` §8, purpose 1). Thin clients have no keys, so the replica
+relays for them.
 
 | Method | Params | Notes |
 |---|---|---|
-| `presence_join` | `{0: uuid record, 1: value state}` | `state` ≤ 4 KiB: cursor, selection, "editing" |
-| `presence_update` | `{0: uuid, 1: value}` | at most 10 per second per session per record; extra updates coalesce |
+| `presence_join` | `{0: uuid record, 1: value state}` | `state` ≤ 4 KiB: "viewing", "editing", a cursor. Joining again replaces the state |
+| `presence_update` | `{0: uuid, 1: value}` | the session must have joined. Updates faster than 10 per second per record coalesce to the latest |
 | `presence_leave` | `{0: uuid}` | also on session close |
-| `subscribe_presence` | `{0: uuid record}` | pushes `presence {0: record, 1: [* peer]}` on change |
+| `subscribe_presence` | `{0: uuid record}` | pushes `presence {0: record, 1: [* peer]}` now and on every change |
+| `unsubscribe_presence` | `{0: uuid record}` | also on session close |
 
 ```cddl
 peer = {
-  0: bstr .size 16,      ; session: an opaque, per-session pseudonym
+  0: bstr .size 16,      ; session: an opaque pseudonym, new for every join
   ? 1: uuid,             ; account (display names come from the control plane)
-  ? 2: tstr,             ; app ID
+  ? 2: tstr,             ; app ID: a label, not an authority
   3: value,              ; state
   4: time-ms,            ; last_seen (the receiving replica's clock)
 }
 ```
 
-Requires `collection.read`. The replica seals each session's state into the record's
-presence stream as an ephemeral message `{session, account, app, state}`, and merges
-what it receives with its own local sessions. Peers disappear 30 s after their last
-update or on `left`. Presence never touches the log or the local store. Selections
-SHOULD use positions relative to text, for example Yjs relative positions once rooms
-exist, not absolute offsets (ADR 0014).
+All five methods require `collection.read`. A session's own entry is not in the
+list it is pushed. One replica serves at most 16 records with presence at a time
+and at most 16 joined sessions per record; past either, the call fails with
+`rate_limited`.
+
+**Liveness is the transport's, not a timer's.** Nothing in presence is sent
+periodically, and no peer expires on a clock. A peer is present from the message
+that announces it until one of:
+
+- its replica says it left (a later message without it);
+- its device leaves the stream, which the log service reports when the device
+  says so or its connection closes (`log-service-api.md` §8.2);
+- this replica's own stream connection ends, which empties every list until it
+  has rejoined.
+
+A hidden app that suspends its log connection therefore drops out, and comes
+back when it is shown again.
+
+**Between replicas.** The replica keeps one stream joined for each record that
+has a joined or subscribed session, and seals what it sends under the current
+epoch key (`sealed-envelope.md` §9):
+
+```cddl
+presence-msg = {
+  0: 1,                      ; format version; a receiver ignores any other
+  1: [* bstr .size 16],      ; roster: every session of the sending replica joined on this record
+  2: [* presence-entry],     ; the state of some of them
+}
+presence-entry = {
+  0: bstr .size 16,          ; session pseudonym, one of the roster
+  ? 1: uuid,                 ; grant, when the session is a granted client
+  ? 2: tstr,                 ; app ID
+  3: value,                  ; state
+}
+```
+
+- A replica sends a message when one of its sessions joins, updates or leaves,
+  and sends every entry again when another device joins the stream. It sends at
+  most one message per record per 100 ms; entries that do not fit one message
+  follow in the next.
+- A replica that is the only member of a stream sends nothing. It knows the
+  members from the join reply and the `joined` and `left` events, which the
+  service never drops. Someone working alone costs the service one join.
+- Stream calls travel on the connection the membership belongs to. The host
+  tells the replica when that connection comes and goes; the replica joins its
+  streams again each time it comes back.
+- A host may hand the replica the answer to a call after pushes that followed
+  it on the connection. From the moment it asks to join, the replica keeps
+  the stream's membership events and messages, and applies the events on top
+  of the join's answer. A message from a device it had not counted as joined
+  counts that device in.
+- A join the service refuses for what the device is (`forbidden`, or any error
+  that is not `rate_limited` or `unavailable`) is not repeated on that
+  connection. A join that is rate limited, or gets no answer, is repeated after
+  the service's delay or 5 s, doubling to at most 5 minutes.
+- A receiver replaces what it holds for the sending device: sessions missing
+  from the roster are gone, and each entry replaces that session's state. The
+  roster makes every message a correction, so a lost message is repaired by the
+  next one from that device.
+- The receiver, not the sender, names the account: the grant's granting member
+  when the entry carries a grant it knows, else the sending device's account,
+  both from its own confirmed policy. The app ID of a granted session likewise
+  comes from the grant.
+- After a rekey the stream ID changes; the replica joins the new stream and
+  announces its sessions there.
+
+Selections SHOULD use positions relative to text, for example Yjs relative
+positions once rooms exist, not absolute offsets (ADR 0015).
 
 ## 12. Transports
 

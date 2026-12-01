@@ -335,9 +335,8 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
       ));
       if (!mutationScope.current.isCurrent(token)) return;
       setPendingRenameRecovery(undefined);
-      session.record.accept(renamed);
+      noteSessions.current.move(from, renamed, session);
       session.error = undefined;
-      noteSessions.current.move(from, renamed.path, session);
       updateNoteSummary(renamed, from);
       if (noteSessions.current.active === session) {
         setDocument(renamed);
@@ -536,7 +535,7 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
     const position = noteOrder.indexOf(path);
     const next = position < 0 ? undefined : noteOrder[position + 1] ?? noteOrder[position - 1];
     session.deleted = true;
-    indexController.stageRemoval(path);
+    const removal = indexController.stageRemoval(path);
     changeWorkspace((current) => forgetInWorkspace(current, path));
     if (noteSessions.current.active === session) {
       noteSessions.current.deactivate(session);
@@ -559,19 +558,19 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
             }
           });
         });
-        if (!mutationScope.current.isCurrent(token)) return;
+        if (!mutationScope.current.owns(token)) return;
         session.record.markDeleted();
         noteSessions.current.delete(path);
-        indexController.commitRemoval(path);
+        removal?.commit();
         setRecentPaths((current) => forgetRecentPath(current, path));
         const confirmed = deletedDocument;
         if (pendingRecovery) setRecoveryAction((current) => current !== pendingRecovery ? current : confirmed ? { kind: "delete", document: confirmed } : undefined);
         return deletedDocument;
       } catch (error) {
         if (pendingRecovery) setRecoveryAction((current) => current === pendingRecovery ? undefined : current);
-        if (!mutationScope.current.isCurrent(token)) return;
+        if (!mutationScope.current.owns(token)) return;
         session.deleted = false;
-        indexController.rollbackRemoval(summaryFromDocument(session.document));
+        removal?.rollback();
         session.error = gatewayError(error);
         setNotice(t`Couldn’t delete “${session.draft.title || path}”. ${session.error}`);
         touchSession(session);
@@ -653,9 +652,8 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
             true
           ));
           if (!mutationScope.current.isCurrent(token)) throw new StaleCollectionOperationError();
-          session.record.accept(restored);
+          noteSessions.current.move(move.to, restored, session);
           session.error = undefined;
-          noteSessions.current.move(move.to, move.from, session);
           updateNoteSummary(restored, move.to);
           if (noteSessions.current.active === session) {
             setDocument(restored);

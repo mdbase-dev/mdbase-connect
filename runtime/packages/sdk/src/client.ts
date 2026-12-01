@@ -31,7 +31,7 @@ import { contractRecordWire, contractWritePlan, type ContractRecordView, type Co
 import { contractQueryResult, type ContractQueryOptions, type ContractQueryResult, type ContractRef } from "./contract-query.js";
 import { LiveListener, LiveQueryState, LiveResult } from "./live.js";
 import { RecordSet, type RecordSetOptions } from "./record-set.js";
-import { PresenceApi } from "./presence.js";
+import { PRESENCE_FEATURE, PresenceApi } from "./presence.js";
 import { rememberWitness, witnessesFor } from "./witness.js";
 import { API_VERSIONS, isReplicaResponseProblem, problemCodec, schemaToError, Session, withMutation, WriteRefusal } from "./session.js";
 import type { Connector } from "./transport/port.js";
@@ -87,6 +87,7 @@ import {
   holdResolution,
   include as includeCodec,
   Include,
+  MutationSource,
   Op,
   queryResult,
   queryUpdate,
@@ -110,7 +111,7 @@ export interface ClientOptions {
   app: { name: string; version: string };
   /** IANA time zone for this session's writes and queries. Defaults to the host's. */
   timezone?: string;
-  /** Extra features to request ("fence", "presence", ...). */
+  /** Extra features to request ("fence", ...). */
   features?: string[];
   /** Reconnect after the link drops (default on). */
   reconnect?: false | { minDelayMs?: number; maxDelayMs?: number };
@@ -232,6 +233,7 @@ const BASES_DISCOVERY_UNREADABLE = "bases-discovery-unreadable-v1";
 const BASES_ROW_PROPERTIES = "bases-row-properties-v1";
 const CONTRACT_QUERY_ORDER = "contract-query-order-v1";
 const CONTRACT_QUERY_ORDER_MTIME = "contract-query-order-mtime-v1";
+const SUBMIT_EXTERNAL_SOURCE = "submit-external-source-v1";
 
 function params(entries: [number, CborValue | undefined][]): Map<number, CborValue> {
   const m = new Map<number, CborValue>();
@@ -344,6 +346,17 @@ export interface WriteOptions {
    * rejected for validity. Older replicas ignore it and refuse at `error`.
    */
   validation?: ValidationLevel;
+  /**
+   * Mutation source (`intent.md` §1); default `"api"`.
+   *
+   * Pass `"external"` only when mirroring observed on-disk files from a local
+   * host session (`document`, `file_put`, `file_delete`, `file_move` ops only):
+   * lifecycle (`on_create`/`on_update`) and single-record validation do not run,
+   * preserving exact on-disk bytes and fields (`dateCreated`, `id`, etc.).
+   * Refused on granted sessions (`forbidden`) and on replicas that do not
+   * advertise `submit-external-source-v1` (`upgrade_required`).
+   */
+  source?: MutationSource;
   signal?: AbortSignal;
 }
 
@@ -649,16 +662,20 @@ export class MdbaseClient {
   private startLedger(): void {
     if (this.ledgerStarted) return;
     this.ledgerStarted = true;
-    let pending = -1;
+    const restored = this.writeLedger.restore();
+    let previous = this.lastStatus;
     this.onStatus((s) => {
-      const fell = pending > s.pending;
-      pending = s.pending;
+      const settled = s.pending < previous.pending || s.confirmedThrough > previous.confirmedThrough;
+      previous = s;
       this.updateDeferred();
-      if (fell) void this.writeLedger.recheck();
-      else if (s.pending > this.writeLedger.pendingCount) void this.writeLedger.adopt();
+      // A tab can capture or confirm the write during restore's receipt lookup.
+      // Compare counts once the persisted entries have been reconciled.
+      void restored.then(async () => {
+        if (settled) await this.writeLedger.recheck();
+        if (this.lastStatus.pending > this.writeLedger.pendingCount) await this.writeLedger.adopt();
+      });
     });
     this.onLink(() => this.updateDeferred());
-    void this.writeLedger.restore();
   }
 
   private updateDeferred(): void {
@@ -739,7 +756,7 @@ export class MdbaseClient {
       versions: API_VERSIONS,
       clientName: opts.app.name,
       clientVersion: opts.app.version,
-      features: [...new Set([...(opts.features ?? []), "declared-collection-setup-v1", "file-stream-failure-v1", VALIDATE_PAGE, BASES_DISCOVERY_UNREADABLE, BASES_ROW_PROPERTIES, CONTRACT_QUERY_ORDER, CONTRACT_QUERY_ORDER_MTIME])],
+      features: [...new Set([...(opts.features ?? []), PRESENCE_FEATURE, "declared-collection-setup-v1", "file-stream-failure-v1", VALIDATE_PAGE, BASES_DISCOVERY_UNREADABLE, BASES_ROW_PROPERTIES, CONTRACT_QUERY_ORDER, CONTRACT_QUERY_ORDER_MTIME, SUBMIT_EXTERNAL_SOURCE])],
       ...(tz ? { timezone: tz } : {}),
     };
   }
@@ -1952,6 +1969,12 @@ export class MdbaseClient {
   /** Submit operations as one mutation: they apply together or not at all. */
   async submit(ops: Op[], o: WriteOptions = {}): Promise<Write> {
     if (this.hello.version.minor >= 3 && this.hello.grant.role === "viewer") throw new WriteRefusal(mdbaseError("forbidden", "You have view access, so changes can't be saved.", "read_only"));
+    if (o.source === "external" && !this.hello.features.includes(SUBMIT_EXTERNAL_SOURCE)) {
+      if (this.hello.grant.grant !== undefined) {
+        throw new WriteRefusal(mdbaseError("forbidden", "External-source submits require a local host session.", "external_source_forbidden"));
+      }
+      throw new WriteRefusal(mdbaseError("upgrade_required", "This collection's replica does not support external-source submits.", "external_source_unsupported"));
+    }
     if (o.intent !== undefined && o.mutationId === undefined) o = { ...o, mutationId: (await intentIds(this.collectionId, o.intent))[0] };
     const mutationId = o.mutationId ?? uuidv7();
     const p: SubmitParams = { ops, mutationId };
@@ -1961,6 +1984,7 @@ export class MdbaseClient {
     if (o.include) p.include = o.include;
     if (o.wait) p.wait = o.wait;
     if (o.validation) p.validation = o.validation;
+    if (o.source) p.source = o.source;
     // The ledger holds the intent before the replica can capture it.
     if (!o.dryRun) {
       this.startLedger();
@@ -1983,12 +2007,15 @@ export class MdbaseClient {
       // when delivered as response problems. A lost earlier attempt also lacks
       // response provenance (see call's retry boundary).
       if (o.dryRun) throw e;
-      void this.writeLedger.settle(mutationId);
       if (isReplicaResponseProblem(e) && [
         "invalid_request", "invalid_record", "not_found", "conflict",
         "unauthenticated", "forbidden", "collection_invalid", "rate_limited",
         "too_large", "upgrade_required",
-      ].includes(e.code)) throw new WriteRefusal(e, { mutationId });
+      ].includes(e.code)) {
+        void this.writeLedger.settle(mutationId, "refused");
+        throw new WriteRefusal(e, { mutationId });
+      }
+      void this.writeLedger.settle(mutationId);
       throw withMutation(e, "submit", { mutationId });
     }
     return o.dryRun ? new Write(receipt) : this._track(receipt);
@@ -2197,7 +2224,7 @@ export class MdbaseClient {
    *     if (saved.outcome === "rejected") show(describeError(saved.problem));
    */
   settle(write: Write | Promise<Write> | Uuid, options: SettleOptions = {}): Promise<Settlement> {
-    return settleWrite(this, write, options);
+    return settleWrite(this, write, options, (id) => this.ledgerStarted && this.writeLedger.mayHaveUnresolved(id));
   }
 
   /** The current receipt of a mutation. Failures carry `mutationId`. `o.signal` cancels the read. */

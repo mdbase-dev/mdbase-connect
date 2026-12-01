@@ -1,3 +1,5 @@
+import { NativeEditorGateway } from "./native-gateway";
+import { App } from "./App";
 // @vitest-environment-options {"url": "https://editor.mdbase.dev/"}
 import { act, fireEvent, render, screen, waitFor, within } from "./test/locale";
 import { StrictMode, useEffect, type ReactNode } from "react";
@@ -177,6 +179,24 @@ describe("SdkEditorRoot behind the shared collection gate", () => {
     expect(h.metadata).not.toHaveBeenCalled();
   });
 
+  it("offers type access to an Editor with a native grant missing definitions.manage", async () => {
+    const h = await readyFixture({ capabilities: ["collection.read", "records.edit"] }, replica => {
+      replica.seed({ path: "notes/plan.md", body: "# Plan\n" });
+    });
+    const gateway = new NativeEditorGateway(h.mdbase, h.connection, h.controls.declaration);
+    onTestFinished(() => gateway.dispose());
+    const snapshot = gateway.sessionSnapshot();
+    expect(snapshot.status === "ready" && snapshot.connection.missingCapabilities).toContain("definitions.manage");
+    render(<App gateway={gateway} />);
+    await screen.findByRole("textbox", { name: "Note body" }, { timeout: 10_000 });
+    fireEvent.click(screen.getByRole("button", { name: /^Types \(/ }));
+    const update = await screen.findByRole("button", { name: "Update access" });
+    expect(screen.getByRole("heading", { name: "Types" })).toBeVisible();
+    const authorize = vi.spyOn(gateway, "authorize").mockResolvedValue();
+    fireEvent.click(update);
+    await waitFor(() => expect(authorize).toHaveBeenCalledWith("selected", { presentation: "popup" }));
+  });
+
   it("opens the editor with the shared switcher in the rail, and switching selects through the SDK", async () => {
     const h = await readyFixture({}, (replica) => replica.seed({ path: "notes/plan.md", frontmatter: { title: "Plan" }, body: "# Plan\n\nNative body\n" }),
       [{ id: ARCHIVE, name: "Archive", role: "editor" }]);
@@ -195,6 +215,22 @@ describe("SdkEditorRoot behind the shared collection gate", () => {
     fireEvent.click(archive);
     await waitFor(() => expect(h.calls("select").at(-1)).toMatchObject({ collectionId: ARCHIVE }));
   });
+});
+
+it("offers the destination and keeps local text when another app renames an open note", async () => {
+  const from = "notes/plan.md";
+  const to = "notes/final.md";
+  const h = await readyFixture({}, replica => replica.seed({ path: from, body: "# Plan\n\nOriginal\n" }));
+  render(<SdkEditorRoot sdk={h.mdbase} />);
+  const body = await screen.findByRole("textbox", { name: "Note body" }, { timeout: 10_000 });
+  fireEvent.change(body, { target: { value: "Keep this draft" } });
+  h.replica.renameElsewhere(from, to);
+  const notice = await screen.findByRole("status", { name: "Note moved elsewhere" });
+  expect(notice).toHaveTextContent(to);
+  expect(body).toHaveValue("Keep this draft");
+  expect(body).toHaveAttribute("readonly");
+  fireEvent.click(within(notice).getByRole("button", { name: "Open moved note" }));
+  expect(await screen.findByDisplayValue("Original")).toBeVisible();
 });
 
 describe("a note deleted in another app", () => {

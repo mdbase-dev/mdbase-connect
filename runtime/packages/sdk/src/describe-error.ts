@@ -82,7 +82,7 @@ export const PROBLEM_CODES = [
   "unavailable", "rate_limited", "quota_exceeded", "too_large", "outcome_unknown", "internal",
   // Sign-in, open and sign-out.
   "refused", "expired", "approval_window_closed", "private_authorization_failed", "account_confirmation_required", "recovery_required", "installation_removed", "open_failed", "device_keys_unavailable",
-  "busy", "open_in_another_tab", "not_authorized", "sign_out_pending_writes", "sign_out_failed",
+  "busy", "open_in_another_tab", "not_authorized", "sign_out_pending_writes", "sign_out_failed", "sign_out_unconfirmed",
   // Application entry.
   "application_popup_blocked", "sign_in_window", "application_not_yet_available", "application_failed",
   "application_worker_unavailable", "browser_unsupported", "application_storage_unavailable", "storage_may_be_evicted",
@@ -171,6 +171,7 @@ const COPY = {
   open_in_another_tab: ["Open in another tab", "This app is already open in another tab. Close that tab, or keep using it there; this tab continues by itself when it's free.", "none", "info", true],
   not_authorized: ["This app can't open this collection", "This app isn't allowed to open this collection. Approve it again, or choose another collection.", "approve", "warning", false, "Approve again"],
   sign_out_pending_writes: ["Changes are still saving", "Some changes haven't reached mdbase yet. Wait for them to finish, or sign out anyway and lose them on this device.", "wait", "warning", false, "Wait"],
+  sign_out_unconfirmed: ["Signed out on this device", "mdbase could not confirm sign-out with the server. This installation may still have collection access. You can remove it under Apps in your mdbase account.", "none", "warning"],
   sign_out_failed: ["Couldn't finish signing out", "This device couldn't remove all of its sign-in data. Reload the app and sign out again.", "reload", "error"],
   application_popup_blocked: ["Allow pop-ups to sign in", "Your browser blocked the sign-in window. Allow pop-ups for this site, then try again.", "retry", "warning"],
   sign_in_window: ["Sign-in window problem", "The sign-in window couldn't be opened. Try again.", "retry", "warning"],
@@ -262,7 +263,7 @@ const ALIASES: Readonly<Record<string, ProblemCode>> = Object.assign(Object.crea
   backlinks_unsupported: "update_required", resolve_links_unsupported: "update_required",
   change_entity_unsupported: "update_required", timer_operation_recovery_unavailable: "update_required",
   contract_query_version: "update_required", contract_query_order_unsupported: "update_required",
-  contract_query_order_mtime_unsupported: "update_required",
+  contract_query_order_mtime_unsupported: "update_required", external_source_unsupported: "update_required",
   bases_row_properties_unsupported: "update_required", unsupported_push_version: "update_required",
   // The SDK re-checks a concurrent change or an occupied step by itself.
   fenced: "busy", reconnecting: "busy", application_busy: "busy", application_fenced: "busy", application_entry_fenced: "busy",
@@ -288,12 +289,15 @@ const ALIASES: Readonly<Record<string, ProblemCode>> = Object.assign(Object.crea
   application_registration_unavailable: "unavailable", application_registration_unknown: "unavailable",
   application_connection_unavailable: "unavailable", readiness_unavailable: "unavailable",
   grant_activation_timeout: "unavailable",
+  request_deadline: "outcome_unknown",
   // Relay pipe closes (pipeCloseError), published as a Private snapshot's problem. A
   // close without a known reason names no cause: an intermediary can strip the close
   // status of a real refusal (it arrives as 1005).
   relay_closed: "unavailable", pipe_closed: "unavailable",
+  // A replica that does not serve the method yet (presence on the hosted replica).
+  not_implemented: "unavailable",
   authorization_unavailable: "unavailable", grant_lease_expired: "unavailable",
-  grant_inactive: "forbidden", connector_busy: "rate_limited",
+  grant_inactive: "forbidden", external_source_forbidden: "forbidden", connector_busy: "rate_limited",
   application_connection_people_unavailable: "people_access", people_unavailable: "people_access",
   people_response: "people_access", people_binding: "people_access", people_budget: "people_access", people_incomplete: "people_access",
   application_selection_empty: "application_selection_invalid", application_selection_duplicate: "application_selection_invalid",
@@ -327,7 +331,7 @@ export const INTERNAL_PROBLEM_CODES = [
   "unknown_method", "unknown_variant", "unsupported", "storage", "noise", "declared_setup_codec",
   // In-memory test replica and contracts.
   "body", "cursor_stale", "data_contract_ambiguous", "data_contract_field_conflict", "data_contract_field_unmapped", "data_contract_not_found",
-  "data_contract_not_implemented", "data_contract_promote_typed", "digest_mismatch", "invalid_type_definition", "path_taken",
+  "data_contract_not_implemented", "data_contract_promote_typed", "digest_mismatch", "external_op", "invalid_type_definition", "path_taken",
   "revision", "size_mismatch", "transfer_expired", "type_conflict",
   // Developer misuse (invalid_request / invalid_record carry the copy).
   "account_secret_length", "access_invalid", "access_no_collection", "application_sign_in_opener", "change_entity_unsupported",
@@ -343,7 +347,7 @@ export const INTERNAL_PROBLEM_CODES = [
   // their own words (describeError gives the "unknown" key so their copy wins).
   "application_registration_binding",
   "view_not_found", "view_source_changed", "view_source_witness_required", "bases_read_backpressure", "bases_row_properties_unsupported",
-  "backlinks_unsupported", "resolve_links_unsupported", "contract_query_response", "contract_query_version", "contract_query_order_unsupported", "contract_query_order_mtime_unsupported", "contract_records_unsupported", "describe_definitions_unsupported",
+  "backlinks_unsupported", "resolve_links_unsupported", "contract_query_response", "contract_query_version", "contract_query_order_unsupported", "contract_query_order_mtime_unsupported", "external_source_unsupported", "contract_records_unsupported", "describe_definitions_unsupported",
   "prefix_response", "type_pack_contract_setups_unsupported", "type_packs_unsupported", "resource_setup_unavailable",
   "resource_setup_unsupported", "timer_operation_recovery_unavailable", "declared_setup_unsupported", "setup_outcome_unknown",
   // Storage probe (describes as `unavailable`).

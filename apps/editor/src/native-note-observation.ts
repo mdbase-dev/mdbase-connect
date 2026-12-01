@@ -1,3 +1,4 @@
+import { EditorGatewayError } from "./gateway";
 import { t } from "@lingui/core/macro";
 import { isMdbaseError, MdbaseError, type ChangesWatch, type ChangesWatchState, type MdbaseClient, type RecordView, type wire } from "@mdbase-dev/sdk";
 import type { QueryRecord } from "./connect-types";
@@ -109,7 +110,7 @@ export class NativeNoteObservation implements NoteObservation {
   private check(signal: AbortSignal): void {
     signal.throwIfAborted();
     if (this.closed || !this.isCurrent())
-      throw new MdbaseError({ code: "cancelled", recovery: "none", message: t`This collection is no longer open in mdbase editor.` });
+      throw new EditorGatewayError({ code: "cancelled", recovery: "none", message: t`This collection is no longer open in mdbase editor.` });
   }
 
   private load(includeBody: boolean): Promise<ObservationOutcome> {
@@ -348,7 +349,7 @@ function watchState(state: ChangesWatchState): ObservationWatchStatus {
 }
 
 function nativeFailure(message: string): MdbaseError {
-  return new MdbaseError({ code: "internal", recovery: "contact_support", message });
+  return new EditorGatewayError({ code: "internal", recovery: "contact_support", message });
 }
 
 function nativeProblem(error: unknown): ObservationProblem {
@@ -361,6 +362,6 @@ function nativeProblem(error: unknown): ObservationProblem {
 }
 
 function cancelled(): ObservationOutcome {
-  const error = new MdbaseError({ code: "cancelled", recovery: "none", message: t`This collection is no longer open in mdbase editor.` });
+  const error = new EditorGatewayError({ code: "cancelled", recovery: "none", message: t`This collection is no longer open in mdbase editor.` });
   return { ok: false, problem: { source: "native", code: "cancelled", message: error.message, error } };
 }

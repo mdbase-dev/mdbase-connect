@@ -1239,6 +1239,7 @@ pub fn all() -> Vec<Fixture> {
                 }),
                 wait: None,
                 validation: Some(Level::Warn),
+                source: None,
             }
             .to_cbor(),
         }),
@@ -1589,7 +1590,7 @@ pub fn all() -> Vec<Fixture> {
             versions: vec![Version { major: 1, minor: 0 }],
             client_name: "tasknotes".into(),
             client_version: "5.0.0".into(),
-            features: Some(vec!["presence".into(), "fence".into()]),
+            features: Some(vec!["presence-v1".into(), "fence".into()]),
             timezone: Some("Australia/Melbourne".into()),
         },
     ));
@@ -1605,6 +1606,26 @@ pub fn all() -> Vec<Fixture> {
                 ("editing".into(), Value::Bool(true)),
             ]),
             last_seen: 1_791_100_800_500,
+        },
+    ));
+    // Replica to replica, sealed in an ephemeral envelope: not a client frame.
+    v.push(fx(
+        "stream",
+        "presence-msg",
+        PresenceMsg {
+            roster: vec![
+                b16("abababab-abab-abab-abab-abababababab"),
+                b16("cdcdcdcd-cdcd-cdcd-cdcd-cdcdcdcdcdcd"),
+            ],
+            entries: vec![PresenceEntry {
+                session: b16("abababab-abab-abab-abab-abababababab"),
+                grant: Some(b16(GRANT)),
+                app: Some("mdbase-editor".into()),
+                state: Value::Map(vec![
+                    ("cursor".into(), Value::Int(120)),
+                    ("editing".into(), Value::Bool(true)),
+                ]),
+            }],
         },
     ));
 

@@ -69,6 +69,28 @@ async fn a_second_computer_opens_a_private_collection_after_one_allow() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_desktops_see_each_other_on_a_record() {
+    use mdbn_log_server::{AnyService, Gateway};
+    use mdbn_log_service::Service;
+    use mdbn_log_service::mem::{MemBackend, MemObjects};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let gateway = Gateway::new(
+        AnyService::Mem(Service::new(
+            MemBackend::default(),
+            MemObjects::default(),
+            mdbn_log_server::testkit_config("conformance", &base),
+        )),
+        false,
+    );
+    let server = tokio::spawn(mdbn_log_server::serve(gateway, listener));
+    let dir = scratch("pr");
+    scenario::run_presence(&base, &dir, std::time::Duration::from_millis(200)).await;
+    server.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Forward loopback connections from `listener` to `upstream`, at most `rate`
 /// bytes per second in each direction of each connection: a slow link.
 async fn throttle(listener: tokio::net::TcpListener, upstream: std::net::SocketAddr, rate: f64) {

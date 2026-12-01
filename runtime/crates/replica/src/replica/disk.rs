@@ -1806,7 +1806,9 @@ impl<S: Store> Replica<S> {
                 // Apply deletes confirmed rows before the batch rebuilds the index.
                 continue;
             };
-            if row.mutation.origin != self.cfg.replica_id || row.mutation.source != Source::External
+            if row.submitted
+                || row.mutation.origin != self.cfg.replica_id
+                || row.mutation.source != Source::External
             {
                 continue;
             }
@@ -2122,6 +2124,7 @@ impl<S: Store> Replica<S> {
                             include: None,
                             wait: None,
                             validation: None,
+                            source: None,
                         },
                     )?
                     .pop()

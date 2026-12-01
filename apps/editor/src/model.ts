@@ -263,6 +263,8 @@ export interface CollectionGateway {
   read(path: string): Promise<NoteDocument>;
   listFiles(options?: FileListRequest): Promise<CollectionFile[]>;
   readFile(file: CollectionFile, options?: FileReadRequest): Promise<Blob>;
+  /** Installation collections can ask Connect for optional attachment access. */
+  readonly requestAttachmentAccess?: () => Promise<"granted" | "declined" | "cancelled">;
   uploadFile(path: string, source: MdbaseFileSource, options?: FileUploadRequest): Promise<CollectionFile>;
   create(input: CreateNoteInput): Promise<NoteDocument>;
   /** `id` names this one restore (the record ID and write intent): reuse it when

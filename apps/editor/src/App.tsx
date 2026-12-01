@@ -74,7 +74,7 @@ import {
 } from "./contract-catalog";
 import { reviewCatalogPackInstallation } from "./catalog-pack-installation";
 import { isMobileHistoryState, type AppPhase, type ConnectionState, type ContractCatalogLoadState, type MobileHistoryState, type MobilePane, type Surface } from "./app-state-types";
-import { editorPermissions, gatewayError, missingCoreCapabilities, missingTypeCapabilities } from "./gateway";
+import { editorPermissions, gatewayError, missingCoreCapabilities } from "./gateway";
 import { CollectionMutationScope, StaleCollectionOperationError, type CollectionScopeToken } from "./collection-mutation-scope";
 import { useTypeDefinitionLifecycle } from "./use-type-definition-lifecycle";
 import { OpeningScreen, TypeWorkspaceLoading } from "./LoadingScreens";
@@ -199,8 +199,7 @@ import {
   PaneResizeHandle,
   PaneSkeleton,
   SaveIndicator,
-  PathLabel,
-  TypeAccessPrompt
+  PathLabel
 } from "./WorkspaceChrome";
 import { noteProperties } from "./workspace-chunks";
 
@@ -706,10 +705,13 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     requireSaved(await session.record.refresh());
   }, []);
 
-  const noteDeleted = useCallback((path: string) => {
-    const session = noteSessions.current.get(path);
-    // A delete made here stages its own tombstone; only one made elsewhere is news.
-    if (session && !session.deleted) session.record.markDeleted();
+  const noteRemoved = useCallback((path: string, movedTo?: string) => {
+    for (const session of noteSessions.current.values()) {
+      // Follow subsequent moves of the destination while the old draft is open.
+      if (session.deleted || (session.movedTo ?? session.document.path) !== path) continue;
+      session.movedTo = movedTo;
+      session.record.markDeleted();
+    }
   }, []);
 
   const refreshChangedNote = useCallback(async (path: string) => {
@@ -870,7 +872,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   }, [connectionSummary?.collectionId, gateway, phase]);
 
   useCollectionWatch({ phase, index: indexController, files: fileController, assets: fileAssetStore,
-    refreshCachedNote, noteDeleted, refreshDescription, setConnectionState, setConnectionIssue, setNotice });
+    refreshCachedNote, noteRemoved, refreshDescription, setConnectionState, setConnectionIssue, setNotice });
 
   const flushSession = useCallback(
     async (session: NoteSession) => { requireSaved(await session.record.flush()); },
@@ -1262,6 +1264,9 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     setDocument, setDraft, setPathDraft, setEditingPath, setRenamePlan, setRecentPaths, setNotice
   });
   const recoveryToastId = useMemo(() => `recovery:${recoveryAction?.kind === "pin" ? recoveryAction.id : crypto.randomUUID()}`, [recoveryAction]);
+
+  const requestTypeAccess = connectionSummary?.role !== "viewer" && connectionSummary?.missingCapabilities?.includes("definitions.manage")
+    ? () => void connectCollection() : undefined;
 
   async function connectCollection() {
     setNotice(undefined);
@@ -1764,8 +1769,8 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
             }
           }));
           if (!mutationScope.current.isCurrent(token)) throw new StaleCollectionOperationError();
-          session.record.accept(renamed);
-          noteSessions.current.move(move.from, renamed.path, session);
+          noteSessions.current.move(move.from, renamed, session);
+
           updateNoteSummary(renamed, move.from);
           if (noteSessions.current.active === session) {
             setDocument(renamed); setPathDraft(renamed.path);
@@ -2200,7 +2205,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
       notice={sessionSnapshot.status === "start_failed"
         ? sessionSnapshot.problem.message
         : sessionSnapshot.status === "destroyed"
-          ? "This editor session has been closed. Reload the editor to start a new session."
+          ? t`This editor session has been closed. Reload the editor to start a new session.`
           : notice?.message}
       missingCapabilities={missingCoreCapabilities(connectionSummary)}
       connections={sessionSnapshot.connections}
@@ -2250,9 +2255,12 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     { id: "new-note:", name: t`General note`, type: undefined, detail: t`No type` },
     ...description.types.map((type) => ({ id: `new-note:${type.name}`, name: typeDisplayName(type.name), type: type.name, detail: type.description }))
   ];
-  const attachFileAction = attachmentMenuItem(attachments, canAttachFiles, () => void authorizeCollection("selected").catch((error) => setNotice(gatewayError(error))));
+  const willAskForAdd = !canAttachFiles && canCreateNotes && Boolean(gateway.requestAttachmentAccess) && Boolean(connectionSummary?.fileActions?.includes("list"));
+  const canStartUpload = canAttachFiles || willAskForAdd;
+  const attachFileAction = attachmentMenuItem(attachments, canAttachFiles, canStartUpload);
+  const uploadLabel = willAskForAdd ? t`Upload files (asks for access)…` : undefined;
   const uploadFolder = noteFilter?.kind === "folder" ? noteFilter.value : undefined;
-  const canUploadDirectFiles = canAttachFiles && !mutationsFrozen && !attachments.disabled;
+  const canUploadDirectFiles = canStartUpload && !mutationsFrozen && !attachments.disabled;
   const activeToasts = buildToastItems({ notice, recoveryId: recoveryToastId, recoveryMessage, recoveryPending: recoveryAction?.kind === "delete" && recoveryAction.pending, recoveryBusy, onUndo: () => void undoRecovery(), hasPendingRename: Boolean(activePendingRename), onResumeRename: () => { if (activePendingRename) void performRename(activePendingRename.plan, activePendingRename.updateRefs, activePendingRename.requestId); } });
   const liveUndo = activeToasts.find(toast => toast.id === recoveryToastId)?.action;
   let commands: EditorCommand[] | undefined;
@@ -2301,7 +2309,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
         backlinks: () => { window.document.getElementById(paneIds(workspace.focused).backlinks)?.focus(); },
         "check-note": !mutationsFrozen ? () => void validateNote() : undefined
       } : {})
-    }, { focus: focusMode ? t`Exit focus mode` : t`Focus mode`, "attach-file": attachFileAction.label }).concat(canCreateNotes && !mutationsFrozen ? newNoteTypes.slice(1).map(({ id, name, type, detail }) => ({
+    }, { focus: focusMode ? t`Exit focus mode` : t`Focus mode`, "attach-file": attachFileAction.label, ...(uploadLabel && { "upload-files": uploadLabel }) }).concat(canCreateNotes && !mutationsFrozen ? newNoteTypes.slice(1).map(({ id, name, type, detail }) => ({
       id, label: t`New ${name}`, hint: detail, run: () => openNewNoteOfType(type)
     })) : [], noteViewCommands(chooseNoteSort, setNoteFilter, () => { setSearch(""); setNoteFilter(undefined); }, tagFacets, typeFacets, getSortFields()));
     const commandContext = multipleSelected ? t`Selected notes` : document && !openNew ? noteTitle(document, typeDescriptors) : undefined;
@@ -2528,9 +2536,14 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
               } catch { setNotice(t`The recovery copy could not be removed from this browser.`); }
             }}><Trans>Discard recovered edits</Trans></button></div>
           </section>}
-          {deletedElsewhere && session && <section className="conflict-resolver" role="status" aria-label={t`Note deleted elsewhere`}>
-            <strong><Trans>This note was deleted in another app or on another device.</Trans></strong>
-            <p><Trans>It is no longer in the collection. Its last text is shown here so you can copy it.</Trans></p>
+          {deletedElsewhere && session && <section className="conflict-resolver" role="status" aria-label={session.movedTo ? t`Note moved elsewhere` : t`Note deleted elsewhere`}>
+            {session.movedTo ? <>
+              <strong><Trans>This note moved to {session.movedTo}.</Trans></strong>
+              <button onClick={() => openNoteBeside(session.movedTo!)}><Trans>Open moved note</Trans></button>
+            </> : <>
+              <strong><Trans>This note was deleted in another app or on another device.</Trans></strong>
+              <p><Trans>It is no longer in the collection. Its last text is shown here so you can copy it.</Trans></p>
+            </>}
             <button onClick={() => void navigator.clipboard.writeText(session.record.snapshot.body)
               .then(() => setNotice(t`Copied the note’s text.`, "success"), () => setNotice(t`The note’s text could not be copied. Select it in the editor instead.`))}><Trans>Copy text</Trans></button>
           </section>}
@@ -2562,7 +2575,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
             remoteApplyToken={session?.replaced} autoFocus={focused && editorAutoFocus}
             currentPath={shown.path} linkTargets={around.linkTargets} recentPaths={recentPaths} getLinkSuggestions={getLinkOptions} linkTypes={linkTypeNames} onCreateLinked={linking.onCreate}
             embeddedFiles={around.embeddedFiles} embeddedNotes={around.embeddedNotes} files={fileInventory.files} notes={allNotes}
-            onUploadAttachment={focused && !isNew && canAttachFiles && !attachments.disabled ? attachments.uploadReference : undefined}
+            onUploadAttachment={focused && !isNew && canStartUpload && !attachments.disabled ? attachments : undefined}
             insertion={focused && !isNew && attachments.insertion?.editorKey === shown.key ? attachments.insertion : undefined} onTitleVisibilityChange={focused ? setNoteTitleVisible : noop}
             onTitleChange={(title) => editPane({ title })} onBodyChange={(body) => {
               // CodeMirror has applied the input and the session keeps it synchronously.
@@ -2719,8 +2732,9 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
         onDelete={(path) => { if (peekPath) { closePeek(); focusNoteList(); } if (listSelection.paths.length > 1 && listSelection.paths.includes(path)) void deleteSelectedNotes(listSelection.paths); else void requestDelete(path); }}
         onCreate={canCreateNotes ? () => openNewNote() : undefined}
         onCreateOfType={canCreateNotes && description.types.length > 0 ? chooseNewNoteType : undefined}
+        uploadLabel={uploadLabel}
         onUploadFiles={canUploadDirectFiles ? () => attachments.pickFiles() : undefined}
-        onDropFiles={canUploadDirectFiles ? (files) => void attachments.uploadFiles(files, uploadFolder) : undefined}
+        onDropFiles={canUploadDirectFiles ? (files) => void attachments.dropFiles(files, uploadFolder) : undefined}
         uploadingFiles={Boolean(attachments.upload)}
         uploadProgress={attachments.upload?.mode === "collection" ? <AttachmentProgress upload={attachments.upload} /> : undefined}
         onCollections={() => returnToMobilePane("collections")}
@@ -2787,11 +2801,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
       </Suspense> : noteLoading ? <InspectorPanelLoading label={inspectorLabel(inspector)} /> : null}</InspectorFrame>}
     </>}
 
-    {surface === "types" && <Suspense fallback={<TypeWorkspaceLoading />}>{missingTypeCapabilities(connectionSummary).length > 0 ? <TypeAccessPrompt
-      leadingActions={layout.collectionCollapsed && <PaneControl pane="collections" label={t`Show collections sidebar`} visibility="show" onClick={() => setLayout((current) => ({ ...current, collectionCollapsed: false }))} />}
-      onAuthorize={() => void connectCollection()}
-      onBack={() => returnToMobilePane("collections")}
-    /> : <>
+    {surface === "types" && <Suspense fallback={<TypeWorkspaceLoading />}>
       {(!layout.listCollapsed || mobileLayout) && <TypeList
         types={description.types}
         selectedName={typeWorkspace === "definition" ? selectedTypeName : undefined}
@@ -2799,6 +2809,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
         leadingActions={layout.collectionCollapsed && <PaneControl pane="collections" label={t`Show collections sidebar`} visibility="show" onClick={() => setLayout((current) => ({ ...current, collectionCollapsed: false }))} />}
         trailingActions={<PaneControl pane="list" label={t`Hide types sidebar`} visibility="hide" onClick={() => setLayout((current) => ({ ...current, listCollapsed: true }))} />}
         onSelect={selectType}
+        onRequestAccess={requestTypeAccess}
         onPacks={openTypePacks}
         onCreate={canManageTypes ? beginTypeCreate : undefined}
         onCollections={() => returnToMobilePane("collections")}
@@ -2814,7 +2825,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
         onCreate={canManageTypes ? beginTypeCreate : undefined}
         onInstall={installCatalogPack}
         onOpenType={selectType}
-        onRequestAccess={connectionSummary?.missingCapabilities?.includes("definitions.manage") ? () => void connectCollection() : undefined}
+        onRequestAccess={requestTypeAccess}
         onReload={() => setContractCatalogReload((value) => value + 1)}
         onBack={() => returnToMobilePane("notes")}
       /> : <TypeInspector
@@ -2840,7 +2851,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
         onOpenSettings={() => selectSurface("settings")}
         onBack={() => returnToMobilePane("notes")}
       />}
-    </>}</Suspense>}
+    </Suspense>}
 
     {surface === "settings" && <SettingsView gateway={gateway} onRefreshDescription={refreshDescription}
       description={description}

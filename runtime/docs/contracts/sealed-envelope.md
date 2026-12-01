@@ -740,7 +740,12 @@ Ephemeral stream messages (presence, future room updates) use the envelope with 
 - AAD binding the stream ID;
 - `signer` set to the sending device, which the service authenticates at transport.
 
-They carry no signature. Inside a collection, members trust each other's devices, and
-a forged presence message by a member is low-stakes. Thin clients' presence is sent by
-their replica, which tags it with the client's grant ID inside the sealed body
-(`replica-client-api.md` §11).
+Presence messages carry no signature. Inside a collection, members trust each
+other's devices, and a forged presence message by a member is low-stakes. Thin
+clients' presence is sent by their replica, which tags it with the client's grant
+ID inside the sealed body (`replica-client-api.md` §11).
+
+Room updates will be signed (`open-questions.md` Q21): a viewer holds the epoch
+key, so an unsigned update could put a viewer's text into an editor's checkpoint.
+That needs `sig` allowed on this kind, which the room contract adds; presence
+does not use it.

@@ -25,6 +25,13 @@ for (const folder of ["_mdbase/types", null]) {
   });
 }
 
+test("opens the newest persisted note when there is no remembered tab", async ({ context, page }) => {
+  await registerEditor(context);
+  await page.goto(fixture + "?scenario=newest-note");
+  await expect(page.getByRole("status", { name: "Saved only in this browser" })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Note body" })).toHaveText("Body of second");
+});
+
 test("an open Private collection guides its owner to delete on the owning computer", async ({ page }) => {
   await page.goto(`${fixture}?scenario=private-delete`);
   await expect(page.getByRole("textbox", { name: "Note title" })).toHaveValue("review");
