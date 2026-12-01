@@ -751,11 +751,20 @@ export class MdbaseEntry {
   }
   private requestAccess(request:MdbaseAccessRequest,options:MdbaseAccessRequestOptions):Promise<MdbaseAccessResult>{
     try{
-      this.check();const runtime=this.runtime,native=runtime?.getNativeSnapshot(),id=native?.selectedCollectionId??null;
+      this.check();const runtime=this.runtime,native=runtime?.getNativeSnapshot();
+      const privateId=this.privates?.state()?.collectionId,id=privateId??native?.selectedCollectionId??null;
       const declaration=fileAccessDeclaration(this.compiled),consented=()=>id&&runtime?consentedFileActions(runtime.getNativeSnapshot(),id):[];
       const missing=missingFileActions(declaration,request,options,consented());
-      const connection=id?runtime!.connection(id):null;
+      const connection=id?this.connection(id):null;
       if(!runtime||!id||!connection)throw mdbaseError("invalid_request","requestAccess needs an open collection","access_no_collection");
+      if(privateId){
+        const reviewed=this.privates?.entries().find(c=>c.collectionId===privateId)?.fileActions??[];
+        const actions=(connection.files.grant?.actions??[]).filter(action=>declaration?.required.includes(action)
+          || (declaration?.optional.includes(action) && reviewed.includes(action)));
+        return Promise.resolve(request.files.every(action=>actions.includes(action))
+          ? Object.freeze({status:"granted",actions:Object.freeze(actions)})
+          : Object.freeze({status:"unavailable",reason:"private_relay"}));
+      }
       const granted=()=>grantedResult(connection.files,declaration,consented());
       if(!missing.length)return Promise.resolve(granted());
       const {portal,signal}=this.reservePortal(options);

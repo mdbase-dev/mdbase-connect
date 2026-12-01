@@ -4436,7 +4436,7 @@ MdbaseAccessRequestOptions@application/file-access.ts
   readonly signal?: AbortSignal | undefined
 
 MdbaseAccessResult@application/file-access.ts
-  = { readonly status: 'granted'; readonly actions: readonly FileAction[]; } | { readonly status: 'declined'; } | { readonly status: 'cancelled'; }
+  = { readonly status: 'granted'; readonly actions: readonly FileAction[]; } | { readonly status: 'declined'; } | { readonly status: 'cancelled'; } | { readonly status: 'unavailable'; readonly reason: 'private_relay'; }
 
 MdbaseAppGrants@app-grant/client.ts
   authorize: (o: MdbaseAuthorizeOptions) => Promise<{ collectionId: string; }>
@@ -4770,6 +4770,7 @@ MdbasePrivateCollection@app-grant/client.ts
   readonly availability: CollectionAvailability
   readonly collectionId: string
   readonly displayName: string
+  readonly fileActions?: readonly FileAction[] | undefined
   readonly operations: readonly string[]
   readonly role: MdbaseCollectionRole | null
 
@@ -5119,7 +5120,7 @@ MutationSource@wire.ts
   = 'api' | 'external'
 
 NON_PROBLEM_CODES@describe-error.ts
-  : readonly ['application_registration_id_superseded', 'application_closing', 'cancelled', 'aborted']
+  : readonly ['application_registration_id_superseded', 'application_closing', 'cancelled', 'aborted', 'private_relay']
 
 NextBridge@transport/next-relay.ts
   openPipe: (collection: string, target: NextRouteTarget, options?: { signal?: AbortSignal; }) => Promise<AuthenticatedRelayByteDuplex>

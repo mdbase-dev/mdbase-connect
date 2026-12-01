@@ -50,3 +50,12 @@ writes not yet allowed.
 File-action consent is advisory on an installation device: Connect records the
 person's choice and the SDK enforces it, but the app's own replica is not
 narrowed by it.
+
+The Private relay chooser lists the optional file actions it grants. On an
+open relay connection, `requestAccess` returns `granted` when the current
+grant covers every requested action and its approval listed each optional
+action. An earlier approval can still open the collection. For an optional
+action it did not list, the SDK returns
+`{status: "unavailable", reason: "private_relay"}`. Offer a button that calls
+`app.reauthorize()` from a user gesture. After the person approves the
+collection again, retry the original file access request.
