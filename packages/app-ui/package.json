@@ -140,6 +140,10 @@
       "types": "./dist/QuickCreate.d.ts",
       "import": "./dist/QuickCreate.js"
     },
+    "./connection-notice": {
+      "types": "./dist/connection-notice.d.ts",
+      "import": "./dist/connection-notice.js"
+    },
     "./save-notice": {
       "types": "./dist/SaveNotice.d.ts",
       "import": "./dist/SaveNotice.js"
