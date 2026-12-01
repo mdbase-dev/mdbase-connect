@@ -5,6 +5,7 @@
  */
 import { isMdbaseError, MdbaseError } from "./errors.js";
 import type { MdbaseClient, RecordRef, Write } from "./client.js";
+import { WriteRefusal } from "./session.js";
 import type { ContractRecordView, ContractSelector } from "./contract-records.js";
 import type { Conflict, Receipt, RecordView } from "./plain.js";
 import type { Include, Problem, Uuid } from "./wire.js";
@@ -75,6 +76,7 @@ export async function settleWrite(
   client: SettleClient,
   input: Write | Promise<Write> | Uuid,
   options: SettleOptions = {},
+  mayHaveUnresolved?: (mutationId: Uuid) => boolean,
 ): Promise<Settlement> {
   const signal = options.signal;
   let write: Write | undefined;
@@ -87,8 +89,9 @@ export async function settleWrite(
       receipt = await client.receipt(mutationId, { signal });
     } catch (e) {
       if (cancelled(e)) throw e;
-      // No receipt for an ID means the replica never captured that write.
-      if (isMdbaseError(e, "not_found")) return Object.freeze({ outcome: "rejected" as const, mutationId, problem: e.toProblem() });
+      if (isMdbaseError(e, "not_found") && !mayHaveUnresolved?.(mutationId)) {
+        return Object.freeze({ outcome: "rejected" as const, mutationId, problem: e.toProblem() });
+      }
       return unknown(mutationId, "receipt_unavailable", `The write's result could not be read: ${message(e)}`);
     }
   } else {
@@ -106,7 +109,7 @@ export async function settleWrite(
         receipt = await client.receipt(mutationId, { signal });
       } catch (lookup) {
         if (cancelled(lookup)) throw lookup;
-        if (isMdbaseError(lookup, "not_found")) return Object.freeze({ outcome: "rejected" as const, mutationId, problem: e.toProblem() });
+        if (isMdbaseError(lookup, "not_found") && e instanceof WriteRefusal) return Object.freeze({ outcome: "rejected" as const, mutationId, problem: e.toProblem() });
         return unknown(mutationId, "receipt_unavailable", `The write may have been saved: ${e.message}`);
       }
     }
