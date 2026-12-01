@@ -19,13 +19,14 @@ import { requireCollectionNotDeleted } from "../next/collection-deletion.js";
 import type { ConnectorIdentity, User } from "../../platform/request-authentication.js";
 import { installationCollections, privateDevicesEnabled, requireInstallationScope, type PrivateDeviceGate } from "../next/installation-scope.js";
 import { nextDeviceNeedsRevoke, queueNextPolicy } from "../next/policy-outbox.js";
+import { declaredOptionalFileActions } from "../applications/application-requirements.js";
 import { findInstallationApplication } from "../applications/store.js";
 import { installationTimerDeclaration, readInstallationTimerDeclaration, type InstallationTimerBinding, type InstallationTimerDeclaration } from "../next/timers/installation-declaration.js";
 import { InstallationPairingError } from "./installation-pairing-error.js";
 export { InstallationPairingError } from "./installation-pairing-error.js";
 import { CutoverProblemError } from "../next/cutover-problems.js";
 import { unmigratedLocalCollection } from "../next/native-grant-target.js";
-import { attachNativeAuthorization, approveInstallationNativeChoice, closeUnusedNativeAuthorization, privateInstallationChoices } from "./installation-native-authorization.js";
+import { attachNativeAuthorization, approveInstallationNativeChoice, closeUnusedNativeAuthorization, privateInstallationChoices, privateApprovalFileActions } from "./installation-native-authorization.js";
 function fail(code: string, status = 409): never {
   throw new InstallationPairingError(
     status,
@@ -147,12 +148,6 @@ type FileAction = (typeof FILE_ACTIONS)[number];
 /** A request for optional file actions on one collection already in scope. */
 interface InstallationFileAccessInput { collection_id: string; actions: FileAction[]; reason: string }
 const sortedActions = (actions: readonly FileAction[]): FileAction[] => FILE_ACTIONS.filter(action => actions.includes(action));
-/** The registered manifest's optional file actions, never caller metadata. */
-function declaredOptionalFileActions(requirements: unknown): Set<string> {
-  const files = requirements && typeof requirements === "object" ? (requirements as {files?: unknown}).files : undefined;
-  const optional = files && typeof files === "object" ? (files as {optional?: unknown}).optional : undefined;
-  return new Set(Array.isArray(optional) ? optional.filter((value): value is string => typeof value === "string") : []);
-}
 /** Whether the registered manifest declares `offline.replica`, required or
  * optional. Never caller metadata. Registration is open, so this is what an app
  * says it wants, not evidence of who published it. */
@@ -427,7 +422,8 @@ export async function inspectInstallationPairing(
   if (r.user_id && r.user_id !== user)
     accountChanged();
   const accountUpgrade = await active(db, user, false, true);
-  const declaration = (await findInstallationApplication(db, r.app_id))?.application_declaration;
+  const application = await findInstallationApplication(db, r.app_id);
+  const declaration = application?.application_declaration;
   const native = declaration && "platform" in declaration && declaration.platform === "native" && isNativeLoopbackOrigin(r.app_origin);
   // First-party portal preview only; no account selection or SDK disclosure.
   const eligible = await tx(db, async c => {
@@ -473,6 +469,7 @@ export async function inspectInstallationPairing(
       ...(identity?.provider ? {signed_in_account_provider:identity.provider,signed_in_account_login:identity.login} : {}),
       selected_collection_id: r.selected_collection_id,
       native_authorization_id: r.native_authorization_id,
+      ...(r.native_authorization_id ? {private_file_actions: await privateApprovalFileActions(db, r.native_authorization_id, application?.requirements)} : {}),
       ...(r.recovery_collection_id ? {recovery_collection_id:r.recovery_collection_id} : {}),
       creation: (await db.query<{collection_id:string;display_name:string;completed:boolean}>("SELECT collection_id,display_name,completed_at IS NOT NULL AS completed FROM installation_pairing_collection_creations WHERE pairing_id=$1",[id])).rows[0] ?? null,
       attested: r.scope_only || !!r.attested_at,
@@ -657,7 +654,7 @@ export async function approveInstallationPairing(
   user: string,
   session: string,
   fingerprint: string,
-  consent: {collection_ids:string[];create_collections:boolean;selected_collection_id?:string;selected_collection_kind?:"cloud_copy"|"private";timer_consent?:boolean;file_actions?:FileAction[];private_device_collection_ids?:string[]} = {collection_ids:[],create_collections:false},
+  consent: {collection_ids:string[];create_collections:boolean;selected_collection_id?:string;selected_collection_kind?:"cloud_copy"|"private";private_file_actions?:FileAction[];timer_consent?:boolean;file_actions?:FileAction[];private_device_collection_ids?:string[]} = {collection_ids:[],create_collections:false},
   serverEnvironment?: string,
   privateDevice?: PrivateDeviceGate,
 ) {
@@ -682,6 +679,7 @@ export async function approveInstallationPairing(
       (await c.query("SELECT 1 FROM installation_collection_scopes WHERE connector_id=$1 AND collection_id=$2 AND NOT private_device",[r.connector_id,r.recovery_collection_id])).rows.length>0;
     const collectionIds = heldRecovery ? [r.recovery_collection_id!] : consent.collection_ids;
     if (consent.selected_collection_kind!=="private") requireRecoveryScope(r,collectionIds,consent.selected_collection_id??null,consent.create_collections,deviceIds);
+    if (consent.private_file_actions && consent.selected_collection_kind!=="private") fail("installation_invalid_scope",400);
     if (deviceIds.length && (consent.selected_collection_kind==="private" || consent.file_actions || r.file_access_collection_id)) fail("installation_invalid_scope",400);
     if (deviceIds.length && !r.requested_private_device) privateDeviceRefused();
     if (r.file_access_collection_id || consent.file_actions) return approveFileAccess(c, r, user, consent);
@@ -697,7 +695,7 @@ export async function approveInstallationPairing(
       if (!selected || !r.portal_account_confirmed_at || consent.collection_ids.length || consent.create_collections || consent.timer_consent===true || consent.file_actions || r.file_access_collection_id) fail("installation_invalid_scope",400);
       if (r.recovery_collection_id && r.recovery_collection_id!==selected) fail("installation_recovery_target_changed");
       if (r.approved_at && (r.selected_collection_id || r.approved_collection_ids.length || r.approved_create_collections || r.approved_private_device_collection_ids.length)) fail("installation_approved_scope_changed");
-      const native=await approveInstallationNativeChoice(c,r,selected);
+      const native=await approveInstallationNativeChoice(c,r,selected,consent.private_file_actions);
       if (native.fresh) {
         await c.query("UPDATE installation_device_pairings SET approved_collection_ids='{}',approved_create_collections=false,approved_session_epoch=(SELECT session_epoch FROM users WHERE id=$2),selected_collection_id=NULL WHERE pairing_id=$1",[id,user]);
         await c.query("UPDATE pairing_requests SET approved_at=now(),expires_at=GREATEST(expires_at,now()+interval '10 minutes') WHERE id=$1",[id]);
