@@ -23,7 +23,9 @@ handoff, its approval window follows the original consent flow.
 
 An uncertain setup apply returns `outcome: "unknown"` with `mutationId` once
 the setup journal has assigned it. Direct submit and receipt calls also retain
-the supplied wire mutation ID when their deadline expires.
+the supplied wire mutation ID when their deadline expires. With wire
+`allow_partial`, the error exposes the supplied IDs in operation order as
+`mutationIds` so each receipt can be checked.
 
 A request uses one budget through reconnection and retry. For a submit, the
 budget also covers persisting its intent. Expiry during persistence fences any

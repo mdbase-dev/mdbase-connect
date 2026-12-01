@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { connect, type Connector } from "../src/thin-client.js";
 import { memoryWriteLedgerStore } from "../src/write-ledger.js";
 import { MemoryReplica } from "../src/testing/index.js";
-import { clientFrame } from "../src/wire.js";
+import { clientFrame, submitParams } from "../src/wire.js";
 import { uuid } from "../src/codec.js";
 import { uuidv7 } from "../src/values.js";
 
@@ -87,6 +87,20 @@ describe("SDK request deadlines", () => {
       await vi.advanceTimersByTimeAsync(0);
       params.set(0, uuid.enc(uuidv7()));
       await vi.advanceTimersByTimeAsync(30_000);
+      await result;
+    } finally { client.close(); }
+  });
+
+  it.each(["session", "client"] as const)("keeps every partial submit ID in operation order for %s", async layer => {
+    const { connector } = dropReply("submit");
+    const client = await connect({ app, connector });
+    try {
+      vi.useFakeTimers();
+      const ids = [uuidv7(), uuidv7()];
+      const params = submitParams.enc({ ops: ids.map(id => ({ kind: "delete", id })), allowPartial: true, mutationIds: ids });
+      const request = layer === "session" ? client.currentSession().request("submit", params) : client.call("submit", params);
+      const result = expect(request).rejects.toMatchObject({ code: "outcome_unknown", mutationIds: ids });
+      await vi.advanceTimersByTimeAsync(60_000);
       await result;
     } finally { client.close(); }
   });

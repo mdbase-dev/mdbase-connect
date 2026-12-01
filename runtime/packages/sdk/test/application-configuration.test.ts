@@ -407,6 +407,16 @@ describe("scoped application configuration phase", () => {
       await expect(result).resolves.toMatchObject({ outcome: "unknown", mutationId: original.mutationId });
     } finally { vi.useRealTimers(); reply.reject(new Error("closed")); await f.close(); }
   });
+  it("keeps the setup ID when the resource readback hits its shorter deadline", async () => {
+    const f = await retainedRetirement();
+    vi.spyOn(f.client.resources, "list").mockRejectedValue(mdbaseError("outcome_unknown", "Read timed out.", "request_deadline"));
+    const snapshot = {} as MdbaseSnapshot;
+    const request = { signal: f.controller.signal, intent: {} };
+    try {
+      const applying = f.helper.configure(request).then(() => snapshot);
+      await expect(setupResult(applying, () => snapshot)).resolves.toMatchObject({ outcome: "unknown", mutationId: f.prepared.mutationId });
+    } finally { await f.close(); }
+  });
   it("unknown original receipt preserves attempted intent without reminting", async () => {
     const f = await fixture(); const original = await f.journal.prepareResources(plan, f.controller.signal);
     const attempted = await f.journal.recordResourceAttempt(original.mutationId, f.controller.signal);

@@ -1,5 +1,5 @@
 import type { MdbaseClient } from "../client.js";
-import type { Session } from "../session.js";
+import { type Session, withMutation } from "../session.js";
 import type { Op } from "../wire.js";
 import type { Receipt } from "../plain.js";
 import { type MdbaseErrorContext, MdbaseError, isMdbaseError, mdbaseError } from "../errors.js";
@@ -439,7 +439,8 @@ export function createApplicationConfiguration(source: ApplicationConfigurationI
     }
     if (pending) return Promise.reject(failure("busy"));
     const signal = AbortSignal.any([readSignal, ...(options.signal ? [options.signal] : [])]);
-    const work = Promise.resolve().then(() => perform(explicit, signal, request, options.intent)).catch(error => {
+    const intent = options.intent ?? {};
+    const work = Promise.resolve().then(() => perform(explicit, signal, request, intent)).catch(error => {
       const fenced = readSignal.aborted || signal.aborted;
       // A change during the assessment re-assesses; a background re-assessment
       // (nobody asked) that failed retries a few times. Only a settled failure is a problem.
@@ -451,6 +452,8 @@ export function createApplicationConfiguration(source: ApplicationConfigurationI
       if (retry && busy(error)) { dirty = true; failures = Math.min(failures + 1, 4); }
       if (!fenced && !timedOut && !dirty && unasked && failures < 5 && !closed && input.isCurrent() === true) { failures++; dirty = true; retry = true; }
       publish(retry ? snapshot(null, true) : snapshot(fenced ? "configuration_fenced" : timedOut ? "configuration_busy_timeout" : "configuration_unavailable"));
+      if (intent.mutationId && isMdbaseError(error, "outcome_unknown") && !error.mutationId)
+        throw withMutation(error, "setup", intent);
       throw error;
     });
     pending = work;

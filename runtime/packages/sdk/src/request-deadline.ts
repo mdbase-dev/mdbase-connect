@@ -83,7 +83,17 @@ export function requestIdentity(method: string, params: CborValue): MdbaseErrorC
   const fields = params as Map<number, CborValue>;
   let bytes: CborValue | undefined;
   switch (method) {
-    case "submit": bytes = fields.get(1); break;
+    case "submit": {
+      if (fields.get(4) === true) {
+        const ids = fields.get(5);
+        if (Array.isArray(ids) && ids.length && ids.every((id): id is Uint8Array => id instanceof Uint8Array && id.length === 16)) {
+          return { mutationIds: ids.map(uuidFromBytes) };
+        }
+        return;
+      }
+      bytes = fields.get(1);
+      break;
+    }
     case "open_upload": bytes = fields.get(6); break;
     case "receipt": case "await": bytes = fields.get(0); break;
   }
