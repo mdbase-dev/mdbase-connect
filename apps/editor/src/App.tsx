@@ -706,10 +706,13 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     requireSaved(await session.record.refresh());
   }, []);
 
-  const noteDeleted = useCallback((path: string) => {
-    const session = noteSessions.current.get(path);
-    // A delete made here stages its own tombstone; only one made elsewhere is news.
-    if (session && !session.deleted) session.record.markDeleted();
+  const noteRemoved = useCallback((path: string, movedTo?: string) => {
+    for (const session of noteSessions.current.values()) {
+      // Follow subsequent moves of the destination while the old draft is open.
+      if (session.deleted || (session.movedTo ?? session.document.path) !== path) continue;
+      session.movedTo = movedTo;
+      session.record.markDeleted();
+    }
   }, []);
 
   const refreshChangedNote = useCallback(async (path: string) => {
@@ -870,7 +873,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   }, [connectionSummary?.collectionId, gateway, phase]);
 
   useCollectionWatch({ phase, index: indexController, files: fileController, assets: fileAssetStore,
-    refreshCachedNote, noteDeleted, refreshDescription, setConnectionState, setConnectionIssue, setNotice });
+    refreshCachedNote, noteRemoved, refreshDescription, setConnectionState, setConnectionIssue, setNotice });
 
   const flushSession = useCallback(
     async (session: NoteSession) => { requireSaved(await session.record.flush()); },
@@ -1764,8 +1767,8 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
             }
           }));
           if (!mutationScope.current.isCurrent(token)) throw new StaleCollectionOperationError();
-          session.record.accept(renamed);
-          noteSessions.current.move(move.from, renamed.path, session);
+          noteSessions.current.move(move.from, renamed, session);
+
           updateNoteSummary(renamed, move.from);
           if (noteSessions.current.active === session) {
             setDocument(renamed); setPathDraft(renamed.path);
@@ -2528,9 +2531,14 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
               } catch { setNotice(t`The recovery copy could not be removed from this browser.`); }
             }}><Trans>Discard recovered edits</Trans></button></div>
           </section>}
-          {deletedElsewhere && session && <section className="conflict-resolver" role="status" aria-label={t`Note deleted elsewhere`}>
-            <strong><Trans>This note was deleted in another app or on another device.</Trans></strong>
-            <p><Trans>It is no longer in the collection. Its last text is shown here so you can copy it.</Trans></p>
+          {deletedElsewhere && session && <section className="conflict-resolver" role="status" aria-label={session.movedTo ? t`Note moved elsewhere` : t`Note deleted elsewhere`}>
+            {session.movedTo ? <>
+              <strong><Trans>This note moved to {session.movedTo}.</Trans></strong>
+              <button onClick={() => openNoteBeside(session.movedTo!)}><Trans>Open moved note</Trans></button>
+            </> : <>
+              <strong><Trans>This note was deleted in another app or on another device.</Trans></strong>
+              <p><Trans>It is no longer in the collection. Its last text is shown here so you can copy it.</Trans></p>
+            </>}
             <button onClick={() => void navigator.clipboard.writeText(session.record.snapshot.body)
               .then(() => setNotice(t`Copied the note’s text.`, "success"), () => setNotice(t`The note’s text could not be copied. Select it in the editor instead.`))}><Trans>Copy text</Trans></button>
           </section>}

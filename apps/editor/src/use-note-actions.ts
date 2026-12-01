@@ -335,9 +335,8 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
       ));
       if (!mutationScope.current.isCurrent(token)) return;
       setPendingRenameRecovery(undefined);
-      session.record.accept(renamed);
+      noteSessions.current.move(from, renamed, session);
       session.error = undefined;
-      noteSessions.current.move(from, renamed.path, session);
       updateNoteSummary(renamed, from);
       if (noteSessions.current.active === session) {
         setDocument(renamed);
@@ -653,9 +652,8 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
             true
           ));
           if (!mutationScope.current.isCurrent(token)) throw new StaleCollectionOperationError();
-          session.record.accept(restored);
+          noteSessions.current.move(move.to, restored, session);
           session.error = undefined;
-          noteSessions.current.move(move.to, move.from, session);
           updateNoteSummary(restored, move.to);
           if (noteSessions.current.active === session) {
             setDocument(restored);

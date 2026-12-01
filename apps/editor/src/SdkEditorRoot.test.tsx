@@ -197,6 +197,22 @@ describe("SdkEditorRoot behind the shared collection gate", () => {
   });
 });
 
+it("offers the destination and keeps local text when another app renames an open note", async () => {
+  const from = "notes/plan.md";
+  const to = "notes/final.md";
+  const h = await readyFixture({}, replica => replica.seed({ path: from, body: "# Plan\n\nOriginal\n" }));
+  render(<SdkEditorRoot sdk={h.mdbase} />);
+  const body = await screen.findByRole("textbox", { name: "Note body" }, { timeout: 10_000 });
+  fireEvent.change(body, { target: { value: "Keep this draft" } });
+  h.replica.renameElsewhere(from, to);
+  const notice = await screen.findByRole("status", { name: "Note moved elsewhere" });
+  expect(notice).toHaveTextContent(to);
+  expect(body).toHaveValue("Keep this draft");
+  expect(body).toHaveAttribute("readonly");
+  fireEvent.click(within(notice).getByRole("button", { name: "Open moved note" }));
+  expect(await screen.findByDisplayValue("Original")).toBeVisible();
+});
+
 describe("a note deleted in another app", () => {
   it("leaves the list, and its open note says it was deleted and keeps its text to copy", async () => {
     const h = await readyFixture({}, (replica) => {

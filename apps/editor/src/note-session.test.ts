@@ -91,7 +91,7 @@ describe("note sessions", () => {
     const { session: note } = session(document("old.md"));
     store.set("old.md", note);
     store.activate(note);
-    store.move("old.md", "new.md", note);
+    store.move("old.md", document("new.md"), note);
 
     expect(store.get("old.md")).toBeUndefined();
     expect(store.get("new.md")).toBe(note);
