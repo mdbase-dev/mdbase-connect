@@ -21,6 +21,8 @@ export type {
     RecordSession,
     RecordSessionSnapshot,
     RecordSessionState,
+    RecordCheckpointEntry, RecordCheckpointStore,
+    RecordCheckpointOptions,
     RecordRecovery,
     RecordRecoveryRef,
     RecordResolution,
@@ -29,6 +31,7 @@ export type {
     Records,
 } from "./records/types.js";
 type Slot = {
+    checkpoint: RecordOpenOptions["checkpoint"];
     session: RecordSessionImpl;
     leases: number;
     bytes: number;
@@ -52,6 +55,7 @@ export class RecordsApi implements Records {
     ): Promise<RecordLease> {
         const captured = {
             ...options,
+            ...(options.checkpoint ? { checkpoint: { ...options.checkpoint, importDraft: structuredClone(options.checkpoint.importDraft) } } : {}),
             autosave: options.autosave
                 ? { ...options.autosave }
                 : options.autosave,
@@ -132,6 +136,9 @@ export class RecordsApi implements Records {
                 "active record leases must use the same editing policy",
                 "record_lease_policy",
             );
+        if (slot && (slot.checkpoint?.scope !== options.checkpoint?.scope ||
+            slot.checkpoint?.store !== options.checkpoint?.store))
+            throw mdbaseError("invalid_request", "Record checkpoint scope differs from its retained lease.", "record_lease_policy");
         if (!slot) {
             if (this.slots.size >= 64)
                 throw mdbaseError(
@@ -141,6 +148,7 @@ export class RecordsApi implements Records {
                 );
             slot = {
                 session: null as unknown as RecordSessionImpl,
+                checkpoint: options.checkpoint ? { scope: options.checkpoint.scope, store: options.checkpoint.store } : undefined,
                 leases: 0,
                 bytes: 0,
                 policy,
@@ -162,7 +170,9 @@ export class RecordsApi implements Records {
                         owned.bytes = bytes;
                     },
                 );
+                if (options.checkpoint) await slot.session.openCheckpoint(options.checkpoint);
                 await slot.session.restore(options.signal, options.recovery);
+                if (this.closed) throw mdbaseError("unavailable", "record sessions client closed");
                 options.signal?.throwIfAborted();
             } catch (error) {
                 this.bytes -= owned.bytes;
@@ -186,6 +196,8 @@ export class RecordsApi implements Records {
         };
         const session: RecordSession = Object.freeze({
             getSnapshot: owned.session.getSnapshot,
+            keepDraft: () => { ensure(); return owned.session.keepDraft(); },
+            reviewDraft: (keep: "mine" | "theirs") => { ensure(); return owned.session.reviewDraft(keep); },
             subscribe: (listener: () => void) => {
                 ensure();
                 const off = owned.session.subscribe(listener);

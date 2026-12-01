@@ -223,6 +223,9 @@ readMdbaseNotificationData -> readMdbaseNotificationData@notifications.ts
 ReadOptions -> ReadOptions@client.ts
 readViewSourceRecord -> readViewSourceRecord@view-sources.ts
 Receipt -> Receipt@plain.ts
+RecordCheckpointEntry -> RecordCheckpointEntry@records/types.ts
+RecordCheckpointOptions -> RecordCheckpointOptions@records/types.ts
+RecordCheckpointStore -> RecordCheckpointStore@records/types.ts
 RecordFlushOptions -> RecordFlushOptions@records/types.ts
 RecordFlushResult -> RecordFlushResult@records/types.ts
 RecordHistory -> RecordHistory@history.ts
@@ -509,6 +512,9 @@ ReadManyOptions -> ReadManyOptions@read-helpers.ts
 ReadOptions -> ReadOptions@client.ts
 readViewSourceRecord -> readViewSourceRecord@view-sources.ts
 Receipt -> Receipt@plain.ts
+RecordCheckpointEntry -> RecordCheckpointEntry@records/types.ts
+RecordCheckpointOptions -> RecordCheckpointOptions@records/types.ts
+RecordCheckpointStore -> RecordCheckpointStore@records/types.ts
 RecordFlushOptions -> RecordFlushOptions@records/types.ts
 RecordFlushResult -> RecordFlushResult@records/types.ts
 RecordHistory -> RecordHistory@history.ts
@@ -903,6 +909,9 @@ readMdbaseNotificationData -> readMdbaseNotificationData@notifications.ts
 ReadOptions -> ReadOptions@client.ts
 readViewSourceRecord -> readViewSourceRecord@view-sources.ts
 Receipt -> Receipt@plain.ts
+RecordCheckpointEntry -> RecordCheckpointEntry@records/types.ts
+RecordCheckpointOptions -> RecordCheckpointOptions@records/types.ts
+RecordCheckpointStore -> RecordCheckpointStore@records/types.ts
 RecordFlushOptions -> RecordFlushOptions@records/types.ts
 RecordFlushResult -> RecordFlushResult@records/types.ts
 RecordHistory -> RecordHistory@history.ts
@@ -5463,6 +5472,19 @@ ReceiptListener@client.ts
 ReceiptState@wire.ts
   = 'unknown' | 'pending' | 'confirmed' | 'rejected'
 
+RecordCheckpointEntry@records/types.ts
+  readonly revision: string
+  readonly value: string
+
+RecordCheckpointOptions@records/types.ts
+  importDraft?: { baseBody: string | null; baseRevision?: string; baseFrontmatter?: JsonObject; body: string; fields?: JsonObject; recovery?: RecordRecoveryRef; } | undefined
+  scope: string
+  store?: RecordCheckpointStore | undefined
+
+RecordCheckpointStore@records/types.ts
+  read: (key: string) => Promise<RecordCheckpointEntry | null>
+  replace: (key: string, expected: string | null, next: RecordCheckpointEntry | null) => Promise<void>
+
 RecordFlushOptions@records/types.ts
   signal?: AbortSignal | undefined
   timeoutMs?: number | undefined
@@ -5482,6 +5504,7 @@ RecordLease@records/types.ts
 
 RecordOpenOptions@records/types.ts
   autosave?: false | { idleMs: number; } | undefined
+  checkpoint?: RecordCheckpointOptions | undefined
   recovery?: RecordRecoveryRef | undefined
   requireLive?: boolean | undefined
   signal?: AbortSignal | undefined
@@ -5516,13 +5539,16 @@ RecordResolution@records/types.ts
 RecordSession@records/types.ts
   flush: (options?: RecordFlushOptions) => Promise<RecordFlushResult>
   getSnapshot: () => RecordSessionSnapshot
+  keepDraft: () => Promise<void>
   patchFrontmatter: (patch: Map<string, PlainValue> | { [key: string]: PlainValue | undefined; }) => void
   resolve: (choice: RecordResolution) => void
+  reviewDraft: (keep: 'mine' | 'theirs') => Promise<void>
   setBody: (body: string) => void
   subscribe: (listener: () => void) => () => void
 
 RecordSessionSnapshot@records/types.ts
   readonly body: string
+  readonly checkpoint?: { readonly stored: boolean; readonly baseFrontmatter: JsonObject; readonly needsReview: boolean; readonly baseBody: string | null; readonly baseRevision: string | null; readonly problem: Problem | null; } | undefined
   readonly dirty: boolean
   readonly frontmatter: JsonObject
   readonly lastReceipt: Receipt | null
