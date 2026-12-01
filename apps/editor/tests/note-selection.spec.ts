@@ -1,9 +1,10 @@
+import { openLocalCollection, reloadLocalCollection } from "./local-collection";
 import { expect, test } from "@playwright/test";
 
 const listName = "Collection notes and files";
 
 test("selection preserves the anchor, keyboard range works, batch tag changes share one Undo", async ({ page }) => {
-  await page.goto("?demo=8");
+  await openLocalCollection(page, 8);
   await expect(page.getByRole("textbox", { name: "Note title", exact: true })).toHaveValue("The shape of useful tools");
   const list = page.getByRole("listbox", { name: listName });
   const second = list.getByRole("option", { name: /Garden notes 2/ });
@@ -36,7 +37,7 @@ test("selection preserves the anchor, keyboard range works, batch tag changes sh
 });
 
 test("pins persist only in All notes, selected drag moves all notes and Undo restores links", async ({ page }) => {
-  await page.goto("?demo=8");
+  await openLocalCollection(page, 8);
   await expect(page.getByRole("textbox", { name: "Note title", exact: true })).toBeVisible();
   const list = page.getByRole("listbox", { name: listName });
   const second = list.getByRole("option", { name: /Garden notes 2/ });
@@ -44,7 +45,7 @@ test("pins persist only in All notes, selected drag moves all notes and Undo res
   await page.getByRole("menuitem", { name: "Pin", exact: true }).click();
   await expect(list.locator(".note-group-header").first()).toHaveText("Pinned");
   await expect(list.getByRole("option").first()).toContainText("Garden notes 2");
-  await page.reload();
+  await reloadLocalCollection(page);
   await expect(list.locator(".note-group-header").first()).toHaveText("Pinned");
   const search = page.getByRole("combobox", { name: "Search notes and files" });
   await search.fill("Garden");

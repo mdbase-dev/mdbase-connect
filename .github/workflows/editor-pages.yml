@@ -93,7 +93,7 @@ jobs:
       - name: "Cache marker: playwright miss"
         if: steps.playwright-cache.outputs.cache-hit != 'true'
         run: echo 'Playwright cache miss.'
-      # The mobile-webkit project checks the phone layout in Safari's engine.
+      # Linux WebKit exercises the real storage-unavailable screen. Mobile Chromium covers layout.
       # Its system libraries are not on the runner image, so even a cache hit
       # installs them.
       - name: Install Chromium and WebKit (cache miss)
@@ -104,7 +104,12 @@ jobs:
         if: steps.playwright-cache.outputs.cache-hit == 'true'
         run: pnpm exec playwright install chromium && pnpm exec playwright install --with-deps webkit
         timeout-minutes: 15
-      - run: pnpm --filter mdbase-editor test:e2e
+      - name: Test Editor browser behaviour
+        id: editor_behaviour
+        run: pnpm --filter mdbase-editor test:e2e --project=chromium --project=portal --project=mobile-chromium --project=mobile-webkit
+      - name: Measure Editor browser performance
+        if: ${{ !cancelled() && (steps.editor_behaviour.outcome == 'success' || steps.editor_behaviour.outcome == 'failure') }}
+        run: pnpm --filter mdbase-editor exec playwright test --project=performance --no-deps
       - run: pnpm --filter mdbase-editor build
         env:
           MDBASE_EDITOR_ORIGIN: https://editor.mdbase.dev

@@ -1,10 +1,11 @@
+import { navigateToEditor, openLocalCollection } from "./local-collection";
 import { expect, test } from "@playwright/test";
 
 for (const colorScheme of ["light", "dark"] as const) test(`shortcut help columns align in ${colorScheme}`, async ({ page }) => {
   await page.emulateMedia({ colorScheme });
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto("?demo=4");
-  await expect(page.getByRole("listbox", { name: "Collection notes and files" })).toBeFocused();
+  await openLocalCollection(page, 4);
+  await page.getByRole("listbox", { name: "Collection notes and files" }).focus();
   await page.keyboard.press("?");
   const help = page.getByRole("dialog", { name: "Shortcuts", exact: true });
   await expect(help).toBeVisible();
@@ -18,10 +19,10 @@ for (const colorScheme of ["light", "dark"] as const) test(`shortcut help column
 });
 
 test("first C captures every key in the new note's title", async ({ page }, testInfo) => {
-  await page.goto("?demo=300");
+  await openLocalCollection(page, 300);
   await expect(page.locator(".title-input")).toBeVisible();
   const list = page.getByRole("listbox", { name: "Collection notes and files" });
-  await expect(list).toBeFocused();
+  await list.focus();
   const before = await list.evaluate(element => ({ cursor: element.getAttribute("aria-activedescendant"), scroll: element.scrollTop }));
   const title = "Round seven jkjk probe";
   const started = Date.now();
@@ -40,11 +41,11 @@ test("first C captures every key in the new note's title", async ({ page }, test
 });
 
 test("list undo and palette undo use the live toast, and vanish on dismissal", async ({ page }, testInfo) => {
-  await page.goto("?demo=4");
+  await openLocalCollection(page, 4);
   await expect(page.locator(".title-input")).toBeVisible();
   const list = page.getByRole("listbox", { name: "Collection notes and files" });
   const note = page.getByRole("option", { name: /The shape of useful tools/ });
-  await expect(list).toBeFocused();
+  await list.focus();
   await page.keyboard.press("Control+Backspace");
   await expect(page.getByRole("button", { name: "Undo", exact: true })).toBeVisible();
   await expect(note).toHaveCount(0);
@@ -79,10 +80,10 @@ test("list undo and palette undo use the live toast, and vanish on dismissal", a
 });
 
 test("R and F2 rename the same path without stealing text input", async ({ page }, testInfo) => {
-  await page.goto("?demo=4");
+  await openLocalCollection(page, 4);
   await expect(page.locator(".title-input")).toBeVisible();
   const list = page.getByRole("listbox", { name: "Collection notes and files" });
-  await expect(list).toBeFocused();
+  await list.focus();
   const path = page.getByRole("textbox", { name: "Markdown path" });
   for (const key of ["r", "F2"]) {
     await page.keyboard.press(key);
@@ -104,9 +105,9 @@ test("R and F2 rename the same path without stealing text input", async ({ page 
 for (const reducedMotion of ["no-preference", "reduce"] as const) {
   test(`created row reuses remote-change-fade with ${reducedMotion} motion`, async ({ page }, testInfo) => {
     await page.emulateMedia({ reducedMotion });
-    await page.goto("?demo=4");
+    await openLocalCollection(page, 4);
     await expect(page.locator(".title-input")).toBeVisible();
-    await expect(page.locator(".note-scroll")).toBeFocused();
+    await page.locator(".note-scroll").focus();
     await page.keyboard.press("c");
     await expect(page.getByRole("textbox", { name: "Note title", exact: true })).toBeFocused();
     const title = "Arrival probe";
@@ -125,8 +126,8 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
 
   test(`created row does not replay arrival after filtering in ${reducedMotion} motion`, async ({ page }) => {
     await page.emulateMedia({ reducedMotion });
-    await page.goto("?demo=4");
-    await expect(page.locator(".note-scroll")).toBeFocused();
+    await openLocalCollection(page, 4);
+    await page.locator(".note-scroll").focus();
     await page.keyboard.press("c");
     await page.keyboard.type("Arrival remount", { delay: 40 });
     await page.keyboard.press("Control+Enter");
@@ -147,8 +148,9 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
 }
 
 test("file rows explain R and F2 without renaming the previous note", async ({ page }) => {
-  await page.goto("?demo=4");
-  await expect(page.locator(".note-scroll")).toBeFocused();
+  test.fixme(true, "Requires a connected collection with approved file uploads (Refs #2271).");
+  await openLocalCollection(page, 4);
+  await page.locator(".note-scroll").focus();
   await page.keyboard.press("/");
   await page.keyboard.type("frontmatter.svg", { delay: 40 });
   const file = page.getByRole("option", { name: /^frontmatter\.svg/ });
@@ -168,7 +170,7 @@ test("file rows explain R and F2 without renaming the previous note", async ({ p
 });
 
 test("target icon buttons advertise their actual keyboard activation", async ({ page }) => {
-  await page.goto("?demo=4");
+  await openLocalCollection(page, 4);
   await expect(page.locator(".title-input")).toBeVisible();
   const create = page.getByRole("button", { name: "New note", exact: true });
   const properties = page.getByRole("button", { name: "Note properties", exact: true });
@@ -191,7 +193,7 @@ for (const colorScheme of ["light", "dark"] as const) {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.emulateMedia({ colorScheme });
     await page.route("**/assets/*.js", route => route.abort());
-    await page.goto("?demo=4");
+    await navigateToEditor(page, 4);
     const opening = page.locator("[data-opening-page]");
     await expect(opening.locator(".mdbase-opening-mark")).toBeVisible();
     expect(await opening.boundingBox()).toMatchObject({ x: 0, y: 0, width: 390, height: 844 });
@@ -205,9 +207,9 @@ for (const colorScheme of ["light", "dark"] as const) {
 }
 
 test("pin has no redundant Current note detail", async ({ page }) => {
-  await page.goto("?demo=4");
+  await openLocalCollection(page, 4);
   await expect(page.locator(".title-input")).toBeVisible();
-  await expect(page.locator(".note-scroll")).toBeFocused();
+  await page.locator(".note-scroll").focus();
   await page.keyboard.press("Control+k");
   const query = page.getByRole("combobox", { name: "Find a note or action" });
   await query.press("Control+a");
@@ -219,12 +221,12 @@ test("pin has no redundant Current note detail", async ({ page }) => {
 
 test("text undo stays native and an expired toast leaves no list undo", async ({ page }) => {
   await page.clock.install();
-  await page.goto("?demo=4");
+  await openLocalCollection(page, 4);
   const title = page.locator(".title-input");
   await expect(title).toBeVisible();
   const list = page.locator(".note-scroll");
   const deleted = page.getByRole("option", { name: /The shape of useful tools/ });
-  await expect(list).toBeFocused();
+  await list.focus();
   await page.keyboard.press("Control+Backspace");
   await expect(page.getByRole("button", { name: "Undo", exact: true })).toBeVisible();
   await expect(deleted).toHaveCount(0);

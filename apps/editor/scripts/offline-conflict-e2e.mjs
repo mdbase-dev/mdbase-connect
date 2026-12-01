@@ -150,6 +150,39 @@ async function pendingWrite(page, collectionId, path, body) {
   }, { collectionId, path, body });
 }
 
+async function dropFilesAndReload(page, collectionId) {
+  const examples = [
+    { name: "reading.txt", text: "Notes for the reading group.\n", type: "text/plain" },
+    { name: "refs.bib", text: "@misc{reading, title={Reading group}}\n", type: "application/x-bibtex" },
+  ];
+  await page.getByRole("button", { name: /^All notes,/ }).click();
+  const inventory = page.getByRole("listbox", { name: "Collection notes and files" });
+  const dataTransfer = await page.evaluateHandle(examples => {
+    const transfer = new DataTransfer();
+    for (const { name, text, type } of examples) transfer.items.add(new File([text], name, { type }));
+    return transfer;
+  }, examples);
+  try {
+    await inventory.dispatchEvent("drop", { dataTransfer });
+  } finally {
+    await dataTransfer.dispose();
+  }
+  await page.getByRole("status").getByText("Uploaded 2 files.", { exact: true }).waitFor();
+  const fileRow = name => inventory.getByRole("option").filter({ has: page.getByText(name, { exact: true }) });
+  for (const { name } of examples) await fileRow(name).waitFor();
+  await page.reload({ waitUntil: "domcontentloaded" });
+  for (const { name, text } of examples) {
+    await fileRow(name).waitFor();
+    const bytes = await page.evaluate(async ({ collectionId, name }) => {
+      const { sdk } = await import("/local-sdk/application/editor.js");
+      const file = await sdk.connection(collectionId).files.download({ path: "Attachments/" + name });
+      return Array.from(file);
+    }, { collectionId, name });
+    assert.deepEqual(bytes, Array.from(new TextEncoder().encode(text)), name);
+  }
+  console.log("ok - both files dropped on All notes survived reload with their original bytes");
+}
+
 export async function runTrials({ context, page, appOrigin, collectionId, folder, mdbase }) {
   const body = page.getByRole("textbox", { name: "Note body" });
   const url = new URL("/tests/fixtures/editor-regressions.html", appOrigin);
@@ -157,6 +190,7 @@ export async function runTrials({ context, page, appOrigin, collectionId, folder
   await page.goto(url.href, { waitUntil: "domcontentloaded", timeout: 90_000 });
   await page.evaluate(() => navigator.serviceWorker.register("/mdbase-shell-sw.js", { type: "module" }).then(() => undefined));
   await page.waitForFunction(() => !!navigator.serviceWorker.controller);
+  await dropFilesAndReload(page, collectionId);
   for (const [trial, reload, concurrent] of trials) {
     console.log(`running Editor trial ${trial}`);
     const path = `offline-${trial}.md`, base = `BASE_${trial}`, local = `EDITOR_${trial}`, remote = `CLI_${trial}`;

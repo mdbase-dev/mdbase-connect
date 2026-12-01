@@ -1,4 +1,6 @@
-import { expect, test, type BrowserContext } from "@playwright/test";
+import { expect, test } from "@playwright/test";
+
+import { registerEditor, waitForLocalWorkspace } from "./local-collection";
 
 const fixture = "tests/fixtures/editor-regressions.html";
 
@@ -28,6 +30,7 @@ for (const folder of ["_mdbase/types", null]) {
 test("opens the newest persisted note when there is no remembered tab", async ({ context, page }) => {
   await registerEditor(context);
   await page.goto(fixture + "?scenario=newest-note");
+  await waitForLocalWorkspace(page);
   await expect(page.getByRole("status", { name: "Saved only in this browser" })).toBeVisible();
   await expect(page.getByRole("textbox", { name: "Note body" })).toHaveText("Body of second");
 });
@@ -64,22 +67,6 @@ test("an open Private collection explains a disconnect and keeps the same note o
   await expect(advice).toHaveCount(0);
   await expect(title).toHaveValue("review");
 });
-
-async function registerEditor(context: BrowserContext) {
-  await context.route("https://connect.mdbase.dev/v1/apps/register", async (route) => {
-    const { manifest } = route.request().postDataJSON();
-    const digest = "cc".repeat(32);
-    await route.fulfill({ headers: { "access-control-allow-origin": "*" }, json: { application: {
-      id: "55555555-5555-4555-8555-555555555555",
-      name: manifest.name,
-      manifest_digest: digest,
-      canonical_identity: `bundle:${manifest.id}:sha256:${digest}`,
-      family_identity: `bundle:${manifest.id}`,
-      distribution: "web",
-      application_declaration: manifest
-    } } });
-  });
-}
 
 test("two tabs of the same Editor build share their workspace across reloads", async ({ context, page }) => {
   await registerEditor(context);

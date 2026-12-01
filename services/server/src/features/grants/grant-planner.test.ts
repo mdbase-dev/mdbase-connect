@@ -58,7 +58,7 @@ describe("previewCollectionGrant", () => {
   it("marks required writes and required file writes unavailable to a viewer", () => {
     for (const requirements of [
       { ...input.requirements, capabilities: { contract_version: 2 as const, required: ["collection.read", "records.edit"] as const } },
-      { ...input.requirements, files: { ...input.requirements.files, required: ["list", "read", "add"] as const, optional: [] } }
+      { ...input.requirements, files: { required: ["list", "read", "add"] as const, scope: input.requirements.files.scope } }
     ]) expect(previewCollectionGrant({ ...input, requirements }).available).toBe(false);
     expect(previewCollectionGrant({ ...input, access: owner }).available).toBe(true);
   });

@@ -1,3 +1,4 @@
+import { navigateToEditor } from "./local-collection";
 import { expect, test, type Page } from "@playwright/test";
 
 /** About 50,000 words of everyday Markdown: headings, paragraphs with inline
@@ -69,7 +70,7 @@ test.use({ trace: "off" });
 // CPU throttled four times. Each keystroke is measured from its keydown to the
 // task after the frame that paints it. Draft recovery's browser-storage writes
 // on each keystroke are timed separately.
-test("profiles typing latency in a large note", { tag: "@performance" }, async ({ browser, baseURL }, testInfo) => {
+test("profiles typing latency in a large note", { tag: "@performance" }, async ({ browser }, testInfo) => {
   test.setTimeout(300_000);
   const large = largeNote();
   const summary = [];
@@ -86,7 +87,7 @@ test("profiles typing latency in a large note", { tag: "@performance" }, async (
         };
         Object.assign(window, { draftWrites: storage });
       });
-      await page.goto(`${baseURL}?demo=10`);
+      await navigateToEditor(page, 10);
       const body = page.getByRole("textbox", { name: "Note body", exact: true });
       await expect(body).toBeVisible();
       await loadNote(page, text, marker);

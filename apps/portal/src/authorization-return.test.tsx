@@ -152,7 +152,7 @@ it("hides legacy desktop continuation for next accounts even when continue_in_de
         contracts: [],
         access: "full_collection",
         capabilities: { contract_version: 2, required: ["collection.read"], optional: [] },
-        files: { required: ["list", "read"], optional: [], scope: { kind: "collection" } }
+        files: { required: ["list", "read"], scope: { kind: "collection" } }
       },
       provisions: { type_packs: [] }
     },

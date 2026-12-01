@@ -1,0 +1,78 @@
+import { createEditorMdbase } from "../../src/SdkEditorRoot";
+import readme from "../../../../templates/mdbase/README.md?raw";
+
+declare global {
+  interface Window { seedEditorCollection(range: { previous: number, count: number }): Promise<void> }
+}
+
+window.seedEditorCollection = async ({ previous, count }) => {
+  const sdk = createEditorMdbase({ origin: location.origin, environment: "production" });
+  await sdk.start();
+  const phase = sdk.getSnapshot().phase;
+  if (phase.kind !== "unsynced") throw new Error("Expected browser-local collection, got " + phase.kind);
+  const { records } = phase.connection;
+  if (!previous) {
+    await (await records.resources.put("_types/note.md", noteType)).confirmed;
+    await (await records.create({ path: "_mdbase/README.md", document: readme })).confirmed;
+  }
+  // Write older notes first so the opening note is the most recent file.
+  let end = count;
+  while (end > previous) {
+    const start = Math.max(previous, end > 20 ? Math.max(20, end - 64) : end - 1);
+    const ops = Array.from({ length: end - start }, (_, offset) => note(end - offset - 1));
+    await (await records.submit(ops)).confirmed;
+    end = start;
+  }
+};
+
+function note(index: number) {
+  const folders = ["Notes", "Journal", "Projects", "Reading", "Archive"];
+  const subjects = [
+    "The shape of useful tools",
+    "Garden notes",
+    "A quiet interface",
+    "Reading list",
+    "Ideas for Sunday",
+    "Release notes",
+    "Questions worth keeping"
+  ];
+  const title = index === 0 ? "The shape of useful tools" : `${subjects[index % subjects.length]} ${index + 1}`;
+  const folder = folders[index % folders.length];
+  const path = `${folder}/${title.toLowerCase().replaceAll(" ", "-")}.md`;
+  const paragraphs = index === 0
+    ? "Good tools leave room around the work. They keep the durable thing visible, make consequential choices legible, and then get out of the way.\n\nThis note is ordinary Markdown. It can be edited here, from the filesystem, or by another application with permission."
+    : index === 1
+      ? "A generated note used to test a large collection.\n\nThis grew from [[Notes/the-shape-of-useful-tools|The shape of useful tools]]."
+      : `A generated note used to test a large collection.\n\nRecord ${index + 1} remains lightweight while the list is virtualized.`;
+  const tags = (index + 1) % 3 === 0 ? "tags: [notes, ideas]\n" : "";
+  const frontmatter = `---\ntype: note\ntitle: ${title}\n${tags}---\n`;
+  return { kind: "create" as const, id: crypto.randomUUID(), path, document: frontmatter + `# ${title}\n\n${paragraphs}\n` };
+}
+
+const noteType = `---
+kind: mdbase.type
+name: note
+version: 1
+description: A general note with optional tags.
+match:
+  path_glob: Notes/**/*.md
+collection:
+  display:
+    icon: notebook
+    name_field: title
+schema:
+  dialect: json-schema-2020-12
+  value:
+    type: object
+    properties:
+      type:
+        const: note
+      title:
+        type: string
+        minLength: 1
+      tags:
+        type: array
+        items:
+          type: string
+---
+`;

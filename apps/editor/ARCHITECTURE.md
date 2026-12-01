@@ -18,7 +18,7 @@ React composition (App, feature views)
         ├── note session store            ├── narrow gateway contracts
         └── operation coordinator ────────┘
                                               │
-                                  @mdbase-dev/connect or demo adapter
+                                  NativeEditorGateway over @mdbase-dev/sdk
 
 Open Connect command ── collection-context link ── Connect portal (account APIs only)
 ```
@@ -60,8 +60,7 @@ and refusal rolls it back to reveal the latest observed row.
 
 Structure and content are intentionally separate. The complete folder and
 metadata index becomes usable first. Note bodies hydrate only on demand: for
-titles taken from note text and for unlinked mentions. Both the connect and demo
-gateways implement these semantics. Hydration requires an explicit successful
+titles taken from note text and for unlinked mentions. Hydration requires an explicit successful
 structure-completion state; a stopped or failed list request is not treated as
 complete.
 
@@ -279,7 +278,7 @@ as an application grant.
 5. At most one write pipeline runs for a note session.
 6. Switching collections cancels index work and clears every collection-scoped
    store before loading the next collection.
-7. Demo mode follows production pagination and hydration semantics.
+7. The browser behaviour suite uses the signed-out SDK collection and native gateway.
 8. No Connect account response contains record bodies, collection paths, or
    reusable collection credentials.
 9. File bytes are fetched on demand, bounded in memory, and never treated as
@@ -291,7 +290,7 @@ as an application grant.
 
 `pnpm typecheck` uses strict TypeScript with unused code checks. `pnpm test`
 covers domain logic, controllers, components, race conditions, and recovery.
-The Playwright suite covers production-shaped user flows, accessibility,
+The Playwright suite covers browser-local record workflows,
 responsive behavior, and a 10,000-note collection. CI runs all three and
 builds the app before deployment. Bundle sizes are recorded for the performance
 report, not gated.

@@ -22,7 +22,7 @@ const google = `window.google = { accounts: { id: {
   }
 } } };`;
 
-export function reviewServer({ assets = dist, editorUrl = process.env.REVIEW_EDITOR_URL ?? "http://127.0.0.1:4802/?demo=300" } = {}) {
+export function reviewServer({ assets = dist, editorUrl = process.env.REVIEW_EDITOR_URL ?? "http://127.0.0.1:4802/" } = {}) {
   const sessions = new Map();
   const feedback = [];
   return createServer(async (request, response) => {

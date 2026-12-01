@@ -8,7 +8,7 @@ export type NoteFrontmatter = JsonObject;
  * bindings but no type schemas/versions or contract schemas/implementation
  * digests. Those fields are then empty and must not drive upgrade decisions. */
 export type EditorCollectionDescription = CollectionDescription & { readonly typing?: "names_only" };
-/** Native inventory metadata stays exact. Legacy/demo descriptors omit it;
+/** Native inventory metadata stays exact. Legacy descriptors omit it;
  * absence (including an unknown future profile) never implies Markdown. */
 export type CollectionFile = CollectionFileDescriptor
   & Partial<Pick<import("@mdbase-dev/sdk").FileView, "contentProfile" | "confirmedSeq">>;
@@ -231,8 +231,7 @@ export interface CollectionGateway {
   ): Promise<void>;
   forgetConnection(collectionId: string): void | Promise<void>;
   describe(options?: DescribeOptions): Promise<CollectionDescription>;
-  /** Demo collections have no authenticated account. Members are never read here.
-   * Native collections also report the account's ID, which history authors carry. */
+  /** Native collections report the account's ID, which history authors carry. */
   peopleDirectory?(options?: { signal?: AbortSignal }): Promise<import("./connect-types").PeopleDirectory & { account: { accountId?: string } }>;
   /** Absent where the gateway serves no history. */
   readonly noteHistory?: NoteHistoryReader;
@@ -241,7 +240,7 @@ export interface CollectionGateway {
     contract: import("./connect-types").DataContractSelector,
     options?: { signal?: AbortSignal }
   ): Promise<Array<{ path: string; values: import("./connect-types").JsonObject }>>;
-  /** Absent where sync is not the gateway's to report (demo, Connect). */
+  /** Absent where sync is not the gateway's to report. */
   syncState?(): import("./app-state-types").EditorSyncState;
   onSyncState?(listener: () => void): () => void;
   observe(): NoteObservation;
