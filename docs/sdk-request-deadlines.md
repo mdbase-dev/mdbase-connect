@@ -14,6 +14,13 @@ another write. An explicit caller abort settles the caller at once.
 | Declared setup and file access consent | 120 seconds |
 | File settlement after transfer | 30 seconds across confirmation, publication and readback |
 
+Finite application Worker calls use the same classes. Opening a collection uses
+the connect budget. Queueing for the tab's slot, receiving the reply and adopting
+its ports share that budget. A deadline or caller abort ends delivery. The slot
+stays owned until the original reply and handoff finish. Terminal close can
+finish later when the Worker acknowledges shutdown. After an authorization
+handoff, its approval window follows the original consent flow.
+
 A request uses one budget through reconnection and retry. For a submit, the
 budget also covers persisting its intent. Expiry during persistence fences any
 later dispatch of that attempt. A receipt's
