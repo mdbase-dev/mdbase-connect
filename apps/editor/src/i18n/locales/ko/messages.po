@@ -3952,6 +3952,10 @@ msgid "note link"
 msgstr "노트 링크"
 
 #: src/App.tsx
+msgid "Note moved elsewhere"
+msgstr "다른 곳에서 이동한 노트"
+
+#: src/App.tsx
 msgid "note path"
 msgstr "노트 경로"
 
@@ -4166,6 +4170,10 @@ msgstr "파일 열기"
 #: src/QuickOpen.tsx
 msgid "Open in new tab"
 msgstr "새 탭에서 열기"
+
+#: src/App.tsx
+msgid "Open moved note"
+msgstr "이동한 노트 열기"
 
 #: src/ConnectionScreens.tsx
 msgid "open notes"
@@ -6279,6 +6287,11 @@ msgstr "이름 변경을 확인하기 전에 노트가 이동했습니다."
 #: src/use-note-actions.ts
 msgid "This note moved before the rename could begin."
 msgstr "이름을 바꾸기 전에 노트가 이동했습니다."
+
+#. placeholder {0}: session.movedTo
+#: src/App.tsx
+msgid "This note moved to {0}."
+msgstr "이 노트는 {0}(으)로 이동했습니다."
 
 #: src/App.tsx
 msgid "This note was deleted in another app or on another device."

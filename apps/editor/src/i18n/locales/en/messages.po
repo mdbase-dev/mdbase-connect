@@ -3952,6 +3952,10 @@ msgid "note link"
 msgstr "note link"
 
 #: src/App.tsx
+msgid "Note moved elsewhere"
+msgstr "Note moved elsewhere"
+
+#: src/App.tsx
 msgid "note path"
 msgstr "note path"
 
@@ -4166,6 +4170,10 @@ msgstr "open files"
 #: src/QuickOpen.tsx
 msgid "Open in new tab"
 msgstr "Open in new tab"
+
+#: src/App.tsx
+msgid "Open moved note"
+msgstr "Open moved note"
 
 #: src/ConnectionScreens.tsx
 msgid "open notes"
@@ -6279,6 +6287,11 @@ msgstr "This note moved before the rename check could begin."
 #: src/use-note-actions.ts
 msgid "This note moved before the rename could begin."
 msgstr "This note moved before the rename could begin."
+
+#. placeholder {0}: session.movedTo
+#: src/App.tsx
+msgid "This note moved to {0}."
+msgstr "This note moved to {0}."
 
 #: src/App.tsx
 msgid "This note was deleted in another app or on another device."

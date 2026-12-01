@@ -121,6 +121,9 @@ flushes, property updates, rename, and delete cannot race each other. A change
 made during an active save schedules exactly one follow-up save. Navigation and
 collection switching flush through the same coordinator.
 
+When the watch reports a rename, the open source becomes read-only. It keeps
+its draft, offers the destination and tracks later moves until the user opens it.
+
 Optimistic index changes are made only through `CollectionIndexController`.
 Delete uses a staged tombstone until the remote operation succeeds and restores
 the summary on failure.

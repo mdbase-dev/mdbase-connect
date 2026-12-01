@@ -195,6 +195,12 @@ export class MdbaseRecordSession<R> {
     this.emit();
   }
 
+  /** A confirmed move made here can arrive after the watch removed the old path. */
+  acceptMoved(record: R): void {
+    this.deleted = false;
+    this.accept(record);
+  }
+
   markDeleted(): void {
     clearTimeout(this.timer);
     this.deleted = true;

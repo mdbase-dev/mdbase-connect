@@ -3952,6 +3952,10 @@ msgid "note link"
 msgstr "ノートへのリンク"
 
 #: src/App.tsx
+msgid "Note moved elsewhere"
+msgstr "別の場所で移動されたノート"
+
+#: src/App.tsx
 msgid "note path"
 msgstr "ノートのパス"
 
@@ -4166,6 +4170,10 @@ msgstr "ファイルを開く"
 #: src/QuickOpen.tsx
 msgid "Open in new tab"
 msgstr "新しいタブで開く"
+
+#: src/App.tsx
+msgid "Open moved note"
+msgstr "移動先のノートを開く"
 
 #: src/ConnectionScreens.tsx
 msgid "open notes"
@@ -6279,6 +6287,11 @@ msgstr "名前変更の確認を始める前に、このノートが移動され
 #: src/use-note-actions.ts
 msgid "This note moved before the rename could begin."
 msgstr "名前変更を始める前に、このノートが移動されました。"
+
+#. placeholder {0}: session.movedTo
+#: src/App.tsx
+msgid "This note moved to {0}."
+msgstr "このノートは {0} に移動されました。"
 
 #: src/App.tsx
 msgid "This note was deleted in another app or on another device."

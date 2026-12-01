@@ -41,6 +41,8 @@ export class NoteSession {
   deleted?: boolean;
   /** An earlier version is being written over the note; the editor takes no typing meanwhile. */
   restoring?: boolean;
+  /** Current destination of an externally moved note whose old text is still open. */
+  movedTo?: string;
   /** How many times the record session replaced the text itself; an editor showing the note takes each in whole. */
   replaced = 0;
 
@@ -180,9 +182,11 @@ export class NoteSessionStore {
     if (!session || this.active === session) this.active = undefined;
   }
 
-  move(from: string, to: string, session: NoteSession): void {
+  move(from: string, document: NoteDocument, session: NoteSession): void {
+    session.movedTo = undefined;
+    session.record.acceptMoved(document);
     if (this.sessions.get(from) === session) this.sessions.delete(from);
-    this.sessions.set(to, session);
+    this.sessions.set(document.path, session);
   }
 
   delete(path: string): boolean {
