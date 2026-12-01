@@ -1,20 +1,20 @@
 {
   "schema": "tnapp/production-sdk-original/1",
-  "artifact": "sdk-a2b2b569-production-0.2.99.tgz",
-  "version": "0.2.99",
-  "sourceCommit": "a2b2b56924e1f3b92b226061aa923340a1326f48",
+  "artifact": "sdk-f92e5ef1-production-0.2.104.tgz",
+  "version": "0.2.104",
+  "sourceCommit": "f92e5ef1286812384ee6a866ce5185c601fb1b32",
   "environment": "production",
-  "bytes": 5062164,
-  "sha256": "3cb6073e2a5948c719c00820a2d05f0d13f1274e6602e08d50b02b54408d6293",
-  "sri": "sha512-IpOL6SiOKXkgY+xC5N9LWOp93VudBR3xReGwB4LnOlGipTH4jmL5nVluQ/JXsr/ekQlRGg3ET2ONX5PaIXvTVw==",
+  "bytes": 5062168,
+  "sha256": "4c24132d28a852dc83f6855485dbc3821f7c26fab22e449a777812d76c0c29f1",
+  "sri": "sha512-8xlkg42yK4eCVqd/KBcbIYGZiSv5hswKLGF3cMz9TdUqKgPZ55UbKNijBMSsX1E/jk7FeOrj8N0yfnKa7oAHQA==",
   "publication": {
     "repository": "mdbase-dev/mdbase-connect",
     "workflow": ".github/workflows/publish-sdk-npm.yml",
-    "ref": "refs/tags/v0.2.99",
-    "npm": "@mdbase-dev/sdk@0.2.99",
-    "integrity": "sha512-IpOL6SiOKXkgY+xC5N9LWOp93VudBR3xReGwB4LnOlGipTH4jmL5nVluQ/JXsr/ekQlRGg3ET2ONX5PaIXvTVw==",
-    "tarball": "https://registry.npmjs.org/@mdbase-dev/sdk/-/sdk-0.2.99.tgz",
-    "attestations": "https://registry.npmjs.org/-/npm/v1/attestations/@mdbase-dev%2fsdk@0.2.99"
+    "ref": "refs/tags/v0.2.104",
+    "npm": "@mdbase-dev/sdk@0.2.104",
+    "integrity": "sha512-8xlkg42yK4eCVqd/KBcbIYGZiSv5hswKLGF3cMz9TdUqKgPZ55UbKNijBMSsX1E/jk7FeOrj8N0yfnKa7oAHQA==",
+    "tarball": "https://registry.npmjs.org/@mdbase-dev/sdk/-/sdk-0.2.104.tgz",
+    "attestations": "https://registry.npmjs.org/-/npm/v1/attestations/@mdbase-dev%2fsdk@0.2.104"
   },
   "trust": {
     "package": "@mdbase-dev/sdk",
@@ -43,6 +43,6 @@
       "sha256": "081b6408f029ab88df8f53b4d723242b84ed4cec463fdb00ec23593463e95a14"
     }
   ],
-  "artifactFacts": "sdk-a2b2b569-production-0.2.99.facts.json",
-  "artifactFactsSha256": "b03cc478481e9a256a31758cf43402cfe03f9ab2265b5f4e3a437da5b2d0a75e"
+  "artifactFacts": "sdk-f92e5ef1-production-0.2.104.facts.json",
+  "artifactFactsSha256": "7cb7d179c0574083aa62bcb05e9c2801ba18580597968d3d4d8907ece3bd5fec"
 }
