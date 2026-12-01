@@ -5,6 +5,7 @@
  * a frame that is not the next one expected discards its message.
  */
 import { decode, encode, type CborValue } from "../cbor.js";
+import { PROFILE_ID } from "./profile.js";
 
 export type Message =
   /** A Yjs update for the document `anchor`. */
@@ -95,7 +96,7 @@ export class Frames {
     const id = this.next++;
     const frames: Uint8Array[] = [];
     for (let i = 0; i < count; i++) {
-      frames.push(encode(new Map<number, CborValue>([[0, this.sender], [1, id], [2, i], [3, count], [4, data.subarray(i * FRAME, (i + 1) * FRAME)]])));
+      frames.push(encode(new Map<number, CborValue>([[0, PROFILE_ID], [1, this.sender], [2, id], [3, i], [4, count], [5, data.subarray(i * FRAME, (i + 1) * FRAME)]])));
     }
     return frames;
   }
@@ -105,7 +106,9 @@ export class Frames {
     try {
       const f = decode(frame);
       if (!(f instanceof Map)) return null;
-      const [sender, id, index, count, part] = [0, 1, 2, 3, 4].map((key) => (f as Map<number, CborValue>).get(key));
+      const [profile, sender, id, index, count, part] = [0, 1, 2, 3, 4, 5].map((key) => (f as Map<number, CborValue>).get(key));
+      // Another profile's room on the same stream. Its documents are not this one's.
+      if (profile !== PROFILE_ID) return null;
       if (!natural(sender) || !natural(id) || !natural(index) || !natural(count) || !bytes(part)) return null;
       if (count < 1 || count > MAX_FRAMES || index >= count) return null;
       let message = this.partial.get(sender);

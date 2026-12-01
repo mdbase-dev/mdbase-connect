@@ -89,19 +89,19 @@ describe("a room of one", () => {
     // A sentence typed a key at a time is one run of text, not one item a key.
     for (let i = 0; i < 300; i++) a.type((t) => t.insert(100 + i, "x"));
     await wait(650);
-    expect(a.flight!.checkpoint.state.length).toBeLessThan(350);
+    expect(a.flight!.checkpoint.data.length).toBeLessThan(360);
     await hub.settle();
     // A long session: three thousand scattered deletions, saved.
     for (let i = 3_000; i > 0; i--) a.type((t) => t.delete(i * 5, 1));
     await hub.settle();
     append(a, "ten chars.");
     await wait(650);
-    expect(a.flight!.checkpoint.state.length).toBeLessThan(64);
+    expect(a.flight!.checkpoint.data.length).toBeLessThan(64);
     await hub.settle();
     for (let i = 0; i < 300; i++) a.type((t) => t.insert(100 + i, "y"));
     a.type((t) => t.delete(50, 10));
     await wait(650);
-    expect(a.flight!.checkpoint.state.length).toBeLessThan(350);
+    expect(a.flight!.checkpoint.data.length).toBeLessThan(360);
     await hub.settle();
     expect(a.text).toBe(hub.body);
     // Every save carried the typed items themselves: nothing was imported as text.
@@ -115,20 +115,53 @@ describe("a room of one", () => {
     expect(() => a.room.entry({ position: 0, revision: "r0", body: "one\n" })).toThrowError(MdbaseError);
     append(a, "two\n");
     const flushed = a.room.flush();
-    a.room.close();
+    // What it could not save is handed back for an ordinary write.
+    expect(a.room.close()).toEqual({ base: "one\n", body: "one\ntwo\n" });
     await expect(flushed).rejects.toMatchObject({ code: "cancelled" });
     expect(a.room.status).toBe("closed");
+    expect(a.room.close()).toBeNull();
+    const b = hub.open("b");
+    expect(b.room.close()).toBeNull();
+  });
+
+  it("starts again when its replica skipped entries, and hands back what it held", async () => {
+    const hub = new Hub("one\n");
+    const a = hub.open("a", { link: false });
+    append(a, "mine\n");
+    await wait(650);
+    // The checkpoint is on its way when the replica installs a snapshot.
+    hub.append("zero\none\n");
+    hub.append("zero\none\ntwo\n");
+    expect(hub.skip(a)).toEqual({ base: "one\n", body: "one\nmine\n" });
+    expect(a.room.status).toBe("live");
+    expect(a.text).toBe("zero\none\ntwo\n");
+    // Its owner writes that as an ordinary edit, and it arrives like any other.
+    hub.land(a);
+    expect(hub.head).toBe(2);
+    hub.append("zero\none\nmine\ntwo\n");
+    append(a, "more\n");
+    await hub.settle();
+    expect(hub.body).toBe("zero\none\nmine\ntwo\nmore\n");
+    expect(a.text).toBe(hub.body);
+    // With nothing unsaved there is nothing to hand back.
+    hub.append("zero\n");
+    hub.append("zero\nlast\n");
+    expect(hub.skip(a)).toBeNull();
+    expect(a.text).toBe("zero\nlast\n");
   });
 
   it("flushes on request and rejects a body over 1 MiB", async () => {
     const hub = new Hub("");
     const a = hub.open("a");
     await a.room.flush();
+    expect(a.room.saved).toBe(true);
     append(a, "x");
+    expect(a.room.saved).toBe(false);
     let saved = false;
     void a.room.flush().then(() => (saved = true));
     await hub.settle();
     expect(saved).toBe(true);
+    expect(a.room.saved).toBe(true);
     expect(hub.body).toBe("x");
     const open = () =>
       new Room({ self: a.member, head: { position: 0, revision: "r0", body: "x".repeat((1 << 20) + 1) }, members: [], link: true, port: { send() {}, checkpoint: async () => "confirmed" } });

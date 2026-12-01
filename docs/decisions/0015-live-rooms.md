@@ -1,9 +1,17 @@
 # ADR 0015: Live rooms
 
-- Status: proposed (second draft). Step 1 of the build order exists: the SDK
-  room module, tested against an in-memory log and stream. No replica serves
-  rooms and the module is not built into the package.
-- Date: 2026-12-01, revised 2026-12-02 after building the module
+- Status: proposed (second draft). Steps 1 and 2 of the build order exist: the
+  SDK room module, tested against an in-memory log and stream, and the
+  contracts. No replica serves rooms and the module is not built into the
+  package.
+- Date: 2026-12-01, revised 2026-12-02 after building the module and writing
+  the contracts
+
+The contracts are now the authority for everything they cover:
+`runtime/docs/contracts/room-profile.md` for what participants agree on (§2 to
+§6 here), `replica-client-api.md` §15 for what a replica serves (§9), and
+`intent.md` §7 and `sealed-envelope.md` §9 for the log and the envelope. Where
+this ADR and a contract differ, the contract is right.
 
 This was drafted as ADR 0014 and renumbered when the SDK draft checkpoint
 decision took that number. The runtime contracts already cite this ADR for two
@@ -103,7 +111,9 @@ The cost of that choice: a participant must be an SDK session. The Obsidian
 plugin, the CLI, MCP and the hosted replica are outside writers, not
 participants.
 
-The service needs no change for rooms. The first draft's join ordinals are gone.
+The service needs one change for rooms: its envelope check must accept a
+signature on an ephemeral message (§7), and that must be deployed before any
+replica signs one. The first draft's join ordinals are gone.
 
 ## 2. The two documents
 
@@ -196,6 +206,14 @@ new line. The profile's diff is now:
 A checked task (`- [ ]` to `- [x]`) is a one-character import. A rewritten
 line never shares items with the line it replaced.
 
+**Found in the contracts.** Where a word ends must not depend on the
+participant's Unicode tables, which differ between engines and releases: two
+participants would diff the same entry differently. The profile spells out
+word characters as fixed code point ranges. Scripts written without spaces
+(CJK, kana, Thai and others) are matched a character at a time. The tests pin
+the diff and the resulting Yjs bytes for a fixed sequence of entries
+(`room-profile.md` §4.1).
+
 ## 5. Joining and seeding
 
 - **Nobody there.** The joiner seeds from the head it has and that entry becomes
@@ -226,6 +244,11 @@ line never shares items with the line it replaced.
   so text it shows that no writer saves came from a writer that has gone:
   after the longest time a writer could take to save it (30 s, and 5 s for each
   writer), the viewer drops its document and joins again.
+- **The replica skipped entries.** A replica that installed a snapshot, or met
+  a log that lost its tail, cannot give the entries between, and the shadow
+  cannot follow without them. The room drops its document and joins again from
+  the new head. What it showed that the log lacks is handed back to the app's
+  record session, which writes it as an ordinary edit merged by lines (§10).
 - **Size.** A room refuses a body over 1 MiB. The app edits such a note without
   a room, as today.
 
@@ -236,8 +259,12 @@ A checkpoint is an ordinary `update`:
 - the body edit from the shadow's text to the live text (`body_edits` against
   `body_base`), `source = api`;
 - `if_revision` set to the record's revision at the shadow's position;
-- `room = {stream, state}`, where `state` is the anchor and the Yjs update that
-  takes the shadow to the live document (§8 for how it is built).
+- `room = {stream, state, data}`, where `data` is the profile's bytes: the
+  anchor and the Yjs update that takes the shadow to the live document (§8 for
+  how it is built). `state` stays a digest, now of `data`. The first plan was
+  to turn `state` itself into the bytes. Deployed replicas decode it as exactly
+  32 bytes and would stall on anything else, where an added field is ignored
+  by them.
 
 Rules:
 
@@ -272,8 +299,13 @@ people are in it. Today each of them autosaves separately.
 - A viewer can join, receive and show the room. Of what a viewer sends, only a
   `sync` is honoured: a writer answers it. Its `update` and `state` messages
   are dropped. The replica therefore hands the room module every verified
-  message with whether its signer may write the record under the confirmed
-  policy, and the module applies the rule.
+  message with whether its sender may write the record, and the module applies
+  the rule.
+- "May write" has two parts. The receiving replica checks the signing device
+  against its confirmed policy; roles are per account and collection-wide. The
+  sending replica states, inside the sealed message, whether the sending
+  session's own grant allows writing, because an app with a read-only grant on
+  an editor's device must not type into the room.
 - The check is on the envelope's signer, not on who originally typed each
   character. `state` messages relay other people's updates under the relayer's
   signature. A writer can already type anything, so this adds no authority.
@@ -297,13 +329,13 @@ A checkpoint is larger than today's autosave by its Yjs update, and that holds
 for someone editing alone, because a peer that was cut off may still hold their
 text. Measured on the module with Yjs 13.6.33, on a 20 KiB note:
 
-| Typed since the last save | `state` |
+| Typed since the last save | Checkpoint `data` |
 |---|---|
-| 365 characters in one run | 391 bytes |
-| 365 characters with a correction every 20 keys | 996 bytes |
-| 14 characters, after 3,000 scattered deletions earlier in the session | 39 bytes |
-| 365 characters in one run, after the same | 408 bytes |
-| 3,000 scattered deletions in one save | 8,971 bytes |
+| 365 characters in one run | 393 bytes |
+| 365 characters with a correction every 20 keys | 998 bytes |
+| 14 characters, after 3,000 scattered deletions earlier in the session | 41 bytes |
+| 365 characters in one run, after the same | 410 bytes |
+| 3,000 scattered deletions in one save | 8,973 bytes |
 
 **Found in the build.** Neither update Yjs offers gives those sizes. The
 updates made since the shadow's position carry one item per keystroke: 5,360
@@ -321,54 +353,56 @@ Streams per connection stay at 32: 16 records with presence and 16 rooms.
 
 ## 9. Interfaces
 
-Replica client API, behind feature `room-v1`, granted like `presence-v1`:
+**Replica client API.** `replica-client-api.md` §15, behind the hello marker
+`room-v1`:
 
-| Method | Purpose |
-|---|---|
-| `room_join {record}` → `{members, head}` | join the stream; local sessions share one membership. `head` is the record's confirmed position, revision and body, and `room.entry` continues from it |
-| `room_send {record, bytes}` | seal, sign and send one room frame |
-| `room_leave {record}` | leave |
-| notification `room.message {record, from, writer, bytes}` | a verified frame, and whether its signer may write the record |
-| notification `room.changed {record, members, link}` | roster or link changed; each member with whether it may write |
-| notification `room.entry {record, position, revision, ? body, ? room}` | one confirmed entry that changed the record |
+- `room_join`, `room_send`, `room_leave`;
+- pushes `room-frame`, `room-members`, `room-entry` and `room-end`;
+- `submit` key 11, which makes an `update` a room checkpoint.
 
-`room.entry` is the new requirement. A session must receive every entry that
-changes the record, in order, from the moment it opens the record: the revision
-the entry left (a checkpoint's `if_revision` needs it even after a
-frontmatter-only change) and, when the entry changed the body, the body it
-produced. A replica that skipped entries (it caught up from a snapshot) says
-so, and the session takes the shadow from a peer as a joiner does. Whether the
-existing `changes` feed can carry this has not been checked.
+`room-entry` is the new requirement on the replica: every confirmed entry that
+changes the record, in order, with the revision it left, the body when it
+changed, and the checkpoint's `data`. The apply path has all of that for each
+entry (the decoded mutation and the record's document after it). Nothing
+pushes per entry today: the change feed is built from the local view and
+merged per batch. When the confirmed record moves without its entries the
+push says so (`reset`).
 
-`update` gains an optional `room` so the SDK's checkpoint can set the mutation
-field. A checkpoint's caller must learn `refused` apart from other failures,
-and learns it only when the writer has decided.
+A checkpoint is refused at submit when the session's replica has another
+pending write to the record, because submit compares `if_revision` with the
+local view. The room saves again after that write's entry.
 
-SDK: the room module (`runtime/packages/sdk/src/room`) is a `Room` per open
-record. It is given the table above as a port (`send`, `checkpoint`) and three
-inputs (`entry`, `receive`, `roster`), and gives the app a Yjs text to bind, a
-status (`joining`, `live`, `moving`, `closed`) and `flush`. It knows nothing of
-keys, policy or the replica client, so the same module runs against
-`MemoryReplica` and a real replica once each serves the methods.
+**SDK.** The room module (`runtime/packages/sdk/src/room`) is a `Room` per open
+record. It is given the pushes above as three inputs (`entry`, `receive`,
+`roster`) and one more for a reset, and a port for the two calls it makes
+(`send`, `checkpoint`). It gives the app a Yjs text to bind, a status
+(`joining`, `live`, `moving`, `closed`), whether everything is saved, and
+`flush`. `reset` and `close` hand back text the room could not save. The module
+knows nothing of keys, policy or the replica client, so the same module runs
+against `MemoryReplica` and a real replica once each serves the methods.
+
 `MdbaseRecordSession` (what the Editor already uses for autosave) gains a room
-mode that replaces its autosave timer with §6. Yjs and the CodeMirror binding
-ship as a separate entry point so apps that never edit bodies do not load
-them.
+mode that replaces its autosave timer with §6 and owns the ordinary write of
+handed-back text, with the conflict handling it already has. Yjs ships behind
+a separate SDK entry point so apps that never edit bodies do not load it.
 
-Contract changes this ADR implies, each to be made in `runtime/docs/contracts/`
-before code:
+**The editor binding** belongs in `@mdbase-dev/ui`, which already has a
+CodeMirror entry and takes CodeMirror and the SDK as peers, so the SDK stays
+free of any editor. The binding must bind the room's text to a **range** of
+the editor's document, not the whole of it: Obsidian's buffer holds the
+frontmatter too. `y-codemirror.next` binds a whole document, so this is our
+own sync extension. Remote cursors are drawn from presence.
 
-- `intent.md` §7: `state` becomes opaque bytes defined by the profile, bounded
-  like a body, instead of a digest. Remove the sentence that a second checkpoint
-  of the same text merges as one change: it does only when the two are equal,
-  and with `if_revision` the question does not arise. Remove the sentence that
-  Yjs never appears in the log.
-- `intent.md` §5 says replicas and SDKs must not fill in `if_revision` on a
-  caller's behalf. A room checkpoint always carries it and no app asked for
-  it. The rule needs to say that a room checkpoint is the room's own write,
-  not a caller's.
-- `sealed-envelope.md` §9: `sig` on the ephemeral kind for purpose 2.
-- `replica-client-api.md`: a rooms section, `room.entry`, and `room` on `update`.
+**Contracts.** Made with this revision:
+
+- `room-profile.md` (new): documents, client IDs, applying an entry, the diff,
+  checkpoint data, messages and frames, the rules of taking part.
+- `intent.md` §7: `room` gains `data`, a checkpoint always carries
+  `if_revision` and is never merged. §5 says a room checkpoint is the room's
+  own write.
+- `log-entry.md` §9: concurrent checkpoints are settled by rejection.
+- `sealed-envelope.md` §2, §6 and §9: room messages are signed by the device.
+- `replica-client-api.md` §5 and §15: `submit` key 11 and the rooms section.
 
 ## 10. Known limits
 
@@ -390,9 +424,14 @@ before code:
   typed after it is only in memory until the link returns. Today's autosave
   queues every save as a pending mutation that survives a reload. See open
   question 8.
-- **Closing.** The module's `close` drops what is not saved, and `flush`
+- **Closing.** The module's `close` hands back what is not saved, and `flush`
   resolves when the log has it. The write without `if_revision` described in
   the first item is the record session's to make and is not built.
+- **A reset among people editing together.** Text handed back after a reset
+  has lost its Yjs identity. After a long absence nobody else still holds it
+  unsaved. After the log lost its tail they do: the participants were typing
+  together a moment before, each holds the others' unsaved text, and what was
+  typed in the last seconds before the loss can be saved twice.
 - **A crashed tab** loses what it typed since its last delivered update or
   checkpoint, unless the app opted the record into the SDK's draft checkpoints
   (ADR 0014). Those keep the draft as text with the revision it was made
@@ -427,7 +466,12 @@ everyone ends in one document.
 |---|---|---|
 | The module, 15% message loss, 4 members, 500 steps | 6,000 | 0 |
 | The module, 40% loss, 6 members, 1,500 steps | 600 | 0 |
-| Control: checkpoints merged by lines instead of refused | 1,500 | 9 |
+| Control: checkpoints merged by lines instead of refused | 1,500 | 13 |
+
+These runs include about 7,000 returns of a replica that skipped entries after
+a long absence (§5). A return while the session's own messages are still on
+their way, which is what a lost tail looks like, failed 4 of 6,600 sessions
+with repeated text: the limit in §10.
 
 Half of the typed lines in these runs go at the end of the note (70% in the
 merged control), as most real typing does. The control shows the check can
@@ -458,8 +502,9 @@ unanswered asks announces its document (§5).
 
 **Unproven.** Real browsers (input methods, composition, mobile keyboards) and
 editor performance on a large note; signatures; role changes during a
-session; `room.entry` and a checkpoint's `refused` in a real replica; a real
-stream's timing against the constants in §3 and §6.
+session; everything in a real replica (`room-entry`, the reset, a checkpoint's
+rejection); a real stream's timing against the constants in §3 and §6; the
+range binding and anything in Obsidian.
 
 ## Alternatives considered
 
@@ -497,49 +542,86 @@ stream's timing against the constants in §3 and §6.
 
 ## Open questions
 
-1. **`room.entry`.** What the replica must retain to deliver each entry's body,
-   and whether `changes` already can. This is the main runtime work.
-2. **Typing during a join.** The draft makes the editor read-only until state
+1. **Typing during a join.** The draft makes the editor read-only until state
    arrives. If that proves noticeable, keystrokes made against the confirmed
    body can be applied to the document once it arrives, as an ordinary edit.
-3. **Signatures.** Whether a service-attested sender is enough for the first
-   release, with `sig` to follow. A viewer holds the stream key, so without
-   `sig` a viewer colluding with the service could inject text that a writer's
-   checkpoint then saves.
-4. **Draft checkpoints in a room.** ADR 0014 advances a draft's base only on an
+2. **Draft checkpoints in a room.** ADR 0014 advances a draft's base only on an
    acknowledged save by this session. In a room another member may save this
    session's text. The room module has to tell the draft checkpoint that the
    text is saved when the shadow comes to contain it, or a reload offers a
    draft that is already in the record.
-5. **Message size.** State transfer is framed at 12 KiB and paced at one frame
+3. **Message size.** State transfer is framed at 12 KiB and paced at one frame
    per 50 ms, so a 1 MiB note takes several seconds to join. Whether the
    64 KiB profile limit is worth negotiating depends on measured join times.
-6. **Obsidian as a participant** through the fence protocol
-   (`replica-client-api.md` §14).
-7. **Stale members.** A silently lost member no longer threatens the text. It
+4. **Stale members.** A silently lost member no longer threatens the text. It
    still shows in presence and delays a joiner by the §5 timeout. The service
    could drop members whose socket has stopped answering pings, read when it
    handles a join or a send, at no cost while a stream is idle.
-8. **Checkpoints while the log is unreachable.** A second checkpoint could be
-   queued behind a pending one: its `state` would again be everything since
+5. **Checkpoints while the log is unreachable.** A second checkpoint could be
+   queued behind a pending one: its `data` would again be everything since
    the shadow, and its `if_revision` the revision the pending one will leave.
    If the first is refused the second is too, and if both land the repeated
    items change nothing. That needs the replica to report the optimistic
-   revision and to accept a compare against it at submit. Not designed
-   further and not built.
+   revision. It would also let a room save while another local write to the
+   record is pending. Not designed further and not built.
+6. **Leaving while others type.** `flush` waits until the log holds everything
+   the document shows, which a peer's steady typing can delay. A session that
+   only wants its own typing saved before it closes needs a narrower test.
+7. **The hosted replica.** It serves neither presence nor rooms, because it has
+   no connection for a stream membership to belong to. Apps that reach a
+   collection only through it get no rooms until it does.
+
+Settled since the last revision: what `room-entry` needs from the replica (§9),
+that room messages are signed from the first release (`open-questions.md` Q21,
+`sealed-envelope.md` §9), and that Obsidian is a planned participant (below).
+
+## Obsidian
+
+Obsidian is where most notes are written, and its editor is CodeMirror 6, so a
+plugin can be a room participant with the same module and profile as the web
+apps. A person in Obsidian and a person in the Editor would share a room. It
+is the last step of the build order because more is missing there than
+elsewhere:
+
+- **The stream link.** The Obsidian runtime host does not yet tell its replica
+  when a stream connection comes and goes, so neither presence nor rooms have a
+  stream there.
+- **The editor fence.** The plugin side of the fence exists
+  (`replica-client-api.md` §14). The replica side does not: `fence_report`
+  answers "not yet" and `fence_apply` is never sent.
+- **Obsidian saves the buffer every 2 seconds.** With a room bound to the
+  editor, the file then holds peers' typing before any checkpoint has put it
+  in the log. Ingest would capture it as an outside change, and the same text
+  would arrive twice. The file layer needs a rule: while a session of this
+  replica holds a room for a record, a body change read from its file is not
+  captured, and a confirmed body change is not published into its editor,
+  because the room already carries both. Frontmatter goes through the fence as
+  usual. The replica knows which records have a room from `room_join`.
+- **A crash leaves the file ahead of the log.** On restart there is no room,
+  so ingest captures the difference as an ordinary edit, with the limits of
+  §10.
+- **The buffer is the whole file.** The binding must map the room's text to
+  the body's range (§9).
+- **Undo.** The room's undo has to replace Obsidian's own history for a bound
+  note. How cleanly Obsidian allows that is not checked.
 
 ## Build order
 
 1. **The room module in the SDK**, with the simulation's scenarios as its
    tests and a real CodeMirror binding. **Done** (§11). It runs against an
-   in-memory log and stream behind the module's port, not `MemoryReplica`:
-   the room methods have no contract yet, and step 2 writes it. The module is
-   left out of the package build until a replica serves rooms.
-2. **Contracts**: `intent.md` §5 and §7, the rooms section and `room.entry`,
-   `sig`.
-3. **Replica**: `room-v1`, `room.entry`, role check, relay between local
-   sessions. Reuses the presence stream state machine (join, refusal, backoff,
-   link loss, rekey).
-4. **SDK**: room mode in `MdbaseRecordSession`, `MemoryReplica` serving the
-   room methods, the CodeMirror entry point.
-5. **Editor**: adopt room mode, show remote cursors from presence.
+   in-memory log and stream behind the module's port, not `MemoryReplica`.
+   The module is left out of the package build until a replica serves rooms.
+2. **Contracts.** **Done** (§9).
+3. **Log service**: accept `sig` on ephemeral messages. Deployed before step 4
+   ships.
+4. **Replica**: `room-v1`. The stream plumbing in the presence module (link,
+   join, refusal, backoff, rekey, seal and open) is factored out for a second
+   purpose; signing and verifying room messages; `room-entry` from the apply
+   path, after the durability barrier; `reset`; `submit` key 11; relay between
+   local sessions.
+5. **SDK**: room mode in `MdbaseRecordSession`, `MemoryReplica` serving the
+   room methods, the Yjs entry point.
+6. **UI package**: the CodeMirror range binding in `@mdbase-dev/ui`.
+7. **Editor**: adopt room mode, show remote cursors from presence.
+8. **Obsidian** (above): the stream link, the replica side of the fence, the
+   file-layer rule, then the plugin.
