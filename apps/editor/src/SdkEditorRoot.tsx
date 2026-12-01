@@ -12,6 +12,7 @@ import type { CollectionAvailability, MdbasePrivateCollection } from "@mdbase-de
 import { NativeEditorGateway, type EditorConnection, type EditorScopeActions } from "./native-gateway";
 import type { PrivateCollections } from "./private-collections";
 import { editorCollectionApp, type EditorCollectionSwitcher } from "./editor-collections";
+import { version } from "../package.json";
 import manifest from "../public/.well-known/mdbase-app.json";
 import "@mdbase-dev/ui/collections.css";
 import "./styles/shared-collections.css";
@@ -27,7 +28,7 @@ export function createEditorMdbase(input: {
   origin: string;
   environment: MdbaseApplicationDeclaration["environment"];
 }): Mdbase {
-  const declaration: MdbaseApplicationDeclaration = { id: manifest.id, name: manifest.name,
+  const declaration: MdbaseApplicationDeclaration = { id: manifest.id, name: manifest.name, version,
     origin: input.origin, environment: input.environment, manifest };
   // The SDK owns Native approvals, account-bound inventory and client lifetime.
   // Unbound browser history is not a fallback source of collection authority.
