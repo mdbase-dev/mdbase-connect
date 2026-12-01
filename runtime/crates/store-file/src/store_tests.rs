@@ -275,6 +275,51 @@ fn deferred_resource_reoffers_original_token_and_refuses_changed_source() {
     );
 }
 
+/// A first scan hands over every file in the folder as one round. The store
+/// must be able to keep that round deferred and certify its definitions when
+/// the folder holds more than 65,536 files.
+#[test]
+fn a_first_scan_over_65536_files_defers_and_certifies_its_resource_set() {
+    let world = World::new(ReplaceStrategy::Exchange, CaseSensitivity::Sensitive);
+    let mut store = world.open_with(Config {
+        move_window_ms: 0,
+        quiescence_ms: 0,
+        ..Config::default()
+    });
+    world
+        .p
+        .fs
+        .write_replace("_types/task.md", b"---\nkind: mdbase.type\nname: task\n---\n")
+        .unwrap();
+    for n in 0..65_536 {
+        world
+            .p
+            .fs
+            .write_replace(&format!("n{n}.md"), b"note")
+            .unwrap();
+    }
+    let scan = store.observe(None).unwrap();
+    assert_eq!(scan.len(), 65_537);
+    let tokens = scan.iter().map(|o| o.token).collect::<Vec<_>>();
+    store.defer_disk_observations(&tokens).unwrap();
+    let definitions = scan
+        .iter()
+        .filter(|o| o.path == "_types/task.md")
+        .cloned()
+        .collect::<Vec<_>>();
+    assert!(
+        store
+            .resource_observation_text(&definitions[0], 1024)
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        store
+            .resource_observation_batch_complete(&definitions)
+            .unwrap()
+    );
+}
+
 #[test]
 fn resource_restored_to_confirmed_bytes_revalidates_without_acknowledging_old_source() {
     let world = World::new(ReplaceStrategy::Exchange, CaseSensitivity::Sensitive);
