@@ -3,6 +3,31 @@ import { afterEach, describe, expect, it } from "vitest";
 import { memoryWriteLedgerStore, type MdbaseClient, type WriteLedgerStore } from "../src/index.js";
 import { connect } from "../src/thin-client.js";
 import { MemoryReplica } from "../src/testing/index.js";
+import { mdbaseError } from "../src/errors.js";
+import type { Connector } from "../src/transport/port.js";
+
+/** A connector whose link dies on the first frame sent after `arm()`. The frame
+ * never reaches the replica: what a page sees when the runtime Worker dies
+ * before it reads the submit. */
+function dyingConnector(inner: Connector): { connector: Connector; arm(): void } {
+  let armed = false;
+  return {
+    arm: () => { armed = true; },
+    connector: {
+      description: inner.description,
+      open: async (hello, signal) => {
+        const opened = await inner.open(hello, signal);
+        const send = opened.port.send.bind(opened.port);
+        opened.port.send = (frame) => {
+          if (!armed) return send(frame);
+          opened.port.close();
+          throw mdbaseError("unavailable", "connection closed");
+        };
+        return opened;
+      },
+    },
+  };
+}
 
 const clients: MdbaseClient[] = [];
 afterEach(() => { for (const c of clients.splice(0)) c.close(); });
@@ -34,6 +59,33 @@ describe("write ledger", () => {
     expect(second.ledger.stateOf(refused.records[0]!.id)).toBe("rejected");
     await second.ledger.acknowledge(refused.mutationId);
     expect(second.ledger.getSnapshot().saveState).toBe("saved");
+    expect(await store.list()).toEqual([]);
+  });
+
+  it("still reports a write after a reload when the replica never captured it", async () => {
+    const replica = new MemoryReplica({ confirmDelayMs: null }), store = memoryWriteLedgerStore();
+    const link = dyingConnector(replica.connector());
+    const first = await connect({ connector: link.connector, app: { name: "ledger-test", version: "test" }, reconnect: false, ledger: store });
+    clients.push(first);
+    await until(() => first.ledger.getSnapshot().restored);
+    link.arm();
+    await expect(first.create({ path: "notes/lost.md", body: "what the person typed" })).rejects.toThrow();
+    // The intent was stored before the submit left the page, and is still there.
+    const stored = await store.list();
+    expect(stored.map((e) => e.state)).toEqual(["pending"]);
+    first.close();
+
+    // The reload. The replica has no pending write and no receipt for it.
+    const second = await open(replica, store);
+    await until(() => second.ledger.getSnapshot().restored);
+    expect((await second.query({})).records).toEqual([]);
+    const snap = second.ledger.getSnapshot();
+    // The write is gone, so the app must be able to say so.
+    expect(snap.rejected.map((e) => e.mutationId)).toEqual([stored[0]!.mutationId]);
+    expect(snap.rejected[0]!.problem).toMatchObject({ code: "unavailable", recovery: "retry", message: expect.stringContaining("not saved") });
+    expect(snap.saveState).toBe("rejected");
+    expect(second.ledger.stateOf(stored[0]!.records[0]!)).toBe("rejected");
+    await second.ledger.acknowledge(stored[0]!.mutationId);
     expect(await store.list()).toEqual([]);
   });
 
