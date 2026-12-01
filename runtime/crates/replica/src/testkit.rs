@@ -1,6 +1,6 @@
 //! A test control plane: genesis and enrolment items for tests and the simulator.
 //!
-//! **Test only** (`cfg(test)` or the `testing` feature). Items are signed with the
+//! **Test only** (`cfg(test)` or the `test-fixtures` feature). Items are signed with the
 //! all-zero signature that [`crate::seal::ZeroVerifier`] accepts, so they pair with
 //! [`crate::seal::PlainSealer`]. Production control items come from the control
 //! plane with real Ed25519 signatures.

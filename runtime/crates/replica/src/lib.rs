@@ -63,7 +63,7 @@ pub mod replica;
 pub mod seal;
 pub mod store;
 pub mod store_query;
-#[cfg(any(test, feature = "testing"))]
+#[cfg(any(test, feature = "test-fixtures"))]
 pub mod testkit;
 
 #[cfg(test)]

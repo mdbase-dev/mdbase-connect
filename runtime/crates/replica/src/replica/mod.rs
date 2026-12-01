@@ -1111,9 +1111,9 @@ impl<S: Store> Replica<S> {
         Ok(r)
     }
 
-    /// **Test only** (`testing` feature): the epoch keys this replica's sealer
+    /// **Test only** (`test-fixtures` feature): the epoch keys this replica's sealer
     /// holds, for key-exposure oracles (sim gate 1).
-    #[cfg(any(test, feature = "testing"))]
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub fn testing_epoch_keys(&self) -> Vec<(u64, zeroize::Zeroizing<[u8; 32]>)> {
         self.sealer.testing_epoch_keys()
     }
