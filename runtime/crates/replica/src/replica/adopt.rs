@@ -95,10 +95,15 @@ enum Phase {
     Failed(String),
 }
 
+// Upper end of the ordinary snapshot bucket target range (snapshot.md §2).
+const MAX_FOLDED_CHUNK_BYTES: u64 = 2 << 20;
+
+type BucketPlan = Vec<Vec<(Uuid, String, Hash)>>;
+
 struct Sealing {
     writer: Option<Gen0Writer>,
     /// Per bucket: (ID, path, revision), ascending by ID.
-    plan: Vec<Vec<(Uuid, String, Hash)>>,
+    plan: BucketPlan,
     next_bucket: usize,
     /// Only the current batch is retained. A retired call loses its inflight
     /// entry, but the object stays here until a put is acknowledged.
@@ -121,6 +126,33 @@ enum Step {
     Appended,
     /// Give up.
     Fail(String),
+}
+
+/// Keep the usual layout if it fits. When combining buckets, use actual ID
+/// placement and leave room for the CBOR row fields before queuing any put.
+fn plan_folder_buckets(
+    writer: &mut Gen0Writer,
+    records: Vec<(Uuid, String, Hash, u64)>,
+) -> Option<BucketPlan> {
+    let preferred = writer.buckets();
+    writer.fit_folder_buckets()?;
+    let buckets = writer.buckets() as usize;
+    let mut plan: BucketPlan = (0..buckets).map(|_| Vec::new()).collect();
+    // Cover the chunk header and the row array before counting its members.
+    let mut folded_sizes = (writer.buckets() < preferred).then(|| vec![64u64; buckets]);
+    for (id, path, rev, doc_bytes) in records {
+        let b = writer.bucket_of(&id) as usize;
+        if let Some(sizes) = &mut folded_sizes {
+            // Either section fits this allowance: ID, revision, sizes, CBOR
+            // keys and length headers cost less than 128 bytes per record.
+            sizes[b] += doc_bytes + path.len() as u64 + 128;
+            if sizes[b] > MAX_FOLDED_CHUNK_BYTES || plan[b].len() >= super::gen0::MAX_CALL_ROWS {
+                return None;
+            }
+        }
+        plan[b].push((id, path, rev));
+    }
+    Some(plan)
 }
 
 impl Adopt {
@@ -335,18 +367,12 @@ impl<S: Store> Replica<S> {
         let digest = digest.finish().map_err(|e| format!("digest: {e:?}"))?;
         let bits = bucket_bits(records.iter().map(|r| r.3).sum());
         let mut writer = Gen0Writer::new(self.cfg.collection, bits, false, false);
-        let mut plan: Vec<Vec<(Uuid, String, Hash)>> =
-            (0..writer.buckets()).map(|_| Vec::new()).collect();
-        for (id, path, rev, _) in records {
-            let b = writer.bucket_of(&id) as usize;
-            plan[b].push((id, path, rev));
-        }
         let objects = writer
             .resources(self.sealer.as_mut(), self.host.entropy.as_mut(), resources)
             .map_err(|e| format!("seal resources: {e:?}"))?;
-        if writer.folder_ref_count() > super::ref_index::REF_INDEX_THRESHOLD {
+        let Some(plan) = plan_folder_buckets(&mut writer, records) else {
             return Ok(Phase::Failed(ADOPTION_REF_LIMIT.into()));
-        }
+        };
         let mut s = Sealing {
             writer: Some(writer),
             plan,
@@ -539,5 +565,75 @@ impl<S: Store> Replica<S> {
             return Err("base item encoding".into());
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+    use crate::crypto::TestEntropy;
+    use crate::seal::{PlainSealer, Sealer};
+    use mdbn_wire::common::{B16, B32};
+
+    #[test]
+    fn direct_folder_layout_at_the_threshold_and_at_250k_notes() {
+        let id = B16([1; 16]);
+        let mut sealer = PlainSealer::for_device(id);
+        sealer.import(&1u64.to_be_bytes()).unwrap();
+        sealer.set_epoch(1);
+        let mut entropy = TestEntropy::new(1);
+        for (n, doc_bytes, extra, original_buckets, expected) in [
+            (10_000, 3_048, 0, 64, 64),
+            (8_192, 32_768, 0, 512, 512),
+            (8_192, 32_768, 1, 1_024, 512),
+            (250_000, 3_120, 0, 2_048, 512),
+        ] {
+            let mut writer = Gen0Writer::new(id, bucket_bits(n * doc_bytes + extra), false, false);
+            assert_eq!(writer.buckets(), original_buckets);
+            writer.resources(&mut sealer, &mut entropy, vec![]).unwrap();
+            let records = (0..n)
+                .map(|i| {
+                    (
+                        B16(u128::from(i).to_be_bytes()),
+                        format!("{i}.md"),
+                        B32([0; 32]),
+                        doc_bytes + if i == 0 { extra } else { 0 },
+                    )
+                })
+                .collect();
+            let plan = plan_folder_buckets(&mut writer, records).unwrap();
+            assert_eq!(plan.len(), expected);
+            assert_eq!(plan.iter().map(Vec::len).sum::<usize>(), n as usize);
+            assert!(
+                plan.iter()
+                    .enumerate()
+                    .all(|(b, rows)| rows.iter().all(|row| writer.bucket_of(&row.0) == b as u64))
+            );
+
+            // Emit each section with an empty payload to check the actual ref
+            // count and the legacy decoder without allocating the scale corpus.
+            for b in 0..writer.buckets() {
+                writer
+                    .bucket(&mut sealer, &mut entropy, b, vec![], vec![], &[])
+                    .unwrap();
+            }
+            let (_, manifest) = writer
+                .finish(
+                    &mut sealer,
+                    &mut entropy,
+                    B32([0; 32]),
+                    crate::convert::winclusion(&Default::default()),
+                    id,
+                )
+                .unwrap();
+            assert!(manifest.ref_indices.is_empty());
+            assert_eq!(manifest.base_refs.len(), 3 * expected + 7);
+            assert!(manifest.base_refs.len() < super::super::ref_index::REF_INDEX_THRESHOLD);
+            let item = Item::from_bytes(&manifest.manifest.bytes).unwrap();
+            let direct =
+                mdbn_wire::attachment_runtime_v1::ManifestPayload::from_bytes(&item.body.0)
+                    .unwrap();
+            assert_eq!(1 << direct.bucket_bits, expected);
+        }
     }
 }

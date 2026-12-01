@@ -200,10 +200,14 @@ impl Gen0Writer {
         self.refs.len() + self.sections.iter().map(|(_, c)| c.len()).sum::<usize>()
     }
 
-    /// Exact reference count after sealing resources for a folder adoption:
-    /// one complete window per bucket, no attachment objects, then the fixed sections.
-    pub(super) fn folder_ref_count(&self) -> usize {
-        self.retained_refs() + self.buckets() as usize * self.bucketed().len() + FINISH_CHUNKS
+    /// Select the largest power-of-two layout that fits a direct folder base.
+    /// Called after sealing resources and before assigning the first record.
+    pub(super) fn fit_folder_buckets(&mut self) -> Option<()> {
+        let available = super::ref_index::REF_INDEX_THRESHOLD
+            .checked_sub(self.retained_refs() + FINISH_CHUNKS)?;
+        let max_bits = (available / self.bucketed().len()).checked_ilog2()?;
+        self.bits = self.bits.min(u64::from(max_bits));
+        Some(())
     }
 
     /// The bucket of an ID at this writer's bits.

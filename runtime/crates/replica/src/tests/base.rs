@@ -271,10 +271,10 @@ fn a_generation_zero_base_installs_on_every_replica_with_legacy_ids() {
     }
 }
 
-/// 257 MiB selects the LAB folder's 1,024 buckets. Generate a single document
-/// per read so the test never holds the corpus in memory.
+/// The natural layout exceeds the direct cap. Combining these 1 MiB notes
+/// puts multiple notes in one bucket beyond the folded chunk budget.
 #[test]
-fn large_folder_adoption_reports_the_ref_limit_before_the_first_put() {
+fn skewed_large_folder_reports_the_ref_limit_before_the_first_put() {
     struct Folder;
     impl crate::AdoptSource for Folder {
         fn records(&mut self) -> Result<crate::AdoptRecords, String> {
