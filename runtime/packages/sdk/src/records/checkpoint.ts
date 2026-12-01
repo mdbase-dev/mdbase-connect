@@ -31,40 +31,53 @@ export function unpackPatch(patch: PackedPatch): Map<string, CborValue | undefin
 function stale() {
     return mdbaseError("conflict", "The stored draft changed in another editor.");
 }
-async function withStore<T>(mode: IDBTransactionMode, work: (s: IDBObjectStore, done: (value: T) => void) => void): Promise<T> {
-    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+let database: Promise<IDBDatabase> | undefined;
+function openDatabase(): Promise<IDBDatabase> {
+    return database ??= new Promise<IDBDatabase>((resolve, reject) => {
         const request = indexedDB.open("mdbase.record-drafts.v1", 1);
-        request.onupgradeneeded = () => request.result.createObjectStore("drafts");
-        request.onsuccess = () => resolve(request.result);
-        request.onerror = () => reject(request.error);
+        request.onupgradeneeded = () => {
+            const store = request.result.createObjectStore("drafts", { keyPath: ["key", "revision"] });
+            store.createIndex("record", "key", { unique: true });
+        };
+        request.onsuccess = () => {
+            const db = request.result;
+            const invalidate = () => { database = undefined; db.close(); };
+            db.onversionchange = invalidate;
+            db.onclose = invalidate;
+            resolve(db);
+        };
+        request.onerror = () => { database = undefined; reject(request.error); };
     });
-    try {
-        return await new Promise<T>((resolve, reject) => {
-            const tx = db.transaction("drafts", mode);
-            let value: T;
-            tx.oncomplete = () => resolve(value);
-            tx.onabort = () => reject(tx.error ?? stale());
-            work(tx.objectStore("drafts"), result => { value = result; });
-        });
-    } finally {
-        db.close();
-    }
 }
 
 export const browserDraftStore: RecordCheckpointStore = {
-    read: key => withStore("readonly", (store, done) => {
-        const req = store.get(key);
-        req.onsuccess = () => done(req.result ?? null);
-    }),
-    replace: (key, expected, next) => withStore("readwrite", (store, done) => {
-        const req = store.get(key);
-        req.onsuccess = () => {
-            if ((req.result?.revision ?? null) !== expected) return store.transaction.abort();
-            if (next === null) store.delete(key);
-            else store.put(next, key);
-            done(undefined);
-        };
-    }),
+    async read(key) {
+        const db = await openDatabase();
+        return new Promise((resolve, reject) => {
+            const request = db.transaction("drafts").objectStore("drafts").index("record").get(key);
+            request.onerror = () => reject(request.error);
+            request.onsuccess = () => {
+                const row = request.result;
+                resolve(row?.revision ? { revision: row.revision, value: row.value } : null);
+            };
+        });
+    },
+    async replace(key, expected, next) {
+        const db = await openDatabase();
+        return new Promise<void>((resolve, reject) => {
+            const tx = db.transaction("drafts", "readwrite");
+            const store = tx.objectStore("drafts");
+            tx.oncomplete = () => resolve();
+            tx.onabort = () => reject(tx.error?.name === "ConstraintError" ? stale() : tx.error ?? stale());
+            // A mismatched generation leaves the unique record key occupied and the add aborts.
+            // Clearing leaves an empty marker so a stale writer cannot resurrect discarded text.
+            store.delete([key, expected ?? ""]);
+            store.add(next ? { key, ...next } : { key, revision: "" });
+            // Queue the complete CAS while the document still exists. An onsuccess read-modify-write
+            // would need a later event in a document that pagehide may already have destroyed.
+            tx.commit();
+        });
+    },
 };
 
 /** Serializes writes from one session. The storage CAS protects independent clients. */

@@ -77,6 +77,19 @@ describe("device-local record draft", () => {
         expect(c.session.getSnapshot().body).toBe("Original");
     });
 
+    it("refuses an older window's write after another window discarded the draft", async () => {
+        const f = fixture();
+        const a = await (await f.open()).records.open(f.record.id, { checkpoint: f.checkpoint });
+        a.session.setBody("Earlier draft");
+        await a.session.keepDraft();
+        const b = await (await f.open()).records.open(f.record.id, { checkpoint: f.checkpoint });
+        await b.session.reviewDraft("theirs");
+        a.session.setBody("Later typing in the older window");
+        await expect(a.session.keepDraft()).rejects.toThrow();
+        const c = await (await f.open()).records.open(f.record.id, { checkpoint: f.checkpoint });
+        expect(c.session.getSnapshot()).toMatchObject({ body: "Original", checkpoint: { stored: false, needsReview: false } });
+    });
+
     it("retains the original identity and text if the runtime Worker dies before it captures submit", async () => {
         const f = fixture();
         const inner = f.replica.connector();
