@@ -242,6 +242,10 @@ outside it:
   notes and writes each one once, after which it is an ordinary note session;
 - `Brand.tsx` and the dialog/menu components are reusable presentation.
 
+The Types list stays readable with collection read access. Editors whose grant
+lacks the declared `definitions.manage` capability can request an access update
+from that list. Viewers keep the read-only view.
+
 Heavy editor and type workspaces are lazy-loaded. The metadata-icon glyph CSS
 is owned by `PhosphorIcon`, whose only consumer is the lazy Types workspace;
 the writing/loading shell uses SVG icons and does not load the icon-picker font

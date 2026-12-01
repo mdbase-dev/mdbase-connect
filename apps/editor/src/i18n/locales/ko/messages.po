@@ -1255,10 +1255,6 @@ msgctxt "settings view"
 msgid "Back to collection"
 msgstr "컬렉션으로 돌아가기"
 
-#: src/WorkspaceChrome.tsx
-msgid "Back to collections"
-msgstr "컬렉션 목록으로 돌아가기"
-
 #: src/TypeBrowser.tsx
 msgid "Back to editing"
 msgstr "편집으로 돌아가기"
@@ -4020,10 +4016,6 @@ msgstr "노트"
 msgid "Notes and files"
 msgstr "노트 및 파일"
 
-#: src/WorkspaceChrome.tsx
-msgid "Notes are ready. Allow type-definition access only if you want to inspect or manage collection types."
-msgstr "노트가 준비되었습니다. 컬렉션 유형을 확인하거나 관리하려는 경우에만 유형 정의 접근을 허용하세요."
-
 #: src/TypeBrowser.tsx
 msgid "Notes belong to this type when every configured condition group below matches."
 msgstr "아래에서 설정한 모든 조건 그룹이 일치하는 노트는 이 유형에 속합니다."
@@ -6511,14 +6503,6 @@ msgstr "다시 시도"
 msgid "Type · {0}"
 msgstr "유형 · {0}"
 
-#: src/WorkspaceChrome.tsx
-msgid "Type access"
-msgstr "유형 접근"
-
-#: src/WorkspaceChrome.tsx
-msgid "Type access needed"
-msgstr "유형 접근 필요"
-
 #: src/type-schema.ts
 msgid "Type definitions must declare kind: mdbase.type."
 msgstr "유형 정의는 kind: mdbase.type을 선언해야 합니다."
@@ -6697,7 +6681,7 @@ msgstr "버전 없음"
 
 #: src/ConnectionScreens.tsx
 #: src/NoteHistoryPanel.tsx
-#: src/WorkspaceChrome.tsx
+#: src/TypeBrowser.tsx
 msgid "Update access"
 msgstr "접근 권한 업데이트"
 

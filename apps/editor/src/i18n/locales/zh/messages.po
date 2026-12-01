@@ -1255,10 +1255,6 @@ msgctxt "settings view"
 msgid "Back to collection"
 msgstr "返回集合"
 
-#: src/WorkspaceChrome.tsx
-msgid "Back to collections"
-msgstr "返回集合列表"
-
 #: src/TypeBrowser.tsx
 msgid "Back to editing"
 msgstr "返回编辑"
@@ -4020,10 +4016,6 @@ msgstr "笔记"
 msgid "Notes and files"
 msgstr "笔记和文件"
 
-#: src/WorkspaceChrome.tsx
-msgid "Notes are ready. Allow type-definition access only if you want to inspect or manage collection types."
-msgstr "笔记已就绪。只有在你想查看或管理集合类型时，才需允许访问类型定义。"
-
 #: src/TypeBrowser.tsx
 msgid "Notes belong to this type when every configured condition group below matches."
 msgstr "当下方配置的所有条件组都匹配时，笔记属于此类型。"
@@ -6511,14 +6503,6 @@ msgstr "重试"
 msgid "Type · {0}"
 msgstr "类型 · {0}"
 
-#: src/WorkspaceChrome.tsx
-msgid "Type access"
-msgstr "类型访问权限"
-
-#: src/WorkspaceChrome.tsx
-msgid "Type access needed"
-msgstr "需要类型访问权限"
-
 #: src/type-schema.ts
 msgid "Type definitions must declare kind: mdbase.type."
 msgstr "类型定义必须声明 kind: mdbase.type。"
@@ -6697,7 +6681,7 @@ msgstr "无版本"
 
 #: src/ConnectionScreens.tsx
 #: src/NoteHistoryPanel.tsx
-#: src/WorkspaceChrome.tsx
+#: src/TypeBrowser.tsx
 msgid "Update access"
 msgstr "更新访问权限"
 
