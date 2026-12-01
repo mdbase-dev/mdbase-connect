@@ -558,7 +558,7 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
             }
           });
         });
-        if (!mutationScope.current.isCurrent(token)) return;
+        if (!mutationScope.current.owns(token)) return;
         session.record.markDeleted();
         noteSessions.current.delete(path);
         removal?.commit();
@@ -568,7 +568,7 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
         return deletedDocument;
       } catch (error) {
         if (pendingRecovery) setRecoveryAction((current) => current === pendingRecovery ? undefined : current);
-        if (!mutationScope.current.isCurrent(token)) return;
+        if (!mutationScope.current.owns(token)) return;
         session.deleted = false;
         removal?.rollback();
         session.error = gatewayError(error);

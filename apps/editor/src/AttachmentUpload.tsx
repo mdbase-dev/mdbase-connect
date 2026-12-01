@@ -97,7 +97,10 @@ export function useAttachmentUpload(input: {
   const [insertion, setInsertion] = useState<AttachmentInsertion>();
 
   function attach(files: readonly File[]): Promise<void> {
-    if (input.scope.isFrozen) return Promise.resolve();
+    if (input.scope.isFrozen) {
+      input.setNotice(new FrozenCollectionError().message);
+      return Promise.resolve();
+    }
     const token = input.scope.token();
     return input.scope.register(token, performAttach(files, token));
   }
@@ -162,7 +165,10 @@ export function useAttachmentUpload(input: {
     const markProgress = trackMdbaseMarkProgress();
     try {
       for (const [index, source] of files.entries()) {
-        if (!input.scope.isCurrent(token)) break;
+        if (!input.scope.isCurrent(token)) {
+          failures.push(new FrozenCollectionError().message);
+          break;
+        }
         setUpload({ name: source.name, mode: "collection" });
         try {
           const uploaded = await uploadToFolder(source, targetFolder, token, occupiedPaths, {
@@ -172,11 +178,11 @@ export function useAttachmentUpload(input: {
               if (progress.totalBytes > 0) reportProgressFraction(markProgress.update, index, files.length, progress);
             }
           });
-          if (!input.scope.isCurrent(token)) break;
+          if (!input.scope.owns(token)) return;
           uploadedFiles.push(uploaded);
           markProgress.update((index + 1) / files.length);
         } catch (error) {
-          if (!input.scope.isCurrent(token)) break;
+          if (!input.scope.owns(token)) return;
           failures.push(attachmentUploadFailure(source.name, error).message);
           markProgress.update((index + 1) / files.length);
         }
@@ -184,7 +190,6 @@ export function useAttachmentUpload(input: {
       // A transition can freeze input while draining the accepted upload. Keep
       // its notice and progress tied to the collection that still owns it.
       if (!input.scope.owns(token)) return;
-      if (input.scope.isFrozen) failures.push(new StaleCollectionOperationError().message);
       const failed = failures.join(" ");
       if (uploadedFiles.length === 0) {
         input.setNotice(failed);
@@ -215,7 +220,10 @@ export function useAttachmentUpload(input: {
     reportProgress: (fraction: number) => void
   ) {
     for (const [index, source] of files.entries()) {
-      if (!input.scope.isCurrent(token)) return;
+      if (!input.scope.isCurrent(token)) {
+        failures.push(new FrozenCollectionError().message);
+        break;
+      }
       setUpload({ name: source.name, mode: "note" });
       try {
         const uploaded = await uploadToCollection(source, session, token, occupiedPaths, {
@@ -225,24 +233,25 @@ export function useAttachmentUpload(input: {
             if (progress.totalBytes > 0) reportProgressFraction(reportProgress, index, files.length, progress);
           }
         });
-        if (!input.scope.isCurrent(token)) return;
+        if (!input.scope.owns(token)) return;
         references.push(attachmentReference(uploaded, session.document.path));
         reportProgress((index + 1) / files.length);
       } catch (error) {
-        if (!input.scope.isCurrent(token)) return;
+        if (!input.scope.owns(token)) return;
         // One rejected file must not drop the rest of the selection.
         failures.push(attachmentUploadFailure(source.name, error).message);
         reportProgress((index + 1) / files.length);
       }
     }
 
+    if (!input.scope.owns(token)) return;
     setUpload(undefined);
     const failed = failures.join(" ");
     if (references.length === 0) {
       input.setNotice(failed);
       return;
     }
-    if (input.activeSession() !== session || session.deleted) {
+    if (input.scope.isFrozen || input.activeSession() !== session || session.deleted) {
       const changed = plural(references.length, { one: `The file was uploaded, but the note changed before its link could be inserted.`, other: `The files were uploaded, but the note changed before its link could be inserted.` });
       input.setNotice(failed ? `${changed} ${failed}` : changed, failed ? "error" : "success");
       return;
@@ -272,7 +281,7 @@ export function useAttachmentUpload(input: {
             }
           }
         });
-        if (input.activeSession() !== session || session.deleted) {
+        if (input.scope.isFrozen || input.activeSession() !== session || session.deleted) {
           throw new Error(t`The file was uploaded, but the note changed before its link could be inserted.`);
         }
         return { reference: attachmentReference(file, session.document.path) };
@@ -317,7 +326,7 @@ export function useAttachmentUpload(input: {
     try {
       // The gateway/SDK remains the authority for file permissions, sizes and media types.
       const uploaded = await input.gateway.uploadFile(path, source, options);
-      if (!input.scope.isCurrent(token)) throw new StaleCollectionOperationError();
+      if (!input.scope.owns(token)) throw new StaleCollectionOperationError();
       input.inventory.upsert(uploaded);
       return uploaded;
     } finally {

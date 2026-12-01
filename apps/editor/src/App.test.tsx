@@ -1172,6 +1172,57 @@ describe("mdbase editor", () => {
     expect((await gateway.list()).notes.some((note) => note.path === "Notes/the-shape-of-useful-tools.md")).toBe(false);
   });
 
+  it.each(["upload", "delete"] as const)("settles a native %s when the collection chooser drains and stays here", async action => {
+    const path = "notes/plan.md";
+    const { mdbase, connection } = await readyFixture({}, replica => {
+      replica.seed({ path, frontmatter: { title: "Plan" }, body: "# Plan\n\nOn the page\n" });
+    });
+    const gateway = new NativeEditorGateway(mdbase, connection);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let leave!: () => boolean | Promise<boolean>;
+    const user = userEvent.setup();
+    const view = render(<App gateway={gateway} collectionSwitcher={beforeLeave => {
+      leave = () => beforeLeave("choose_another");
+      return null;
+    }} />);
+    try {
+      await screen.findByRole("textbox", { name: "Note body" }, { timeout: 10_000 });
+      if (action === "upload") {
+        const send = gateway.uploadFile.bind(gateway);
+        const upload = vi.spyOn(gateway, "uploadFile").mockImplementation(async (...args) => { await gate; return send(...args); });
+        fireEvent.drop(screen.getByRole("listbox", { name: "Collection notes and files" }), {
+          dataTransfer: { types: ["Files"], files: [new File(["text"], "paper.txt")] }
+        });
+        await waitFor(() => expect(upload).toHaveBeenCalledTimes(1));
+      } else {
+        const remove = gateway.delete.bind(gateway);
+        const deleting = vi.spyOn(gateway, "delete").mockImplementation(async (...args) => { await gate; return remove(...args); });
+        await user.click(screen.getByLabelText("More note actions"));
+        await user.click(screen.getByRole("menuitem", { name: "Delete" }));
+        await waitFor(() => expect(deleting).toHaveBeenCalledTimes(1));
+      }
+      await act(async () => {
+        const drained = leave();
+        release();
+        expect(await drained).toBe(true);
+      });
+      if (action === "upload") {
+        expect(await screen.findByText("Uploaded “paper.txt”.")).toBeVisible();
+        await user.click(screen.getByRole("button", { name: "New menu" }));
+        expect(screen.getByRole("menuitem", { name: "Upload files…" })).toBeEnabled();
+      } else {
+        expect(await screen.findByRole("button", { name: "Undo" })).toBeVisible();
+        expect(screen.queryByText(/Deleting .*…/)).toBeNull();
+      }
+    } finally {
+      release();
+      view.unmount();
+      gateway.dispose();
+      closeNativeFixtures();
+    }
+  });
+
   it("restores a deleted note without reloading the collection", async () => {
     const gateway = new CountingGateway();
     const user = userEvent.setup();

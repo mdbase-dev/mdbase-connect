@@ -248,6 +248,9 @@ are not automatically replaced or retried. Pending source is a loading state,
 not a YAML validation error. An application error boundary
 contains unexpected render failures and offers recovery.
 
+Accepted uploads and deletes publish their completion while the collection still owns
+their scope token, including while the chooser drains. A freeze blocks the next write.
+
 Portal `ConnectApp.tsx` owns account navigation and control-plane actions.
 Its management client sends browser credentials only to its own Connect
 origin. This account session is not accepted by collection operation routes
