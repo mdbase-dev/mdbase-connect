@@ -16,7 +16,7 @@ import { registrationRefusal, registrationRefusalMessage } from "./application/r
 import { ACCOUNT_COLLECTION_QUOTA_MESSAGE } from "./collection-quota-copy.generated.js";
 import { isCollectionUnavailableReason, type CollectionUnavailableReason } from "./collection-availability.js";
 import { fieldOf } from "./plain.js";
-import { DEFAULT_UPDATE_URL, MAX_SERVER_RETRY_MS, MIN_SERVER_RETRY_MS, sanitizeAppServerProblem, trustedUpdateUrl } from "./app-host/cp-problem.js";
+import { DEFAULT_UPDATE_URL, MAX_SERVER_RETRY_MS, MIN_SERVER_RETRY_MS, type AppServerProblem, sanitizeAppServerProblem, trustedUpdateUrl } from "./app-host/cp-problem.js";
 
 export type MdbaseErrorAction =
   | "retry" | "wait" | "reload" | "sign_in" | "approve" | "choose_collection" | "set_up"
@@ -109,6 +109,10 @@ export const PROBLEM_CODES = [
   "invalid_recovery_key", "unlock_strict", "unlock_unavailable", "unlock_failed", "private_device_limit", "private_device_not_allowed",
 ] as const;
 export type ProblemCode = typeof PROBLEM_CODES[number];
+
+const COLLECTION_PLANS: Readonly<Record<string, string>> = {
+  beta_v1: "Beta", open_beta_v1: "Open Beta", free_v1: "Free", plus_v1: "Plus", trial_v1: "Trial",
+};
 
 const GENERIC: Entry = ["Something went wrong", "An unexpected problem occurred. Reload the app, and contact support if it keeps happening.", "reload", "error"];
 const BUSY: Entry = ["Another step hasn't finished", "The app couldn't finish this step yet. Try again, or reload if it keeps happening.", "retry", "warning", true];
@@ -414,7 +418,7 @@ export function problemCodeOf(code: string): ProblemCode | null {
   return null;
 }
 
-interface Found { codes: string[]; retryAfterMs: number | null; updateUrl: string | null; refusal?: ReturnType<typeof registrationRefusal>; hasServer?: boolean }
+interface Found { quota?: AppServerProblem["details"]; codes: string[]; retryAfterMs: number | null; updateUrl: string | null; refusal?: ReturnType<typeof registrationRefusal>; hasServer?: boolean }
 
 function availabilityReason(o: Record<string, unknown>): CollectionUnavailableReason | null {
   const availability = fieldOf(o.details, "availability");
@@ -435,7 +439,7 @@ function problemOf(input: unknown, cpOrigin: string | null): Found | null {
     // Server detail counts only if it re-validates as a sanitized SDK problem.
     const detail = obj(o.problemDetail), server = sanitizeAppServerProblem(o.server ?? detail?.server, cpOrigin);
     const serverCodes = [server?.reason ?? null, server?.code ?? null].filter((c): c is string => c !== null);
-    const extra = {retryAfterMs: server?.retryAfterMs ?? retry(o.retryAfterMs), updateUrl: trustedUpdateUrl(server?.updateUrl, cpOrigin), hasServer: o.server != null || detail?.server != null};
+    const extra = {quota: server?.details, retryAfterMs: server?.retryAfterMs ?? retry(o.retryAfterMs), updateUrl: trustedUpdateUrl(server?.updateUrl, cpOrigin), hasServer: o.server != null || detail?.server != null};
     // Snapshot or facet: { problem: string | {code}, readiness?, assessment?, status? }.
     if ("problem" in o || "readiness" in o || "assessment" in o) {
       const own = str(o.problem) ?? str(obj(o.problem)?.code);
@@ -490,7 +494,10 @@ export function describeError(input: unknown, options: DescribeErrorOptions = {}
   try { const messages = options.messages; translated = messages && Object.hasOwn(messages, key) ? obj(messages[key]) as MdbaseProblemMessages : undefined; } catch { translated = undefined; }
   const text = (v: unknown, fallback: string) => typeof v === "string" && v.trim() ? v : fallback;
   const accountLabel = typeof options.recoveryAccountLabel === "string" && options.recoveryAccountLabel.trim().length > 0 && options.recoveryAccountLabel.length <= 320 && !Array.from(options.recoveryAccountLabel).some(c => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127) ? options.recoveryAccountLabel : null;
-  const accountMessage = key === "recovery_account_mismatch" && accountLabel ? `This collection belongs to ${accountLabel}. Sign in as ${accountLabel} to continue.` : message;
+  const quota = key === "account_collection_quota_exceeded" ? found.quota : undefined;
+  const plan = quota?.plan && Object.hasOwn(COLLECTION_PLANS, quota.plan) ? COLLECTION_PLANS[quota.plan] : null;
+  const quotaMessage = quota ? `You are using ${quota.used} synced ${quota.used === 1 ? "collection" : "collections"}. The limit for ${plan ? "the " + plan + " plan" : "your account"} is ${quota.limit}. Open an existing collection or delete one you own if Delete is available.` : message;
+  const accountMessage = key === "recovery_account_mismatch" && accountLabel ? `This collection belongs to ${accountLabel}. Sign in as ${accountLabel} to continue.` : quotaMessage;
   const actionLabel = key === "recovery_account_mismatch" && accountLabel ? `Sign in as ${accountLabel}` : label ?? LABELS[action];
   return Object.freeze({
     key, title: text(translated?.title, title), message: text(translated?.message, accountMessage), action,

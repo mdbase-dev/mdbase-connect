@@ -3071,6 +3071,7 @@ AppSaveState@app-host/status.ts
 
 AppServerProblem@app-host/cp-problem.ts
   readonly code: string | null
+  readonly details?: Readonly<{ limit: number; used: number; plan: string | null; }> | undefined
   readonly reason: string | null
   readonly retryAfterMs: number | null
   readonly status: number
