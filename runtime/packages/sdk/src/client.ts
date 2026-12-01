@@ -87,6 +87,7 @@ import {
   holdResolution,
   include as includeCodec,
   Include,
+  MutationSource,
   Op,
   queryResult,
   queryUpdate,
@@ -232,6 +233,7 @@ const BASES_DISCOVERY_UNREADABLE = "bases-discovery-unreadable-v1";
 const BASES_ROW_PROPERTIES = "bases-row-properties-v1";
 const CONTRACT_QUERY_ORDER = "contract-query-order-v1";
 const CONTRACT_QUERY_ORDER_MTIME = "contract-query-order-mtime-v1";
+const SUBMIT_EXTERNAL_SOURCE = "submit-external-source-v1";
 
 function params(entries: [number, CborValue | undefined][]): Map<number, CborValue> {
   const m = new Map<number, CborValue>();
@@ -344,6 +346,17 @@ export interface WriteOptions {
    * rejected for validity. Older replicas ignore it and refuse at `error`.
    */
   validation?: ValidationLevel;
+  /**
+   * Mutation source (`intent.md` §1); default `"api"`.
+   *
+   * Pass `"external"` only when mirroring observed on-disk files from a local
+   * host session (`document`, `file_put`, `file_delete`, `file_move` ops only):
+   * lifecycle (`on_create`/`on_update`) and single-record validation do not run,
+   * preserving exact on-disk bytes and fields (`dateCreated`, `id`, etc.).
+   * Refused on granted sessions (`forbidden`) and on replicas that do not
+   * advertise `submit-external-source-v1` (`upgrade_required`).
+   */
+  source?: MutationSource;
   signal?: AbortSignal;
 }
 
@@ -739,7 +752,7 @@ export class MdbaseClient {
       versions: API_VERSIONS,
       clientName: opts.app.name,
       clientVersion: opts.app.version,
-      features: [...new Set([...(opts.features ?? []), "declared-collection-setup-v1", "file-stream-failure-v1", VALIDATE_PAGE, BASES_DISCOVERY_UNREADABLE, BASES_ROW_PROPERTIES, CONTRACT_QUERY_ORDER, CONTRACT_QUERY_ORDER_MTIME])],
+      features: [...new Set([...(opts.features ?? []), "declared-collection-setup-v1", "file-stream-failure-v1", VALIDATE_PAGE, BASES_DISCOVERY_UNREADABLE, BASES_ROW_PROPERTIES, CONTRACT_QUERY_ORDER, CONTRACT_QUERY_ORDER_MTIME, SUBMIT_EXTERNAL_SOURCE])],
       ...(tz ? { timezone: tz } : {}),
     };
   }
@@ -1952,6 +1965,12 @@ export class MdbaseClient {
   /** Submit operations as one mutation: they apply together or not at all. */
   async submit(ops: Op[], o: WriteOptions = {}): Promise<Write> {
     if (this.hello.version.minor >= 3 && this.hello.grant.role === "viewer") throw new WriteRefusal(mdbaseError("forbidden", "You have view access, so changes can't be saved.", "read_only"));
+    if (o.source === "external" && !this.hello.features.includes(SUBMIT_EXTERNAL_SOURCE)) {
+      if (this.hello.grant.grant !== undefined) {
+        throw new WriteRefusal(mdbaseError("forbidden", "External-source submits require a local host session.", "external_source_forbidden"));
+      }
+      throw new WriteRefusal(mdbaseError("upgrade_required", "This collection's replica does not support external-source submits.", "external_source_unsupported"));
+    }
     if (o.intent !== undefined && o.mutationId === undefined) o = { ...o, mutationId: (await intentIds(this.collectionId, o.intent))[0] };
     const mutationId = o.mutationId ?? uuidv7();
     const p: SubmitParams = { ops, mutationId };
@@ -1961,6 +1980,7 @@ export class MdbaseClient {
     if (o.include) p.include = o.include;
     if (o.wait) p.wait = o.wait;
     if (o.validation) p.validation = o.validation;
+    if (o.source) p.source = o.source;
     // The ledger holds the intent before the replica can capture it.
     if (!o.dryRun) {
       this.startLedger();

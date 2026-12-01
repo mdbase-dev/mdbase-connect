@@ -610,7 +610,10 @@ export class MemoryReplica {
         x === "presence" || x === "fence"
         || (this.opts.features !== undefined
           ? this.opts.features.includes(x)
-          : x === "contract-query-order-v1" || x === "contract-query-order-mtime-v1" || x === "bases-row-properties-v1"),
+          : x === "contract-query-order-v1"
+            || x === "contract-query-order-mtime-v1"
+            || x === "bases-row-properties-v1"
+            || (x === "submit-external-source-v1" && !this.opts.grant)),
       ),
     };
     return w.clientFrame.enc({ kind: "response", id: f.id, result: w.helloResult.enc(result) });
@@ -1419,6 +1422,9 @@ export class MemoryReplica {
       this.failWrite = null;
       throw new MdbaseError(failure);
     }
+    if (p.source === "external" && this.opts.grant) {
+      throw mdbaseError("forbidden", "only a local host session may submit external mutations", "external_source_forbidden");
+    }
     const groups = p.allowPartial ? p.ops.map((op) => [op]) : [p.ops];
     const ids = p.allowPartial ? (p.mutationIds ?? []) : [p.mutationId ?? uuidv7()];
     const out: w.Receipt[] = [];
@@ -1431,6 +1437,13 @@ export class MemoryReplica {
       }
       let r: w.Receipt;
       try {
+        if (p.source === "external") {
+          for (const op of groups[i]!) {
+            if (op.kind !== "document" && op.kind !== "file_put" && op.kind !== "file_delete" && op.kind !== "file_move") {
+              throw mdbaseError("invalid_request", `\`${op.kind}\` cannot have source external`, "external_op");
+            }
+          }
+        }
         if (p.dryRun) {
           // Validate without changing anything: apply to a scratch copy.
           const saved = {

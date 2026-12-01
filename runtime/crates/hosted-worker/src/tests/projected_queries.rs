@@ -198,6 +198,7 @@ fn hosted_log_cache_omits_contract_query_order_mtime_and_refuses_oversized_order
             include: None,
             wait: None,
             validation: None,
+            source: None,
         }
         .to_cbor(),
     );
@@ -245,6 +246,7 @@ fn hosted_log_cache_omits_contract_query_order_mtime_and_refuses_oversized_order
             include: None,
             wait: None,
             validation: None,
+            source: None,
         }
         .to_cbor(),
     );

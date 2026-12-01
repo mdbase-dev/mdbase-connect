@@ -3,7 +3,7 @@
 use crate::cbor::Cbor;
 use crate::common::{B16, Bytes, DataMap, Hash, Sem, Uuid, Value, Version};
 use crate::entry::{Conflict, Status};
-use crate::intent::{ConflictMode, Level, MediaClass, Op};
+use crate::intent::{ConflictMode, Level, MediaClass, Op, Source};
 use crate::policy::Role;
 use crate::schema::{Ann, SchemaError, Wire, type_err};
 use crate::snapshot::TextOrBlob;
@@ -863,6 +863,11 @@ wire_struct! {
         /// Validation level for this write's single-record checks; absent means
         /// the collection's `settings.validation` (spec 04).
         9 opt validation: Level,
+        /// Mutation source (`api` default, or `external` for host-mirrored on-disk
+        /// files). Only a non-hosted `Host` session may send `external`, and only
+        /// for external-allowed ops (`intent.md` §1). Clients must check the
+        /// `submit-external-source-v1` hello feature before sending `external`.
+        10 opt source: Source,
     }
 }
 

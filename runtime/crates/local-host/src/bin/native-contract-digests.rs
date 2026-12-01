@@ -299,6 +299,7 @@ fn produce(
                 include: None,
                 wait: None,
                 validation: None,
+                source: None,
             },
         )
         .map_err(|e| format!("native resource batch refused: {}", e.problem().code))?;

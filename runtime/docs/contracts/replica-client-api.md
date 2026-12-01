@@ -103,7 +103,9 @@ page sizes up to 1000, §4.1.1), `contract-query-order-mtime-v1` (indexed
 `file.mtime` ordering and `has(file.mtime)` / `!has(file.mtime)` index
 qualification in `query_contract_v1`, plus `file.mtime` exposure in queries,
 §3.1, §4.1.1; granted only by replicas whose store maintains the query index,
-not the hosted replica's `LogCache`) and `attachment-v1` (bare codec support), plus qualified `attachment-v1.read` and
+not the hosted replica's `LogCache`), `submit-external-source-v1` (`submit`
+key 10 `source = external` for mirroring observed on-disk files without running
+`api` lifecycle, §5; granted only to non-hosted `Host` sessions) and `attachment-v1` (bare codec support), plus qualified `attachment-v1.read` and
 `attachment-v1.materialize` directions when that replica admits them.
 `attachment-v1.write` is not granted by this producer. Directions are not implied
 by the bare codec marker. This source list is not a qualification of a deployed
@@ -799,6 +801,7 @@ submit-params = {
   ? 7: include,          ; what to return in the optimistic record views
   ? 8: &( pending: 0, confirmed: 1, published: 2 ),   ; wait: return now (default), after confirmation, or after local file publication
   ? 9: level,            ; validation: single-record check level for this write (default: the collection's settings.validation)
+  ? 10: source,          ; source: api (default) or external (host-mirrored disk files; requires submit-external-source-v1)
 }
 submit-result = [+ receipt]     ; one per mutation (several when allow_partial)
 ```
@@ -807,9 +810,19 @@ submit-result = [+ receipt]     ; one per mutation (several when allow_partial)
    (`policy.md` §5), then captures the mutation (`intent.md` §1):
    - the mutation ID, if the client sent none;
    - `origin`, the clock with the session or request time zone, and the seed;
-   - `on_behalf`, the session's grant.
+   - `on_behalf`, the session's grant;
+   - `source`, `api` by default, or `external` when key 10 requests `external` on a
+     non-hosted `Host` session. Granted (`on_behalf`), local web, and hosted sessions
+     are refused with `forbidden` / `external_source_forbidden` (policy V6 voids
+     `external` entries carrying `on_behalf`). Only external-allowed ops
+     (`document`, `file_put`, `file_delete`, `file_move`) are valid with
+     `source = external`; API-only ops such as `create` or `update` are rejected
+     with `invalid_request` / `external_op`. Replicas that support key 10 advertise
+     the `submit-external-source-v1` `hello` feature on eligible sessions; clients
+     fail closed (`upgrade_required` / `external_source_unsupported`) rather than
+     falling back to `api` when it is absent.
 
-   Clients never set those fields.
+   Clients never set `origin`, `clock`, `seed`, or `on_behalf`.
 2. **Optimistic plan.** The replica plans the mutation at its local view, applying the
    submit-time checks (`intent.md` §6) at the write's `validation` level, or else the
    collection's `settings.validation`. Only `error` rejects a single-record issue.
