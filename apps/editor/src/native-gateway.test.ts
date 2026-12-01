@@ -788,6 +788,7 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
   it("uploads through the original file grant and returns only confirmed original-file readback", async () => {
     const f = await fixture({ fileFolders: ["attachments"] });
     const upload = vi.spyOn(f.client.files, "upload");
+    const settlement = vi.spyOn(f.client.files, "settle");
     const progress = vi.fn();
     const transferId = crypto.randomUUID();
     // A view must upload only its bytes, not the surrounding backing buffer.
@@ -795,6 +796,7 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
     const file = await f.gateway.uploadFile("attachments/hi.txt", source, { transferId, onProgress: progress });
     expect(upload).toHaveBeenCalledTimes(1);
     expect(upload).toHaveBeenCalledWith("attachments/hi.txt", source, expect.objectContaining({ transferId, signal: undefined }));
+    expect(settlement).toHaveBeenCalledExactlyOnceWith(await upload.mock.results[0]!.value, { signal: undefined });
     expect(file).toMatchObject({ path: "attachments/hi.txt", size: 2 });
     expect(await (await f.gateway.readFile(file)).text()).toBe("hi");
     expect(progress).toHaveBeenCalledWith(expect.objectContaining({ phase: "uploading", transferredBytes: 2, totalBytes: 2 }));
@@ -882,6 +884,29 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
       const write = await upload.mock.results[0]!.value;
       expect(await f.client.files.get(write.fileId)).toMatchObject({ path: "attachments/stalled.txt" });
       expect(upload).toHaveBeenCalledTimes(1);
+    } finally { release(); vi.useRealTimers(); }
+  });
+
+  it("reports the original mutation when file readback exceeds the SDK settlement deadline", async () => {
+    const f = await fixture();
+    const upload = vi.spyOn(f.client.files, "upload");
+    const get = f.client.files.get.bind(f.client.files);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const readback = vi.spyOn(f.client.files, "get").mockImplementationOnce(async (...args) => {
+      await gate;
+      return get(...args);
+    });
+    vi.useFakeTimers();
+    try {
+      const outcome = vi.fn();
+      void f.gateway.uploadFile("attachments/slow-readback.txt", new Uint8Array([1])).then(outcome, outcome);
+      await vi.waitFor(() => expect(readback).toHaveBeenCalledOnce());
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(outcome).toHaveBeenCalledWith(expect.objectContaining({
+        code: "outcome_unknown", mutationId: upload.mock.calls[0]![2]!.mutationId
+      }));
+      expect(upload).toHaveBeenCalledOnce();
     } finally { release(); vi.useRealTimers(); }
   });
 

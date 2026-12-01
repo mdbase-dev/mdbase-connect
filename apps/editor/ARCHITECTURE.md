@@ -102,9 +102,10 @@ fails. File size/type authorization stays in the collection gateway/SDK.
 
 The notes-list picker and file drop upload directly into the selected folder,
 or into `Attachments/` from All notes. They reconcile the file inventory without
-editing a note. The native gateway bounds the wait across submission, receipt
-and file readback. If that wait expires, Editor reports an unconfirmed outcome
-while the SDK retains custody of the original transfer and mutation identity.
+editing a note. Once the transfer returns, the gateway asks the original
+connection’s `files.settle` to verify the receipt, publication and file readback
+within the SDK deadline. It checks that the collection is still current before
+and after settlement.
 
 ## Note editing
 
