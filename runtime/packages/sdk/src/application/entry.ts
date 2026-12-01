@@ -767,7 +767,7 @@ export class MdbaseEntry {
         return awaitFileAccess({granted,native:()=>runtime.getNativeSnapshot(),
           start:()=>runtime.queue(()=>runtime.requestFileAccess(portal,id,missing,options.reason,{signal}),signal),
           poll:requestId=>runtime.queue(()=>runtime.pollFileAccess(requestId,{signal}),signal)},portal,signal);
-      }).catch(error=>{
+      },{operation:"consent",appVersion:this.declaration.version}).catch(error=>{
         if(lifetime.aborted)return Object.freeze({status:"cancelled" as const});
         throw error;
       });

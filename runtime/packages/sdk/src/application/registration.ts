@@ -1,3 +1,4 @@
+import { emitRequestObservation, observationStart } from "./request-observation.js";
 import {isNativeLoopbackOrigin} from "@mdbase-dev/connect-protocol/manifest";
 import {
     APPLICATION_MANIFEST_MAX_BYTES,
@@ -5,7 +6,7 @@ import {
 } from "@mdbase-dev/connect-protocol/manifest";
 import { selectAppEnvironment } from "../app-host/app-environment.js";
 import type { CborValue } from "../cbor.js";
-import { MdbaseError, mdbaseError } from "../errors.js";
+import { isMdbaseError, MdbaseError, mdbaseError } from "../errors.js";
 import {
     applicationDeclaration,
     plainApplicationManifest,
@@ -215,6 +216,7 @@ export async function resolveApplicationRegistration(
         typeof fetcher !== "function"
     )
         throw binding();
+    const started = observationStart();
     const control = new AbortController(),
         abort = () => control.abort(),
         timer = setTimeout(abort, 15000);
@@ -439,6 +441,9 @@ export async function resolveApplicationRegistration(
             }
         }
         throw unknown();
+    } catch (error) {
+        if (isMdbaseError(error, "outcome_unknown")) emitRequestObservation(started, {operation:"setup", appVersion:declaration.version});
+        throw error;
     } finally {
         clearTimeout(timer);
         signal.removeEventListener("abort", abort);

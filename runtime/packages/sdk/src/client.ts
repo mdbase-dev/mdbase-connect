@@ -1,4 +1,5 @@
-import { DEADLINE_MS, requestIdentity, requestTimeoutMs, withRequestDeadline } from "./request-deadline.js";
+import { observationStart, emitRequestObservation, isUncertain } from "./application/request-observation.js";
+import { DEADLINE_MS, requestClass, requestIdentity, requestTimeoutMs, withRequestDeadline } from "./request-deadline.js";
 import { performanceMark } from "./performance-mark.js";
 
 /**
@@ -622,6 +623,8 @@ export class MdbaseClient {
   };
   /** Files: handles, uploads, downloads (§10). */
   readonly files: FilesApi;
+  /** @internal Application build version supplied by the caller. */
+  get appVersion(): string { return this.opts.app.version; }
   /** Presence on records (§11). */
   readonly presence: PresenceApi;
   private readonly writeLedger: WriteLedger;
@@ -697,7 +700,7 @@ export class MdbaseClient {
    * This is initial hello only: no application request or unknown write is replayed.
    */
   static async connect(opts: ClientOptions): Promise<MdbaseClient> {
-    return withRequestDeadline(DEADLINE_MS.connect, opts.signal, signal => MdbaseClient.open({ ...opts, signal }));
+    return withRequestDeadline(DEADLINE_MS.connect, opts.signal, signal => MdbaseClient.open({ ...opts, signal }), {operation: "connect", appVersion: opts.app.version});
   }
 
   private static async open(opts: ClientOptions): Promise<MdbaseClient> {
@@ -810,7 +813,7 @@ export class MdbaseClient {
   /** @internal Wait for the next-relay consistency floor (other connectors never wait). */
   async readFence(signal?: AbortSignal): Promise<void> {
     if (!this.fenceReads) return;
-    return withRequestDeadline(DEADLINE_MS.read, signal, bounded => this.waitForReadFence(bounded));
+    return withRequestDeadline(DEADLINE_MS.read, signal, bounded => this.waitForReadFence(bounded), {operation: "read", appVersion: this.appVersion});
   }
 
   private async waitForReadFence(signal: AbortSignal): Promise<void> {
@@ -871,7 +874,7 @@ export class MdbaseClient {
   /** @internal Wait until a session is open (or the client closes); `o.signal` cancels the wait. */
   async ready(o: ReadOptions = {}): Promise<Session> {
     if (this.session && !this.session.closed && !o.signal?.aborted) return this.session;
-    return withRequestDeadline(DEADLINE_MS.connect, o.signal, signal => this.waitForSession(signal));
+    return withRequestDeadline(DEADLINE_MS.connect, o.signal, signal => this.waitForSession(signal), {operation: "connect", appVersion: this.appVersion});
   }
 
   private async waitForSession(signal: AbortSignal): Promise<Session> {
@@ -908,7 +911,7 @@ export class MdbaseClient {
     o: { signal?: AbortSignal; codec?: Codec<T>; retry?: boolean } = {},
   ): Promise<CborValue | Plain<T>> {
     return withRequestDeadline(requestTimeoutMs(method, p), o.signal,
-      signal => this.callOnSession(method, p, { ...o, signal }), requestIdentity(method, p));
+      signal => this.callOnSession(method, p, { ...o, signal }), {operation:requestClass(method), appVersion:this.appVersion}, requestIdentity(method, p));
   }
 
   private async callOnSession<T>(
@@ -2023,7 +2026,7 @@ export class MdbaseClient {
           signal.throwIfAborted();
         }
         return this.call("submit", submitParams.enc(p), { codec: submitResult, retry: true, signal });
-      });
+      }, {operation:"write", appVersion:this.appVersion});
       // One mutation has one receipt.
       if (receipts.length !== 1) throw mdbaseError("internal", "submit answered without exactly one receipt", "invalid_submit_response");
       receipt = receipts[0]!;
@@ -2236,7 +2239,13 @@ export class MdbaseClient {
     }
     let w = this.writes.get(r.mutation);
     if (w) w.update(initial);
-    else w = new Write(initial);
+    else {
+      w = new Write(initial);
+      const started = observationStart();
+      void w.confirmed.catch(error => {
+        if (isUncertain(error)) emitRequestObservation(started, {operation: "receipt", appVersion: this.appVersion});
+      });
+    }
     if (needsReceipt(w.receipt)) this.writes.set(r.mutation, w);
     else this.writes.delete(r.mutation);
     return w;
@@ -2255,21 +2264,30 @@ export class MdbaseClient {
    *     if (saved.outcome === "rejected") show(describeError(saved.problem));
    */
   settle(write: Write | Promise<Write> | Uuid, options: SettleOptions = {}): Promise<Settlement> {
-    return settleWrite(this, write, options, (id) => this.ledgerStarted && this.writeLedger.mayHaveUnresolved(id));
+    const started = observationStart();
+    return settleWrite(this, write, options, id => this.ledgerStarted && this.writeLedger.mayHaveUnresolved(id)).then(result => {
+      if (result.outcome === "unknown") emitRequestObservation(started, {operation: "receipt", appVersion: this.appVersion});
+      return result;
+    });
   }
 
   /** The current receipt of a mutation. Failures carry `mutationId`. `o.signal` cancels the read. */
   receipt(mutation: Uuid, o: ReadOptions = {}): Promise<Receipt> {
+    const started = observationStart();
     return this.call("receipt", params([[0, uuidCodec.enc(mutation)]]), {
       codec: receiptCodec,
       retry: true,
       ...(o.signal ? { signal: o.signal } : {}),
+    }).then(receipt => {
+      if (receipt.state === "unknown") emitRequestObservation(started, {operation:"receipt", appVersion:this.appVersion});
+      return receipt;
     }).catch((e: unknown) => { throw withMutation(e, "receipt", { mutationId: mutation }); });
   }
 
   /** Resolves when the receipt leaves `pending`, or at `o.timeoutMs` with the
    * pending receipt. `o.signal` cancels the wait. */
   awaitReceipt(mutation: Uuid, o: { timeoutMs?: number | undefined; signal?: AbortSignal | undefined } = {}): Promise<Receipt> {
+    const started = observationStart();
     return this.call(
       "await",
       params([
@@ -2277,7 +2295,10 @@ export class MdbaseClient {
         [1, o.timeoutMs],
       ]),
       { codec: receiptCodec, retry: true, ...(o.signal ? { signal: o.signal } : {}) },
-    ).catch((e: unknown) => { throw withMutation(e, "await", { mutationId: mutation }); });
+    ).then(receipt => {
+      if (receipt.state === "unknown") emitRequestObservation(started, {operation:"receipt", appVersion:this.appVersion});
+      return receipt;
+    }).catch((e: unknown) => { throw withMutation(e, "await", { mutationId: mutation }); });
   }
 
   // ---------------------------------------------------------------- holds and conflicts (§8)

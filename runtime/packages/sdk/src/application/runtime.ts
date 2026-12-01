@@ -1,3 +1,4 @@
+import {emitRequestObservation, observationStart} from "./request-observation.js";
 import type {AppWebSignInPortal,AppWebSignInSnapshot} from "../app-host/web-sign-in-session.js";
 import {isAppOpeningProgress} from "../app-host/opening-progress.js";
 import type {AppWebCollectionHandoff} from "../app-host/web-collection.js";
@@ -74,14 +75,14 @@ const emptyReadiness=():MdbaseApplicationReadinessSnapshot=>{
  * class is installed on the public entry. Source tests alone are not acceptance. */
 export class ApplicationRuntime {
   private readonly lifetime=new AbortController();private readonly scope:ApplicationScope;
-  private readonly worker:ApplicationWorkerClient;private readonly cpOrigin:string;private readonly lab:boolean;private readonly appName:string;
+  private readonly worker:ApplicationWorkerClient;private readonly cpOrigin:string;private readonly lab:boolean;private readonly app:{name:string;version:string};
   private readonly listeners=new Set<()=>void>();private readonly unsubscribe:()=>void;
   private raw:AppWebSignInSnapshot=Object.freeze({status:"not_started",collections:Object.freeze([]),selectedCollectionId:null,signIn:null,problem:null,timing:null});
   private snapshot:MdbaseApplicationSnapshot=Object.freeze({...this.raw,readiness:emptyReadiness()});
   private pending:Promise<MdbaseApplicationSnapshot>|null=null;private closing:Promise<void>|null=null;private epoch=0;private loggedProblem:string|null=null;private assessing=false;private retiring=false;private closed=false;private stopped=false;private stopFailed=false;
   constructor(input:ApplicationRuntimeActivation){
-    this.cpOrigin=input.cpOrigin;this.appName=input.declaration.name;this.lab=serviceLoopbackAllowed(input.declaration.environment);
-    this.scope=new ApplicationScope(input.compiledManifest,{name:input.declaration.name,version:"1"},this.lifetime.signal,input.typeIssues,id=>consentedFileActions(this.raw,id));
+    this.cpOrigin=input.cpOrigin;this.app={name:input.declaration.name,version:input.declaration.version??"1"};this.lab=serviceLoopbackAllowed(input.declaration.environment);
+    this.scope=new ApplicationScope(input.compiledManifest,this.app,this.lifetime.signal,input.typeIssues,id=>consentedFileActions(this.raw,id));
     this.worker=new ApplicationWorkerClient(input.port,input.binding,{
       snapshot:value=>{if(!this.closed){this.raw=value;this.followSession();this.publish();}},
       handoff:(value,caller)=>{const epoch=this.epoch;return this.scope.adopt(value,caller,()=>!this.closed&&this.epoch===epoch).then(()=>{this.portsFailed=null;},error=>{this.portsFailed=value.scope.collection;throw error;});},
@@ -206,10 +207,19 @@ export class ApplicationRuntime {
     if(this.pending)return Promise.reject(new ApplicationRuntimeError("application_busy"));
     // A native open inside this action reads opening until complete() assesses it.
     this.assessing=true;
+    const start=observationStart();
     const pending=Promise.resolve().then(async()=>{
       if(this.closed||caller.aborted)throw new ApplicationRuntimeError("application_fenced");
       const result=await work();
+      if(result.problem==="outcome_unknown" || result.problemDetail?.code==="sync_stalled" || result.problemDetail?.code==="TimeoutError"){
+        emitRequestObservation(start,{operation:"control",appVersion:this.app.version});
+      }
       if(this.closed||caller.aborted)throw new ApplicationRuntimeError("application_fenced");return result;
+    }).catch(error=>{
+      if(error instanceof ApplicationWorkerReplyError && (error.code==="outcome_unknown" || error.code==="collection_delete_outcome_unknown")){
+        emitRequestObservation(start,{operation:"control",appVersion:this.app.version});
+      }
+      throw error;
     }).finally(async()=>{
       if(this.assessing||this.retiring){this.assessing=false;this.retiring=false;this.publish();}
       await this.worker.drain();
@@ -327,7 +337,7 @@ export class ApplicationRuntime {
   /** Read the unsynced collection beside this tab's open one (an unsynced
    * transfer's source). Its ports close when `work` settles. */
   async withUnsyncedSource<T>(work:(source:MdbaseApplicationConnection,signal:AbortSignal)=>Promise<T>,options:MdbaseApplicationRequestOptions={}):Promise<T>{
-    const caller=this.signal(options),ui=new ApplicationUiConnections({name:this.appName,version:"1"},caller);
+    const caller=this.signal(options),ui=new ApplicationUiConnections(this.app,caller);
     let adopted:Promise<MdbaseApplicationConnection>|null=null;
     const attach=(value:AppWebCollectionHandoff,signal:AbortSignal)=>{
       adopted=ui.adopt(value,{caller:signal,isCurrent:()=>!this.closed&&!caller.aborted});

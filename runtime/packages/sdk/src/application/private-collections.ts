@@ -416,6 +416,6 @@ export class ApplicationPrivateCollections {
 function defaultConnect(declaration: MdbaseApplicationDeclaration) {
   return async (grants: ApplicationPrivateGrants, collectionId: string, signal: AbortSignal, onWaiting?: (why: MdbaseError) => void) => {
     const { connect } = await import("../client.js");
-    return connect({ connector: grants.connector(collectionId), app: { name: declaration.id, version: "1" }, signal, waitForDevice: true, onWaiting });
+    return connect({ connector: grants.connector(collectionId), app: { name: declaration.id, version: declaration.version ?? "1" }, signal, waitForDevice: true, onWaiting });
   };
 }

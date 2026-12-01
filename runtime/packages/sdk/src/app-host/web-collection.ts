@@ -660,9 +660,9 @@ export async function openAppWebCollectionClient(handoff: AppWebCollectionHandof
   signal.addEventListener("abort", close, {once: true});
   try {
     connector = appLocalConnector(dataPort, {...scope, isCurrent: () => !stopped && !signal.aborted});
-    control = appCollectionControlClient(controlPort, {scope, generation}, {signal, isCurrent: () => !stopped, onClose: close,
+    control = appCollectionControlClient(controlPort, {scope, generation}, {signal, isCurrent: () => !stopped, onClose: close, appVersion:options.app.version,
       ...(peopleEnabled ? {people: true} : {})});
-    if(handoff.timerPort)timers=new TimersApi(appTimerPortClient(handoff.timerPort,{scope,generation},{signal,onClose:()=>{}}),{criteria:options.timerCriteria??[]});
+    if(handoff.timerPort)timers=new TimersApi(appTimerPortClient(handoff.timerPort,{scope,generation},{signal,onClose:()=>{}}),{criteria:options.timerCriteria??[], appVersion:options.app.version});
     client = await MdbaseClient.connect({app: options.app, connector, reconnect: false, signal, ledger: control.ledger});
     if (stopped || signal.aborted) {
       // An ignored-abort connect may deliver AFTER the earlier closer set

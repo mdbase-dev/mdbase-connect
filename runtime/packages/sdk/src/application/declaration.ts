@@ -1,3 +1,4 @@
+import {diagnosticVersion} from "./request-observation.js";
 import {storageNamespaceDigest} from "./storage-scope.js";
 import {appOriginPlatform} from "../app-host/app-origin.js";
 import {mdbaseError} from "../errors.js";
@@ -20,6 +21,8 @@ export interface ApplicationStorageDeclaration {
  * logical declaration identity is not an inferred CP registration receipt. */
 export interface MdbaseApplicationDeclaration {
   readonly id:string;readonly name:string;readonly origin:string;
+  /** App release version for SDK diagnostics, when supplied by the build. */
+  readonly version?:string;
   readonly environment:"lab"|"staging"|"production"|"local";
   /** Installation kind sent at pairing; the origin must be declared under the
    * manifest's `installation_origins.<environment>.<kind>`. Default: "mobile"
@@ -76,8 +79,10 @@ export function plainApplicationManifest(declaration:Readonly<ApplicationDeclara
 }
 export function applicationDeclaration(input:MdbaseApplicationDeclaration):Readonly<ApplicationDeclarationSnapshot>{
   const data=json(input) as Record<string,ApplicationJson>;
-  if(!data||Array.isArray(data)||Object.keys(data).some(key=>!["id","name","origin","environment","manifest","storage","installationKind"].includes(key)))fail();
+  if(!data||Array.isArray(data)||Object.keys(data).some(key=>!["id","name","origin","environment","manifest","storage","installationKind","version"].includes(key)))fail();
   const {id,name,origin,environment,manifest}=data;
+  const version=diagnosticVersion(data.version);
+  if(data.version!==undefined&&!version)fail();
   if(typeof id!=="string"||!id||id.length>256||!/^[a-z0-9][a-z0-9._-]*$/.test(id)||id==="00000000-0000-0000-0000-000000000000"
     ||typeof name!=="string"||!name.trim()||new TextEncoder().encode(name).length>100||/[\u0000-\u001f\u007f]/.test(name)
     ||typeof origin!=="string"||typeof environment!=="string"||!applicationEnvironmentAllowed(environment)||!manifest||Array.isArray(manifest)||typeof manifest!=="object")fail();
@@ -92,6 +97,6 @@ export function applicationDeclaration(input:MdbaseApplicationDeclaration):Reado
   const storage={joinDatabaseName:fields?.joinDatabaseName??`mdbase.${databaseOwner}.native-collection-join.v1`,setupDatabaseName:fields?.setupDatabaseName??`mdbase.${databaseOwner}.native-model-setup.v1`,unsyncedDatabaseName:fields?.unsyncedDatabaseName??`mdbase.${databaseOwner}.unsynced.v1`,applicationNamespace:namespace};
   for(const value of Object.values(storage))if(typeof value!=="string"||!value||value.length>256||/[\u0000-\u001f\u007f]/.test(value))fail();
   if(new Set([storage.joinDatabaseName,storage.setupDatabaseName,storage.unsyncedDatabaseName]).size!==3)fail();
-  const resolved=Object.freeze({id,name,origin,environment:environment as "lab"|"staging"|"production"|"local",installationKind:kind as "app-runtime"|"mobile",manifest:manifest as ApplicationDeclarationSnapshot["manifest"],storage:Object.freeze(storage as Required<ApplicationStorageDeclaration>)});
+  const resolved=Object.freeze({id,name,origin,...(version?{version}:{}),environment:environment as "lab"|"staging"|"production"|"local",installationKind:kind as "app-runtime"|"mobile",manifest:manifest as ApplicationDeclarationSnapshot["manifest"],storage:Object.freeze(storage as Required<ApplicationStorageDeclaration>)});
   storageOverrides.set(resolved,Object.freeze({...fields}) as Readonly<ApplicationStorageDeclaration>);return resolved;
 }

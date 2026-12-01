@@ -1,6 +1,7 @@
 import type { CborValue } from "./cbor.js";
 import { uuidFromBytes } from "./codec.js";
 import { MdbaseError, mdbaseError, type MdbaseErrorContext } from "./errors.js";
+import { observationStart, emitRequestObservation, isUncertain, type RequestObservation } from "./application/request-observation.js";
 
 const bounded = new WeakSet<AbortSignal>();
 
@@ -18,6 +19,7 @@ export async function withRequestDeadline<T>(
   timeoutMs: number,
   caller: AbortSignal | undefined,
   operation: (signal: AbortSignal) => Promise<T>,
+  observation: RequestObservation,
   context?: MdbaseErrorContext,
 ): Promise<T> {
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 2_147_483_647) {
@@ -26,6 +28,7 @@ export async function withRequestDeadline<T>(
   const cancelled = () => new MdbaseError(mdbaseError("cancelled", "Request cancelled.").toProblem(), context);
   if (caller?.aborted) throw cancelled();
   if (caller && bounded.has(caller)) return operation(caller);
+  const start = observationStart();
   const controller = new AbortController();
   const release = ownRequestDeadline(controller.signal);
   const abort = () => controller.abort(cancelled());
@@ -40,6 +43,9 @@ export async function withRequestDeadline<T>(
   ), timeoutMs);
   try {
     return await Promise.race([stopped, operation(controller.signal)]);
+  } catch (error) {
+    if (isUncertain(error)) emitRequestObservation(start, observation);
+    throw error;
   } finally {
     release();
     clearTimeout(timer);

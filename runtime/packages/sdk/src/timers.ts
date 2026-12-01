@@ -1,3 +1,4 @@
+import {emitRequestObservation, observationStart, isUncertain} from "./application/request-observation.js";
 import { isMdbaseError, mdbaseError } from "./errors.js";
 
 /** Backend-independent, content-free Connect control-plane timers. */
@@ -45,6 +46,7 @@ export type ResolvedWebPushChannelOptions = WebPushChannelOptions & { serviceWor
 export interface TimersApiDefaults {
   /** The app's declared timer criteria, used when a registration names none. */
   criteria?: readonly string[];
+  appVersion?: string;
 }
 
 /**
@@ -158,7 +160,7 @@ async function readyServiceWorker(signal: AbortSignal | undefined): Promise<Serv
 export class TimersApi {
   private readonly lifetime = new AbortController();
   private readonly criteria: string[] | undefined;
-  constructor(private readonly port: AppTimersPort, defaults: TimersApiDefaults = {}) {
+  constructor(private readonly port: AppTimersPort, private readonly defaults: TimersApiDefaults = {}) {
     this.criteria = defaults.criteria?.length ? [...defaults.criteria] : undefined;
   }
   /** Stops this facade; an uncertain write is never replayed or reported cancelled. */
@@ -168,6 +170,7 @@ export class TimersApi {
     this.port.close?.();
   }
   private async run<T>(options: TimerRequestOptions, write: boolean, f: (options: TimerRequestOptions) => Promise<T>): Promise<T> {
+    const start = observationStart();
     const signal = options.signal ? AbortSignal.any([this.lifetime.signal, options.signal]) : this.lifetime.signal;
     if (signal.aborted) throw mdbaseError("cancelled", "Timer request cancelled before dispatch.");
     let result: T;
@@ -178,6 +181,9 @@ export class TimersApi {
       const outcome = error && typeof error === "object"
         ? (error as { problem?: { operation_outcome?: unknown } }).problem?.operation_outcome
         : undefined;
+      if (isUncertain(error) || write && (outcome === "unknown" || isMdbaseError(error, "internal") && error.reason === "invalid_timer_response")) {
+        emitRequestObservation(start, {operation: "control", appVersion:this.defaults.appVersion});
+      }
       if (write && outcome === "unknown") {
         throw mdbaseError("outcome_unknown", "Timer or channel write outcome is unknown.");
       }
@@ -186,7 +192,10 @@ export class TimersApi {
       }
       throw error;
     }
-    if (signal.aborted) throw mdbaseError(write ? "outcome_unknown" : "cancelled", "Timer request ended before its response was observed.");
+    if (signal.aborted) {
+      if (write) emitRequestObservation(start, {operation:"control", appVersion:this.defaults.appVersion});
+      throw mdbaseError(write ? "outcome_unknown" : "cancelled", "Timer request ended before its response was observed.");
+    }
     return result;
   }
   list(namespaceId: string, options: TimerRequestOptions = {}): Promise<TimerList> {
@@ -255,13 +264,18 @@ export class TimersApi {
     if (!method) throw mdbaseError("upgrade_required", "Timer port does not support original-operation recovery.", "timer_operation_recovery_unavailable");
     // This is a read-only HTTP lookup, but all failures leave the ORIGINAL
     // mutation unresolved; never expose a lookup-attempt failure as no effect.
+    const started = observationStart();
     return this.run<TimerOperationLookup>(options, true, async o => {
       const raw = object(await method.call(this.port, identity.namespace, identity.operationId, o));
       if (raw.outcome === "committed" && Object.keys(raw).length === 2) return { outcome: "committed", receipt: receipt(raw.receipt, identity) };
       if (raw.outcome === "unknown" && raw.namespace === identity.namespace && raw.operation_id === identity.operationId
         && Object.keys(raw).length === 3) return { outcome: "unknown", namespace: identity.namespace, operationId: identity.operationId };
       throw badResponse();
+    }).then(result => {
+      if (result.outcome === "unknown") emitRequestObservation(started, {operation:"receipt", appVersion:this.defaults.appVersion});
+      return result;
     }).catch(() => {
+      emitRequestObservation(started, {operation:"receipt", appVersion:this.defaults.appVersion});
       // Include run's pre-dispatch abort/closed checks: a failed lookup attempt
       // never classifies the ORIGINAL mutation as cancelled or not sent.
       throw mdbaseError("outcome_unknown", "Original timer operation could not be recovered.");

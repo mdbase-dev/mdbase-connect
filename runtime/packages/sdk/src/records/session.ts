@@ -1,3 +1,4 @@
+import { emitRequestObservation, observationStart } from "../application/request-observation.js";
 import { decode, encode, type CborValue } from "../cbor.js";
 import type { MdbaseClient, UpdateInput, Write } from "../client.js";
 import { MdbaseError, mdbaseError } from "../errors.js";
@@ -396,6 +397,7 @@ export class RecordSessionImpl {
             do {
                 this.refreshAgain = false;
                 const generation = this.driveGeneration;
+                const started = observationStart();
                 try {
                     const { current, receipts } = await this.readWithReceipts(signal);
                     if (generation !== this.driveGeneration) {
@@ -440,6 +442,7 @@ export class RecordSessionImpl {
                         continue;
                     }
                     this.why = problem(error);
+                    if (this.why.code === "outcome_unknown") emitRequestObservation(started, {operation:"read", appVersion:this.client.appVersion});
                     this.state =
                         this.why.code === "not_found"
                             ? "deleted"
@@ -474,7 +477,10 @@ export class RecordSessionImpl {
         options: RecordFlushOptions,
     ): Promise<RecordFlushResult> {
         const duration = timeout(options.timeoutMs ?? this.defaultTimeout);
-        const limit = deadline(duration);
+        const started = observationStart();
+        const operation = write ? "write" : "receipt";
+        const observe = () => emitRequestObservation(started, {operation, appVersion:this.client.appVersion});
+        const limit = deadline(duration, observe);
         const callerSignal = AbortSignal.any([
             ...(options.signal ? [options.signal] : []),
             limit.signal,
@@ -493,7 +499,10 @@ export class RecordSessionImpl {
         };
         const drive = () => {
             this.driveGeneration++;
-            return this.drive(signal, budget, write);
+            return this.drive(signal, budget, write).then(result => {
+                if (!result.ok && result.problem.code === "outcome_unknown" && !limit.signal.aborted) observe();
+                return result;
+            });
         };
         const run: Promise<RecordFlushResult> = (
             prior ? prior.then(drive, drive) : drive()
@@ -810,13 +819,15 @@ function equal(a: CborValue, b: CborValue): boolean {
     return x.length === y.length && x.every((v, i) => v === y[i]);
 }
 /** A deadline signal on the page's timers, cleared once its drive ends. */
-function deadline(ms: number): { signal: AbortSignal; clear: () => void } {
+function deadline(ms: number, onTimeout: () => void): { signal: AbortSignal; clear: () => void } {
     const controller = new AbortController();
     const timer = setTimeout(
-        () =>
+        () => {
+            onTimeout();
             controller.abort(
                 new DOMException("record flush timed out", "TimeoutError"),
-            ),
+            );
+        },
         ms,
     );
     return { signal: controller.signal, clear: () => clearTimeout(timer) };

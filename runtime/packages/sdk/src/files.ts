@@ -1,3 +1,4 @@
+import { observationStart, emitRequestObservation, isUncertain } from "./application/request-observation.js";
 /**
  * Files: handles, streams, progress and materialization (`replica-client-api.md` §10).
  *
@@ -351,7 +352,7 @@ export class FilesApi {
           throw mdbaseError("outcome_unknown", "The current file does not confirm this upload.");
         }
         return file;
-      });
+      }, { operation: "receipt", appVersion: this.client.appVersion });
     } catch (error) {
       throw withMutation(error, "file settlement", { mutationId });
     }
@@ -379,22 +380,38 @@ export class FilesApi {
   private async uploadQueued(path: string, source: UploadSource, o: UploadOptions): Promise<FileWrite> {
     gates.get(this)?.check(o.fileId ? "replace" : "add");
     if (o.signal?.aborted) throw mdbaseError("cancelled", "upload aborted");
+    const started = observationStart();
+    let bytesMoved = 0;
+    let lastAdvance: number | undefined;
     const stalled = new AbortController();
     const signal = o.signal ? AbortSignal.any([o.signal, stalled.signal]) : stalled.signal;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let active = true;
-    const progress = () => {
-      if (!active || signal.aborted) return;
+    const armWatchdog = () => {
       clearTimeout(timer);
       timer = setTimeout(() => stalled.abort(), UPLOAD_STALL_MS);
+    };
+    const progress = (done?: number) => {
+      if (!active || signal.aborted) return;
+      if (done !== undefined && done > bytesMoved) {
+        bytesMoved = done;
+        lastAdvance = observationStart();
+      }
+      armWatchdog();
     };
     const mutationId = o.mutationId ?? uuidv7();
     let commitSent = false;
     const release = ownRequestDeadline(signal);
-    progress();
+    armWatchdog();
     try {
       return await this.transfer(path, source, {...o, signal, mutationId}, progress, () => { commitSent = true; });
     } catch (error) {
+      const timedOut = stalled.signal.aborted && signal.reason === stalled.signal.reason;
+      if (timedOut || isUncertain(error)) {
+        emitRequestObservation(started, {operation: "upload", appVersion: this.client.appVersion,
+          bytesMoved, progressing: !timedOut && lastAdvance !== undefined &&
+            observationStart() - lastAdvance < UPLOAD_STALL_MS});
+      }
       if (signal.aborted && signal.reason === stalled.signal.reason && isMdbaseError(error, "cancelled")) {
         throw withMutation(mdbaseError(commitSent ? "outcome_unknown" : "unavailable",
           "File upload made no progress for two minutes", "upload_stalled"), "upload", {mutationId});
@@ -404,7 +421,7 @@ export class FilesApi {
   }
 
   private async transfer(path: string, source: UploadSource, o: UploadOptions & {signal: AbortSignal; mutationId: Uuid},
-    progress: () => void, committing: () => void): Promise<FileWrite> {
+    progress: (done?: number) => void, committing: () => void): Promise<FileWrite> {
     const size = sizeOf(source);
     const h = sha256.create();
     const step = 4 * 1024 * 1024;
@@ -421,7 +438,7 @@ export class FilesApi {
     const onProgress = (p: TransferProgress) => {
       if (p.done > (observed.get(p.phase) ?? -1)) {
         observed.set(p.phase, p.done);
-        progress();
+        progress(p.done);
       }
       o.onProgress?.(p);
     };
