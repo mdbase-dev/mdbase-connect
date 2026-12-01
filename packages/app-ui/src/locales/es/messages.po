@@ -2076,8 +2076,8 @@ msgstr "Esta colección no puede cambiar de modo hasta que finalice la recuperac
 
 #: src/collections/copy.ts
 msgctxt "Collection access interface"
-msgid "This device is still listed under your account until you remove it there."
-msgstr "Este dispositivo seguirá apareciendo en tu cuenta hasta que lo quites allí."
+msgid "This installation may still have collection access. Remove it under Apps in your mdbase account."
+msgstr "Es posible que esta instalación aún tenga acceso a las colecciones. Elimínala en «Aplicaciones» en tu cuenta de mdbase."
 
 #: src/collections/copy.ts
 msgctxt "Collection access interface"

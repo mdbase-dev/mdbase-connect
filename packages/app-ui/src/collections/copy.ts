@@ -11,7 +11,7 @@ export const defaultCollectionCopy = {
   get signedOutHeading() { return i18n._({ ...msg({ message: "Open your collections in {app}", context: "Collection access interface" }), values: { app: "{app}" } }); },
   get signedOutLead() { return i18n._({ ...msg({ message: "Sign in with your mdbase account. You'll choose which collection {app} can use.", context: "Collection access interface" }), values: { app: "{app}" } }); },
   get signedOutNotice() { return i18n._({ ...msg({ message: "You've signed out of {app} on this device.", context: "Collection access interface" }), values: { app: "{app}" } }); },
-  get signedOutIncomplete() { return i18n._(msg({ message: "This device is still listed under your account until you remove it there.", context: "Collection access interface" })); },
+  get signedOutIncomplete() { return i18n._(msg({ message: "This installation may still have collection access. Remove it under Apps in your mdbase account.", context: "Collection access interface" })); },
   get signIn() { return i18n._(msg({ message: "Sign in", context: "Collection access interface" })); },
   get authorizingHeading() { return i18n._({ ...msg({ message: "Continue in the mdbase window {app} opened", context: "Collection access interface" }), values: { app: "{app}" } }); },
   get authorizingSignIn() { return i18n._(msg({ message: "Sign in and choose a collection there.", context: "Collection access interface" })); },

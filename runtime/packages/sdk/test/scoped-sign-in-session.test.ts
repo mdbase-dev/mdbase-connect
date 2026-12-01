@@ -287,6 +287,39 @@ describe("composed scoped browser recovery",()=>{
     expect(f.starts).toHaveLength(starts);expect(f.ledgers.has(owner)).toBe(false);expect(missing.connection(target)).toBeNull();
     await expect(missing.authorize({collectionHint:target})).rejects.toBeDefined();expect(f.read().collectionRecoveries[target]).toBe(ref);await missing.close();
   });
+  it.each([true, false])("reports the combined revocation result when a scoped request fails: %s", async childOffline => {
+    const f = await fixture();
+    try {
+      f.setAccount(A);
+      await f.session.authorize({collectionHint: target});
+      await vi.advanceTimersByTimeAsync(1000);
+      const scopedCredential = f.read(`${rootOwner}:scope:${f.read().collectionRecoveries[target]}`).token;
+      expect(scopedCredential).toBeTruthy();
+      const fetch = f.fetcher.getMockImplementation()!;
+      const attempted: string[] = [];
+      f.fetcher.mockImplementation(async (input, init) => {
+        if (init?.method === "DELETE") {
+          const credential = new Headers(init.headers).get("authorization")!;
+          attempted.push(credential);
+          if (childOffline && credential === `Bearer ${scopedCredential}`) throw new TypeError("offline");
+        }
+        return fetch(input, init);
+      });
+      const observed: string[] = [];
+      f.session.subscribe(() => {
+        const result = f.session.viewFor(target).signOutResult;
+        if (result) observed.push(result.server);
+      });
+      const server = childOffline ? "incomplete" : "revoked";
+      expect(await f.session.signOut()).toMatchObject({status: "signed_out", signOutResult: {server, local: "erased"}});
+      expect(attempted).toEqual([`Bearer ${scopedCredential}`, `Bearer ${f.root.token}`]);
+      expect(f.ledgers.size).toBe(0);
+      expect(observed.length).toBeGreaterThan(0);
+      expect(new Set(observed)).toEqual(new Set([server]));
+      await f.session.start();
+      expect((await f.session.signOut()).signOutResult?.server).toBe("not_paired");
+    } finally { await f.session.close(); }
+  });
   it("aggregate sign-out cannot report success when a child ledger could not be erased",async()=>{
     const f=await fixture();await expect(f.session.authorize({collectionHint:target})).rejects.toMatchObject({reason:"recovery_account_mismatch"});
     f.failPartialErase();await expect(f.session.signOut()).rejects.toMatchObject({reason:"recovery_required"});

@@ -2076,8 +2076,8 @@ msgstr "This collection can’t switch modes until the stopped switch to Private
 
 #: src/collections/copy.ts
 msgctxt "Collection access interface"
-msgid "This device is still listed under your account until you remove it there."
-msgstr "This device is still listed under your account until you remove it there."
+msgid "This installation may still have collection access. Remove it under Apps in your mdbase account."
+msgstr "This installation may still have collection access. Remove it under Apps in your mdbase account."
 
 #: src/collections/copy.ts
 msgctxt "Collection access interface"

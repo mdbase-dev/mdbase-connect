@@ -14,6 +14,8 @@ export class AppScopedSignInSession<Connection> {
   private focus: string | null = null;
   private approvalOwner: AppWebSignInSession<Connection> | null = null;
   private changingIdentity = false;
+  // Erasing a scoped installation also erases its ability to retry revocation.
+  private scopedRevocationIncomplete = false;
   private foreground = true;
   private readonly quarantined = new Set<string>();
   private closing: Promise<void> | null = null;
@@ -80,6 +82,9 @@ export class AppScopedSignInSession<Connection> {
     const account=this.original.getSnapshot().signIn?.accountId;
     for(const child of this.activeChildren())for(const c of child.session.getSnapshot().signIn?.nativeGrants ?? [])if(c.account_id===account)nativeGrants.set(c.collection_id,c);
     const signIn=view.signIn?Object.freeze({...view.signIn,nativeGrants:Object.freeze([...nativeGrants.values()])}):null;
+    if (this.scopedRevocationIncomplete && view.signOutResult) {
+      view = {...view, signOutResult: Object.freeze({...view.signOutResult, server: "incomplete"})};
+    }
     return Object.freeze({...view, signIn, collections: this.collections(), removedScopeIds, ...(accountLabel ? {recoveryAccountLabel: accountLabel} : {})});
   }
   connection(id: string | null = this.focus): Connection | null {
@@ -104,7 +109,9 @@ export class AppScopedSignInSession<Connection> {
     return session;
   }
   async start(): Promise<AppWebSignInSnapshot> {
-    this.check(); await this.original.start(); this.check();
+    this.check();
+    if (this.original.getSnapshot().signOutResult) this.scopedRevocationIncomplete = false;
+    await this.original.start(); this.check();
     await this.restoreChildren();
     this.changed(); return this.getSnapshot();
   }
@@ -204,6 +211,7 @@ export class AppScopedSignInSession<Connection> {
       await this.restoreChildren(true);
       for(const [reference, actor] of this.scoped) {
         const result = await actor.session.signOut();
+        if (result.signOutResult?.server === "incomplete") this.scopedRevocationIncomplete = true;
         if (result.signOutResult?.local !== "erased") {this.quarantined.add(reference); throw new AppInstallationSignInError("recovery_required");}
         await actor.session.close(); actor.stop(); this.scoped.delete(reference);
       }

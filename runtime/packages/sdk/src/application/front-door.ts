@@ -94,7 +94,9 @@ export interface Mdbase {
    * reached mdbase, unless `{discard: true}`. Resolves signed out; Sign in works
    * again without a reload, and a reload stays signed out. A server sign-out
    * that could not complete (offline) still signs this device out; it shows
-   * in `signOutResult`. */
+   * in `signOutResult`. When `server` is `"incomplete"`, tell the person that
+   * the installation may still have collection access and can be removed under
+   * Apps in their mdbase account. */
   signOut(options?: MdbaseSignOutOptions): Promise<MdbaseSnapshot>;
   close(): Promise<void>;
   /** Work before connecting (the `unsynced` option). */

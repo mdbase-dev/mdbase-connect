@@ -2076,8 +2076,8 @@ msgstr "Эта коллекция не может сменить режим, п�
 
 #: src/collections/copy.ts
 msgctxt "Collection access interface"
-msgid "This device is still listed under your account until you remove it there."
-msgstr "Это устройство остаётся в списке вашей учётной записи, пока вы не удалите его там."
+msgid "This installation may still have collection access. Remove it under Apps in your mdbase account."
+msgstr "У этой установки всё ещё может быть доступ к коллекциям. Удалите её в разделе «Приложения» своего аккаунта mdbase."
 
 #: src/collections/copy.ts
 msgctxt "Collection access interface"

@@ -2076,8 +2076,8 @@ msgstr "중단된 비공개 전환의 복구가 완료될 때까지 이 컬렉�
 
 #: src/collections/copy.ts
 msgctxt "Collection access interface"
-msgid "This device is still listed under your account until you remove it there."
-msgstr "이 기기를 계정에서 삭제할 때까지 계정에 계속 표시됩니다."
+msgid "This installation may still have collection access. Remove it under Apps in your mdbase account."
+msgstr "이 설치 항목에 컬렉션 접근 권한이 남아 있을 수 있습니다. mdbase 계정의 ‘앱’에서 이 설치 항목을 삭제하세요."
 
 #: src/collections/copy.ts
 msgctxt "Collection access interface"
