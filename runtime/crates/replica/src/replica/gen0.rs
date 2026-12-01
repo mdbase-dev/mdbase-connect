@@ -61,10 +61,10 @@ pub enum Gen0Error {
 
 /// The most rows one call/window takes.
 pub const MAX_CALL_ROWS: usize = 10_000;
-/// The most decoded row text one call takes: sixteen times the target chunk, so a
+/// The most decoded row text one call takes: four times the target chunk, so a
 /// bucket chosen by [`bucket_bits`] never reaches it, and a skewed one is refused
 /// before it is held.
-pub const MAX_CALL_BYTES: u64 = 16 * TARGET_CHUNK;
+pub const MAX_CALL_BYTES: u64 = 4 * TARGET_CHUNK;
 
 /// The most storage-object refs one [`Gen0Writer::bucket`] call may hand over: one
 /// ref-index object's worth.
