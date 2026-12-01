@@ -167,7 +167,7 @@ async function dropFilesAndReload(page, collectionId) {
   } finally {
     await dataTransfer.dispose();
   }
-  await page.getByText("Uploaded 2 files.", { exact: true }).waitFor();
+  await page.getByRole("status").getByText("Uploaded 2 files.", { exact: true }).waitFor();
   const fileRow = name => inventory.getByRole("option").filter({ has: page.getByText(name, { exact: true }) });
   for (const { name } of examples) await fileRow(name).waitFor();
   await page.reload({ waitUntil: "domcontentloaded" });
