@@ -223,6 +223,16 @@ describe("appHero", () => {
 });
 
 describe("sign-out progress", () => {
+  it("tells a signed-out person where to remove collection access that may remain", () => {
+    const { entry, set } = fakeMdbase({ kind: "choosing", lastApproval: null });
+    render(<CollectionGate mdbase={entry} app={app}>{() => null}</CollectionGate>);
+    act(() => set({ status: "signed_out", phase: { kind: "signed_out", notice: null }, signIn: null, collections: [],
+      signOutResult: { server: "incomplete", local: "erased", webPush: false } }));
+    expect(container.textContent).toContain("You've signed out of TaskNotes on this device.");
+    expect(container.textContent).toContain("This installation may still have collection access.");
+    expect(container.textContent).toContain("Remove it under Apps in your mdbase account.");
+  });
+
   it.each(["page", "panel"] as const)("explains a pending sign-out on the signed-out %s screen until the original action settles", async (layout) => {
     const { mdbase, entry, set } = fakeMdbase({ kind: "choosing", lastApproval: null });
     let finish!: (snapshot: MdbaseSnapshot) => void;

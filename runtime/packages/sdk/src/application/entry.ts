@@ -290,7 +290,7 @@ async function signOutDiagnostics(result:AppWebSignOutResult):Promise<void>{
     })().catch(()=>false),new Promise<boolean>(resolve=>{timer=setTimeout(()=>resolve(false),5_000);})]).finally(()=>clearTimeout(timer));
   }
   try{
-    if(result.server==="incomplete")console.warn("mdbase: signed out on this device, but mdbase could not be reached to end the session. This device stays listed under the account until it is removed there.");
+    if(result.server==="incomplete")console.warn("mdbase: signed out on this device. This installation may still have collection access. Remove it under Apps in your mdbase account.");
     if(result.local==="incomplete"||!push)console.warn("mdbase: signed out, but some local data on this device could not be removed.");
   }catch{/* no console */}
 }

@@ -2076,8 +2076,8 @@ msgstr "在已停止的私密模式切换完成恢复前，此集合无法切换
 
 #: src/collections/copy.ts
 msgctxt "Collection access interface"
-msgid "This device is still listed under your account until you remove it there."
-msgstr "在账户中移除此设备之前，它仍会显示在设备列表中。"
+msgid "This installation may still have collection access. Remove it under Apps in your mdbase account."
+msgstr "此安装实例可能仍有权访问集合。请在 mdbase 账户的“应用”中将其移除。"
 
 #: src/collections/copy.ts
 msgctxt "Collection access interface"

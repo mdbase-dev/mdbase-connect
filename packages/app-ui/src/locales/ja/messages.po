@@ -2076,8 +2076,8 @@ msgstr "停止したプライベートへの切り替えの復旧が完了する
 
 #: src/collections/copy.ts
 msgctxt "Collection access interface"
-msgid "This device is still listed under your account until you remove it there."
-msgstr "アカウントから削除するまで、このデバイスはアカウントに表示されます。"
+msgid "This installation may still have collection access. Remove it under Apps in your mdbase account."
+msgstr "このインストールには、まだコレクションへのアクセス権がある可能性があります。mdbase アカウントの「アプリ」から削除してください。"
 
 #: src/collections/copy.ts
 msgctxt "Collection access interface"
