@@ -316,7 +316,8 @@ export class FilesApi {
                   updated.published !== "published" && updated.published !== "not_published") return;
               unsubscribe();
               signal.removeEventListener("abort", abort);
-              if (updated.state === "confirmed" && updated.published === "published") resolve();
+              if (updated.state === "rejected" && updated.problem) reject(new MdbaseError(updated.problem));
+              else if (updated.state !== "rejected" && updated.state !== "unknown" && updated.published === "published") resolve();
               else reject(mdbaseError("outcome_unknown", "The file publication was not confirmed."));
             });
             if (signal.aborted) abort();

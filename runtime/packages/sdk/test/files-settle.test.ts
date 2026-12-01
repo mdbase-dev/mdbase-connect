@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { connect } from "../src/thin-client.js";
+import { connect, Write } from "../src/thin-client.js";
 import { MemoryReplica } from "../src/testing/index.js";
 
 afterEach(() => { vi.useRealTimers(); });
@@ -62,5 +62,20 @@ it("preserves the producer's reason for a rejected write", async () => {
   try {
     write.update({ mutation: write.mutationId, state: "rejected", problem: { code: "quota_exceeded", recovery: "free_space", message: "Full" } });
     await expect(client.files.settle(write)).rejects.toMatchObject({ code: "quota_exceeded", mutationId: write.mutationId });
+  } finally { client.close(); }
+});
+
+it("uses a publication update independently of the confirmed receipt read", async () => {
+  const { replica, client, write } = await fixture();
+  try {
+    const tracked = Object.assign(new Write({ ...write.receipt, published: "publishing" }), { fileId: write.fileId });
+    replica.confirmAll();
+    await write.confirmed;
+    const subscribed = vi.spyOn(tracked, "onReceipt");
+    const result = client.files.settle(tracked);
+    await vi.waitFor(() => expect(subscribed).toHaveBeenCalledOnce());
+    // The final local publication push can carry the earlier pending log state.
+    tracked.update({ ...tracked.receipt, published: "published" });
+    await expect(result).resolves.toMatchObject({ id: write.fileId });
   } finally { client.close(); }
 });
