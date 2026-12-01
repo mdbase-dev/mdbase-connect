@@ -14,7 +14,9 @@ another write. An explicit caller abort settles the caller at once.
 | Declared setup and file access consent | 120 seconds |
 | File settlement after transfer | 30 seconds across confirmation, publication and readback |
 
-A request uses one budget through reconnection and retry. A receipt's
+A request uses one budget through reconnection and retry. For a submit, the
+budget also covers persisting its intent. Expiry during persistence fences any
+later dispatch of that attempt. A receipt's
 `timeoutMs` is the replica's time to return a pending receipt. The SDK gives
 a longer explicit wait one additional second for that response to arrive.
 
