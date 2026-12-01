@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { expect, test, type Locator } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 import { chooseOption } from "./select";
@@ -1428,6 +1429,14 @@ test("fills in what a new note requires while linking to it", async ({ page }) =
   await expect(form.getByRole("textbox", { name: "Title" })).toHaveValue("Zed");
   await expect(form.getByRole("textbox", { name: "source value" })).toBeFocused();
   await expect(form.getByRole("button", { name: "Create and link" })).toBeDisabled();
+  // The name reads as a title: with the workspace's shared controls applied over the released
+  // ones, neither their global focus ring nor the Editor's own input ring draws round it.
+  await page.addStyleTag({ content: readFileSync(new URL("../../../packages/app-ui/css/controls.css", import.meta.url), "utf8").replace(/^@import.*$/gm, "") });
+  await page.keyboard.press("Shift+Tab");
+  const title = form.getByRole("textbox", { name: "Title" });
+  await expect(title).toBeFocused();
+  await expect(title).toHaveCSS("outline-style", "none");
+  await page.keyboard.press("Tab");
   // Leaving the form keeps what was typed and makes nothing.
   await page.keyboard.press("Escape");
   await expect(form).toBeHidden();
