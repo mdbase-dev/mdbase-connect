@@ -85,6 +85,7 @@ export async function awaitFileAccess(port:FileAccessPort,portal:{close():void;r
   let started:AppWebSignInSnapshot;
   try{started=await port.start();}catch(error){if(signal.aborted)return finish(CANCELLED);throw error;}
   const id=started.fileAccess?.requestId;
+  let missedFinalReads=0;
   for(let last=false;;){
     const current=port.native().fileAccess;
     if(!id||current?.requestId!==id)return finish(CANCELLED);
@@ -95,6 +96,9 @@ export async function awaitFileAccess(port:FileAccessPort,portal:{close():void;r
     if(signal.aborted)return finish(CANCELLED);
     // Only a completed receipt read can establish that a closed window left
     // the request pending. A skipped or failed read has no such meaning.
-    try {await port.poll(id);last=closed;} catch {last=false;}
+    try {await port.poll(id);last=closed;} catch (error) {
+      if(signal.aborted)return finish(CANCELLED);
+      if(closed && ++missedFinalReads===3)throw error;
+    }
   }
 }
