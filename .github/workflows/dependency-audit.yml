@@ -22,11 +22,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
       - name: Refresh the public dataset daily or on first use
         id: refresh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
+          trap 'echo "::error::Dependency advisory refresh failed. Inspect this run before relying on the previous dataset."' ERR
           previous=$(bash scripts/ci/npm-advisory-snapshot.sh)
           if [[ -n "$previous" ]]; then
             created=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$previous" --jq .created_at)
@@ -35,13 +41,13 @@ jobs:
             fi
           fi
           bash scripts/ci/refresh-npm-advisories.sh > "$RUNNER_TEMP/advisories.jsonl"
-          test -s "$RUNNER_TEMP/advisories.jsonl"
+          node scripts/ci/dependency-age-gate.mjs prepare "$RUNNER_TEMP/advisories.jsonl" "$RUNNER_TEMP/advisories.json"
           echo 'updated=true' >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.refresh.outputs.updated == 'true'
         with:
           name: npm-advisories-v1
-          path: ${{ runner.temp }}/advisories.jsonl
+          path: ${{ runner.temp }}/advisories.json
           retention-days: 90
           if-no-files-found: error
 

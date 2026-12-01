@@ -1,30 +1,55 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { overdueAdvisories } from "../ci/dependency-age-gate.mjs";
+import { prepareSnapshot, introducedAdvisories } from "../ci/dependency-age-gate.mjs";
 import { trackingUpdates } from "../ci/track-npm-advisories.mjs";
 
 const id = "GHSA-2222-3333-4444";
 const published = "2026-11-24T03:21:00Z";
 const cutoff = Date.parse("2026-12-01T03:21:00Z");
-const dataset = [[id, published, "@example/widget", ">= 1.0.0, < 2.0.0"]];
-const lock = version => ({ lockfileVersion: "9.0", packages: { ["@example/widget@" + version]: {} } });
+const row = [id, published, "@example/widget", ">= 1.0.0, < 2.0.0"];
+const snapshot = prepareSnapshot([row], cutoff);
+const key = "@example/widget " + id;
+const inputs = (packages, workspace = {}) => ({ lockfile: { lockfileVersion: "9.0", packages }, workspace });
+const affected = inputs({ "@example/widget@1.3.0": {} });
+const fixed = inputs({ "@example/widget@2.0.0": {} });
 
-test("the advisory becomes blocking strictly after seven days from publication", () => {
+test("a newly introduced advisory becomes blocking strictly after seven days from publication", () => {
   for (const time of [cutoff - 1, cutoff]) {
-    assert.deepEqual(overdueAdvisories(dataset, lock("1.3.0"), {}, time), []);
+    assert.deepEqual(introducedAdvisories(snapshot, fixed, affected, time), []);
   }
-  assert.deepEqual(overdueAdvisories(dataset, lock("1.3.0"), {}, cutoff + 1), [id]);
+  assert.deepEqual(introducedAdvisories(snapshot, fixed, affected, cutoff + 1), [key]);
 });
 
-test("the candidate can add, upgrade or remove the affected dependency", () => {
-  const check = (packages, workspace = {}) => overdueAdvisories(dataset, { lockfileVersion: "9.0", packages },
-    workspace, cutoff + 1);
-  assert.deepEqual(check({ "@example/widget@file:vendor/widget.tgz": { version: "1.3.0-beta.1" } }), [id]);
-  assert.deepEqual(check({ "@example/widget@2.0.0": {}, "@example/widget@1.4.0": {} }), [id]);
-  assert.deepEqual(check({ "@example/widget@2.0.0": {} }), []);
-  assert.deepEqual(check({}), []);
-  assert.deepEqual(check(lock("1.3.0").packages, { auditConfig: { ignoreGhsas: [id.toLowerCase()] } }), []);
+test("an unrelated fix-forward and a bump can pass with an overdue advisory on main", () => {
+  const compare = (base, candidate) => introducedAdvisories(snapshot, base, candidate, cutoff + 1);
+  assert.deepEqual(compare(affected, inputs({ ...affected.lockfile.packages, "other@1.2.3": {} })), []);
+  assert.deepEqual(compare(affected, fixed), []);
+  assert.deepEqual(compare(affected, inputs({})), []);
+  assert.deepEqual(compare(fixed, inputs({ "@example/widget@file:vendor/widget.tgz": { version: "1.3.0-beta.1" } })), [key]);
+  assert.deepEqual(compare(fixed, inputs({ ...fixed.lockfile.packages, "@example/widget@1.4.0": {} })), [key]);
+  assert.deepEqual(compare(fixed, inputs(affected.lockfile.packages, { auditConfig: { ignoreGhsas: [id.toLowerCase()] } })), []);
+});
+
+test("bad upstream ranges are counted at refresh and cannot block an unrelated candidate", () => {
+  const warnings = [];
+  const invalid = [id, published, "@example/widget", "unrecognised"];
+  const cleaned = prepareSnapshot([row, invalid], cutoff, warning => warnings.push(warning));
+  assert.deepEqual(cleaned, snapshot);
+  assert.match(warnings[0], /::warning::Dropped 1 /);
+  assert.throws(() => prepareSnapshot([invalid], cutoff, () => {}), /no usable rows/);
+  const malformed = { ...snapshot, advisories: [[id, Date.parse(published), "@example/widget", "unrecognised"]] };
+  assert.deepEqual(introducedAdvisories(malformed, fixed, affected, cutoff + 1), []);
+});
+
+test("a stale dataset warns while still comparing both revisions", () => {
+  const warnings = [];
+  const threeDays = 3 * 24 * 60 * 60 * 1000;
+  const check = age => introducedAdvisories(snapshot, fixed, affected, cutoff + age, warning => warnings.push(warning));
+  assert.deepEqual(check(threeDays), [key]);
+  assert.deepEqual(warnings, []);
+  assert.deepEqual(check(threeDays + 1), [key]);
+  assert.match(warnings[0], /::warning::.*three days old/);
 });
 
 const finding = { github_advisory_id: id, module_name: "widget", title: "omit", paths: ["omit"] };
