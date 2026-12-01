@@ -11,10 +11,11 @@ const P="cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 const opened:{close:ReturnType<typeof vi.fn>}[]=[];
 /** Holds the grant list read (from local storage) until released. */
 const gate:{wait:Promise<void>|null;error:unknown;wipeError:unknown}={wait:null,error:null,wipeError:null};
+let reviewed:string[]|undefined;
 const assessPrivateSetup=vi.fn(async()=>"ready");
 vi.mock("../src/app-grant/client.js",()=>({MdbaseAppGrants:class{
   verifiedStoredNativeGrant=async(binding:{client_noise_public_key:string})=>binding.client_noise_public_key===storedKey;
-  collections=async(options?:{bindings?:readonly {collection_id:string}[]})=>{await gate.wait;if(options?.bindings && !options.bindings.some(c=>c.collection_id===P))return [];return [{collectionId:P,displayName:"Private notes",operations:[],role:"owner",availability:{state:"available"}}];};
+  collections=async(options?:{bindings?:readonly {collection_id:string}[]})=>{await gate.wait;if(options?.bindings && !options.bindings.some(c=>c.collection_id===P))return [];return [{collectionId:P,fileActions:reviewed,displayName:"Private notes",operations:[],role:"owner",availability:{state:"available"}}];};
   availability=async()=>({state:"available"});waitForAvailable=async()=>({state:"available"});
   connector=()=>({key:storedKey});people=()=>({});forget=async()=>{};forgetAllGrants=async()=>{if(gate.wipeError)throw gate.wipeError;};authorize=async()=>({collectionId:P});
   setup=()=>({assess:assessPrivateSetup,plan:async()=>({}),apply:async()=>"ready"});
@@ -80,16 +81,17 @@ beforeEach(()=>{
 afterEach(()=>{vi.unstubAllGlobals();});
 
 describe("Private collections",()=>{
-  it("checks the open Private relay connection when requesting an optional file action",async()=>{
+  it.each([false,true])("checks the open Private relay grant and its displayed actions (reviewed=%s)",async(shown)=>{
+    reviewed=shown?["add"]:undefined;
     const app=reload();
     try {
       await app.start();
       await vi.waitFor(()=>expect(app.getSnapshot().collections.some(c=>c.collectionId===P)).toBe(true));
       await app.select(P);
       await vi.waitFor(()=>expect(app.getSnapshot().phase.kind).toBe("ready"));
-      await expect(app.requestAccess({files:["add"]},{reason:"Insert an image"})).resolves.toEqual({status:"unavailable",reason:"private_relay"});
+      await expect(app.requestAccess({files:["add"]},{reason:"Insert an image"})).resolves.toEqual(shown?{status:"granted",actions:["list","read","add"]}:{status:"unavailable",reason:"private_relay"});
       expect(actions()).not.toContain("requestFileAccess");
-    } finally {FakeWorker.snapshot={...paired,status:"closed"};await app.close();}
+    } finally {reviewed=undefined;FakeWorker.snapshot={...paired,status:"closed"};await app.close();}
   });
   it("marks the setup check when opening a Private collection, once per open",async()=>{
     const app=reload();

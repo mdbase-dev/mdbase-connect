@@ -757,7 +757,14 @@ export class MdbaseEntry {
       const missing=missingFileActions(declaration,request,options,consented());
       const connection=id?this.connection(id):null;
       if(!runtime||!id||!connection)throw mdbaseError("invalid_request","requestAccess needs an open collection","access_no_collection");
-      if(privateId)return Promise.resolve(Object.freeze({status:"unavailable",reason:"private_relay"}));
+      if(privateId){
+        const reviewed=this.privates?.entries().find(c=>c.collectionId===privateId)?.fileActions??[];
+        const actions=(connection.files.grant?.actions??[]).filter(action=>declaration?.required.includes(action)
+          || (declaration?.optional.includes(action) && reviewed.includes(action)));
+        return Promise.resolve(request.files.every(action=>actions.includes(action))
+          ? Object.freeze({status:"granted",actions:Object.freeze(actions)})
+          : Object.freeze({status:"unavailable",reason:"private_relay"}));
+      }
       const granted=()=>grantedResult(connection.files,declaration,consented());
       if(!missing.length)return Promise.resolve(granted());
       if(native?.unsynced?.collectionId===id)return Promise.resolve(Object.freeze({status:"unavailable",reason:"until_connected"}));
