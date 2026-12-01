@@ -973,7 +973,10 @@ async fn local_status_reports_a_deferred_resource_scan_until_repair() {
             if runtime
                 .inventory()
                 .await
-                .is_some_and(|inventory| inventory.0.iter().any(|(_, path)| path == "task.md"))
+                .is_some_and(|(records, resources)| {
+                    resources.iter().any(|p| p == "_types/task.md")
+                        && records.iter().any(|(_, p)| p == "task.md")
+                })
             {
                 break;
             }
