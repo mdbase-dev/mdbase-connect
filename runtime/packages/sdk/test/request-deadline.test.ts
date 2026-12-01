@@ -1,0 +1,79 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { connect, type Connector } from "../src/thin-client.js";
+import { MemoryReplica } from "../src/testing/index.js";
+import { clientFrame } from "../src/wire.js";
+import { uuidv7 } from "../src/values.js";
+
+afterEach(() => vi.useRealTimers());
+
+function dropReply(method: string) {
+  const base = new MemoryReplica().connector();
+  const sent: string[] = [];
+  const connector: Connector = {
+    description: "scripted connection",
+    async open(hello, signal) {
+      const opened = await base.open(hello, signal);
+      const send = opened.port.send.bind(opened.port);
+      opened.port.send = frame => {
+        const request = clientFrame.dec(frame);
+        if (request.kind === "request") {
+          sent.push(request.method);
+          if (request.method === method) return;
+        }
+        send(frame);
+      };
+      return opened;
+    },
+  };
+  return { connector, sent };
+}
+
+const app = { name: "deadline-test", version: "1.0.0" };
+describe("SDK request deadlines", () => {
+  it("bounds a read when the replica never answers and keeps the session usable", async () => {
+    const { connector, sent } = dropReply("describe");
+    const client = await connect({ app, connector });
+    try {
+      vi.useFakeTimers();
+      const result = expect(client.describe()).rejects.toMatchObject({ code: "outcome_unknown", reason: "request_deadline" });
+      await vi.advanceTimersByTimeAsync(30_000);
+      await result;
+      expect(sent).toContain("cancel");
+      expect(await client.files.listPage()).toMatchObject({ files: [] });
+    } finally { client.close(); }
+  });
+
+  it("keeps the identity of an unanswered submit and never resubmits it on timeout", async () => {
+    const { connector, sent } = dropReply("submit");
+    const client = await connect({ app, connector });
+    try {
+      vi.useFakeTimers();
+      const mutationId = uuidv7();
+      const result = expect(client.create({ path: "note.md", body: "test" }, { mutationId })).rejects.toMatchObject({ code: "outcome_unknown", mutationId });
+      await vi.advanceTimersByTimeAsync(60_000);
+      await result;
+      expect(sent.filter(method => method === "submit")).toHaveLength(1);
+    } finally { client.close(); }
+  });
+
+  it("retires a late connector reply after the initial hello deadline", async () => {
+    vi.useFakeTimers();
+    const base = new MemoryReplica().connector();
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const closed = vi.fn();
+    const connector: Connector = { description: base.description, async open(hello) {
+      const opened = await base.open(hello);
+      const close = opened.port.close.bind(opened.port);
+      opened.port.close = () => { closed(); close(); };
+      await gate;
+      return opened;
+    }};
+    const result = expect(connect({ app, connector })).rejects.toMatchObject({ code: "outcome_unknown" });
+    await vi.advanceTimersByTimeAsync(90_000);
+    await result;
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(closed).toHaveBeenCalledOnce();
+  });
+});

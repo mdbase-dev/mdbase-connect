@@ -1,3 +1,4 @@
+import { DEADLINE_MS, requestClass, withRequestDeadline } from "./request-deadline.js";
 import { performanceMark } from "./performance-mark.js";
 
 /**
@@ -679,6 +680,10 @@ export class MdbaseClient {
    * This is initial hello only: no application request or unknown write is replayed.
    */
   static async connect(opts: ClientOptions): Promise<MdbaseClient> {
+    return withRequestDeadline(DEADLINE_MS.connect, opts.signal, signal => MdbaseClient.open({ ...opts, signal }));
+  }
+
+  private static async open(opts: ClientOptions): Promise<MdbaseClient> {
     // A next-relay connection keeps its original connector/policy across awaits.
     const nextRelay = usesNextRelayFence(opts.connector);
     if (nextRelay) opts = { ...opts };
@@ -788,6 +793,10 @@ export class MdbaseClient {
   /** @internal Wait for the next-relay consistency floor (other connectors never wait). */
   async readFence(signal?: AbortSignal): Promise<void> {
     if (!this.fenceReads) return;
+    return withRequestDeadline(DEADLINE_MS.read, signal, bounded => this.waitForReadFence(bounded));
+  }
+
+  private async waitForReadFence(signal: AbortSignal): Promise<void> {
     while (this.readFencedAt !== null) {
       if (this.linkState === "closed") throw this.linkError ?? mdbaseError("unavailable", "client closed");
       if (signal?.aborted) throw mdbaseError("cancelled", "aborted while the replica catches up");
@@ -844,14 +853,24 @@ export class MdbaseClient {
 
   /** @internal Wait until a session is open (or the client closes); `o.signal` cancels the wait. */
   async ready(o: ReadOptions = {}): Promise<Session> {
-    const signal = o.signal;
+    if (this.session && !this.session.closed && !o.signal?.aborted) return this.session;
+    return withRequestDeadline(DEADLINE_MS.connect, o.signal, signal => this.waitForSession(signal));
+  }
+
+  private async waitForSession(signal: AbortSignal): Promise<Session> {
     for (;;) {
       if (this.linkState === "closed") throw this.linkError ?? mdbaseError("unavailable", "client closed");
       if (this.session && !this.session.closed) return this.session;
       if (signal?.aborted) throw mdbaseError("cancelled", "aborted while reconnecting");
       await new Promise<void>((res) => {
-        this.reconnectWaiters.push(res);
-        signal?.addEventListener("abort", () => res(), { once: true });
+        const wake = () => {
+          signal.removeEventListener("abort", wake);
+          const index = this.reconnectWaiters.indexOf(wake);
+          if (index >= 0) this.reconnectWaiters.splice(index, 1);
+          res();
+        };
+        this.reconnectWaiters.push(wake);
+        signal.addEventListener("abort", wake, { once: true });
       });
     }
   }
@@ -870,6 +889,18 @@ export class MdbaseClient {
     method: string,
     p: CborValue,
     o: { signal?: AbortSignal; codec?: Codec<T>; retry?: boolean } = {},
+  ): Promise<CborValue | Plain<T>> {
+    // An explicit receipt wait is the replica's budget. Allow the pending
+    // receipt to travel back even when that budget exceeds the SDK default.
+    const wait = method === "await" && p instanceof Map ? (p as Map<number, CborValue>).get(1) : undefined;
+    const timeoutMs = typeof wait === "number" ? Math.min(2_147_483_647, Math.max(DEADLINE_MS.receipt, wait + 1_000))
+      : DEADLINE_MS[requestClass(method)];
+    return withRequestDeadline(timeoutMs, o.signal, signal => this.callOnSession(method, p, { ...o, signal }));
+  }
+
+  private async callOnSession<T>(
+    method: string, p: CborValue,
+    o: { signal: AbortSignal; codec?: Codec<T>; retry?: boolean },
   ): Promise<CborValue | Plain<T>> {
     // Pin the decoder before any route/request await. Observation must use the
     // SAME codec passed to dispatch, not caller options mutated while pending.
@@ -1866,7 +1897,7 @@ export class MdbaseClient {
     const {targets,expected}=captureValidation(o.refs);
     const call = (p: Map<number, CborValue>) => this.call("validate", p, {
       codec: recordValidations, retry: true, ...(signal ? { signal } : {}),
-    });
+    }).catch(error => { signal?.throwIfAborted(); throw error; });
     if (targets !== undefined || !this.hello.features.includes(VALIDATE_PAGE)) {
       const result = await call(params([[0, targets]]));
       signal?.throwIfAborted();
