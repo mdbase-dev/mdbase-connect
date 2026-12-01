@@ -1197,6 +1197,18 @@ msgstr "ファイルを添付中…"
 msgid "Attaching files is not available for this collection in mdbase editor yet."
 msgstr "このコレクションでは、mdbase editor からのファイル添付はまだ利用できません。"
 
+#: src/AttachmentUpload.tsx
+msgid "Attachment access granted. Choose files again to open the file picker."
+msgstr "添付が許可されました。もう一度ファイルの選択を押して、ファイル選択画面を開いてください。"
+
+#: src/AttachmentUpload.tsx
+msgid "Attachment access request cancelled."
+msgstr "添付の許可リクエストをキャンセルしました。"
+
+#: src/AttachmentUpload.tsx
+msgid "Attachment access was declined."
+msgstr "添付は許可されませんでした。"
+
 #. placeholder {0}: upload.name
 #: src/AttachmentUpload.tsx
 msgid "Attachment progress for {0}"
@@ -2055,6 +2067,10 @@ msgstr "「{0}」で書き換えられたリンクを再読み込みできませ
 msgid "Couldn’t rename “{0}”. {message}"
 msgstr "「{0}」の名前を変更できませんでした。{message}"
 
+#: src/AttachmentUpload.tsx
+msgid "Couldn’t request attachment access. Try again."
+msgstr "添付の許可をリクエストできませんでした。もう一度お試しください。"
+
 #. placeholder {0}: session.draft.title || session.document.path
 #. placeholder {1}: gatewayError(error)
 #: src/use-note-actions.ts
@@ -2459,6 +2475,10 @@ msgstr "編集中"
 #: src/App.tsx
 msgid "Editing is paused until you restore or discard these edits. They stay in this browser for up to seven days, or until saved or discarded. Restoring does not overwrite a newer version without review."
 msgstr "これらの編集を復元または破棄するまで、編集は一時停止します。保存または破棄するまで、最長7日間このブラウザーに保持されます。復元しても、確認なしに新しいバージョンを上書きすることはありません。"
+
+#: src/native-gateway.ts
+msgid "Editor adds the files you choose to this collection."
+msgstr "エディターは選択したファイルをこのコレクションに追加します。"
 
 #: src/App.tsx
 msgid "Editor panes"
@@ -6722,6 +6742,10 @@ msgstr "アップロード"
 #: src/NoteList.tsx
 msgid "Upload files"
 msgstr "ファイルをアップロード"
+
+#: src/App.tsx
+msgid "Upload files (asks for access)…"
+msgstr "ファイルをアップロード（許可をリクエスト）…"
 
 #: src/editor-commands.ts
 #: src/NoteList.tsx

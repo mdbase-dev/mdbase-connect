@@ -72,12 +72,16 @@ export interface AttachmentUploadController {
   /** Upload files directly into the collection without modifying any note. */
   uploadFiles(files: readonly File[], folder?: string): Promise<void>;
   /** Open the file picker to upload files directly into the collection. */
-  pickFiles(): void;
+  pickFiles(mode?: "collection" | "note"): void;
+  requestAccess(): Promise<boolean>;
+  dropFiles(files: readonly File[], folder?: string): Promise<void>;
   uploadReference: AttachmentUploader;
   /** Drop a queued insertion unless it belongs to the editor now shown. */
   keepInsertionFor(editorKey: string | undefined): void;
   reset(): void;
 }
+
+export type AttachmentUploadGesture = Pick<AttachmentUploadController, "requestAccess" | "uploadReference">;
 
 export interface AttachmentInsertion { id: number; editorKey: string; text: string; block: true }
 
@@ -119,8 +123,27 @@ export function useAttachmentUpload(input: {
     }
   }
 
-  function pickFiles() {
-    const picker = directUploadInput.current;
+  async function requestAccess(): Promise<boolean> {
+    if (input.scope.isFrozen) return false;
+    const token = input.scope.token();
+    try {
+      const status = await input.gateway.requestAttachmentAccess?.();
+      if (!input.scope.isCurrent(token)) return false;
+      if (status === "declined") input.setNotice(t`Attachment access was declined.`, "error");
+      if (status === "cancelled") input.setNotice(t`Attachment access request cancelled.`, "info");
+      return status !== "declined" && status !== "cancelled";
+    } catch {
+      if (input.scope.isCurrent(token)) input.setNotice(t`Couldn’t request attachment access. Try again.`, "error");
+      return false;
+    }
+  }
+
+  async function dropFiles(files: readonly File[], folder?: string) {
+    if (files.length && await requestAccess()) await uploadFiles(files, folder);
+  }
+
+  async function pickFiles(mode: "collection" | "note" = "collection") {
+    const picker = mode === "note" ? fileInput.current : directUploadInput.current;
     if (input.scope.isFrozen || picker?.disabled) {
       input.setNotice(new FrozenCollectionError().message);
       return;
@@ -131,6 +154,14 @@ export function useAttachmentUpload(input: {
     }
     if (!picker) {
       input.setNotice(t`Couldn’t open the file picker.`);
+      return;
+    }
+    const session = mode === "note" ? input.activeSession() : undefined;
+    if (!await requestAccess() || (mode === "note" && session !== input.activeSession())) return;
+    // Connect can consume the click that opened its window. A picker needs a
+    // fresh user activation once the person returns from approval.
+    if (navigator.userActivation && !navigator.userActivation.isActive) {
+      input.setNotice(t`Attachment access granted. Choose files again to open the file picker.`, "success");
       return;
     }
     picker.click();
@@ -356,6 +387,8 @@ export function useAttachmentUpload(input: {
     attach,
     uploadFiles,
     pickFiles,
+    requestAccess,
+    dropFiles,
     uploadReference,
     keepInsertionFor,
     reset
@@ -374,17 +407,13 @@ function reportProgressFraction(
 export function attachmentMenuItem(
   controller: AttachmentUploadController,
   canAttach: boolean,
-  requestAccess: () => void
+  enabled: boolean
 ): ActionMenuItem {
-  return canAttach ? {
-    label: controller.upload ? t`Attaching file…` : t`Attach file…`,
+  return {
+    label: controller.upload ? t`Attaching file…` : canAttach ? t`Attach file…` : t`Request attachment access`,
     icon: <FilePlus aria-hidden="true" />,
-    disabled: Boolean(controller.upload) || controller.disabled,
-    onSelect: () => controller.input.current?.click()
-  } : {
-    label: t`Request attachment access`,
-    icon: <FilePlus aria-hidden="true" />,
-    onSelect: requestAccess
+    disabled: !enabled || Boolean(controller.upload) || controller.disabled,
+    onSelect: () => controller.pickFiles("note")
   };
 }
 

@@ -3,6 +3,7 @@ import { t } from "@lingui/core/macro";
 import { isAlias, isMap, isScalar, parseDocument } from "yaml";
 import {
   effectiveCapabilities,
+  fileGrant,
   isMdbaseError,
   MdbaseError,
   uuidv7,
@@ -78,7 +79,7 @@ const RESOLVE_LINKS_BATCH = 512;
 /** Production scopes belong to the SDK, for both cloud copies and Private
  * collections. Isolated tests may supply their own fenced scope actions. */
 export type EditorScopeActions = Pick<Mdbase, "chooseAnother" | "reauthorize" | "select" | "forget">
-  & Partial<Pick<Mdbase, "getSnapshot" | "subscribe">>;
+  & Partial<Pick<Mdbase, "getSnapshot" | "subscribe" | "requestAccess">>;
 
 /** One borrowed collection. People access exists only when the SDK supplies its
  * scoped client; document access never implies metadata permission. */
@@ -96,7 +97,7 @@ export class NativeEditorGateway implements CollectionGateway {
   private disposed = false;
   private membershipDowngrade = false;
   private readonly stops: Array<() => void> = [];
-  private readonly fileReads = new AbortController();
+  private readonly fileLifetime = new AbortController();
   private readonly plans = new Map<string, TypePackPlan>();
 
   /** `declaration` is the bundled app declaration; with it the summary reports
@@ -107,6 +108,19 @@ export class NativeEditorGateway implements CollectionGateway {
     private readonly declaration?: MdbaseApplicationDeclaration
   ) {
     this.client = connection.records;
+    // Relay grants and work before connecting use their own file authority.
+    const request = application.requestAccess;
+    if (request && application.getSnapshot?.().phase.kind !== "unsynced" && this.entry()?.kind !== "private") {
+      this.requestAttachmentAccess = async () => {
+        this.check();
+        if (this.role() === "viewer" || !fileGrant(this.client.hello)?.actions.includes("add")) return "declined";
+        const result = await request({ files: ["add"] }, {
+          reason: t`Editor adds the files you choose to this collection.`, signal: this.fileLifetime.signal
+        });
+        this.check();
+        return result.status === "granted" && !result.actions.includes("add") ? "declined" : result.status;
+      };
+    }
     if (connection.id !== this.client.collection) throw new Error(t`The editor requires its original SDK collection client.`);
     this.records = new NextEditorRecords(this.client, () => this.current());
     let membership = this.membershipRole();
@@ -141,6 +155,8 @@ export class NativeEditorGateway implements CollectionGateway {
     };
   }
 
+  readonly requestAttachmentAccess?: CollectionGateway["requestAttachmentAccess"];
+
   /** Absent when the scope supplies no people client (including custom test adapters). */
   readonly peopleDirectory?: CollectionGateway["peopleDirectory"];
 
@@ -148,7 +164,7 @@ export class NativeEditorGateway implements CollectionGateway {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    this.fileReads.abort("The editor collection scope was retired");
+    this.fileLifetime.abort("The editor collection scope was retired");
     for (const stop of this.stops) stop();
     this.records.dispose();
     const snapshot = this.sessionSnapshot();
@@ -452,7 +468,7 @@ export class NativeEditorGateway implements CollectionGateway {
   }
 
   async readFile(file: CollectionFile, { signal, onProgress }: FileReadRequest = {}): Promise<Blob> {
-    const current = AbortSignal.any([this.signal(signal), this.fileReads.signal]);
+    const current = AbortSignal.any([this.signal(signal), this.fileLifetime.signal]);
     if (file.confirmedSeq === undefined)
       throw new Error(t`This file has no native confirmation metadata. Reload its preview.`);
     const key = fileAssetKey(file);

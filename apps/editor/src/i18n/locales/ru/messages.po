@@ -1197,6 +1197,18 @@ msgstr "Прикрепление файла…"
 msgid "Attaching files is not available for this collection in mdbase editor yet."
 msgstr "В этой коллекции пока нельзя прикреплять файлы через mdbase editor."
 
+#: src/AttachmentUpload.tsx
+msgid "Attachment access granted. Choose files again to open the file picker."
+msgstr "Доступ к вложениям разрешён. Снова нажмите кнопку выбора файлов, чтобы открыть диалог."
+
+#: src/AttachmentUpload.tsx
+msgid "Attachment access request cancelled."
+msgstr "Запрос доступа к вложениям отменён."
+
+#: src/AttachmentUpload.tsx
+msgid "Attachment access was declined."
+msgstr "В доступе к вложениям отказано."
+
 #. placeholder {0}: upload.name
 #: src/AttachmentUpload.tsx
 msgid "Attachment progress for {0}"
@@ -2055,6 +2067,10 @@ msgstr "Не удалось перезагрузить обновлённые с
 msgid "Couldn’t rename “{0}”. {message}"
 msgstr "Не удалось переименовать «{0}». {message}"
 
+#: src/AttachmentUpload.tsx
+msgid "Couldn’t request attachment access. Try again."
+msgstr "Не удалось запросить доступ к вложениям. Попробуйте ещё раз."
+
 #. placeholder {0}: session.draft.title || session.document.path
 #. placeholder {1}: gatewayError(error)
 #: src/use-note-actions.ts
@@ -2459,6 +2475,10 @@ msgstr "Редактирование"
 #: src/App.tsx
 msgid "Editing is paused until you restore or discard these edits. They stay in this browser for up to seven days, or until saved or discarded. Restoring does not overwrite a newer version without review."
 msgstr "Редактирование приостановлено до восстановления или удаления этих правок. Они хранятся в этом браузере до семи дней либо до сохранения или удаления. Восстановление не перезапишет новую версию без проверки."
+
+#: src/native-gateway.ts
+msgid "Editor adds the files you choose to this collection."
+msgstr "Редактор добавит выбранные вами файлы в эту коллекцию."
 
 #: src/App.tsx
 msgid "Editor panes"
@@ -6722,6 +6742,10 @@ msgstr "Загрузить"
 #: src/NoteList.tsx
 msgid "Upload files"
 msgstr "Загрузить файлы"
+
+#: src/App.tsx
+msgid "Upload files (asks for access)…"
+msgstr "Загрузить файлы (с запросом доступа)…"
 
 #: src/editor-commands.ts
 #: src/NoteList.tsx

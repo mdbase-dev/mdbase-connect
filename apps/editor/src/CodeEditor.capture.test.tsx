@@ -18,7 +18,7 @@ const image = () => new File(["pixels"], "image.png", { type: "image/png" });
 function editor(upload?: (file: File) => Promise<string>, readOnly = false) {
   const change = vi.fn();
   const rendered = render(<CodeEditor value={"Before.\n\nAfter."} label="Note body" language="markdown" variant="writer"
-    onChange={change} onUploadAttachment={upload} readOnly={readOnly} />);
+    onChange={change} onUploadAttachment={upload && { requestAccess: async () => true, uploadReference: upload }} readOnly={readOnly} />);
   const body = screen.getByRole("textbox", { name: "Note body" });
   const view = EditorView.findFromDOM(body)!;
   return { ...rendered, body, view, change };
@@ -167,7 +167,7 @@ describe("attachment capture", () => {
     const { body, view, rerender } = editor(upload);
     fireEvent.paste(body, { clipboardData: transfer([image()]) });
     rerender(<CodeEditor value={"Before.\n\nAfter."} label="Note body" language="markdown" variant="writer"
-      onUploadAttachment={upload} readOnly />);
+      onUploadAttachment={{ requestAccess: async () => true, uploadReference: upload }} readOnly />);
     await act(async () => gate.resolve("![Image](<Attachments/image.png>)"));
     expect(view.state.doc.toString()).toBe("Before.\n\nAfter.");
     expect(screen.queryByRole("button", { name: /Retry upload/ })).not.toBeInTheDocument();

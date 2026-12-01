@@ -1197,6 +1197,18 @@ msgstr "正在添加附件…"
 msgid "Attaching files is not available for this collection in mdbase editor yet."
 msgstr "mdbase editor 暂不支持为此集合添加附件。"
 
+#: src/AttachmentUpload.tsx
+msgid "Attachment access granted. Choose files again to open the file picker."
+msgstr "已获得附件权限。请再次选择文件以打开文件选择器。"
+
+#: src/AttachmentUpload.tsx
+msgid "Attachment access request cancelled."
+msgstr "附件权限请求已取消。"
+
+#: src/AttachmentUpload.tsx
+msgid "Attachment access was declined."
+msgstr "附件权限请求被拒绝。"
+
 #. placeholder {0}: upload.name
 #: src/AttachmentUpload.tsx
 msgid "Attachment progress for {0}"
@@ -2055,6 +2067,10 @@ msgstr "无法重新加载“{0}”中改写后的链接。{1}"
 msgid "Couldn’t rename “{0}”. {message}"
 msgstr "无法重命名“{0}”。{message}"
 
+#: src/AttachmentUpload.tsx
+msgid "Couldn’t request attachment access. Try again."
+msgstr "无法请求附件权限。请重试。"
+
 #. placeholder {0}: session.draft.title || session.document.path
 #. placeholder {1}: gatewayError(error)
 #: src/use-note-actions.ts
@@ -2459,6 +2475,10 @@ msgstr "编辑"
 #: src/App.tsx
 msgid "Editing is paused until you restore or discard these edits. They stay in this browser for up to seven days, or until saved or discarded. Restoring does not overwrite a newer version without review."
 msgstr "编辑已暂停，直到你恢复或放弃这些编辑。这些编辑会在此浏览器中保留最多七天，或直到保存或放弃。恢复时不会未经审阅就覆盖较新的版本。"
+
+#: src/native-gateway.ts
+msgid "Editor adds the files you choose to this collection."
+msgstr "编辑器会将您选择的文件添加到此集合。"
 
 #: src/App.tsx
 msgid "Editor panes"
@@ -6722,6 +6742,10 @@ msgstr "上传"
 #: src/NoteList.tsx
 msgid "Upload files"
 msgstr "上传文件"
+
+#: src/App.tsx
+msgid "Upload files (asks for access)…"
+msgstr "上传文件（将请求权限）…"
 
 #: src/editor-commands.ts
 #: src/NoteList.tsx

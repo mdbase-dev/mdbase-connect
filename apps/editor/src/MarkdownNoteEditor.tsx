@@ -14,7 +14,7 @@ import type { Draft } from "./note-session";
 import type { NotePreviewAnchor, NotePreviewSource } from "./NotePreview";
 import type { EditorPreferences } from "./preferences";
 import type { ResolvedFileReference } from "./use-file-assets";
-import type { AttachmentUploader } from "./AttachmentUpload";
+import type { AttachmentUploadGesture } from "./AttachmentUpload";
 import type { ParsedEmbeds } from "./code-editor-embed-positions";
 import type { LinkOpening } from "./code-editor-writer-interactions";
 
@@ -39,7 +39,7 @@ interface MarkdownNoteEditorProps {
   files: CollectionFile[];
   notes: NoteSummary[];
   insertion?: { id: number; text: string; block?: boolean };
-  onUploadAttachment?: AttachmentUploader;
+  onUploadAttachment?: AttachmentUploadGesture;
   remoteApplyToken?: number;
   valueIsCurrent?: (value: string, remoteApplyToken: number | undefined) => boolean;
   onTitleChange: (title: string) => void;

@@ -1197,6 +1197,18 @@ msgstr "Anexando arquivo…"
 msgid "Attaching files is not available for this collection in mdbase editor yet."
 msgstr "Ainda não é possível anexar arquivos a esta coleção no mdbase editor."
 
+#: src/AttachmentUpload.tsx
+msgid "Attachment access granted. Choose files again to open the file picker."
+msgstr "Acesso aos anexos concedido. Escolha os arquivos novamente para abrir o seletor."
+
+#: src/AttachmentUpload.tsx
+msgid "Attachment access request cancelled."
+msgstr "A solicitação de acesso aos anexos foi cancelada."
+
+#: src/AttachmentUpload.tsx
+msgid "Attachment access was declined."
+msgstr "O acesso aos anexos foi negado."
+
 #. placeholder {0}: upload.name
 #: src/AttachmentUpload.tsx
 msgid "Attachment progress for {0}"
@@ -2055,6 +2067,10 @@ msgstr "Não foi possível recarregar os links reescritos em “{0}”. {1}"
 msgid "Couldn’t rename “{0}”. {message}"
 msgstr "Não foi possível renomear “{0}”. {message}"
 
+#: src/AttachmentUpload.tsx
+msgid "Couldn’t request attachment access. Try again."
+msgstr "Não foi possível solicitar acesso aos anexos. Tente novamente."
+
 #. placeholder {0}: session.draft.title || session.document.path
 #. placeholder {1}: gatewayError(error)
 #: src/use-note-actions.ts
@@ -2459,6 +2475,10 @@ msgstr "Editando"
 #: src/App.tsx
 msgid "Editing is paused until you restore or discard these edits. They stay in this browser for up to seven days, or until saved or discarded. Restoring does not overwrite a newer version without review."
 msgstr "A edição está pausada até você restaurar ou descartar estas alterações. Elas permanecem neste navegador por até sete dias, ou até serem salvas ou descartadas. Restaurar não sobrescreve uma versão mais recente sem revisão."
+
+#: src/native-gateway.ts
+msgid "Editor adds the files you choose to this collection."
+msgstr "O editor adiciona os arquivos que você escolher a esta coleção."
 
 #: src/App.tsx
 msgid "Editor panes"
@@ -6722,6 +6742,10 @@ msgstr "Enviar"
 #: src/NoteList.tsx
 msgid "Upload files"
 msgstr "Enviar arquivos"
+
+#: src/App.tsx
+msgid "Upload files (asks for access)…"
+msgstr "Enviar arquivos (solicita acesso)…"
 
 #: src/editor-commands.ts
 #: src/NoteList.tsx

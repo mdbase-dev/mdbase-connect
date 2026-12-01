@@ -44,7 +44,7 @@ import type { FileAssetSnapshot } from "./file-asset-store";
 import type { ResolvedFileReference } from "./use-file-assets";
 import { writerAutocomplete } from "./code-editor-completions";
 import { attachmentCapture, blockAttachmentInsertion, fileEmbedPresentation, parsedFileEmbeds } from "./code-editor-file-embeds";
-import type { AttachmentUploader } from "./AttachmentUpload";
+import type { AttachmentUploadGesture } from "./AttachmentUpload";
 import { noteEmbedPresentation, parsedNoteEmbeds } from "./code-editor-note-embeds";
 import type { ParsedEmbeds } from "./code-editor-embed-positions";
 import { MISSING_REFERENCE_CLASS, referenceDiagnostics } from "./code-editor-reference-diagnostics";
@@ -102,7 +102,7 @@ interface CodeEditorProps {
   onVisibleFileEmbeds?: (keys: string[]) => void;
   onVisibleNoteEmbeds?: (keys: string[]) => void;
   insertion?: { id: number; text: string; block?: boolean };
-  onUploadAttachment?: AttachmentUploader;
+  onUploadAttachment?: AttachmentUploadGesture;
   onBlur?: () => void;
   remoteApplyToken?: number;
   /** The session can be ahead of a React render after a later edit or remote replacement. */

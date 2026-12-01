@@ -2253,9 +2253,12 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     { id: "new-note:", name: t`General note`, type: undefined, detail: t`No type` },
     ...description.types.map((type) => ({ id: `new-note:${type.name}`, name: typeDisplayName(type.name), type: type.name, detail: type.description }))
   ];
-  const attachFileAction = attachmentMenuItem(attachments, canAttachFiles, () => void authorizeCollection("selected").catch((error) => setNotice(gatewayError(error))));
+  const willAskForAdd = !canAttachFiles && canCreateNotes && Boolean(gateway.requestAttachmentAccess) && Boolean(connectionSummary?.fileActions?.includes("list"));
+  const canStartUpload = canAttachFiles || willAskForAdd;
+  const attachFileAction = attachmentMenuItem(attachments, canAttachFiles, canStartUpload);
+  const uploadLabel = willAskForAdd ? t`Upload files (asks for access)…` : undefined;
   const uploadFolder = noteFilter?.kind === "folder" ? noteFilter.value : undefined;
-  const canUploadDirectFiles = canAttachFiles && !mutationsFrozen && !attachments.disabled;
+  const canUploadDirectFiles = canStartUpload && !mutationsFrozen && !attachments.disabled;
   const activeToasts = buildToastItems({ notice, recoveryId: recoveryToastId, recoveryMessage, recoveryPending: recoveryAction?.kind === "delete" && recoveryAction.pending, recoveryBusy, onUndo: () => void undoRecovery(), hasPendingRename: Boolean(activePendingRename), onResumeRename: () => { if (activePendingRename) void performRename(activePendingRename.plan, activePendingRename.updateRefs, activePendingRename.requestId); } });
   const liveUndo = activeToasts.find(toast => toast.id === recoveryToastId)?.action;
   let commands: EditorCommand[] | undefined;
@@ -2304,7 +2307,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
         backlinks: () => { window.document.getElementById(paneIds(workspace.focused).backlinks)?.focus(); },
         "check-note": !mutationsFrozen ? () => void validateNote() : undefined
       } : {})
-    }, { focus: focusMode ? t`Exit focus mode` : t`Focus mode`, "attach-file": attachFileAction.label }).concat(canCreateNotes && !mutationsFrozen ? newNoteTypes.slice(1).map(({ id, name, type, detail }) => ({
+    }, { focus: focusMode ? t`Exit focus mode` : t`Focus mode`, "attach-file": attachFileAction.label, ...(uploadLabel && { "upload-files": uploadLabel }) }).concat(canCreateNotes && !mutationsFrozen ? newNoteTypes.slice(1).map(({ id, name, type, detail }) => ({
       id, label: t`New ${name}`, hint: detail, run: () => openNewNoteOfType(type)
     })) : [], noteViewCommands(chooseNoteSort, setNoteFilter, () => { setSearch(""); setNoteFilter(undefined); }, tagFacets, typeFacets, getSortFields()));
     const commandContext = multipleSelected ? t`Selected notes` : document && !openNew ? noteTitle(document, typeDescriptors) : undefined;
@@ -2570,7 +2573,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
             remoteApplyToken={session?.replaced} autoFocus={focused && editorAutoFocus}
             currentPath={shown.path} linkTargets={around.linkTargets} recentPaths={recentPaths} getLinkSuggestions={getLinkOptions} linkTypes={linkTypeNames} onCreateLinked={linking.onCreate}
             embeddedFiles={around.embeddedFiles} embeddedNotes={around.embeddedNotes} files={fileInventory.files} notes={allNotes}
-            onUploadAttachment={focused && !isNew && canAttachFiles && !attachments.disabled ? attachments.uploadReference : undefined}
+            onUploadAttachment={focused && !isNew && canStartUpload && !attachments.disabled ? attachments : undefined}
             insertion={focused && !isNew && attachments.insertion?.editorKey === shown.key ? attachments.insertion : undefined} onTitleVisibilityChange={focused ? setNoteTitleVisible : noop}
             onTitleChange={(title) => editPane({ title })} onBodyChange={(body) => {
               // CodeMirror has applied the input and the session keeps it synchronously.
@@ -2727,8 +2730,9 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
         onDelete={(path) => { if (peekPath) { closePeek(); focusNoteList(); } if (listSelection.paths.length > 1 && listSelection.paths.includes(path)) void deleteSelectedNotes(listSelection.paths); else void requestDelete(path); }}
         onCreate={canCreateNotes ? () => openNewNote() : undefined}
         onCreateOfType={canCreateNotes && description.types.length > 0 ? chooseNewNoteType : undefined}
+        uploadLabel={uploadLabel}
         onUploadFiles={canUploadDirectFiles ? () => attachments.pickFiles() : undefined}
-        onDropFiles={canUploadDirectFiles ? (files) => void attachments.uploadFiles(files, uploadFolder) : undefined}
+        onDropFiles={canUploadDirectFiles ? (files) => void attachments.dropFiles(files, uploadFolder) : undefined}
         uploadingFiles={Boolean(attachments.upload)}
         uploadProgress={attachments.upload?.mode === "collection" ? <AttachmentProgress upload={attachments.upload} /> : undefined}
         onCollections={() => returnToMobilePane("collections")}

@@ -90,7 +90,10 @@ Markdown embed discovery uses the CodeMirror Markdown syntax tree so examples
 inside code are not fetched. One resolver handles standard image destinations,
 relative paths, and wiki embeds with deterministic normalized matching; unsafe
 schemes, traversal, and ambiguous basenames remain unresolved. The attachment menu, clipboard images and file drops share one upload pipeline
-and the same note-relative attachment location. Paste/drop uses view-local,
+and the same note-relative attachment location. For an installation collection, each picker, drop or paste
+gesture asks the SDK for `files:add` before any upload. The SDK owns the
+decision for that collection. A declined or cancelled request ends the batch.
+Relay grants and work before connecting use their existing file grants. Paste/drop uses view-local,
 edit-mapped insertion anchors (drop coordinates, not the current selection).
 Image upload widgets occupy their own block even mid-paragraph; completed image
 references are separated from prose by line breaks. Upload and failure widgets

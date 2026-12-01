@@ -248,6 +248,35 @@ describe("mdbase editor", () => {
     expect(await screen.findByRole("option", { name: /^cover\.png/ })).toBeInTheDocument();
   });
 
+  it.each(["Upload files (asks for access)…", "Request attachment access"])(
+    "offers %s on an ordinary installation and keeps the picker closed after a refusal", async label => {
+      const { mdbase, connection } = await readyFixture({}, replica => {
+        replica.seed({ path: "Notes/plan.md", body: "Plan" });
+      });
+      vi.spyOn(connection.files, "grant", "get").mockReturnValue({ actions: ["list", "read"], scope: { kind: "collection" } });
+      const requestAccess = vi.fn(async () => ({ status: "declined" as const }));
+      const reauthorize = vi.fn(mdbase.reauthorize);
+      const gateway = new NativeEditorGateway({ ...mdbase, requestAccess, reauthorize }, connection);
+      try {
+        const picker = vi.spyOn(HTMLInputElement.prototype, "click");
+        const upload = vi.spyOn(gateway, "uploadFile");
+        const user = userEvent.setup();
+        render(<App gateway={gateway} />);
+        await screen.findByRole("textbox", { name: "Note body" });
+        await user.click(screen.getByRole("button", { name: label.startsWith("Upload") ? "New menu" : "More note actions" }));
+        await user.click(screen.getByRole("menuitem", { name: label }));
+        expect(await screen.findByText("Attachment access was declined.")).toBeVisible();
+        expect(requestAccess).toHaveBeenCalledOnce();
+        expect(reauthorize).not.toHaveBeenCalled();
+        expect(picker).not.toHaveBeenCalled();
+        expect(upload).not.toHaveBeenCalled();
+      } finally {
+        gateway.dispose();
+        closeNativeFixtures();
+      }
+    }
+  );
+
   it.each([
     { entry: "picker", stalls: false }, { entry: "drop", stalls: false },
     { entry: "picker", stalls: true }, { entry: "drop", stalls: true }
