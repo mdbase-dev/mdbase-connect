@@ -9,19 +9,9 @@ export const CORE_CAPABILITIES: readonly string[] = [
   "collection.read"
 ];
 
-export const TYPE_DEFINITION_CAPABILITIES: readonly string[] = [
-  "definitions.read", "definitions.create", "definitions.update"
-];
-
 export function missingCoreCapabilities(connection: ConnectionSummary | null): string[] {
   return connection?.missingCapabilities?.filter((capability) =>
     CORE_CAPABILITIES.includes(capability)
-  ) ?? [];
-}
-
-export function missingTypeCapabilities(connection: ConnectionSummary | null): string[] {
-  return connection?.missingCapabilities?.filter((capability) =>
-    TYPE_DEFINITION_CAPABILITIES.includes(capability)
   ) ?? [];
 }
 

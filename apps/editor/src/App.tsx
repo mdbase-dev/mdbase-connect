@@ -74,7 +74,7 @@ import {
 } from "./contract-catalog";
 import { reviewCatalogPackInstallation } from "./catalog-pack-installation";
 import { isMobileHistoryState, type AppPhase, type ConnectionState, type ContractCatalogLoadState, type MobileHistoryState, type MobilePane, type Surface } from "./app-state-types";
-import { editorPermissions, gatewayError, missingCoreCapabilities, missingTypeCapabilities } from "./gateway";
+import { editorPermissions, gatewayError, missingCoreCapabilities } from "./gateway";
 import { CollectionMutationScope, StaleCollectionOperationError, type CollectionScopeToken } from "./collection-mutation-scope";
 import { useTypeDefinitionLifecycle } from "./use-type-definition-lifecycle";
 import { OpeningScreen, TypeWorkspaceLoading } from "./LoadingScreens";
@@ -199,8 +199,7 @@ import {
   PaneResizeHandle,
   PaneSkeleton,
   SaveIndicator,
-  PathLabel,
-  TypeAccessPrompt
+  PathLabel
 } from "./WorkspaceChrome";
 import { noteProperties } from "./workspace-chunks";
 
@@ -1262,6 +1261,9 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     setDocument, setDraft, setPathDraft, setEditingPath, setRenamePlan, setRecentPaths, setNotice
   });
   const recoveryToastId = useMemo(() => `recovery:${recoveryAction?.kind === "pin" ? recoveryAction.id : crypto.randomUUID()}`, [recoveryAction]);
+
+  const requestTypeAccess = connectionSummary?.role !== "viewer" && connectionSummary?.missingCapabilities?.includes("definitions.manage")
+    ? () => void connectCollection() : undefined;
 
   async function connectCollection() {
     setNotice(undefined);
@@ -2787,11 +2789,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
       </Suspense> : noteLoading ? <InspectorPanelLoading label={inspectorLabel(inspector)} /> : null}</InspectorFrame>}
     </>}
 
-    {surface === "types" && <Suspense fallback={<TypeWorkspaceLoading />}>{missingTypeCapabilities(connectionSummary).length > 0 ? <TypeAccessPrompt
-      leadingActions={layout.collectionCollapsed && <PaneControl pane="collections" label={t`Show collections sidebar`} visibility="show" onClick={() => setLayout((current) => ({ ...current, collectionCollapsed: false }))} />}
-      onAuthorize={() => void connectCollection()}
-      onBack={() => returnToMobilePane("collections")}
-    /> : <>
+    {surface === "types" && <Suspense fallback={<TypeWorkspaceLoading />}>
       {(!layout.listCollapsed || mobileLayout) && <TypeList
         types={description.types}
         selectedName={typeWorkspace === "definition" ? selectedTypeName : undefined}
@@ -2799,6 +2797,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
         leadingActions={layout.collectionCollapsed && <PaneControl pane="collections" label={t`Show collections sidebar`} visibility="show" onClick={() => setLayout((current) => ({ ...current, collectionCollapsed: false }))} />}
         trailingActions={<PaneControl pane="list" label={t`Hide types sidebar`} visibility="hide" onClick={() => setLayout((current) => ({ ...current, listCollapsed: true }))} />}
         onSelect={selectType}
+        onRequestAccess={requestTypeAccess}
         onPacks={openTypePacks}
         onCreate={canManageTypes ? beginTypeCreate : undefined}
         onCollections={() => returnToMobilePane("collections")}
@@ -2814,7 +2813,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
         onCreate={canManageTypes ? beginTypeCreate : undefined}
         onInstall={installCatalogPack}
         onOpenType={selectType}
-        onRequestAccess={connectionSummary?.missingCapabilities?.includes("definitions.manage") ? () => void connectCollection() : undefined}
+        onRequestAccess={requestTypeAccess}
         onReload={() => setContractCatalogReload((value) => value + 1)}
         onBack={() => returnToMobilePane("notes")}
       /> : <TypeInspector
@@ -2840,7 +2839,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
         onOpenSettings={() => selectSurface("settings")}
         onBack={() => returnToMobilePane("notes")}
       />}
-    </>}</Suspense>}
+    </Suspense>}
 
     {surface === "settings" && <SettingsView gateway={gateway} onRefreshDescription={refreshDescription}
       description={description}

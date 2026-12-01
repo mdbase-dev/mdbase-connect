@@ -1,3 +1,5 @@
+import { NativeEditorGateway } from "./native-gateway";
+import { App } from "./App";
 // @vitest-environment-options {"url": "https://editor.mdbase.dev/"}
 import { act, fireEvent, render, screen, waitFor, within } from "./test/locale";
 import { StrictMode, useEffect, type ReactNode } from "react";
@@ -175,6 +177,24 @@ describe("SdkEditorRoot behind the shared collection gate", () => {
     await expect(scope.gateway.read("notes/plan.md")).rejects.toSatisfy((error: unknown) => isMdbaseError(error, "cancelled"));
     expect(close).not.toHaveBeenCalled();
     expect(h.metadata).not.toHaveBeenCalled();
+  });
+
+  it("offers type access to an Editor with a native grant missing definitions.manage", async () => {
+    const h = await readyFixture({ capabilities: ["collection.read", "records.edit"] }, replica => {
+      replica.seed({ path: "notes/plan.md", body: "# Plan\n" });
+    });
+    const gateway = new NativeEditorGateway(h.mdbase, h.connection, h.controls.declaration);
+    onTestFinished(() => gateway.dispose());
+    const snapshot = gateway.sessionSnapshot();
+    expect(snapshot.status === "ready" && snapshot.connection.missingCapabilities).toContain("definitions.manage");
+    render(<App gateway={gateway} />);
+    await screen.findByRole("textbox", { name: "Note body" }, { timeout: 10_000 });
+    fireEvent.click(screen.getByRole("button", { name: /^Types \(/ }));
+    const update = await screen.findByRole("button", { name: "Update access" });
+    expect(screen.getByRole("heading", { name: "Types" })).toBeVisible();
+    const authorize = vi.spyOn(gateway, "authorize").mockResolvedValue();
+    fireEvent.click(update);
+    await waitFor(() => expect(authorize).toHaveBeenCalledWith("selected", { presentation: "popup" }));
   });
 
   it("opens the editor with the shared switcher in the rail, and switching selects through the SDK", async () => {

@@ -1243,10 +1243,6 @@ msgctxt "settings view"
 msgid "Back to collection"
 msgstr "コレクションに戻る"
 
-#: src/WorkspaceChrome.tsx
-msgid "Back to collections"
-msgstr "コレクション一覧に戻る"
-
 #: src/TypeBrowser.tsx
 msgid "Back to editing"
 msgstr "編集に戻る"
@@ -3988,10 +3984,6 @@ msgstr "ノート"
 msgid "Notes and files"
 msgstr "ノートとファイル"
 
-#: src/WorkspaceChrome.tsx
-msgid "Notes are ready. Allow type-definition access only if you want to inspect or manage collection types."
-msgstr "ノートを利用できます。コレクションの型を調べたり管理したりする場合のみ、型定義へのアクセスを許可してください。"
-
 #: src/TypeBrowser.tsx
 msgid "Notes belong to this type when every configured condition group below matches."
 msgstr "以下で設定した条件グループすべてに一致するノートが、この型に属します。"
@@ -6425,14 +6417,6 @@ msgstr "再試行"
 msgid "Type · {0}"
 msgstr "型 · {0}"
 
-#: src/WorkspaceChrome.tsx
-msgid "Type access"
-msgstr "型へのアクセス"
-
-#: src/WorkspaceChrome.tsx
-msgid "Type access needed"
-msgstr "型へのアクセスが必要です"
-
 #: src/type-schema.ts
 msgid "Type definitions must declare kind: mdbase.type."
 msgstr "型定義には kind: mdbase.type を宣言してください。"
@@ -6611,7 +6595,7 @@ msgstr "バージョンなし"
 
 #: src/ConnectionScreens.tsx
 #: src/NoteHistoryPanel.tsx
-#: src/WorkspaceChrome.tsx
+#: src/TypeBrowser.tsx
 msgid "Update access"
 msgstr "アクセス権を更新"
 

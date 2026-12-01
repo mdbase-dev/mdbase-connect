@@ -1,17 +1,16 @@
 import { describe, expect, it } from "vitest";
 import { MdbaseError } from "@mdbase-dev/sdk";
 import { MdbaseConnectError, connectProblem } from "./connect-types";
-import { editorPermissions, gatewayError, missingCoreCapabilities, missingTypeCapabilities } from "./gateway";
+import { editorPermissions, gatewayError, missingCoreCapabilities } from "./gateway";
 
 describe("gateway helpers", () => {
-  it("partitions missing capabilities into core and type-definition buckets", () => {
+  it("identifies missing core capabilities", () => {
     const connection = {
       collectionId: "col-1",
       operations: ["describe", "read", "query"],
-      missingCapabilities: ["records.update", "files.read", "definitions.read", "other.cap"]
+      missingCapabilities: ["records.update", "files.read", "definitions.manage", "other.cap"]
     };
     expect(missingCoreCapabilities(connection)).toEqual(["records.update", "files.read"]);
-    expect(missingTypeCapabilities(connection)).toEqual(["definitions.read"]);
   });
 
   it("derives editor permissions from granted operations and file actions", () => {

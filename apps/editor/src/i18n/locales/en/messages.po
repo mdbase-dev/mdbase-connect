@@ -1243,10 +1243,6 @@ msgctxt "settings view"
 msgid "Back to collection"
 msgstr "Back to collection"
 
-#: src/WorkspaceChrome.tsx
-msgid "Back to collections"
-msgstr "Back to collections"
-
 #: src/TypeBrowser.tsx
 msgid "Back to editing"
 msgstr "Back to editing"
@@ -3988,10 +3984,6 @@ msgstr "Notes"
 msgid "Notes and files"
 msgstr "Notes and files"
 
-#: src/WorkspaceChrome.tsx
-msgid "Notes are ready. Allow type-definition access only if you want to inspect or manage collection types."
-msgstr "Notes are ready. Allow type-definition access only if you want to inspect or manage collection types."
-
 #: src/TypeBrowser.tsx
 msgid "Notes belong to this type when every configured condition group below matches."
 msgstr "Notes belong to this type when every configured condition group below matches."
@@ -6425,14 +6417,6 @@ msgstr "Try again"
 msgid "Type · {0}"
 msgstr "Type · {0}"
 
-#: src/WorkspaceChrome.tsx
-msgid "Type access"
-msgstr "Type access"
-
-#: src/WorkspaceChrome.tsx
-msgid "Type access needed"
-msgstr "Type access needed"
-
 #: src/type-schema.ts
 msgid "Type definitions must declare kind: mdbase.type."
 msgstr "Type definitions must declare kind: mdbase.type."
@@ -6611,7 +6595,7 @@ msgstr "Unversioned"
 
 #: src/ConnectionScreens.tsx
 #: src/NoteHistoryPanel.tsx
-#: src/WorkspaceChrome.tsx
+#: src/TypeBrowser.tsx
 msgid "Update access"
 msgstr "Update access"
 
