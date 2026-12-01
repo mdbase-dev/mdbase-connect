@@ -288,6 +288,7 @@ impl Node {
                     include: None,
                     wait: None,
                     validation: None,
+                    source: None,
                 },
             )
             .expect("submit");
@@ -1026,6 +1027,7 @@ fn rebase_reflects_remote_changes() {
                 include: None,
                 wait: None,
                 validation: None,
+                source: None,
             },
         )
         .unwrap();
@@ -1047,6 +1049,7 @@ fn rebase_reflects_remote_changes() {
                 include: None,
                 wait: None,
                 validation: None,
+                source: None,
             },
         )
         .unwrap();
@@ -1092,6 +1095,7 @@ fn many_pending_submits() {
                     include: None,
                     wait: None,
                     validation: None,
+                    source: None,
                 },
             )
             .unwrap();
@@ -2707,6 +2711,7 @@ fn app_keyring_is_never_stored_and_is_rebuilt_from_the_log_on_reopen() {
                 include: None,
                 wait: None,
                 validation: None,
+                source: None,
             },
         )
         .expect("offline capture")
@@ -3899,6 +3904,7 @@ fn folder_scoped_grant_sees_only_its_files() {
         include: None,
         wait: None,
         validation: None,
+        source: None,
     };
     assert_eq!(
         a.r.submit(s, put("private/c.png")).unwrap_err().code(),
@@ -5291,6 +5297,7 @@ fn a_resurrected_create_at_a_taken_path_lands_renamed_and_verifies() {
                 include: None,
                 wait: None,
                 validation: None,
+                source: None,
             },
         )
         .expect("config");
@@ -7269,6 +7276,7 @@ fn change_feed_marks_file_puts_and_removals_as_files() {
         include: None,
         wait: None,
         validation: None,
+        source: None,
     };
     let put = Op::FilePut(FilePut {
         id,

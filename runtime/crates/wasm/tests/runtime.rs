@@ -287,3 +287,176 @@ fn wipe_zeroes_key_material() {
     mdbn_wasm::runtime::wipe(&mut b);
     assert!(b.iter().all(|x| *x == 0));
 }
+
+#[test]
+fn host_frame_submit_external_preserves_lifecycle_fields() {
+    use mdbn_wire::client::{HelloResult, Include, Receipt, ReceiptState, SubmitParams};
+    use mdbn_wire::common::{B16, Text};
+    use mdbn_wire::intent::{Create, DocVersion, Document, Op, ResourcePut, Source};
+
+    let mut rt = Runtime::open(&config(), host()).unwrap();
+    let req = |id, method: &str, params| {
+        ClientFrame::Request(ClientRequest {
+            id,
+            method: method.into(),
+            params,
+        })
+        .to_bytes()
+        .unwrap()
+    };
+    let hello = req(
+        0,
+        "hello",
+        HelloParams {
+            versions: vec![Version { major: 1, minor: 4 }],
+            client_name: "obsidian-sync".into(),
+            client_version: "1".into(),
+            features: Some(vec!["submit-external-source-v1".into()]),
+            timezone: Some("UTC".into()),
+        }
+        .to_cbor(),
+    );
+    let (session, resp) = rt.hello(None, &hello);
+    assert_ne!(session, 0);
+    let ClientFrame::Response(resp) =
+        ClientFrame::from_cbor(&cbor::decode(&resp).unwrap()).unwrap()
+    else {
+        panic!("expected hello response");
+    };
+    let hello_res = HelloResult::from_cbor(resp.result.as_ref().unwrap()).unwrap();
+    assert!(
+        hello_res
+            .features
+            .iter()
+            .any(|f| f == "submit-external-source-v1")
+    );
+    rt.poll();
+
+    let submit_and_receipt = |rt: &mut Runtime, id: u64, params: SubmitParams| -> Receipt {
+        rt.frame(session, &req(id, "submit", params.to_cbor()));
+        let frame = rt
+            .poll()
+            .into_iter()
+            .find_map(|out| {
+                let Out::Frame(s, bytes) = out else {
+                    return None;
+                };
+                assert_eq!(s, session);
+                match ClientFrame::from_cbor(&cbor::decode(&bytes).unwrap()).unwrap() {
+                    ClientFrame::Response(r) if r.id == id => Some(r),
+                    _ => None,
+                }
+            })
+            .expect("submit response");
+        assert!(frame.problem.is_none(), "{:?}", frame.problem);
+        let Cbor::Array(mut receipts) = frame.result.unwrap() else {
+            panic!("receipts array");
+        };
+        Receipt::from_cbor(&receipts.remove(0)).unwrap()
+    };
+
+    let task_type = "---\nkind: mdbase.type\nname: task\nmatch:\n  path_glob: \"tasks/**/*.md\"\nschema:\n  dialect: json-schema-2020-12\n  value:\n    type: object\n    properties:\n      id: { type: string }\n      title: { type: string }\n      dateCreated: { type: string }\n      dateModified: { type: string }\nlifecycle:\n  on_create:\n    set:\n      id: { uuid: true }\n      dateCreated: { now: true }\n      dateModified: { now: true }\n  on_update:\n    set:\n      dateModified: { now: true }\n---\n";
+    let r = submit_and_receipt(
+        &mut rt,
+        1,
+        SubmitParams {
+            ops: vec![Op::ResourcePut(ResourcePut {
+                path: "_types/task.md".into(),
+                doc: Text::Inline(task_type.into()),
+                base_revision: None,
+                must_not_exist: None,
+            })],
+            mutation_id: None,
+            conflict_mode: None,
+            timezone: None,
+            allow_partial: None,
+            mutation_ids: None,
+            dry_run: None,
+            include: None,
+            wait: None,
+            validation: None,
+            source: None,
+        },
+    );
+    assert_eq!(r.state, ReceiptState::Pending, "{:?}", r.problem);
+    rt.tick(1_791_100_000_000);
+    rt.poll();
+
+    let on_disk = "---\nid: disk-id-1\ntitle: Existing note\ndateCreated: \"2022-07-04T09:00:00.000Z\"\ndateModified: \"2023-08-05T10:00:00.000Z\"\n---\nDisk body\n";
+    let ext = submit_and_receipt(
+        &mut rt,
+        2,
+        SubmitParams {
+            ops: vec![Op::Document(Document {
+                id: B16([0x31; 16]),
+                base: None,
+                new: Some(DocVersion {
+                    path: "tasks/existing.md".into(),
+                    doc: Text::Inline(on_disk.into()),
+                }),
+                if_revision: None,
+            })],
+            mutation_id: None,
+            conflict_mode: None,
+            timezone: None,
+            allow_partial: None,
+            mutation_ids: None,
+            dry_run: None,
+            include: Some(Include {
+                effective: None,
+                body: None,
+                document: Some(true),
+                diagnostics: None,
+            }),
+            wait: None,
+            validation: None,
+            source: Some(Source::External),
+        },
+    );
+    assert_eq!(ext.state, ReceiptState::Pending, "{:?}", ext.problem);
+    assert_eq!(
+        ext.records.as_ref().unwrap()[0].document.as_deref(),
+        Some(on_disk)
+    );
+    rt.tick(1_791_100_000_001);
+    rt.poll();
+
+    let api = submit_and_receipt(
+        &mut rt,
+        3,
+        SubmitParams {
+            ops: vec![Op::Create(Create {
+                id: B16([0x32; 16]),
+                path: Some("tasks/new-api.md".into()),
+                type_name: None,
+                frontmatter: None,
+                body: None,
+                document: Some(Text::Inline(on_disk.into())),
+            })],
+            mutation_id: None,
+            conflict_mode: None,
+            timezone: None,
+            allow_partial: None,
+            mutation_ids: None,
+            dry_run: None,
+            include: Some(Include {
+                effective: None,
+                body: None,
+                document: Some(true),
+                diagnostics: None,
+            }),
+            wait: None,
+            validation: None,
+            source: None,
+        },
+    );
+    assert_eq!(api.state, ReceiptState::Pending, "{:?}", api.problem);
+    let api_doc = api.records.as_ref().unwrap()[0]
+        .document
+        .as_deref()
+        .unwrap();
+    assert!(!api_doc.contains("disk-id-1"), "{api_doc}");
+    assert!(!api_doc.contains("2022-07-04"), "{api_doc}");
+    rt.tick(1_791_100_000_002);
+    rt.poll();
+}

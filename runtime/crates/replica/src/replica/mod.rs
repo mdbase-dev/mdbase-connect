@@ -1378,9 +1378,10 @@ impl<S: Store> Replica<S> {
                     if let Some(e) = view.error() {
                         return Err(e);
                     }
-                    // An external edit that now conflicts: its file must keep the
+                    // An external disk edit that now conflicts: its file must keep the
                     // user's bytes, so hold it before anything is published.
-                    if row.mutation.source == mdbn_wire::intent::Source::External
+                    if !row.submitted
+                        && row.mutation.source == mdbn_wire::intent::Source::External
                         && planned
                             .as_ref()
                             .is_some_and(|p| p.status == mdbn_core::plan::Status::Conflicted)

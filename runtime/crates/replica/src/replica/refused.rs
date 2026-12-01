@@ -259,7 +259,12 @@ impl<S: Store> Replica<S> {
             let Some(row) = self.store.pending_get(id)? else {
                 continue;
             };
-            if fences(row.mutation.source, problem, self.store.has_files()) {
+            let effective_source = if row.submitted {
+                Source::Api
+            } else {
+                row.mutation.source
+            };
+            if fences(effective_source, problem, self.store.has_files()) {
                 out.extend(self.refused_targets(
                     &row.mutation,
                     row.submitted,
@@ -370,8 +375,9 @@ impl<S: Store> Replica<S> {
         effects: &[Effect],
         problem: &Problem,
     ) -> Result<Vec<RefusedFile>, StoreError> {
-        // `source` alone cannot tell: resource edits from disk are `api` writes.
-        let from_app = m.source != Source::External && submitted;
+        // `submitted` marks a client `submit` row, distinct from disk captures
+        // (including resource disk edits, which are `api`) and hold resolutions.
+        let from_app = submitted;
         Ok(self
             .targets(m, effects)?
             .into_iter()
@@ -410,7 +416,8 @@ impl<S: Store> Replica<S> {
                 )
             });
         let resolves_hold = !tx.holds_del.is_empty();
-        if m.source != Source::External && !resources && !resolves_hold || self.refused.0.is_empty()
+        if (submitted || m.source != Source::External) && !resources && !resolves_hold
+            || self.refused.0.is_empty()
         {
             return Ok(None);
         }

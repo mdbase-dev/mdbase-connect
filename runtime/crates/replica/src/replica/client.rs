@@ -794,6 +794,10 @@ impl<S: Store> Replica<S> {
 /// (`Store::query_index_supported`); hosted `LogCache` and `MemStore` do not.
 const CONTRACT_QUERY_ORDER_MTIME_FEATURE: &str = "contract-query-order-mtime-v1";
 
+/// `submit` key 10 (`source = external`) for mirroring observed on-disk files
+/// without running `api` lifecycle. Granted only to non-hosted `Host` sessions.
+const SUBMIT_EXTERNAL_SOURCE_FEATURE: &str = "submit-external-source-v1";
+
 const LOCAL_WEB_FEATURES: &[&str] = &[
     "bases-discovery-unreadable-v1",
     "bases-row-properties-v1",
@@ -959,6 +963,11 @@ impl<S: Store> ClientApi for Replica<S> {
                 _ => None,
             })
             .is_some_and(|grant| self.supports_declared_setup(grant));
+        let external_source_supported = self
+            .sessions
+            .get(&id)
+            .is_some_and(|s| matches!(s.auth, SessionAuth::Host))
+            && !self.is_hosted();
         let mtime_order_supported = self.store.query_index_supported();
         let wanted = params.features.clone().unwrap_or_default();
         let head_witness = status
@@ -989,6 +998,8 @@ impl<S: Store> ClientApi for Replica<S> {
                             GRANTABLE_FEATURES.contains(&f.as_str())
                                 || (mtime_order_supported
                                     && f == CONTRACT_QUERY_ORDER_MTIME_FEATURE)
+                                || (external_source_supported
+                                    && f == SUBMIT_EXTERNAL_SOURCE_FEATURE)
                                 || (setup_supported
                                     && f == super::collection_setup::SETUP_RPC_FEATURE)
                                 || self.attachment_direction(f.as_str())

@@ -40,6 +40,22 @@ describe("path-stored update wire option", () => {
   });
 });
 
+describe("submit source wire option", () => {
+  it.each(["api", "external", undefined] as const)("round-trips optional source: %s", source => {
+    const params: w.SubmitParams = {
+      ops: [{ kind: "document", id: "0192f3a4-6000-7abc-8def-0123456789ab", new: { path: "tasks/a.md", doc: "---\ntitle: A\n---\n" } }],
+      mutationId: "0192f3a4-6000-7abc-8def-0123456789ac",
+    };
+    if (source !== undefined) params.source = source;
+    const encoded = w.submitParams.enc(params);
+    const decoded = w.submitParams.dec(decode(encode(encoded)));
+    expect(decoded).toEqual(params);
+    const map = decode(encode(encoded)) as Map<number, w.Value>;
+    if (source === undefined) expect(map.has(10)).toBe(false);
+    else expect(map.get(10)).toBe(source === "api" ? 0 : 1);
+  });
+});
+
 describe("profile: every positive fixture round-trips", () => {
   for (const fmt of formats.filter((f) => !TYPED_FORMATS.has(f))) {
     for (const file of readdirSync(join(root, fmt))) {

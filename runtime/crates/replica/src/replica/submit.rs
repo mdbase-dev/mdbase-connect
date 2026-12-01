@@ -214,6 +214,15 @@ impl<S: Store> Replica<S> {
                 "the folder is being adopted; retry once sync is on",
             ));
         }
+        let source = p.source.unwrap_or(Source::Api);
+        if source == Source::External
+            && (!matches!(s.auth, crate::api::SessionAuth::Host) || self.is_hosted())
+        {
+            return Err(ErrorCode::Forbidden.err_with_reason(
+                "external_source_forbidden",
+                "only a local host session may submit external mutations",
+            ));
+        }
         if matches!(s.auth, crate::api::SessionAuth::Host) {
             self.require(session, crate::policy::capability::EDIT)?;
         }
@@ -331,6 +340,7 @@ impl<S: Store> Replica<S> {
             match self.submit_one(
                 session,
                 s.grant(),
+                source,
                 ops,
                 id,
                 p.conflict_mode,
@@ -392,6 +402,7 @@ impl<S: Store> Replica<S> {
         &mut self,
         session: SessionId,
         grant: Option<Uuid>,
+        source: Source,
         ops: Vec<Op>,
         id: Option<Uuid>,
         conflict_mode: Option<mdbn_wire::intent::ConflictMode>,
@@ -435,11 +446,15 @@ impl<S: Store> Replica<S> {
                 local_date,
             },
             seed: B32(seed),
-            source: Source::Api,
+            source,
             ops,
             on_behalf: if local_owner.is_some() { None } else { grant },
             conflict_mode,
-            validated_at: Some(level),
+            validated_at: Some(if source == Source::External {
+                Level::Off
+            } else {
+                level
+            }),
             room: None,
         };
         let planned = {

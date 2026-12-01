@@ -82,6 +82,7 @@ fn create_publish_outside_edit_reopen() {
                 include: None,
                 wait: None,
                 validation: None,
+                source: None,
             },
         )
         .unwrap();
@@ -760,6 +761,7 @@ fn read_only_volume_reads_ingested_files_and_refuses_writes_including_wait_publi
         include: None,
         wait: Some(WaitFor::Published),
         validation: None,
+        source: None,
     };
 
     // Direct API submit refuses immediately without mutating SQLite or disk.

@@ -10,6 +10,7 @@ mod base;
 mod describe;
 mod disk;
 mod engine;
+mod external_submit;
 mod fault_sealer;
 mod handover;
 mod handover_verify;

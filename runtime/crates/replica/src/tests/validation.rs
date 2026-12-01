@@ -51,6 +51,7 @@ fn narrow_schema(a: &mut Node) {
                 include: None,
                 wait: None,
                 validation: None,
+                source: None,
             },
         )
         .unwrap();
@@ -393,6 +394,7 @@ fn create_at(
                 include: None,
                 wait: None,
                 validation,
+                source: None,
             },
         )
         .unwrap();
@@ -601,6 +603,7 @@ fn validation_pages_cover_every_record_once_past_one_request() {
                 include: None,
                 wait: None,
                 validation: None,
+                source: None,
             },
         )
         .unwrap();
@@ -693,6 +696,7 @@ fn put_type(a: &mut Node, path: &str, doc: &str) {
                 include: None,
                 wait: None,
                 validation: None,
+                source: None,
             },
         )
         .unwrap();
@@ -868,6 +872,7 @@ fn update_body(a: &mut Node, id: u8, body: &str) -> mdbn_wire::client::Receipt {
                 include: None,
                 wait: None,
                 validation: None,
+                source: None,
             },
         )
         .unwrap();
@@ -939,6 +944,7 @@ fn update_saves_existing_note_with_unknown_explicit_type() {
                 include: None,
                 wait: None,
                 validation: None,
+                source: None,
             },
         )
         .unwrap();
