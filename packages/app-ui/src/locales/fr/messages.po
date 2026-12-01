@@ -361,6 +361,11 @@ msgctxt "Collection access interface"
 msgid "Can view"
 msgstr "Peut consulter"
 
+#: src/connection-notice.ts
+msgctxt "Collection sync status"
+msgid "Can't confirm this change was saved yet. Keep your copy."
+msgstr "Impossible de confirmer pour le moment que cette modification a été enregistrée. Conservez votre copie."
+
 #: src/collections/copy.ts
 msgctxt "Collection access interface"
 msgid "Can't continue"

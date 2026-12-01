@@ -42,6 +42,7 @@ pub const LINK_ALLOWED: &[&str] = &[
     "presence_update",
     "presence_leave",
     "subscribe_presence",
+    "unsubscribe_presence",
     "fence_report",
 ];
 

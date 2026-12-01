@@ -91,3 +91,11 @@ test("the Linux package fixtures resolve from pinned bases and dated or GA archi
   assert.match(dockerfile, /\/fedora\/linux\/releases\/44\/Everything\/\$basearch\/os\//);
   assert.doesNotMatch(dockerfile, /archive\.ubuntu\.com|deb\.debian\.org|^metalink=/m);
 });
+
+test("the qualification guide lists the registered suites and current matrix", async () => {
+  const guide = await readFile(resolve(repoRoot, "docs/ci-qualification.md"), "utf8");
+  const rows = [...guide.matchAll(/^\| `([a-z-]+)` \| ([^|]+?) \|$/gm)];
+  assert.deepEqual(rows.map(([, suite]) => suite).sort(), Object.keys(systemSuites).sort());
+  assert.deepEqual(rows.filter(([, , job]) => job === "System matrix").map(([, suite]) => suite).sort(),
+    systemSuiteShards.flatMap(entry => entry.suites.split(",")).sort());
+});

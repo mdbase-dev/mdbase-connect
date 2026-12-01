@@ -82,7 +82,7 @@ export const PROBLEM_CODES = [
   "unavailable", "rate_limited", "quota_exceeded", "too_large", "outcome_unknown", "internal",
   // Sign-in, open and sign-out.
   "refused", "expired", "approval_window_closed", "private_authorization_failed", "account_confirmation_required", "recovery_required", "installation_removed", "open_failed", "device_keys_unavailable",
-  "busy", "open_in_another_tab", "not_authorized", "sign_out_pending_writes", "sign_out_failed",
+  "busy", "open_in_another_tab", "not_authorized", "sign_out_pending_writes", "sign_out_failed", "sign_out_unconfirmed",
   // Application entry.
   "application_popup_blocked", "sign_in_window", "application_not_yet_available", "application_failed",
   "application_worker_unavailable", "browser_unsupported", "application_storage_unavailable", "storage_may_be_evicted",
@@ -171,6 +171,7 @@ const COPY = {
   open_in_another_tab: ["Open in another tab", "This app is already open in another tab. Close that tab, or keep using it there; this tab continues by itself when it's free.", "none", "info", true],
   not_authorized: ["This app can't open this collection", "This app isn't allowed to open this collection. Approve it again, or choose another collection.", "approve", "warning", false, "Approve again"],
   sign_out_pending_writes: ["Changes are still saving", "Some changes haven't reached mdbase yet. Wait for them to finish, or sign out anyway and lose them on this device.", "wait", "warning", false, "Wait"],
+  sign_out_unconfirmed: ["Signed out on this device", "mdbase could not confirm sign-out with the server. This installation may still have collection access. You can remove it under Apps in your mdbase account.", "none", "warning"],
   sign_out_failed: ["Couldn't finish signing out", "This device couldn't remove all of its sign-in data. Reload the app and sign out again.", "reload", "error"],
   application_popup_blocked: ["Allow pop-ups to sign in", "Your browser blocked the sign-in window. Allow pop-ups for this site, then try again.", "retry", "warning"],
   sign_in_window: ["Sign-in window problem", "The sign-in window couldn't be opened. Try again.", "retry", "warning"],
@@ -288,10 +289,13 @@ const ALIASES: Readonly<Record<string, ProblemCode>> = Object.assign(Object.crea
   application_registration_unavailable: "unavailable", application_registration_unknown: "unavailable",
   application_connection_unavailable: "unavailable", readiness_unavailable: "unavailable",
   grant_activation_timeout: "unavailable",
+  request_deadline: "outcome_unknown",
   // Relay pipe closes (pipeCloseError), published as a Private snapshot's problem. A
   // close without a known reason names no cause: an intermediary can strip the close
   // status of a real refusal (it arrives as 1005).
   relay_closed: "unavailable", pipe_closed: "unavailable",
+  // A replica that does not serve the method yet (presence on the hosted replica).
+  not_implemented: "unavailable",
   authorization_unavailable: "unavailable", grant_lease_expired: "unavailable",
   grant_inactive: "forbidden", external_source_forbidden: "forbidden", connector_busy: "rate_limited",
   application_connection_people_unavailable: "people_access", people_unavailable: "people_access",
@@ -313,7 +317,7 @@ const READINESS: Readonly<Record<string, ProblemCode>> = Object.assign(Object.cr
 });
 
 /** Not problems: the SDK handled them, or the person chose them. describeError returns null. */
-export const NON_PROBLEM_CODES = ["application_registration_id_superseded", "application_closing", "cancelled", "aborted"] as const;
+export const NON_PROBLEM_CODES = ["application_registration_id_superseded", "application_closing", "cancelled", "aborted", "private_relay"] as const;
 const NON_PROBLEMS: ReadonlySet<string> = new Set<string>(NON_PROBLEM_CODES);
 
 /** Published inventory of codec/protocol internals, test fakes and developer

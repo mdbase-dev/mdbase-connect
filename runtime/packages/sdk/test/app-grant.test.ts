@@ -196,6 +196,19 @@ it("finishes the SAME early callback once and verifies the original Native owner
   expect(f.popup.close).not.toHaveBeenCalled();
 });
 
+it("accepts reviewed file actions only for the bound authorization grant", async () => {
+  const f = fixture({nativeAccount:ORIGINAL_ACCOUNT});
+  const prepared = await f.grants.prepareAuthorization({authorizationNonce:ORIGINAL_NONCE,expectedAccountId:ORIGINAL_ACCOUNT});
+  f.popup.navigate(prepared.authorizationUri);
+  const {nativeCompletion} = await prepared.finish({popup:f.popup,collection:COLLECTION});
+  const binding = nativeCompletion!;
+  const row = {collection:COLLECTION,state:"synced_e2e",grant:"log-alias",reviewed_file_actions:["add"]};
+  f.setListed([{...row,authorization_grant:binding.grant_id}]);
+  expect((await f.grants.collections({bindings:[binding]}))[0]?.fileActions).toEqual(["add"]);
+  f.setListed([{...row,grant:binding.grant_id,authorization_grant:"previous-grant"}]);
+  expect((await f.grants.collections({bindings:[binding]}))[0]?.fileActions).toBeUndefined();
+});
+
 it.each([
   { nativeAccount: "22222222-2222-4222-8222-222222222222" },
   { nativeAccount: ORIGINAL_ACCOUNT, nativeRequest: "33333333-3333-4333-8333-333333333333" },

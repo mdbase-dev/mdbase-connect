@@ -125,6 +125,7 @@ mod log_session;
 mod lost_tail;
 mod original_history;
 mod orphans;
+mod presence;
 pub use lost_tail::{RepairPhase, RepairStats, RepairStatus};
 pub use original_history::ObservedOriginalRecord;
 /// `REPAIR_REFS_WAIT` (§4.1), for tests and sim.
@@ -424,6 +425,8 @@ pub(crate) struct Session {
     pub(crate) pending_cursors: std::collections::VecDeque<client::pending::Position>,
     pub(crate) pending_time_floor: i64,
     pub(crate) file_stream_failure: bool,
+    /// The hello client name: a display label for presence, never an authority.
+    pub(crate) app: String,
 }
 
 impl Session {
@@ -555,6 +558,7 @@ pub struct Replica<S: Store> {
     pub(crate) pushes: Vec<(SessionId, Push)>,
     pub(crate) view_version: u64,
     pub(crate) live: live::Live,
+    presence: presence::Presence,
     bases_discovery: bases::discovery::DiscoverySlots,
     pub(crate) before: disk::Before,
     pub(crate) retry_publish: disk::Before,
@@ -955,6 +959,7 @@ impl<S: Store> Replica<S> {
             pushes: Vec::new(),
             view_version: 0,
             live: live::Live::default(),
+            presence: presence::Presence::default(),
             bases_discovery: bases::discovery::DiscoverySlots::default(),
             before: Default::default(),
             retry_publish: Default::default(),

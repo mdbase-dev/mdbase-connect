@@ -196,6 +196,8 @@ export function Pairing({ pairingId }: { pairingId: string }) {
           setPairing(approval);
           if (approval.approved_at) return;
         }
+        // Preparation may reveal permissions after the original click. Show them before approval.
+        if (privateTarget && JSON.stringify(pairing.private_file_actions ?? []) !== JSON.stringify(approval.private_file_actions ?? [])) return;
         if (!installationAccountLabel(pairing) || installationAccountLabel(approval) !== installationAccountLabel(pairing)) throw new Error(t(i18n)({ message: "The signed-in account changed. Start sign-in again from the app." }));
         if (selected !== NEW_COLLECTION && !approval.collections?.some(c => c.collection_id === selected && (c.kind === "private") === !!privateTarget)) throw new Error(t(i18n)({ message: "This collection is no longer available. Choose a collection again." }));
       }
@@ -220,7 +222,7 @@ export function Pairing({ pairingId }: { pairingId: string }) {
       if (action === "approve") approvalAttempted = true;
       const result = await api<{ deep_link?: string; native_authorization_uri?:string }>(
         `/v1/pairing-requests/${pairingId}/${action}`,
-        { method: "POST", ...(action==="remove-access" ? {body:JSON.stringify({collection_id:removingId,confirm:true})} : action==="approve" && pairing.file_access ? {body:JSON.stringify({fingerprint:pairing.fingerprint,collection_ids:[],file_actions:pairing.file_access.actions})} : action==="approve" && pairing.installation_device ? {body:JSON.stringify({fingerprint:approval.fingerprint,collection_ids:approvedIds,create_collections:!privateChoice && createCollections && !approval.retained_create_collections,...(device(selected)?{}:{selected_collection_id:selected}),...(privateChoice?{selected_collection_kind:"private"}:approval.timer_declaration&&!device(selected)?{timer_consent:allowReminders}:{}),...(deviceIds.length?{private_device_collection_ids:deviceIds}:{})})} : {}) },
+        { method: "POST", ...(action==="remove-access" ? {body:JSON.stringify({collection_id:removingId,confirm:true})} : action==="approve" && pairing.file_access ? {body:JSON.stringify({fingerprint:pairing.fingerprint,collection_ids:[],file_actions:pairing.file_access.actions})} : action==="approve" && pairing.installation_device ? {body:JSON.stringify({fingerprint:approval.fingerprint,collection_ids:approvedIds,create_collections:!privateChoice && createCollections && !approval.retained_create_collections,...(device(selected)?{}:{selected_collection_id:selected}),...(privateChoice?{selected_collection_kind:"private",private_file_actions:pairing.private_file_actions}:approval.timer_declaration&&!device(selected)?{timer_consent:allowReminders}:{}),...(deviceIds.length?{private_device_collection_ids:deviceIds}:{})})} : {}) },
       );
       if (current !== generation.current) return;
       if (action === "deny" && pairing.file_access) {
@@ -482,6 +484,10 @@ export function Pairing({ pairingId }: { pairingId: string }) {
                       {pairing.creation && <small role="status"><Trans>Creation hasn't finished. Approve continues the same named collection.</Trans></small>}
                     </div>}
                     {privateChoice && <p className="field-note"><Trans>This collection stays on your computer. It can connect when a computer signed in to this account is available.</Trans></p>}
+                    {privateChoice && !!pairing.private_file_actions?.length && <div className="installation-choice">
+                      <strong>{t(i18n)({ message: "File permissions", context: "Application access approval" })}</strong>
+                      <ul>{pairing.private_file_actions.map(action => <li key={action}>{fileActionLabel(action)}</li>)}</ul>
+                    </div>}
                     {privateChoice && !pairing.native_authorization_id && (pairing.account_selection_confirmed || !pairing.return_url) && <p role="status">{preparing(preparationError)}</p>}
                     {!pairing.recovery_collection_id && !privateChoice && (pairing.collections?.some(c=>c.kind!=="private") || retained.length || pairing.requested_create_collections || pairing.retained_create_collections) ? <details className="mdbase-disclosure installation-advanced">
                       <summary><Trans>Allow offline access to additional collections</Trans></summary>

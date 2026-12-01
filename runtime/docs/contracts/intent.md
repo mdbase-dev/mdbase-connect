@@ -945,7 +945,7 @@ room-checkpoint = {
 }
 ```
 
-A live room (future, ADR 0014) writes its body back as an **ordinary** `update`:
+A live room (future, ADR 0015) writes its body back as an **ordinary** `update`:
 - `body_edits` against `body_base`, with `source = api`;
 - `room` set;
 - issued by one participant after an idle period and when the room closes.

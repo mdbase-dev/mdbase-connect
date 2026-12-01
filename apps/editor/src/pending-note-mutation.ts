@@ -1,4 +1,5 @@
 import { t } from "@lingui/core/macro";
+import { isMdbaseError } from "@mdbase-dev/sdk";
 import { i18n } from "@lingui/core";
 import { MdbaseConnectError, type PendingMutationSummary } from "./connect-types";
 import type { CollectionGateway } from "./model";
@@ -21,6 +22,7 @@ export interface PendingRenameRecovery {
 }
 
 export function pendingNoteRequestId(error: unknown): string | undefined {
+  if (isMdbaseError(error, "outcome_unknown")) return error.mutationId;
   return error instanceof MdbaseConnectError && error.problem.code === "operation_outcome_unknown"
     ? error.problem.details.request_id : undefined;
 }

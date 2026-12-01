@@ -245,6 +245,7 @@ export class ApplicationPrivateCollections {
   private setList(found: readonly MdbasePrivateCollection[]): void {
     const next = Object.freeze(found.filter(c => UUID.test(c.collectionId)).map(c => Object.freeze({
       collectionId: c.collectionId, displayName: c.displayName,
+      ...(c.fileActions ? {fileActions:c.fileActions} : {}),
       // Display only (Connect checks every action); an unreported role reads as editor.
       role: c.role ?? "editor", availability: c.availability, kind: "private" as const,
     })));

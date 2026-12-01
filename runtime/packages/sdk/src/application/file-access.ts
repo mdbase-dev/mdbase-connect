@@ -20,9 +20,10 @@ export type MdbaseAccessResult=
   |{readonly status:"granted";readonly actions:readonly FileAction[]}
   |{readonly status:"declined"}
   |{readonly status:"cancelled";readonly reason:FileAccessCancellationReason}
-  |{readonly status:"outcome_unknown";readonly requestId:string|null};
+  |{readonly status:"outcome_unknown";readonly requestId:string|null}
+  |{readonly status:"unavailable";readonly reason:"private_relay"};
 
-const ACTIONS:readonly FileAction[]=["list","read","add","replace","move","delete"];
+export const FILE_ACTIONS:readonly FileAction[]=["list","read","add","replace","move","delete"];
 export interface FileAccessDeclaration {readonly required:readonly FileAction[];readonly optional:readonly FileAction[]}
 /** Null when the manifest declares no files: nothing is gated or requestable.
  * The compiled authorization request lists required AND optional actions (the
@@ -47,7 +48,7 @@ export function fileAccessGate(declaration:FileAccessDeclaration,consented:()=>r
  * ask for (empty: already allowed). */
 export function missingFileActions(declaration:FileAccessDeclaration|null,request:MdbaseAccessRequest,options:MdbaseAccessRequestOptions,consented:readonly FileAction[]):readonly FileAction[]{
   const files=request?.files,reason=options?.reason;
-  if(!Array.isArray(files)||!files.length||files.some(a=>!ACTIONS.includes(a))||new Set(files).size!==files.length)
+  if(!Array.isArray(files)||!files.length||files.some(a=>!FILE_ACTIONS.includes(a))||new Set(files).size!==files.length)
     throw mdbaseError("invalid_request","Invalid file actions","access_invalid");
   if(typeof reason!=="string"||!reason.trim()||reason.length>140||/[\u0000-\u001f\u007f\u2028\u2029]/.test(reason))
     throw mdbaseError("invalid_request","Reason must be one line, 1-140 characters","access_invalid");

@@ -21,6 +21,7 @@ mod large_metadata_open;
 mod link_where;
 mod mirror_admission;
 mod pending_inventory;
+mod presence;
 mod projected_budget;
 mod query_cursor;
 mod record_capture_time;

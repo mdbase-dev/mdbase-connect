@@ -9,9 +9,11 @@
 use std::time::Duration;
 
 use mdbn_log_service::Code;
-use mdbn_wire::common::Uuid;
+use mdbn_wire::cbor::Cbor;
+use mdbn_wire::common::{B16, Bytes, Uuid};
 use mdbn_wire::log_service::{
-    AppendParams, ClosedPush, HeadParams, HeadResult, LsPush, SubscribeParams,
+    AppendParams, ClosedPush, HeadParams, HeadResult, LsPush, StreamEvent, StreamEventKind,
+    StreamMsg, StreamRef, StreamSendParams, SubscribeParams,
 };
 use mdbn_wire::policy::{DeviceRevoke, PolicyOp};
 use mdbn_wire::schema::Wire;
@@ -141,6 +143,80 @@ async fn push_browser_session(t: &Target, origin: &str) -> Result<(), String> {
     ensure!(
         matches!(&r, Err(e) if e.code == Code::Unauthenticated),
         "subscribe before hello: {r:?}"
+    );
+    Ok(())
+}
+
+/// Ephemeral streams on browser sockets (`log-service-api.md` §8): membership
+/// belongs to a connection, so the stream methods are the one kind of request a
+/// push socket takes. A socket that closes leaves its streams, and the others
+/// are told, without anyone polling.
+async fn push_browser_streams(t: &Target, origin: &str) -> Result<(), String> {
+    let fx = Fx::new(t).await?;
+    let opts = browser(t, origin);
+    let a = Client::connect_with(&t.ws, &fx.c, Cred::Device(&fx.a), &fx.cp, &opts)
+        .await
+        .map_err(e2s)?;
+    let b = Client::connect_with(&t.ws, &fx.c, Cred::Device(&fx.b), &fx.cp, &opts)
+        .await
+        .map_err(e2s)?;
+    let stream = B16([0x5e; 16]);
+    let at = StreamRef {
+        collection: fx.c,
+        stream,
+    }
+    .to_cbor();
+    // No subscription is needed to join a stream.
+    a.call("stream_join", at.clone()).await.map_err(e2s)?;
+    let r = b.call("stream_join", at.clone()).await.map_err(e2s)?;
+    ensure!(
+        crate::client::field(&r, 0) == Some(&Cbor::Array(vec![fx.a.id.to_cbor()])),
+        "second joiner sees A: {r:?}"
+    );
+    let event = |p: &LsPush| StreamEvent::from_cbor(&p.payload).ok();
+    let p = next_kind(&a, &["stream_event"], Duration::from_secs(10))
+        .await
+        .ok_or("no joined event on a browser socket")?;
+    ensure!(
+        event(&p).is_some_and(|e| e.device == fx.b.id && e.event == StreamEventKind::Joined),
+        "joined event"
+    );
+    let message = fx.b.ephemeral(fx.c, stream, 1, b"presence".to_vec());
+    b.call(
+        "stream_send",
+        StreamSendParams {
+            collection: fx.c,
+            stream,
+            message: Bytes(message.clone()),
+        }
+        .to_cbor(),
+    )
+    .await
+    .map_err(e2s)?;
+    let p = next_kind(&a, &["stream_msg"], Duration::from_secs(10))
+        .await
+        .ok_or("no stream message on a browser socket")?;
+    let m = StreamMsg::from_cbor(&p.payload).map_err(|e| e.to_string())?;
+    ensure!(
+        m.from == fx.b.id && m.message.0 == message,
+        "message differs"
+    );
+    // The socket goes without a leave: the service says so.
+    b.close();
+    let p = next_kind(&a, &["stream_event"], Duration::from_secs(10))
+        .await
+        .ok_or("no left event when a member's socket closed")?;
+    ensure!(
+        event(&p).is_some_and(|e| e.device == fx.b.id && e.event == StreamEventKind::Left),
+        "left event"
+    );
+    // Still push only for everything else.
+    let r = a
+        .call("head", HeadParams { collection: fx.c }.to_cbor())
+        .await;
+    ensure!(
+        matches!(&r, Err(e) if e.code == Code::Forbidden && e.reason.as_deref() == Some("push_only")),
+        "request on a browser push socket: {r:?}"
     );
     Ok(())
 }
@@ -280,6 +356,128 @@ async fn push_expired_session(t: &Target, origin: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Longer than an idle Durable Object stays in memory, so the actor has
+/// hibernated and holds nothing but its sockets' attachments.
+const HIBERNATED: Duration = Duration::from_secs(15);
+
+/// A browser socket (A) and a device session (B) of a new collection, both
+/// joined to `stream`, with A having heard B join.
+async fn joined_pair(
+    t: &Target,
+    origin: &str,
+    stream: B16,
+) -> Result<(Fx, Client, Client), String> {
+    let fx = Fx::new(t).await?;
+    let a = Client::connect_with(
+        &t.ws,
+        &fx.c,
+        Cred::Device(&fx.a),
+        &fx.cp,
+        &browser(t, origin),
+    )
+    .await
+    .map_err(e2s)?;
+    let b = Client::connect(&t.ws, &fx.c, Cred::Device(&fx.b), &fx.cp)
+        .await
+        .map_err(e2s)?;
+    let at = StreamRef {
+        collection: fx.c,
+        stream,
+    }
+    .to_cbor();
+    a.call("stream_join", at.clone()).await.map_err(e2s)?;
+    b.call("stream_join", at).await.map_err(e2s)?;
+    let p = next_kind(&a, &["stream_event"], Duration::from_secs(10))
+        .await
+        .ok_or("no joined event")?;
+    ensure!(
+        StreamEvent::from_cbor(&p.payload)
+            .is_ok_and(|e| e.device == fx.b.id && e.event == StreamEventKind::Joined),
+        "joined event"
+    );
+    Ok((fx, a, b))
+}
+
+/// Stream membership belongs to the connection, not to the actor's memory.
+/// After the actor hibernates, a member that only listened is still joined
+/// whether the first thing to wake it is a message or a member's socket
+/// closing, and waking announces nobody again.
+async fn push_streams_outlive_hibernation(t: &Target, origin: &str) -> Result<(), String> {
+    let stream = B16([0x1d; 16]);
+    // Two collections are two actors, so one wait covers both ways of waking.
+    let (fx, a, b) = joined_pair(t, origin, stream).await?;
+    let (gx, c, d) = joined_pair(t, origin, stream).await?;
+    let quiet = ["stream_event", "stream_msg"];
+    let (first, second) = tokio::join!(
+        next_kind(&a, &quiet, HIBERNATED),
+        next_kind(&c, &quiet, HIBERNATED)
+    );
+    ensure!(
+        first.is_none() && second.is_none(),
+        "a push while nothing happened"
+    );
+
+    // Woken by a message.
+    let message = fx.b.ephemeral(fx.c, stream, 1, b"after sleep".to_vec());
+    let sent = b
+        .call(
+            "stream_send",
+            StreamSendParams {
+                collection: fx.c,
+                stream,
+                message: Bytes(message.clone()),
+            }
+            .to_cbor(),
+        )
+        .await
+        .map_err(|e| format!("send after hibernation: {}", e2s(e)))?;
+    ensure!(
+        crate::client::field(&sent, 0) == Some(&Cbor::Uint(1)),
+        "delivered to the one other member: {sent:?}"
+    );
+    let p = next_kind(&a, &quiet, Duration::from_secs(10))
+        .await
+        .ok_or("no message after hibernation")?;
+    ensure!(p.kind == "stream_msg", "a {} before the message", p.kind);
+    let m = StreamMsg::from_cbor(&p.payload).map_err(|e| e.to_string())?;
+    ensure!(
+        m.from == fx.b.id && m.message.0 == message,
+        "message differs"
+    );
+
+    // Woken by a member's socket closing.
+    d.close();
+    let p = next_kind(&c, &quiet, Duration::from_secs(10))
+        .await
+        .ok_or("no left event for a socket that closed during hibernation")?;
+    ensure!(
+        p.kind == "stream_event"
+            && StreamEvent::from_cbor(&p.payload)
+                .is_ok_and(|e| e.device == gx.b.id && e.event == StreamEventKind::Left),
+        "left event"
+    );
+    // The listener itself is still joined: a newcomer finds it there.
+    let again = Client::connect(&t.ws, &gx.c, Cred::Device(&gx.b), &gx.cp)
+        .await
+        .map_err(e2s)?;
+    let r = again
+        .call(
+            "stream_join",
+            StreamRef {
+                collection: gx.c,
+                stream,
+            }
+            .to_cbor(),
+        )
+        .await
+        .map_err(e2s)?;
+    ensure!(
+        crate::client::field(&r, 0) == Some(&Cbor::Array(vec![gx.a.id.to_cbor()])),
+        "the listener is still joined: {r:?}"
+    );
+    Ok(())
+}
+
 type PushFn = for<'a> fn(
     &'a Target,
     &'a str,
@@ -297,6 +495,8 @@ macro_rules! case {
 pub async fn run(t: &Target, origin: &str) -> Vec<CaseResult> {
     let cases = [
         case!(push_browser_session),
+        case!(push_browser_streams),
+        case!(push_streams_outlive_hibernation),
         case!(push_policy_revocation),
         case!(push_credential_revocation),
         case!(push_expired_session),

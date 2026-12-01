@@ -435,7 +435,7 @@ export class NativeEditorGateway implements CollectionGateway {
   }
 
   async mostRecentNote(): Promise<string | undefined> {
-    const result = await this.client.query({ order_by: ["-file.mtime"], limit: 1 }, { signal: this.signal() });
+    const result = await this.client.query({ order_by: [{ field: "file.mtime", direction: "desc" }], limit: 1 }, { signal: this.signal() });
     this.check();
     return result.records[0]?.path;
   }

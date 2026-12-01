@@ -1689,6 +1689,7 @@ msgctxt "Connect interface"
 msgid "Feedback unavailable"
 msgstr "Comentarios no disponibles"
 
+#: src/authority-workflows.tsx
 #: src/authorization-review.tsx
 msgctxt "Application access approval"
 msgid "File permissions"

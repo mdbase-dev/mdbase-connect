@@ -1120,14 +1120,16 @@ pub trait ClientApi {
 
     // ---- presence (§11) ----
 
-    /// Join a record's presence with a state (≤ 4 KiB).
+    /// Join a record's presence with a state (≤ 4 KiB), or replace the state.
     fn presence_join(&mut self, session: SessionId, record: Uuid, state: Value) -> ApiResult<()>;
-    /// Update presence state (≤ 10/s; extra updates coalesce).
+    /// Update a joined session's state (faster than 10/s coalesces).
     fn presence_update(&mut self, session: SessionId, record: Uuid, state: Value) -> ApiResult<()>;
     /// Leave a record's presence.
     fn presence_leave(&mut self, session: SessionId, record: Uuid) -> ApiResult<()>;
-    /// Push [`Push::Presence`] for a record.
+    /// Push [`Push::Presence`] for a record, now and on every change.
     fn subscribe_presence(&mut self, session: SessionId, record: Uuid) -> ApiResult<()>;
+    /// Stop those pushes.
+    fn unsubscribe_presence(&mut self, session: SessionId, record: Uuid) -> ApiResult<()>;
 
     // ---- editor fence (§14; sessions that asked for "fence") ----
 

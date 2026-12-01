@@ -220,7 +220,7 @@ fn node_pinned(
 impl Node {
     /// The current authenticated session, binding a fresh one when none is
     /// current (first use, or after a lifecycle event retired the old one).
-    fn session(&mut self) -> Option<crate::replica::AuthenticatedLogSession> {
+    pub(super) fn session(&mut self) -> Option<crate::replica::AuthenticatedLogSession> {
         if let Some(s) = &self.session {
             return Some(s.clone());
         }
@@ -7219,7 +7219,7 @@ fn hello_grants_bare_attachment_v1_and_qualified_directions() {
         a.r.hello(
             SessionAuth::Host,
             ask(Some(vec![
-                "presence",
+                "presence-v1",
                 "attachment-v1",
                 "attachment-v1.read",
                 "attachment-v1.write",
@@ -7229,7 +7229,7 @@ fn hello_grants_bare_attachment_v1_and_qualified_directions() {
         .unwrap();
     assert_eq!(
         granted.features,
-        vec!["presence", "attachment-v1", "attachment-v1.read"]
+        vec!["presence-v1", "attachment-v1", "attachment-v1.read"]
     );
     let (_, legacy) = a.r.hello(SessionAuth::Host, ask(None)).unwrap();
     assert!(legacy.features.is_empty(), "granted only when asked");
