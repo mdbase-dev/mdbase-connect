@@ -1,6 +1,6 @@
 # How should a large folder publish its first base?
 
-**Recommendation for #2323.** Qualify a generation-zero writer that chooses fewer buckets when the usual layout would exceed 2,048 direct references. Keep the pre-upload refusal for folders that cannot fit both the reference limit and the per-object limits. This gives the 100k-folder case a path through existing native, browser and hosted readers. Consider indexed bases if a supported folder size or distribution cannot fit those limits.
+**Recommendation for #2323.** Qualify a generation-zero writer that chooses fewer buckets when the usual layout would exceed the signed base’s 1,024-reference limit. Keep the pre-upload refusal for folders that cannot fit both the reference limit and the per-object limits. This gives the 100k-folder case a path through existing native, browser and hosted readers. Consider indexed bases if a supported folder size or distribution cannot fit those limits.
 
 ## What failed in LAB
 
@@ -8,11 +8,13 @@ The 100,003-file folder completed its local scan and crossed a log-session renew
 
 ## A. Keep direct refs and size the buckets
 
-The inventory already contains each record ID and its text length. Start with the existing bucket count. If necessary, reduce the number of bucket bits and check the resulting layout against the direct-ref budget. With one resource chunk, 512 buckets need 1,542 refs. The 2 MiB target in #2317 selects 256 buckets for this corpus, or 774 refs and 775 uploads including the manifest. Spike #2314 measured 15 min 10 s to adoption for 100k notes. Larger folders can still exceed the cap at 2 MiB. [Chunk-size spike](https://github.com/mdbase-dev/mdbase-connect/pull/2314)
+The inventory already contains each record ID and its text length. Start with the existing bucket count. If necessary, reduce the number of bucket bits and check the resulting layout against the direct-ref budget. With one resource chunk, 512 buckets need 1,543 base refs. The service allows 1,024 per signed item, including the manifest address. At most 256 buckets fit, with 775 base refs. The 2 MiB target in #2317 selects 256 buckets for this corpus, or 774 refs and 775 uploads including the manifest. Spike #2314 measured 15 min 10 s to adoption for 100k notes. Larger folders can still exceed the cap at 2 MiB. [Chunk-size spike](https://github.com/mdbase-dev/mdbase-connect/pull/2314)
 
 **Engineering cost.** An adoption-only change can leave ordinary snapshots at their current target. Check actual rows and bytes per candidate bucket, encoded object size and the actual number of resource chunks. A skewed bucket can exceed the writer's 10,000-row or 8 MiB call bound even when the average fits. Splitting such a bucket into additional windows consumes more refs. If no layout fits, report the limit before uploading. Coalescing distinct section kinds into one object would change the chunk format. Reducing bucket bits preserves it. Changing the shared target as in #2317 also changes ordinary snapshot layout and requires regenerating the SDK runtime pin.
 
 **Readers and qualification.** Existing format-1 readers, including the hosted reader, already consume the bucket count from the signed manifest. They need no new codec. Larger objects still have to fit their transport, decode and staging budgets. Qualify a fresh native join and a hosted open, record IDs and state digest, with both the LAB corpus and skewed input. The spike's timing alone does not establish those outcomes.
+
+**After adoption.** The first ordinary snapshot recalculates bucket bits from total document bytes. For the unchanged 100k LAB corpus it returns to 1,024 buckets, with 3,078 chunk refs and an indexed format-2 manifest. The changed bucket layout prevents reuse of the generation-zero bucket chunks. A fresh hosted reader offered that snapshot still refuses the indexed install. Direct generation zero therefore defers the hosted format-2 requirement. [Snapshot builder](../runtime/crates/replica/src/replica/snapshot/build.rs) · [Hosted reader refusal](../runtime/crates/replica/src/replica/ref_index.rs)
 
 ## B. Publish indexed bases
 
