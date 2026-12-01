@@ -3584,6 +3584,20 @@ fn held_local_bytes_survive_a_generation_zero_base_install() {
     );
 }
 
+struct AdoptFolder(Rc<RefCell<Disk>>, Vec<(Uuid, String)>);
+impl crate::AdoptSource for AdoptFolder {
+    fn records(&mut self) -> Result<crate::AdoptRecords, String> {
+        Ok(crate::AdoptRecords {
+            records: self.1.clone(),
+            resources: vec![],
+            settings: None,
+        })
+    }
+    fn read(&mut self, path: &str) -> Result<Option<String>, String> {
+        Ok(self.0.borrow().files.get(path).cloned())
+    }
+}
+
 /// Adopt: a synced replica over a folder that already holds
 /// files seals generation 0 from them with the given record IDs and appends a
 /// `base {source: folder}` before any entry. The folder is not rewritten and
@@ -3591,20 +3605,7 @@ fn held_local_bytes_survive_a_generation_zero_base_install() {
 /// second device installs the same records under the same IDs.
 #[test]
 fn adopt_seals_the_folder_as_generation_zero_with_its_record_ids() {
-    use crate::replica::adopt::{AdoptRecords, AdoptSource, AdoptStatus};
-    struct Folder(Rc<RefCell<Disk>>, Vec<(Uuid, String)>);
-    impl AdoptSource for Folder {
-        fn records(&mut self) -> Result<AdoptRecords, String> {
-            Ok(AdoptRecords {
-                records: self.1.clone(),
-                resources: vec![],
-                settings: None,
-            })
-        }
-        fn read(&mut self, path: &str) -> Result<Option<String>, String> {
-            Ok(self.0.borrow().files.get(path).cloned())
-        }
-    }
+    use crate::AdoptStatus;
     let svc = FakeLogService::new();
     let mut a = node(&svc, 1);
     let one = B16([0x31; 16]);
@@ -3612,7 +3613,7 @@ fn adopt_seals_the_folder_as_generation_zero_with_its_record_ids() {
     for (p, t) in [("notes/1.md", "one\n"), ("notes/2.md", "two\r\n")] {
         a.disk.borrow_mut().user_write(p, Some(t));
     }
-    let source = Folder(
+    let source = AdoptFolder(
         a.disk.clone(),
         vec![(one, "notes/1.md".into()), (two, "notes/2.md".into())],
     );
@@ -3651,6 +3652,67 @@ fn adopt_seals_the_folder_as_generation_zero_with_its_record_ids() {
     assert_eq!(b.file("notes/2.md").as_deref(), Some("two\r\n"));
     let r = crate::Store::record(b.r.store(), &two).unwrap().unwrap();
     assert_eq!(r.path, "notes/2.md", "the second device has the adopted ID");
+}
+
+/// A retiring transport can lose the reply even after the log stored an
+/// object. Only that unknown object should need a second put.
+#[test]
+fn adopt_resumes_after_a_log_session_renews_mid_upload() {
+    use crate::log::{LogClient, LogRequest, LogResponse};
+
+    fn uploads(renew: bool) -> usize {
+        let svc = FakeLogService::new();
+        let mut a = node(&svc, 1);
+        let path = "note.md";
+        a.disk.borrow_mut().user_write(path, Some("note"));
+        a.r.begin_adopt(Box::new(AdoptFolder(
+            a.disk.clone(),
+            vec![(B16([1; 16]), path.into())],
+        )));
+        let endpoint = EndpointId(1);
+        let mut session = a.r.bind_authenticated_log(endpoint, COL).unwrap();
+        let mut count = 0;
+        let mut renewed = false;
+        for _ in 0..200 {
+            for push in a.log.poll_pushes() {
+                a.r.on_authenticated_log_push(&session, |_| Ok(push))
+                    .unwrap();
+            }
+            for (call, scope) in a.r.take_authenticated_log_calls(&session).unwrap() {
+                let is_put = matches!(call.request, LogRequest::PutObject { .. });
+                let reply = a.log.call(call.request);
+                if is_put {
+                    assert!(matches!(reply, Ok(LogResponse::PutObject { .. })));
+                    count += 1;
+                    if renew && count == 3 {
+                        // Two writes were acknowledged. Drop this reply and retire
+                        // all remaining calls just as the daemon does at renewal.
+                        assert!(a.r.retire_authenticated_log(&session));
+                        session = a.r.bind_authenticated_log(endpoint, COL).unwrap();
+                        renewed = true;
+                        break;
+                    }
+                }
+                a.r.on_authenticated_log_reply(scope, |_, _| reply).unwrap();
+            }
+            a.r.tick();
+            if a.r.adopt_status() == Some(crate::AdoptStatus::Done) {
+                break;
+            }
+        }
+        assert_eq!(renewed, renew);
+        assert_eq!(a.r.adopt_status(), Some(crate::AdoptStatus::Done));
+        assert_eq!(a.r.store().record_count().unwrap(), 1);
+        count
+    }
+
+    let uninterrupted = uploads(false);
+    let interrupted = uploads(true);
+    assert_eq!(
+        interrupted,
+        uninterrupted + 1,
+        "acknowledged uploads repeated"
+    );
 }
 
 /// The takeover's record-ID map names a file's ID at its
