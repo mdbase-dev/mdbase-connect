@@ -21,11 +21,14 @@ export type MdbaseAccessResult=
 
 const ACTIONS:readonly FileAction[]=["list","read","add","replace","move","delete"];
 export interface FileAccessDeclaration {readonly required:readonly FileAction[];readonly optional:readonly FileAction[]}
-/** Null when the manifest declares no files: nothing is gated or requestable. */
+/** Null when the manifest declares no files: nothing is gated or requestable.
+ * The compiled authorization request lists required AND optional actions (the
+ * grant's ceiling); an optional one is allowed only once the person consents. */
 export function fileAccessDeclaration(compiled:ReturnType<typeof compileApplicationManifest>):FileAccessDeclaration|null{
   const files=compiled.manifest.requirements.files as {readonly optional?:readonly FileAction[]}|undefined;
   if(!files)return null;
-  return Object.freeze({required:Object.freeze([...(compiled.files?.actions??[])]),optional:Object.freeze([...(files.optional??[])])});
+  const optional=files.optional??[];
+  return Object.freeze({required:Object.freeze((compiled.files?.actions??[]).filter(action=>!optional.includes(action))),optional:Object.freeze([...optional])});
 }
 export function consentedFileActions(snapshot:AppWebSignInSnapshot,collectionId:string):readonly FileAction[]{
   return snapshot.collections.find(c=>c.collectionId===collectionId)?.fileActions??[];

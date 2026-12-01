@@ -1,5 +1,7 @@
 import {describe,expect,it,vi} from "vitest";
-import {awaitFileAccess,fileAccessGate,missingFileActions,type FileAccessDeclaration} from "../src/application/file-access.js";
+import {awaitFileAccess,fileAccessDeclaration,fileAccessGate,missingFileActions,type FileAccessDeclaration} from "../src/application/file-access.js";
+import {applicationDeclaration} from "../src/application/declaration.js";
+import {compileApplicationManifest} from "../src/application/manifest.js";
 import {bindFileAccess,FilesApi} from "../src/files.js";
 import {describeError} from "../src/describe-error.js";
 import type {MdbaseClient} from "../src/client.js";
@@ -22,6 +24,21 @@ describe("requestAccess",()=>{
     expect(missingFileActions(declared,{files:["read"]},reason,[])).toEqual([]);
     expect(missingFileActions(declared,{files:["add"]},reason,["add"])).toEqual([]);
     expect(missingFileActions(declared,{files:["add"]},reason,[])).toEqual(["add"]);
+  });
+  it("asks for a manifest's optional file action, which its compiled authorization request also lists",()=>{
+    // Writer's declaration: add only at the moment of use.
+    const compiled=compileApplicationManifest(applicationDeclaration({id:"11111111-1111-4111-8111-111111111111",name:"Example",origin:"https://app.test",environment:"production",manifest:{
+      manifest_version:1,id:"org.example.app",name:"Example",homepage:"https://app.test",redirect_uris:["https://app.test/callback"],
+      requirements:{access:"full_collection",contracts:[],capabilities:{contract_version:2,required:["collection.read","records.edit"]},
+        files:{required:["list","read","replace"],optional:["add"],scope:{kind:"collection"}}}}}));
+    expect(compiled.files?.actions).toEqual(["list","read","replace","add"]);
+    const declaration=fileAccessDeclaration(compiled);
+    expect(declaration).toEqual({required:["list","read","replace"],optional:["add"]});
+    expect(missingFileActions(declaration,{files:["add"]},reason,[])).toEqual(["add"]);
+    expect(missingFileActions(declaration,{files:["replace"]},reason,[])).toEqual([]);
+    const gate=fileAccessGate(declaration!,()=>[]);
+    expect(gate.allows("replace")).toBe(true);
+    expect(()=>gate.check("add")).toThrow(expect.objectContaining({code:"forbidden",reason:"access_required"}));
   });
   it("refuses actions the manifest does not declare, and malformed reasons",()=>{
     expect(()=>missingFileActions(declared,{files:["delete"]},reason,[])).toThrow(expect.objectContaining({code:"forbidden",reason:"access_undeclared"}));
