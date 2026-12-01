@@ -80,6 +80,7 @@ interface NativeAuthorizationInput {
     peoplePermissions?: string[];
     /** Internal composition fence, never accepted from an OAuth/portal body. */
     installationPairingId?: string;
+    reviewedFileActions?: FileAction[];
 }
 
 export async function approveNativeAuthorization(db: DatabasePool, input: NativeAuthorizationInput): Promise<boolean> {
@@ -209,9 +210,9 @@ export async function approveNativeAuthorizationInTransaction(connection: Databa
          (id, user_id, application_id, next_collection_id, next_collection_sync, operations, scope, encryption,
           proof_public_key, application_origin, file_capability, notification_criteria,
           application_authorization, application_installation_id, people_permissions,
-          logical_collection_id, membership_id, membership_policy_id, membership_policy_revision)
+          logical_collection_id, membership_id, membership_policy_id, membership_policy_revision, reviewed_file_actions)
        VALUES ($1, $2, $3, $4, $17, $5::jsonb, $6::jsonb, NULL, $7, $8, $9::jsonb, $10::jsonb, $11::jsonb, $12, $13::jsonb,
-               $4, $14, $15, $16)`,
+               $4, $14, $15, $16, $18)`,
       [
         grantId, input.userId, pending.application_id, input.collectionId,
         JSON.stringify(plan.operations), JSON.stringify(plan.scope),
@@ -221,7 +222,7 @@ export async function approveNativeAuthorizationInTransaction(connection: Databa
         JSON.stringify(pending.application_authorization), installation,
         plan.peoplePermissions ? JSON.stringify(plan.peoplePermissions) : null,
         membership?.membershipId ?? null, membership?.policyId ?? null, membership?.policyRevision ?? null,
-        input.sync
+        input.sync, input.reviewedFileActions?.filter(action => plan.fileCapability?.actions.includes(action)) ?? null
       ]
     );
     await connection.query(
