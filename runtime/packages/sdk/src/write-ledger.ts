@@ -18,7 +18,7 @@ export interface WriteLedgerEntry {
   readonly records: readonly Uuid[];
   readonly createdAt: number;
   readonly state: "pending" | "rejected";
-  /** Why the log refused it (rejected only). */
+  /** The refusal or unresolved outcome that needs attention (rejected only). */
   readonly problem?: Problem;
 }
 
@@ -69,6 +69,8 @@ const targets = (ops: readonly object[]): Uuid[] => [...new Set(ops.flatMap((op)
   const o = op as { id?: unknown; record?: unknown }, id = o.id ?? o.record;
   return typeof id === "string" ? [id] : [];
 }))];
+const unresolved = (e: WriteLedgerEntry) => e.state === "pending" || e.problem?.code === "outcome_unknown";
+
 const entry = (mutationId: Uuid, records: readonly Uuid[], state: WriteLedgerEntry["state"], problem?: Problem, createdAt = Date.now()): WriteLedgerEntry =>
   problem ? { mutationId, records, createdAt, state, problem } : { mutationId, records, createdAt, state };
 
@@ -130,12 +132,20 @@ export class WriteLedger implements WriteLedgerView {
     return this.set(entry(mutationId, targets(ops), "pending"));
   }
 
+  /** A stored intent can precede a late submit from another tab. */
+  mayHaveUnresolved(id: Uuid): boolean {
+    const e = this.entries.get(id);
+    return !this.restored || (e !== undefined && unresolved(e));
+  }
+
   /** @internal Apply a receipt from any source. */
   observe(r: Receipt): void {
     const e = this.entries.get(r.mutation), records = e?.records ?? (r.records ?? []).map((v) => v.id);
     if (r.state === "confirmed") { if (e) void this.drop(r.mutation); }
-    else if (r.state === "pending") { if (!e) void this.set(entry(r.mutation, records, "pending")); }
-    else if (e?.state !== "rejected")
+    else if (r.state === "pending") {
+      if (!e || e.problem?.code === "outcome_unknown") void this.set(entry(r.mutation, records, "pending", undefined, e?.createdAt));
+    }
+    else if (!e || e.state === "pending" || (e.problem?.code === "outcome_unknown" && r.state === "rejected"))
       void this.set(entry(r.mutation, records, "rejected", r.problem ?? (r.state === "unknown"
         ? { code: "outcome_unknown", recovery: "resolve_outcome", message: "mutation unknown" }
         : { code: "internal", recovery: "contact_support", message: "mutation rejected" }), e?.createdAt));
@@ -148,13 +158,11 @@ export class WriteLedger implements WriteLedgerView {
         this.store.list().catch(() => []),
         this.native.pendingWrites().catch(() => null),
       ]);
-      for (const p of pending ?? [])
-        if (!this.entries.has(p.receipt.mutation)) this.entries.set(p.receipt.mutation, entry(p.receipt.mutation, targets(p.ops), "pending"));
-      for (const e of stored) if (e.state === "rejected" || !this.entries.has(e.mutationId)) this.entries.set(e.mutationId, e);
+      for (const e of stored) if (!unresolved(e) || !this.entries.has(e.mutationId)) this.entries.set(e.mutationId, e);
+      this.adoptPending(pending ?? []);
       this.changed();
-      // Stored-pending entries the replica no longer lists settled while closed.
       const live = new Set(pending?.map((p) => p.receipt.mutation));
-      if (pending) await Promise.all(stored.filter((e) => e.state === "pending" && !live.has(e.mutationId)).map((e) => this.settle(e.mutationId)));
+      await Promise.all(stored.filter((e) => unresolved(e) && !live.has(e.mutationId)).map((e) => this.settle(e.mutationId)));
     } finally {
       this.restored = true;
       this.changed();
@@ -165,7 +173,11 @@ export class WriteLedger implements WriteLedgerView {
   async recheck(): Promise<void> {
     if (this.checking) return;
     this.checking = true;
-    try { for (const e of this.getSnapshot().pending) await this.settle(e.mutationId); }
+    try {
+      for (const e of this.entries.values()) {
+        if (unresolved(e)) await this.settle(e.mutationId, "ignore");
+      }
+    }
     finally { this.checking = false; }
   }
 
@@ -173,18 +185,30 @@ export class WriteLedger implements WriteLedgerView {
    * (another tab of the same session wrote them): list them as pending too. */
   async adopt(): Promise<void> {
     const pending = await this.native.pendingWrites().catch(() => null);
-    let added = false;
-    for (const p of pending ?? [])
-      if (!this.entries.has(p.receipt.mutation)) { this.entries.set(p.receipt.mutation, entry(p.receipt.mutation, targets(p.ops), "pending")); added = true; }
-    if (added) this.changed();
+    if (pending && this.adoptPending(pending)) this.changed();
   }
 
-  /** @internal A submit call failed: ask the replica whether it captured the write. */
-  async settle(id: Uuid): Promise<void> {
+  private adoptPending(pending: PendingMutation[]): boolean {
+    let added = false;
+    for (const p of pending) {
+      const id = p.receipt.mutation, e = this.entries.get(id);
+      if (!e || e.problem?.code === "outcome_unknown") {
+        this.entries.set(id, entry(id, targets(p.ops), "pending", undefined, e?.createdAt));
+        added = true;
+      }
+    }
+    return added;
+  }
+
+  /** Only a definite submit refusal delivered to the caller can retire an
+   * intent without a receipt. A status recheck can race an in-flight submit. */
+  async settle(id: Uuid, missing: "unknown" | "refused" | "ignore" = "unknown"): Promise<void> {
+    const e = this.entries.get(id);
     try { this.observe(await this.native.receipt(id)); }
     catch (error) {
-      // The replica has no record of it: it never captured the write.
-      if (isMdbaseError(error, "not_found") && this.entries.get(id)?.state === "pending") await this.drop(id);
+      if (!isMdbaseError(error, "not_found") || !e || this.entries.get(id) !== e || !unresolved(e)) return;
+      if (missing === "refused") await this.drop(id);
+      else if (missing === "unknown" && e.state === "pending") this.observe({ mutation: id, state: "unknown" });
     }
   }
 
