@@ -45,7 +45,7 @@ use crate::store::Store;
 const MAX_ATTEMPTS: u32 = 8;
 
 /// Static reason safe to retain in a local sync diagnostic.
-pub const ADOPTION_REF_LIMIT: &str = "This folder is too large to turn on sync: its initial snapshot needs more than 2,048 object references.";
+pub const ADOPTION_REF_LIMIT: &str = "This folder is too large to turn on sync: its initial base needs more than the log service limit of 1,024 object references.";
 
 /// What generation 0 adopts: records with their IDs, resource paths and the
 /// file-inclusion settings (`None`: the default inclusion).
@@ -344,7 +344,7 @@ impl<S: Store> Replica<S> {
         let objects = writer
             .resources(self.sealer.as_mut(), self.host.entropy.as_mut(), resources)
             .map_err(|e| format!("seal resources: {e:?}"))?;
-        if writer.folder_ref_count() > super::ref_index::REF_INDEX_THRESHOLD {
+        if writer.folder_base_ref_count() > mdbn_wire::log_service::MAX_REFS_PER_ITEM {
             return Ok(Phase::Failed(ADOPTION_REF_LIMIT.into()));
         }
         let mut s = Sealing {
@@ -497,7 +497,9 @@ impl<S: Store> Replica<S> {
                 self.cfg.device_id,
             ) {
                 Ok((objects, manifest)) => {
-                    if !manifest.ref_indices.is_empty() {
+                    if !manifest.ref_indices.is_empty()
+                        || manifest.base_refs.len() > mdbn_wire::log_service::MAX_REFS_PER_ITEM
+                    {
                         return Step::Fail(ADOPTION_REF_LIMIT.into());
                     }
                     self.adopt_put(s, objects);

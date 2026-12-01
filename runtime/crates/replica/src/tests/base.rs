@@ -271,7 +271,7 @@ fn a_generation_zero_base_installs_on_every_replica_with_legacy_ids() {
     }
 }
 
-/// 257 MiB selects the LAB folder's 1,024 buckets. Generate a single document
+/// 129 MiB selects 512 buckets: the manifest fits but its signed base would not. Generate a single document
 /// per read so the test never holds the corpus in memory.
 #[test]
 fn large_folder_adoption_reports_the_ref_limit_before_the_first_put() {
@@ -279,7 +279,7 @@ fn large_folder_adoption_reports_the_ref_limit_before_the_first_put() {
     impl crate::AdoptSource for Folder {
         fn records(&mut self) -> Result<crate::AdoptRecords, String> {
             Ok(crate::AdoptRecords {
-                records: (0..257u128)
+                records: (0..129u128)
                     .map(|n| (B16(n.to_be_bytes()), format!("{n}.md")))
                     .collect(),
                 ..Default::default()

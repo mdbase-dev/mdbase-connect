@@ -201,9 +201,9 @@ impl Gen0Writer {
     }
 
     /// Exact reference count after sealing resources for a folder adoption:
-    /// one complete window per bucket, no attachment objects, then the fixed sections.
-    pub(super) fn folder_ref_count(&self) -> usize {
-        self.retained_refs() + self.buckets() as usize * self.bucketed().len() + FINISH_CHUNKS
+    /// the manifest itself, one complete window per bucket, and the fixed sections.
+    pub(super) fn folder_base_ref_count(&self) -> usize {
+        1 + self.retained_refs() + self.buckets() as usize * self.bucketed().len() + FINISH_CHUNKS
     }
 
     /// The bucket of an ID at this writer's bits.

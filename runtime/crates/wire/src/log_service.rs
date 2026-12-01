@@ -6,6 +6,9 @@ use crate::envelope::ItemKind;
 use crate::schema::{Ann, SchemaError, Wire, array};
 use crate::{wire_enum, wire_struct, wire_tuple, wire_union};
 
+/// Maximum direct object references in one signed log item (log-entry.md §10).
+pub const MAX_REFS_PER_ITEM: usize = 1024;
+
 wire_struct! {
     /// A request.
     pub struct LsRequest {
