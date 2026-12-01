@@ -11,7 +11,7 @@ pub const MAX_BATCH_BYTES: u64 = 4 * MIB;
 /// Bytes per sealed item.
 pub const MAX_ITEM_BYTES: u64 = MIB;
 /// `refs` per item.
-pub const MAX_REFS_PER_ITEM: usize = 1024;
+pub use mdbn_wire::log_service::MAX_REFS_PER_ITEM;
 
 /// Items per read page.
 pub const MAX_READ_ITEMS: u64 = 1000;
@@ -58,12 +58,11 @@ pub const EPH_RATE_MSGS: u64 = 30;
 pub const EPH_RATE_BYTES: u64 = 256 * 1024;
 /// Sessions per stream.
 pub const EPH_MAX_SESSIONS: usize = 64;
-/// Streams joined per connection.
-pub const EPH_MAX_STREAMS_PER_CONN: usize = 512;
+/// Streams joined per connection. Small enough that a hibernating host keeps a
+/// connection's whole membership in its socket attachment.
+pub const EPH_MAX_STREAMS_PER_CONN: usize = 32;
 /// Active streams per collection.
 pub const EPH_MAX_STREAMS: usize = 4096;
-/// Idle timeout.
-pub const EPH_IDLE_MS: i64 = 60_000;
 /// Server buffer per receiving session.
 pub const EPH_BUFFER_BYTES: usize = 256 * 1024;
 

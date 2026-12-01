@@ -1689,6 +1689,7 @@ msgctxt "Connect interface"
 msgid "Feedback unavailable"
 msgstr "フィードバックを利用できません"
 
+#: src/authority-workflows.tsx
 #: src/authorization-review.tsx
 msgctxt "Application access approval"
 msgid "File permissions"
@@ -3884,8 +3885,8 @@ msgid "Your account has reached its synced collection limit."
 msgstr "アカウントが同期できるコレクション数の上限に達しました。"
 
 #: src/collection-quota-copy.generated.ts
-msgid "Your account has reached its synced collection limit. Open an existing collection, delete one you own if Delete is available, or, if you're on the Free plan, upgrade to Plus from your mdbase account page."
-msgstr "アカウントの同期済みコレクション数が上限に達しました。既存のコレクションを開くか、削除が利用できる場合は自分が所有するコレクションを削除するか、Free プランをご利用の場合は mdbase のアカウントページから Plus にアップグレードしてください。"
+msgid "Your account has reached its synced collection limit. Open an existing collection or delete one you own if Delete is available."
+msgstr "アカウントの同期コレクション数が上限に達しました。既存のコレクションを開くか、削除できる場合は自分が所有するコレクションを削除してください。"
 
 #: src/onboarding-view.tsx
 msgid "Your account is ready. Create a collection now, or continue without one."

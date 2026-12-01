@@ -5,6 +5,8 @@
 //!   pushes of that collection are dropped and one `head` push with the latest head
 //!   stays: a head is idempotent state, so nothing is lost; the replica reads.
 //! - Ephemeral messages have their own 256 KiB budget and drop oldest first.
+//! - Stream membership events are always queued, like responses: each is a few
+//!   dozen bytes, and a session that missed a `left` would never correct it.
 
 use std::collections::VecDeque;
 
@@ -79,6 +81,7 @@ impl Outbox {
                 }
                 self.eph_bytes += bytes.len();
             }
+            PushClass::Membership => {}
             PushClass::Items | PushClass::State => {
                 if self.log_bytes + bytes.len() > PUSH_QUEUE_BYTES {
                     // Coalesce: drop this collection's queued log pushes, keep one head.
@@ -123,8 +126,8 @@ impl Outbox {
         let e = self.q.pop_front()?;
         match e.class {
             Some(PushClass::Ephemeral) => self.eph_bytes -= e.bytes.len(),
-            Some(_) => self.log_bytes -= e.bytes.len(),
-            None => {}
+            Some(PushClass::Items | PushClass::State) => self.log_bytes -= e.bytes.len(),
+            Some(PushClass::Membership) | None => {}
         }
         Some(e.bytes)
     }

@@ -63,7 +63,7 @@ export type {
 export type { DescribeOptions, TypeCreation } from "./client.js";
 export type { Settlement, SettleOptions, SettleRead } from "./settle.js";
 export { isProtected } from "./records/witness.js";
-export type {RecordLease, RecordOpenOptions, RecordSession, RecordSessionSnapshot, RecordSessionState, RecordRecovery, RecordRecoveryRef, RecordResolution, RecordFlushOptions, RecordFlushResult, Records} from "./records.js";
+export type {RecordCheckpointOptions, RecordCheckpointEntry, RecordCheckpointStore, RecordLease, RecordOpenOptions, RecordSession, RecordSessionSnapshot, RecordSessionState, RecordRecovery, RecordRecoveryRef, RecordResolution, RecordFlushOptions, RecordFlushResult, Records} from "./records.js";
 export {readMany, queryPages, resolveRecordLinks, READ_MANY_MAX_REFS, READ_MANY_MAX_CONCURRENCY} from "./read-helpers.js";
 export type {ReadManyOptions} from "./read-helpers.js";
 export {createViewSource, updateViewSource, readViewSourceRecord} from "./view-sources.js";

@@ -239,10 +239,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
             .map(|o| o.path.as_str())
             .collect::<BTreeSet<_>>();
         let mut requested = 0usize;
-        for (work, original) in self.outstanding.values().enumerate() {
-            if work >= 65536 {
-                return Ok(false);
-            }
+        for original in self.outstanding.values() {
             if !original.resource_requested {
                 continue;
             }

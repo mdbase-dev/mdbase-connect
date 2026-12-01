@@ -27,7 +27,42 @@ export interface RecordRecovery extends RecordRecoveryRef {
     /** The genuine SDK Write, or null if submission's outcome is uncertain. */
     readonly write: Write | null;
 }
+/** Opaque SDK draft, with a generation used for compare-and-swap. */
+export interface RecordCheckpointEntry {
+    readonly revision: string;
+    readonly value: string;
+}
+/** A host may supply session-only storage. replace must atomically compare the
+ * previous revision and reject a mismatch without writing. */
+export interface RecordCheckpointStore {
+    read(key: string): Promise<RecordCheckpointEntry | null>;
+    replace(key: string, expected: string | null, next: RecordCheckpointEntry | null): Promise<void>;
+}
+export interface RecordCheckpointOptions {
+    /** Application and local workspace / account storage scope. */
+    scope: string;
+    /** Defaults to IndexedDB on this device. */
+    store?: RecordCheckpointStore;
+    /** Import an existing app draft on first open. Remove its old copy only after open succeeds. */
+    importDraft?: {
+        /** Null when the older app did not record a base. */
+        baseBody: string | null;
+        baseRevision?: string;
+        baseFrontmatter?: JsonObject;
+        body: string;
+        fields?: JsonObject;
+        recovery?: RecordRecoveryRef;
+    };
+}
 export interface RecordSessionSnapshot {
+    readonly checkpoint?: {
+        readonly stored: boolean;
+        readonly baseFrontmatter: JsonObject;
+        readonly needsReview: boolean;
+        readonly baseBody: string | null;
+        readonly baseRevision: string | null;
+        readonly problem: Problem | null;
+    };
     readonly state: RecordSessionState;
     readonly body: string;
     /** The record's frontmatter with this session's unsaved changes applied. */
@@ -56,6 +91,10 @@ export type RecordFlushResult =
       }
     | { readonly ok: false; readonly problem: Problem };
 export interface RecordSession {
+    /** Persist outstanding edits locally, including before closing an extension panel. */
+    keepDraft(): Promise<void>;
+    /** Apply the person's choice after a checkpoint was recovered. */
+    reviewDraft(keep: "mine" | "theirs"): Promise<void>;
     getSnapshot(): RecordSessionSnapshot;
     subscribe(listener: () => void): () => void;
     setBody(body: string): void;
@@ -74,6 +113,7 @@ export interface RecordLease {
     release(): void;
 }
 export interface RecordOpenOptions {
+    checkpoint?: RecordCheckpointOptions;
     /** Apply requireLive to every update captured by this editing session. */
     requireLive?: boolean;
     autosave?: { idleMs: number } | false;

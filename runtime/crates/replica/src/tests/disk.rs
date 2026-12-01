@@ -513,9 +513,10 @@ impl Store for DiskStore {
 
     fn defer_disk_observations(&mut self, tokens: &[ObservationId]) -> StoreResult<()> {
         let mut d = self.disk.borrow_mut();
+        let mut queued: std::collections::BTreeSet<_> = d.queued.iter().map(|o| o.token).collect();
         for token in tokens {
             if let Some(o) = d.outstanding.get(token).cloned()
-                && !d.queued.iter().any(|queued| queued.token == *token)
+                && queued.insert(*token)
             {
                 d.queued.push(o);
             }
@@ -2671,6 +2672,42 @@ fn local_cold_scan_drains_in_bounded_prefixes_and_next_write_confirms() {
     assert_eq!(a.r.store().inner.data().borrow().commits, commits);
 }
 
+/// A first scan is one observation round and it carries the folder's
+/// definitions. The resource budget bounds the definitions, not the notes that
+/// arrive beside them: a folder of more than 65,536 files must still ingest.
+#[test]
+fn local_cold_scan_with_a_definition_ingests_more_than_65536_files() {
+    use mdbn_wire::client::{IncidentKind, SyncMode};
+    let svc = FakeLogService::new();
+    let mut a = node_mode(&svc, 1, SyncMode::LocalOnly);
+    a.r.planner = Box::new(crate::plan::CorePlanner);
+    const RECORDS: u64 = 65_536;
+    a.disk.borrow_mut().user_write(
+        "_types/task.md",
+        Some("---\nkind: mdbase.type\nname: task\nschema:\n  dialect: json-schema-2020-12\n  value: {type: object}\n---\n"),
+    );
+    for i in 0..RECORDS {
+        a.disk
+            .borrow_mut()
+            .user_write(&format!("scan-{i}.md"), Some("cold"));
+    }
+    a.r.observe(None).unwrap();
+    assert_eq!(
+        a.r.resource_ingest_paths(),
+        Vec::<String>::new(),
+        "the definition was not deferred"
+    );
+    assert!(
+        !a.r.sync_status()
+            .incidents
+            .iter()
+            .any(|i| i.kind == IncidentKind::Integrity)
+    );
+    assert!(a.r.store().resource("_types/task.md").unwrap().is_some());
+    assert_eq!(a.r.store().record_count().unwrap(), RECORDS);
+    assert_eq!(a.disk.borrow().acknowledged, RECORDS + 1);
+}
+
 #[test]
 fn local_scan_groups_are_bounded_by_text_bytes_as_well_as_count() {
     let svc = FakeLogService::new();
@@ -3584,6 +3621,20 @@ fn held_local_bytes_survive_a_generation_zero_base_install() {
     );
 }
 
+struct AdoptFolder(Rc<RefCell<Disk>>, Vec<(Uuid, String)>);
+impl crate::AdoptSource for AdoptFolder {
+    fn records(&mut self) -> Result<crate::AdoptRecords, String> {
+        Ok(crate::AdoptRecords {
+            records: self.1.clone(),
+            resources: vec![],
+            settings: None,
+        })
+    }
+    fn read(&mut self, path: &str) -> Result<Option<String>, String> {
+        Ok(self.0.borrow().files.get(path).cloned())
+    }
+}
+
 /// Adopt: a synced replica over a folder that already holds
 /// files seals generation 0 from them with the given record IDs and appends a
 /// `base {source: folder}` before any entry. The folder is not rewritten and
@@ -3591,20 +3642,7 @@ fn held_local_bytes_survive_a_generation_zero_base_install() {
 /// second device installs the same records under the same IDs.
 #[test]
 fn adopt_seals_the_folder_as_generation_zero_with_its_record_ids() {
-    use crate::replica::adopt::{AdoptRecords, AdoptSource, AdoptStatus};
-    struct Folder(Rc<RefCell<Disk>>, Vec<(Uuid, String)>);
-    impl AdoptSource for Folder {
-        fn records(&mut self) -> Result<AdoptRecords, String> {
-            Ok(AdoptRecords {
-                records: self.1.clone(),
-                resources: vec![],
-                settings: None,
-            })
-        }
-        fn read(&mut self, path: &str) -> Result<Option<String>, String> {
-            Ok(self.0.borrow().files.get(path).cloned())
-        }
-    }
+    use crate::AdoptStatus;
     let svc = FakeLogService::new();
     let mut a = node(&svc, 1);
     let one = B16([0x31; 16]);
@@ -3612,7 +3650,7 @@ fn adopt_seals_the_folder_as_generation_zero_with_its_record_ids() {
     for (p, t) in [("notes/1.md", "one\n"), ("notes/2.md", "two\r\n")] {
         a.disk.borrow_mut().user_write(p, Some(t));
     }
-    let source = Folder(
+    let source = AdoptFolder(
         a.disk.clone(),
         vec![(one, "notes/1.md".into()), (two, "notes/2.md".into())],
     );
@@ -3651,6 +3689,99 @@ fn adopt_seals_the_folder_as_generation_zero_with_its_record_ids() {
     assert_eq!(b.file("notes/2.md").as_deref(), Some("two\r\n"));
     let r = crate::Store::record(b.r.store(), &two).unwrap().unwrap();
     assert_eq!(r.path, "notes/2.md", "the second device has the adopted ID");
+}
+
+/// A retiring transport can lose the reply even after the log stored an
+/// object. Only that unknown object should need a second put.
+#[test]
+fn adopt_resumes_after_a_log_session_renews_mid_upload() {
+    use crate::log::{LogClient, LogError, LogRequest, LogResponse};
+
+    fn uploads(renew_at: &[usize], reply_before_retirement: Option<LogError>) -> usize {
+        let svc = FakeLogService::new();
+        let mut a = node(&svc, 1);
+        let path = "note.md";
+        a.disk.borrow_mut().user_write(path, Some("note"));
+        a.r.begin_adopt(Box::new(AdoptFolder(
+            a.disk.clone(),
+            vec![(B16([1; 16]), path.into())],
+        )));
+        let endpoint = EndpointId(1);
+        let mut session = a.r.bind_authenticated_log(endpoint, COL).unwrap();
+        let mut count = 0;
+        let mut lost = std::collections::BTreeSet::new();
+        let mut renewals = 0;
+        for _ in 0..200 {
+            for push in a.log.poll_pushes() {
+                a.r.on_authenticated_log_push(&session, |_| Ok(push))
+                    .unwrap();
+            }
+            let mut calls = a.r.take_authenticated_log_calls(&session).unwrap();
+            if calls
+                .iter()
+                .all(|(c, _)| matches!(c.request, LogRequest::PutObject { .. }))
+            {
+                calls.reverse(); // Deliver independent writes out of order.
+            }
+            for (call, scope) in calls {
+                let address = match &call.request {
+                    LogRequest::PutObject { address, .. } => Some(*address),
+                    _ => None,
+                };
+                let retiring = address.is_some() && renew_at.contains(&(count + 1));
+                let reply = if retiring && reply_before_retirement == Some(LogError::Offline) {
+                    Err(LogError::Offline) // The transport could not send this put.
+                } else {
+                    a.log.call(call.request)
+                };
+                if let Some(address) = address {
+                    if let Ok(LogResponse::PutObject { existed }) = &reply {
+                        assert_eq!(*existed, lost.remove(&address), "unexpected repeat put");
+                        if retiring {
+                            lost.insert(address);
+                        }
+                    } else {
+                        assert_eq!(reply, Err(LogError::Offline));
+                    }
+                    count += 1;
+                    if retiring {
+                        if let Some(error) = &reply_before_retirement {
+                            // The call scope is still live when the host reports the
+                            // transport outcome, just before retiring the generation.
+                            a.r.on_authenticated_log_reply(scope, |_, _| Err(error.clone()))
+                                .unwrap();
+                        }
+                        assert!(a.r.retire_authenticated_log(&session));
+                        session = a.r.bind_authenticated_log(endpoint, COL).unwrap();
+                        renewals += 1;
+                        break;
+                    }
+                }
+                a.r.on_authenticated_log_reply(scope, |_, _| reply).unwrap();
+            }
+            a.r.tick();
+            if a.r.adopt_status() == Some(crate::AdoptStatus::Done) {
+                break;
+            }
+        }
+        assert_eq!(renewals, renew_at.len());
+        assert!(
+            lost.is_empty(),
+            "every lost reply was retried at the original address"
+        );
+        assert_eq!(a.r.adopt_status(), Some(crate::AdoptStatus::Done));
+        assert_eq!(a.r.store().record_count().unwrap(), 1);
+        count
+    }
+
+    let uninterrupted = uploads(&[], None);
+    assert_eq!(uninterrupted, 10);
+    assert_eq!(uploads(&[3], None), 11);
+    assert_eq!(uploads(&[3], Some(LogError::NoResponse)), 11);
+    assert_eq!(uploads(&[3], Some(LogError::Offline)), 11);
+    assert_eq!(uploads(&[uninterrupted], None), uninterrupted + 1); // lost manifest reply
+    let repeated = (3..=11).collect::<Vec<_>>();
+    assert_eq!(uploads(&repeated, None), uninterrupted + repeated.len());
 }
 
 /// The takeover's record-ID map names a file's ID at its

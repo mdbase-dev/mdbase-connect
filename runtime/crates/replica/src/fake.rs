@@ -21,7 +21,7 @@ use mdbn_wire::envelope::{Item, ItemKind};
 use mdbn_wire::hash::{CHAIN_ZERO, chain_hash, sha256};
 use mdbn_wire::log_service::{
     AppendResult, Appended, Duplicate, HeadMoved, HeadResult, ReadKinds, ReadResult, SeqItem,
-    SnapshotPointer,
+    SnapshotPointer, StreamEventKind,
 };
 use mdbn_wire::schema::Wire;
 
@@ -55,6 +55,13 @@ struct ServiceState {
     /// Every `get_object` address asked for, per collection (tests prove what a
     /// replica never fetches).
     gets: Vec<(Uuid, B32)>,
+    /// Ephemeral streams (`log-service-api.md` §8): members in join order.
+    streams: BTreeMap<(Uuid, B16), Vec<Weak<RefCell<ClientState>>>>,
+    /// `stream_send` calls accepted, per collection.
+    stream_sends: BTreeMap<Uuid, u64>,
+    /// `stream_join` calls received, and the error they are answered with.
+    stream_joins: u64,
+    stream_join_error: Option<(LogErrorCode, Option<u64>)>,
 }
 
 #[derive(Debug)]
@@ -198,6 +205,58 @@ impl FakeLogService {
             .get(collection)
             .map(|c| c.objects.iter().map(|(a, b)| (*a, b.clone())).collect())
             .unwrap_or_default()
+    }
+
+    /// A device's connection closed: it leaves every stream, and the remaining
+    /// members are told (`log-service-api.md` §8.2).
+    pub fn close_streams(&self, device: &Uuid) {
+        let mut st = self.state.borrow_mut();
+        for ((collection, stream), members) in &mut st.streams {
+            let before = members.len();
+            members.retain(|m| m.upgrade().is_some_and(|m| m.borrow().device != *device));
+            if members.len() == before {
+                continue;
+            }
+            for m in members.iter().filter_map(Weak::upgrade) {
+                m.borrow_mut().pushes.push(LogPush::StreamEvent {
+                    collection: *collection,
+                    stream: *stream,
+                    device: *device,
+                    event: StreamEventKind::Left,
+                });
+            }
+        }
+        st.streams.retain(|_, members| !members.is_empty());
+    }
+
+    /// `stream_send` calls the service accepted for a collection.
+    pub fn stream_sends(&self, collection: &Uuid) -> u64 {
+        self.state
+            .borrow()
+            .stream_sends
+            .get(collection)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// `stream_join` calls the service has received, refused or not.
+    pub fn stream_joins(&self) -> u64 {
+        self.state.borrow().stream_joins
+    }
+
+    /// Answer every `stream_join` with this error and retry hint, or stop.
+    pub fn refuse_stream_joins(&self, error: Option<(LogErrorCode, Option<u64>)>) {
+        self.state.borrow_mut().stream_join_error = error;
+    }
+
+    /// Streams with at least one member in a collection.
+    pub fn stream_count(&self, collection: &Uuid) -> usize {
+        self.state
+            .borrow()
+            .streams
+            .keys()
+            .filter(|(c, _)| c == collection)
+            .count()
     }
 
     /// Store an object as an accepted `put_object` would (address = SHA-256).
@@ -420,9 +479,111 @@ impl FakeLogService {
                 }
                 Ok(LogResponse::EndorseSnapshot(false))
             }
-            LogRequest::StreamJoin { .. } => Ok(LogResponse::StreamJoined(Vec::new())),
-            LogRequest::StreamLeave { .. } => Ok(LogResponse::Ok),
-            LogRequest::StreamSend { .. } => Ok(LogResponse::StreamSent(0)),
+            LogRequest::StreamJoin { collection, stream } => {
+                let device = me.borrow().device;
+                let mut st = self.state.borrow_mut();
+                st.stream_joins += 1;
+                if let Some((code, retry_after_ms)) = st.stream_join_error {
+                    return Err(LogError::Service {
+                        code,
+                        reason: None,
+                        retry_after_ms,
+                        missing: Vec::new(),
+                    });
+                }
+                let members = st.streams.entry((collection, stream)).or_default();
+                members.retain(|m| m.upgrade().is_some());
+                let others: Vec<Rc<RefCell<ClientState>>> = members
+                    .iter()
+                    .filter_map(Weak::upgrade)
+                    .filter(|m| !Rc::ptr_eq(m, me))
+                    .collect();
+                if !members.iter().any(|m| m.ptr_eq(&Rc::downgrade(me))) {
+                    members.push(Rc::downgrade(me));
+                    for m in &others {
+                        m.borrow_mut().pushes.push(LogPush::StreamEvent {
+                            collection,
+                            stream,
+                            device,
+                            event: StreamEventKind::Joined,
+                        });
+                    }
+                }
+                Ok(LogResponse::StreamJoined(
+                    others.iter().map(|m| m.borrow().device).collect(),
+                ))
+            }
+            LogRequest::StreamLeave { collection, stream } => {
+                let device = me.borrow().device;
+                let mut st = self.state.borrow_mut();
+                if let Some(members) = st.streams.get_mut(&(collection, stream)) {
+                    let before = members.len();
+                    members.retain(|m| !m.ptr_eq(&Rc::downgrade(me)) && m.upgrade().is_some());
+                    if members.len() != before {
+                        for m in members.iter().filter_map(Weak::upgrade) {
+                            m.borrow_mut().pushes.push(LogPush::StreamEvent {
+                                collection,
+                                stream,
+                                device,
+                                event: StreamEventKind::Left,
+                            });
+                        }
+                    }
+                    if members.is_empty() {
+                        st.streams.remove(&(collection, stream));
+                    }
+                }
+                Ok(LogResponse::Ok)
+            }
+            LogRequest::StreamSend {
+                collection,
+                stream,
+                message,
+            } => {
+                let from = me.borrow().device;
+                let mut st = self.state.borrow_mut();
+                let members: Vec<Rc<RefCell<ClientState>>> = st
+                    .streams
+                    .get(&(collection, stream))
+                    .map(|m| m.iter().filter_map(Weak::upgrade).collect())
+                    .unwrap_or_default();
+                if !members.iter().any(|m| Rc::ptr_eq(m, me)) {
+                    return Err(LogError::Service {
+                        code: LogErrorCode::Forbidden,
+                        reason: Some("not_joined".into()),
+                        retry_after_ms: None,
+                        missing: Vec::new(),
+                    });
+                }
+                // The service's own check of the envelope it cannot read
+                // (`log-service-api.md` §8.3).
+                let shaped = Item::from_bytes(&message).is_ok_and(|it| {
+                    it.check_shape().is_ok()
+                        && it.kind == ItemKind::Ephemeral
+                        && it.collection == collection
+                        && it.stream == Some(stream)
+                        && it.signer == Some(from)
+                });
+                if !shaped || message.len() > 16 * 1024 {
+                    return Err(LogError::Service {
+                        code: LogErrorCode::Invalid,
+                        reason: Some("shape".into()),
+                        retry_after_ms: None,
+                        missing: Vec::new(),
+                    });
+                }
+                *st.stream_sends.entry(collection).or_default() += 1;
+                let others: Vec<_> = members.iter().filter(|m| !Rc::ptr_eq(m, me)).collect();
+                for m in &others {
+                    m.borrow_mut().pushes.push(LogPush::StreamMsg {
+                        collection,
+                        stream,
+                        from,
+                        message: message.clone(),
+                    });
+                }
+                Ok(LogResponse::StreamSent(others.len() as u64))
+            }
         }
     }
 
@@ -458,6 +619,18 @@ impl FakeLogService {
                 || item.seq != Some(expect_seq + i as u64)
             {
                 return Err(invalid("shape"));
+            }
+            if item
+                .refs
+                .as_ref()
+                .is_some_and(|refs| refs.len() > mdbn_wire::log_service::MAX_REFS_PER_ITEM)
+            {
+                return Err(LogError::Service {
+                    code: LogErrorCode::TooLarge,
+                    reason: Some("refs".into()),
+                    retry_after_ms: None,
+                    missing: Vec::new(),
+                });
             }
             decoded.push(item);
         }

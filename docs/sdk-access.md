@@ -34,7 +34,8 @@ that, from the same click:
 const result = await app.requestAccess({files: ["add"]}, {reason: "Insert images into your notes"});
 if (result.status === "granted") await connection.files.upload(path, image);
 else if (result.status === "declined") show(describeError("access_declined"));
-// "cancelled": the window was closed, the request expired or `signal` aborted.
+else if (result.status === "outcome_unknown") show(describeError("outcome_unknown"));
+// A cancelled result has reason "closed", "expired" or "aborted".
 ```
 
 `requestAccess` resolves `granted` at once, with no window, when the action is
@@ -47,6 +48,23 @@ not declare rejects with `access_undeclared`. Until the person allows it,
 has an "Allow" action that should call `requestAccess`. `files.grant` leaves out
 writes not yet allowed.
 
+If the SDK loses track of the receipt, the result is `outcome_unknown`. Its
+`requestId` identifies the consent request (null when the SDK never observed
+the ID). This ID belongs to the approval, before any file mutation.
+
 File-action consent is advisory on an installation device: Connect records the
 person's choice and the SDK enforces it, but the app's own replica is not
 narrowed by it.
+
+The Private relay chooser lists the optional file actions it grants. On an
+open relay connection, `requestAccess` returns `granted` when the current
+grant covers every requested action and its approval listed each optional
+action. An earlier approval can still open the collection. For an optional
+action it did not list, the SDK returns
+`{status: "unavailable", reason: "private_relay"}`. Offer a button that calls
+`app.reauthorize()` from a user gesture. After the person approves the
+collection again, retry the original file access request.
+
+In the browser's unsynced collection, asking for an optional file action
+returns `{status: "unavailable", reason: "until_connected"}`. A request for
+required actions still returns the connection's current actions.

@@ -827,6 +827,21 @@ impl AppRuntime {
             })
             .is_ok()
     }
+    /// HOST ONLY: the push socket of the current log session is subscribed
+    /// (`true`) or gone (`false`). Ephemeral stream calls travel on that socket
+    /// and the service drops stream memberships with it, so the replica joins
+    /// again on `true` and forgets remote peers on `false`. False when there is
+    /// no bound session to carry them.
+    pub fn set_stream_link(&mut self, up: bool) -> bool {
+        if self.session.is_none() {
+            return false;
+        }
+        let Some(runtime) = self.runtime.as_mut() else {
+            return false;
+        };
+        runtime.replica_mut().set_stream_link(up);
+        true
+    }
     /// The result is safe to use only to decide clean-close eligibility, never saved.
     pub fn healthy(&self) -> bool {
         let healthy = self.runtime.as_ref().map_or(self.retired_healthy, |r| {

@@ -134,7 +134,7 @@ Git history is the archive for finished phases, campaigns and superseded designs
 
 ## Decisions
 
-- [decisions/](decisions/) — active ADRs (0001, 0004, 0007–0009, 0012–0013). Legacy provider ADRs (0003, 0005, 0006, 0010, 0011) were removed with the legacy stack.
+- [decisions/](decisions/) — active ADRs (0001, 0004, 0007–0009, 0012–0014) and the proposed 0015 (live rooms). Legacy provider ADRs (0003, 0005, 0006, 0010, 0011) were removed with the legacy stack.
 
 ## Legacy retirement
 

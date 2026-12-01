@@ -1133,5 +1133,29 @@ wire_struct! {
     }
 }
 
+wire_struct! {
+    /// One session's state inside a presence message (replica-client-api.md §11).
+    pub struct PresenceEntry {
+        /// Session pseudonym, one of the roster.
+        0 req session: B16,
+        /// Grant, when the session is a granted client.
+        1 opt grant: Uuid,
+        /// App ID.
+        2 opt app: String,
+        /// State.
+        3 req state: Value,
+    }
+}
+
+wire_struct! {
+    /// The sealed body of a presence stream message (replica-client-api.md §11).
+    pub struct PresenceMsg [fmt = 1] {
+        /// Every session of the sending replica joined on this record.
+        1 req roster: Vec<B16>,
+        /// The state of some of them.
+        2 req entries: Vec<PresenceEntry>,
+    }
+}
+
 #[cfg(test)]
 mod upload_identity_tests;

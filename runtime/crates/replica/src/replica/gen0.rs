@@ -200,6 +200,16 @@ impl Gen0Writer {
         self.refs.len() + self.sections.iter().map(|(_, c)| c.len()).sum::<usize>()
     }
 
+    /// Select the largest power-of-two layout that fits a direct folder base.
+    /// Called after sealing resources and before assigning the first record.
+    pub(super) fn fit_folder_buckets(&mut self) -> Option<()> {
+        let available = mdbn_wire::log_service::MAX_REFS_PER_ITEM
+            .checked_sub(1 + self.retained_refs() + FINISH_CHUNKS)?;
+        let max_bits = (available / self.bucketed().len()).checked_ilog2()?;
+        self.bits = self.bits.min(u64::from(max_bits));
+        Some(())
+    }
+
     /// The bucket of an ID at this writer's bits.
     pub fn bucket_of(&self, id: &Uuid) -> u64 {
         u64::from(bucket16(id)) >> (16 - self.bits)

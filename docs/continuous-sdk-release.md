@@ -58,22 +58,23 @@ and `snapshots` entries in that closure. The package's own dependencies,
 devDependencies (they build its tarball) and optionalDependencies are followed,
 then runtime edges (dependencies and optionalDependencies) transitively. Edits
 confined to other importers and their exclusive dependencies select nothing.
-So the release automation's "vendor verified production SDK" repin, which
-changes only the Editor importer and the vendored tarball's entries, no longer
-republishes the SDK and workspace packages and so no longer feeds itself. The
-source-built SDK is not a pnpm importer (it installs with `npm ci` from its own
+The planner compares each actual importer closure for an SDK repin. A vendored
+SDK change can select a published workspace package whose build uses that
+archive. The source-built SDK is not a pnpm importer (it installs with `npm ci` from its own
 `package-lock.json`, an input already), so the root lockfile selects it only
 when it cannot be read. The planner reads only the pnpm v9 layout pnpm
 generates; another lockfile version, a missing file, YAML aliases or other
 unexpected layout, an unknown dependency field or an unresolved reference
 selects the package, as every lockfile change did before.
 
-Root `package.json` and `pnpm-workspace.yaml` remain conservative: any change
-other than the root manifest's version selects every package of both lines.
-Their settings (scripts, package manager, linker, build permissions, overrides)
-change installs and builds without a per-package projection, and neither file
-is edited by SDK repins. Effective dependency changes they cause also appear in
-the lockfile.
+The root manifest's version is ignored. Changes to shared scripts, package
+manager, linker, build permissions and overrides select both publication lines.
+Historically the Editor UI repin changed four paths: its manifest, a changelog
+fragment, its lockfile resolution and the exact UI version under
+`minimumReleaseAgeExclude` in `pnpm-workspace.yaml`. The planner ignores that
+exact UI exemption when comparing workspace settings. A repin confined to the
+Editor importer and this exemption selects no package. A change in
+`packages/app-ui` can still publish the UI package.
 
 Every package a tag publishes carries that tag's version, so a package version
 always names the tag it was built from. The coordinator allocates the next

@@ -1,3 +1,4 @@
+import { DEADLINE_MS, requestIdentity, requestTimeoutMs, withRequestDeadline } from "./request-deadline.js";
 import { performanceMark } from "./performance-mark.js";
 
 /**
@@ -31,7 +32,7 @@ import { contractRecordWire, contractWritePlan, type ContractRecordView, type Co
 import { contractQueryResult, type ContractQueryOptions, type ContractQueryResult, type ContractRef } from "./contract-query.js";
 import { LiveListener, LiveQueryState, LiveResult } from "./live.js";
 import { RecordSet, type RecordSetOptions } from "./record-set.js";
-import { PresenceApi } from "./presence.js";
+import { PRESENCE_FEATURE, PresenceApi } from "./presence.js";
 import { rememberWitness, witnessesFor } from "./witness.js";
 import { API_VERSIONS, isReplicaResponseProblem, problemCodec, schemaToError, Session, withMutation, WriteRefusal } from "./session.js";
 import type { Connector } from "./transport/port.js";
@@ -111,7 +112,7 @@ export interface ClientOptions {
   app: { name: string; version: string };
   /** IANA time zone for this session's writes and queries. Defaults to the host's. */
   timezone?: string;
-  /** Extra features to request ("fence", "presence", ...). */
+  /** Extra features to request ("fence", ...). */
   features?: string[];
   /** Reconnect after the link drops (default on). */
   reconnect?: false | { minDelayMs?: number; maxDelayMs?: number };
@@ -662,16 +663,20 @@ export class MdbaseClient {
   private startLedger(): void {
     if (this.ledgerStarted) return;
     this.ledgerStarted = true;
-    let pending = -1;
+    const restored = this.writeLedger.restore();
+    let previous = this.lastStatus;
     this.onStatus((s) => {
-      const fell = pending > s.pending;
-      pending = s.pending;
+      const settled = s.pending < previous.pending || s.confirmedThrough > previous.confirmedThrough;
+      previous = s;
       this.updateDeferred();
-      if (fell) void this.writeLedger.recheck();
-      else if (s.pending > this.writeLedger.pendingCount) void this.writeLedger.adopt();
+      // A tab can capture or confirm the write during restore's receipt lookup.
+      // Compare counts once the persisted entries have been reconciled.
+      void restored.then(async () => {
+        if (settled) await this.writeLedger.recheck();
+        if (this.lastStatus.pending > this.writeLedger.pendingCount) await this.writeLedger.adopt();
+      });
     });
     this.onLink(() => this.updateDeferred());
-    void this.writeLedger.restore();
   }
 
   private updateDeferred(): void {
@@ -692,6 +697,10 @@ export class MdbaseClient {
    * This is initial hello only: no application request or unknown write is replayed.
    */
   static async connect(opts: ClientOptions): Promise<MdbaseClient> {
+    return withRequestDeadline(DEADLINE_MS.connect, opts.signal, signal => MdbaseClient.open({ ...opts, signal }));
+  }
+
+  private static async open(opts: ClientOptions): Promise<MdbaseClient> {
     // A next-relay connection keeps its original connector/policy across awaits.
     const nextRelay = usesNextRelayFence(opts.connector);
     if (nextRelay) opts = { ...opts };
@@ -752,7 +761,7 @@ export class MdbaseClient {
       versions: API_VERSIONS,
       clientName: opts.app.name,
       clientVersion: opts.app.version,
-      features: [...new Set([...(opts.features ?? []), "declared-collection-setup-v1", "file-stream-failure-v1", VALIDATE_PAGE, BASES_DISCOVERY_UNREADABLE, BASES_ROW_PROPERTIES, CONTRACT_QUERY_ORDER, CONTRACT_QUERY_ORDER_MTIME, SUBMIT_EXTERNAL_SOURCE])],
+      features: [...new Set([...(opts.features ?? []), PRESENCE_FEATURE, "declared-collection-setup-v1", "file-stream-failure-v1", VALIDATE_PAGE, BASES_DISCOVERY_UNREADABLE, BASES_ROW_PROPERTIES, CONTRACT_QUERY_ORDER, CONTRACT_QUERY_ORDER_MTIME, SUBMIT_EXTERNAL_SOURCE])],
       ...(tz ? { timezone: tz } : {}),
     };
   }
@@ -801,6 +810,10 @@ export class MdbaseClient {
   /** @internal Wait for the next-relay consistency floor (other connectors never wait). */
   async readFence(signal?: AbortSignal): Promise<void> {
     if (!this.fenceReads) return;
+    return withRequestDeadline(DEADLINE_MS.read, signal, bounded => this.waitForReadFence(bounded));
+  }
+
+  private async waitForReadFence(signal: AbortSignal): Promise<void> {
     while (this.readFencedAt !== null) {
       if (this.linkState === "closed") throw this.linkError ?? mdbaseError("unavailable", "client closed");
       if (signal?.aborted) throw mdbaseError("cancelled", "aborted while the replica catches up");
@@ -857,14 +870,24 @@ export class MdbaseClient {
 
   /** @internal Wait until a session is open (or the client closes); `o.signal` cancels the wait. */
   async ready(o: ReadOptions = {}): Promise<Session> {
-    const signal = o.signal;
+    if (this.session && !this.session.closed && !o.signal?.aborted) return this.session;
+    return withRequestDeadline(DEADLINE_MS.connect, o.signal, signal => this.waitForSession(signal));
+  }
+
+  private async waitForSession(signal: AbortSignal): Promise<Session> {
     for (;;) {
       if (this.linkState === "closed") throw this.linkError ?? mdbaseError("unavailable", "client closed");
       if (this.session && !this.session.closed) return this.session;
       if (signal?.aborted) throw mdbaseError("cancelled", "aborted while reconnecting");
       await new Promise<void>((res) => {
-        this.reconnectWaiters.push(res);
-        signal?.addEventListener("abort", () => res(), { once: true });
+        const wake = () => {
+          signal.removeEventListener("abort", wake);
+          const index = this.reconnectWaiters.indexOf(wake);
+          if (index >= 0) this.reconnectWaiters.splice(index, 1);
+          res();
+        };
+        this.reconnectWaiters.push(wake);
+        signal.addEventListener("abort", wake, { once: true });
       });
     }
   }
@@ -883,6 +906,14 @@ export class MdbaseClient {
     method: string,
     p: CborValue,
     o: { signal?: AbortSignal; codec?: Codec<T>; retry?: boolean } = {},
+  ): Promise<CborValue | Plain<T>> {
+    return withRequestDeadline(requestTimeoutMs(method, p), o.signal,
+      signal => this.callOnSession(method, p, { ...o, signal }), requestIdentity(method, p));
+  }
+
+  private async callOnSession<T>(
+    method: string, p: CborValue,
+    o: { signal: AbortSignal; codec?: Codec<T>; retry?: boolean },
   ): Promise<CborValue | Plain<T>> {
     // Pin the decoder before any route/request await. Observation must use the
     // SAME codec passed to dispatch, not caller options mutated while pending.
@@ -1879,7 +1910,7 @@ export class MdbaseClient {
     const {targets,expected}=captureValidation(o.refs);
     const call = (p: Map<number, CborValue>) => this.call("validate", p, {
       codec: recordValidations, retry: true, ...(signal ? { signal } : {}),
-    });
+    }).catch(error => { signal?.throwIfAborted(); throw error; });
     if (targets !== undefined || !this.hello.features.includes(VALIDATE_PAGE)) {
       const result = await call(params([[0, targets]]));
       signal?.throwIfAborted();
@@ -1981,18 +2012,17 @@ export class MdbaseClient {
     if (o.wait) p.wait = o.wait;
     if (o.validation) p.validation = o.validation;
     if (o.source) p.source = o.source;
-    // The ledger holds the intent before the replica can capture it.
-    if (!o.dryRun) {
-      this.startLedger();
-      await this.writeLedger.begin(mutationId, ops);
-    }
-    // Idempotent by mutation ID: safe to resubmit after a dropped link.
     let receipt: Receipt;
     try {
-      const receipts = await this.call("submit", submitParams.enc(p), {
-        codec: submitResult,
-        retry: true,
-        ...(o.signal ? { signal: o.signal } : {}),
+      const receipts = await withRequestDeadline(DEADLINE_MS.write, o.signal, async signal => {
+        // Persistence belongs to the same request budget. Its store can settle
+        // late, but an expired intent must never dispatch from that continuation.
+        if (!o.dryRun) {
+          this.startLedger();
+          await this.writeLedger.begin(mutationId, ops);
+          signal.throwIfAborted();
+        }
+        return this.call("submit", submitParams.enc(p), { codec: submitResult, retry: true, signal });
       });
       // One mutation has one receipt.
       if (receipts.length !== 1) throw mdbaseError("internal", "submit answered without exactly one receipt", "invalid_submit_response");
@@ -2002,13 +2032,21 @@ export class MdbaseClient {
       // cancellation and unknown/internal outcomes can follow capture, including
       // when delivered as response problems. A lost earlier attempt also lacks
       // response provenance (see call's retry boundary).
-      if (o.dryRun) throw e;
-      void this.writeLedger.settle(mutationId);
+      if (o.dryRun) {
+        if (isMdbaseError(e) && (e.code === "cancelled" || e.code === "outcome_unknown")) {
+          throw withMutation(e, "submit", { mutationId });
+        }
+        throw e;
+      }
       if (isReplicaResponseProblem(e) && [
         "invalid_request", "invalid_record", "not_found", "conflict",
         "unauthenticated", "forbidden", "collection_invalid", "rate_limited",
         "too_large", "upgrade_required",
-      ].includes(e.code)) throw new WriteRefusal(e, { mutationId });
+      ].includes(e.code)) {
+        void this.writeLedger.settle(mutationId, "refused");
+        throw new WriteRefusal(e, { mutationId });
+      }
+      void this.writeLedger.settle(mutationId);
       throw withMutation(e, "submit", { mutationId });
     }
     return o.dryRun ? new Write(receipt) : this._track(receipt);
@@ -2217,7 +2255,7 @@ export class MdbaseClient {
    *     if (saved.outcome === "rejected") show(describeError(saved.problem));
    */
   settle(write: Write | Promise<Write> | Uuid, options: SettleOptions = {}): Promise<Settlement> {
-    return settleWrite(this, write, options);
+    return settleWrite(this, write, options, (id) => this.ledgerStarted && this.writeLedger.mayHaveUnresolved(id));
   }
 
   /** The current receipt of a mutation. Failures carry `mutationId`. `o.signal` cancels the read. */

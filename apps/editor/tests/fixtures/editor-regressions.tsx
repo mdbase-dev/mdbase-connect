@@ -96,19 +96,25 @@ async function start() {
     render(<main><DirectEditor allowed={allow} signal={life.signal} /></main>);
     return;
   }
-  if (scenario === "tabs" || scenario === "bundled-settings") {
+  if (scenario === "tabs" || scenario === "bundled-settings" || scenario === "newest-note") {
     const origin = location.origin;
     const sdk = createMdbase({ id: manifest.id, name: manifest.name, origin, environment: "production",
       manifest: { ...manifest, homepage: origin, redirect_uris: [origin + "/"] }
     }, { privateCollections: true, unsynced: true });
-    if (scenario === "bundled-settings") {
+    if (scenario !== "tabs") {
       await sdk.start();
       await sdk.unsynced.open();
       const phase = sdk.getSnapshot().phase;
       if (phase.kind !== "unsynced") throw Error("Expected the browser replica to be open");
-      const folder = params.get("typesFolder");
-      const source = "spec_version: '0.3.0'\n" + (folder ? `settings:\n  types_folder: ${JSON.stringify(folder)}\n` : "");
-      await (await phase.connection.records.resources.put("mdbase.yaml", source)).confirmed;
+      if (scenario === "newest-note") {
+        for (const name of ["first", "second"]) {
+          await (await phase.connection.records.create({ path: name + ".md", body: "Body of " + name })).confirmed;
+        }
+      } else {
+        const folder = params.get("typesFolder");
+        const source = "spec_version: '0.3.0'\n" + (folder ? `settings:\n  types_folder: ${JSON.stringify(folder)}\n` : "");
+        await (await phase.connection.records.resources.put("mdbase.yaml", source)).confirmed;
+      }
     }
     render(<SdkEditorRoot sdk={sdk} />);
     return;

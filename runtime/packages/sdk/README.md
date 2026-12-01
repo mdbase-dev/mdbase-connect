@@ -252,6 +252,7 @@ See [testing an app](../../../docs/sdk-testing.md).
 | Validation and definition errors | [sdk-validation.md](../../../docs/sdk-validation.md) |
 | Saved views | [sdk-saved-views.md](../../../docs/sdk-saved-views.md) |
 | People and contracts | [sdk-people.md](../../../docs/sdk-people.md) |
+| Presence: who else has a record open | [sdk-presence.md](../../../docs/sdk-presence.md) |
 | Read options | [sdk-read-options.md](../../../docs/sdk-read-options.md) |
 | Feature negotiation | [sdk-features.md](../../../docs/sdk-features.md) |
 | Which entry to import | [sdk-entries.md](../../../docs/sdk-entries.md) |

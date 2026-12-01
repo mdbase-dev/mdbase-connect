@@ -11,15 +11,19 @@ export interface MdbaseAccessRequestOptions {
   /** Aborting closes the Connect window and resolves `cancelled`. */
   readonly signal?:AbortSignal;
 }
+type FileAccessCancellationReason = "closed" | "aborted" | "expired";
+
 /** `granted`: the open collection's connection may now use `actions` (every
  * file action it is allowed, reads included). `declined`: the person said no.
- * `cancelled`: the window was closed, the request expired or was aborted. */
+ * `cancelled`: a known stop. `outcome_unknown`: the receipt was unavailable. */
 export type MdbaseAccessResult=
   |{readonly status:"granted";readonly actions:readonly FileAction[]}
   |{readonly status:"declined"}
-  |{readonly status:"cancelled"};
+  |{readonly status:"cancelled";readonly reason:FileAccessCancellationReason}
+  |{readonly status:"outcome_unknown";readonly requestId:string|null}
+  |{readonly status:"unavailable";readonly reason:"private_relay"|"until_connected"};
 
-const ACTIONS:readonly FileAction[]=["list","read","add","replace","move","delete"];
+export const FILE_ACTIONS:readonly FileAction[]=["list","read","add","replace","move","delete"];
 export interface FileAccessDeclaration {readonly required:readonly FileAction[];readonly optional:readonly FileAction[]}
 /** Null when the manifest declares no files: nothing is gated or requestable.
  * The compiled authorization request lists required AND optional actions (the
@@ -44,7 +48,7 @@ export function fileAccessGate(declaration:FileAccessDeclaration,consented:()=>r
  * ask for (empty: already allowed). */
 export function missingFileActions(declaration:FileAccessDeclaration|null,request:MdbaseAccessRequest,options:MdbaseAccessRequestOptions,consented:readonly FileAction[]):readonly FileAction[]{
   const files=request?.files,reason=options?.reason;
-  if(!Array.isArray(files)||!files.length||files.some(a=>!ACTIONS.includes(a))||new Set(files).size!==files.length)
+  if(!Array.isArray(files)||!files.length||files.some(a=>!FILE_ACTIONS.includes(a))||new Set(files).size!==files.length)
     throw mdbaseError("invalid_request","Invalid file actions","access_invalid");
   if(typeof reason!=="string"||!reason.trim()||reason.length>140||/[\u0000-\u001f\u007f\u2028\u2029]/.test(reason))
     throw mdbaseError("invalid_request","Reason must be one line, 1-140 characters","access_invalid");
@@ -67,7 +71,8 @@ interface FileAccessPort {
   native():AppWebSignInSnapshot;
   granted():MdbaseAccessResult;
 }
-const CANCELLED:MdbaseAccessResult=Object.freeze({status:"cancelled"});
+const cancelled = (reason: FileAccessCancellationReason): MdbaseAccessResult => Object.freeze({status: "cancelled", reason});
+const unknownOutcome = (requestId: string | null): MdbaseAccessResult => Object.freeze({status: "outcome_unknown", requestId});
 const DECLINED:MdbaseAccessResult=Object.freeze({status:"declined"});
 /** Wait up to 1.5 s, or until the person closes the window (true). */
 function tick(signal:AbortSignal,portal:{readonly closed:boolean}):Promise<boolean>{
@@ -77,28 +82,44 @@ function tick(signal:AbortSignal,portal:{readonly closed:boolean}):Promise<boole
     signal.addEventListener("abort",abort,{once:true});
   });
 }
-/** Start the request, then read its outcome until granted, declined or
- * cancelled. A closed window gets one last read: Connect records an approval
- * before its window can close. */
-export async function awaitFileAccess(port:FileAccessPort,portal:{close():void;readonly closed:boolean},signal:AbortSignal):Promise<MdbaseAccessResult>{
-  const finish=(result:MdbaseAccessResult)=>{try{portal.close();}catch{/* the window may already be gone */}return result;};
-  let started:AppWebSignInSnapshot;
-  try{started=await port.start();}catch(error){if(signal.aborted)return finish(CANCELLED);throw error;}
-  const id=started.fileAccess?.requestId;
-  let missedFinalReads=0;
-  for(let last=false;;){
-    const current=port.native().fileAccess;
-    if(!id||current?.requestId!==id)return finish(CANCELLED);
-    if(current.state==="granted")return finish(port.granted());
-    if(current.state==="declined")return finish(DECLINED);
-    if(current.state==="expired"||last||signal.aborted)return finish(CANCELLED);
-    const closed=await tick(signal,portal);
-    if(signal.aborted)return finish(CANCELLED);
-    // Only a completed receipt read can establish that a closed window left
-    // the request pending. A skipped or failed read has no such meaning.
-    try {await port.poll(id);last=closed;} catch (error) {
-      if(signal.aborted)return finish(CANCELLED);
-      if(closed && ++missedFinalReads===3)throw error;
+/** Connect records an approval before closing its window. A successful final
+ * receipt read is required to distinguish closure from a lost outcome. */
+export async function awaitFileAccess(
+  port: FileAccessPort,
+  portal: {close(): void; readonly closed: boolean},
+  signal: AbortSignal,
+  callerSignal: AbortSignal | null = signal,
+): Promise<MdbaseAccessResult> {
+  const finish = (result: MdbaseAccessResult) => {
+    try { portal.close(); } catch { /* the window may already be gone */ }
+    return result;
+  };
+  const stopped = (id: string | null) => callerSignal?.aborted ? cancelled("aborted") : unknownOutcome(id);
+
+  let started: AppWebSignInSnapshot;
+  try { started = await port.start(); } catch (error) {
+    if (signal.aborted) return finish(stopped(null));
+    throw error;
+  }
+  const id = started.fileAccess?.requestId ?? null;
+  let missedFinalReads = 0, last = false;
+  for (;;) {
+    const current = port.native().fileAccess;
+    if (!id || current?.requestId !== id) return finish(signal.aborted ? stopped(id) : unknownOutcome(id));
+    if (current.state === "granted") return finish(port.granted());
+    if (current.state === "declined") return finish(DECLINED);
+    if (current.state === "expired") return finish(cancelled("expired"));
+    if (signal.aborted) return finish(stopped(id));
+    if (last) return finish(cancelled("closed"));
+
+    const closed = await tick(signal, portal);
+    if (signal.aborted) return finish(stopped(id));
+    try {
+      await port.poll(id);
+      last = closed;
+    } catch {
+      if (signal.aborted) return finish(stopped(id));
+      if (closed && ++missedFinalReads === 3) return finish(unknownOutcome(id));
     }
   }
 }

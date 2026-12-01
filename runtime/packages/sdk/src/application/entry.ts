@@ -1,3 +1,4 @@
+import {DEADLINE_MS,withRequestDeadline} from "../request-deadline.js";
 import {applicationDeclaration,rebindApplicationDeclaration,type ApplicationDeclarationSnapshot,type MdbaseApplicationDeclaration} from "./declaration.js";
 import {describeDiagnostic,type DescribeErrorOptions} from "../describe-error.js";
 import {currentAppOrigin,isAppOrigin,urlOrigin} from "../app-host/app-origin.js";
@@ -376,7 +377,7 @@ export class MdbaseEntry {
         if(this.privates?.listing(account)==="unavailable")await this.privates.refresh(account).catch(()=>{});
         const native=runtime.getNativeSnapshot();
         if(native.status==="blocked"&&native.signIn&&native.selectedCollectionId===null)
-          await runtime.queue(()=>runtime.start(options));
+          await runtime.queueRequest("connect",options,request=>runtime.start(request));
         else await this.timing.time("session",()=>this.started(runtime,options));
         const selection=this.choose(),snapshot=selection.getSnapshot();
         if(snapshot.state==="blocked"&&snapshot.requested.approved&&snapshot.requested.collectionId!==null)
@@ -385,7 +386,7 @@ export class MdbaseEntry {
         // never moves the person into browser-only work by itself.
         const after=runtime.getNativeSnapshot();
         if(this.unsyncedFirst&&!this.unsyncedTried&&after.status==="signed_out"&&!after.unsynced&&!after.signOutResult&&selection.getSnapshot().requested.collectionId===null){
-          this.unsyncedTried=true;await this.timing.time("unsynced",()=>runtime.queue(()=>runtime.openUnsynced(options)));
+          this.unsyncedTried=true;await this.timing.time("unsynced",()=>runtime.queueRequest("connect",options,request=>runtime.openUnsynced(request)));
         }
       }).catch(error=>{
         // Open in another tab is a wait, not a failure: the snapshot says so and
@@ -403,13 +404,13 @@ export class MdbaseEntry {
       }),
       addCollection:(options?:MdbaseApplicationRequestOptions)=>this.track(()=>this.approve(null,options)),
       cancelAuthorization:(options?:MdbaseApplicationRequestOptions)=>this.track(()=>this.call(async runtime=>{
-        await runtime.queue(()=>runtime.cancelAuthorization(options));
+        await runtime.queueRequest("control",options,request=>runtime.cancelAuthorization(request));
         // Work before connecting is where a signed-out app starts: go back to it.
         const after=runtime.getNativeSnapshot();
         if(this.unsyncedFirst&&after.status==="signed_out"&&!after.unsynced&&this.choose().getSnapshot().requested.collectionId===null)
-          await runtime.queue(()=>runtime.openUnsynced(options));
+          await runtime.queueRequest("connect",options,request=>runtime.openUnsynced(request));
       })),
-      refreshCollectionList:(options?:MdbaseApplicationRequestOptions)=>this.track(()=>Promise.all([this.call(runtime=>runtime.queue(()=>runtime.refreshCollections(options))),this.privates?.refresh(this.account()).catch(()=>{})])),
+      refreshCollectionList:(options?:MdbaseApplicationRequestOptions)=>this.track(()=>Promise.all([this.call(runtime=>runtime.queueRequest("read",options,request=>runtime.refreshCollections(request))),this.privates?.refresh(this.account()).catch(()=>{})])),
       requestAccess:(request:MdbaseAccessRequest,options:MdbaseAccessRequestOptions)=>this.requestAccess(request,options),
       // The person switching collections: a pushed history entry, so Back
       // returns to the previous one. SDK corrections replace the entry.
@@ -430,23 +431,23 @@ export class MdbaseEntry {
           if(selection.getSnapshot().requested.collectionId===id||(this.runtime?.getSnapshot()??this.snapshot).selectedCollectionId===id)await selection.select(null,options);
           this.notify(false);return;
         }
-        await this.call(runtime=>runtime.queue(()=>runtime.forget(id,options)));
+        await this.call(runtime=>runtime.queueRequest("write",options,request=>runtime.forget(id,request)));
         if(selection.getSnapshot().requested.collectionId===id)await selection.select(null,options);
       }),
       deleteCollection:(id:string,options:MdbaseCollectionDeleteOptions)=>this.track(async()=>{
         const selection=this.choose(),{confirmName,...request}=options??{} as MdbaseCollectionDeleteOptions;
-        await this.call(runtime=>runtime.queue(()=>runtime.deleteCollection(id,confirmName,request)));
+        await this.call(runtime=>runtime.queueRequest("write",request,bounded=>runtime.deleteCollection(id,confirmName,bounded)));
         if(selection.getSnapshot().requested.collectionId===id)await selection.select(null,request);
       }),
       // A Private collection listed by the session (this device's own copy).
       // One served by another computer is never locked here and is refused.
-      unlock:(id:string,secret:MdbaseUnlockSecret,options?:MdbaseApplicationRequestOptions)=>this.track(()=>this.call(runtime=>runtime.queue(()=>runtime.unlock(id,secret,options)))),
-      assess:(options?:MdbaseApplicationRequestOptions)=>this.privates?.isOpen()?this.privates.assess():this.call(runtime=>runtime.queue(()=>runtime.assess(options))),
-      configure:(options?:MdbaseApplicationRequestOptions)=>this.track(()=>this.privates?.isOpen()?this.privates.configure(options):this.call(runtime=>runtime.queue(()=>runtime.configure(options)))),
+      unlock:(id:string,secret:MdbaseUnlockSecret,options?:MdbaseApplicationRequestOptions)=>this.track(()=>this.call(runtime=>runtime.queueRequest("connect",options,request=>runtime.unlock(id,secret,request)))),
+      assess:(options?:MdbaseApplicationRequestOptions)=>this.privates?.isOpen()?this.privates.assess():this.call(runtime=>runtime.queueRequest("read",options,request=>runtime.assess(request))),
+      configure:(options?:MdbaseApplicationRequestOptions)=>this.track(()=>this.privates?.isOpen()?this.privates.configure(options):this.call(runtime=>runtime.queueRequest("setup",options,request=>runtime.configure(request)))),
       setup:Object.freeze({
-        plan:(options?:MdbaseSetupPlanOptions)=>(this.privates?.isOpen()?this.privates.plan(options):this.call(runtime=>runtime.queue(()=>runtime.planSetup(options))))
+        plan:(options?:MdbaseSetupPlanOptions)=>(this.privates?.isOpen()?this.privates.plan(options):this.call(runtime=>runtime.queueRequest("setup",options,request=>runtime.planSetup({...options,...request}))))
           .then(plan=>unresolvedSetup(plan,this.getSnapshot().readiness)),
-        apply:(plan:MdbaseSetupPlan,options?:MdbaseApplicationRequestOptions)=>setupResult(this.track(()=>this.privates?.isOpen()?this.privates.apply(plan,options):this.call(runtime=>runtime.queue(()=>runtime.applySetup(plan,options)))),view),
+        apply:(plan:MdbaseSetupPlan,options?:MdbaseApplicationRequestOptions)=>setupResult(this.track(()=>this.privates?.isOpen()?this.privates.apply(plan,options):this.call(runtime=>runtime.queueRequest("setup",options,request=>runtime.applySetup(plan,request)))),view),
       }),
       connection:(id:string)=>this.connection(id),
       setForeground:(active:boolean)=>this.setForeground(active),close:()=>this.close(),
@@ -467,11 +468,11 @@ export class MdbaseEntry {
           if(!await runtime.withUnsyncedSource((source,signal)=>unsyncedTransferComplete(plan,source.records,destination.records,signal),request))return result;
           return Object.freeze({...result,retired:await runtime.retireUnsynced(plan.source,plan.destination,request)});
         }),
-        discard:(options?:MdbaseApplicationRequestOptions)=>this.track(async()=>{await this.call(async runtime=>{await this.started(runtime,options);return runtime.queue(()=>runtime.discardUnsynced(options));});}),
+        discard:(options?:MdbaseApplicationRequestOptions)=>this.track(async()=>{await this.call(async runtime=>{await this.started(runtime,options);return runtime.queueRequest("write",options,request=>runtime.discardUnsynced(request));});}),
         open:(options?:MdbaseApplicationRequestOptions & {readonly timezone?: string})=>this.track(async()=>{
           const selection=this.choose();this.privates?.close();
           if(selection.getSnapshot().requested.collectionId!==null)await selection.select(null,{...options,history:"replace"});
-          await this.call(async runtime=>{await this.started(runtime,options);return runtime.queue(()=>runtime.openUnsynced(options));});
+          await this.call(async runtime=>{await this.started(runtime,options);return runtime.queueRequest("connect",options,request=>runtime.openUnsynced({...options,...request}));});
         })})});
   }
   /** SDK-10: the session's snapshot with this tab's Private collections listed
@@ -592,7 +593,7 @@ export class MdbaseEntry {
     if(s.signIn?.state!=="paired"||(s.status!=="unselected"&&s.status!=="ready"&&s.status!=="setup_required"))return;
     this.refreshedAt=now;
     void this.privates?.refresh(s.signIn.accountId).catch(()=>{});
-    this.refreshing=runtime.queue(()=>runtime.refreshCollections()).catch(()=>{}).finally(()=>{this.refreshing=null;});
+    this.refreshing=runtime.queueRequest("read",undefined,request=>runtime.refreshCollections(request)).catch(()=>{}).finally(()=>{this.refreshing=null;});
   }
   /** Request persistence once at app start, then re-read the policy when the
    * page is shown again. A denial never blocks startup. Where the browser cannot
@@ -635,16 +636,16 @@ export class MdbaseEntry {
       subscribe:(listener:()=>void)=>{this.nativeListeners.add(listener);return()=>{this.nativeListeners.delete(listener);};},
       open:(id:string,options:MdbaseApplicationRequestOptions={})=>this.call(async runtime=>{
         const privates=this.privates,hosted=runtime.getNativeSnapshot().collections.some(c=>c.collectionId===id);
-        if(!privates||hosted||!privates.has(id)){privates?.close();return runtime.queue(()=>runtime.select(id,options));}
+        if(!privates||hosted||!privates.has(id)){privates?.close();return runtime.queueRequest("connect",options,request=>runtime.select(id,request));}
         // A Private collection opens in this page: leave the hosted one first.
-        if(runtime.getNativeSnapshot().selectedCollectionId!==null)await runtime.queue(()=>runtime.clearSelection(options));
+        if(runtime.getNativeSnapshot().selectedCollectionId!==null)await runtime.queueRequest("control",options,request=>runtime.clearSelection(request));
         const account=runtime.getNativeSnapshot().signIn?.accountId,installation=runtime.getNativeSnapshot().signIn?.installationId;
         if(!account||!installation)throw mdbaseError("unauthenticated","Sign in before opening a collection");
         // Waiting for the person's computer can take minutes: the snapshot shows
         // it, and a later selection replaces it, so the selection does not wait.
         void privates.openCollection(id,{account,installation}).catch(()=>{/* the snapshot reports the typed problem */});
       }),
-      clear:(options:MdbaseApplicationRequestOptions={})=>{this.privates?.close();return this.call(runtime=>runtime.queue(()=>runtime.clearSelection(options)));},
+      clear:(options:MdbaseApplicationRequestOptions={})=>{this.privates?.close();return this.call(runtime=>runtime.queueRequest("control",options,request=>runtime.clearSelection(request)));},
       authorize:(options:MdbaseApplicationRequestOptions&{readonly collectionHint?:string|null}={})=>this.authorize(options,options.collectionHint??null),
       // SDK-10: a URL naming a Private collection waits for this browser's grant list.
       listing:()=>this.privates?.listing(this.account())??false,
@@ -740,7 +741,7 @@ export class MdbaseEntry {
    * that needs the protected request runs it first. */
   private started(runtime:ApplicationRuntime,options?:MdbaseApplicationRequestOptions):Promise<unknown>{
     this.choose();const status=runtime.getNativeSnapshot().status;
-    return status==="not_started"||status==="starting"||(status==="blocked"&&!runtime.getNativeSnapshot().signIn)?runtime.queue(()=>runtime.start(options)):Promise.resolve();
+    return status==="not_started"||status==="starting"||(status==="blocked"&&!runtime.getNativeSnapshot().signIn)?runtime.queueRequest("connect",options,request=>runtime.start(request)):Promise.resolve();
   }
   /** Reserve the SDK popup synchronously in the user gesture, before any await. */
   private reservePortal(options:{readonly signal?:AbortSignal}){
@@ -751,17 +752,41 @@ export class MdbaseEntry {
   }
   private requestAccess(request:MdbaseAccessRequest,options:MdbaseAccessRequestOptions):Promise<MdbaseAccessResult>{
     try{
-      this.check();const runtime=this.runtime,native=runtime?.getNativeSnapshot(),id=native?.selectedCollectionId??null;
+      this.check();const runtime=this.runtime,native=runtime?.getNativeSnapshot();
+      const privateId=this.privates?.state()?.collectionId,id=privateId??native?.selectedCollectionId??null;
       const declaration=fileAccessDeclaration(this.compiled),consented=()=>id&&runtime?consentedFileActions(runtime.getNativeSnapshot(),id):[];
       const missing=missingFileActions(declaration,request,options,consented());
-      const connection=id?runtime!.connection(id):null;
+      const connection=id?this.connection(id):null;
       if(!runtime||!id||!connection)throw mdbaseError("invalid_request","requestAccess needs an open collection","access_no_collection");
+      if(privateId){
+        const reviewed=this.privates?.entries().find(c=>c.collectionId===privateId)?.fileActions??[];
+        const actions=(connection.files.grant?.actions??[]).filter(action=>declaration?.required.includes(action)
+          || (declaration?.optional.includes(action) && reviewed.includes(action)));
+        return Promise.resolve(request.files.every(action=>actions.includes(action))
+          ? Object.freeze({status:"granted",actions:Object.freeze(actions)})
+          : Object.freeze({status:"unavailable",reason:"private_relay"}));
+      }
       const granted=()=>grantedResult(connection.files,declaration,consented());
       if(!missing.length)return Promise.resolve(granted());
-      const {portal,signal}=this.reservePortal(options);
-      return awaitFileAccess({granted,native:()=>runtime.getNativeSnapshot(),
-        start:()=>runtime.queue(()=>runtime.requestFileAccess(portal,id,missing,options.reason,{signal})),
-        poll:requestId=>runtime.queue(()=>runtime.pollFileAccess(requestId))},portal,signal);
+      if(native?.unsynced?.collectionId===id)return Promise.resolve(Object.freeze({status:"unavailable",reason:"until_connected"}));
+      const lifetime=options.signal ? AbortSignal.any([options.signal,this.lifetime.signal]) : this.lifetime.signal;
+      let requestId:string|null=null;
+      return withRequestDeadline(DEADLINE_MS.consent,lifetime,bounded=>{
+        // Reserve synchronously in the user gesture. Expiry fences the window
+        // as well as the queued Worker call, even when the bridge is silent.
+        const {portal,signal}=this.reservePortal({signal:bounded});
+        return awaitFileAccess({granted,native:()=>runtime.getNativeSnapshot(),
+          start:async()=>{
+            const snapshot=await runtime.queue(()=>runtime.requestFileAccess(portal,id,missing,options.reason,{signal}),signal);
+            requestId=snapshot.fileAccess?.requestId??null;
+            return snapshot;
+          },
+          poll:id=>runtime.queue(()=>runtime.pollFileAccess(id,{signal}),signal)},portal,signal,options.signal??null);
+      }).catch(error=>{
+        if(options.signal?.aborted)return Object.freeze({status:"cancelled" as const,reason:"aborted" as const});
+        if(this.lifetime.signal.aborted)return Object.freeze({status:"outcome_unknown" as const,requestId});
+        throw error;
+      });
     }catch(error){return Promise.reject(error);}
   }
   /** Repeating the SAME approval is a window gesture, not another Worker
@@ -780,7 +805,7 @@ export class MdbaseEntry {
   }
   private authorize(options:MdbaseApplicationRequestOptions={},collectionHint:string|null=null):Promise<unknown>{
     let portal:AppWebSignInPortal;try{portal=this.approvalPortal=this.reservePortal(options).portal;}catch(error){return Promise.reject(error);}
-    return this.call(async runtime=>{await this.started(runtime,options);return runtime.queue(()=>runtime.authorizeReserved(portal,options,collectionHint));})
+    return this.call(async runtime=>{await this.started(runtime,options);return runtime.queueRequest("consent",options,request=>runtime.authorizeReserved(portal,request,collectionHint));})
       .catch(error=>{try{portal.close();}catch{/* original stop failure retained by the portal */}throw error;});
   }
   /** UX-011. The Worker session signs out and erases; then this entry drops
@@ -790,13 +815,23 @@ export class MdbaseEntry {
    * forgotten collections). */
   private async signOut(options:MdbaseSignOutOptions={}):Promise<MdbaseSnapshot>{
     const runtime=await this.call(async runtime=>{await this.started(runtime,options);return runtime;});
-    this.signingOut=true;
-    try{await runtime.queue(()=>runtime.signOut(options));}finally{this.signingOut=false;}
-    const result=runtime.getNativeSnapshot().signOutResult??null;
-    await this.signedOut(runtime,result);
-    const final=this.snapshot.signOutResult??result;
-    if(final)await signOutDiagnostics(final);
-    return this.getSnapshot();
+    return runtime.queueRequest("control",options,async request=>{
+      this.signingOut=true;
+      try{
+        await runtime.signOut({...options,...request});
+      }catch(error){
+        this.signingOut=false;
+        // Native sign-out may have completed after caller delivery was fenced.
+        this.observeSignOut(runtime);
+        throw error;
+      }
+      this.signingOut=false;
+      const result=runtime.getNativeSnapshot().signOutResult??null;
+      await this.signedOut(runtime,result);
+      const final=this.snapshot.signOutResult??result;
+      if(final)await signOutDiagnostics(final);
+      return this.getSnapshot();
+    });
   }
   /** Drop the signed-out runtime the way the back/forward-cache path does
    * (incarnation, no initialization), so the next action starts afresh, and
@@ -966,7 +1001,7 @@ export class MdbaseEntry {
     if(this.opening){clearTimeout(this.opening.timer);this.opening=null;}
     this.clearPendingSave();
     if(this.syncing){try{this.syncing.stop();}catch{/* observer only */}this.syncing=null;}
-    this.closing=Promise.resolve().then(async()=>{
+    this.closing=withRequestDeadline(DEADLINE_MS.control,undefined,async()=>{
       // A registration/asset failure allocated no native resources; an installed
       // runtime always requires its original terminal ACK and UI/helper drains.
       await this.initialization?.catch(()=>{});await this.runtime?.close();this.tabs?.release();

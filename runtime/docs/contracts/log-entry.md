@@ -631,7 +631,7 @@ the ACL and the log disagree (`policy.md` §6). Payloads: `policy.md`. Key items
 
 A room checkpoint is an ordinary `entry` whose mutation carries `room`
 (`intent.md` §7): a body-edit update, planned and appended like any other. Nothing
-about it is special in the log. That is deliberate: ADR 0014's "materialize through
+about it is special in the log. That is deliberate: ADR 0015's "materialize through
 the ordinary write path", and PLAN's "room checkpoints are ordinary body intents".
 
 - Concurrent checkpoints of identical text merge to a no-op.

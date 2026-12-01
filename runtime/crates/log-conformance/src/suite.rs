@@ -1188,6 +1188,39 @@ async fn objects_inline(t: &Target) -> Result<(), String> {
         filler("refs", 64),
     );
     appended(fx.append(&c, h + 1, chain, vec![e]).await.map_err(e2s)?)?;
+    // The wire limit counts entries before the service deduplicates object lookups.
+    // Reuse the stored chunk to exercise both boundaries without 1,025 uploads.
+    let (h, chain) = fx.head(&c).await?;
+    let entry = |seq, prev, count| {
+        fx.a.entry(
+            fx.c,
+            seq,
+            prev,
+            1,
+            id16(&format!("refs-{count}")),
+            Some(vec![addr; count]),
+            filler("refs", 64),
+        )
+    };
+    appended(
+        fx.append(&c, h + 1, chain, vec![entry(h + 1, chain, 1024)])
+            .await
+            .map_err(e2s)?,
+    )?;
+    let head = fx.head(&c).await?;
+    let e = expect_code(
+        fx.append(
+            &c,
+            head.0 + 1,
+            head.1,
+            vec![entry(head.0 + 1, head.1, 1025)],
+        )
+        .await,
+        Code::TooLarge,
+        "refs above the item limit",
+    )?;
+    ensure!(e.reason.as_deref() == Some("refs"), "reason {:?}", e.reason);
+    ensure!(fx.head(&c).await? == head, "oversized item advanced head");
     Ok(())
 }
 
@@ -1858,6 +1891,22 @@ async fn ephemeral_streams(t: &Target) -> Result<(), String> {
         }
     }
     ensure!(left, "no left event");
+    // So does a connection that closes without leaving (§8.2).
+    let cb2 = fx.connect(&fx.b).await?;
+    join(&cb2, &jp).await.map_err(e2s)?;
+    ca.drain().await;
+    cb2.close();
+    let mut left = false;
+    while let Some(p) = ca.push(Duration::from_secs(5)).await {
+        if p.kind == "stream_event"
+            && StreamEvent::from_cbor(&p.payload)
+                .is_ok_and(|e| e.device == fx.b.id && e.event == StreamEventKind::Left)
+        {
+            left = true;
+            break;
+        }
+    }
+    ensure!(left, "no left event for a closed connection");
     // Sessions per stream: 64.
     let s2 = B16([7; 16]);
     let mut conns = Vec::new();

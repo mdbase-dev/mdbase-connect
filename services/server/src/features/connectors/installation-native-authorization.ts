@@ -1,5 +1,6 @@
 /** Compose consent, never the two transports' credentials or content scopes. */
-import type { ApplicationAuthorizationProof } from "@mdbase-dev/connect-protocol";
+import { declaredOptionalFileActions } from "../applications/application-requirements.js";
+import type { ApplicationAuthorizationProof, FileAction } from "@mdbase-dev/connect-protocol";
 import type { DatabaseConnection, DatabaseQueryable } from "../../database-types.js";
 import { listNativeCollectionsVisibleToUser } from "../collections/collection-catalog.js";
 import { approveNativeAuthorizationInTransaction, resolveNativeCollectionAccess } from "../authorizations/native-approval-service.js";
@@ -68,8 +69,19 @@ export async function attachNativeAuthorization(db: DatabaseQueryable, pairing: 
   return {request_id:pairing.id,authorization_request_id:id,account_id:pairing.user_id};
 }
 
+function optionalActions(requirements: unknown, proof: ApplicationAuthorizationProof | null): FileAction[] {
+  const optional = declaredOptionalFileActions(requirements);
+  return (proof?.binding.requested_files?.actions ?? []).filter(action => optional.has(action));
+}
+
+export async function privateApprovalFileActions(db: DatabaseQueryable, request: string, requirements: unknown) {
+  const row = (await db.query<{application_authorization:ApplicationAuthorizationProof}>(
+    "SELECT application_authorization FROM authorization_requests WHERE id=$1", [request])).rows[0];
+  return optionalActions(requirements, row?.application_authorization ?? null);
+}
+
 /** The ONE native approval implementation, inside the same pairing transaction. */
-export async function approveInstallationNativeChoice(db: DatabaseConnection, pairing: Pairing, collection: string) {
+export async function approveInstallationNativeChoice(db: DatabaseConnection, pairing: Pairing, collection: string, reviewed?: FileAction[]) {
   const link=(await db.query<{authorization_request_id:string;account_id:string;manifest_digest:string;
     selected_collection_id:string|null;approved_at:Date|string|null}>(
     "SELECT * FROM installation_native_authorizations WHERE pairing_id=$1",[pairing.id])).rows[0];
@@ -83,10 +95,12 @@ export async function approveInstallationNativeChoice(db: DatabaseConnection, pa
   const r=await boundRequest(db,pairing,link.authorization_request_id,link.manifest_digest);
   await db.query("SELECT pairing_id FROM installation_native_authorizations WHERE pairing_id=$1 FOR UPDATE",[pairing.id]);
   if (r.completed_at || r.grant_id || r.user_id!==pairing.user_id) refuse();
+  const optional = optionalActions(r.requirements, r.application_authorization);
+  if (reviewed && (reviewed.length !== optional.length || optional.some(action => !reviewed.includes(action)))) refuse();
   // Native helper repeats current membership/manifest/capability checks under its
   // canonical collection locks, and publishes the same account-only kind6 grant.
   if (!await approveNativeAuthorizationInTransaction(db,{requestId:link.authorization_request_id,
-      userId:pairing.user_id!,collectionId:collection,sync:"private",installationPairingId:pairing.id,
+      userId:pairing.user_id!,collectionId:collection,sync:"private",installationPairingId:pairing.id,reviewedFileActions:reviewed,
       fileActions:r.application_authorization!.binding.requested_files?.actions??[],operations:r.requested_operations as Parameters<typeof approveNativeAuthorizationInTransaction>[1]["operations"]})) refuse();
   await db.query(`UPDATE installation_native_authorizations SET selected_collection_id=$2,
     grant_id=(SELECT grant_id FROM authorization_requests WHERE id=$3),approved_at=now() WHERE pairing_id=$1`,

@@ -41,11 +41,10 @@ subsequent flush only awaits its actual receipt, never resubmits or substitutes
 another mutation. New edits made during capture remain drafts for a subsequent
 intent only after the first has genuinely settled. A unique pending operation
 from this client's native pending API can recover an editor session; foreign or
-ambiguous pending ownership refuses. Across client lifetime/reload, retain the
+ambiguous pending ownership refuses. For leases opened without a draft checkpoint, retain the
 snapshot's `RecordRecoveryRef` (`mutationId`, `recordId`, `baseRevision`) in the
 caller-owned recovery state and pass it as `open(..., {recovery})`, particularly
-when the receipt settled but readback failed. The helper adds no durable journal
-and does not infer ownership from a shared current pending record.
+when the receipt settled but readback failed. Ordinary leases infer no ownership from a shared current pending record. Opt-in checkpoints also retain unsent edits, as described below.
 
 A definite refusal that proves the write was not applied clears the capture and
 its retained recovery identity, while keeping the unsaved body and frontmatter
@@ -92,7 +91,18 @@ public SDK without a new lease RPC:
 
 Sharing is per UUID/client, not across devices or independent clients. Revision
 CAS protects save attempts; it does not exclude another editor. Writer's lease
-flow does not need presence. The current native Replica presence RPCs return
-`not_yet("presence")`, even though its hello can admit the `presence` marker;
-negotiation alone is not a live presence implementation or write authority.
+flow does not need presence. Presence (`client.presence`, marker `presence-v1`)
+shows who else has the record open and what they say they are doing; it is
+never a lock or write authority, and a peer shown as editing does not make a
+save conflict less possible.
 This mapping does not qualify Writer's native UI/runtime integration.
+
+## Recovering unsent edits on this device
+
+Pass `checkpoint: {scope}` to `records.open` to keep a local draft in IndexedDB. Use a stable scope for the application and signed-in account or local workspace. The SDK also keys by the native account when available, collection and record UUID. A host with a shorter storage lifetime can pass a `RecordCheckpointStore` whose `replace` compares and writes atomically. Keep its lifetime consistent across opens.
+
+The SDK checkpoints the first edit's base, draft body and staged field changes within 250 ms of typing. Page hide and final lease release start a local flush. Await `session.keepDraft()` to wait for storage. Check `snapshot.checkpoint.stored` for the local copy and `snapshot.checkpoint.problem` for a storage failure. A save persists the submitted edits and original mutation ID before dispatch.
+
+When `checkpoint.needsReview` is true, display the recovered body and fields alongside the current record from `remote`. Pause the editor until `await session.reviewDraft("mine" | "theirs")` succeeds. A competing window can invalidate that choice. An unsettled capture keeps its original ID and text available for copying or receipt recovery. A pending receipt keeps the checkpoint until confirmation. A new submission still requires genuine readback and ordinary revision checks.
+
+For adoption, `checkpoint.importDraft` accepts an older app draft with its original base body, optional known revision, field changes and recovery reference. Verify the SDK has the same draft before removing its old copy. Subsequent opens read the SDK checkpoint.

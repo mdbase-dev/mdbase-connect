@@ -13,7 +13,10 @@ import type { ModelResourcePlan } from "../src/app-host/collection-setup-types.j
 import { applicationDeclaration } from "../src/application/declaration.js";
 import { compileApplicationManifest } from "../src/application/manifest.js";
 import { createApplicationConfiguration, newerPacks, withoutPacks, type ApplicationConfigurationResources } from "../src/application/configuration.js";
-import { setupPlan, unresolvedSetup } from "../src/application/setup.js";
+import { withRequestDeadline } from "../src/request-deadline.js";
+import type { MdbaseErrorContext } from "../src/errors.js";
+import type { MdbaseSnapshot } from "../src/application/front-door.js";
+import { setupPlan, setupResult, unresolvedSetup } from "../src/application/setup.js";
 import type { MdbaseApplicationReadinessSnapshot } from "../src/application/entry.js";
 import { describeError } from "../src/describe-error.js";
 
@@ -381,6 +384,37 @@ describe("scoped application configuration phase", () => {
     try {
       await expect(f.helper.configure()).rejects.toMatchObject({ reason: "configuration_recovery_required" });
       expect(submit).not.toHaveBeenCalled(); expect(prepare).not.toHaveBeenCalled(); expect(f.port.apply).not.toHaveBeenCalled();
+    } finally { await f.close(); }
+  });
+  it("returns the journaled mutation ID when setup reconciliation times out", async () => {
+    const f = await fixture();
+    const original = await f.journal.prepareResources(plan, f.controller.signal);
+    await f.journal.recordResourceAttempt(original.mutationId, f.controller.signal);
+    const entered = deferred<void>(), reply = deferred<never>();
+    vi.spyOn(f.client, "awaitReceipt").mockImplementation(() => { entered.resolve(); return reply.promise; });
+    const intent: MdbaseErrorContext = {};
+    const snapshot = {} as MdbaseSnapshot;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const applying = withRequestDeadline(120_000, undefined, async signal => {
+        const request = { signal, intent };
+        await f.helper.configure(request);
+        return snapshot;
+      }, intent);
+      const result = setupResult(applying, () => snapshot);
+      await entered.promise;
+      await vi.advanceTimersByTimeAsync(120_000);
+      await expect(result).resolves.toMatchObject({ outcome: "unknown", mutationId: original.mutationId });
+    } finally { vi.useRealTimers(); reply.reject(new Error("closed")); await f.close(); }
+  });
+  it("keeps the setup ID when the resource readback hits its shorter deadline", async () => {
+    const f = await retainedRetirement();
+    vi.spyOn(f.client.resources, "list").mockRejectedValue(mdbaseError("outcome_unknown", "Read timed out.", "request_deadline"));
+    const snapshot = {} as MdbaseSnapshot;
+    const request = { signal: f.controller.signal, intent: {} };
+    try {
+      const applying = f.helper.configure(request).then(() => snapshot);
+      await expect(setupResult(applying, () => snapshot)).resolves.toMatchObject({ outcome: "unknown", mutationId: f.prepared.mutationId });
     } finally { await f.close(); }
   });
   it("unknown original receipt preserves attempted intent without reminting", async () => {

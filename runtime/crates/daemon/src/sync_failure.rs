@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 const FILE: &str = "last-sync-failure.json";
 const MAX_BYTES: u64 = 4096;
+pub(crate) const RESOURCE_INGEST_DEFERRED_CODE: &str = "resource_ingest_deferred";
 const RESOURCE_DEFERRED: &str = "Resource ingestion deferred: incomplete, unstable, invalid, over-budget or previously refused registry; original observations retained.";
 
 /// Terminal incident classes understood by the native readiness gate.
@@ -52,6 +53,10 @@ pub enum Stage {
 pub enum Cause {
     /// The resource set could not be safely ingested; original observations stay.
     ResourceIngestDeferred,
+    /// The initial folder snapshot exceeds this writer's direct reference limit.
+    AdoptionRefLimit,
+    /// One bucket exceeds the generation-zero writer's row or byte limit.
+    AdoptionBucketLimit,
 }
 
 /// Retained failure shown by control status even after the actor stops/reopens.
@@ -150,7 +155,7 @@ pub(crate) fn clear(shared: &Shared, dir: &Path) {
 }
 
 impl Failure {
-    /// Project only typed fatal kinds and one exact static cause. All other
+    /// Project only typed fatal kinds and allowlisted static causes. All other
     /// incident details (including maps, paths and malformed text) are discarded
     /// here; [`log_detail`] gives the text to the local daemon log instead.
     pub(crate) fn project(
@@ -165,8 +170,13 @@ impl Failure {
             }
             _ => None,
         };
-        let (kind, stage, cause) = if matches!(adopt, Some(mdbn_replica::AdoptStatus::Failed(_))) {
-            (Kind::AdoptionFailed, Stage::GenerationZeroAdoption, None)
+        let (kind, stage, cause) = if let Some(mdbn_replica::AdoptStatus::Failed(reason)) = adopt {
+            let cause = match reason.as_str() {
+                mdbn_replica::ADOPTION_REF_LIMIT => Some(Cause::AdoptionRefLimit),
+                mdbn_replica::ADOPTION_BUCKET_LIMIT => Some(Cause::AdoptionBucketLimit),
+                _ => None,
+            };
+            (Kind::AdoptionFailed, Stage::GenerationZeroAdoption, cause)
         } else {
             let incident = terminal_incident(s)?;
             let kind = match incident.kind {

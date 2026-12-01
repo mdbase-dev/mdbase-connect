@@ -207,7 +207,7 @@ export class NextEditorRecords {
     this.check(signal);
     if (receipt.mutation !== mutation.mutationId) throw new Error(t`The native receipt changed its mutation identity.`);
     if (receipt.state === "unknown")
-      throw new EditorGatewayError({ code: "outcome_unknown", recovery: "resolve_outcome", message: t`This note change is not confirmed. Check the interrupted operation before trying again.` });
+      throw new EditorGatewayError({ code: "outcome_unknown", recovery: "resolve_outcome", message: t`This note change is not confirmed. Check the interrupted operation before trying again.` }, { mutationId: mutation.mutationId });
     if (receipt.state === "rejected" || receipt.status === "conflicted") this.unknown.delete(mutation.mutationId);
     if (receipt.state === "rejected")
       throw new Refused(receipt.problem ?? { code: "conflict", recovery: "resolve_conflict", message: t`The note change was rejected.` });
@@ -218,7 +218,7 @@ export class NextEditorRecords {
     this.check(signal);
     if (record.id !== mutation.recordId) throw new Error(t`The saved note changed its record identity.`);
     if (record.state.hold || record.state.unresolved)
-      throw new EditorGatewayError({ code: "outcome_unknown", reason: "unqualified_readback", recovery: "resolve_outcome", message: t`The current note is protected. Keep the original operation for recovery before reporting it as saved.` });
+      throw new EditorGatewayError({ code: "outcome_unknown", reason: "unqualified_readback", recovery: "resolve_outcome", message: t`The current note is protected. Keep the original operation for recovery before reporting it as saved.` }, { mutationId: mutation.mutationId });
     this.unknown.delete(mutation.mutationId);
     return this.remember(record, receipt.state === "pending");
   }

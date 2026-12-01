@@ -112,6 +112,14 @@ function summarizePackage(item, production, run, decision, env) {
 
 export function contentChanged(path, before, after) {
   if (/(?:^|\/)(?:test|tests|__tests__)\//.test(path) || /\.(?:test|spec)\.[cm]?[jt]sx?$/.test(path)) return false;
+  if (path === "pnpm-workspace.yaml") {
+    if (before === undefined || after === undefined) return true;
+    // The Editor repin updates its exact UI install-age exemption. Preserve
+    // every other byte, including the same pin under a different setting.
+    const normalize = text => text.replace(/^minimumReleaseAgeExclude:\n(?:  - [^\n]+(?:\n|$))+/m,
+      block => block.replace(/^  - '@mdbase-dev\/ui@\d+\.\d+\.\d+'(?:\n|$)/gm, ""));
+    return normalize(before) !== normalize(after);
+  }
   if (/(?:^|\/)package(?:-lock)?\.json$/.test(path)) {
     if (before === undefined || after === undefined) return true;
     const normalize = text => {
@@ -138,7 +146,7 @@ export function packageInputs(path, item, kind) {
 export function inputChanged(path, item, kind, from, to, runGit = git) {
   if (!packageInputs(path, item, kind)) return false;
   const lockfile = path === "pnpm-lock.yaml";
-  if (!lockfile && !/(?:^|\/)package(?:-lock)?\.json$/.test(path)) return contentChanged(path);
+  if (!lockfile && path !== "pnpm-workspace.yaml" && !/(?:^|\/)package(?:-lock)?\.json$/.test(path)) return contentChanged(path);
   const readAt = commit => {
     try { return runGit("show", `${commit}:${path}`); }
     catch (error) { if (error.status === 128) return undefined; throw error; }

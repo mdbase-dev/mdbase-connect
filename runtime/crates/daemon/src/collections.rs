@@ -1135,6 +1135,22 @@ impl CollectionHost {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         if let Some(failure) = &last_sync_failure {
+            let adopt_message = match failure.cause {
+                Some(crate::sync_failure::Cause::AdoptionRefLimit) => {
+                    Some(mdbn_replica::ADOPTION_REF_LIMIT)
+                }
+                Some(crate::sync_failure::Cause::AdoptionBucketLimit) => {
+                    Some(mdbn_replica::ADOPTION_BUCKET_LIMIT)
+                }
+                _ => None,
+            };
+            if let Some(message) = adopt_message {
+                notices.push(Notice {
+                    path: None,
+                    code: "adopt_failed".into(),
+                    message: message.into(),
+                });
+            }
             if let Some(count) = failure.paths_omitted {
                 notices.push(Notice {
                     path: None,
@@ -1145,7 +1161,7 @@ impl CollectionHost {
             for path in &failure.paths {
                 notices.push(Notice {
                     path: Some(path.clone()),
-                    code: "resource_ingest_deferred".into(),
+                    code: crate::sync_failure::RESOURCE_INGEST_DEFERRED_CODE.into(),
                     message: "At the last sync failure, this path was awaiting resource ingestion. Check the collection's type and configuration files.".into(),
                 });
             }
@@ -1230,6 +1246,13 @@ impl Observation {
             });
         }
         if let Ok(Some((counters, notices))) = telemetry {
+            if status.state == CollectionState::Ready
+                && notices
+                    .iter()
+                    .any(|notice| notice.code == crate::sync_failure::RESOURCE_INGEST_DEFERRED_CODE)
+            {
+                status.state = CollectionState::Syncing;
+            }
             status.notices.extend(notices);
             if let Ok(Some(Ok(Some(_owner)))) = read_owner {
                 status.notices.push(Notice {

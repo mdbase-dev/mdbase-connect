@@ -288,6 +288,38 @@ describe("approval collection chooser",()=>{
     render(<Pairing pairingId="pairing"/>);
     fireEvent.click(await screen.findByRole("option",{name:"[test] Original Private"}));
   }
+  it("lists the optional Private file actions before approving them", async () => {
+    await privateChoice("native-request", {private_file_actions:["add","move"]});
+    expect(screen.getByText("Add new files")).toBeVisible();
+    expect(screen.getByText("Move and rename files")).toBeVisible();
+    expect(screen.queryByText("Delete files")).toBeNull();
+    fireEvent.click(screen.getByRole("button",{name:"Open Reader"}));
+    await waitFor(() => {
+      const call = vi.mocked(api).mock.calls.find(([path]) => String(path).endsWith("/approve"));
+      expect(JSON.parse(String(call?.[1]?.body ?? "{}")).private_file_actions).toEqual(["add","move"]);
+    });
+  });
+  it("requires a fresh click when preparation reveals optional Private file actions", async () => {
+    const choice={connector_name:"Reader",approved_at:null,installation_device:true,kind:"app-runtime",attested:true,
+      fingerprint:"1234-5678-1234-5678",account_email:"test@example.test",signed_in_account_email:"test@example.test",
+      return_url:"org.example.reader://signed-in",collections:[{collection_id:"original-private",display_name:"Private notes",role:"owner",kind:"private"}]};
+    let confirmed=false;
+    vi.mocked(api).mockClear();
+    vi.mocked(api).mockImplementation(async path=>{
+      if(String(path).endsWith("/select-account")){confirmed=true;return {ok:true};}
+      if(String(path).endsWith("/approve"))return {ok:true};
+      return {pairing:{...choice,account_selection_confirmed:confirmed,
+        ...(confirmed ? {native_authorization_id:"native-request",private_file_actions:["add"]} : {})}};
+    });
+    render(<Pairing pairingId="pairing"/>);
+    fireEvent.click(await screen.findByRole("option",{name:"Private notes"}));
+    fireEvent.click(screen.getByRole("button",{name:"Open Reader"}));
+    expect(await screen.findByText("Add new files")).toBeVisible();
+    const approvals=()=>vi.mocked(api).mock.calls.filter(([path])=>String(path).endsWith("/approve"));
+    expect(approvals()).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button",{name:"Open Reader"}));
+    await waitFor(()=>expect(approvals()).toHaveLength(1));
+  });
   it("uses the SAME chooser/confirm for Private without creating or granting Hosted scopes",async()=>{
     await privateChoice();
     expect(screen.getByRole("option",{name:"[test] Original Private"})).toHaveAttribute("aria-selected","true");

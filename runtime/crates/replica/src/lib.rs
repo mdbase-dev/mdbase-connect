@@ -74,7 +74,9 @@ pub use log::{LogClient, LogPort};
 pub use mdbn_core::host::{Clock, Entropy};
 pub use plan::{CorePlanner, Planner};
 pub use replica::FileReplacement;
-pub use replica::adopt::{AdoptRecords, AdoptSource, AdoptStatus};
+pub use replica::adopt::{
+    ADOPTION_BUCKET_LIMIT, ADOPTION_REF_LIMIT, AdoptRecords, AdoptSource, AdoptStatus,
+};
 pub use replica::base::{BaseError, Gen0Base, build_base, check_base};
 pub use replica::{
     AttachmentFetchStatus, AttachmentSource, AttachmentUploadCheckpoint, AttachmentUploadParams,

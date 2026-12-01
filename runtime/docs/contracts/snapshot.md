@@ -532,6 +532,22 @@ When sync is turned on for an existing folder (or a hosted collection is migrate
 current files become the collection's starting state **without one entry per file and
 without rewriting any file** (FEASIBILITY §2.7):
 
+For a new folder base, the writer keeps the ordinary bucket layout whenever all
+chunk refs fit directly. Otherwise it selects the largest smaller power of two
+within the log item's 1,024-reference limit after accounting for the manifest,
+resources and the five fixed sections. With one resource chunk this gives at
+most 256 buckets and 775 base refs. Every bucket must fit 10,000 rows. Natural
+buckets retain the writer's 8 MiB input limit. Combined buckets have a 2 MiB
+allowance including paths and row headers. This supports the tested layouts
+of 100,000 notes at 3,120 bytes each and 250,000 at 1,500 bytes each. The
+250,000-note layout at 3,120 bytes each exceeds the ceiling. The heaviest
+bucket determines admission, with less than 512 MiB of row data across 256
+combined buckets. A folder outside these bounds is refused before upload.
+Existing bases retain the bucket count in their signed manifest. The first ordinary
+snapshot recalculates the layout from document bytes. For the unchanged 100k
+LAB corpus it uses 1,024 buckets and 3,078 chunk refs, producing an indexed
+manifest that hosted readers currently refuse to install.
+
 1. The adopting replica builds a snapshot of the folder with `seq = 0` and
    `chain = 0…0`, uploads its chunks and manifest, and appends a `base` item.
 2. The state after the `base` item is the manifest's state.

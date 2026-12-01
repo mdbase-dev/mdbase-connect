@@ -223,6 +223,9 @@ readMdbaseNotificationData -> readMdbaseNotificationData@notifications.ts
 ReadOptions -> ReadOptions@client.ts
 readViewSourceRecord -> readViewSourceRecord@view-sources.ts
 Receipt -> Receipt@plain.ts
+RecordCheckpointEntry -> RecordCheckpointEntry@records/types.ts
+RecordCheckpointOptions -> RecordCheckpointOptions@records/types.ts
+RecordCheckpointStore -> RecordCheckpointStore@records/types.ts
 RecordFlushOptions -> RecordFlushOptions@records/types.ts
 RecordFlushResult -> RecordFlushResult@records/types.ts
 RecordHistory -> RecordHistory@history.ts
@@ -509,6 +512,9 @@ ReadManyOptions -> ReadManyOptions@read-helpers.ts
 ReadOptions -> ReadOptions@client.ts
 readViewSourceRecord -> readViewSourceRecord@view-sources.ts
 Receipt -> Receipt@plain.ts
+RecordCheckpointEntry -> RecordCheckpointEntry@records/types.ts
+RecordCheckpointOptions -> RecordCheckpointOptions@records/types.ts
+RecordCheckpointStore -> RecordCheckpointStore@records/types.ts
 RecordFlushOptions -> RecordFlushOptions@records/types.ts
 RecordFlushResult -> RecordFlushResult@records/types.ts
 RecordHistory -> RecordHistory@history.ts
@@ -903,6 +909,9 @@ readMdbaseNotificationData -> readMdbaseNotificationData@notifications.ts
 ReadOptions -> ReadOptions@client.ts
 readViewSourceRecord -> readViewSourceRecord@view-sources.ts
 Receipt -> Receipt@plain.ts
+RecordCheckpointEntry -> RecordCheckpointEntry@records/types.ts
+RecordCheckpointOptions -> RecordCheckpointOptions@records/types.ts
+RecordCheckpointStore -> RecordCheckpointStore@records/types.ts
 RecordFlushOptions -> RecordFlushOptions@records/types.ts
 RecordFlushResult -> RecordFlushResult@records/types.ts
 RecordHistory -> RecordHistory@history.ts
@@ -2502,6 +2511,7 @@ AppExports@app-host/wasm-runtime.ts
   rt_app_log_reconnect: (endpoint: bigint, p: number, n: number) => number
   rt_app_log_reply: (id: bigint, p: number, n: number) => number
   rt_app_log_retire: () => void
+  rt_app_log_stream_link?: ((up: number) => number) | undefined
   rt_app_observations: () => bigint
   rt_app_open: (p: number, n: number) => bigint
   rt_app_open_local?: ((p: number, n: number) => bigint) | undefined
@@ -2563,10 +2573,10 @@ AppHttpLogError@app-host/http-log.ts
   cause?: unknown
   message: string
   name: string
-  readonly reason: 'binding' | 'unavailable' | 'integrity' | 'fenced' | AppServerOutcome | 'shape'
+  readonly reason: 'binding' | 'unavailable' | 'integrity' | 'fenced' | AppServerOutcome | 'shape' | 'no_stream'
   readonly server?: AppServerProblem | undefined
   stack?: string | undefined
-  static new (reason: 'binding' | 'fenced' | 'shape' | 'unavailable' | 'integrity' | AppServerOutcome, server?: AppServerProblem | undefined): AppHttpLogError
+  static new (reason: 'binding' | 'fenced' | 'shape' | 'unavailable' | 'integrity' | 'no_stream' | AppServerOutcome, server?: AppServerProblem | undefined): AppHttpLogError
   static captureStackTrace: (targetObject: object, constructorOpt?: Function) => void
   static prepareStackTrace: (err: Error, stackTraces: NodeJS.CallSite[]) => any
   static stackTraceLimit: number
@@ -2577,6 +2587,7 @@ AppHttpLogTransport@app-host/http-log.ts
   isCurrent: () => boolean
   responseProgress: () => readonly { id: number; bytes: number; }[]
   send: (call: AppLogCall, options: { signal: AbortSignal; }) => Promise<Uint8Array>
+  setStreamRoute: (route: AppLogStreamRoute | null) => void
   static new (authority: AppLogHttpAuthority, options?: AppLogHttpOptions): AppHttpLogTransport
 
 AppIndexedDbDeviceKeyOptions@app-host/device-key-idb.ts
@@ -2836,6 +2847,7 @@ AppLogPushChannel@app-host/log-push.ts
   close: () => void
   readonly live: boolean
   nudge: () => void
+  request: (frame: Uint8Array, options: { signal: AbortSignal; }) => Promise<Uint8Array>
   resume: () => void
   start: () => void
   suspend: () => void
@@ -2871,6 +2883,9 @@ AppLogRuntime@app-host/log-pump.ts
   logNoResponse: (id: bigint) => void
   retireLog: () => void
   takeLogCalls: () => readonly AppLogCall[]
+
+AppLogStreamRoute@app-host/http-log.ts
+  = (frame: Uint8Array, options: { signal: AbortSignal; }) => Promise<Uint8Array>
 
 AppLogToken@app-host/log-token-cache.ts
   readonly expires: number
@@ -3015,7 +3030,7 @@ AppReplicaOwnerError@app-host/owner.ts
   cause?: unknown
   message: string
   name: string
-  readonly reason: 'unavailable' | 'busy' | 'invalid_scope' | 'aborted' | 'initialization_failed' | 'shutdown_failed'
+  readonly reason: 'unavailable' | 'busy' | 'aborted' | 'invalid_scope' | 'initialization_failed' | 'shutdown_failed'
   stack?: string | undefined
   static new (reason: 'invalid_scope' | 'unavailable' | 'busy' | 'aborted' | 'initialization_failed' | 'shutdown_failed'): AppReplicaOwnerError
   static captureStackTrace: (targetObject: object, constructorOpt?: Function) => void
@@ -3065,6 +3080,7 @@ AppSaveState@app-host/status.ts
 
 AppServerProblem@app-host/cp-problem.ts
   readonly code: string | null
+  readonly details?: Readonly<{ limit: number; used: number; plan: string | null; }> | undefined
   readonly reason: string | null
   readonly retryAfterMs: number | null
   readonly status: number
@@ -3177,6 +3193,7 @@ AppWasmRuntime@app-host/wasm-runtime.ts
   requestLogHead: () => boolean
   resourceRejected: (port: ReturnType<WasmRuntime['connect']>, mutationId: string) => boolean
   retireLog: () => void
+  setLogStreamLink: (up: boolean) => boolean
   setupAccountKeyDeviceConsuming: (pin: AppAccountKeyPin, secret: Uint8Array) => AppAccountKeyDeviceSetupState
   setupResources: { (port: ReturnType<WasmRuntime['connect']>, operation: 'assess', manifest: unknown, expectedDigest?: undefined, decisions?: AppResourceDecisions): AppResourceAssessment; (port: ReturnType<WasmRuntime['connect']>, operation: 'apply', manifest: unknown, expectedDigest: string, decisions?: AppResourceDecisions): ModelResourcePlan; }
   shutdown: () => boolean
@@ -3980,6 +3997,9 @@ FenceReportEntry@wire.ts
   dirty: boolean
   path: string
 
+FileAccessCancellationReason@application/file-access.ts
+  = 'closed' | 'expired' | 'aborted'
+
 FileAction@files.ts
   = 'delete' | 'list' | 'read' | 'add' | 'replace' | 'move'
 
@@ -4043,6 +4063,7 @@ FilesApi@files.ts
   listPage: (o?: { folder?: string; media?: MediaClass[]; cursor?: string; limit?: number; signal?: AbortSignal; }) => Promise<ListFilesResult>
   move: (f: FileView, to: string, o?: WriteOptions & { updateRefs?: boolean; ifRevision?: string; }) => Promise<Write>
   setMaterialization: (v: Materialization) => Promise<void>
+  settle: (write: FileWrite, options?: { timeoutMs?: number; signal?: AbortSignal; }) => Promise<FileView>
   upload: (path: string, source: UploadSource, o?: UploadOptions) => Promise<FileWrite>
   watch: (onChanges: (batch: ChangesResult) => void, options?: { cursor?: string; }) => ChangesWatch
   static new (client: MdbaseClient): FilesApi
@@ -4428,7 +4449,7 @@ MdbaseAccessRequestOptions@application/file-access.ts
   readonly signal?: AbortSignal | undefined
 
 MdbaseAccessResult@application/file-access.ts
-  = { readonly status: 'granted'; readonly actions: readonly FileAction[]; } | { readonly status: 'declined'; } | { readonly status: 'cancelled'; }
+  = { readonly status: 'granted'; readonly actions: readonly FileAction[]; } | { readonly status: 'declined'; } | { readonly status: 'cancelled'; readonly reason: FileAccessCancellationReason; } | { readonly status: 'outcome_unknown'; readonly requestId: string | null; } | { readonly status: 'unavailable'; readonly reason: 'private_relay' | 'until_connected'; }
 
 MdbaseAppGrants@app-grant/client.ts
   authorize: (o: MdbaseAuthorizeOptions) => Promise<{ collectionId: string; }>
@@ -4652,6 +4673,7 @@ MdbaseError@errors.ts
   readonly issues?: Issue[] | undefined
   message: string
   readonly mutationId?: string | undefined
+  readonly mutationIds?: readonly string[] | undefined
   name: string
   readonly reason?: string | undefined
   readonly recovery: 'fix_request' | 'refresh' | 'resolve_conflict' | 'reauthorize' | 'repair_collection' | 'retry' | 'free_space' | 'upgrade' | 'resolve_outcome' | 'none' | 'contact_support'
@@ -4670,6 +4692,7 @@ MdbaseErrorAction@describe-error.ts
 MdbaseErrorContext@errors.ts
   cause?: unknown
   mutationId?: string | undefined
+  mutationIds?: readonly string[] | undefined
 
 MdbaseErrorDescription@describe-error.ts
   readonly action: MdbaseErrorAction
@@ -4762,6 +4785,7 @@ MdbasePrivateCollection@app-grant/client.ts
   readonly availability: CollectionAvailability
   readonly collectionId: string
   readonly displayName: string
+  readonly fileActions?: readonly FileAction[] | undefined
   readonly operations: readonly string[]
   readonly role: MdbaseCollectionRole | null
 
@@ -4831,6 +4855,7 @@ MdbaseSetupRefusalCode@application/setup.ts
   = 'setup_forbidden' | 'setup_conflict' | 'setup_unresolved' | 'setup_records_forbidden' | 'installed_newer' | 'setup_downgrade'
 
 MdbaseSetupResult@application/front-door.ts
+  readonly mutationId?: string | undefined
   readonly outcome: 'unknown' | 'changed' | 'applied'
   readonly snapshot: MdbaseSnapshot
 
@@ -5016,6 +5041,7 @@ MemoryReplicaOptions@testing/memory-replica.ts
   fileFolders?: string[] | undefined
   grant?: string | undefined
   parse?: ((document: string) => { frontmatter: Record<string, PlainValue>; body: string; }) | undefined
+  presence?: false | undefined
   refuse?: w.Problem | undefined
   role?: 'owner' | 'editor' | 'viewer' | undefined
   runtimeVersion?: string | undefined
@@ -5110,7 +5136,7 @@ MutationSource@wire.ts
   = 'api' | 'external'
 
 NON_PROBLEM_CODES@describe-error.ts
-  : readonly ['application_registration_id_superseded', 'application_closing', 'cancelled', 'aborted']
+  : readonly ['application_registration_id_superseded', 'application_closing', 'cancelled', 'aborted', 'private_relay', 'until_connected']
 
 NextBridge@transport/next-relay.ts
   openPipe: (collection: string, target: NextRouteTarget, options?: { signal?: AbortSignal; }) => Promise<AuthenticatedRelayByteDuplex>
@@ -5298,6 +5324,7 @@ PresenceApi@presence.ts
   join: (record: Uuid, state: PlainValue) => Promise<void>
   leave: (record: Uuid) => Promise<void>
   subscribe: (record: Uuid, fn: (peers: Peer[]) => void) => () => void
+  supported: () => Promise<boolean>
   update: (record: Uuid, state: PlainValue) => void
   static new (client: MdbaseClient): PresenceApi
 
@@ -5445,6 +5472,19 @@ ReceiptListener@client.ts
 ReceiptState@wire.ts
   = 'unknown' | 'pending' | 'confirmed' | 'rejected'
 
+RecordCheckpointEntry@records/types.ts
+  readonly revision: string
+  readonly value: string
+
+RecordCheckpointOptions@records/types.ts
+  importDraft?: { baseBody: string | null; baseRevision?: string; baseFrontmatter?: JsonObject; body: string; fields?: JsonObject; recovery?: RecordRecoveryRef; } | undefined
+  scope: string
+  store?: RecordCheckpointStore | undefined
+
+RecordCheckpointStore@records/types.ts
+  read: (key: string) => Promise<RecordCheckpointEntry | null>
+  replace: (key: string, expected: string | null, next: RecordCheckpointEntry | null) => Promise<void>
+
 RecordFlushOptions@records/types.ts
   signal?: AbortSignal | undefined
   timeoutMs?: number | undefined
@@ -5464,6 +5504,7 @@ RecordLease@records/types.ts
 
 RecordOpenOptions@records/types.ts
   autosave?: false | { idleMs: number; } | undefined
+  checkpoint?: RecordCheckpointOptions | undefined
   recovery?: RecordRecoveryRef | undefined
   requireLive?: boolean | undefined
   signal?: AbortSignal | undefined
@@ -5498,13 +5539,16 @@ RecordResolution@records/types.ts
 RecordSession@records/types.ts
   flush: (options?: RecordFlushOptions) => Promise<RecordFlushResult>
   getSnapshot: () => RecordSessionSnapshot
+  keepDraft: () => Promise<void>
   patchFrontmatter: (patch: Map<string, PlainValue> | { [key: string]: PlainValue | undefined; }) => void
   resolve: (choice: RecordResolution) => void
+  reviewDraft: (keep: 'mine' | 'theirs') => Promise<void>
   setBody: (body: string) => void
   subscribe: (listener: () => void) => () => void
 
 RecordSessionSnapshot@records/types.ts
   readonly body: string
+  readonly checkpoint?: { readonly stored: boolean; readonly baseFrontmatter: JsonObject; readonly needsReview: boolean; readonly baseBody: string | null; readonly baseRevision: string | null; readonly problem: Problem | null; } | undefined
   readonly dirty: boolean
   readonly frontmatter: JsonObject
   readonly lastReceipt: Receipt | null

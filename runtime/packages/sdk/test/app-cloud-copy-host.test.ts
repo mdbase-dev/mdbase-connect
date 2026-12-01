@@ -378,6 +378,7 @@ describe("owned cloud-copy outcome composition (IDB/native/CP stand-ins, actual 
                     collection: c.options.scope.collection,
                     isCurrent: () => true,
                     send: async () => new Uint8Array(),
+                    setStreamRoute: vi.fn(),
                 } as unknown as ReturnType<AppCpLogAuthority["logTransport"]>);
         const channel = {} as MessagePort;
         return {

@@ -17,7 +17,9 @@ import {
     textBytes,
     timeout,
 } from "./witness.js";
+import { browserDraftStore, DraftCheckpoint, packPatch, unpackPatch, type DraftBase, type StoredDraft } from "./checkpoint.js";
 import type {
+    RecordCheckpointOptions,
     RecordFlushOptions,
     RecordFlushResult,
     RecordOpenOptions,
@@ -83,6 +85,92 @@ export class RecordSessionImpl {
         this.state = isProtected(record) ? "conflict" : this.restState;
         this.publish();
     }
+    private checkpoint?: DraftCheckpoint;
+    private draftBase?: DraftBase;
+    private needsReview = false;
+    private choosing = false;
+    async openCheckpoint(options: RecordCheckpointOptions): Promise<void> {
+        if (!options.scope.trim())
+            throw mdbaseError("invalid_request", "Record drafts require an application storage scope.");
+        const key = JSON.stringify([options.scope, this.client.hello.grant.account ?? null, this.client.collection, this.id]);
+        this.checkpoint = await DraftCheckpoint.open(options.store ?? browserDraftStore, key, this.keepDraft, () => this.publish());
+        let draft = this.checkpoint.read(this.id);
+        const imported = options.importDraft;
+        if (!draft && imported) {
+            const patch = packPatch(new Map(Object.entries(imported.fields ?? {}).map(([k, v]) => [k, toValue(v)])));
+            if (imported.recovery && imported.recovery.recordId !== this.id)
+                throw mdbaseError("invalid_request", "Imported draft names a different record.");
+            draft = { version: 1, body: imported.body, patch,
+                base: { body: imported.baseBody, revision: imported.baseRevision ?? null, frontmatter: imported.baseFrontmatter ?? {} },
+                capture: imported.recovery ? { ref: imported.recovery, body: imported.body, patch } : null };
+            await this.checkpoint.write(draft);
+        }
+        if (draft) {
+            this.needsReview = true;
+            this.draftBase = draft.base;
+            this.body = draft.body;
+            this.patch = unpackPatch(draft.patch);
+            this.remote = copy(this.base);
+            if (draft.capture) {
+                const { ref, body, patch } = draft.capture;
+                this.captured = { bound: false, body, patch: unpackPatch(patch), recovery: { ...ref, write: null, receipt: null } };
+            }
+            this.state = this.captured ? "recovery" : "conflict";
+        }
+        this.publish();
+    }
+    private currentBase(): DraftBase {
+        return { body: this.base.body!, revision: this.base.revision, frontmatter: this.base.frontmatter };
+    }
+    private storedDraft(): StoredDraft | null {
+        if (!this.dirty && !this.captured && !this.needsReview) return null;
+        const capture = this.captured;
+        const ref = capture?.recovery;
+        return { version: 1, base: this.draftBase ?? this.currentBase(), body: this.body, patch: packPatch(this.patch),
+            capture: capture && ref ? { ref: { mutationId: ref.mutationId, recordId: ref.recordId, baseRevision: ref.baseRevision },
+                body: capture.body, patch: packPatch(capture.patch) } : null };
+    }
+    keepDraft = async (): Promise<void> => {
+        if (!this.choosing) await this.checkpoint?.write(this.storedDraft());
+    };
+    private reviewRequired() {
+        return refusal("conflict", "Choose which draft to keep before editing.", "record_draft_review");
+    }
+    reviewDraft = async (keep: "mine" | "theirs"): Promise<void> => {
+        this.ensure();
+        if (!this.needsReview || this.choosing) throw this.reviewRequired();
+        if (this.running || this.captured)
+            throw refusal("outcome_unknown", "Settle the original mutation before choosing.", "record_recovery_required");
+        const remote = this.remote;
+        if (!remote || !confirmed(remote))
+            throw refusal("conflict", "A confirmed current record is required for review.", "native_protection_resolution_required");
+        this.choosing = true;
+        try {
+            const current = await this.read(this.life.signal);
+            if (remote.revision !== current.revision || !confirmed(current)) {
+                this.remote = current;
+                this.publish();
+                throw this.reviewRequired();
+            }
+            const body = keep === "mine" && this.body !== this.draftBase!.body ? this.body : remote.body!;
+            const patch = keep === "mine" ? this.patch : new Map<string, CborValue | undefined>();
+            const base = { body: remote.body!, revision: remote.revision, frontmatter: remote.frontmatter };
+            const dirty = body !== remote.body || patch.size > 0;
+            await this.checkpoint!.write(dirty ? { version: 1, base, body, patch: packPatch(patch), capture: null } : null, true);
+            this.needsReview = false;
+            this.base = remote;
+            this.draftBase = dirty ? base : undefined;
+            this.body = body;
+            this.patch = patch;
+            this.remote = null;
+            this.state = dirty ? "unsaved" : "saved";
+            this.why = null;
+            this.publish();
+            this.schedule();
+        } finally {
+            this.choosing = false;
+        }
+    };
     async restore(
         signal: AbortSignal | undefined,
         hint?: RecordRecoveryRef,
@@ -151,7 +239,7 @@ export class RecordSessionImpl {
         return !this.pendingEdits.size && confirmed(this.base) ? "saved" : "saved_on_device";
     }
     get retained(): boolean {
-        return this.dirty || this.captured !== null || this.pendingEdits.size > 0 || !confirmed(this.base);
+        return this.needsReview || !!this.checkpoint?.problem || this.dirty || this.captured !== null || this.pendingEdits.size > 0 || !confirmed(this.base);
     }
     getSnapshot = (): RecordSessionSnapshot => this.snapshot;
     subscribe = (listener: () => void): (() => void) => {
@@ -162,6 +250,7 @@ export class RecordSessionImpl {
         if (!this.active) {
             this.life = new AbortController();
             this.active = true;
+            this.checkpoint?.resume();
         }
         this.requireLive = options.requireLive ?? false;
         this.defaultTimeout = timeout(options.timeoutMs);
@@ -169,6 +258,7 @@ export class RecordSessionImpl {
         this.schedule();
     }
     suspend(): void {
+        this.checkpoint?.suspend();
         this.active = false;
         this.clearTimer();
         this.life.abort();
@@ -179,6 +269,7 @@ export class RecordSessionImpl {
     }
     setBody = (body: string): void => {
         this.ensure();
+        if (this.needsReview) throw this.reviewRequired();
         if (typeof body !== "string")
             throw mdbaseError("invalid_request", "record body must be text");
         this.charge(body, this.patch);
@@ -191,6 +282,7 @@ export class RecordSessionImpl {
             | { [key: string]: PlainValue | undefined },
     ): void => {
         this.ensure();
+        if (this.needsReview) throw this.reviewRequired();
         const next = new Map(this.patch);
         for (const [key, input] of patch instanceof Map
             ? patch
@@ -217,6 +309,11 @@ export class RecordSessionImpl {
         this.edited();
     };
     private edited(): void {
+        if (this.checkpoint) {
+            this.checkpoint.edited();
+            this.draftBase ??= this.currentBase();
+            if (!this.dirty && !this.captured) this.draftBase = undefined;
+        }
         if (
             !this.captured &&
             this.state !== "conflict" &&
@@ -239,6 +336,8 @@ export class RecordSessionImpl {
     ): void {
         let bytes =
             retainedBytes(base) +
+            (this.draftBase?.body && this.draftBase.body !== base.body ? textBytes(this.draftBase.body) : 0) +
+            (this.draftBase && this.draftBase.frontmatter !== base.frontmatter ? JSON.stringify(this.draftBase.frontmatter).length * 2 : 0) +
             textBytes(body) +
             encode(new Map([...patch].map(([k, v]) => [k, v ?? null])))
                 .byteLength *
@@ -268,6 +367,10 @@ export class RecordSessionImpl {
             else fm.set(k, toPlain(v));
         }
         this.snapshot = Object.freeze({
+            ...(this.checkpoint ? { checkpoint: { needsReview: this.needsReview, stored: this.checkpoint.stored,
+                baseFrontmatter: structuredClone(this.draftBase?.frontmatter ?? this.base.frontmatter),
+                baseBody: this.draftBase ? this.draftBase.body : this.base.body!, baseRevision: this.draftBase ? this.draftBase.revision : this.base.revision,
+                problem: this.checkpoint.problem } } : {}),
             state: this.state,
             body: this.body,
             frontmatter: structuredClone(Object.fromEntries(fm)),
@@ -295,7 +398,7 @@ export class RecordSessionImpl {
     private schedule(): void {
         this.clearTimer();
         if (
-            this.active &&
+            this.active && !this.needsReview && !this.checkpoint?.problem &&
             this.idle !== false &&
             this.dirty &&
             this.state === "unsaved" &&
@@ -410,6 +513,12 @@ export class RecordSessionImpl {
                             void this.start(false, {}).catch(() => {});
                         continue;
                     }
+                    if (this.needsReview) {
+                        this.remote = copy(current);
+                        this.state = "conflict";
+                        this.publish();
+                        continue;
+                    }
                     this.reconcilePending(current, receipts);
                     this.charge(this.body, this.patch, this.base, current);
                     if (!this.dirty) {
@@ -518,9 +627,12 @@ export class RecordSessionImpl {
             for (;;) {
                 signal.throwIfAborted();
                 if (this.captured) {
-                    await this.settle(signal, budget);
+                    const pending = await this.settle(signal, budget);
+                    if (this.checkpoint) await this.keepDraft();
+                    if (pending) return { ok: true, record: pending, saved: "on_device" };
                     continue;
                 }
+                if (this.needsReview && submit) throw this.reviewRequired();
                 if (!submit)
                     return this.restState === "saved"
                         ? { ok: true, record: copy(this.base) }
@@ -599,6 +711,15 @@ export class RecordSessionImpl {
                 this.state = "saving";
                 this.why = null;
                 this.publish();
+                if (this.checkpoint) {
+                    try {
+                        await this.keepDraft();
+                        signal.throwIfAborted();
+                    } catch (error) {
+                        this.captured = null; // Dispatch has not started.
+                        throw error;
+                    }
+                }
                 const changes: UpdateInput = { ifRevision: this.base.revision };
                 if (this.requireLive) changes.requireLive = true;
                 if (body !== this.base.body) changes.body = body;
@@ -637,7 +758,10 @@ export class RecordSessionImpl {
             }
         } catch (error) {
             this.why = problem(error);
-            if (!this.captured && this.why.code === "conflict" && !this.remote) {
+            if (this.checkpoint && this.captured && this.why.code === "not_found")
+                this.why = refusal("outcome_unknown", "The runtime has no receipt for the original mutation.", "record_receipt_pending").toProblem();
+            if (this.checkpoint && !this.checkpoint?.problem) await this.keepDraft().catch(() => {});
+            if (!this.captured && !this.remote && (this.needsReview || this.why.code === "conflict")) {
                 // A CAS can fail after the pre-check. Resolution needs the
                 // actual current source, never the stale pre-submit base.
                 try {
@@ -660,7 +784,7 @@ export class RecordSessionImpl {
             return { ok: false, problem: this.why };
         }
     }
-    private async settle(signal: AbortSignal, budget: Budget): Promise<void> {
+    private async settle(signal: AbortSignal, budget: Budget): Promise<RecordView | void> {
         const captured = this.captured!,
             original = captured.recovery;
         const receipt = await this.client.awaitReceipt(original.mutationId, {
@@ -706,6 +830,8 @@ export class RecordSessionImpl {
             // The original outcome is now known. Retain its genuine lastReceipt;
             // no new intent is produced until explicit conflict resolution.
             this.captured = null;
+            // Discard the speculative peer copy shown while the receipt was pending.
+            this.remote = null;
             throw receipt.problem
                 ? new MdbaseError(receipt.problem)
                 : refusal(
@@ -720,7 +846,7 @@ export class RecordSessionImpl {
         const kept = receipt.state === "pending";
         const edits: PendingEdits = new Map(this.pendingEdits);
         const submitted = new Map<string | null, CborValue | undefined>(captured.patch);
-        if (captured.body !== this.base.body) submitted.set(null, captured.body);
+        if (captured.body !== (this.draftBase?.body ?? this.base.body)) submitted.set(null, captured.body);
         for (const [key, value] of submitted) {
             if (kept) edits.set(key, { mutation: receipt.mutation, value });
             else edits.delete(key);
@@ -732,6 +858,20 @@ export class RecordSessionImpl {
                 "record readback does not qualify the native receipt",
                 "unqualified_readback",
             );
+        if (this.checkpoint && kept) {
+            this.state = "saved_on_device";
+            this.publish();
+            return current;
+        }
+        if (this.checkpoint && (this.needsReview || (current.revision !== linkedRecord?.revision &&
+            (this.body !== captured.body || this.patch.size > 0)))) {
+            this.needsReview = true;
+            this.remote = copy(current);
+            this.captured = null;
+            this.state = "conflict";
+            this.publish();
+            return;
+        }
         const sameBody = this.body === captured.body;
         // More typing was based on the submitted text. If a peer changed it
         // after confirmation, the next save needs an explicit choice of body.
@@ -761,6 +901,7 @@ export class RecordSessionImpl {
         this.base = copy(current);
         if (sameBody) this.body = current.body!;
         this.captured = null;
+        this.draftBase = this.checkpoint && this.dirty ? this.currentBase() : undefined;
         this.remote = conflict ? copy(current) : null;
         if (conflict)
             throw refusal("conflict", "record body changed while saving an earlier draft", "record_session_conflict");
@@ -770,6 +911,7 @@ export class RecordSessionImpl {
     }
     resolve = (choice: RecordResolution): void => {
         this.ensure();
+        if (this.needsReview) throw this.reviewRequired();
         if (this.captured || this.running)
             throw refusal(
                 "outcome_unknown",
@@ -799,6 +941,7 @@ export class RecordSessionImpl {
         this.patch = patch;
         this.remote = null;
         this.state = this.dirty ? "unsaved" : "saved";
+        if (this.checkpoint) { this.draftBase = this.dirty ? this.currentBase() : undefined; void this.keepDraft().catch(() => {}); }
         this.why = null;
         this.publish();
         this.schedule();

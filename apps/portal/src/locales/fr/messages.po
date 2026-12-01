@@ -1689,6 +1689,7 @@ msgctxt "Connect interface"
 msgid "Feedback unavailable"
 msgstr "Avis indisponible"
 
+#: src/authority-workflows.tsx
 #: src/authorization-review.tsx
 msgctxt "Application access approval"
 msgid "File permissions"
@@ -3884,8 +3885,8 @@ msgid "Your account has reached its synced collection limit."
 msgstr "Votre compte a atteint la limite de collections synchronisées."
 
 #: src/collection-quota-copy.generated.ts
-msgid "Your account has reached its synced collection limit. Open an existing collection, delete one you own if Delete is available, or, if you're on the Free plan, upgrade to Plus from your mdbase account page."
-msgstr "Votre compte a atteint sa limite de collections synchronisées. Ouvrez une collection existante, supprimez une collection qui vous appartient si l’option Supprimer est disponible ou, si vous êtes sur l’offre Free, passez à Plus depuis la page de votre compte mdbase."
+msgid "Your account has reached its synced collection limit. Open an existing collection or delete one you own if Delete is available."
+msgstr "Votre compte a atteint sa limite de collections synchronisées. Ouvrez une collection existante ou supprimez une collection qui vous appartient si cette option est disponible."
 
 #: src/onboarding-view.tsx
 msgid "Your account is ready. Create a collection now, or continue without one."
