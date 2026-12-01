@@ -497,7 +497,9 @@ impl<S: Store> Replica<S> {
                 self.cfg.device_id,
             ) {
                 Ok((objects, manifest)) => {
-                    debug_assert!(manifest.ref_indices.is_empty());
+                    if !manifest.ref_indices.is_empty() {
+                        return Step::Fail(ADOPTION_REF_LIMIT.into());
+                    }
                     self.adopt_put(s, objects);
                     s.manifest = Some(manifest);
                 }
