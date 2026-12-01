@@ -5,6 +5,7 @@
  * A session does not reconnect. {@link MdbaseClient} owns reconnection and
  * re-subscription.
  */
+import { DEADLINE_MS, requestClass, withRequestDeadline } from "./request-deadline.js";
 import type { CborValue } from "./cbor.js";
 import { Codec, SchemaError } from "./codec.js";
 import { isMdbaseError, mdbaseError, MdbaseError, type MdbaseErrorContext } from "./errors.js";
@@ -77,7 +78,14 @@ export class Session {
     const helloFrame = clientFrame.enc({ kind: "request", id: 0, method: "hello", params: helloParams.enc(params) });
     let opened;
     try {
-      opened = await connector.open(helloFrame, signal);
+      opened = await withRequestDeadline(DEADLINE_MS.connect, signal, async bounded => {
+        const result = await connector.open(helloFrame, bounded);
+        if (bounded.aborted) {
+          result.port.close();
+          throw bounded.reason;
+        }
+        return result;
+      });
     } catch (e) {
       if (isMdbaseError(e)) throw e;
       throw mdbaseError("unavailable", `cannot reach the replica (${connector.description}): ${String(e)}`);
@@ -123,6 +131,10 @@ export class Session {
   /** Internal READ bridge, only this session's actual held private port. Never
    * retries onto another session or exposes a guessed native session identifier. */
   async readAppBases(bytes: Uint8Array, signal?: AbortSignal): Promise<Uint8Array> {
+    return withRequestDeadline(DEADLINE_MS.read, signal, bounded => this.runReadAppBases(bytes, bounded));
+  }
+
+  private async runReadAppBases(bytes: Uint8Array, signal: AbortSignal): Promise<Uint8Array> {
     if (this.closedFlag) throw this.closeError ?? mdbaseError("unavailable", "session closed");
     if (signal?.aborted) throw mdbaseError("cancelled", "Bases read cancelled");
     if (!(bytes instanceof Uint8Array) || !bytes.length || bytes.length > 128 * 1024) throw mdbaseError("invalid_request", "Bases request bytes exceed bound");
@@ -141,6 +153,10 @@ export class Session {
 
   /** Private native metadata READ on the original held session only. */
   async readAppBasesDiscovery(operation: "list-views" | "read-view-source", bytes: Uint8Array, signal?: AbortSignal): Promise<Uint8Array> {
+    return withRequestDeadline(DEADLINE_MS.read, signal, bounded => this.runReadAppBasesDiscovery(operation, bytes, bounded));
+  }
+
+  private async runReadAppBasesDiscovery(operation: "list-views" | "read-view-source", bytes: Uint8Array, signal: AbortSignal): Promise<Uint8Array> {
     if (this.closedFlag) throw this.closeError ?? mdbaseError("unavailable", "session closed");
     if (signal?.aborted) throw mdbaseError("cancelled", "Bases discovery cancelled");
     if (operation !== "list-views" && operation !== "read-view-source") throw mdbaseError("invalid_request", "unknown native Bases read");
@@ -173,6 +189,16 @@ export class Session {
     params: CborValue,
     opts: { signal?: AbortSignal; codec?: Codec<T> } = {},
   ): Promise<T> {
+    // The upload lane observes all chunks and replica progress together. An
+    // individual chunk or commit can be quiet while the transfer advances.
+    if (method === "open_upload" || method === "upload_chunk" || method === "commit_upload") {
+      return this.dispatch(method, params, opts);
+    }
+    return withRequestDeadline(DEADLINE_MS[requestClass(method)], opts.signal,
+      signal => this.dispatch(method, params, { ...opts, signal }));
+  }
+
+  private dispatch<T>(method: string, params: CborValue, opts: { signal?: AbortSignal; codec?: Codec<T> }): Promise<T> {
     if (this.closedFlag) {
       return Promise.reject(this.closeError ?? mdbaseError("unavailable", "session closed"));
     }

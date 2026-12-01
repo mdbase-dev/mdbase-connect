@@ -1,5 +1,7 @@
 import { mdbaseError } from "./errors.js";
 
+const bounded = new WeakSet<AbortSignal>();
+
 /** Bound a finite operation, including time spent waiting for a session. The
  * caller settles even if a transport ignores abort. Its late reply is observed
  * and discarded. The operation must honor the signal before dispatching work. */
@@ -13,7 +15,9 @@ export async function withRequestDeadline<T>(
   }
   const cancelled = () => mdbaseError("cancelled", "Request cancelled.");
   if (caller?.aborted) throw cancelled();
+  if (caller && bounded.has(caller)) return operation(caller);
   const controller = new AbortController();
+  bounded.add(controller.signal);
   const abort = () => controller.abort(cancelled());
   let stop!: () => void;
   const stopped = new Promise<never>((_, reject) => {
@@ -27,8 +31,26 @@ export async function withRequestDeadline<T>(
   try {
     return await Promise.race([stopped, operation(controller.signal)]);
   } finally {
+    bounded.delete(controller.signal);
     clearTimeout(timer);
     caller?.removeEventListener("abort", abort);
     controller.signal.removeEventListener("abort", stop);
+  }
+}
+
+export const DEADLINE_MS = {
+  connect: 90_000, read: 30_000, write: 60_000, receipt: 30_000,
+  setup: 120_000, consent: 120_000, control: 30_000,
+} as const;
+
+export function requestClass(method: string): keyof typeof DEADLINE_MS {
+  switch (method) {
+    case "submit": case "apply_type_pack_v1": return "write";
+    case "receipt": case "await": return "receipt";
+    case "app_collection_setup_v1": return "setup";
+    case "get": case "query": case "query_contract_v1": case "changes": case "backlinks":
+    case "describe": case "describe_typing": case "validate": case "read_file":
+    case "record_history": case "record_version": return "read";
+    default: return method.startsWith("get_") || method.startsWith("list_") || method.startsWith("app_bases_") ? "read" : "control";
   }
 }

@@ -1,3 +1,4 @@
+import {DEADLINE_MS,withRequestDeadline} from "../request-deadline.js";
 import {applicationDeclaration,rebindApplicationDeclaration,type ApplicationDeclarationSnapshot,type MdbaseApplicationDeclaration} from "./declaration.js";
 import {describeDiagnostic,type DescribeErrorOptions} from "../describe-error.js";
 import {currentAppOrigin,isAppOrigin,urlOrigin} from "../app-host/app-origin.js";
@@ -758,10 +759,18 @@ export class MdbaseEntry {
       if(!runtime||!id||!connection)throw mdbaseError("invalid_request","requestAccess needs an open collection","access_no_collection");
       const granted=()=>grantedResult(connection.files,declaration,consented());
       if(!missing.length)return Promise.resolve(granted());
-      const {portal,signal}=this.reservePortal(options);
-      return awaitFileAccess({granted,native:()=>runtime.getNativeSnapshot(),
-        start:()=>runtime.queue(()=>runtime.requestFileAccess(portal,id,missing,options.reason,{signal})),
-        poll:requestId=>runtime.queue(()=>runtime.pollFileAccess(requestId))},portal,signal);
+      const lifetime=options.signal ? AbortSignal.any([options.signal,this.lifetime.signal]) : this.lifetime.signal;
+      return withRequestDeadline(DEADLINE_MS.consent,lifetime,bounded=>{
+        // Reserve synchronously in the user gesture. Expiry fences the window
+        // as well as the queued Worker call, even when the bridge is silent.
+        const {portal,signal}=this.reservePortal({signal:bounded});
+        return awaitFileAccess({granted,native:()=>runtime.getNativeSnapshot(),
+          start:()=>runtime.queue(()=>runtime.requestFileAccess(portal,id,missing,options.reason,{signal})),
+          poll:requestId=>runtime.queue(()=>runtime.pollFileAccess(requestId))},portal,signal);
+      }).catch(error=>{
+        if(lifetime.aborted)return Object.freeze({status:"cancelled" as const});
+        throw error;
+      });
     }catch(error){return Promise.reject(error);}
   }
   /** Repeating the SAME approval is a window gesture, not another Worker
