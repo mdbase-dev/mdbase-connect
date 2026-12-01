@@ -3697,7 +3697,7 @@ fn adopt_seals_the_folder_as_generation_zero_with_its_record_ids() {
 fn adopt_resumes_after_a_log_session_renews_mid_upload() {
     use crate::log::{LogClient, LogRequest, LogResponse};
 
-    fn uploads(renew: bool) -> usize {
+    fn uploads(renew_at: &[usize]) -> usize {
         let svc = FakeLogService::new();
         let mut a = node(&svc, 1);
         let path = "note.md";
@@ -3709,24 +3709,37 @@ fn adopt_resumes_after_a_log_session_renews_mid_upload() {
         let endpoint = EndpointId(1);
         let mut session = a.r.bind_authenticated_log(endpoint, COL).unwrap();
         let mut count = 0;
-        let mut renewed = false;
+        let mut lost = std::collections::BTreeSet::new();
+        let mut renewals = 0;
         for _ in 0..200 {
             for push in a.log.poll_pushes() {
                 a.r.on_authenticated_log_push(&session, |_| Ok(push))
                     .unwrap();
             }
-            for (call, scope) in a.r.take_authenticated_log_calls(&session).unwrap() {
-                let is_put = matches!(call.request, LogRequest::PutObject { .. });
+            let mut calls = a.r.take_authenticated_log_calls(&session).unwrap();
+            if calls
+                .iter()
+                .all(|(c, _)| matches!(c.request, LogRequest::PutObject { .. }))
+            {
+                calls.reverse(); // Deliver independent writes out of order.
+            }
+            for (call, scope) in calls {
+                let address = match &call.request {
+                    LogRequest::PutObject { address, .. } => Some(*address),
+                    _ => None,
+                };
                 let reply = a.log.call(call.request);
-                if is_put {
-                    assert!(matches!(reply, Ok(LogResponse::PutObject { .. })));
+                if let Some(address) = address {
+                    let Ok(LogResponse::PutObject { existed }) = reply else {
+                        panic!("object upload failed");
+                    };
+                    assert_eq!(existed, lost.remove(&address), "unexpected repeat put");
                     count += 1;
-                    if renew && count == 3 {
-                        // Two writes were acknowledged. Drop this reply and retire
-                        // all remaining calls just as the daemon does at renewal.
+                    if renew_at.contains(&count) {
+                        lost.insert(address);
                         assert!(a.r.retire_authenticated_log(&session));
                         session = a.r.bind_authenticated_log(endpoint, COL).unwrap();
-                        renewed = true;
+                        renewals += 1;
                         break;
                     }
                 }
@@ -3737,19 +3750,22 @@ fn adopt_resumes_after_a_log_session_renews_mid_upload() {
                 break;
             }
         }
-        assert_eq!(renewed, renew);
+        assert_eq!(renewals, renew_at.len());
+        assert!(
+            lost.is_empty(),
+            "every lost reply was retried at the original address"
+        );
         assert_eq!(a.r.adopt_status(), Some(crate::AdoptStatus::Done));
         assert_eq!(a.r.store().record_count().unwrap(), 1);
         count
     }
 
-    let uninterrupted = uploads(false);
-    let interrupted = uploads(true);
-    assert_eq!(
-        interrupted,
-        uninterrupted + 1,
-        "acknowledged uploads repeated"
-    );
+    let uninterrupted = uploads(&[]);
+    assert_eq!(uninterrupted, 10);
+    assert_eq!(uploads(&[3]), 11);
+    assert_eq!(uploads(&[uninterrupted]), uninterrupted + 1); // lost manifest reply
+    let repeated = (3..=11).collect::<Vec<_>>();
+    assert_eq!(uploads(&repeated), uninterrupted + repeated.len());
 }
 
 /// The takeover's record-ID map names a file's ID at its

@@ -37,7 +37,7 @@ use super::append::Inflight;
 use super::gen0::{
     DigestCounts, Gen0Manifest, Gen0Object, Gen0Record, Gen0Writer, StateDigestStream, bucket_bits,
 };
-use crate::log::{LogReply, LogRequest, LogResponse};
+use crate::log::{CallId, EndpointId, LogReply, LogRequest, LogResponse};
 use crate::store::Store;
 
 /// Builds that may fail (a source changing under the build, a lost upload or
@@ -97,7 +97,11 @@ struct Sealing {
     /// Per bucket: (ID, path, revision), ascending by ID.
     plan: Vec<Vec<(Uuid, String, Hash)>>,
     next_bucket: usize,
-    outstanding: usize,
+    /// Only the current batch is retained. A retired call loses its inflight
+    /// entry, but the object stays here until a put is acknowledged.
+    outstanding: Vec<(CallId, Gen0Object)>,
+    endpoint: EndpointId,
+    epoch: u64,
     failed: bool,
     digest: Hash,
     settings: FileInclusion,
@@ -188,6 +192,7 @@ impl<S: Store> Replica<S> {
             if !adopt.gates() {
                 return false;
             }
+            self.retire_adopt_calls();
             // Our base (now or before a restart), or someone else's content.
             adopt.phase = match self.adopted_ids_present(adopt) {
                 Ok(true) => Phase::Done,
@@ -199,6 +204,9 @@ impl<S: Store> Replica<S> {
             };
             self.status_dirty = true;
             return false;
+        }
+        if !self.subscribed {
+            return adopt.gates();
         }
         loop {
             let step = match &mut adopt.phase {
@@ -336,7 +344,9 @@ impl<S: Store> Replica<S> {
             writer: Some(writer),
             plan,
             next_bucket: 0,
-            outstanding: 0,
+            outstanding: Vec::new(),
+            endpoint: self.endpoint,
+            epoch: self.policy.epoch,
             failed: false,
             digest,
             settings,
@@ -348,28 +358,41 @@ impl<S: Store> Replica<S> {
     }
 
     fn adopt_put(&mut self, s: &mut Sealing, objects: Vec<Gen0Object>) {
-        for o in objects {
-            let id = self.queue(LogRequest::PutObject {
-                collection: self.cfg.collection,
-                address: o.address,
-                kind: o.kind,
-                bytes: o.bytes,
-            });
-            self.inflight.insert(id, Inflight::AdoptPut);
-            s.outstanding += 1;
+        for object in objects {
+            let id = self.queue_adopt_object(&object);
+            s.outstanding.push((id, object));
         }
     }
 
+    fn queue_adopt_object(&mut self, object: &Gen0Object) -> CallId {
+        let id = self.queue(LogRequest::PutObject {
+            collection: self.cfg.collection,
+            address: object.address,
+            kind: object.kind,
+            bytes: object.bytes.clone(),
+        });
+        self.inflight.insert(id, Inflight::AdoptPut);
+        id
+    }
+
+    /// A disconnected socket may have stored a put without replying. Unsent
+    /// calls must go back through the same write and epoch checks on reconnect.
+    pub(super) fn retire_adopt_calls(&mut self) {
+        self.calls
+            .retain(|c| self.inflight.get(&c.id) != Some(&Inflight::AdoptPut));
+        self.inflight.retain(|_, kind| *kind != Inflight::AdoptPut);
+    }
+
     /// A gen-0 object upload's reply.
-    pub(crate) fn on_adopt_put(&mut self, reply: &LogReply) {
-        let ok = matches!(reply, Ok(LogResponse::PutObject { .. }));
+    pub(crate) fn on_adopt_put(&mut self, id: CallId, reply: &LogReply) {
         if let Some(Adopt {
             phase: Phase::Sealing(s),
             ..
         }) = self.adopt.as_mut()
+            && let Some(i) = s.outstanding.iter().position(|(call, _)| *call == id)
         {
-            s.outstanding = s.outstanding.saturating_sub(1);
-            s.failed |= !ok;
+            s.outstanding.swap_remove(i);
+            s.failed |= !matches!(reply, Ok(LogResponse::PutObject { .. }));
         }
     }
 
@@ -381,12 +404,22 @@ impl<S: Store> Replica<S> {
         let Some(source) = source else {
             return Step::Fail("no adopt source".into());
         };
+        if s.epoch != self.policy.epoch || s.endpoint != self.endpoint {
+            self.retire_adopt_calls();
+            return Step::Restart("the sealing epoch or log endpoint changed".into());
+        }
+        if s.failed {
+            self.retire_adopt_calls();
+            return Step::Restart("an object upload failed".into());
+        }
         loop {
-            if s.outstanding > 0 {
-                return Step::Wait;
+            for (id, object) in &mut s.outstanding {
+                if !self.inflight.contains_key(id) {
+                    *id = self.queue_adopt_object(object);
+                }
             }
-            if s.failed {
-                return Step::Restart("an object upload failed".into());
+            if !s.outstanding.is_empty() {
+                return Step::Wait;
             }
             if s.manifest_sent {
                 return match self.adopt_append_base(s) {

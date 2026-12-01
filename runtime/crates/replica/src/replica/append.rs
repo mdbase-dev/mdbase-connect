@@ -1956,7 +1956,7 @@ impl<S: Store> Replica<S> {
                 _ => {}
             },
             Inflight::SnapPut => self.on_snap_put(&reply),
-            Inflight::AdoptPut => self.on_adopt_put(&reply),
+            Inflight::AdoptPut => self.on_adopt_put(id, &reply),
             Inflight::SnapRegister => self.on_snap_registered(&reply),
             Inflight::Install => self.on_install_reply(id, reply),
             Inflight::InstallNative => self.on_native_install_reply(id, reply),
@@ -2034,6 +2034,9 @@ impl<S: Store> LogPort for Replica<S> {
 impl<S: Store> Replica<S> {
     pub(super) fn dispatch_log_push(&mut self, push: LogPush) {
         if matches!(&push, LogPush::Disconnected) {
+            if self.adopt.is_some() {
+                self.retire_adopt_calls();
+            }
             self.attachment_read_retire_transport();
         }
         if self.apply_fault.is_some() {
