@@ -1,6 +1,6 @@
 import type { MdbaseSnapshot } from "@mdbase-dev/sdk";
 import { expect, it } from "vitest";
-import { connectionNotice } from "./connection-notice.js";
+import { connectionNotice, connectionNoticeLabels } from "./connection-notice.js";
 
 const saved: NonNullable<MdbaseSnapshot["sync"]> = {
   state: "saved", connection: "online", live: true, health: null, pending: 0, pendingFor: null,
@@ -22,16 +22,15 @@ it("uses the SDK's write, connection and delivery facts in display order", () =>
 });
 
 it("keeps a missing receipt visible until the SDK clears the entry", () => {
-  const mutationId = "11111111-1111-4111-8111-111111111111";
-  const write = { mutationId, records: [], createdAt: 0, state: "rejected" as const };
-  const sync: typeof saved = {
-    ...saved, state: "attention", attention: ["rejected"],
-    writes: { pending: [], rejected: [{ ...write, problem: {
-      code: "outcome_unknown", recovery: "resolve_outcome", message: "mutation unknown",
-    } }], restored: true, saveState: "rejected" },
-  };
-  expect(connectionNotice(sync)).toBe("outcome_unknown");
-  expect(sync.writes?.rejected[0]?.mutationId).toBe(mutationId);
-  expect(connectionNotice({ ...sync, writes: { ...sync.writes!, rejected: [write] } })).toBe("sync_delayed");
-  expect(connectionNotice(saved)).toBeNull();
+  const write = { mutationId: "11111111-1111-4111-8111-111111111111", records: [], createdAt: 0, state: "rejected" } as const;
+  const writes = { pending: [], restored: true, saveState: "rejected" } as const;
+  const sync = { ...saved, state: "attention", attention: ["rejected"] } as const;
+  const unknown = { ...write, problem: { code: "outcome_unknown", recovery: "resolve_outcome", message: "mutation unknown" } } as const;
+  const refused = { ...write, problem: { code: "forbidden", recovery: "contact_support", message: "write refused" } } as const;
+
+  expect(connectionNotice({ ...sync, writes: { ...writes, rejected: [unknown] } })).toBe("outcome_unknown");
+  expect(connectionNoticeLabels.outcome_unknown).toBe("Can't confirm this change was saved yet. Keep your copy.");
+  expect(connectionNotice({ ...sync, writes: { ...writes, rejected: [refused] } })).toBe("sync_delayed");
+  expect(connectionNoticeLabels.sync_delayed).toBe("Changes haven't reached the server");
+  expect(connectionNotice({ ...saved, writes: { ...writes, saveState: "saved", rejected: [] } })).toBeNull();
 });
