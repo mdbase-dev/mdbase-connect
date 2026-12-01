@@ -1135,11 +1135,20 @@ impl CollectionHost {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         if let Some(failure) = &last_sync_failure {
-            if failure.cause == Some(crate::sync_failure::Cause::AdoptionRefLimit) {
+            let adopt_message = match failure.cause {
+                Some(crate::sync_failure::Cause::AdoptionRefLimit) => {
+                    Some(mdbn_replica::ADOPTION_REF_LIMIT)
+                }
+                Some(crate::sync_failure::Cause::AdoptionBucketLimit) => {
+                    Some(mdbn_replica::ADOPTION_BUCKET_LIMIT)
+                }
+                _ => None,
+            };
+            if let Some(message) = adopt_message {
                 notices.push(Notice {
                     path: None,
                     code: "adopt_failed".into(),
-                    message: mdbn_replica::ADOPTION_REF_LIMIT.into(),
+                    message: message.into(),
                 });
             }
             if let Some(count) = failure.paths_omitted {

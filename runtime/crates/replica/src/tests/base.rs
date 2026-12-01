@@ -303,10 +303,10 @@ fn a_generation_zero_base_installs_on_every_replica_with_legacy_ids() {
     }
 }
 
-/// 129 MiB selects 512 buckets: the manifest fits but its signed base would not. Generate a single document
-/// per read so the test never holds the corpus in memory.
+/// The natural layout exceeds the direct cap. Combining these 1 MiB notes
+/// puts multiple notes in one bucket beyond the folded chunk budget.
 #[test]
-fn large_folder_adoption_reports_the_ref_limit_before_the_first_put() {
+fn skewed_large_folder_reports_the_bucket_limit_before_the_first_put() {
     struct Folder;
     impl crate::AdoptSource for Folder {
         fn records(&mut self) -> Result<crate::AdoptRecords, String> {
@@ -328,7 +328,9 @@ fn large_folder_adoption_reports_the_ref_limit_before_the_first_put() {
     settle(&mut [&mut a]);
     assert_eq!(
         a.r.adopt_status(),
-        Some(crate::AdoptStatus::Failed(crate::ADOPTION_REF_LIMIT.into()))
+        Some(crate::AdoptStatus::Failed(
+            crate::ADOPTION_BUCKET_LIMIT.into()
+        ))
     );
     assert!(svc.objects(&COL).is_empty(), "no folder object uploaded");
 }

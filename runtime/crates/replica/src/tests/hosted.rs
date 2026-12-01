@@ -1164,24 +1164,9 @@ fn open_hosted_refuses_a_store_with_durable_pending_rows() {
     );
 }
 
-/// Another replica (the owner's desktop, serving grant G2) logs a mutation ID that
-/// the hosted replica holds pending for G1. The log names G2: G1's write is refused
-/// as in use, and G1 never receives G2's result.
-#[test]
-fn foreign_grant_entry_never_confirms_a_pending_row() {
-    let svc = world();
-    let mut h = open(&svc, MemStore::new());
-    h.pump();
-    let s1 = h.session(G1);
-    h.log.faults.offline = true;
-    let t =
-        h.r.submit_logged(s1, create(1, "a.md", Some(mid(0x71))))
-            .unwrap();
-    h.pump();
-    assert!(h.r.take_acks().is_empty());
-
+fn owner_replica(h: &Hosted) -> Replica<MemStore> {
     let clock = Rc::new(Cell::new(1_700_000_000_000));
-    let mut d = Replica::open(
+    Replica::open(
         ReplicaConfig {
             replica_id: B16([1; 16]),
             device_id: OWNER_DEV,
@@ -1200,7 +1185,84 @@ fn foreign_grant_entry_never_confirms_a_pending_row() {
             kem_sk: [1; 32],
         },
     )
-    .unwrap();
+    .unwrap()
+}
+
+/// Exercises a real adoption and a fresh hosted join with the 256-bucket layout.
+#[test]
+fn hosted_reader_installs_a_large_direct_folder_base() {
+    use crate::{AdoptRecords, AdoptSource, AdoptStatus};
+    use mdbn_wire::envelope::Item;
+
+    struct Folder;
+    impl AdoptSource for Folder {
+        fn records(&mut self) -> Result<AdoptRecords, String> {
+            Ok(AdoptRecords {
+                records: (0..4097u128)
+                    .map(|n| (B16(n.to_be_bytes()), format!("{n}.md")))
+                    .collect(),
+                ..Default::default()
+            })
+        }
+
+        fn read(&mut self, _: &str) -> Result<Option<String>, String> {
+            Ok(Some("a".repeat(32 << 10)))
+        }
+    }
+
+    let svc = world();
+    let mut owner = owner_replica(&open(&svc, MemStore::new()));
+    owner.begin_adopt(Box::new(Folder));
+    let mut log = svc.client(OWNER_DEV);
+    for _ in 0..40 {
+        pump(&mut owner, &mut log, 100);
+        owner.tick();
+        if owner.adopt_status() == Some(AdoptStatus::Done) {
+            break;
+        }
+    }
+    assert_eq!(owner.adopt_status(), Some(AdoptStatus::Done));
+    let digest = crate::replica::state_digest(owner.store()).unwrap();
+    drop(owner);
+    let base = svc
+        .items(&COL)
+        .into_iter()
+        .map(|b| Item::from_bytes(&b).unwrap())
+        .find(|item| item.kind == ItemKind::Base)
+        .unwrap();
+    assert_eq!(base.refs.unwrap().len(), 775);
+    let mut reader = open(&svc, MemStore::new());
+    for _ in 0..10 {
+        reader.pump();
+        if reader.r.head().seq == base.seq.unwrap() {
+            break;
+        }
+    }
+    assert_eq!(reader.r.head().seq, base.seq.unwrap());
+    assert_eq!(reader.r.store().record_count().unwrap(), 4097);
+    assert_eq!(
+        crate::replica::state_digest(reader.r.store()).unwrap(),
+        digest
+    );
+}
+
+/// Another replica (the owner's desktop, serving grant G2) logs a mutation ID that
+/// the hosted replica holds pending for G1. The log names G2: G1's write is refused
+/// as in use, and G1 never receives G2's result.
+#[test]
+fn foreign_grant_entry_never_confirms_a_pending_row() {
+    let svc = world();
+    let mut h = open(&svc, MemStore::new());
+    h.pump();
+    let s1 = h.session(G1);
+    h.log.faults.offline = true;
+    let t =
+        h.r.submit_logged(s1, create(1, "a.md", Some(mid(0x71))))
+            .unwrap();
+    h.pump();
+    assert!(h.r.take_acks().is_empty());
+
+    let mut d = owner_replica(&h);
     let mut dlog = svc.client(OWNER_DEV);
     pump(&mut d, &mut dlog, 100);
     let (ds, _) = d.hello(grant_auth(G2), hello()).unwrap();
