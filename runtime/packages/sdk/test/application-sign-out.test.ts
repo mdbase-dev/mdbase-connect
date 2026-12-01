@@ -95,7 +95,11 @@ describe("sign out (UX-011)",()=>{
     FakeWorker.server = "incomplete";
     const {app} = page();
     await app.start();
+    await app.forget(B);
+    const appKeys = () => [...store.keys()].filter(key => key.startsWith("mdbase.org.example.app."));
+    expect(appKeys().length).toBeGreaterThan(0);
     const result = await app.signOut!();
+    expect(appKeys()).toEqual([]);
     expect(result.signOutResult).toMatchObject({server: "incomplete", local: "erased"});
     expect(result.phase).toMatchObject({kind: "signed_out", notice: {
       key: "sign_out_unconfirmed", action: "none", message: expect.stringContaining("Apps"),
