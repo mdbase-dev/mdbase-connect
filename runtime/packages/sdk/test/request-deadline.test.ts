@@ -43,6 +43,35 @@ describe("SDK request deadlines", () => {
     } finally { client.close(); }
   });
 
+  it("bounds a raw upload request without a managed transfer watchdog", async () => {
+    const { connector, sent } = dropReply("open_upload");
+    const client = await connect({ app, connector });
+    try {
+      vi.useFakeTimers();
+      const pending = client.currentSession().request("open_upload", null);
+      const result = expect(pending).rejects.toMatchObject({ code: "outcome_unknown", reason: "request_deadline" });
+      await vi.advanceTimersByTimeAsync(30_000);
+      await result;
+      expect(sent).toContain("cancel");
+    } finally { client.close(); }
+  });
+
+  it("honors a longer receipt budget and retains the original mutation", async () => {
+    const { connector } = dropReply("await");
+    const client = await connect({ app, connector });
+    try {
+      vi.useFakeTimers();
+      const mutationId = uuidv7();
+      const pending = client.awaitReceipt(mutationId, { timeoutMs: 45_000 });
+      const rejected = vi.fn();
+      void pending.catch(rejected);
+      await vi.advanceTimersByTimeAsync(45_000);
+      expect(rejected).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(rejected).toHaveBeenCalledWith(expect.objectContaining({ code: "outcome_unknown", mutationId }));
+    } finally { client.close(); }
+  });
+
   it("keeps the identity of an unanswered submit and never resubmits it on timeout", async () => {
     const { connector, sent } = dropReply("submit");
     const client = await connect({ app, connector });
