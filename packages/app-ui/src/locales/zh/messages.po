@@ -409,6 +409,11 @@ msgctxt "Filter builder"
 msgid "Change operator"
 msgstr "更改运算符"
 
+#: src/connection-notice.ts
+msgctxt "Collection sync status"
+msgid "Changes haven't reached the server"
+msgstr "更改尚未传到服务器"
+
 #: src/collections/copy.ts
 msgctxt "Collection access interface"
 msgid "Checking collection setup…"
@@ -1181,6 +1186,11 @@ msgstr "需要决定"
 msgid "Needs attention"
 msgstr "需要处理"
 
+#: src/connection-notice.ts
+msgctxt "Collection sync status"
+msgid "Needs attention"
+msgstr "需要处理"
+
 #: src/collections/copy.ts
 msgctxt "Collection access interface"
 msgid "Needs manual update"
@@ -1292,6 +1302,11 @@ msgstr "尚无已解决的评论。"
 msgctxt "Filter builder"
 msgid "Number"
 msgstr "数字"
+
+#: src/connection-notice.ts
+msgctxt "Collection sync status"
+msgid "Offline"
+msgstr "离线"
 
 #: src/CollectionModeControl.tsx
 msgctxt "Collection storage mode"
@@ -1453,6 +1468,11 @@ msgstr "阅读和注释来源"
 #: src/CommentsPanel.tsx
 msgid "Reason for the suggestion"
 msgstr "建议理由"
+
+#: src/connection-notice.ts
+msgctxt "Collection sync status"
+msgid "Reconnecting"
+msgstr "正在重新连接"
 
 #: src/CollectionModeControl.tsx
 msgctxt "Collection storage mode"
@@ -1620,6 +1640,11 @@ msgstr "行选项"
 #: src/SaveNotice.tsx
 msgid "Saved"
 msgstr "已保存"
+
+#: src/connection-notice.ts
+msgctxt "Collection sync status"
+msgid "Saved on this device"
+msgstr "已保存在此设备上"
 
 #: src/collections/copy.ts
 msgctxt "Collection access interface"

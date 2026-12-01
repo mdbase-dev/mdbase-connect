@@ -409,6 +409,11 @@ msgctxt "Filter builder"
 msgid "Change operator"
 msgstr "Cambia operatore"
 
+#: src/connection-notice.ts
+msgctxt "Collection sync status"
+msgid "Changes haven't reached the server"
+msgstr "Le modifiche non sono ancora arrivate al server"
+
 #: src/collections/copy.ts
 msgctxt "Collection access interface"
 msgid "Checking collection setup…"
@@ -1181,6 +1186,11 @@ msgstr "È necessaria una decisione"
 msgid "Needs attention"
 msgstr "Richiede attenzione"
 
+#: src/connection-notice.ts
+msgctxt "Collection sync status"
+msgid "Needs attention"
+msgstr "Richiede attenzione"
+
 #: src/collections/copy.ts
 msgctxt "Collection access interface"
 msgid "Needs manual update"
@@ -1292,6 +1302,11 @@ msgstr "Ancora niente di risolto."
 msgctxt "Filter builder"
 msgid "Number"
 msgstr "Numero"
+
+#: src/connection-notice.ts
+msgctxt "Collection sync status"
+msgid "Offline"
+msgstr "Non in linea"
 
 #: src/CollectionModeControl.tsx
 msgctxt "Collection storage mode"
@@ -1453,6 +1468,11 @@ msgstr "Leggi e annota le fonti"
 #: src/CommentsPanel.tsx
 msgid "Reason for the suggestion"
 msgstr "Motivo del suggerimento"
+
+#: src/connection-notice.ts
+msgctxt "Collection sync status"
+msgid "Reconnecting"
+msgstr "Riconnessione in corso"
 
 #: src/CollectionModeControl.tsx
 msgctxt "Collection storage mode"
@@ -1620,6 +1640,11 @@ msgstr "Opzioni riga"
 #: src/SaveNotice.tsx
 msgid "Saved"
 msgstr "Salvato"
+
+#: src/connection-notice.ts
+msgctxt "Collection sync status"
+msgid "Saved on this device"
+msgstr "Salvato su questo dispositivo"
 
 #: src/collections/copy.ts
 msgctxt "Collection access interface"
