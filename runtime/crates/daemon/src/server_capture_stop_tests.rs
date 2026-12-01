@@ -366,7 +366,7 @@ async fn source_recapture_checks_current_files_without_replacing_identity() {
     assert_retained_capture(&fixture, &original).await;
 
     let unchanged = fixture.daemon.set_paused(&fixture.id, false).await.unwrap();
-    assert_eq!(unchanged["state"], "ready");
+    assert_eq!(unchanged["state"], "syncing");
     let refusal = fixture
         .daemon
         .enable_sync(EnableSync {

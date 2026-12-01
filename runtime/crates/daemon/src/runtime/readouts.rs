@@ -90,7 +90,17 @@ pub(super) fn telemetry(
     let mut counters = sync_counters(&status, rep.caught_up(), head_digest, records);
     counters.pending += queued_ingest as u64 + rep.pending_file_transfers();
     counters.unsupported_entries = rep.store().inner().stats.unsupported_entries;
-    (counters, file_notices(rep))
+    let mut notices = file_notices(rep);
+    if crate::sync_failure::Failure::project(&status, &rep.adopt_status()).is_some_and(|failure| {
+        failure.cause == Some(crate::sync_failure::Cause::ResourceIngestDeferred)
+    }) {
+        notices.push(crate::control::Notice {
+            path: None,
+            code: crate::sync_failure::RESOURCE_INGEST_DEFERRED_CODE.into(),
+            message: "The folder scan is waiting to apply its definitions. Check the collection’s type, schema and configuration files.".into(),
+        });
+    }
+    (counters, notices)
 }
 
 /// No remote incident details are included in control telemetry.

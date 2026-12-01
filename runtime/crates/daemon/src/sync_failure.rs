@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 const FILE: &str = "last-sync-failure.json";
 const MAX_BYTES: u64 = 4096;
+pub(crate) const RESOURCE_INGEST_DEFERRED_CODE: &str = "resource_ingest_deferred";
 const RESOURCE_DEFERRED: &str = "Resource ingestion deferred: incomplete, unstable, invalid, over-budget or previously refused registry; original observations retained.";
 
 /// Terminal incident classes understood by the native readiness gate.

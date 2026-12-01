@@ -938,6 +938,65 @@ fn readiness_follows_every_observation() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn local_status_reports_a_deferred_resource_scan_until_repair() {
+    let dir = scratch("deferred-resource-status");
+    let root = dir.join("folder");
+    std::fs::create_dir(root.join("_types")).unwrap();
+    let definition = root.join("_types/task.md");
+    std::fs::write(&definition, "---\nname: [\n---\n").unwrap();
+    std::fs::write(root.join("task.md"), "task").unwrap();
+
+    let context = ctx(&dir, None, None);
+    let mut e = entry(&dir, SyncMode::Local);
+    e.owner_account = Some(ACCOUNT.into());
+    e.device = Some(crate::secrets::uuid_string(&context.identity.device_id));
+    context.authority.publish_registry(&Registry {
+        collections: vec![e.clone()],
+        ..Default::default()
+    });
+    let mut host = CollectionHost::open(e, Some(context));
+    settled(&host).await;
+    let status = host.observation().status().await;
+    assert_eq!(status.state, CollectionState::Syncing, "{status:?}");
+    assert!(
+        status
+            .notices
+            .iter()
+            .any(|n| n.code == "resource_ingest_deferred")
+    );
+
+    std::fs::write(&definition, "---\nkind: mdbase.type\nname: task\nschema:\n  dialect: json-schema-2020-12\n  value: {type: object}\n---\n").unwrap();
+    let runtime = host.runtime().unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if runtime
+                .inventory()
+                .await
+                .is_some_and(|(records, resources)| {
+                    resources.iter().any(|p| p == "_types/task.md")
+                        && records.iter().any(|(_, p)| p == "task.md")
+                })
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("repaired folder ingests after watcher quiescence");
+    let repaired = host.observation().status().await;
+    assert_eq!(repaired.state, CollectionState::Ready);
+    assert!(
+        !repaired
+            .notices
+            .iter()
+            .any(|n| n.code == "resource_ingest_deferred")
+    );
+    host.close().await;
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn status_lists_skipped_files_and_clears_repaired_notes() {
     let dir = scratch("skipped-notices");

@@ -110,9 +110,6 @@ impl<P: FilePlatform + 'static, M: Store, D: DiskDb> Store for FileStore<P, M, D
 
     fn defer_disk_observations(&mut self, tokens: &[ObservationId]) -> StoreResult<()> {
         mdbn_replica::mirror_admission::ensure_open(&self.inner)?;
-        if tokens.len() > 65536 {
-            return Err(StoreError::Full);
-        }
         for token in tokens {
             if let Some(original) = self.outstanding.get_mut(&token.0) {
                 original.deferred = true;

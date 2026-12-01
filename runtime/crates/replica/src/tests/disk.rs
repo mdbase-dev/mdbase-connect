@@ -513,9 +513,10 @@ impl Store for DiskStore {
 
     fn defer_disk_observations(&mut self, tokens: &[ObservationId]) -> StoreResult<()> {
         let mut d = self.disk.borrow_mut();
+        let mut queued: std::collections::BTreeSet<_> = d.queued.iter().map(|o| o.token).collect();
         for token in tokens {
             if let Some(o) = d.outstanding.get(token).cloned()
-                && !d.queued.iter().any(|queued| queued.token == *token)
+                && queued.insert(*token)
             {
                 d.queued.push(o);
             }
@@ -2669,6 +2670,42 @@ fn local_cold_scan_drains_in_bounded_prefixes_and_next_write_confirms() {
         "idle polling has no pending rows to rebuild"
     );
     assert_eq!(a.r.store().inner.data().borrow().commits, commits);
+}
+
+/// A first scan is one observation round and it carries the folder's
+/// definitions. The resource budget bounds the definitions, not the notes that
+/// arrive beside them: a folder of more than 65,536 files must still ingest.
+#[test]
+fn local_cold_scan_with_a_definition_ingests_more_than_65536_files() {
+    use mdbn_wire::client::{IncidentKind, SyncMode};
+    let svc = FakeLogService::new();
+    let mut a = node_mode(&svc, 1, SyncMode::LocalOnly);
+    a.r.planner = Box::new(crate::plan::CorePlanner);
+    const RECORDS: u64 = 65_536;
+    a.disk.borrow_mut().user_write(
+        "_types/task.md",
+        Some("---\nkind: mdbase.type\nname: task\nschema:\n  dialect: json-schema-2020-12\n  value: {type: object}\n---\n"),
+    );
+    for i in 0..RECORDS {
+        a.disk
+            .borrow_mut()
+            .user_write(&format!("scan-{i}.md"), Some("cold"));
+    }
+    a.r.observe(None).unwrap();
+    assert_eq!(
+        a.r.resource_ingest_paths(),
+        Vec::<String>::new(),
+        "the definition was not deferred"
+    );
+    assert!(
+        !a.r.sync_status()
+            .incidents
+            .iter()
+            .any(|i| i.kind == IncidentKind::Integrity)
+    );
+    assert!(a.r.store().resource("_types/task.md").unwrap().is_some());
+    assert_eq!(a.r.store().record_count().unwrap(), RECORDS);
+    assert_eq!(a.disk.borrow().acknowledged, RECORDS + 1);
 }
 
 #[test]

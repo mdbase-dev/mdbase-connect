@@ -1,4 +1,5 @@
 import {afterEach,beforeEach,describe,expect,it,vi} from "vitest";
+import type {MdbaseApplicationConnection} from "../src/application/entry.js";
 import {IDBFactory} from "fake-indexeddb";
 import {APPLICATION_WORKER_PROTOCOL as schema} from "../src/application/worker-protocol.js";
 
@@ -16,7 +17,7 @@ vi.mock("../src/app-host/app-origin.js",async original=>{
 const {createMdbase}=await import("../src/application/front-door.js");
 // start() loads this module lazily. Cold, that takes longer than vi.waitFor's
 // one second, so the first test would time out on a busy machine.
-await import("../src/application/runtime.js");
+const {ApplicationRuntime}=await import("../src/application/runtime.js");
 
 const origin="https://app.test";
 const declaration={id:"org.example.app",name:"Example",origin,environment:"lab" as const,manifest:{manifest_version:1,id:"org.example.app",name:"Example",homepage:origin,
@@ -186,6 +187,30 @@ describe("application entry in a browser below the feature floor",()=>{
 });
 
 describe("application entry starting with work before connecting",()=>{
+  it("reports optional files unavailable until connected in the open unsynced collection",async()=>{
+    const id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const manifest={...declaration.manifest,requirements:{...declaration.manifest.requirements,
+      capabilities:{contract_version:2,required:["collection.read","records.create"]},
+      files:{required:["list","read"],optional:["add"],scope:{kind:"collection"}}}};
+    const app=createMdbase({...declaration,manifest},{unsynced:true});
+    FakeWorker.replies=false;
+    const starting=app.start();
+    await vi.waitFor(()=>expect(FakeWorker.all[0]?.requests).toHaveLength(1));
+    const worker=FakeWorker.all[0]!;
+    worker.reply(worker.requests[0]![2] as number,{...unselected,status:"signed_out"});
+    await vi.waitFor(()=>expect(actions(worker)).toEqual(["start","openUnsynced"]));
+    worker.reply(worker.requests[1]![2] as number,{...unselected,status:"ready",selectedCollectionId:id,
+      unsynced:{collectionId:id,sessionStatus:"signed_out"}});
+    await starting;
+    // Stand in for the unsynced replica's transferred data port only.
+    const connection=vi.spyOn(ApplicationRuntime.prototype,"connection").mockImplementation(collectionId=>
+      collectionId===id?{id,files:{grant:{actions:["list","read"]}}} as unknown as MdbaseApplicationConnection:null);
+    try {
+      await expect(app.requestAccess({files:["add"]},{reason:"Insert an image"})).resolves.toEqual({status:"unavailable",reason:"until_connected"});
+      await expect(app.requestAccess({files:["read"]},{reason:"Read a file"})).resolves.toMatchObject({status:"granted"});
+      expect(actions(worker)).toEqual(["start","openUnsynced"]);
+    } finally {connection.mockRestore();transition("pagehide",false);await app.close();}
+  });
   it("stays on starting, not the sign-in screen, until the unsynced open settles",async()=>{
     const signedOut={...unselected,status:"signed_out"};
     const app=createMdbase(declaration,{unsynced:true});
