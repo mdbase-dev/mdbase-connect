@@ -1107,6 +1107,7 @@ fn create(n: &mut Node, id: u8, path: &str, doc: &str) -> mdbn_wire::client::Rec
             include: None,
             wait: None,
             validation: None,
+            source: None,
         },
     )
     .unwrap()
@@ -1531,6 +1532,7 @@ fn host_writes_recheck_current_role_and_leave_no_viewer_pending() {
         include: None,
         wait: None,
         validation: None,
+        source: None,
     };
     let error = a.r.submit(a.s, request.clone()).unwrap_err();
     assert_eq!(error.problem().reason.as_deref(), Some("read_only"));
@@ -2883,6 +2885,7 @@ fn local_only_grants_come_from_the_host() {
                 include: None,
                 wait: None,
                 validation: None,
+                source: None,
             },
         )
     };
@@ -3748,6 +3751,7 @@ fn read_only_volume_refuses_writes_emits_incident_and_ingests_without_retrying()
                 include: None,
                 wait: None,
                 validation: None,
+                source: None,
             },
         )
         .unwrap_err();
@@ -3834,6 +3838,7 @@ fn read_only_volume_refuses_writes_emits_incident_and_ingests_without_retrying()
                 include: None,
                 wait: None,
                 validation: None,
+                source: None,
             },
         )
         .unwrap_err();
@@ -3927,6 +3932,7 @@ fn synced_read_only_volume_applies_remote_entries_and_refuses_local_writes() {
                 include: None,
                 wait: None,
                 validation: None,
+                source: None,
             },
         )
         .unwrap_err();
@@ -4353,6 +4359,7 @@ fn an_app_write_too_large_to_append_keeps_its_files() {
                 include: None,
                 wait: None,
                 validation: None,
+                source: None,
             },
         )
         .unwrap()
@@ -4609,6 +4616,7 @@ fn app_document_at(
             include: None,
             wait: None,
             validation: level,
+            source: None,
         },
     )
     .unwrap()
@@ -4833,10 +4841,146 @@ fn an_app_resource_write_over_a_refused_resource_edit_keeps_the_users_file() {
             include: None,
             wait: None,
             validation: None,
+            source: None,
         },
     )
     .unwrap();
     settle(&mut [&mut a]);
     assert_eq!(a.file("mdbase.yaml"), Some(large));
     assert_eq!(refused(&a).len(), 1);
+}
+
+#[test]
+fn local_web_session_and_file_backed_external_submit_invariants() {
+    use mdbn_wire::intent::{DocVersion, Document, Source};
+
+    let svc = FakeLogService::new();
+    // 1. LocalWeb cannot negotiate or submit `Source::External`.
+    let mut local = node_mode(&svc, 1, mdbn_wire::client::SyncMode::LocalOnly);
+    local.r.planner = Box::new(crate::plan::CorePlanner);
+    let web_owner = B16([0x71; 16]);
+    local
+        .r
+        .enable_local_web(move |owner| owner == web_owner)
+        .unwrap();
+    let (web_session, web_hello) = local
+        .r
+        .hello(
+            SessionAuth::LocalWeb(web_owner),
+            HelloParams {
+                versions: vec![Version { major: 1, minor: 4 }],
+                client_name: "web".into(),
+                client_version: "1".into(),
+                features: Some(vec!["submit-external-source-v1".into()]),
+                timezone: None,
+            },
+        )
+        .unwrap();
+    assert!(
+        !web_hello
+            .features
+            .iter()
+            .any(|f| f == "submit-external-source-v1")
+    );
+    let err = local
+        .r
+        .submit(
+            web_session,
+            SubmitParams {
+                ops: vec![Op::Document(Document {
+                    id: B16([0x72; 16]),
+                    base: None,
+                    new: Some(DocVersion {
+                        path: "tasks/from-web.md".into(),
+                        doc: Text::Inline("blocked".into()),
+                    }),
+                    if_revision: None,
+                })],
+                mutation_id: None,
+                conflict_mode: None,
+                timezone: None,
+                allow_partial: None,
+                mutation_ids: None,
+                dry_run: None,
+                include: None,
+                wait: None,
+                validation: None,
+                source: Some(Source::External),
+            },
+        )
+        .unwrap_err();
+    assert_eq!(err.code(), Some(crate::api::ErrorCode::Forbidden));
+    assert_eq!(
+        err.problem().reason.as_deref(),
+        Some("external_source_forbidden")
+    );
+
+    // 2. On a file-backed replica, a Host-submitted external write that rejects
+    // on `if_revision` conflict must not be misclassified as a disk fence.
+    let mut a = node(&svc, 2);
+    a.r.planner = Box::new(crate::plan::CorePlanner);
+    settle(&mut [&mut a]);
+    let record_id = B16([0x81; 16]);
+    let initial = "---\ntitle: Disk note\n---\nV1\n";
+    let created =
+        a.r.submit(
+            a.s,
+            SubmitParams {
+                ops: vec![Op::Document(Document {
+                    id: record_id,
+                    base: None,
+                    new: Some(DocVersion {
+                        path: "note.md".into(),
+                        doc: Text::Inline(initial.into()),
+                    }),
+                    if_revision: None,
+                })],
+                mutation_id: None,
+                conflict_mode: None,
+                timezone: None,
+                allow_partial: None,
+                mutation_ids: None,
+                dry_run: None,
+                include: None,
+                wait: None,
+                validation: None,
+                source: Some(Source::External),
+            },
+        )
+        .unwrap();
+    assert_eq!(created[0].state, mdbn_wire::client::ReceiptState::Pending);
+    settle(&mut [&mut a]);
+
+    let rejected =
+        a.r.submit(
+            a.s,
+            SubmitParams {
+                ops: vec![Op::Document(Document {
+                    id: record_id,
+                    base: Some(DocVersion {
+                        path: "note.md".into(),
+                        doc: Text::Inline(initial.into()),
+                    }),
+                    new: Some(DocVersion {
+                        path: "note.md".into(),
+                        doc: Text::Inline("---\ntitle: Disk note\n---\nV2\n".into()),
+                    }),
+                    if_revision: Some(mdbn_wire::hash::sha256(b"different")),
+                })],
+                mutation_id: None,
+                conflict_mode: None,
+                timezone: None,
+                allow_partial: None,
+                mutation_ids: None,
+                dry_run: None,
+                include: None,
+                wait: None,
+                validation: None,
+                source: Some(Source::External),
+            },
+        )
+        .unwrap();
+    assert_eq!(rejected[0].state, mdbn_wire::client::ReceiptState::Rejected);
+    assert_eq!(rejected[0].problem.as_ref().unwrap().code, "conflict");
+    assert_eq!(refused(&a).len(), 0);
 }

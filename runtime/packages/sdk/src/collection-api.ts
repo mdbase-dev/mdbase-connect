@@ -24,6 +24,7 @@ export type {
   Incident,
   Issue,
   Materialization,
+  MutationSource,
   Op,
   Problem,
   PublishState,

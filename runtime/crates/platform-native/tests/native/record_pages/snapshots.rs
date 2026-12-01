@@ -96,6 +96,7 @@ fn create_records<S: Store>(app: &mut Replica<S>, svc: &r::fake::FakeLogService)
                 include: None,
                 wait: None,
                 validation: None,
+                source: None,
             },
         )
         .unwrap();

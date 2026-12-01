@@ -1075,6 +1075,7 @@ submit-params = {
   ? 7: include,          ; what to return in the optimistic record views
   ? 8: &( pending: 0, confirmed: 1, published: 2 ),   ; wait: return now (default), after confirmation, or after local file publication
   ? 9: level,            ; validation: single-record check level for this write (default: the collection's settings.validation)
+  ? 10: source,          ; source: api (default) or external (host-mirrored disk files; requires submit-external-source-v1)
 }
 submit-result = [+ receipt]     ; one per mutation (several when allow_partial)
 

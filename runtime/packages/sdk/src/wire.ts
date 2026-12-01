@@ -910,11 +910,16 @@ export interface SubmitParams {
   include?: Include;
   wait?: "pending" | "confirmed" | "published";
   validation?: ValidationLevel;
+  source?: MutationSource;
 }
 
 /** Validation level (spec 04). */
 export type ValidationLevel = "off" | "warn" | "error";
 const validationLevel = enumOf<ValidationLevel>("level", ["off", "warn", "error"]);
+
+/** Where a mutation came from (`intent.md` §1). */
+export type MutationSource = "api" | "external";
+const mutationSource = enumOf<MutationSource>("source", ["api", "external"] as const);
 
 export const submitParams = struct<SubmitParams>("submit-params", [
   [0, "ops", list(op, { nonEmpty: true }), "req1"],
@@ -927,6 +932,7 @@ export const submitParams = struct<SubmitParams>("submit-params", [
   [7, "include", include, "opt"],
   [8, "wait", enumOf("wait-for", ["pending", "confirmed", "published"] as const), "opt"],
   [9, "validation", validationLevel, "opt"],
+  [10, "source", mutationSource, "opt"],
 ]);
 
 export type ConflictValue =
@@ -1410,7 +1416,7 @@ export interface Mutation {
   baseSeq: number;
   clock: OpClock;
   seed: Uint8Array;
-  source: "api" | "external";
+  source: MutationSource;
   ops: Op[];
   onBehalf?: Uuid;
   conflictMode?: ConflictMode;
@@ -1432,7 +1438,7 @@ export const mutation = struct<Mutation>("mutation", [
     opClock,
   ],
   [4, "seed", b32],
-  [5, "source", enumOf("source", ["api", "external"] as const)],
+  [5, "source", mutationSource],
   [6, "ops", list(op, { nonEmpty: true }), "req1"],
   [7, "onBehalf", uuid, "opt"],
   [8, "conflictMode", conflictMode, "opt"],
