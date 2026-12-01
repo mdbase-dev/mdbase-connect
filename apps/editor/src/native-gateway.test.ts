@@ -1,3 +1,5 @@
+import { NoteSession, noteRecordAdapter } from "./note-session";
+import { pendingNoteRequestId } from "./pending-note-mutation";
 import { isMdbaseError, MdbaseError } from "@mdbase-dev/sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { editorPermissions } from "./gateway";
@@ -277,6 +279,44 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
     await expect(f.gateway.describe()).resolves.toMatchObject({ configuration: { settings: { types_folder: "_types" } } });
     vi.spyOn(f.client.resources, "get").mockRejectedValue(new MdbaseError({ code: "forbidden", recovery: "reauthorize", message: "Collection-wide read required" }));
     await expect(f.gateway.describe()).resolves.toMatchObject({ configuration: { settings: null } });
+  });
+
+  it("keeps a native save attached to its original unknown receipt", async () => {
+    const f = await fixture({}, seedNotes);
+    const note = await f.gateway.read("notes/plan.md");
+    const session = new NoteSession(note, () => [], noteRecordAdapter(f.gateway));
+    const receipt = vi.spyOn(f.client, "awaitReceipt").mockImplementationOnce(async mutation => ({ mutation, state: "unknown" }));
+    try {
+      session.edit({ ...session.draft, body: "A pending edit" });
+      expect((await session.record.save()).ok).toBe(false);
+      const [mutation] = f.gateway.pendingNoteMutations();
+      expect(mutation).toBeDefined();
+      expect(session.pendingRequestId).toBe(mutation!.requestId);
+      expect((await session.record.save()).ok).toBe(true);
+      expect(receipt.mock.calls.map(([id]) => id)).toEqual([mutation!.requestId, mutation!.requestId]);
+      expect(session.pendingRequestId).toBeUndefined();
+    } finally { session.record.dispose(); }
+  });
+
+  it("recognizes a native not-found on reread without a watch notification", async () => {
+    const f = await fixture({}, seedNotes);
+    const base = await f.gateway.read("notes/plan.md");
+    const session = new NoteSession(base, () => [], noteRecordAdapter(f.gateway));
+    try {
+      f.replica.deleteElsewhere(base.path);
+      expect((await session.record.refresh()).ok).toBe(false);
+      expect(session.deletedElsewhere).toBe(true);
+    } finally { session.record.dispose(); }
+  });
+
+  it("identifies an unconfirmed native rename for exact recovery", async () => {
+    const f = await fixture({}, seedNotes);
+    const base = await f.gateway.read("notes/plan.md");
+    vi.spyOn(f.client, "awaitReceipt").mockImplementationOnce(async mutation => ({ mutation, state: "unknown" }));
+    const error: unknown = await f.gateway.rename(base.path, "notes/final.md", base.revision).catch(error => error);
+    const [mutation] = f.gateway.pendingNoteMutations();
+    expect(mutation).toBeDefined();
+    expect(pendingNoteRequestId(error)).toBe(mutation!.requestId);
   });
 
   it("indexes complete native pages and reports exact record changes from the SDK watch", async () => {

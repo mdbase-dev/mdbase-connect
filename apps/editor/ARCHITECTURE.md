@@ -132,6 +132,10 @@ Optimistic index changes are made only through `CollectionIndexController`.
 Delete uses a staged tombstone until the remote operation succeeds and restores
 the summary on failure.
 
+The native record adapter preserves an unknown receipt’s mutation ID when passing
+it to Editor save and rename recovery. A missing record on reread marks the
+session deleted and keeps the draft available to copy.
+
 ## Search
 
 The search index normalizes titles, paths, metadata, and any loaded bodies once
