@@ -3,6 +3,13 @@ import { mdbaseError } from "./errors.js";
 
 const bounded = new WeakSet<AbortSignal>();
 
+/** Nested replica requests share the finite deadline or progress watchdog
+ * that already owns this SDK-created signal. Release it when its owner ends. */
+export function ownRequestDeadline(signal: AbortSignal): () => void {
+  bounded.add(signal);
+  return () => { bounded.delete(signal); };
+}
+
 /** Bound a finite operation, including time spent waiting for a session. The
  * caller settles even if a transport ignores abort. Its late reply is observed
  * and discarded. The operation must honor the signal before dispatching work. */
@@ -18,7 +25,7 @@ export async function withRequestDeadline<T>(
   if (caller?.aborted) throw cancelled();
   if (caller && bounded.has(caller)) return operation(caller);
   const controller = new AbortController();
-  bounded.add(controller.signal);
+  const release = ownRequestDeadline(controller.signal);
   const abort = () => controller.abort(cancelled());
   let stop!: () => void;
   const stopped = new Promise<never>((_, reject) => {
@@ -32,7 +39,7 @@ export async function withRequestDeadline<T>(
   try {
     return await Promise.race([stopped, operation(controller.signal)]);
   } finally {
-    bounded.delete(controller.signal);
+    release();
     clearTimeout(timer);
     caller?.removeEventListener("abort", abort);
     controller.signal.removeEventListener("abort", stop);
