@@ -124,6 +124,23 @@ describe("replica-owned upload identity", () => {
     }
   });
 
+  it("allows an upload that keeps making progress beyond the inactivity limit", async () => {
+    const observed = observe(new MemoryReplica({confirmDelayMs: null}), undefined, 1, true);
+    const client = await connect({connector: observed.connector, app});
+    const source = new Blob([Uint8Array.of(1)]);
+    // Both the hash pass and the transfer pass read this byte after 75 seconds.
+    vi.spyOn(source, "slice").mockImplementation(() => Object.assign(new Blob(), {
+      arrayBuffer: () => new Promise<ArrayBuffer>(resolve => setTimeout(() => resolve(Uint8Array.of(1).buffer), 75_000)),
+    }));
+    vi.useFakeTimers();
+    try {
+      const result = expect(client.files.upload("slow.bin", source)).resolves.toHaveProperty("fileId");
+      await vi.advanceTimersByTimeAsync(150_000);
+      await result;
+      expect(observed.uploadPaths).toEqual(["slow.bin"]);
+    } finally { client.close(); vi.useRealTimers(); }
+  });
+
   it("a failed or cancelled queued upload does not stop the next caller", async () => {
     const replica = new MemoryReplica({ confirmDelayMs: null });
     let first = true;
