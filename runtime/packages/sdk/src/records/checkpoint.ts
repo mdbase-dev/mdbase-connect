@@ -71,11 +71,16 @@ export const browserDraftStore: RecordCheckpointStore = {
             tx.onabort = () => reject(tx.error?.name === "ConstraintError" ? stale() : tx.error ?? stale());
             // A mismatched generation leaves the unique record key occupied and the add aborts.
             // Clearing leaves an empty marker so a stale writer cannot resurrect discarded text.
-            store.delete([key, expected ?? ""]);
-            store.add(next ? { key, ...next } : { key, revision: "" });
-            // Queue the complete CAS while the document still exists. An onsuccess read-modify-write
-            // would need a later event in a document that pagehide may already have destroyed.
-            tx.commit();
+            try {
+                store.delete([key, expected ?? ""]);
+                store.add(next ? { key, ...next } : { key, revision: "" });
+                // Queue the complete CAS while the document still exists. An onsuccess read-modify-write
+                // would need a later event in a document that pagehide may already have destroyed.
+                tx.commit();
+            } catch (error) {
+                tx.abort();
+                reject(error);
+            }
         });
     },
 };
