@@ -84,7 +84,7 @@ export interface ApplicationPhaseOptions {
   readonly startPending?: boolean;
 }
 
-type Snapshot = Pick<MdbaseApplicationSnapshot, "status" | "signIn" | "collections" | "selectedCollectionId" | "problem" | "readiness" | "selection"> & Partial<Pick<MdbaseApplicationSnapshot, "problemDetail" | "removedScopeIds" | "recoveryAccountLabel" | "openingProgress" | "unsynced" | "unlock">>;
+type Snapshot = Pick<MdbaseApplicationSnapshot, "status" | "signIn" | "collections" | "selectedCollectionId" | "problem" | "readiness" | "selection"> & Partial<Pick<MdbaseApplicationSnapshot, "problemDetail" | "removedScopeIds" | "recoveryAccountLabel" | "openingProgress" | "unsynced" | "unlock" | "signOutResult">>;
 
 const current = (c: MdbaseApplicationConnection | null | undefined, id: string): c is MdbaseApplicationConnection => {
   try { return !!c && c.id === id && c.isCurrent(); } catch { return false; }
@@ -130,7 +130,12 @@ function derive(s: Snapshot, o: ApplicationPhaseOptions): MdbasePhase {
     const id = requested?.collectionId ?? null;
     return id && s.status === "starting" ? { kind: "opening", collectionId: id, displayName: requested?.displayName ?? null, slow: !!o.slow } : { kind: "starting" };
   }
-  if (s.status === "signed_out") return o.openingUnsynced && !s.problem ? { kind: "starting" } : { kind: "signed_out", notice: s.problem ? describe(s, cp) : null };
+  if (s.status === "signed_out") {
+    if (s.problem) return { kind: "signed_out", notice: describe(s, cp) };
+    if (s.signOutResult?.server === "incomplete")
+      return { kind: "signed_out", notice: fallback("sign_out_unconfirmed", cp) };
+    return o.openingUnsynced ? { kind: "starting" } : { kind: "signed_out", notice: null };
+  }
   if (s.status === "blocked") {
     const id = s.selectedCollectionId ?? requested?.collectionId ?? null;
     if (s.problem === "recovery_account_mismatch") return {kind: "problem", collectionId: id, problem: describeError(s, {...cp, recoveryAccountLabel: s.recoveryAccountLabel})!};

@@ -107,7 +107,10 @@ export interface AppWebSignInSessionOptions<Connection> extends Omit<AppInstalla
 }
 /** How the last signOut ended. A diagnostic, never a blocking problem. */
 export interface AppWebSignOutResult {
-  /** `incomplete`: mdbase could not confirm revocation for every installation.
+  /** `revoked`: the server confirmed this sign-out. On a live connection,
+   * `ended: "revoked"` means the server stopped accepting that device's sign-in.
+   * `already_signed_out`: the server no longer accepts this installation's credential.
+   * `incomplete`: mdbase could not confirm revocation for every installation.
    * An installation may still have collection access. It can be removed under
    * Apps in the person's mdbase account. `not_paired`: there was no server session. */
   readonly server: "revoked" | "already_signed_out" | "not_paired" | "incomplete";
