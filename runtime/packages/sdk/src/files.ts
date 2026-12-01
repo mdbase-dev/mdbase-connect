@@ -20,7 +20,7 @@ const REGION_BUSY_WAIT_MS = 90_000;
  * owns the FIFO slot, from its first source read through its commit reply. */
 const UPLOAD_STALL_MS = 120_000;
 
-/** Wait for a FIFO turn or a Blob read, neither of which accepts a signal. */
+/** Interrupt a local wait without cancelling the underlying promise. */
 function waitForUpload<T>(pending: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return pending;
   return new Promise((resolve, reject) => {
@@ -361,22 +361,30 @@ export class FilesApi {
    * Upload a file. Resumable: on a dropped link it reconnects and sends only the chunks
    * the replica lacks. Returns the `file_put` write: `confirmed` means the bytes are
    * durable in the collection. Concurrent calls run in FIFO order on the
-   * session's single upload lane. A queued caller can cancel immediately. Two
+   * session's single upload lane. Cancellation settles the caller immediately,
+   * while transfer cleanup retains its place in the queue. Two
    * minutes without progress ends the active transfer with `upload_stalled`.
    * Confirmation runs outside the lane.
    */
   async upload(path: string, source: UploadSource, o: UploadOptions = {}): Promise<FileWrite> {
     const options = { ...o };
     const previous = this.uploading;
-    const upload = waitForUpload(previous, options.signal).then(() => this.uploadQueued(path, source, options));
+    let cleanup: Promise<void> | undefined;
+    const release = (transfer: Uuid) => {
+      cleanup = this.releaseUpload(transfer, AbortSignal.timeout(1000)).catch(() => {});
+      // Stop waiting for cleanup on caller abort. The FIFO still owns it below.
+      return waitForUpload(cleanup, options.signal).catch(() => {});
+    };
+    const upload = waitForUpload(previous, options.signal).then(() => this.uploadQueued(path, source, options, release));
     // A skipped waiter may settle before its predecessor. Keep the next caller
     // behind both, even when the skipped waiter was already aborted at enqueue.
-    const settled = upload.then(() => {}, () => {});
+    const settled = upload.then(() => {}, () => cleanup);
     this.uploading = previous.then(() => settled);
     return upload;
   }
 
-  private async uploadQueued(path: string, source: UploadSource, o: UploadOptions): Promise<FileWrite> {
+  private async uploadQueued(path: string, source: UploadSource, o: UploadOptions,
+    release: (transfer: Uuid) => Promise<void>): Promise<FileWrite> {
     gates.get(this)?.check(o.fileId ? "replace" : "add");
     if (o.signal?.aborted) throw mdbaseError("cancelled", "upload aborted");
     const stalled = new AbortController();
@@ -390,21 +398,21 @@ export class FilesApi {
     };
     const mutationId = o.mutationId ?? uuidv7();
     let commitSent = false;
-    const release = ownRequestDeadline(signal);
+    const releaseDeadline = ownRequestDeadline(signal);
     progress();
     try {
-      return await this.transfer(path, source, {...o, signal, mutationId}, progress, () => { commitSent = true; });
+      return await this.transfer(path, source, {...o, signal, mutationId}, progress, () => { commitSent = true; }, release);
     } catch (error) {
       if (signal.aborted && signal.reason === stalled.signal.reason && isMdbaseError(error, "cancelled")) {
         throw withMutation(mdbaseError(commitSent ? "outcome_unknown" : "unavailable",
           "File upload made no progress for two minutes", "upload_stalled"), "upload", {mutationId});
       }
       throw error;
-    } finally { active = false; clearTimeout(timer); release(); }
+    } finally { active = false; clearTimeout(timer); releaseDeadline(); }
   }
 
   private async transfer(path: string, source: UploadSource, o: UploadOptions & {signal: AbortSignal; mutationId: Uuid},
-    progress: () => void, committing: () => void): Promise<FileWrite> {
+    progress: () => void, committing: () => void, release: (transfer: Uuid) => Promise<void>): Promise<FileWrite> {
     const size = sizeOf(source);
     const h = sha256.create();
     const step = 4 * 1024 * 1024;
@@ -440,7 +448,7 @@ export class FilesApi {
       }
     } catch (e) {
       this.progress.delete(transfer);
-      await this.releaseUpload(transfer, AbortSignal.timeout(1000)).catch(() => {});
+      await release(transfer);
       throw withMutation(e, "upload", {mutationId: open.mutationId});
     }
   }

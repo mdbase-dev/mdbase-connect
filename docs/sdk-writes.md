@@ -40,3 +40,6 @@ says whether what you read is held or has unresolved conflicts
 Likewise, `files.upload()` returns `FileWrite.fileId`; concurrent uploads on one
 client run in FIFO order through the replica's single upload lane. An upload
 releases the queue after its commit receipt, without waiting for log confirmation.
+Aborting a queued upload skips its turn. Aborting an active upload rejects the
+caller immediately with the original transfer error and its mutation ID when
+available. The next upload waits for the cleanup reply or its one-second deadline.
