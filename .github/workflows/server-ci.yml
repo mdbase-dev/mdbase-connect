@@ -185,7 +185,19 @@ jobs:
       - run: pnpm check:release-downloads && pnpm test:release-downloads
       - run: pnpm check:release-readiness
       - run: pnpm check:release-components
-      - run: pnpm audit:dependencies
+      - name: Check the candidate lockfile against overdue advisories
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: |
+          snapshot=$(bash scripts/ci/npm-advisory-snapshot.sh)
+          if [[ -z "$snapshot" ]]; then
+            echo "::warning::No main advisory dataset yet. The main audit workflow seeds it."
+            exit 0
+          fi
+          gh run download "$snapshot" --name npm-advisories-v1 --dir "$RUNNER_TEMP/dependency-audit"
+          node scripts/ci/dependency-age-gate.mjs check "$RUNNER_TEMP/dependency-audit/advisories.json" "$BASE_SHA"
       - run: pnpm check:changelog
       - run: pnpm check:generated
       - run: pnpm check:architecture

@@ -17,7 +17,6 @@ export const localSteps = [
   { tier: "node", command: "pnpm check:release-downloads && pnpm test:release-downloads" },
   { tier: "node", command: "pnpm check:release-readiness" },
   { tier: "node", command: "pnpm check:release-components" },
-  { tier: "node", command: "pnpm audit:dependencies" },
   { tier: "node", command: "pnpm check:changelog" },
   { tier: "node", command: "pnpm check:generated" },
   { tier: "node", command: "pnpm check:architecture" },
@@ -45,6 +44,7 @@ export function selectSteps(requestedTiers, native) {
  * first command line. Each needs a reason a reviewer can check.
  */
 export const ciOnlySteps = [
+  { prefix: "snapshot=$(bash scripts/ci/npm-advisory-snapshot.sh)", reason: "requires the trusted main Actions artifact; age-policy fixtures run in pnpm test" },
   { prefix: "pnpm install --frozen-lockfile --filter \"mdbase-editor...\"", reason: "main-push Editor size history job; ci:local's full install covers it" },
   { prefix: "pnpm --filter \"mdbase-editor...\" build", reason: "main-push Editor size history job; ci:local's pnpm build covers the Editor" },
   { prefix: "node scripts/performance-report.mjs", reason: "main-only observations require Actions run provenance; collector regressions run in pnpm test" },
