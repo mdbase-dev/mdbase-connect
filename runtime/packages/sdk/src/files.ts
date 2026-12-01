@@ -10,6 +10,7 @@ import { hash as hashCodec, hashFromBytes, list, plainAnswer, uint, uuid as uuid
 import type { ChangesWatch, MdbaseClient, ReadOptions, Write, WriteOptions } from "./client.js";
 import { isMdbaseError, MdbaseError, mdbaseError } from "./errors.js";
 import { withMutation, type Session } from "./session.js";
+import { withRequestDeadline } from "./request-deadline.js";
 import { uuidv7 } from "./values.js";
 
 /** How long an upload or read waits for the replica's one attachment region (a
@@ -278,6 +279,67 @@ export class FilesApi {
       retry: true,
       ...(o.signal ? { signal: o.signal } : {}),
     });
+  }
+
+  /** Confirm a completed transfer and return its verified file metadata. The
+   * default 30 s wait covers confirmation, publication and readback together.
+   * On an uncertain outcome, resolve the original mutation before retrying. */
+  async settle(write: FileWrite, options: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<FileView> {
+    const { mutationId, fileId } = write;
+    const timeoutMs = options.timeoutMs ?? 30_000;
+    try {
+      return await withRequestDeadline(timeoutMs, options.signal, async signal => {
+        let receipt = write.receipt;
+        if (receipt.state === "pending") {
+          try { receipt = await this.client.awaitReceipt(mutationId, { timeoutMs, signal }); }
+          catch (cause) {
+            if (signal.aborted) throw signal.reason;
+            throw new MdbaseError({ code: "outcome_unknown", recovery: "resolve_outcome", message: "Could not verify the upload receipt." }, { cause });
+          }
+        }
+        if (receipt.mutation !== mutationId) throw mdbaseError("internal", "Received an unrelated upload receipt.");
+        if (receipt.state === "rejected") throw new MdbaseError(receipt.problem ?? {
+          code: "conflict", recovery: "resolve_conflict", message: "The upload was rejected.",
+        });
+        if (receipt.state !== "confirmed" || receipt.status !== "applied" || receipt.conflicts?.length || receipt.seq === undefined) {
+          throw mdbaseError("outcome_unknown", "The upload has no confirmed applied receipt.");
+        }
+        // File-backed replicas can confirm before publication finishes. A push
+        // can also overtake the await response or omit an earlier publication.
+        const publication = write.receipt.published === "published" || write.receipt.published === "not_published"
+          ? write.receipt.published : receipt.published ?? write.receipt.published;
+        if (publication === "publishing") {
+          await new Promise<void>((resolve, reject) => {
+            const abort = () => { unsubscribe(); reject(signal.reason); };
+            const unsubscribe = write.onReceipt(updated => {
+              if (updated.state !== "rejected" && updated.state !== "unknown" &&
+                  updated.published !== "published" && updated.published !== "not_published") return;
+              unsubscribe();
+              signal.removeEventListener("abort", abort);
+              if (updated.state === "rejected" && updated.problem) reject(new MdbaseError(updated.problem));
+              else if (updated.state !== "rejected" && updated.state !== "unknown" && updated.published === "published") resolve();
+              else reject(mdbaseError("outcome_unknown", "The file publication was not confirmed."));
+            });
+            if (signal.aborted) abort();
+            else signal.addEventListener("abort", abort, { once: true });
+          });
+        } else if (publication === "not_published") {
+          throw mdbaseError("outcome_unknown", "The file was not published.");
+        }
+        let file: FileView;
+        try { file = await this.get(fileId, { signal }); }
+        catch (cause) {
+          if (signal.aborted) throw signal.reason;
+          throw new MdbaseError({ code: "outcome_unknown", recovery: "resolve_outcome", message: "Could not verify the uploaded file." }, { cause });
+        }
+        if (file.id !== fileId || file.confirmedSeq !== receipt.seq || file.hold || file.state === "pending_upload") {
+          throw mdbaseError("outcome_unknown", "The current file does not confirm this upload.");
+        }
+        return file;
+      });
+    } catch (error) {
+      throw withMutation(error, "file settlement", { mutationId });
+    }
   }
 
   /**

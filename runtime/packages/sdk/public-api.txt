@@ -4043,6 +4043,7 @@ FilesApi@files.ts
   listPage: (o?: { folder?: string; media?: MediaClass[]; cursor?: string; limit?: number; signal?: AbortSignal; }) => Promise<ListFilesResult>
   move: (f: FileView, to: string, o?: WriteOptions & { updateRefs?: boolean; ifRevision?: string; }) => Promise<Write>
   setMaterialization: (v: Materialization) => Promise<void>
+  settle: (write: FileWrite, options?: { timeoutMs?: number; signal?: AbortSignal; }) => Promise<FileView>
   upload: (path: string, source: UploadSource, o?: UploadOptions) => Promise<FileWrite>
   watch: (onChanges: (batch: ChangesResult) => void, options?: { cursor?: string; }) => ChangesWatch
   static new (client: MdbaseClient): FilesApi
