@@ -56,10 +56,21 @@ describe("requestAccess",()=>{
     try {
       const p=port([]),error=new Error("receipt unavailable");
       p.poll.mockRejectedValue(error);
-      const outcome=expect(awaitFileAccess(p,window(0),new AbortController().signal)).rejects.toBe(error);
+      const outcome=expect(awaitFileAccess(p,window(0),new AbortController().signal)).resolves.toEqual({status:"outcome_unknown",requestId:"r1"});
       await vi.advanceTimersByTimeAsync(4000);
       await outcome;expect(p.poll).toHaveBeenCalledTimes(3);
     } finally {vi.useRealTimers();}
+  });
+  it("preserves the original receipt identity after replacement or session teardown", async () => {
+    const p = port([]), w = window(), signal = new AbortController();
+    await expect(awaitFileAccess({...p, native: () => access("pending", "replacement")}, w, signal.signal))
+      .resolves.toEqual({status: "outcome_unknown", requestId: "r1"});
+    signal.abort();
+    await expect(awaitFileAccess(p, w, signal.signal, null)).resolves.toEqual({status: "outcome_unknown", requestId: "r1"});
+    await expect(awaitFileAccess({...p, start: async () => base}, w, new AbortController().signal))
+      .resolves.toEqual({status: "outcome_unknown", requestId: null});
+    await expect(awaitFileAccess({...p, native: () => access("expired")}, w, new AbortController().signal))
+      .resolves.toEqual({status: "cancelled", reason: "expired"});
   });
   it("refuses actions the manifest does not declare, and malformed reasons",()=>{
     expect(()=>missingFileActions(declared,{files:["delete"]},reason,[])).toThrow(expect.objectContaining({code:"forbidden",reason:"access_undeclared"}));
@@ -83,9 +94,9 @@ describe("requestAccess",()=>{
     vi.useFakeTimers();try{
       const aborted=new AbortController(),w=window(),first=awaitFileAccess(port([]),w,aborted.signal);
       await vi.advanceTimersByTimeAsync(10);aborted.abort();await vi.advanceTimersByTimeAsync(10);
-      await expect(first).resolves.toEqual({status:"cancelled"});expect(w.close).toHaveBeenCalled();
+      await expect(first).resolves.toEqual({status:"cancelled",reason:"aborted"});expect(w.close).toHaveBeenCalled();
       const p=port(["pending"]),second=awaitFileAccess(p,window(0),new AbortController().signal);
-      await vi.advanceTimersByTimeAsync(1000);await expect(second).resolves.toEqual({status:"cancelled"});expect(p.poll).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1000);await expect(second).resolves.toEqual({status:"cancelled",reason:"closed"});expect(p.poll).toHaveBeenCalledOnce();
       // Allowed just before Connect closed its window: the last read wins.
       const late=awaitFileAccess(port(["granted"]),window(0),new AbortController().signal);
       await vi.advanceTimersByTimeAsync(1000);await expect(late).resolves.toMatchObject({status:"granted"});

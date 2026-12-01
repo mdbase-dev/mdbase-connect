@@ -761,7 +761,7 @@ export class MdbaseEntry {
       const {portal,signal}=this.reservePortal(options);
       return awaitFileAccess({granted,native:()=>runtime.getNativeSnapshot(),
         start:()=>runtime.queue(()=>runtime.requestFileAccess(portal,id,missing,options.reason,{signal})),
-        poll:requestId=>runtime.queue(()=>runtime.pollFileAccess(requestId))},portal,signal);
+        poll:requestId=>runtime.queue(()=>runtime.pollFileAccess(requestId))},portal,signal,options.signal??null);
     }catch(error){return Promise.reject(error);}
   }
   /** Repeating the SAME approval is a window gesture, not another Worker

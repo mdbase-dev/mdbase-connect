@@ -3015,7 +3015,7 @@ AppReplicaOwnerError@app-host/owner.ts
   cause?: unknown
   message: string
   name: string
-  readonly reason: 'unavailable' | 'busy' | 'invalid_scope' | 'aborted' | 'initialization_failed' | 'shutdown_failed'
+  readonly reason: 'unavailable' | 'busy' | 'aborted' | 'invalid_scope' | 'initialization_failed' | 'shutdown_failed'
   stack?: string | undefined
   static new (reason: 'invalid_scope' | 'unavailable' | 'busy' | 'aborted' | 'initialization_failed' | 'shutdown_failed'): AppReplicaOwnerError
   static captureStackTrace: (targetObject: object, constructorOpt?: Function) => void
@@ -4428,7 +4428,7 @@ MdbaseAccessRequestOptions@application/file-access.ts
   readonly signal?: AbortSignal | undefined
 
 MdbaseAccessResult@application/file-access.ts
-  = { readonly status: 'granted'; readonly actions: readonly FileAction[]; } | { readonly status: 'declined'; } | { readonly status: 'cancelled'; }
+  = { readonly status: 'granted'; readonly actions: readonly FileAction[]; } | { readonly status: 'declined'; } | { readonly status: 'cancelled'; readonly reason: 'closed' | 'aborted' | 'expired'; } | { readonly status: 'outcome_unknown'; readonly requestId: string | null; }
 
 MdbaseAppGrants@app-grant/client.ts
   authorize: (o: MdbaseAuthorizeOptions) => Promise<{ collectionId: string; }>

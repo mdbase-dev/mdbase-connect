@@ -34,7 +34,8 @@ that, from the same click:
 const result = await app.requestAccess({files: ["add"]}, {reason: "Insert images into your notes"});
 if (result.status === "granted") await connection.files.upload(path, image);
 else if (result.status === "declined") show(describeError("access_declined"));
-// "cancelled": the window was closed, the request expired or `signal` aborted.
+else if (result.status === "outcome_unknown") show(describeError("outcome_unknown"));
+// A cancelled result has reason "closed", "expired" or "aborted".
 ```
 
 `requestAccess` resolves `granted` at once, with no window, when the action is
@@ -46,6 +47,10 @@ not declare rejects with `access_undeclared`. Until the person allows it,
 `forbidden` error whose reason is `access_required`; its `describeError` copy
 has an "Allow" action that should call `requestAccess`. `files.grant` leaves out
 writes not yet allowed.
+
+If the SDK loses track of the receipt, the result is `outcome_unknown`. Its
+`requestId` identifies the consent request (null when the SDK never observed
+the ID). This ID belongs to the approval, before any file mutation.
 
 File-action consent is advisory on an installation device: Connect records the
 person's choice and the SDK enforces it, but the app's own replica is not
