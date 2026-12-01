@@ -534,13 +534,15 @@ without rewriting any file** (FEASIBILITY §2.7):
 
 For a new folder base, the writer keeps the ordinary bucket layout whenever all
 chunk refs fit directly. Otherwise it selects the largest smaller power of two
-within the 2,048-ref limit after accounting for resources and the five fixed
-sections. With one resource chunk this is 512 buckets and 1,542 manifest refs.
-The combined buckets must each fit 10,000 rows and a conservative 2 MiB
-plaintext allowance including paths and row headers. Thus 250,000 notes of
-about 3 KiB each can fit with evenly distributed IDs. The practical ceiling
-depends on the heaviest bucket, with less than 1 GiB total row data across 512
-combined buckets. A folder outside the bounds is refused before upload.
+within the log item's 1,024-reference limit after accounting for the manifest,
+resources and the five fixed sections. With one resource chunk this gives at
+most 256 buckets and 775 base refs. Every bucket must fit 10,000 rows. Natural
+buckets retain the writer's 8 MiB input limit. Combined buckets have a 2 MiB
+allowance including paths and row headers. This supports the tested layouts
+of 100,000 notes at 3,120 bytes each and 250,000 at 1,500 bytes each. The
+250,000-note layout at 3,120 bytes each exceeds the ceiling. The heaviest
+bucket determines admission, with less than 512 MiB of row data across 256
+combined buckets. A folder outside these bounds is refused before upload.
 Existing bases retain the bucket count in their signed manifest.
 
 1. The adopting replica builds a snapshot of the folder with `seq = 0` and

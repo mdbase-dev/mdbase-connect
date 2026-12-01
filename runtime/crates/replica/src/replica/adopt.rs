@@ -45,7 +45,10 @@ use crate::store::Store;
 const MAX_ATTEMPTS: u32 = 8;
 
 /// Static reason safe to retain in a local sync diagnostic.
-pub const ADOPTION_REF_LIMIT: &str = "This folder is too large to turn on sync: its initial snapshot needs more than 2,048 object references.";
+pub const ADOPTION_REF_LIMIT: &str = "This folder is too large to turn on sync: its initial base needs more than the log service limit of 1,024 object references.";
+
+/// Static reason for a bucket that cannot be sealed within the folder writer's bounds.
+pub const ADOPTION_BUCKET_LIMIT: &str = "This folder cannot turn on sync because one initial snapshot bucket exceeds its row or byte limit.";
 
 /// What generation 0 adopts: records with their IDs, resource paths and the
 /// file-inclusion settings (`None`: the default inclusion).
@@ -133,29 +136,29 @@ enum Step {
 fn plan_folder_buckets(
     writer: &mut Gen0Writer,
     records: Vec<(Uuid, String, Hash, u64)>,
-) -> Option<BucketPlan> {
+) -> Result<BucketPlan, &'static str> {
     let preferred = writer.buckets();
-    writer.fit_folder_buckets()?;
+    writer.fit_folder_buckets().ok_or(ADOPTION_REF_LIMIT)?;
     let buckets = writer.buckets() as usize;
-    if writer.buckets() < preferred {
-        // Cover the chunk header and row array. Either section's ID, revision,
-        // sizes, CBOR keys and length headers cost less than 128 bytes per row.
-        let mut usage = vec![(0usize, 64u64); buckets];
-        for (id, path, _, doc_bytes) in &records {
-            let (rows, bytes) = &mut usage[writer.bucket_of(id) as usize];
-            *rows += 1;
-            *bytes += doc_bytes + path.len() as u64 + 128;
-            if *bytes > MAX_FOLDED_CHUNK_BYTES || *rows > super::gen0::MAX_CALL_ROWS {
-                return None;
-            }
-        }
-    }
+    let folded = writer.buckets() < preferred;
+    // A folded chunk reserves space for the CBOR header and each encoded row.
+    // A natural bucket uses the writer's original document-plus-path input limit.
+    let (header, per_row, limit) = if folded {
+        (64, 128, MAX_FOLDED_CHUNK_BYTES)
+    } else {
+        (0, 0, super::gen0::MAX_CALL_BYTES)
+    };
+    let mut sizes = vec![header; buckets];
     let mut plan: BucketPlan = (0..buckets).map(|_| Vec::new()).collect();
-    for (id, path, rev, _) in records {
+    for (id, path, rev, doc_bytes) in records {
         let b = writer.bucket_of(&id) as usize;
+        sizes[b] += doc_bytes + path.len() as u64 + per_row;
+        if sizes[b] > limit || plan[b].len() >= super::gen0::MAX_CALL_ROWS {
+            return Err(ADOPTION_BUCKET_LIMIT);
+        }
         plan[b].push((id, path, rev));
     }
-    Some(plan)
+    Ok(plan)
 }
 
 impl Adopt {
@@ -373,8 +376,9 @@ impl<S: Store> Replica<S> {
         let objects = writer
             .resources(self.sealer.as_mut(), self.host.entropy.as_mut(), resources)
             .map_err(|e| format!("seal resources: {e:?}"))?;
-        let Some(plan) = plan_folder_buckets(&mut writer, records) else {
-            return Ok(Phase::Failed(ADOPTION_REF_LIMIT.into()));
+        let plan = match plan_folder_buckets(&mut writer, records) {
+            Ok(plan) => plan,
+            Err(reason) => return Ok(Phase::Failed(reason.into())),
         };
         let mut s = Sealing {
             writer: Some(writer),
@@ -526,7 +530,9 @@ impl<S: Store> Replica<S> {
                 self.cfg.device_id,
             ) {
                 Ok((objects, manifest)) => {
-                    if !manifest.ref_indices.is_empty() {
+                    if !manifest.ref_indices.is_empty()
+                        || manifest.base_refs.len() > mdbn_wire::log_service::MAX_REFS_PER_ITEM
+                    {
                         return Step::Fail(ADOPTION_REF_LIMIT.into());
                     }
                     self.adopt_put(s, objects);
@@ -579,6 +585,66 @@ mod layout_tests {
     use mdbn_wire::common::{B16, B32};
 
     #[test]
+    fn folded_bytes_and_natural_writer_limits_are_inclusive() {
+        let id = B16([1; 16]);
+        let rev = B32([0; 32]);
+        for extra in [-1i64, 0, 1] {
+            let mut writer = Gen0Writer::new(id, 9, false, false);
+            // Two admissible records in the same folded bucket, including both
+            // paths, two row allowances and the chunk header.
+            let other = (0u128..)
+                .map(|n| B16(n.to_be_bytes()))
+                .find(|other| {
+                    *other != id && writer.bucket_of(other) / 2 == writer.bucket_of(&id) / 2
+                })
+                .unwrap();
+            let bytes = MAX_FOLDED_CHUNK_BYTES - 64 - 2 * (128 + 4) - (1 << 20);
+            let records = vec![
+                (id, "a.md".into(), rev, 1 << 20),
+                (
+                    other,
+                    "b.md".into(),
+                    rev,
+                    bytes.checked_add_signed(extra).unwrap(),
+                ),
+            ];
+            assert_eq!(
+                plan_folder_buckets(&mut writer, records).is_ok(),
+                extra <= 0
+            );
+        }
+
+        for rows in [10_000, 10_001] {
+            let mut writer = Gen0Writer::new(id, 0, false, false);
+            let records = (0..rows)
+                .map(|i: u128| (B16(i.to_be_bytes()), format!("{i}.md"), rev, 1))
+                .collect();
+            assert_eq!(
+                plan_folder_buckets(&mut writer, records).is_ok(),
+                rows == 10_000
+            );
+        }
+
+        for extra in [0, 1] {
+            let mut writer = Gen0Writer::new(id, 0, false, false);
+            let records = (0..8u8)
+                .map(|i| {
+                    (
+                        B16([i; 16]),
+                        format!("{i}.md"),
+                        rev,
+                        (1 << 20) - 4 + if i == 0 { extra } else { 0 },
+                    )
+                })
+                .collect();
+            assert_eq!(
+                plan_folder_buckets(&mut writer, records).is_ok(),
+                extra == 0
+            );
+        }
+    }
+
+    #[test]
     fn direct_folder_layout_at_the_threshold_and_at_250k_notes() {
         let id = B16([1; 16]);
         let mut sealer = PlainSealer::for_device(id);
@@ -587,9 +653,11 @@ mod layout_tests {
         let mut entropy = TestEntropy::new(1);
         for (n, doc_bytes, extra, original_buckets, expected) in [
             (10_000, 3_048, 0, 64, 64),
-            (8_192, 32_768, 0, 512, 512),
-            (8_192, 32_768, 1, 1_024, 512),
-            (250_000, 3_120, 0, 2_048, 512),
+            (4_096, 32_768, 0, 256, 256),
+            (4_096, 32_768, 1, 512, 256),
+            (100_000, 3_120, 0, 1_024, 256),
+            (250_000, 1_500, 0, 1_024, 256),
+            (250_000, 3_120, 0, 2_048, 0),
         ] {
             let mut writer = Gen0Writer::new(id, bucket_bits(n * doc_bytes + extra), false, false);
             assert_eq!(writer.buckets(), original_buckets);
@@ -604,7 +672,12 @@ mod layout_tests {
                     )
                 })
                 .collect();
-            let plan = plan_folder_buckets(&mut writer, records).unwrap();
+            let planned = plan_folder_buckets(&mut writer, records);
+            if expected == 0 {
+                assert_eq!(planned.unwrap_err(), ADOPTION_BUCKET_LIMIT);
+                continue;
+            }
+            let plan = planned.unwrap();
             assert_eq!(plan.len(), expected);
             assert_eq!(plan.iter().map(Vec::len).sum::<usize>(), n as usize);
             assert!(
@@ -631,7 +704,7 @@ mod layout_tests {
                 .unwrap();
             assert!(manifest.ref_indices.is_empty());
             assert_eq!(manifest.base_refs.len(), 3 * expected + 7);
-            assert!(manifest.base_refs.len() < super::super::ref_index::REF_INDEX_THRESHOLD);
+            assert!(manifest.base_refs.len() <= mdbn_wire::log_service::MAX_REFS_PER_ITEM);
             let item = Item::from_bytes(&manifest.manifest.bytes).unwrap();
             let direct =
                 mdbn_wire::attachment_runtime_v1::ManifestPayload::from_bytes(&item.body.0)

@@ -55,6 +55,8 @@ pub enum Cause {
     ResourceIngestDeferred,
     /// The initial folder snapshot exceeds this writer's direct reference limit.
     AdoptionRefLimit,
+    /// One bucket exceeds the generation-zero writer's row or byte limit.
+    AdoptionBucketLimit,
 }
 
 /// Retained failure shown by control status even after the actor stops/reopens.
@@ -169,8 +171,11 @@ impl Failure {
             _ => None,
         };
         let (kind, stage, cause) = if let Some(mdbn_replica::AdoptStatus::Failed(reason)) = adopt {
-            let cause =
-                (reason == mdbn_replica::ADOPTION_REF_LIMIT).then_some(Cause::AdoptionRefLimit);
+            let cause = match reason.as_str() {
+                mdbn_replica::ADOPTION_REF_LIMIT => Some(Cause::AdoptionRefLimit),
+                mdbn_replica::ADOPTION_BUCKET_LIMIT => Some(Cause::AdoptionBucketLimit),
+                _ => None,
+            };
             (Kind::AdoptionFailed, Stage::GenerationZeroAdoption, cause)
         } else {
             let incident = terminal_incident(s)?;

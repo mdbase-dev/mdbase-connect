@@ -11,7 +11,7 @@ pub const MAX_BATCH_BYTES: u64 = 4 * MIB;
 /// Bytes per sealed item.
 pub const MAX_ITEM_BYTES: u64 = MIB;
 /// `refs` per item.
-pub const MAX_REFS_PER_ITEM: usize = 1024;
+pub use mdbn_wire::log_service::MAX_REFS_PER_ITEM;
 
 /// Items per read page.
 pub const MAX_READ_ITEMS: u64 = 1000;

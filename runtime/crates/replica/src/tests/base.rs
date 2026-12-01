@@ -274,12 +274,12 @@ fn a_generation_zero_base_installs_on_every_replica_with_legacy_ids() {
 /// The natural layout exceeds the direct cap. Combining these 1 MiB notes
 /// puts multiple notes in one bucket beyond the folded chunk budget.
 #[test]
-fn skewed_large_folder_reports_the_ref_limit_before_the_first_put() {
+fn skewed_large_folder_reports_the_bucket_limit_before_the_first_put() {
     struct Folder;
     impl crate::AdoptSource for Folder {
         fn records(&mut self) -> Result<crate::AdoptRecords, String> {
             Ok(crate::AdoptRecords {
-                records: (0..257u128)
+                records: (0..129u128)
                     .map(|n| (B16(n.to_be_bytes()), format!("{n}.md")))
                     .collect(),
                 ..Default::default()
@@ -296,7 +296,9 @@ fn skewed_large_folder_reports_the_ref_limit_before_the_first_put() {
     settle(&mut [&mut a]);
     assert_eq!(
         a.r.adopt_status(),
-        Some(crate::AdoptStatus::Failed(crate::ADOPTION_REF_LIMIT.into()))
+        Some(crate::AdoptStatus::Failed(
+            crate::ADOPTION_BUCKET_LIMIT.into()
+        ))
     );
     assert!(svc.objects(&COL).is_empty(), "no folder object uploaded");
 }

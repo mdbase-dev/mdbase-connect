@@ -1188,9 +1188,8 @@ fn owner_replica(h: &Hosted) -> Replica<MemStore> {
     .unwrap()
 }
 
-/// Exercises a real adoption and a fresh hosted join with the 512-bucket layout.
+/// Exercises a real adoption and a fresh hosted join with the 256-bucket layout.
 #[test]
-#[ignore = "scale qualification: generates and replays a 256 MiB folder"]
 fn hosted_reader_installs_a_large_direct_folder_base() {
     use crate::{AdoptRecords, AdoptSource, AdoptStatus};
     use mdbn_wire::envelope::Item;
@@ -1199,7 +1198,7 @@ fn hosted_reader_installs_a_large_direct_folder_base() {
     impl AdoptSource for Folder {
         fn records(&mut self) -> Result<AdoptRecords, String> {
             Ok(AdoptRecords {
-                records: (0..8193u128)
+                records: (0..4097u128)
                     .map(|n| (B16(n.to_be_bytes()), format!("{n}.md")))
                     .collect(),
                 ..Default::default()
@@ -1231,7 +1230,7 @@ fn hosted_reader_installs_a_large_direct_folder_base() {
         .map(|b| Item::from_bytes(&b).unwrap())
         .find(|item| item.kind == ItemKind::Base)
         .unwrap();
-    assert_eq!(base.refs.unwrap().len(), 1543);
+    assert_eq!(base.refs.unwrap().len(), 775);
     let mut reader = open(&svc, MemStore::new());
     for _ in 0..10 {
         reader.pump();
@@ -1240,7 +1239,7 @@ fn hosted_reader_installs_a_large_direct_folder_base() {
         }
     }
     assert_eq!(reader.r.head().seq, base.seq.unwrap());
-    assert_eq!(reader.r.store().record_count().unwrap(), 8193);
+    assert_eq!(reader.r.store().record_count().unwrap(), 4097);
     assert_eq!(
         crate::replica::state_digest(reader.r.store()).unwrap(),
         digest

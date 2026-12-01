@@ -620,6 +620,18 @@ impl FakeLogService {
             {
                 return Err(invalid("shape"));
             }
+            if item
+                .refs
+                .as_ref()
+                .is_some_and(|refs| refs.len() > mdbn_wire::log_service::MAX_REFS_PER_ITEM)
+            {
+                return Err(LogError::Service {
+                    code: LogErrorCode::TooLarge,
+                    reason: Some("refs".into()),
+                    retry_after_ms: None,
+                    missing: Vec::new(),
+                });
+            }
             decoded.push(item);
         }
         let mut st = self.state.borrow_mut();
