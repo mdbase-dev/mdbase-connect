@@ -20,6 +20,8 @@ import {
   authorizationSigningMessage,
   type ApplicationAuthorizationBinding,
 } from "@mdbase-dev/connect-protocol";
+import { FILE_ACTIONS } from "../application/file-access.js";
+import type { FileAction } from "../files.js";
 import { mobileGrantReturnUrl } from "../application/return-url.js";
 import { urlOrigin } from "../app-host/app-origin.js";
 import { selectAppEnvironment } from "../app-host/app-environment.js";
@@ -115,6 +117,8 @@ export interface MdbasePrivateCollection {
   readonly collectionId: string;
   readonly displayName: string;
   readonly operations: readonly string[];
+  /** Optional actions shown at approval of this exact Private grant. */
+  readonly fileActions?: readonly FileAction[];
   /** Display and UI gating only (e.g. owner actions); Connect checks every action. */
   readonly role: MdbaseCollectionRole | null;
   readonly availability: CollectionAvailability;
@@ -757,7 +761,13 @@ export class MdbaseAppGrants {
         const availability: CollectionAvailability = !held.has(id)
           ? { state: "unavailable", reason: "sync_required" } // no key in this browser
           : parsed ?? { state: "opening" }; // the grant is still being published to the collection
+        const grantId = raw.authorization_grant ?? raw.grant;
+        const record = local.find(g => g.collection === id);
+        const reviewed = raw.reviewed_file_actions;
+        const matches = record && options.bindings?.some(b => b.collection_id === id && b.grant_id === grantId
+          && b.application_origin === this.declaration.origin && b.client_noise_public_key === b64u(record.noisePublicKey));
         out.push(Object.freeze({
+          ...(matches && Array.isArray(reviewed) ? {fileActions:Object.freeze(FILE_ACTIONS.filter(action => reviewed.includes(action)))} : {}),
           collectionId: id,
           displayName: typeof raw.name === "string" ? raw.name : "Collection",
           operations: Object.freeze(Array.isArray(raw.operations) ? raw.operations.filter((x): x is string => typeof x === "string") : []),

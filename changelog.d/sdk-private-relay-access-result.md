@@ -1,4 +1,4 @@
 ## Fixed
 
 - ### Behaviour change
-  A file access request on an open Private relay collection resolves with `{status: "unavailable", reason: "private_relay"}`. Applications can explain that this collection does not support a separate file access request.
+  On an open Private relay collection, `requestAccess` reports `granted` for actions covered by the open grant and the approval. Earlier approvals did not display optional file actions. For those actions it returns `{status: "unavailable", reason: "private_relay"}`. Call `app.reauthorize()` from a user gesture to approve the collection again.
