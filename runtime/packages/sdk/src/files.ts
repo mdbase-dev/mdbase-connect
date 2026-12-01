@@ -10,7 +10,7 @@ import { hash as hashCodec, hashFromBytes, list, plainAnswer, uint, uuid as uuid
 import type { ChangesWatch, MdbaseClient, ReadOptions, Write, WriteOptions } from "./client.js";
 import { isMdbaseError, MdbaseError, mdbaseError } from "./errors.js";
 import { withMutation, type Session } from "./session.js";
-import { withRequestDeadline } from "./request-deadline.js";
+import { ownRequestDeadline, withRequestDeadline } from "./request-deadline.js";
 import { uuidv7 } from "./values.js";
 
 /** How long an upload or read waits for the replica's one attachment region (a
@@ -390,6 +390,7 @@ export class FilesApi {
     };
     const mutationId = o.mutationId ?? uuidv7();
     let commitSent = false;
+    const release = ownRequestDeadline(signal);
     progress();
     try {
       return await this.transfer(path, source, {...o, signal, mutationId}, progress, () => { commitSent = true; });
@@ -399,7 +400,7 @@ export class FilesApi {
           "File upload made no progress for two minutes", "upload_stalled"), "upload", {mutationId});
       }
       throw error;
-    } finally { active = false; clearTimeout(timer); }
+    } finally { active = false; clearTimeout(timer); release(); }
   }
 
   private async transfer(path: string, source: UploadSource, o: UploadOptions & {signal: AbortSignal; mutationId: Uuid},
