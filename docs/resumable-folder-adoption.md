@@ -8,7 +8,9 @@ The replica keeps its generation-zero writer, inventory and bucket position in m
 
 Disconnect retires the batch's calls, including those queued for transmission. After the new subscription catches up, the append loop checks write authority and the epoch as usual. It then submits each unresolved object under a fresh call ID using the original address and ciphertext. A stored object whose reply was lost is safe to put again. The next batch starts when all puts in the current one are acknowledged. This applies through the manifest upload.
 
-Renewal preserves the build attempt budget. An explicit put failure enters the existing bounded rebuild path. A change of sealing epoch or log endpoint also requires a new build. The existing source-revision checks, reconciliation of a competing base and recovery of an uncertain base append still apply. Ordinary edits resume after the signed base installs.
+Renewal preserves the build attempt budget. An offline send or a lost reply leaves the object outstanding, including when the host reports it just before retiring the session. An explicit service refusal enters the existing bounded rebuild path. A change of sealing epoch or log endpoint also requires a new build. The existing source-revision checks, reconciliation of a competing base and recovery of an uncertain base append still apply. Ordinary edits resume after the signed base installs.
+
+Acknowledged objects are unreferenced until the base lands. The log service can garbage-collect them after its 24-hour grace period. If an upload or an interruption lasts that long, the base append can encounter a missing reference and require a fresh build. Session renewal does not extend the grace period.
 
 ## Restart and upgrade
 

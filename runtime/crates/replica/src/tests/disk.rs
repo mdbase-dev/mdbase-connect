@@ -3695,9 +3695,9 @@ fn adopt_seals_the_folder_as_generation_zero_with_its_record_ids() {
 /// object. Only that unknown object should need a second put.
 #[test]
 fn adopt_resumes_after_a_log_session_renews_mid_upload() {
-    use crate::log::{LogClient, LogRequest, LogResponse};
+    use crate::log::{LogClient, LogError, LogRequest, LogResponse};
 
-    fn uploads(renew_at: &[usize]) -> usize {
+    fn uploads(renew_at: &[usize], reply_before_retirement: Option<LogError>) -> usize {
         let svc = FakeLogService::new();
         let mut a = node(&svc, 1);
         let path = "note.md";
@@ -3728,15 +3728,29 @@ fn adopt_resumes_after_a_log_session_renews_mid_upload() {
                     LogRequest::PutObject { address, .. } => Some(*address),
                     _ => None,
                 };
-                let reply = a.log.call(call.request);
+                let retiring = address.is_some() && renew_at.contains(&(count + 1));
+                let reply = if retiring && reply_before_retirement == Some(LogError::Offline) {
+                    Err(LogError::Offline) // The transport could not send this put.
+                } else {
+                    a.log.call(call.request)
+                };
                 if let Some(address) = address {
-                    let Ok(LogResponse::PutObject { existed }) = reply else {
-                        panic!("object upload failed");
-                    };
-                    assert_eq!(existed, lost.remove(&address), "unexpected repeat put");
+                    if let Ok(LogResponse::PutObject { existed }) = &reply {
+                        assert_eq!(*existed, lost.remove(&address), "unexpected repeat put");
+                        if retiring {
+                            lost.insert(address);
+                        }
+                    } else {
+                        assert_eq!(reply, Err(LogError::Offline));
+                    }
                     count += 1;
-                    if renew_at.contains(&count) {
-                        lost.insert(address);
+                    if retiring {
+                        if let Some(error) = &reply_before_retirement {
+                            // The call scope is still live when the host reports the
+                            // transport outcome, just before retiring the generation.
+                            a.r.on_authenticated_log_reply(scope, |_, _| Err(error.clone()))
+                                .unwrap();
+                        }
                         assert!(a.r.retire_authenticated_log(&session));
                         session = a.r.bind_authenticated_log(endpoint, COL).unwrap();
                         renewals += 1;
@@ -3760,12 +3774,14 @@ fn adopt_resumes_after_a_log_session_renews_mid_upload() {
         count
     }
 
-    let uninterrupted = uploads(&[]);
+    let uninterrupted = uploads(&[], None);
     assert_eq!(uninterrupted, 10);
-    assert_eq!(uploads(&[3]), 11);
-    assert_eq!(uploads(&[uninterrupted]), uninterrupted + 1); // lost manifest reply
+    assert_eq!(uploads(&[3], None), 11);
+    assert_eq!(uploads(&[3], Some(LogError::NoResponse)), 11);
+    assert_eq!(uploads(&[3], Some(LogError::Offline)), 11);
+    assert_eq!(uploads(&[uninterrupted], None), uninterrupted + 1); // lost manifest reply
     let repeated = (3..=11).collect::<Vec<_>>();
-    assert_eq!(uploads(&repeated), uninterrupted + repeated.len());
+    assert_eq!(uploads(&repeated, None), uninterrupted + repeated.len());
 }
 
 /// The takeover's record-ID map names a file's ID at its

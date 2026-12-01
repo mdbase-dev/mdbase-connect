@@ -37,7 +37,7 @@ use super::append::Inflight;
 use super::gen0::{
     DigestCounts, Gen0Manifest, Gen0Object, Gen0Record, Gen0Writer, StateDigestStream, bucket_bits,
 };
-use crate::log::{CallId, EndpointId, LogReply, LogRequest, LogResponse};
+use crate::log::{CallId, EndpointId, LogError, LogReply, LogRequest, LogResponse};
 use crate::store::Store;
 
 /// Builds that may fail (a source changing under the build, a lost upload or
@@ -380,11 +380,25 @@ impl<S: Store> Replica<S> {
     pub(super) fn retire_adopt_calls(&mut self) {
         self.calls
             .retain(|c| self.inflight.get(&c.id) != Some(&Inflight::AdoptPut));
-        self.inflight.retain(|_, kind| *kind != Inflight::AdoptPut);
+        let retired: Vec<_> = self
+            .inflight
+            .extract_if(.., |_, kind| *kind == Inflight::AdoptPut)
+            .map(|(id, _)| id)
+            .collect();
+        for id in retired {
+            self.forget_log_reply_scope(id);
+        }
     }
 
     /// A gen-0 object upload's reply.
     pub(crate) fn on_adopt_put(&mut self, id: CallId, reply: &LogReply) {
+        // Dispatch has retired this call ID. Keep the sealed object for its
+        // next put when the transport cannot confirm the outcome.
+        let failed = match reply {
+            Ok(LogResponse::PutObject { .. }) => false,
+            Err(LogError::Service { .. }) => true,
+            Err(LogError::NoResponse | LogError::Offline) | Ok(_) => return,
+        };
         if let Some(Adopt {
             phase: Phase::Sealing(s),
             ..
@@ -392,7 +406,7 @@ impl<S: Store> Replica<S> {
             && let Some(i) = s.outstanding.iter().position(|(call, _)| *call == id)
         {
             s.outstanding.swap_remove(i);
-            s.failed |= !matches!(reply, Ok(LogResponse::PutObject { .. }));
+            s.failed |= failed;
         }
     }
 
