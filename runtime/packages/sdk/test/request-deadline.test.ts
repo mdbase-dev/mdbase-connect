@@ -57,6 +57,23 @@ describe("SDK request deadlines", () => {
     } finally { client.close(); }
   });
 
+  it("uses the transfer watchdog through an unanswered managed open", async () => {
+    const { connector, sent } = dropReply("open_upload");
+    const client = await connect({ app, connector });
+    try {
+      vi.useFakeTimers();
+      const mutationId = uuidv7();
+      const rejected = vi.fn();
+      void client.files.upload("slow.bin", Uint8Array.of(1), { mutationId }).catch(rejected);
+      await vi.advanceTimersByTimeAsync(119_999);
+      expect(sent).toContain("open_upload");
+      expect(rejected).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(rejected).toHaveBeenCalledWith(expect.objectContaining({ code: "unavailable", reason: "upload_stalled", mutationId }));
+      expect(sent).not.toContain("commit_upload");
+    } finally { client.close(); }
+  });
+
   it("honors a longer receipt budget and retains the original mutation", async () => {
     const { connector } = dropReply("await");
     const client = await connect({ app, connector });
