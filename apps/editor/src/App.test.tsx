@@ -7,6 +7,8 @@ import { MdbaseError } from "@mdbase-dev/sdk";
 import { connectProblem } from "./connect-types";
 import { App } from "./App";
 import { DemoCollectionGateway } from "./demo-gateway";
+import { NativeEditorGateway } from "./native-gateway";
+import { closeNativeFixtures, readyFixture } from "./test/native-fixture";
 import type {
   CollectionGateway,
   CollectionSessionSnapshot,
@@ -244,6 +246,77 @@ describe("mdbase editor", () => {
     const files = await gateway.listFiles();
     expect(files.some((file) => file.path === "Notes/Attachments/cover.png" && file.mediaType === "image/png")).toBe(true);
     expect(await screen.findByRole("option", { name: /^cover\.png/ })).toBeInTheDocument();
+  });
+
+  it.each([
+    { entry: "picker", stalls: false }, { entry: "drop", stalls: false },
+    { entry: "picker", stalls: true }, { entry: "drop", stalls: true }
+  ])("reports the $entry upload outcome against the native gateway (stalls: $stalls)", async ({ entry, stalls }) => {
+    const { mdbase, connection, client } = await readyFixture({}, (replica) => {
+      replica.seed({ path: "Notes/plan.md", frontmatter: { title: "Plan" }, body: "Plan" });
+    });
+    const gateway = new NativeEditorGateway(mdbase, connection);
+    const deadline = new AbortController();
+    const commit = vi.fn();
+    const cleanup = vi.fn();
+    let releaseCleanup: (() => Promise<void>) | undefined;
+    try {
+      const user = userEvent.setup();
+      render(<App gateway={gateway} />);
+      await screen.findByRole("textbox", { name: "Note body" });
+      if (stalls) {
+        const upload = gateway.uploadFile.bind(gateway);
+        vi.spyOn(gateway, "uploadFile").mockImplementationOnce((path, source, options) =>
+          upload(path, source, { ...options, signal: deadline.signal }));
+        // A connected hosted transport can leave the commit unanswered. The SDK
+        // then awaits abort_upload without the caller's deadline before it rejects.
+        const session = client.currentSession();
+        const request = session.request.bind(session);
+        vi.spyOn(session, "request").mockImplementation((method, params, options) => {
+          if (method === "commit_upload") {
+            commit();
+            return new Promise((_, reject) => options!.signal!.addEventListener("abort", () => {
+              reject(new MdbaseError({ code: "cancelled", recovery: "none", message: "Request cancelled" }));
+            }, { once: true }));
+          }
+          if (method === "abort_upload") {
+            cleanup();
+            return new Promise(resolve => {
+              releaseCleanup = async () => { resolve(await request(method, params, options)); };
+            });
+          }
+          return request(method, params, options);
+        });
+      }
+      const source = new File(["@misc{plan}"], "refs.bib");
+      if (entry === "picker") {
+        const click = vi.spyOn(HTMLInputElement.prototype, "click");
+        await user.click(screen.getByRole("button", { name: "New menu" }));
+        await user.click(screen.getByRole("menuitem", { name: "Upload files…" }));
+        const picker = click.mock.instances.find((input): input is HTMLInputElement => input instanceof HTMLInputElement && input.type === "file");
+        expect(picker).toBeDefined();
+        await user.upload(picker!, source);
+      } else {
+        const list = screen.getByRole("listbox", { name: "Collection notes and files" });
+        fireEvent.drop(list, { dataTransfer: { types: ["Files"], files: [source] } });
+      }
+      if (stalls) {
+        await waitFor(() => expect(commit).toHaveBeenCalledTimes(1));
+        await act(async () => { deadline.abort(new DOMException("Upload took too long", "TimeoutError")); });
+        await waitFor(() => expect(cleanup).toHaveBeenCalledTimes(1));
+        expect(await screen.findByText("Couldn’t confirm whether refs.bib was uploaded. Check the collection’s files before uploading again.", {}, { timeout: 800 })).toBeVisible();
+        expect(screen.queryByRole("progressbar", { name: "Attachment progress for refs.bib" })).not.toBeInTheDocument();
+        expect(await gateway.listFiles()).toEqual([]);
+        return;
+      }
+      expect(await screen.findByText("Uploaded “refs.bib”.")).toBeVisible();
+      expect(await screen.findByRole("option", { name: /^refs\.bib/ })).toBeVisible();
+      expect(await gateway.listFiles()).toEqual([expect.objectContaining({ path: "Attachments/refs.bib", size: source.size })]);
+    } finally {
+      await releaseCleanup?.();
+      gateway.dispose();
+      closeNativeFixtures();
+    }
   });
 
   it("inserts an attachment link only into the note it was uploaded for", async () => {

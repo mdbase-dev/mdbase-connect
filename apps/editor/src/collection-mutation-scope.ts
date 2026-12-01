@@ -29,6 +29,10 @@ export class CollectionMutationScope {
   isCurrent = (token: CollectionScopeToken): boolean =>
     !this.frozen && this.owns(token);
 
+  owns(token: CollectionScopeToken): boolean {
+    return token.epoch === this.epoch && token.collectionId === this.owner;
+  }
+
   subscribe(listener: () => void): () => void {
     this.listeners.add(listener);
     return () => { this.listeners.delete(listener); };
@@ -81,10 +85,6 @@ export class CollectionMutationScope {
       }
     }
     if (failed) throw failure;
-  }
-
-  private owns(token: CollectionScopeToken): boolean {
-    return token.epoch === this.epoch && token.collectionId === this.owner;
   }
 
   private publish(): void { for (const listener of this.listeners) listener(); }

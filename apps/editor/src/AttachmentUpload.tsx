@@ -1,5 +1,6 @@
 import { t, plural } from "@lingui/core/macro";
 import { useLingui } from "@lingui/react";
+import { isMdbaseError } from "@mdbase-dev/sdk";
 import { useRef, useState } from "react";
 import { MdbaseConnectError, type MdbaseFileProgress } from "./connect-types";
 import { trackMdbaseMarkProgress } from "@mdbase-dev/ui/mark-activity";
@@ -8,7 +9,7 @@ import { FilePlusIcon as FilePlus } from "./icons";
 import type { FileInventoryController } from "./file-inventory-controller";
 import type { CollectionFile, CollectionGateway } from "./model";
 import type { NoteSession } from "./note-session";
-import { StaleCollectionOperationError, type CollectionMutationScope } from "./collection-mutation-scope";
+import { FrozenCollectionError, StaleCollectionOperationError, type CollectionMutationScope } from "./collection-mutation-scope";
 
 export type AttachmentUploader = (file: File) => Promise<string>;
 
@@ -41,7 +42,7 @@ export function attachmentUploadFailure(name: string, error: unknown): Attachmen
     return permanent(t`You don’t have permission to upload ${name}.`);
   }
   // An uncertain mutation outcome must be resolved, not uploaded again.
-  if (sdk?.outcomeUnknown) return permanent(t`Couldn’t confirm whether ${name} was uploaded. Check the collection’s files before uploading again.`);
+  if (sdk?.outcomeUnknown || isMdbaseError(error, "outcome_unknown")) return permanent(t`Couldn’t confirm whether ${name} was uploaded. Check the collection’s files before uploading again.`);
   const timedOut = sdk?.code === "timeout" || failure?.name === "TimeoutError"
     || /timed? out|timeout/iu.test(diagnostic);
   const network = /failed to fetch|network(?:error| request| connection| error)|connection (?:lost|reset)/iu.test(diagnostic);
@@ -101,15 +102,35 @@ export function useAttachmentUpload(input: {
     return input.scope.register(token, performAttach(files, token));
   }
 
-  function uploadFiles(files: readonly File[], folder?: string): Promise<void> {
-    if (input.scope.isFrozen || files.length === 0) return Promise.resolve();
+  async function uploadFiles(files: readonly File[], folder?: string): Promise<void> {
+    if (files.length === 0) return;
+    if (input.scope.isFrozen) {
+      input.setNotice(new FrozenCollectionError().message);
+      return;
+    }
     const token = input.scope.token();
-    return input.scope.register(token, performDirectUpload(files, folder, token));
+    try {
+      await input.scope.register(token, performDirectUpload(files, folder, token));
+    } catch (error) {
+      input.setNotice(error instanceof StaleCollectionOperationError ? error.message : attachmentUploadFailure(files[0]!.name, error).message);
+    }
   }
 
   function pickFiles() {
-    if (input.scope.isFrozen || upload) return;
-    directUploadInput.current?.click();
+    const picker = directUploadInput.current;
+    if (input.scope.isFrozen || picker?.disabled) {
+      input.setNotice(new FrozenCollectionError().message);
+      return;
+    }
+    if (upload) {
+      input.setNotice(t`Uploading files…`, "info");
+      return;
+    }
+    if (!picker) {
+      input.setNotice(t`Couldn’t open the file picker.`);
+      return;
+    }
+    picker.click();
   }
 
   async function performAttach(files: readonly File[], token: ReturnType<CollectionMutationScope["token"]>) {
@@ -141,7 +162,7 @@ export function useAttachmentUpload(input: {
     const markProgress = trackMdbaseMarkProgress();
     try {
       for (const [index, source] of files.entries()) {
-        if (!input.scope.isCurrent(token)) return;
+        if (!input.scope.isCurrent(token)) break;
         setUpload({ name: source.name, mode: "collection" });
         try {
           const uploaded = await uploadToFolder(source, targetFolder, token, occupiedPaths, {
@@ -151,16 +172,19 @@ export function useAttachmentUpload(input: {
               if (progress.totalBytes > 0) reportProgressFraction(markProgress.update, index, files.length, progress);
             }
           });
-          if (!input.scope.isCurrent(token)) return;
+          if (!input.scope.isCurrent(token)) break;
           uploadedFiles.push(uploaded);
           markProgress.update((index + 1) / files.length);
         } catch (error) {
-          if (!input.scope.isCurrent(token)) return;
+          if (!input.scope.isCurrent(token)) break;
           failures.push(attachmentUploadFailure(source.name, error).message);
           markProgress.update((index + 1) / files.length);
         }
       }
-      setUpload(undefined);
+      // A transition can freeze input while draining the accepted upload. Keep
+      // its notice and progress tied to the collection that still owns it.
+      if (!input.scope.owns(token)) return;
+      if (input.scope.isFrozen) failures.push(new StaleCollectionOperationError().message);
       const failed = failures.join(" ");
       if (uploadedFiles.length === 0) {
         input.setNotice(failed);
@@ -176,6 +200,7 @@ export function useAttachmentUpload(input: {
         ? t`Uploaded “${files[0]!.name}”.`
         : plural(uploadedFiles.length, { one: "Uploaded # file.", other: "Uploaded # files." }), "success");
     } finally {
+      if (input.scope.owns(token)) setUpload(undefined);
       markProgress.cancel();
     }
   }
