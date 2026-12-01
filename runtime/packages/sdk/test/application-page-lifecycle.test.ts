@@ -112,7 +112,7 @@ describe("application entry across the back/forward cache",()=>{
     }finally{vi.useRealTimers();}
   });
 
-  it.each(["deadline","abort"] as const)("closes the reserved consent window on %s during a silent receipt read",async stop=>{
+  it.each(["deadline","abort","close"] as const)("closes the reserved consent window on %s during a silent receipt read",async stop=>{
     const collection="11111111-1111-4111-8111-111111111111",receipt="22222222-2222-4222-8222-222222222222";
     const entry=new MdbaseEntry({...declaration,manifest:{...declaration.manifest,requirements:{...declaration.manifest.requirements,
       capabilities:{contract_version:2,required:["collection.read","records.edit"]},files:{required:["list","read"],optional:["add"],scope:{kind:"collection"}}}}});
@@ -140,7 +140,17 @@ describe("application entry across the back/forward cache",()=>{
       await vi.waitFor(()=>expect(actions(worker)).toContain("pollFileAccess"));
       if(stop==="abort"){
         caller.abort();
-        await expect(access).resolves.toMatchObject({status:"cancelled"});
+        await expect(access).resolves.toEqual({status:"cancelled",reason:"aborted"});
+      }else if(stop==="close"){
+        const closing=app.close();
+        await expect(access).resolves.toEqual({status:"outcome_unknown",requestId:receipt});
+        expect(popup.close).toHaveBeenCalledOnce();
+        vi.useRealTimers();
+        worker.reply(3,native);
+        await vi.waitFor(()=>expect(actions(worker)).toContain("close"));
+        worker.reply(worker.requests.at(-1)![2] as number,{...unselected,status:"closed"});
+        await closing;
+        return;
       }else{
         const expired=expect(access).rejects.toMatchObject({code:"outcome_unknown",reason:"request_deadline"});
         await vi.advanceTimersByTimeAsync(DEADLINE_MS.consent);
