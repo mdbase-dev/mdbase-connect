@@ -1,3 +1,6 @@
+import { i18n } from "@lingui/core";
+import { createEditorLocaleRuntime } from "./i18n/runtime";
+import { gatewayError } from "./gateway";
 import { describe, expect, it, vi } from "vitest";
 import { MdbaseError } from "@mdbase-dev/sdk";
 import type { MdbaseRecordChange } from "./record-session";
@@ -84,6 +87,20 @@ describe("note sessions", () => {
     expect(note.record.snapshot.remote).toEqual(continued ? result : null);
     expect(update).toHaveBeenCalledOnce();
     note.record.dispose();
+  });
+
+  it("shows native connection failures and deleted-note problems in French", async () => {
+    const runtime = createEditorLocaleRuntime({ i18n, preferences: ["en"], storage: undefined });
+    await runtime.selectLocale("fr");
+    try {
+      const native = new MdbaseError({ code: "unavailable", recovery: "retry", message: "Transport unavailable" });
+      expect(gatewayError(native)).toBe("La collection est injoignable.");
+      const { session: note } = session(document("disparu.md"));
+      note.record.markDeleted();
+      const result = await note.record.flush();
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.problem.message).toMatch(/n.existe plus/);
+    } finally { await runtime.selectLocale("en"); }
   });
 
   it("moves one session identity between paths", () => {

@@ -1,3 +1,4 @@
+import { t } from "@lingui/core/macro";
 import {
   connectFailure,
   connectProblem,
@@ -309,7 +310,7 @@ export class MdbaseRecordSession<R> {
     if (!recover) {
       return connectFailure(connectProblem(
         "pending_mutation_unresolved",
-        "Exact recovery of the interrupted write is unavailable. No new write was attempted."
+        t`Exact recovery of the interrupted write is unavailable. No new write was attempted.`
       ));
     }
     this.busy = true;
@@ -468,12 +469,12 @@ export class MdbaseRecordSession<R> {
 function conflictProblem(): ConnectProblem<"concurrent_modification"> {
   return connectProblem(
     "concurrent_modification",
-    "This record changed elsewhere. Local changes are kept until the conflict is resolved."
+    t`This record changed elsewhere. Local changes are kept until the conflict is resolved.`
   );
 }
 
 function deletedProblem(): ConnectProblem<"file_not_found"> {
-  return connectProblem("file_not_found", "This record no longer exists. Local changes are kept.");
+  return connectProblem("file_not_found", t`This record no longer exists. Local changes are kept.`);
 }
 
 function outcomeUnknownRequestId(problem: ConnectProblem): string | undefined {

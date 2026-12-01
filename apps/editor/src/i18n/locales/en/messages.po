@@ -1398,6 +1398,10 @@ msgstr "check notes"
 msgid "Check the server address with the person who gave you the code. Pairing lets this editor read and edit notes while connected."
 msgstr "Check the server address with the person who gave you the code. Pairing lets this editor read and edit notes while connected."
 
+#: src/gateway.ts
+msgid "Check whether this change went through before trying again."
+msgstr "Check whether this change went through before trying again."
+
 #: src/next-editor-records.ts
 msgid "Check your unconfirmed change before making another one. Nothing new was saved."
 msgstr "Check your unconfirmed change before making another one. Nothing new was saved."
@@ -2559,6 +2563,10 @@ msgstr "Entry {0} value"
 #: src/PropertiesPanel.tsx
 msgid "Exact Markdown source, including YAML frontmatter and body."
 msgstr "Exact Markdown source, including YAML frontmatter and body."
+
+#: src/record-session.ts
+msgid "Exact recovery of the interrupted write is unavailable. No new write was attempted."
+msgstr "Exact recovery of the interrupted write is unavailable. No new write was attempted."
 
 #: src/TypeBrowser.tsx
 msgid "Existing note contents and fields stay unchanged."
@@ -5392,6 +5400,10 @@ msgctxt "settings view"
 msgid "Soften punctuation away from the active line and make tasks checkable."
 msgstr "Soften punctuation away from the active line and make tasks checkable."
 
+#: src/gateway.ts
+msgid "Some information is invalid. Check it and try again."
+msgstr "Some information is invalid. Check it and try again."
+
 #: src/NoteListViewOptions.tsx
 msgid "Sort"
 msgstr "Sort"
@@ -5697,9 +5709,17 @@ msgstr "The collection files could not be read."
 msgid "The collection has older unmanaged files at the pack’s managed paths."
 msgstr "The collection has older unmanaged files at the pack’s managed paths."
 
+#: src/gateway.ts
+msgid "The collection is out of storage space."
+msgstr "The collection is out of storage space."
+
 #: src/native-gateway.ts
 msgid "The collection listed a file twice."
 msgstr "The collection listed a file twice."
+
+#: src/gateway.ts
+msgid "The collection needs repair."
+msgstr "The collection needs repair."
 
 #: src/native-gateway.ts
 msgid "The collection repeated a file page."
@@ -5922,6 +5942,14 @@ msgstr "The note’s text could not be copied. Select it in the editor instead."
 msgid "The note’s text is replaced with this version from {when}. The text it has now stays in history, so you can restore it later."
 msgstr "The note’s text is replaced with this version from {when}. The text it has now stays in history, so you can restore it later."
 
+#: src/gateway.ts
+msgid "The operation could not be completed."
+msgstr "The operation could not be completed."
+
+#: src/gateway.ts
+msgid "The operation was cancelled."
+msgstr "The operation was cancelled."
+
 #: src/next-editor-records.ts
 msgid "The original complete note source is unavailable."
 msgstr "The original complete note source is unavailable."
@@ -6114,6 +6142,7 @@ msgid "These properties must be persisted before this record is valid."
 msgstr "These properties must be persisted before this record is valid."
 
 #: src/App.tsx
+#: src/gateway.ts
 #: src/use-note-actions.ts
 msgid "This application does not have permission to make that change."
 msgstr "This application does not have permission to make that change."
@@ -6209,6 +6238,10 @@ msgstr "This Editor build cannot open collections here"
 msgid "This editor session has been closed."
 msgstr "This editor session has been closed."
 
+#: src/App.tsx
+msgid "This editor session has been closed. Reload the editor to start a new session."
+msgstr "This editor session has been closed. Reload the editor to start a new session."
+
 #: src/TypeBrowser.tsx
 msgid "This exact contract is not available in the collection. Restore it or remove the implementation before saving."
 msgstr "This exact contract is not available in the collection. Restore it or remove the implementation before saving."
@@ -6241,6 +6274,18 @@ msgstr "This folder contains attachments. Moving them cannot yet preserve embedd
 #: src/NoteHistoryPanel.tsx
 msgid "This is the earliest version mdbase has for this note."
 msgstr "This is the earliest version mdbase has for this note."
+
+#: src/gateway.ts
+msgid "This item changed elsewhere. Review the latest version before trying again."
+msgstr "This item changed elsewhere. Review the latest version before trying again."
+
+#: src/gateway.ts
+msgid "This item exceeds the size limit."
+msgstr "This item exceeds the size limit."
+
+#: src/gateway.ts
+msgid "This item no longer exists."
+msgstr "This item no longer exists."
 
 #: src/App.tsx
 msgid "This note already moved elsewhere."
@@ -6300,6 +6345,10 @@ msgstr "This pack conflicts with collection definitions."
 msgid "This property is not declared by the note’s type."
 msgstr "This property is not declared by the note’s type."
 
+#: src/record-session.ts
+msgid "This record changed elsewhere. Local changes are kept until the conflict is resolved."
+msgstr "This record changed elsewhere. Local changes are kept until the conflict is resolved."
+
 #: src/YourPersonPanel.tsx
 msgid "This record is already a person record. Reload these settings."
 msgstr "This record is already a person record. Reload these settings."
@@ -6307,6 +6356,10 @@ msgstr "This record is already a person record. Reload these settings."
 #: src/YourPersonPanel.tsx
 msgid "This record is already linked to another account. Linking it to yours means you will both see its assignments as your own. Only continue if this record really represents you."
 msgstr "This record is already linked to another account. Linking it to yours means you will both see its assignments as your own. Only continue if this record really represents you."
+
+#: src/record-session.ts
+msgid "This record no longer exists. Local changes are kept."
+msgstr "This record no longer exists. Local changes are kept."
 
 #. placeholder {0}: formatList(conversionImpact)
 #. placeholder {0}: formatList(impact)
@@ -6624,6 +6677,10 @@ msgstr "Update access to {0} in this collection."
 msgid "Update definitions and continue"
 msgstr "Update definitions and continue"
 
+#: src/gateway.ts
+msgid "Update mdbase before trying again."
+msgstr "Update mdbase before trying again."
+
 #: src/YourPersonPanel.tsx
 msgid "Update the Person type?"
 msgstr "Update the Person type?"
@@ -6773,6 +6830,10 @@ msgstr "View settings"
 msgctxt "settings view"
 msgid "Vim key bindings"
 msgstr "Vim key bindings"
+
+#: src/gateway.ts
+msgid "Wait a moment before trying again."
+msgstr "Wait a moment before trying again."
 
 #: src/App.tsx
 msgid "Wait for the complete note and attachment index before changing a folder."

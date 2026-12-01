@@ -34,6 +34,10 @@ request generations, snapshot tokens, mutation queues, or authoritative note
 documents. Infrastructure implements `CollectionGateway`; it does not reach
 into React.
 
+Editor formats SDK error codes in the active locale and preserves field
+diagnostics. Errors created within Editor carry their translated operation-specific
+message through the same gateway boundary.
+
 ## Collection index
 
 `CollectionIndexController` is the single authority for the visible collection

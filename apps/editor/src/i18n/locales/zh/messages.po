@@ -1398,6 +1398,10 @@ msgstr "检查笔记"
 msgid "Check the server address with the person who gave you the code. Pairing lets this editor read and edit notes while connected."
 msgstr "请与提供配对码的人核对服务器地址。配对后，此编辑器可以在连接期间读取和编辑笔记。"
 
+#: src/gateway.ts
+msgid "Check whether this change went through before trying again."
+msgstr "请先检查此更改是否已生效，再重试。"
+
 #: src/next-editor-records.ts
 msgid "Check your unconfirmed change before making another one. Nothing new was saved."
 msgstr "请先检查你未确认的更改，再进行下一次更改。未保存任何新内容。"
@@ -2559,6 +2563,10 @@ msgstr "条目 {0} 的值"
 #: src/PropertiesPanel.tsx
 msgid "Exact Markdown source, including YAML frontmatter and body."
 msgstr "完整的 Markdown 源码，包含 YAML 前置元数据和正文。"
+
+#: src/record-session.ts
+msgid "Exact recovery of the interrupted write is unavailable. No new write was attempted."
+msgstr "无法恢复原先中断的写入操作。未尝试新的写入。"
 
 #: src/TypeBrowser.tsx
 msgid "Existing note contents and fields stay unchanged."
@@ -5392,6 +5400,10 @@ msgctxt "settings view"
 msgid "Soften punctuation away from the active line and make tasks checkable."
 msgstr "淡化非当前行的标点，并让任务可以勾选。"
 
+#: src/gateway.ts
+msgid "Some information is invalid. Check it and try again."
+msgstr "部分信息无效。请检查后重试。"
+
 #: src/NoteListViewOptions.tsx
 msgid "Sort"
 msgstr "排序"
@@ -5697,9 +5709,17 @@ msgstr "无法读取集合文件。"
 msgid "The collection has older unmanaged files at the pack’s managed paths."
 msgstr "数据包的受管理路径中存在较早的非受管理集合文件。"
 
+#: src/gateway.ts
+msgid "The collection is out of storage space."
+msgstr "集合的存储空间已用完。"
+
 #: src/native-gateway.ts
 msgid "The collection listed a file twice."
 msgstr "集合重复列出了同一文件。"
+
+#: src/gateway.ts
+msgid "The collection needs repair."
+msgstr "集合需要修复。"
 
 #: src/native-gateway.ts
 msgid "The collection repeated a file page."
@@ -5922,6 +5942,14 @@ msgstr "无法复制笔记文本。请改为在编辑器中选中它。"
 msgid "The note’s text is replaced with this version from {when}. The text it has now stays in history, so you can restore it later."
 msgstr "笔记的文本将替换为 {when} 的此版本。当前文本会保留在历史中，之后可以恢复。"
 
+#: src/gateway.ts
+msgid "The operation could not be completed."
+msgstr "无法完成操作。"
+
+#: src/gateway.ts
+msgid "The operation was cancelled."
+msgstr "操作已取消。"
+
 #: src/next-editor-records.ts
 msgid "The original complete note source is unavailable."
 msgstr "原始的完整笔记源码不可用。"
@@ -6114,6 +6142,7 @@ msgid "These properties must be persisted before this record is valid."
 msgstr "这些属性必须写入存储后，此记录才有效。"
 
 #: src/App.tsx
+#: src/gateway.ts
 #: src/use-note-actions.ts
 msgid "This application does not have permission to make that change."
 msgstr "此应用无权进行此更改。"
@@ -6209,6 +6238,10 @@ msgstr "此编辑器版本无法在此打开集合"
 msgid "This editor session has been closed."
 msgstr "此编辑器会话已关闭。"
 
+#: src/App.tsx
+msgid "This editor session has been closed. Reload the editor to start a new session."
+msgstr "此编辑器会话已关闭。请重新加载编辑器以开始新会话。"
+
 #: src/TypeBrowser.tsx
 msgid "This exact contract is not available in the collection. Restore it or remove the implementation before saving."
 msgstr "此集合中没有这一确切的契约。请在保存前恢复该契约或移除其实现。"
@@ -6241,6 +6274,18 @@ msgstr "此文件夹包含附件。移动附件时尚无法保留嵌入的文件
 #: src/NoteHistoryPanel.tsx
 msgid "This is the earliest version mdbase has for this note."
 msgstr "这是 mdbase 中此笔记最早的版本。"
+
+#: src/gateway.ts
+msgid "This item changed elsewhere. Review the latest version before trying again."
+msgstr "此项已在别处更改。请查看最新版本后再重试。"
+
+#: src/gateway.ts
+msgid "This item exceeds the size limit."
+msgstr "此项超出大小限制。"
+
+#: src/gateway.ts
+msgid "This item no longer exists."
+msgstr "此项已不存在。"
 
 #: src/App.tsx
 msgid "This note already moved elsewhere."
@@ -6300,6 +6345,10 @@ msgstr "此包与集合定义冲突。"
 msgid "This property is not declared by the note’s type."
 msgstr "笔记的类型未声明此属性。"
 
+#: src/record-session.ts
+msgid "This record changed elsewhere. Local changes are kept until the conflict is resolved."
+msgstr "此记录已在别处更改。本地更改将保留至冲突解决。"
+
 #: src/YourPersonPanel.tsx
 msgid "This record is already a person record. Reload these settings."
 msgstr "此记录已是人员记录。请重新加载这些设置。"
@@ -6307,6 +6356,10 @@ msgstr "此记录已是人员记录。请重新加载这些设置。"
 #: src/YourPersonPanel.tsx
 msgid "This record is already linked to another account. Linking it to yours means you will both see its assignments as your own. Only continue if this record really represents you."
 msgstr "此记录已关联到其他账户。将其关联到你的账户后，你们都会将分配给此记录的事项视为分配给自己。请仅在此记录确实代表你时继续。"
+
+#: src/record-session.ts
+msgid "This record no longer exists. Local changes are kept."
+msgstr "此记录已不存在。本地更改已保留。"
 
 #. placeholder {0}: formatList(conversionImpact)
 #. placeholder {0}: formatList(impact)
@@ -6624,6 +6677,10 @@ msgstr "更新在此集合中{0}的权限。"
 msgid "Update definitions and continue"
 msgstr "更新定义并继续"
 
+#: src/gateway.ts
+msgid "Update mdbase before trying again."
+msgstr "请先更新 mdbase，再重试。"
+
 #: src/YourPersonPanel.tsx
 msgid "Update the Person type?"
 msgstr "要更新 Person 类型吗？"
@@ -6773,6 +6830,10 @@ msgstr "查看设置"
 msgctxt "settings view"
 msgid "Vim key bindings"
 msgstr "Vim 按键绑定"
+
+#: src/gateway.ts
+msgid "Wait a moment before trying again."
+msgstr "请稍候再重试。"
 
 #: src/App.tsx
 msgid "Wait for the complete note and attachment index before changing a folder."
