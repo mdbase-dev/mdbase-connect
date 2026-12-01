@@ -87,8 +87,9 @@ publication.
 draft, uploads the files, then publishes it. The subsequent website job
 dispatches a notification.
 
-Historical `sdk-v*` releases retain their staging and LAB archives and Sigstore
-bundles for consumers pinned to those versions. The [continuous npm publisher](continuous-sdk-release.md)
+Each stable SDK version retains its signed staging and LAB release assets until the
+last archive consumer migrates. Both tarballs and their bundles are available
+at the `sdk-v*` release before the first npm stable publish. The [continuous npm publisher](continuous-sdk-release.md)
 uses a protected candidate tag, six npm provenance attestations and an attested
 payload receipt for each new release set.
 

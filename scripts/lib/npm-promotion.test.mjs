@@ -98,6 +98,6 @@ test("stamping the qualified UI pack pins every internal dependency and preserve
   assert.equal(packed.devDependencies["@mdbase-dev/sdk"], plan.version);
   assert.equal(packed.peerDependencies["@mdbase-dev/i18n"], plan.version);
   assert.equal(packed.peerDependencies.react, manifest.peerDependencies.react);
-  assert.deepEqual(packed.mdbaseRelease, { commit: plan.commit });
+  assert.deepEqual(packed.mdbaseRelease, { commit: plan.commit, candidate: plan.version });
   assert.deepEqual(execFileSync("tar", ["-xOf", output, "package/index.js"]), bytes);
 });

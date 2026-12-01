@@ -10,6 +10,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/publish-npm.yml
+      - scripts/publish-sdk-prerelease.mjs
       - scripts/continuous-sdk-release.mjs
       - scripts/lib/continuous-*-release*
       - scripts/lib/client-publication.test.mjs
@@ -223,7 +224,7 @@ jobs:
     environment: npm
     permissions:
       actions: read
-      contents: read
+      contents: write
       id-token: write
       attestations: write
     steps:
@@ -251,6 +252,29 @@ jobs:
         if: needs.plan.outputs.channel == 'staging' && !inputs.dry_run
         with:
           subject-path: ${{ runner.temp }}/npm-packages/qualified-npm-rc.json
+      - name: Prepare and verify every stable archive
+        if: needs.plan.outputs.channel == 'latest'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/continuous-sdk-release.mjs stage-stable "$RUNNER_TEMP/npm-plan/npm-release-plan.json" "$RUNNER_TEMP/npm-packages"
+      - id: staging-original
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a
+        if: needs.plan.outputs.channel == 'latest' && !inputs.dry_run
+        with:
+          subject-path: ${{ runner.temp }}/npm-packages/sdk-staging.tgz
+      - id: lab-original
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a
+        if: needs.plan.outputs.channel == 'latest' && !inputs.dry_run
+        with:
+          subject-path: ${{ runner.temp }}/npm-packages/sdk-lab.tgz
+      - name: Retain signatures with the stable originals for archive consumers
+        if: needs.plan.outputs.channel == 'latest' && !inputs.dry_run
+        env:
+          STAGING_BUNDLE: ${{ steps.staging-original.outputs.bundle-path }}
+          LAB_BUNDLE: ${{ steps.lab-original.outputs.bundle-path }}
+        run: |
+          cp "$STAGING_BUNDLE" "$RUNNER_TEMP/npm-packages/sdk-staging.tgz.sigstore.json"
+          cp "$LAB_BUNDLE" "$RUNNER_TEMP/npm-packages/sdk-lab.tgz.sigstore.json"
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |

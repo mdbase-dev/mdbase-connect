@@ -60,7 +60,7 @@ def payload(archive, name, version, names, output=None, target=None, commit=None
                 require(manifest["name"] == name, "unexpected package name")
                 if commit:
                     manifest_versions(manifest, names, version, target, qualify=True)
-                    manifest["mdbaseRelease"] = {"commit": commit}
+                    manifest["mdbaseRelease"] = {"commit": commit, "candidate": target}
                     version = target
                     content = manifest_bytes(manifest)
                 require(content == manifest_bytes(manifest), "candidate manifest must use canonical packaging format")

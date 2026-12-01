@@ -18,7 +18,13 @@ On `vV`, the publisher reconstructs the receipt from the six RC tarballs with ve
 - The run summary carries the decision. The dashboard reads the `npm-release-status` artifact for live outcomes and release-owner findings. Publishers serialize tag runs. Consumers repin only after all six versions and their provenance verify.
 - Set `SDK_RELEASE_STOPPED=true` to stop new work. Disable the workflow to stop an in-flight publication at the next package check. An actual failed publisher mutation retains the existing release-owner reconciliation and `NPM_RELEASE_ACKNOWLEDGED_RUN` procedure. An ordinary production change needs no acknowledgement.
 
-Manual main dispatches default to dry-run. Live tag reservations come from the planner. Historical stable packages retain their original provenance identity, including the former SDK workflow. Historical SDK GitHub release assets remain available for pinned consumers.
+Manual main dispatches default to dry-run. Live tag reservations come from the planner. Historical stable packages retain their original provenance identity, including the former SDK workflow. For each stable version the workflow also creates `sdk-vV` with `sdk-staging.tgz`, `sdk-lab.tgz` and both Sigstore bundles. The archives are the prepared stable npm bytes. The publisher verifies the visible assets or publishes the complete draft before the first npm `latest` write. A retry authenticates the retained bundles and checks both archive digests. Keep these assets until the last consumer of the signed release URLs has migrated.
+
+## Supervised activation window
+
+Keep the cutover PR in draft while the existing publishers deliver 0.5.0 for #2294 and #2286 and its consumers qualify their pins. Merging this PR switches the publisher. The release supervisor opens the cutover window only after reviewing the stable archive compatibility check, the Ops monitor and the repin selection that admits a new publisher only for migrated repositories. Parked apps continue to select releases supported by their existing signer and archive checks. Historical pinned builds and rollbacks use their original source, workflow identity and assets.
+
+The supervisor verifies the old publishers have drained and schedules the merge with Callum. Callum performs the following preactivation steps last. Once he confirms all six bindings and 2FA, the supervisor merges, observes the first real RC and stable set and verifies the tags and signed assets before allowing a consumer repin.
 
 ## NEEDS CALLUM — npm cutover
 
@@ -29,17 +35,22 @@ Callum performs the registry steps as an npm organization admin. Keep the publis
 ```bash
 set -euo pipefail
 repo=mdbase-dev/mdbase-connect
-commit=729b1a7cf26968406b78275e4900cd31febc2446
+# Use the version and full production SHA approved at the end of the legacy release.
+: "${LEGACY_SDK_VERSION:?Set to the final qualified legacy SDK version}"
+: "${LEGACY_SDK_COMMIT:?Set to its supervisor-verified production commit}"
+commit=$LEGACY_SDK_COMMIT
+[[ "$LEGACY_SDK_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$commit" =~ ^[0-9a-f]{40}$ ]]
+[[ "$(npm view @mdbase-dev/sdk dist-tags.latest --registry https://registry.npmjs.org)" == "$LEGACY_SDK_VERSION" ]]
 work=$(mktemp -d "$HOME/w/npm-cutover.XXXXXXXX")
-gh release download sdk-v0.4.0 --repo "$repo" --pattern 'sdk-*.tgz*' --dir "$work"
+gh release download "sdk-v$LEGACY_SDK_VERSION" --repo "$repo" --pattern 'sdk-*.tgz*' --dir "$work"
 for tier in staging lab; do
   archive="$work/sdk-$tier.tgz"
   gh attestation verify "$archive" --bundle "$archive.sigstore.json" --repo "$repo" \
     --signer-workflow "$repo/.github/workflows/publish-sdk-npm.yml" \
-    --source-ref refs/tags/v0.4.0 --source-digest "$commit" --deny-self-hosted-runners
+    --source-ref "refs/tags/v$LEGACY_SDK_VERSION" --source-digest "$commit" --deny-self-hosted-runners
   name="@mdbase-dev/sdk-$tier"
   tar -xOf "$archive" package/package.json |
-    jq -e --arg name "$name" '.name == $name and .version == "0.4.0"'
+    jq -e --arg name "$name" --arg version "$LEGACY_SDK_VERSION" '.name == $name and .version == $version'
   expected=$(jq -er --arg tier "$tier" '.sdkPublication.environments[$tier].sha256' config/release-components.json)
   tar -xOf "$archive" package/dist/native/provenance.json |
     jq -e --arg commit "$commit" --arg tier "$tier" --arg hash "$expected" \

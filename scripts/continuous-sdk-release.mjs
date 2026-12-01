@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, linkSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { join, posix, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { allocateVersion, api, candidateVersion, compareVersions, gh, git, latestRelease, releaseVersion, repository, requireGreenMain, requireRunning } from "./lib/continuous-client-release.mjs";
 
+import { ensureSdkRelease } from "./publish-sdk-prerelease.mjs";
 import { readProductionRelease } from "./verify-client-publication.mjs";
 import { sdkPackages } from "./lib/sdk-publication.mjs";
 import { archiveName, candidateReceipt, preparePromotion, stampQualifiedWorkspace } from "./lib/npm-promotion.mjs";
@@ -514,7 +515,10 @@ function packedCandidate(planFile, input, output, env = process.env) {
   for (const file of ["package.json", join(sdkDirectory, "package.json")]) {
     const manifest = readJson(file);
     manifest.version = record.version;
-    if (file.startsWith(sdkDirectory)) manifest.dependencies[protocol] = record.version;
+    if (file.startsWith(sdkDirectory)) {
+      manifest.dependencies[protocol] = record.version;
+      manifest.mdbaseRelease = { commit: record.commit, candidate: record.version };
+    }
     writeFileSync(file, JSON.stringify(manifest, null, 2) + "\n");
   }
   execFileSync(process.execPath, ["scripts/sdk-publication.mjs", "pack-all", output, resolved], { stdio: "inherit" });
@@ -572,6 +576,17 @@ async function prepareStable(record, directory) {
   });
 }
 
+async function stageStableFiles(planFile, directory) {
+  const record = readJson(planFile);
+  assert.equal(record.commit, process.env.GITHUB_SHA);
+  assert.equal(process.env.GITHUB_REF, "refs/tags/v" + record.version);
+  const missing = await prepareStable(record, directory);
+  writeFileSync(join(directory, "missing.json"), JSON.stringify(missing), { flag: "wx" });
+  for (const tier of ["staging", "lab"]) {
+    linkSync(join(directory, archiveName(sdkPackages[tier], record.version)), join(directory, `sdk-${tier}.tgz`));
+  }
+}
+
 export async function advancePackages(record, missing, { readProduction, recheck, publish, status }) {
   const stable = releaseVersion.test(record.version);
   const published = record.packages.map(item => item.name).filter(name => !missing.some(item => item.name === name));
@@ -621,7 +636,7 @@ async function publishPackages(planFile, directory, env = process.env) {
   const stable = releaseVersion.test(record.version);
   let missing;
   if (stable) {
-    missing = await prepareStable(record, directory);
+    missing = readJson(join(directory, "missing.json"));
   } else {
     const receipt = candidateReceipt(record, directory);
     assert.deepEqual(readJson(join(directory, "qualified-npm-rc.json")), receipt);
@@ -635,6 +650,18 @@ async function publishPackages(planFile, directory, env = process.env) {
     }
   }
   if (env.LIVE_PUBLICATION !== "true") return status("dry-run", { version: record.version, missing });
+  if (stable) {
+    const publication = readJson("config/release-components.json").sdkPublication;
+    let production = await nowProduction();
+    if (production === record.commit) {
+      production = await ensureSdkRelease({ directory, version: record.version, commit: record.commit,
+        publication, token: env.GH_TOKEN, readProduction: nowProduction });
+    }
+    if (production !== record.commit) {
+      const published = record.packages.filter(item => !missing.some(other => item.name === other.name)).map(item => item.name);
+      return status("production-moved", { commit: record.commit, production, version: record.version, published });
+    }
+  }
   await advancePackages(record, missing, {
     readProduction: nowProduction, status,
     recheck() {
@@ -658,6 +685,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   else if (command === "plan") await plan(...args);
   else if (command === "reserve") reserve(...args);
   else if (command === "pack") packedCandidate(...args);
+  else if (command === "stage-stable") await stageStableFiles(...args);
   else if (command === "publish") await publishPackages(...args);
   else if (command === "failed") {
     const version = versionOf(process.env.GITHUB_REF_NAME);

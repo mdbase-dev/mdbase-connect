@@ -8,7 +8,7 @@
   },
   "scripts": {
     "check:release-downloads": "node scripts/check-release-downloads.mjs",
-    "test:npm-release": "node --test scripts/lib/continuous-client-release.test.mjs scripts/lib/continuous-sdk-release.test.mjs scripts/lib/sdk-publication.test.mjs scripts/lib/check-npm-package-bootstrap.test.mjs scripts/lib/npm-promotion.test.mjs",
+    "test:npm-release": "node --test scripts/lib/continuous-client-release.test.mjs scripts/lib/continuous-sdk-release.test.mjs scripts/lib/sdk-publication.test.mjs scripts/lib/sdk-prerelease.test.mjs scripts/lib/check-npm-package-bootstrap.test.mjs scripts/lib/npm-promotion.test.mjs",
     "test:release-downloads": "node --test scripts/check-release-downloads.test.mjs scripts/lib/prefetch-release.test.mjs apps/editor/scripts/native/authentication.test.mjs",
     "portal:review": "node apps/portal/tests/review/server.mjs",
     "test:portal-review": "playwright test --config apps/portal/playwright.config.ts",

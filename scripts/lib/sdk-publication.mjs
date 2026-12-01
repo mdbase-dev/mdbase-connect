@@ -31,10 +31,13 @@ export function refreshSdkRuntimePin(file, manifest, commit) {
 
 export function validateSdkPublication(publication, root) {
   assert.deepEqual(Object.keys(publication).sort(),
-    ["environments", "productionRegistry", "ready", "workflow"]);
+    ["environments", "prerelease", "productionRegistry", "ready", "workflow"]);
   assert.equal(publication.workflow, "publish-npm.yml");
   assert.equal(typeof publication.ready, "boolean");
   assert.equal(publication.productionRegistry, "https://registry.npmjs.org/");
+  assert.deepEqual(publication.prerelease, {
+    tagPrefix: "sdk-v", assets: { staging: "sdk-staging.tgz", lab: "sdk-lab.tgz" },
+  });
   assert.deepEqual(Object.keys(publication.environments).sort(), Object.keys(sdkPackages).sort());
   const hashes = new Set();
   for (const [environment, packageName] of Object.entries(sdkPackages)) {
@@ -80,6 +83,15 @@ export function exactSdkVersion(specifier) {
   assert.equal(specifier.match(/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?/)?.[0], specifier,
     "production SDK dependency must be an exact npm version, never an alias, URL or tarball spec");
   return specifier;
+}
+
+export function sdkTarball(publication, environment) {
+  sdkTarget(publication, environment);
+  return environment === "production" ? "sdk-production.tgz" : publication.prerelease.assets[environment];
+}
+
+export function sdkReleaseTag(publication, version) {
+  return publication.prerelease.tagPrefix + exactSdkVersion(version);
 }
 
 export function verifySdkArchive(archive, environment, version, commit, publication) {
