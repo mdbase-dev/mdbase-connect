@@ -50,3 +50,7 @@ writes not yet allowed.
 File-action consent is advisory on an installation device: Connect records the
 person's choice and the SDK enforces it, but the app's own replica is not
 narrowed by it.
+
+On a Private relay connection, a valid file access request returns
+`{status: "unavailable", reason: "private_relay"}`. The relay collection chooser
+does not collect a separate choice for optional file actions.

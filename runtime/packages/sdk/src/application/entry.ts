@@ -751,11 +751,13 @@ export class MdbaseEntry {
   }
   private requestAccess(request:MdbaseAccessRequest,options:MdbaseAccessRequestOptions):Promise<MdbaseAccessResult>{
     try{
-      this.check();const runtime=this.runtime,native=runtime?.getNativeSnapshot(),id=native?.selectedCollectionId??null;
+      this.check();const runtime=this.runtime,native=runtime?.getNativeSnapshot();
+      const privateId=this.privates?.state()?.collectionId,id=privateId??native?.selectedCollectionId??null;
       const declaration=fileAccessDeclaration(this.compiled),consented=()=>id&&runtime?consentedFileActions(runtime.getNativeSnapshot(),id):[];
       const missing=missingFileActions(declaration,request,options,consented());
-      const connection=id?runtime!.connection(id):null;
+      const connection=id?this.connection(id):null;
       if(!runtime||!id||!connection)throw mdbaseError("invalid_request","requestAccess needs an open collection","access_no_collection");
+      if(privateId)return Promise.resolve(Object.freeze({status:"unavailable",reason:"private_relay"}));
       const granted=()=>grantedResult(connection.files,declaration,consented());
       if(!missing.length)return Promise.resolve(granted());
       const {portal,signal}=this.reservePortal(options);

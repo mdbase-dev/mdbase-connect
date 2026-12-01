@@ -21,7 +21,7 @@ vi.mock("../src/app-grant/client.js",()=>({MdbaseAppGrants:class{
 }}));
 vi.mock("../src/client.js",()=>({connect:async({connector}:{connector:{key:string}})=>{
   if(gate.error)throw gate.error;
-  const c={collection:P,files:{},close:vi.fn(),
+  const c={collection:P,files:{grant:{actions:["list","read","add"],scope:{kind:"collection"}}},close:vi.fn(),
     get:async()=>{if(connector.key!==storedKey)throw mdbaseError("unauthenticated","Grant replaced");return {path:"manuscript.md"};},
     ledger:{subscribe:()=>()=>{},getSnapshot:()=>null},status:{mode:"local_only",confirmedThrough:0,headKnown:0,pending:0,holds:0,unresolved:0,connection:"offline",incidents:[]},onStatus:()=>()=>{},onLink:()=>()=>{}};
   opened.push(c);return c;
@@ -38,7 +38,7 @@ const {createMdbase}=await import("../src/application/front-door.js");
 
 const origin="https://app.test",A="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",B="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const declaration={id:"org.example.app",name:"Example",origin,environment:"lab" as const,manifest:{manifest_version:1,id:"org.example.app",name:"Example",homepage:origin,
-  redirect_uris:[`${origin}/callback`],requirements:{access:"full_collection",contracts:[]}}};
+  redirect_uris:[`${origin}/callback`],requirements:{access:"full_collection",contracts:[],capabilities:{contract_version:2,required:["collection.read","records.create"]},files:{required:["list","read"],optional:["add"],scope:{kind:"collection"}}}}};
 const nativeGrant={account_id:"acct-1",collection_id:P,authorization_request_id:"n1",grant_id:"grant-1",client_noise_public_key:"test-only-original-noise"};
 let storedKey=nativeGrant.client_noise_public_key;
 const signIn={nativeGrants:[nativeGrant],requestId:"r1",installationId:"i1",deviceId:"d1",appId:"p1",kind:"app-runtime",verificationUri:"https://cp.test/pair",state:"paired",accountId:"acct-1",
@@ -80,6 +80,17 @@ beforeEach(()=>{
 afterEach(()=>{vi.unstubAllGlobals();});
 
 describe("Private collections",()=>{
+  it("checks the open Private relay connection when requesting an optional file action",async()=>{
+    const app=reload();
+    try {
+      await app.start();
+      await vi.waitFor(()=>expect(app.getSnapshot().collections.some(c=>c.collectionId===P)).toBe(true));
+      await app.select(P);
+      await vi.waitFor(()=>expect(app.getSnapshot().phase.kind).toBe("ready"));
+      await expect(app.requestAccess({files:["add"]},{reason:"Insert an image"})).resolves.toEqual({status:"unavailable",reason:"private_relay"});
+      expect(actions()).not.toContain("requestFileAccess");
+    } finally {FakeWorker.snapshot={...paired,status:"closed"};await app.close();}
+  });
   it("marks the setup check when opening a Private collection, once per open",async()=>{
     const app=reload();
     await app.start();
