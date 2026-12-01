@@ -1,4 +1,4 @@
-import { DEADLINE_MS, requestClass, withRequestDeadline } from "./request-deadline.js";
+import { DEADLINE_MS, requestTimeoutMs, withRequestDeadline } from "./request-deadline.js";
 import { performanceMark } from "./performance-mark.js";
 
 /**
@@ -890,12 +890,8 @@ export class MdbaseClient {
     p: CborValue,
     o: { signal?: AbortSignal; codec?: Codec<T>; retry?: boolean } = {},
   ): Promise<CborValue | Plain<T>> {
-    // An explicit receipt wait is the replica's budget. Allow the pending
-    // receipt to travel back even when that budget exceeds the SDK default.
-    const wait = method === "await" && p instanceof Map ? (p as Map<number, CborValue>).get(1) : undefined;
-    const timeoutMs = typeof wait === "number" ? Math.min(2_147_483_647, Math.max(DEADLINE_MS.receipt, wait + 1_000))
-      : DEADLINE_MS[requestClass(method)];
-    return withRequestDeadline(timeoutMs, o.signal, signal => this.callOnSession(method, p, { ...o, signal }));
+    return withRequestDeadline(requestTimeoutMs(method, p), o.signal,
+      signal => this.callOnSession(method, p, { ...o, signal }));
   }
 
   private async callOnSession<T>(

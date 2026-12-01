@@ -1,3 +1,4 @@
+import type { CborValue } from "./cbor.js";
 import { mdbaseError } from "./errors.js";
 
 const bounded = new WeakSet<AbortSignal>();
@@ -53,4 +54,16 @@ export function requestClass(method: string): keyof typeof DEADLINE_MS {
     case "record_history": case "record_version": return "read";
     default: return method.startsWith("get_") || method.startsWith("list_") || method.startsWith("app_bases_") ? "read" : "control";
   }
+}
+
+/** The replica may wait for the caller's explicit receipt budget before it
+ * returns a pending receipt. Leave time for that reply on both request paths. */
+export function requestTimeoutMs(method: string, params: CborValue): number {
+  if (method === "await" && params instanceof Map) {
+    const wait = (params as Map<number, CborValue>).get(1);
+    if (typeof wait === "number" && Number.isSafeInteger(wait) && wait >= 0) {
+      return Math.min(2_147_483_647, Math.max(DEADLINE_MS.receipt, wait + 1_000));
+    }
+  }
+  return DEADLINE_MS[requestClass(method)];
 }

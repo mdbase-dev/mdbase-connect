@@ -5,7 +5,7 @@
  * A session does not reconnect. {@link MdbaseClient} owns reconnection and
  * re-subscription.
  */
-import { DEADLINE_MS, requestClass, withRequestDeadline } from "./request-deadline.js";
+import { DEADLINE_MS, requestTimeoutMs, withRequestDeadline } from "./request-deadline.js";
 import type { CborValue } from "./cbor.js";
 import { Codec, SchemaError } from "./codec.js";
 import { isMdbaseError, mdbaseError, MdbaseError, type MdbaseErrorContext } from "./errors.js";
@@ -189,12 +189,7 @@ export class Session {
     params: CborValue,
     opts: { signal?: AbortSignal; codec?: Codec<T> } = {},
   ): Promise<T> {
-    // The upload lane observes all chunks and replica progress together. An
-    // individual chunk or commit can be quiet while the transfer advances.
-    if (method === "open_upload" || method === "upload_chunk" || method === "commit_upload") {
-      return this.dispatch(method, params, opts);
-    }
-    return withRequestDeadline(DEADLINE_MS[requestClass(method)], opts.signal,
+    return withRequestDeadline(requestTimeoutMs(method, params), opts.signal,
       signal => this.dispatch(method, params, { ...opts, signal }));
   }
 
