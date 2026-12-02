@@ -653,12 +653,12 @@ impl<S: Store> Replica<S> {
                 || !q.group_by.is_empty()
                 || !q.summaries.is_empty())
         {
-            return self.run_query(query, include);
+            return self.run_query(session, query, include, now);
         }
         let stamp = match self.cursor_stamp(session) {
             Ok(s) => s,
             Err(e) if saved.is_none() && e.problem().reason.as_deref() == Some("cursor_stale") => {
-                return self.run_query(query, include);
+                return self.run_query(session, query, include, now);
             }
             Err(e) => return Err(e),
         };
@@ -679,22 +679,9 @@ impl<S: Store> Replica<S> {
             else {
                 return Err(invalid("cursor method changed"));
             };
-            QueryEnv {
-                now_ms: env.now_ms,
-                today: env.today.clone(),
-                tz: env.tz.clone(),
-            }
+            env.clone()
         } else {
-            let tz = self.host.zones.default_zone();
-            QueryEnv {
-                now_ms: now,
-                today: self
-                    .host
-                    .zones
-                    .local_date(now, &tz)
-                    .unwrap_or_else(|| super::utc_date(now)),
-                tz,
-            }
+            self.query_env(session, now, q.timezone.as_deref(), &self.catalog)?
         };
         let view = StoreView::new(&self.store, self.catalog.clone());
         let lv = LayerView {
@@ -711,7 +698,7 @@ impl<S: Store> Replica<S> {
             && (!plan.order.is_empty()
                 || mdbn_core::query::profile::lower(&plan, &self.catalog).is_err())
         {
-            return self.run_query(query, include);
+            return self.run_query(session, query, include, now);
         }
         // A `where` the index cannot express (a body search) is decided record
         // by record. Where that whole answer exceeds this host's request
@@ -720,7 +707,7 @@ impl<S: Store> Replica<S> {
         let residual_frontier = match saved.as_ref().map(|s| &s.payload) {
             Some(Payload::Residual { frontier, .. }) => Some(Some(frontier)),
             None if mdbn_core::query::profile::lower(&plan, &self.catalog).is_err() => {
-                match self.run_query(query, include) {
+                match self.run_query(session, query, include, now) {
                     Err(e)
                         if e.problem().reason.as_deref() == Some("query_budget_exceeded")
                             && !plan.requirements.links =>
@@ -769,7 +756,9 @@ impl<S: Store> Replica<S> {
         })?;
         let mut page = match page {
             Ok(p) => p,
-            Err(_) if saved.is_none() => return self.run_query_per_record(query, include),
+            Err(_) if saved.is_none() => {
+                return self.run_query_mode(session, query, include, now, false);
+            }
             Err(_) => return Err(stale()),
         };
         self.trace_query("check_after");
