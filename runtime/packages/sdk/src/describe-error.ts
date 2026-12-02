@@ -303,7 +303,7 @@ const ALIASES: Readonly<Record<string, ProblemCode>> = Object.assign(Object.crea
   authorization_unavailable: "unavailable", grant_lease_expired: "unavailable",
   grant_inactive: "forbidden", external_source_forbidden: "forbidden", connector_busy: "rate_limited",
   application_connection_people_unavailable: "people_access", people_unavailable: "people_access",
-  people_response: "people_access", people_binding: "people_access", people_budget: "people_access", people_incomplete: "people_access",
+  people_busy: "busy", people_response: "people_access", people_binding: "people_access", people_budget: "people_access", people_incomplete: "people_access",
   application_selection_empty: "application_selection_invalid", application_selection_duplicate: "application_selection_invalid",
   application_selection_metadata: "application_selection_invalid",
   application_lab_trust_unavailable: "assets", application_production_trust_unavailable: "assets",
