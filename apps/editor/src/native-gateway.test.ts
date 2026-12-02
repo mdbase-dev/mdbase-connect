@@ -2,7 +2,7 @@ import { NoteSession, noteRecordAdapter } from "./note-session";
 import { pendingNoteRequestId } from "./pending-note-mutation";
 import { isMdbaseError, MdbaseError } from "@mdbase-dev/sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { editorPermissions } from "./gateway";
+import { editorPermissions, gatewayError } from "./gateway";
 import { CollectionIndexController } from "./collection-index-controller";
 import { FileAssetStore } from "./file-asset-store";
 import { FileInventoryController } from "./file-inventory-controller";
@@ -716,6 +716,36 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
     expect(observation.getSnapshot()).toMatchObject({ state: "ready", total: 2, problem: null });
     expect(query.mock.calls.map(([request]) => request.cursor)).toEqual([undefined, "old", undefined]);
     observation.close();
+  });
+
+  it("explains an incomplete note list when uploads interrupt consecutive scans", async () => {
+    const f = await fixture({ fileFolders: ["attachments"] }, replica => {
+      for (let i = 0; i < 2000; i++) {
+        replica.seed({ path: `notes/${i}.md`, body: "" });
+      }
+    });
+    const query = f.client.query.bind(f.client);
+    let uploads = 0;
+    vi.spyOn(f.client, "query").mockImplementation(async (request, options) => {
+      if (request.cursor && uploads < 2) {
+        uploads++;
+        await f.gateway.uploadFile(`attachments/${uploads}.bin`, new Uint8Array([uploads]));
+      }
+      return query(request, options);
+    });
+    const index = new CollectionIndexController(f.gateway, gatewayError);
+    try {
+      await expect(index.reload()).rejects.toMatchObject({ code: "invalid_request", reason: "cursor_stale" });
+      expect(uploads).toBe(2);
+      expect(index.getSnapshot().notes.length).toBeGreaterThan(0);
+      expect(index.getSnapshot().notes.length).toBeLessThan(2000);
+      expect(index.getSnapshot().structureError).toBe("The collection changed while its notes were loading. Reload to try again.");
+      await index.reload();
+      expect(index.getSnapshot().notes).toHaveLength(2000);
+      expect(index.getSnapshot().structureError).toBeUndefined();
+    } finally {
+      index.reset();
+    }
   });
 
   it("keeps complete metadata when the optional body upgrade fails", async () => {
