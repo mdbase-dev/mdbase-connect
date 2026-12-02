@@ -312,6 +312,8 @@ fn catchup_reads_wait_for_the_service_retry_deadline() {
     for (code, hint, delay) in [
         (RateLimited, Some(5_000), 5_000),
         (Unavailable, None, 1_000),
+        (RateLimited, Some(10 * 60_000), 5 * 60_000),
+        (Unavailable, Some(10 * 60_000), 5 * 60_000),
     ] {
         let (mut replica, clock) = waiting();
         replica.stalled = None;
