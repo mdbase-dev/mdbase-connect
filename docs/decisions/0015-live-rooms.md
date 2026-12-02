@@ -865,11 +865,15 @@ in what Obsidian saves.
   document the replica last showed, one at a time for a path. After
   `applied` the replica waits for the file. After `buffer_changed` it merges
   the returned buffer, the document it was changing and its target with
-  Core's record merge and asks again against the returned buffer; where they
-  overlap, both are kept in a hold. `not_open` from the session that holds
-  the path is the only answer after which the replica writes the file
-  itself. An answer that failed, cannot be read or is late is not that
-  answer, and neither is a session that has gone.
+  Core's record merge and asks again against the returned buffer. Where they
+  overlap it asks nothing more. The write stays outstanding, the editor's
+  text reaches the file with its next save, and that read is merged against
+  what the file held before the write: the overlap then makes the hold an
+  edit from outside makes (`replica-client-api.md` §8.1), with the file's
+  bytes as `mine`. No hold is made from a buffer. `not_open` from the
+  session that holds the path is the only answer after which the replica
+  writes the file itself. An answer that failed, cannot be read or is late
+  is not that answer, and neither is a session that has gone.
 - **What the replica keeps.** What it knows of a file stays what it read or
   wrote there. What an editor accepted is not that, and is kept apart: one
   outstanding write through the fence for a record and path, durable, made
