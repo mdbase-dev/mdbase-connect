@@ -13,6 +13,9 @@
 
 use std::path::PathBuf;
 
+#[path = "fixtures/scratch.rs"]
+mod scratch;
+
 #[path = "fixtures/sync_pair.rs"]
 mod scenario;
 
@@ -24,8 +27,7 @@ fn scratch(tag: &str) -> PathBuf {
     p
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn two_desktops_and_hosted_converge_through_the_log_service() {
+async fn log_service() -> (String, tokio::task::JoinHandle<std::io::Result<()>>) {
     use mdbn_log_server::{AnyService, Gateway};
     use mdbn_log_service::Service;
     use mdbn_log_service::mem::{MemBackend, MemObjects};
@@ -40,6 +42,36 @@ async fn two_desktops_and_hosted_converge_through_the_log_service() {
         false,
     );
     let server = tokio::spawn(mdbn_log_server::serve(gateway, listener));
+    (base, server)
+}
+
+async fn sdk_test(scenario: scenario::SdkScenario, tag: &str) {
+    let wasm = std::env::var("MDBN_APP_RUNTIME_WASM").expect("path to app-runtime.wasm");
+    let (base, server) = log_service().await;
+    let dir = scratch::Scratch::new(tag);
+    scenario::run_sdk_pair(&base, &dir.0, scenario, "node", &wasm).await;
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "run by Runtime CI with the built SDK and app-runtime.wasm"]
+async fn obsidian_app_host_presence() {
+    sdk_test(
+        scenario::SdkScenario::Presence(std::time::Duration::from_millis(200)),
+        "app-presence",
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "run by Runtime CI with the built SDK and app-runtime.wasm"]
+async fn obsidian_app_host_room() {
+    sdk_test(scenario::SdkScenario::Room, "app-room").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_desktops_and_hosted_converge_through_the_log_service() {
+    let (base, server) = log_service().await;
     let dir = scratch("sp");
     scenario::run(&base, &dir, 600_000).await;
     scenario::run_modes(&base, &dir.join("modes")).await;
@@ -49,20 +81,7 @@ async fn two_desktops_and_hosted_converge_through_the_log_service() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_second_computer_opens_a_private_collection_after_one_allow() {
-    use mdbn_log_server::{AnyService, Gateway};
-    use mdbn_log_service::Service;
-    use mdbn_log_service::mem::{MemBackend, MemObjects};
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    let gateway = Gateway::new(
-        AnyService::Mem(Service::new(
-            MemBackend::default(),
-            MemObjects::default(),
-            mdbn_log_server::testkit_config("conformance", &base),
-        )),
-        false,
-    );
-    let server = tokio::spawn(mdbn_log_server::serve(gateway, listener));
+    let (base, server) = log_service().await;
     let dir = scratch("pp");
     scenario::run_private_approval(&base, &dir).await;
     server.abort();
@@ -71,20 +90,7 @@ async fn a_second_computer_opens_a_private_collection_after_one_allow() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_desktops_see_each_other_on_a_record() {
-    use mdbn_log_server::{AnyService, Gateway};
-    use mdbn_log_service::Service;
-    use mdbn_log_service::mem::{MemBackend, MemObjects};
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    let gateway = Gateway::new(
-        AnyService::Mem(Service::new(
-            MemBackend::default(),
-            MemObjects::default(),
-            mdbn_log_server::testkit_config("conformance", &base),
-        )),
-        false,
-    );
-    let server = tokio::spawn(mdbn_log_server::serve(gateway, listener));
+    let (base, server) = log_service().await;
     let dir = scratch("pr");
     scenario::run_presence(&base, &dir, std::time::Duration::from_millis(200)).await;
     server.abort();
@@ -93,20 +99,7 @@ async fn two_desktops_see_each_other_on_a_record() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_desktops_share_a_live_room_on_a_record() {
-    use mdbn_log_server::{AnyService, Gateway};
-    use mdbn_log_service::Service;
-    use mdbn_log_service::mem::{MemBackend, MemObjects};
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    let gateway = Gateway::new(
-        AnyService::Mem(Service::new(
-            MemBackend::default(),
-            MemObjects::default(),
-            mdbn_log_server::testkit_config("conformance", &base),
-        )),
-        false,
-    );
-    let server = tokio::spawn(mdbn_log_server::serve(gateway, listener));
+    let (base, server) = log_service().await;
     let dir = scratch("rm");
     scenario::run_rooms(&base, &dir).await;
     server.abort();

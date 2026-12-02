@@ -165,6 +165,14 @@ jobs:
           timeout 120s node packages/sdk/scripts/app-handover-smoke.mjs target/wasm/app-runtime.wasm target/app-handover-ci/fixture.cbor target/app-handover-ci/policy-pins.cbor
           timeout 120s node packages/sdk/scripts/app-noise-idb-smoke.mjs target/wasm/app-runtime.wasm
           timeout 120s node packages/sdk/scripts/app-device-key-custody-smoke.mjs target/wasm/app-runtime.wasm
+      - name: SDK presence and rooms over the daemon link and application push socket
+        if: needs.classify.outputs.reused_run_id == ''
+        env:
+          TMPDIR: ${{ runner.temp }}
+          MDBN_APP_RUNTIME_WASM: ${{ github.workspace }}/runtime/target/wasm/app-runtime.wasm
+        run: |
+          npm run build --prefix packages/sdk
+          cargo test --locked --no-fail-fast -p mdbn-daemon --test link --test sync_pair obsidian_ -- --ignored --nocapture
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: needs.classify.outputs.reused_run_id == ''
         with:
