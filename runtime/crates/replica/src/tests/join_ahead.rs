@@ -630,9 +630,7 @@ fn adopted_world() -> (FakeLogService, Node, TestControlPlane) {
     (svc, a, cp)
 }
 
-#[test]
-fn snapshot_tail_with_many_epochs_uses_one_key_wait_and_one_control_read() {
-    use crate::log::{LogClient, LogPort, LogRequest};
+fn snapshot_with_rekeyed_tail() -> (FakeLogService, Node, u64) {
     let (svc, mut a, mut cp) = adopted_world();
     let base = a.r.head().seq;
     for epoch in 2..=9u8 {
@@ -648,7 +646,15 @@ fn snapshot_tail_with_many_epochs_uses_one_key_wait_and_one_control_read() {
         settle(&mut [&mut a]);
     }
     enrol_b(&svc, &mut cp);
-    let tip = member_grant(&mut a, B, B_KEYS.1);
+    member_grant(&mut a, B, B_KEYS.1);
+    (svc, a, base)
+}
+
+#[test]
+fn snapshot_tail_with_many_epochs_uses_one_key_wait_and_one_control_read() {
+    use crate::log::{LogClient, LogPort, LogRequest};
+    let (svc, a, base) = snapshot_with_rekeyed_tail();
+    let tip = a.r.head().seq;
     let mut b = open(&svc, 2, B_KEYS);
     let mut waits = std::collections::BTreeSet::new();
     let mut control_reads = 0;
@@ -676,6 +682,47 @@ fn snapshot_tail_with_many_epochs_uses_one_key_wait_and_one_control_read() {
     assert_eq!(b.doc(1).as_deref(), Some("adopted before B joined\n"));
     for epoch in 2..=9 {
         assert_eq!(b.doc(epoch).as_deref(), Some("after snapshot"));
+    }
+}
+
+#[test]
+fn restarting_after_the_base_install_recovers_the_later_epochs_and_records() {
+    use crate::log::{LogClient, LogPort};
+
+    let (svc, writer, base) = snapshot_with_rekeyed_tail();
+    let mut reader = open(&svc, 2, B_KEYS);
+    while reader.r.stats.snapshots_installed == 0 {
+        reader.r.tick();
+        let calls = reader.r.take_log_calls();
+        assert!(!calls.is_empty(), "base installation stopped");
+        for call in calls {
+            let reply = reader.log.call(call.request);
+            reader.r.on_log_reply(call.id, reply);
+            if reader.r.stats.snapshots_installed == 1 {
+                break;
+            }
+        }
+    }
+    let head = reader.r.head();
+    assert_eq!(head.seq, base);
+    assert!(reader.doc(9).is_none());
+    // Drop the session, read-ahead keys and pending log calls together.
+    let data = reader.r.store().data();
+    drop(reader);
+    let mut reader = node_with(
+        &svc,
+        2,
+        MemStore::shared(data),
+        vec![A],
+        Some(Box::new(KeyringSealer::new(COL, B, &B_KEYS.0, &B_KEYS.1))),
+    );
+    assert_eq!(reader.r.head(), head);
+    settle(&mut [&mut reader]);
+    assert_eq!(reader.r.head(), writer.r.head());
+    assert_eq!(reader.r.stats.voided, 0);
+    assert_eq!(reader.r.stats.snapshots_installed, 0);
+    for id in 1..=9 {
+        assert_eq!(reader.doc(id), writer.doc(id));
     }
 }
 
