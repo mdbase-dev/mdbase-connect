@@ -863,6 +863,39 @@ describePg("cloud-copy bootstrap", () => {
       expect((await db.query("SELECT 1 FROM installation_collection_scopes WHERE collection_id=$1",[collection])).rows).toEqual([]);
     }
   });
+  it.each(["installation", "daemon"])("reads %s identity and members while a policy write is in progress", async kind => {
+    const owner = kind === "installation" ? await installation(randomUUID(), true) : await identity();
+    if (kind === "daemon") {
+      const token = `ct_${randomUUID()}`;
+      await db.query("UPDATE connectors SET token_hash=$2 WHERE id=$1", [owner.connector.id, tokenHash(token)]);
+      owner.headers.authorization = `Bearer ${token}`;
+    }
+    const viewer = await identity();
+    const collection = randomUUID();
+    expect((await create(owner, await proof(owner, collection))).statusCode).toBe(200);
+
+    const read = (permission: "identity" | "members") => app.inject({
+      method: "GET", url: `/v1/authorities/${collection}/${permission}`,
+      query: kind === "daemon" ? {device_id: owner.device} : {}, headers: owner.headers
+    });
+    await inTransaction(db, async writer => {
+      expect(await queueNextPolicy(writer, collection, [
+        {op: "member-set", account: viewer.connector.user_id, role: "viewer"}
+      ])).toBe(true);
+      // Hold the same collection-row lock as the emitter's policy timestamp update.
+      await writer.query("UPDATE next_collections SET last_issued_at=last_issued_at+1 WHERE collection_id=$1", [collection]);
+      const identityResponse = await read("identity");
+      expect(identityResponse.statusCode, identityResponse.body).toBe(200);
+      expect(identityResponse.json().account_id).toBe(owner.connector.user_id);
+      const roster = await read("members");
+      expect(roster.statusCode, roster.body).toBe(200);
+      expect(roster.json().members.map((m: {account_id: string}) => m.account_id)).toEqual([owner.connector.user_id]);
+    });
+    await emitter.drainCollection(collection);
+    const roster = await read("members");
+    expect(roster.json().members).toContainEqual(expect.objectContaining({account_id: viewer.connector.user_id, role: "viewer"}));
+  });
+
   it.each(["editor","viewer"] as const)("joins an approved current non-owner %s without widening scope or native membership",async role=>{
     const owner=await identity(),who=await installation(),collection=randomUUID();
     expect((await serviceCreate(await session(owner.connector.user_id),collection)).statusCode).toBe(200);

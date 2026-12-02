@@ -16,6 +16,7 @@ export const NIL = SERVICE_ACCOUNT;
 
 export interface Proof { device_id: string; challenge: string; sig: string; capabilities?: string[] }
 export interface Device { sign_pk: Buffer; kem_pk: Buffer; noise_pk: Buffer; kind: RegisteredDeviceKind }
+export type AuthorityRead = "locked" | "snapshot";
 export type Connector = { id: string; user_id: string; installation_device_id?: string };
 /** PostgreSQL lock_timeout or statement_timeout: answer busy (fail closed), never the driver error. */
 export const isLockTimeout = (error: unknown) => ["55P03", "57014"].includes(String((error as { code?: unknown } | null)?.code));
@@ -61,17 +62,17 @@ export async function authenticate(client: DatabaseConnection, body: Proof, conn
 
 /**
  * The connector, account and device are still current, with the exact keys
- * authenticated in phase 1; locked until the transaction ends, so a revocation,
- * suspension or device removal either happened before (and is refused here) or waits.
+ * authenticated in phase 1. Writers hold the rows until commit. A read-only
+ * snapshot compares the same keys and account state at its snapshot point.
  */
-export async function currentIdentity(client: DatabaseConnection, connector: Connector, deviceId: string, device: Device): Promise<void> {
+export async function currentIdentity(client: DatabaseConnection, connector: Connector, deviceId: string, device: Device, read: AuthorityRead = "locked"): Promise<void> {
   if (connector.installation_device_id && connector.installation_device_id!==deviceId) throw new CreateError(403,"identity_not_current");
   const row = await client.query(
     `SELECT 1 FROM connectors c JOIN users u ON u.id = c.user_id
        JOIN next_devices d ON d.connector_id = c.id AND d.user_id = u.id
      WHERE c.id = $1 AND u.id = $2 AND d.id = $3 AND c.revoked_at IS NULL AND u.suspended_at IS NULL
        AND d.sign_pk = $4 AND d.kem_pk = $5 AND d.noise_pk = $6 AND d.kind = $7
-     FOR SHARE OF c, u, d`,
+     ${read === "locked" ? "FOR SHARE OF c, u, d" : ""}`,
     [connector.id, connector.user_id, deviceId, device.sign_pk, device.kem_pk, device.noise_pk, device.kind]
   );
   if (!row.rows.length) throw new CreateError(403, "identity_not_current");
@@ -99,13 +100,13 @@ export async function currentAccount(client: DatabaseConnection, user: string): 
   if (!row.rows.length) throw new CreateError(403, "identity_not_current");
 }
 
-export async function inTransaction<T>(db: DatabasePool, run: (client: DatabaseConnection) => Promise<T>): Promise<T> {
+export async function inTransaction<T>(db: DatabasePool, run: (client: DatabaseConnection, read: AuthorityRead) => Promise<T>, read: AuthorityRead = "locked"): Promise<T> {
   const client = await db.connect();
   try {
-    await client.query("BEGIN");
+    await client.query(read === "snapshot" ? "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY" : "BEGIN");
     // Bound lock waits and statement duration in one round trip.
     await client.query("SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '5s'");
-    const result = await run(client);
+    const result = await run(client, read);
     await client.query("COMMIT");
     return result;
   } catch (error) {
@@ -209,20 +210,23 @@ export async function currentMember(client: DatabaseQueryable, collection: strin
 }
 
 /** Exact current native device authority, shared by People and background work.
- * Caller owns the transaction. Account/owner locks precede the collection lock;
+ * Caller owns the transaction. Writers lock the account/owner before the collection;
  * pending removal denies immediately and historical enrolment never revives. */
-export async function currentCollectionDevice(client: DatabaseConnection, connector: Connector, collection: string, deviceId: string, device: Device): Promise<void> {
-  await currentIdentity(client,connector,deviceId,device);
+export async function currentCollectionDevice(client: DatabaseConnection, connector: Connector, collection: string, deviceId: string, device: Device, read: AuthorityRead = "locked"): Promise<void> {
+  await currentIdentity(client,connector,deviceId,device,read);
   const owner = (await client.query<{owner_user_id:string}>(
     `SELECT n.owner_user_id FROM next_collections n JOIN users u ON u.id=n.owner_user_id
-     WHERE n.collection_id=$1 AND n.runtime='next' AND n.sync IN ('cloud_copy','private') AND n.left_sync_at IS NULL AND u.suspended_at IS NULL FOR SHARE OF u`, [collection]
+     WHERE n.collection_id=$1 AND n.runtime='next' AND n.sync IN ('cloud_copy','private') AND n.left_sync_at IS NULL AND u.suspended_at IS NULL
+     ${read === "locked" ? "FOR SHARE OF u" : ""}`, [collection]
   )).rows[0];
   if (!owner) throw new CreateError(409,"not_current_collection");
-  const current = await client.query(
-    `SELECT 1 FROM next_collections WHERE collection_id=$1 AND owner_user_id=$2
-     AND runtime='next' AND sync IN ('cloud_copy','private') AND left_sync_at IS NULL FOR UPDATE`, [collection,owner.owner_user_id]
-  );
-  if (!current.rows.length) throw new CreateError(409,"not_current_collection");
+  if (read === "locked") {
+    const current = await client.query(
+      `SELECT 1 FROM next_collections WHERE collection_id=$1 AND owner_user_id=$2
+       AND runtime='next' AND sync IN ('cloud_copy','private') AND left_sync_at IS NULL FOR UPDATE`, [collection,owner.owner_user_id]
+    );
+    if (!current.rows.length) throw new CreateError(409,"not_current_collection");
+  }
   try { await requireCollectionNotDeleted(client,collection); }
   catch (error) {
     if (error instanceof Error && error.message === "collection_deleted") throw new CreateError(409,"collection_deleted");
