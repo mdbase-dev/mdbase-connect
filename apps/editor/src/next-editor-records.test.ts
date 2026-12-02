@@ -58,7 +58,7 @@ describe("NextEditorRecords (SDK stand-in, not LAB)", () => {
     const base = await f.adapter.read(f.record.path);
     const replace = vi.spyOn(f.client, "replaceDocument");
     const source = "---\ntitle: Exact\n---\nSource body\n";
-    const saved = await f.adapter.updateDocument(base.path, source, base.revision);
+    const saved = await f.adapter.updateDocument(base, source, base.revision);
     expect(saved.frontmatter.title).toBe("Exact");
     expect(saved.body).toBe("Source body\n");
     expect(replace).toHaveBeenCalledWith(expect.objectContaining({ id: f.record.id }), source, expect.objectContaining({ ifRevision: base.revision }));
@@ -99,7 +99,7 @@ describe("NextEditorRecords (SDK stand-in, not LAB)", () => {
   it("rejects an unobserved revision instead of reading a fresh base for a stale edit", async () => {
     const f = await fixture();
     const update = vi.spyOn(f.client, "update");
-    await expect(f.adapter.updateProperties(f.record.path, { status: "done" }, "stale")).rejects.toMatchObject({ code: "conflict", reason: "revision_mismatch" });
+    await expect(f.adapter.updateProperties(f.record, { status: "done" }, "stale")).rejects.toMatchObject({ code: "conflict", reason: "revision_mismatch" });
     expect(update).not.toHaveBeenCalled();
   });
 
@@ -108,8 +108,8 @@ describe("NextEditorRecords (SDK stand-in, not LAB)", () => {
     const base = await f.adapter.read(f.record.path);
     const rename = vi.spyOn(f.client, "preflightRename");
     const remove = vi.spyOn(f.client, "preflightDelete");
-    await f.adapter.preflightRename(base.path, "notes/new.md", base.revision);
-    await f.adapter.preflightDelete(base.path, base.revision);
+    await f.adapter.preflightRename(base, "notes/new.md", base.revision);
+    await f.adapter.preflightDelete(base, base.revision);
     expect(rename).toHaveBeenCalledWith(expect.objectContaining({ id: f.record.id }), "notes/new.md", { updateRefs: true });
     expect(remove).toHaveBeenCalledWith(expect.objectContaining({ id: f.record.id }));
   });
@@ -117,9 +117,9 @@ describe("NextEditorRecords (SDK stand-in, not LAB)", () => {
   it("renames and deletes through confirmed native operations", async () => {
     const f = await fixture();
     const base = await f.adapter.read(f.record.path);
-    const moved = await f.adapter.rename(base.path, "notes/moved.md", base.revision);
+    const moved = await f.adapter.rename(base, "notes/moved.md", base.revision);
     expect(moved.path).toBe("notes/moved.md");
-    await f.adapter.delete(moved.path, moved.revision);
+    await f.adapter.delete(moved, moved.revision);
     expect(await f.client.find(f.record.id)).toBeNull();
   });
 
@@ -128,14 +128,14 @@ describe("NextEditorRecords (SDK stand-in, not LAB)", () => {
     const created = await f.adapter.create({ title: "Heading", body: "Text", path: "notes/new.md", properties: {} });
     expect(created.body).toContain("# Heading");
     const original = await f.client.get({ path: created.path });
-    const recordId = await f.adapter.delete(created.path, created.revision);
+    const recordId = await f.adapter.delete(created, created.revision);
     expect(await f.client.find(original.id)).toBeNull();
     const deleted = { ...created, recordId, restoreIntent: crypto.randomUUID() };
     const restored = await f.adapter.restore(deleted);
     expect((await f.client.get(original.id, { include: { document: true } })).document).toBe(created.document);
     expect((await f.client.get({ path: created.path })).id).toBe(original.id);
     await f.adapter.restore(deleted);
-    const copy = await f.adapter.duplicate({ ...restored, path: "notes/copy.md" }, crypto.randomUUID());
+    const copy = await f.adapter.duplicate(restored, "notes/copy.md", crypto.randomUUID());
     expect((await f.client.get({ path: copy.path })).id).not.toBe(original.id);
     expect(restored.body).toBe(created.body);
     expect(restored.frontmatter).toEqual(created.frontmatter);
@@ -178,9 +178,9 @@ describe("NextEditorRecords (SDK stand-in, not LAB)", () => {
       throw new MdbaseError({ code: "outcome_unknown", recovery: "resolve_outcome", message: "Unknown" });
     });
     const receipt = vi.spyOn(f.client, "awaitReceipt").mockImplementation(async mutation => ({ mutation, state: "unknown" }));
-    await expect(f.adapter.updateProperties(base.path, { status: "done" }, base.revision)).rejects.toMatchObject({ code: "outcome_unknown" });
+    await expect(f.adapter.updateProperties(base, { status: "done" }, base.revision)).rejects.toMatchObject({ code: "outcome_unknown" });
     const [mutation] = f.adapter.pendingMutations();
-    await expect(f.adapter.updateProperties(base.path, { status: "open" }, base.revision)).rejects.toThrow("Check your unconfirmed change");
+    await expect(f.adapter.updateProperties(base, { status: "open" }, base.revision)).rejects.toThrow("Check your unconfirmed change");
     receipt.mockRestore();
     await f.adapter.recover(mutation.mutationId);
     expect(update).toHaveBeenCalledTimes(1);
@@ -191,16 +191,16 @@ describe("NextEditorRecords (SDK stand-in, not LAB)", () => {
     const f = await fixture();
     const base = await f.adapter.read(f.record.path);
     vi.spyOn(f.client, "update").mockRejectedValueOnce(new MdbaseError({ code: "unavailable", recovery: "retry", message: "Offline" }));
-    await expect(f.adapter.updateProperties(base.path, { status: "done" }, base.revision)).rejects.toMatchObject({ code: "unavailable" });
+    await expect(f.adapter.updateProperties(base, { status: "done" }, base.revision)).rejects.toMatchObject({ code: "unavailable" });
     expect(f.adapter.pendingMutations()).toEqual([]);
-    expect((await f.adapter.updateProperties(base.path, { status: "done" }, base.revision))?.frontmatter.status).toBe("done");
+    expect((await f.adapter.updateProperties(base, { status: "done" }, base.revision))?.frontmatter.status).toBe("done");
   });
 
   it("a save still waiting for its receipt (offline) is not reported as interrupted", async () => {
     const f = await fixture(true);
     const base = await f.adapter.read(f.record.path);
     const update = vi.spyOn(f.client, "update");
-    const saving = f.adapter.updateProperties(base.path, { status: "done" }, base.revision);
+    const saving = f.adapter.updateProperties(base, { status: "done" }, base.revision);
     await vi.waitFor(() => expect(update).toHaveBeenCalledTimes(1));
     expect(f.adapter.pendingMutations()).toEqual([]);
     f.replica.confirmAll();
@@ -212,7 +212,7 @@ describe("NextEditorRecords (SDK stand-in, not LAB)", () => {
     const f = await fixture(true);
     const base = await f.adapter.read(f.record.path);
     vi.spyOn(f.client, "awaitReceipt").mockImplementation(async mutation => ({ mutation, state: "pending" }));
-    expect(await f.adapter.updateProperties(base.path, { status: "done" }, base.revision)).toMatchObject({ pendingSync: true, frontmatter: { status: "done" } });
+    expect(await f.adapter.updateProperties(base, { status: "done" }, base.revision)).toMatchObject({ pendingSync: true, frontmatter: { status: "done" } });
     expect(f.adapter.pendingMutations()).toEqual([]);
   });
 
@@ -254,7 +254,7 @@ describe("NextEditorRecords (SDK stand-in, not LAB)", () => {
     vi.spyOn(f.client, "get").mockResolvedValue({ ...record, state: { ...record.state, unresolved: 1 } });
     const base = await f.adapter.read(record.path);
     const update = vi.spyOn(f.client, "update");
-    await expect(f.adapter.updateProperties(base.path, { status: "done" }, base.revision)).rejects.toMatchObject({ code: "conflict", reason: "protected_edit" });
+    await expect(f.adapter.updateProperties(base, { status: "done" }, base.revision)).rejects.toMatchObject({ code: "conflict", reason: "protected_edit" });
     expect(update).not.toHaveBeenCalled();
   });
 
@@ -262,7 +262,7 @@ describe("NextEditorRecords (SDK stand-in, not LAB)", () => {
     const f = await fixture();
     const base = await f.adapter.read(f.record.path);
     vi.spyOn(f.client, "awaitReceipt").mockResolvedValue({ mutation: crypto.randomUUID(), state: "confirmed" });
-    await expect(f.adapter.updateProperties(base.path, { status: "done" }, base.revision)).rejects.toThrow("receipt changed its mutation identity");
+    await expect(f.adapter.updateProperties(base, { status: "done" }, base.revision)).rejects.toThrow("receipt changed its mutation identity");
     expect(f.adapter.pendingMutations()).toHaveLength(1);
   });
 
@@ -272,7 +272,7 @@ describe("NextEditorRecords (SDK stand-in, not LAB)", () => {
     vi.spyOn(f.client, "get").mockResolvedValue(partial);
     const replace = vi.spyOn(f.client, "replaceDocument");
     vi.spyOn(f.client, "awaitReceipt").mockImplementation(async mutation => ({ mutation, state: "pending" }));
-    await expect(f.adapter.updateDocument(partial.path, "Replacement\n", partial.revision)).rejects.toBeDefined();
+    await expect(f.adapter.updateDocument(partial, "Replacement\n", partial.revision)).rejects.toBeDefined();
     expect(replace).not.toHaveBeenCalled();
     expect(f.adapter.pendingMutations()).toEqual([]);
   });
@@ -283,7 +283,7 @@ describe("NextEditorRecords (SDK stand-in, not LAB)", () => {
     // Controlled malformed read response, not native parser qualification.
     vi.spyOn(f.client, "get").mockResolvedValue({ ...record, document: `${record.document}\n` });
     const replace = vi.spyOn(f.client, "replaceDocument");
-    await expect(f.adapter.updateDocument(record.path, "Replacement\n", record.revision)).rejects.toThrow("does not match its native revision");
+    await expect(f.adapter.updateDocument(record, "Replacement\n", record.revision)).rejects.toThrow("does not match its native revision");
     expect(replace).not.toHaveBeenCalled();
     expect(f.adapter.pendingMutations()).toEqual([]);
   });
@@ -295,14 +295,14 @@ describe("NextEditorRecords (SDK stand-in, not LAB)", () => {
     const get = vi.spyOn(f.client, "get").mockImplementation(async (ref, options) => {
       const record = await originalGet(ref, options);
       // Controlled protected read response; MemoryReplica does not merge holds.
-      return { ...record, state: { ...record.state, unresolved: 1 } };
+      return get.mock.calls.length === 1 ? record : { ...record, state: { ...record.state, unresolved: 1 } };
     });
     const originalReceipt = f.client.awaitReceipt.bind(f.client);
     const receipt = vi.spyOn(f.client, "awaitReceipt").mockImplementation(async (mutation, options) => {
       f.replica.confirmAll();
       return originalReceipt(mutation, options);
     });
-    await expect(f.adapter.updateProperties(base.path, { title: "Changed" }, base.revision)).rejects.toMatchObject({ code: "outcome_unknown", reason: "unqualified_readback" });
+    await expect(f.adapter.updateProperties(base, { title: "Changed" }, base.revision)).rejects.toMatchObject({ code: "outcome_unknown", reason: "unqualified_readback" });
     const [mutation] = f.adapter.pendingMutations();
     expect((await f.client.receipt(mutation.mutationId)).state).toBe("confirmed");
     get.mockRestore();
@@ -319,7 +319,7 @@ describe("NextEditorRecords (SDK stand-in, not LAB)", () => {
       await original(target, input, options);
       throw new MdbaseError({ code: "internal", recovery: "contact_support", reason: "invalid_submit_result", message: "Post-capture response shape error" });
     });
-    expect((await f.adapter.updateProperties(base.path, { title: "Changed" }, base.revision))?.frontmatter.title).toBe("Changed");
+    expect((await f.adapter.updateProperties(base, { title: "Changed" }, base.revision))?.frontmatter.title).toBe("Changed");
     expect(f.adapter.pendingMutations()).toEqual([]);
     expect(update).toHaveBeenCalledTimes(1);
   });

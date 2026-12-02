@@ -1784,17 +1784,18 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
       throw new Error(t`Wait for the complete note and attachment index before changing a folder.`);
     }
     const token = mutationScope.current.token();
-    const moves = folderChangeMoves(from, to, allNotes.map((note) => note.path), fileInventory.files.map((file) => file.path));
+    const moves = folderChangeMoves(from, to, allNotes, fileInventory.files.map((file) => file.path));
     return mutationScope.current.register(token, (async () => {
       let referenceCount = 0;
       const warnings = new Set<string>();
       for (const move of moves) {
-        const session = noteSessions.current.get(move.from);
+        const session = noteSessions.current.byId(move.id);
         if (session?.needsReview) throw new Error(t`Recover the unsaved edits in “${move.from}” before moving this folder.`);
         await session?.flush();
         const note = session?.document ?? await gateway.read(move.from);
         if (!mutationScope.current.isCurrent(token)) throw new StaleCollectionOperationError();
-        const preview = await runNoteOperation(session, "validating", () => gateway.preflightRename(move.from, move.to, note.revision));
+        if (note.id !== move.id || note.path !== move.from) throw new Error(t`The folder’s notes changed. Review the folder change again.`);
+        const preview = await runNoteOperation(session, "validating", () => gateway.preflightRename(note, move.to, note.revision));
         if (!mutationScope.current.isCurrent(token)) throw new StaleCollectionOperationError();
         referenceCount += preview.operation.referencesAffected?.length ?? preview.affectedPaths.length;
         preview.warnings.forEach((warning) => warnings.add(warning));
@@ -1811,7 +1812,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     if (!folderInventoryReady) {
       throw new Error(t`The note or attachment index is refreshing. Wait for it to finish, then review the folder change again.`);
     }
-    const latestMoves = folderChangeMoves(plan.from, plan.to, allNotes.map((note) => note.path), fileInventory.files.map((file) => file.path));
+    const latestMoves = folderChangeMoves(plan.from, plan.to, allNotes, fileInventory.files.map((file) => file.path));
     if (JSON.stringify(latestMoves) !== JSON.stringify(plan.moves)) throw new Error(t`The folder’s notes changed. Review the folder change again.`);
     setChangingFolder(true);
     return mutationScope.current.register(token, (async () => {
@@ -1820,12 +1821,12 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
         if (!mutationScope.current.isCurrent(token)) throw new StaleCollectionOperationError();
         onProgress({ completed: index, total: plan.moves.length, path: move.from });
         try {
-          const session = noteSessions.current.get(move.from);
+          const session = noteSessions.current.byId(move.id);
           if (session?.needsReview) throw new Error(t`Recover unsaved edits before moving this note.`);
           await session?.flush();
           const note = session?.document ?? await gateway.read(move.from);
-          if (note.path !== move.from) throw new Error(t`This note already moved elsewhere.`);
-          const renamed = await runNoteOperation(session, "renaming", () => gateway.rename(move.from, move.to, note.revision, true, {
+          if (note.id !== move.id || note.path !== move.from) throw new Error(t`This note already moved elsewhere.`);
+          const renamed = await runNoteOperation(session, "renaming", () => gateway.rename(note, move.to, note.revision, true, {
             onProgress: (progress) => {
               if (mutationScope.current.isCurrent(token)) onProgress({ completed: index, total: plan.moves.length, path: move.from,
                 detail: progress.completedUnits === undefined ? undefined : t`${progress.completedUnits} changes applied` });
@@ -2845,7 +2846,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
           onClose={() => setInspector(undefined)}
           onDiscardInvalid={() => setNotice(t`Invalid property edits were discarded.`, "info")}
           onSave={saveProperties}
-          onSaveDocument={(source, revision) => saveRecordSource(document.path, source, revision)}
+          onSaveDocument={(source, revision) => saveRecordSource(document, source, revision)}
         />}
       </Suspense> : noteLoading ? <InspectorPanelLoading label={inspectorLabel(inspector)} /> : null}</InspectorFrame>}
     </>}

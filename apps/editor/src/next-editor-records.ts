@@ -22,8 +22,6 @@ const RECEIPT_WAIT_MS = 3_000;
  * ID. Sign-in owns the client. */
 export class NextEditorRecords {
   private readonly lifetime = new AbortController();
-  private readonly seen = new Map<string, { record: RecordView; bytes: number }>();
-  private seenBytes = 0;
   /** Captured writes this adapter couldn't settle (unknown outcome, failed readback). */
   private readonly unknown = new Map<string, NextEditorPendingMutation>();
   /** Serializes direct writes so overlapping commands check the previous receipt first. */
@@ -39,7 +37,8 @@ export class NextEditorRecords {
     const current = this.signal(signal);
     const record = await this.client.get({ path }, { include: noteInclude, signal: current });
     this.check(current);
-    return this.remember(record);
+    completeSource(record);
+    return noteDocument(record);
   }
 
   /** With `input.id`, a retry lands once. The same intent keeps the first landed
@@ -62,21 +61,21 @@ export class NextEditorRecords {
     if (intent === undefined || !attempt) return created;
     if (attempt.first !== request) {
       const current = this.signal(signal);
-      const record = await this.base(created.path, created.revision, current);
+      const record = await this.base(created, created.revision, current);
       const unset = [...attempt.keys].filter(key => !(key in input.properties) && key in created.frontmatter);
       created = await this.write("update", id, options => this.client.update(record, {
         patch: input.properties as Record<string, PlainValue>, ...(unset.length ? { unset } : {}),
         ...(created.body === body ? {} : { body }), ifRevision: record.revision,
       }, options), current) as NoteDocument;
-      if (created.path !== input.path) created = await this.rename(created.path, input.path, created.revision, false, signal);
+      if (created.path !== input.path) created = await this.rename(created, input.path, created.revision, false, signal);
     }
     this.creates.delete(intent);
     return created;
   }
 
-  duplicate(document: NoteDocument, id: string, signal?: AbortSignal): Promise<NoteDocument> {
-    if (document.document === undefined) throw unsupported(t`The original complete note source is unavailable.`);
-    return this.write("create", id, current => this.client.create({ id, path: document.path, document: document.document }, current), signal, id) as Promise<NoteDocument>;
+  async duplicate(document: NoteDocument, destination: string, id: string, signal?: AbortSignal): Promise<NoteDocument> {
+    const record = await this.base(document, document.revision, this.signal(signal));
+    return this.write("create", id, current => this.client.create({ id, path: destination, document: record.document! }, current), signal, id) as Promise<NoteDocument>;
   }
 
   restore(deleted: DeletedNote, signal?: AbortSignal): Promise<NoteDocument> {
@@ -89,7 +88,7 @@ export class NextEditorRecords {
 
   async update(base: NoteDocument, change: MdbaseRecordChange, signal?: AbortSignal): Promise<NoteDocument> {
     const current = this.signal(signal);
-    const record = await this.base(base.path, base.revision, current);
+    const record = await this.base(base, base.revision, current);
     const fields = Object.entries(change.patch ?? {});
     const unset = fields.filter(([, value]) => value === undefined).map(([key]) => key);
     return this.write("update", record.id, options => this.client.update(record, {
@@ -101,32 +100,32 @@ export class NextEditorRecords {
     }, { ...options, conflictMode: "reject" }), current) as Promise<NoteDocument>;
   }
 
-  async updateProperties(path: string, patch: JsonObject, revision: string, signal?: AbortSignal): Promise<NoteDocument> {
+  async updateProperties(path: NoteLocation, patch: JsonObject, revision: string, signal?: AbortSignal): Promise<NoteDocument> {
     const current = this.signal(signal);
     const record = await this.base(path, revision, current);
     return this.write("update", record.id, options => this.client.update(record, { patch: patch as Record<string, PlainValue>, ifRevision: revision }, options), current) as Promise<NoteDocument>;
   }
 
-  async updateDocument(path: string, document: string, revision: string, signal?: AbortSignal): Promise<NoteDocument> {
+  async updateDocument(path: NoteLocation, document: string, revision: string, signal?: AbortSignal): Promise<NoteDocument> {
     const current = this.signal(signal);
-    const record = await this.base(path, revision, current, "latest");
+    const record = await this.base(path, revision, current);
     return this.write("update", record.id, options => this.client.replaceDocument(record, document, { ...options, ifRevision: revision }), current) as Promise<NoteDocument>;
   }
 
-  async rename(path: string | NoteLocation, to: string, revision: string, updateRefs = true, signal?: AbortSignal): Promise<NoteDocument> {
+  async rename(path: NoteLocation, to: string, revision: string, updateRefs = true, signal?: AbortSignal): Promise<NoteDocument> {
     const current = this.signal(signal);
     const record = await this.base(path, revision, current);
     return this.write("rename", record.id, options => this.client.rename(record, to, { ...options, updateRefs, ifRevision: revision }), current) as Promise<NoteDocument>;
   }
 
-  async delete(path: string, revision: string, signal?: AbortSignal): Promise<string> {
+  async delete(path: NoteLocation, revision: string, signal?: AbortSignal): Promise<string> {
     const current = this.signal(signal);
     const record = await this.base(path, revision, current);
     await this.write("delete", record.id, options => this.client.delete(record, { ...options, ifRevision: revision }), current);
     return record.id;
   }
 
-  async preflightRename(path: string, to: string, revision: string, signal?: AbortSignal): Promise<wire.Preflight> {
+  async preflightRename(path: NoteLocation, to: string, revision: string, signal?: AbortSignal): Promise<wire.Preflight> {
     const current = this.signal(signal);
     const record = await this.base(path, revision, current);
     const result = await this.client.preflightRename(record, to, { updateRefs: true });
@@ -134,7 +133,7 @@ export class NextEditorRecords {
     return result;
   }
 
-  async preflightDelete(path: string, revision: string, signal?: AbortSignal): Promise<wire.Preflight> {
+  async preflightDelete(path: NoteLocation, revision: string, signal?: AbortSignal): Promise<wire.Preflight> {
     const current = this.signal(signal);
     const record = await this.base(path, revision, current);
     const result = await this.client.preflightDelete(record);
@@ -150,20 +149,14 @@ export class NextEditorRecords {
     return (await this.confirm(mutation, this.signal(signal)))[0];
   }
 
-  dispose(): void { this.lifetime.abort(); this.clearSeen(); }
+  dispose(): void { this.lifetime.abort(); }
 
-  private async base(target: string | NoteLocation, revision: string, signal: AbortSignal, source: "observed" | "latest" = "observed"): Promise<RecordView> {
+  private async base(target: NoteLocation, revision: string, signal: AbortSignal): Promise<RecordView> {
     this.check(signal);
-    const path = typeof target === "string" ? target : target.path;
-    const key = JSON.stringify([path, revision]);
-    const seen = typeof target === "string" ? this.seen.get(key)?.record : undefined;
-    // A whole-source replacement must still match what the author checked,
-    // even if another save completed since this gateway last read the record.
-    const identity = typeof target === "string" ? seen?.id ?? { path } : target.id;
-    const record = seen && source === "observed" ? seen
-      : await this.client.get(identity, { include: noteInclude, signal });
+    if (!target.id) throw new Error(t`This item changed elsewhere. Review the latest version before trying again.`);
+    const record = await this.client.get(target.id, { include: noteInclude, signal });
     this.check(signal);
-    if (record.path !== path || record.revision !== revision)
+    if (record.id !== target.id || record.path !== target.path || record.revision !== revision)
       throw new EditorGatewayError({ code: "conflict", reason: "revision_mismatch", recovery: "refresh", message: t`This note changed after it was opened. Reload before saving.` });
     if (record.state.hold || record.state.unresolved)
       throw new EditorGatewayError({ code: "conflict", reason: "protected_edit", recovery: "resolve_conflict", message: t`Resolve this note's protected edit before changing it.` });
@@ -235,7 +228,7 @@ export class NextEditorRecords {
       throw new Refused(receipt.problem ?? { code: "conflict", recovery: "resolve_conflict", message: t`The note change was rejected.` });
     if (receipt.status === "conflicted")
       throw new Refused({ code: "conflict", recovery: "resolve_conflict", message: t`This note change has a conflict. Resolve it before continuing.` });
-    if (mutation.operation === "delete") { this.unknown.delete(mutation.mutationId); this.clearSeen(); return undefined; }
+    if (mutation.operation === "delete") { this.unknown.delete(mutation.mutationId); return undefined; }
     const record = await this.client.get(mutation.recordId, { include: noteInclude, signal });
     this.check(signal);
     const documents = records.map((record, index) => {
@@ -245,28 +238,8 @@ export class NextEditorRecords {
       return this.remember(record, receipt.state === "pending");
     });
     this.unknown.delete(mutation.mutationId);
-    return documents;
-  }
-
-  private remember(record: RecordView, pendingReceipt = false): NoteDocument {
     completeSource(record);
-    const key = JSON.stringify([record.path, record.revision]);
-    const previous = this.seen.get(key);
-    if (previous) this.seenBytes -= previous.bytes;
-    this.seen.delete(key);
-    const bytes = 2 * (record.body.length + record.document.length +
-      JSON.stringify(record.frontmatter).length +
-      JSON.stringify(record.effective ?? record.frontmatter).length);
-    if (bytes <= 8 * 1024 * 1024) {
-      this.seen.set(key, { record, bytes });
-      this.seenBytes += bytes;
-    }
-    while (this.seen.size > 128 || this.seenBytes > 8 * 1024 * 1024) {
-      const oldest = this.seen.keys().next().value!;
-      this.seenBytes -= this.seen.get(oldest)!.bytes;
-      this.seen.delete(oldest);
-    }
-    return noteDocument(record, pendingReceipt);
+    return noteDocument(record, receipt.state === "pending");
   }
 
   private check(signal: AbortSignal): void {
@@ -274,8 +247,6 @@ export class NextEditorRecords {
       throw new EditorGatewayError({ code: "cancelled", recovery: "none", message: t`This collection is no longer open in mdbase editor.` });
     signal.throwIfAborted();
   }
-
-  private clearSeen(): void { this.seen.clear(); this.seenBytes = 0; }
 
   private signal(extra?: AbortSignal): AbortSignal {
     this.check(this.lifetime.signal);

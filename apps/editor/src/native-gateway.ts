@@ -613,36 +613,35 @@ export class NativeEditorGateway implements CollectionGateway {
   }
 
   async create(input: CreateNoteInput): Promise<NoteDocument> { await this.checkWritable(); return this.records.create(input); }
-  async duplicate(document: NoteDocument, id: string): Promise<NoteDocument> { await this.checkWritable(); return this.records.duplicate(document, id); }
+  async duplicate(document: NoteDocument, destination: string, id: string): Promise<NoteDocument> { await this.checkWritable(); return this.records.duplicate(document, destination, id); }
   async restore(document: DeletedNote): Promise<NoteDocument> { await this.checkWritable(); return this.records.restore(document); }
   async update(base: NoteDocument, change: MdbaseRecordChange): Promise<NoteDocument> { await this.checkWritable(); return this.records.update(base, change); }
-  async updateProperties(path: string, patch: JsonObject, revision: string): Promise<NoteDocument> { await this.checkWritable(); return this.records.updateProperties(path, patch, revision); }
-  async updateDocuments(changes: DocumentReplacement[]): Promise<NoteDocument[]> { await this.checkWritable(); return this.records.updateDocuments(changes); }
-  async updateDocument(path: string, document: string, revision: string): Promise<NoteDocument> { await this.checkWritable(); return this.records.updateDocument(path, document, revision); }
+  async updateProperties(path: NoteLocation, patch: JsonObject, revision: string): Promise<NoteDocument> { await this.checkWritable(); return this.records.updateProperties(path, patch, revision); }
+  async updateDocument(path: NoteLocation, document: string, revision: string): Promise<NoteDocument> { await this.checkWritable(); return this.records.updateDocument(path, document, revision); }
 
-  async preflightRename(from: string, to: string, revision: string): Promise<RenamePreflight> {
+  async preflightRename(from: NoteLocation, to: string, revision: string): Promise<RenamePreflight> {
     const result = await this.records.preflightRename(from, to, revision);
     const affectedPaths = uniquePaths(result.rewrites);
     const brokenPaths = uniquePaths(result.broken);
     return {
       affectedPaths,
       warnings: brokenPaths.map((path) => t`A link in ${path} will stay broken.`),
-      operation: { from, to, dryRun: true, wouldRename: true, referencesAffected: result.rewrites.map((rewrite) => ({ path: rewrite.path, ...(rewrite.field ? { field: rewrite.field } : {}) })) }
+      operation: { from: from.path, to, dryRun: true, wouldRename: true, referencesAffected: result.rewrites.map((rewrite) => ({ path: rewrite.path, ...(rewrite.field ? { field: rewrite.field } : {}) })) }
     };
   }
 
-  async rename(from: string | NoteLocation, to: string, revision: string, updateRefs = true, options: MutationOperationOptions = {}): Promise<NoteDocument> {
+  async rename(from: NoteLocation, to: string, revision: string, updateRefs = true, options: MutationOperationOptions = {}): Promise<NoteDocument> {
     await this.checkWritable();
     return this.records.rename(from, to, revision, updateRefs, options.signal);
   }
 
-  async preflightDelete(path: string, revision: string): Promise<DeletePreflight> {
+  async preflightDelete(path: NoteLocation, revision: string): Promise<DeletePreflight> {
     const result = await this.records.preflightDelete(path, revision);
     const brokenLinkPaths = uniquePaths(result.broken);
-    return { brokenLinkPaths, operation: { path, deleted: false, dryRun: true, wouldDelete: true, brokenLinks: brokenLinkPaths.map((broken) => ({ path: broken })) } };
+    return { brokenLinkPaths, operation: { path: path.path, deleted: false, dryRun: true, wouldDelete: true, brokenLinks: brokenLinkPaths.map((broken) => ({ path: broken })) } };
   }
 
-  async delete(path: string, revision: string, options: MutationOperationOptions = {}): Promise<string> {
+  async delete(path: NoteLocation, revision: string, options: MutationOperationOptions = {}): Promise<string> {
     await this.checkWritable();
     return this.records.delete(path, revision, options.signal);
   }

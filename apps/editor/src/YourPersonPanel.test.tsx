@@ -26,7 +26,7 @@ it("links an existing contact with mapped fields without replacing its name or l
   const f = fixture(); f.render();
   await chooseOption(userEvent.setup(), await screen.findByRole("combobox", { name: "Existing person or contact" }), "contacts/existing.md");
   fireEvent.click(screen.getByRole("button", { name: "Link this record to me" }));
-  await waitFor(() => expect(f.gateway.updateProperties).toHaveBeenCalledWith("contacts/existing.md", {
+  await waitFor(() => expect(f.gateway.updateProperties).toHaveBeenCalledWith(expect.objectContaining({ path: "contacts/existing.md" }), {
     profile: { name: "Existing contact", accounts: [{ issuer: identity.issuer, subject: identity.subject }] }
   }, "revision"));
   expect(f.notes[0].frontmatter.uid).toBe("person_one");
@@ -78,7 +78,7 @@ it("requires explicit review before converting a Contact-only note, preserving i
   expect(await screen.findByRole("region", { name: "Review contact conversion" })).toHaveTextContent("No other contacts or type definitions are changed");
   expect(f.gateway.updateProperties).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Convert and link this contact" }));
-  await waitFor(() => expect(f.gateway.updateProperties).toHaveBeenCalledWith("contacts/existing.md", {
+  await waitFor(() => expect(f.gateway.updateProperties).toHaveBeenCalledWith(expect.objectContaining({ path: "contacts/existing.md" }), {
     type: "person", profile: { name: "Existing contact", accounts: [{ issuer: identity.issuer, subject: identity.subject }] }
   }, "revision"));
   expect(f.notes[0].frontmatter.uid).toBe("person_one");

@@ -115,13 +115,13 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
     const type = { name: "note", path: "_types/note.md", revision: "sha256:test", document: "source" };
     for (const write of [
       () => f.gateway.create({ path: "new.md", title: "New", body: "viewer", properties: {} }),
-      () => f.gateway.duplicate(base, crypto.randomUUID()),
+      () => f.gateway.duplicate(base, "copy.md", crypto.randomUUID()),
       () => f.gateway.restore({ ...base, recordId: crypto.randomUUID(), restoreIntent: crypto.randomUUID() }),
       () => f.gateway.update(base, { body: "viewer" }),
-      () => f.gateway.updateDocument(base.path, "viewer", base.revision),
-      () => f.gateway.updateProperties(base.path, { title: "viewer" }, base.revision),
-      () => f.gateway.rename(base.path, "renamed.md", base.revision),
-      () => f.gateway.delete(base.path, base.revision),
+      () => f.gateway.updateDocument(base, "viewer", base.revision),
+      () => f.gateway.updateProperties(base, { title: "viewer" }, base.revision),
+      () => f.gateway.rename(base, "renamed.md", base.revision),
+      () => f.gateway.delete(base, base.revision),
       () => f.gateway.createType("invalid type"),
       () => f.gateway.updateType(type, "invalid type"),
       () => f.gateway.uploadFile("attachments/viewer.txt", new Blob(["viewer"]))
@@ -146,7 +146,7 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
     const hello = vi.spyOn(f.client, "hello", "get").mockReturnValue({ ...original, version: { major: 1, minor: 3 }, grant: { role: "viewer", capabilities: ["collection.read"] } });
     f.replica.setOnline(false);
     await vi.waitFor(() => expect(changed).toHaveBeenLastCalledWith(expect.objectContaining({ connection: expect.objectContaining({ role: "viewer" }) })));
-    await expect(f.gateway.updateDocument(base.path, "downgraded", base.revision)).rejects.toMatchObject({ reason: "read_only" });
+    await expect(f.gateway.updateDocument(base, "downgraded", base.revision)).rejects.toMatchObject({ reason: "read_only" });
     expect((await f.gateway.read(base.path)).body).toBe(base.body);
     expect(f.client.ledger.getSnapshot()).toMatchObject({ pending: [], rejected: [] });
     hello.mockReturnValue({ ...original, version: { major: 1, minor: 3 }, grant: { role: "editor", capabilities: ["collection.read", "records.edit"] } });
@@ -318,7 +318,7 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
     const f = await fixture({}, seedNotes);
     const base = await f.gateway.read("notes/plan.md");
     vi.spyOn(f.client, "awaitReceipt").mockImplementationOnce(async mutation => ({ mutation, state: "unknown" }));
-    const error: unknown = await f.gateway.rename(base.path, "notes/final.md", base.revision).catch(error => error);
+    const error: unknown = await f.gateway.rename(base, "notes/final.md", base.revision).catch(error => error);
     const [mutation] = f.gateway.pendingNoteMutations();
     expect(mutation).toBeDefined();
     expect(pendingNoteRequestId(error)).toBe(mutation!.requestId);
@@ -339,12 +339,12 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
     expect(observation.getSnapshot().total).toBe(3);
     expect(changes).toContainEqual({ source: "native", kind: "record.created", path: "notes/draft.md", revision: created.revision });
 
-    const renamed = await f.gateway.rename("notes/draft.md", "notes/final.md", created.revision);
+    const renamed = await f.gateway.rename(created, "notes/final.md", created.revision);
     await settled(observation, (snapshot) => snapshot.records.some((record) => record.path === "notes/final.md")
       && !snapshot.records.some((record) => record.path === "notes/draft.md"));
     expect(changes).toContainEqual({ source: "native", kind: "record.renamed", from: "notes/draft.md", to: "notes/final.md", revision: renamed.revision });
 
-    await f.gateway.delete("notes/final.md", renamed.revision);
+    await f.gateway.delete(renamed, renamed.revision);
     await settled(observation, (snapshot) => !snapshot.records.some((record) => record.path === "notes/final.md"));
     expect(observation.getSnapshot().total).toBe(2);
     expect(changes).toContainEqual({ source: "native", kind: "record.deleted", path: "notes/final.md" });
@@ -367,7 +367,7 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
       await vi.waitFor(() => expect(index.getSnapshot().notes).toHaveLength(4));
       expect(index.getSnapshot().total).toBe(4);
 
-      await f.gateway.delete(first.path, first.revision);
+      await f.gateway.delete(first, first.revision);
       await vi.waitFor(() => expect(index.getSnapshot().notes).toHaveLength(3));
       expect(index.getSnapshot().total).toBe(3);
       await index.reload();
@@ -566,13 +566,13 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
       const base = await gateway.read(path);
       const removal = index.stageRemoval(path);
       if (outcome === "confirmed") {
-        await gateway.delete(path, base.revision);
+        await gateway.delete(base, base.revision);
         removal?.commit();
         await index.reload();
         expect(index.getSnapshot().notes.map(note => note.path)).toEqual(["notes/ideas.md"]);
       } else {
-        const revised = await gateway.updateDocument(path, "---\ntitle: Revised plan\n---\nPlan", base.revision);
-        await expect(gateway.delete(path, base.revision)).rejects.toThrow();
+        const revised = await gateway.updateDocument(base, "---\ntitle: Revised plan\n---\nPlan", base.revision);
+        await expect(gateway.delete(base, base.revision)).rejects.toThrow();
         await index.reload();
         removal?.rollback();
         expect(index.getSnapshot().notes.find(note => note.path === path)?.revision).toBe(revised.revision);
@@ -601,7 +601,7 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
     try {
       await index.reload();
       const base = await f.gateway.read("notes/plan.md");
-      const saved = await f.gateway.updateDocument(base.path, `${base.document}\nA saved line.\n`, base.revision);
+      const saved = await f.gateway.updateDocument(base, `${base.document}\nA saved line.\n`, base.revision);
       // A native save waits for its receipt and readback; the watch reread lands first.
       for (let i = 0; i < 100 && index.getSnapshot().notes.find((note) => note.path === base.path)?.revision !== saved.revision; i++)
         await new Promise((resolve) => setTimeout(resolve, 10));
@@ -637,7 +637,8 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
 
     f.replica.editElsewhere(plan, { body: "# Plan, revised\n" });
     await f.gateway.create({ title: "Draft", body: "Draft body", path: "notes/draft.md", properties: {} });
-    await f.gateway.delete("notes/ideas.md", (await f.gateway.read("notes/ideas.md")).revision);
+    const ideasNote = await f.gateway.read("notes/ideas.md");
+    await f.gateway.delete(ideasNote, ideasNote.revision);
     const draft = (await f.client.find({ path: "notes/draft.md" }))!;
     const revisedPlan = (await f.client.find(plan))!;
     deliver({ cursor: "fixture", reset: false, changes: [plan, draft.id, ideas].map((id, version) => ({ id, path: "", kind: "put" as const, version })) });
@@ -997,9 +998,9 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
       replica.seed({ path: "notes/source.md", body: "See [[target]]\n" });
     });
     const target = await f.gateway.read("notes/target.md");
-    const rename = await f.gateway.preflightRename("notes/target.md", "notes/moved.md", target.revision);
+    const rename = await f.gateway.preflightRename(target, "notes/moved.md", target.revision);
     expect(rename.affectedPaths).toEqual(["notes/source.md"]);
-    const removal = await f.gateway.preflightDelete("notes/target.md", target.revision);
+    const removal = await f.gateway.preflightDelete(target, target.revision);
     expect(removal.brokenLinkPaths).toEqual(["notes/source.md"]);
   });
 });

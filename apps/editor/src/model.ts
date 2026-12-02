@@ -23,7 +23,7 @@ export type NoteDocument = RecordDocument<NoteFrontmatter> & {
   pendingSync?: true;
 };
 
-export type NoteLocation = { path: string; id: string };
+export type NoteLocation = Pick<NoteDocument, "id" | "path">;
 
 export type DeletedNote = NoteDocument & { recordId: string; restoreIntent: string };
 
@@ -276,18 +276,17 @@ export interface CollectionGateway {
   readonly requestAttachmentAccess?: () => Promise<"granted" | "declined" | "cancelled">;
   uploadFile(path: string, source: MdbaseFileSource, options?: FileUploadRequest): Promise<CollectionFile>;
   create(input: CreateNoteInput): Promise<NoteDocument>;
-  duplicate(document: NoteDocument, id: string): Promise<NoteDocument>;
+  duplicate(document: NoteDocument, destination: string, id: string): Promise<NoteDocument>;
   restore(document: DeletedNote): Promise<NoteDocument>;
   openNote(path: string, id?: string, draft?: ImportedNoteDraft): Promise<import("@mdbase-dev/sdk").RecordLease>;
   /** Revision-checked write of only the changed parts, against `base`. */
   update(base: NoteDocument, change: import("./connect-types").MdbaseRecordChange): Promise<NoteDocument>;
-  updateProperties(path: string, patch: JsonObject, revision: string): Promise<NoteDocument>;
-  updateDocuments(changes: DocumentReplacement[]): Promise<NoteDocument[]>;
-  updateDocument(path: string, document: string, revision: string): Promise<NoteDocument>;
-  preflightRename(from: string, to: string, revision: string): Promise<RenamePreflight>;
-  rename(from: string | NoteLocation, to: string, revision: string, updateRefs?: boolean, options?: MutationOperationOptions): Promise<NoteDocument>;
-  preflightDelete(path: string, revision: string): Promise<DeletePreflight>;
-  delete(path: string, revision: string, options?: MutationOperationOptions): Promise<string>;
+  updateProperties(path: NoteLocation, patch: JsonObject, revision: string): Promise<NoteDocument>;
+  updateDocument(path: NoteLocation, document: string, revision: string): Promise<NoteDocument>;
+  preflightRename(from: NoteLocation, to: string, revision: string): Promise<RenamePreflight>;
+  rename(from: NoteLocation, to: string, revision: string, updateRefs?: boolean, options?: MutationOperationOptions): Promise<NoteDocument>;
+  preflightDelete(path: NoteLocation, revision: string): Promise<DeletePreflight>;
+  delete(path: NoteLocation, revision: string, options?: MutationOperationOptions): Promise<string>;
   validate(path: string): Promise<MdbaseDiagnostic[]>;
   readType(name: string): Promise<CollectionTypeDocument>;
   createType(document: string): Promise<CollectionTypeDocument>;
