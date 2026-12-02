@@ -4955,6 +4955,7 @@ msgstr "调整窗格大小"
 msgid "Resize types sidebar"
 msgstr "调整类型侧边栏大小"
 
+#: src/gateway.ts
 #: src/next-editor-records.ts
 msgid "Resolve this note's protected edit before changing it."
 msgstr "请先处理此笔记中受保护的编辑，再进行更改。"

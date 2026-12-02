@@ -636,12 +636,12 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
         const moves = action.kind === "move" ? [...action.paths] : [action];
         const result = await runNoteBatch([...moves].reverse().map((move) => move.to), async (path) => {
           const move = moves.find((move) => move.to === path)!;
-          if (!move.id) throw new Error(t`The renamed note is no longer available to restore.`);
+          if (!move.id) throw new Error(t`This item changed elsewhere. Review the latest version before trying again.`);
           const session = noteSessions.current.byId(move.id);
           if (session?.path === move.to) await session.flush();
           const note = session?.document ?? await gateway.read(move.to);
           if (note.id !== move.id || note.path !== move.to)
-            throw new Error(t`The renamed note is no longer available to restore.`);
+            throw new Error(t`This item changed elsewhere. Review the latest version before trying again.`);
           const target = { path: move.to, id: move.id };
           if (session) {
             await runNoteOperation(session, "renaming", () => gateway.rename(target, move.from, note.revision, true));

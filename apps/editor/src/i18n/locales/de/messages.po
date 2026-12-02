@@ -4955,6 +4955,7 @@ msgstr "Bereichsgröße ändern"
 msgid "Resize types sidebar"
 msgstr "Typseitenleiste in der Größe ändern"
 
+#: src/gateway.ts
 #: src/next-editor-records.ts
 msgid "Resolve this note's protected edit before changing it."
 msgstr "Klären Sie die geschützte Änderung an dieser Notiz, bevor Sie sie bearbeiten."

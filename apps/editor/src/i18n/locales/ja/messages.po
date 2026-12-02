@@ -4955,6 +4955,7 @@ msgstr "ペインのサイズを変更"
 msgid "Resize types sidebar"
 msgstr "型のサイドバーのサイズを変更"
 
+#: src/gateway.ts
 #: src/next-editor-records.ts
 msgid "Resolve this note's protected edit before changing it."
 msgstr "このノートを変更する前に、保護された編集を解決してください。"

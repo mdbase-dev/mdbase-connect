@@ -4955,6 +4955,7 @@ msgstr "Изменить размер панелей"
 msgid "Resize types sidebar"
 msgstr "Изменить ширину боковой панели типов"
 
+#: src/gateway.ts
 #: src/next-editor-records.ts
 msgid "Resolve this note's protected edit before changing it."
 msgstr "Разрешите защищённое изменение этой заметки, прежде чем менять её."

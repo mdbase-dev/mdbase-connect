@@ -159,7 +159,13 @@ export class NoteSessionStore {
 
   get(path: string): NoteSession | undefined {
     if (this.active?.path === path) return this.active;
-    for (const session of this.sessions.values()) if (session.path === path && !session.deletedElsewhere) return session;
+    let deleted: NoteSession | undefined;
+    for (const session of this.sessions.values()) {
+      if (session.path !== path) continue;
+      if (!session.deletedElsewhere) return session;
+      deleted = session;
+    }
+    return deleted;
   }
 
   has(path: string): boolean {

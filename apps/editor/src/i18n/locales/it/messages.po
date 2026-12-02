@@ -4955,6 +4955,7 @@ msgstr "Ridimensiona i riquadri"
 msgid "Resize types sidebar"
 msgstr "Ridimensiona la barra laterale dei tipi"
 
+#: src/gateway.ts
 #: src/next-editor-records.ts
 msgid "Resolve this note's protected edit before changing it."
 msgstr "Risolvi la modifica protetta di questa nota prima di modificarla."

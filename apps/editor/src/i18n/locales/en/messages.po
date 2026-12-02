@@ -4955,6 +4955,7 @@ msgstr "Resize panes"
 msgid "Resize types sidebar"
 msgstr "Resize types sidebar"
 
+#: src/gateway.ts
 #: src/next-editor-records.ts
 msgid "Resolve this note's protected edit before changing it."
 msgstr "Resolve this note's protected edit before changing it."

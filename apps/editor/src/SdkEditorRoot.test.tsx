@@ -782,7 +782,7 @@ it("never undoes a rename on a replacement record at the destination path", asyn
   const other = replica.seed({ path: "two.md", body: "Original", frontmatter: { topic: "Old" } });
   await screen.findByRole("option", { name: /two/i });
   fireEvent.click(undo);
-  await screen.findByText(/no longer available to restore/i);
+  await screen.findByText(/couldn’t be changed.*changed elsewhere/i);
   expect((await gateway.read("three.md")).id).toBe(id);
   expect(replica.allRecords.find(note => note.id === other.id)?.path).toBe("two.md");
 });

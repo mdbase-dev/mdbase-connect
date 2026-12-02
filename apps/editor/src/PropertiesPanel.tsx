@@ -125,6 +125,7 @@ export function PropertiesPanel({
   sourceSaveCallback.current = onSaveDocument;
   readOnlyRef.current = readOnly;
   useEffect(() => {
+    if (JSON.stringify(initial) === JSON.stringify(fieldsBaseline.current)) return;
     const edits = frontmatterPatch(fieldsBaseline.current, latestDraft.current);
     const next = { ...initial };
     for (const [key, value] of Object.entries(edits)) {
@@ -138,7 +139,7 @@ export function PropertiesPanel({
     if (!latestFieldsInvalid.current) setRaw(JSON.stringify(next, null, 2));
   }, [initial]);
   useEffect(() => {
-    if (latestSource.current !== sourceBaseline.current.document) return;
+    if (sourceSavePromise.current || latestSource.current !== sourceBaseline.current.document) return;
     sourceBaseline.current = { document: initialDocument, revision: note.revision };
     latestSource.current = initialDocument;
     lastSourceSubmitted.current = initialDocument;

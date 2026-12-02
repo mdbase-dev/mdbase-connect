@@ -4955,6 +4955,7 @@ msgstr "창 크기 조절"
 msgid "Resize types sidebar"
 msgstr "유형 사이드바 크기 조절"
 
+#: src/gateway.ts
 #: src/next-editor-records.ts
 msgid "Resolve this note's protected edit before changing it."
 msgstr "변경하기 전에 이 노트의 보호된 편집 내용을 해결하세요."
