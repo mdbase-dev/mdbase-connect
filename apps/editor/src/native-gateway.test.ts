@@ -110,7 +110,8 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
     const type = { name: "note", path: "_types/note.md", revision: "sha256:test", document: "source" };
     for (const write of [
       () => f.gateway.create({ path: "new.md", title: "New", body: "viewer", properties: {} }),
-      () => f.gateway.restore(base),
+      () => f.gateway.duplicate(base, crypto.randomUUID()),
+      () => f.gateway.restore({ ...base, recordId: crypto.randomUUID(), restoreIntent: crypto.randomUUID() }),
       () => f.gateway.update(base, { body: "viewer" }),
       () => f.gateway.updateDocument(base.path, "viewer", base.revision),
       () => f.gateway.updateProperties(base.path, { title: "viewer" }, base.revision),

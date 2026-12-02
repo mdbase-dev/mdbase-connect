@@ -95,12 +95,16 @@ describe("NextEditorRecords (SDK stand-in, not LAB)", () => {
     const f = await fixture();
     const created = await f.adapter.create({ title: "Heading", body: "Text", path: "notes/new.md", properties: {} });
     expect(created.body).toContain("# Heading");
-    await f.adapter.delete(created.path, created.revision);
-    // SDK811's shared synthetic fixture now honors document creation; no
-    // app-side parser bridge. This remains SDK stand-in, not native/LAB proof.
-    const create = vi.spyOn(f.client, "create");
-    const restored = await f.adapter.restore(created);
-    expect(create).toHaveBeenCalledWith({ id: expect.any(String), path: created.path, document: created.document }, expect.objectContaining({ mutationId: expect.any(String) }));
+    const original = await f.client.get({ path: created.path });
+    const recordId = await f.adapter.delete(created.path, created.revision);
+    expect(await f.client.find(original.id)).toBeNull();
+    const deleted = { ...created, recordId, restoreIntent: crypto.randomUUID() };
+    const restored = await f.adapter.restore(deleted);
+    expect((await f.client.get(original.id, { include: { document: true } })).document).toBe(created.document);
+    expect((await f.client.get({ path: created.path })).id).toBe(original.id);
+    await f.adapter.restore(deleted);
+    const copy = await f.adapter.duplicate({ ...restored, path: "notes/copy.md" }, crypto.randomUUID());
+    expect((await f.client.get({ path: copy.path })).id).not.toBe(original.id);
     expect(restored.body).toBe(created.body);
     expect(restored.frontmatter).toEqual(created.frontmatter);
   });

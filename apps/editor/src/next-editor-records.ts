@@ -3,7 +3,7 @@ import { t } from "@lingui/core/macro";
 import { isMdbaseError, MdbaseError, revisionOf, type MdbaseClient, type PlainValue, type RecordView, type Write, type wire } from "@mdbase-dev/sdk";
 import type { JsonObject } from "./connect-types";
 import type { MdbaseRecordChange } from "./record-session";
-import type { CreateNoteInput, NoteDocument } from "./model";
+import type { CreateNoteInput, DeletedNote, NoteDocument } from "./model";
 import { createdBody } from "./note";
 
 export interface NextEditorPendingMutation {
@@ -76,11 +76,17 @@ export class NextEditorRecords {
     return created;
   }
 
-  /** With `requestedId`, a restore retried after a lost reply lands once. */
-  restore(document: NoteDocument, requestedId?: string, signal?: AbortSignal): Promise<NoteDocument> {
+  duplicate(document: NoteDocument, id: string, signal?: AbortSignal): Promise<NoteDocument> {
     if (document.document === undefined) throw unsupported(t`The original complete note source is unavailable.`);
-    const id = requestedId ?? crypto.randomUUID();
-    return this.write("create", id, current => this.client.create({ id, path: document.path, document: document.document }, current), signal, requestedId) as Promise<NoteDocument>;
+    return this.write("create", id, current => this.client.create({ id, path: document.path, document: document.document }, current), signal, id) as Promise<NoteDocument>;
+  }
+
+  restore(deleted: DeletedNote, signal?: AbortSignal): Promise<NoteDocument> {
+    if (deleted.document === undefined) throw unsupported(t`The original complete note source is unavailable.`);
+    const version = { path: deleted.path, doc: deleted.document };
+    return this.write("update", deleted.recordId, options => this.client.submit([{
+      kind: "document", id: deleted.recordId, base: version, new: version, ifRevision: deleted.revision,
+    }], options), signal, deleted.restoreIntent) as Promise<NoteDocument>;
   }
 
   async update(base: NoteDocument, change: MdbaseRecordChange, signal?: AbortSignal): Promise<NoteDocument> {
@@ -112,10 +118,11 @@ export class NextEditorRecords {
     return this.write("rename", record.id, options => this.client.rename(record, to, { ...options, updateRefs, ifRevision: revision }), current) as Promise<NoteDocument>;
   }
 
-  async delete(path: string, revision: string, signal?: AbortSignal): Promise<void> {
+  async delete(path: string, revision: string, signal?: AbortSignal): Promise<string> {
     const current = this.signal(signal);
     const record = await this.base(path, revision, current);
     await this.write("delete", record.id, options => this.client.delete(record, { ...options, ifRevision: revision }), current);
+    return record.id;
   }
 
   async preflightRename(path: string, to: string, revision: string, signal?: AbortSignal): Promise<wire.Preflight> {
