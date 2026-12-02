@@ -98,8 +98,14 @@ export class RetainedBytes {
         // A receipt may include cascading changes to other records. Only the
         // session's own record can be another copy of its source witness.
         const index = records.findIndex(record => record.id === id);
+        const own = records[index];
+        // A live Write is observable and mutable outside the session. Its
+        // optional inline source must still be text when we observe it.
+        if (own && ((own.body !== undefined && typeof own.body !== "string") ||
+            (own.document !== undefined && typeof own.document !== "string")))
+            throw mdbaseError("invalid_request", "The receipt's inline record source must be text.");
         const others = records.filter((_, i) => i !== index);
-        return this.data(metadata) + this.data(others) + (index < 0 ? 0 : this.record(records[index]!));
+        return this.data(metadata) + this.data(others) + (own ? this.record(own) : 0);
     }
 
     data(value: object): number {

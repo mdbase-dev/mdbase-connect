@@ -112,6 +112,12 @@ it("checks the new size of a sibling's Write receipt between publications", asyn
         sibling.session.setBody("first measurement");
         const before = sibling.session.getSnapshot();
         const write = saving.session.getSnapshot().recovery!.write!;
+        const own = {...saving.session.getSnapshot().record};
+        write.update({...receipt, records: [own]});
+        // @ts-expect-error untyped consumer changes a receipt after it arrived
+        own.body = 17;
+        expect(() => sibling.session.setBody("invalid inline source")).toThrowError(expect.objectContaining({code: "invalid_request"}));
+        expect(sibling.session.getSnapshot()).toBe(before);
         const related = {...sibling.session.getSnapshot().record, frontmatter: {values: Array(50).fill("x".repeat(1024 * 1024))}};
         write.update({...receipt, records: [...receipt.records ?? [], related]});
         expect(() => sibling.session.setBody("growing after the receipt changed")).toThrowError(expect.objectContaining({reason: "record_session_budget"}));
