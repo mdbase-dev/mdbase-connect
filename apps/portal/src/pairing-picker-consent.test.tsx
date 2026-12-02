@@ -135,11 +135,12 @@ describe("one explicit collection consent", () => {
 
   it("lists cloud and Private together, labels Private, and never selects a server hint on load", async () => {
     const f = await fixture({collection_hint:"private", collections:[
-      {collection_id:"notes",display_name:"Notes",role:"owner"},
+      {collection_id:"notes",display_name:"Notes",role:"viewer"},
       {collection_id:"private",display_name:"Private notes",role:"member",kind:"private"},
     ]});
     expect(screen.getAllByRole("listbox")).toHaveLength(1);
     expect(within(f.picker).getAllByRole("option")).toHaveLength(2);
+    expect(screen.getByRole("option", {name:"Notes"})).toHaveAccessibleDescription("Cloud copy · Viewer");
     const privateRow = screen.getByRole("option", {name:"Private notes"});
     expect(privateRow).toHaveAccessibleDescription("Private collection — on your computers · Shared with you");
     expect(privateRow).toHaveAttribute("data-value", "private");
@@ -259,7 +260,7 @@ describe("device access to a Private collection", () => {
   it("labels the choice and says, beside the decision, that this device will hold the key", async () => {
     const f = await fixture(asked);
     expect(screen.getByRole("option", { name: "Vault" })).toHaveAccessibleDescription("Private collection — key kept on this device");
-    expect(screen.getByRole("option", { name: "Team" })).toHaveAccessibleDescription("Private collection — key kept on this device · Shared with you");
+    expect(screen.getByRole("option", { name: "Team" })).toHaveAccessibleDescription("Private collection — key kept on this device · Editor");
     expect(screen.getByRole("option", { name: "Notes" })).toHaveAccessibleDescription("Cloud copy");
     expect(receipt().queryByText(keyCopy)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("option", { name: "Vault" }));

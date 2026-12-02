@@ -1562,6 +1562,7 @@ msgctxt "Application access approval"
 msgid "Edit records and files"
 msgstr "Datensätze und Dateien bearbeiten"
 
+#: src/authority-workflows.tsx
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Editor"
@@ -3789,6 +3790,7 @@ msgstr "Mit Google bestätigen"
 msgid "version {0} or later"
 msgstr "Version {0} oder neuer"
 
+#: src/authority-workflows.tsx
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Viewer"
