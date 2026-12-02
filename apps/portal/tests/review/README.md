@@ -20,14 +20,12 @@ No golden images are included. After UI polish, use Playwright's `--update-snaps
 to accept the intended baselines explicitly.
 
 `provider-unavailable` uses the existing sharing-provider error surface.
-Pending onboarding stays pending; failed onboarding can
-be retried successfully. These fixtures do not claim to implement sync or custody.
 
-The fake UI configuration and onboarding handoff point to
+The review server sets the Editor URL to
 `http://127.0.0.1:4802/`. Start the Editor there with
 `pnpm --filter mdbase-editor build:e2e` then
 `pnpm --filter mdbase-editor preview --port 4802 --strictPort`, or set
-`REVIEW_EDITOR_URL` to your own local Editor URL. Onboarding hands off to this full demo URL, not a real collection grant.
+`REVIEW_EDITOR_URL` to your own local Editor URL.
 Collection Open links use its origin with the normal server/collection parameters;
 they do not pretend a demo record is a hosted collection. Use an unused `PORT` for this review server too.
 

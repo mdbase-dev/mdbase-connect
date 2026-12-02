@@ -259,6 +259,7 @@ impl<S: Store> Replica<S> {
         if self.apply_fault.is_some()
             || self.install.is_some()
             || self.hosted_reindex_read_held()
+            || self.read_retry_at.is_some()
             || self.reading
             || self.unindexed_sources.pending()
             || self.reverse_text_sources.pending()
@@ -1670,6 +1671,14 @@ impl<S: Store> Replica<S> {
                 }
             }
             Ok(_) => {}
+            Err(LogError::Service {
+                code: LogErrorCode::RateLimited | LogErrorCode::Unavailable,
+                retry_after_ms,
+                ..
+            }) => {
+                let delay = retry_after_ms.unwrap_or(self.tuning.retry_ms);
+                self.read_retry_at = Some(self.now().saturating_add_unsigned(delay));
+            }
             Err(LogError::Offline) => self.connection = Connection::Offline,
             Err(_) => {}
         }
@@ -1731,6 +1740,13 @@ impl<S: Store> Replica<S> {
 
     /// Run timers without granting another repair/replay slice after cold open.
     pub fn tick_timers(&mut self) {
+        let now = self.now();
+        if self.read_retry_at.take_if(|at| *at <= now).is_some()
+            && !self.local_only()
+            && !self.hosted_blocked_except_reindex()
+        {
+            self.request_read();
+        }
         if self.hosted_reindex_pending() {
             return;
         }
@@ -1751,7 +1767,6 @@ impl<S: Store> Replica<S> {
             return;
         }
         self.hosted_key_rebuild_step();
-        let now = self.now();
         match std::mem::replace(&mut self.append, AppendState::Idle) {
             AppendState::RetryAt(t, sent) if now >= t && !self.repairing() => {
                 self.send_append(sent)
@@ -1832,10 +1847,13 @@ impl<S: Store> Replica<S> {
             // work, and a newly enrolled device's key grant waits behind the whole
             // backlog (connect#1850). Only a tick that applied a full budget
             // asks, so a stalled read never spins; the host keeps its own floor.
-            self.hosted_catchup_continues().then(|| self.now()),
+            self.read_retry_at.or_else(|| {
+                self.hosted_catchup_continues()
+                    .then(|| self.now())
+                    .or(stall_probe)
+            }),
             self.query_index_flush_due().then(|| self.now()),
             grant,
-            stall_probe,
             upload,
             fetch,
             ingest,

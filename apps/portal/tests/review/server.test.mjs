@@ -102,16 +102,14 @@ test("local auth cannot redirect to external providers and applies latency", asy
   assert.equal(feedback.status, 201);
 });
 
-test("review configuration and onboarding expose the local Editor handoff", async context => {
-  const { select, read, request } = await harness(context);
+test("review configuration exposes the local Editor URL", async context => {
+  const { select, read } = await harness(context);
   const cookie = await select("typical-account");
   const { editor_url } = await read(cookie, "/v1/ui-configuration");
   assert.equal(editor_url, "http://127.0.0.1:4802/");
-  const ready = await request(cookie, "/v1/onboarding/starter-collection", "POST", {});
-  assert.equal((await ready.json()).editor_url, editor_url);
 });
 
-test("OAuth signup previews agreements without a session and completes at getting started", async context => {
+test("OAuth signup previews agreements without a session and returns to the original destination", async context => {
   const { origin, select, request, read } = await harness(context);
   for (const provider of ["github", "google"]) {
     for (const target of ["/", "/collections", `/pair/${pairingId}`]) {
@@ -127,7 +125,7 @@ test("OAuth signup previews agreements without a session and completes at gettin
       assert.equal((await request(cookie, "/v1/auth/external/signup", "POST", { ...body, terms_version: "old" })).status, 400);
       assert.equal((await request(cookie, "/v1/me")).status, 401);
       const completed = await (await request(cookie, "/v1/auth/external/signup", "POST", body)).json();
-      assert.equal(completed.redirect_to, target === "/" ? "/getting-started" : target);
+      assert.equal(completed.redirect_to, target);
       assert.equal((await read(cookie)).user.name, "Maya Chen");
     }
   }

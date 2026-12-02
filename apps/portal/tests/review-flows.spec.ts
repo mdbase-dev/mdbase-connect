@@ -619,7 +619,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
   }
 }
 
-for (const provider of ["GitHub", "Google"]) test(`OAuth signup with ${provider} requires agreements before getting started`, async ({ page }) => {
+for (const provider of ["GitHub", "Google"]) test(`OAuth signup with ${provider} requires agreements before collection setup`, async ({ page }) => {
   await openScenario(page, "signup");
   await page.getByRole(provider === "GitHub" ? "link" : "button", { name: `Continue with ${provider}` }).click();
   await expect(page).toHaveURL(/\/signup\?external=1/);
@@ -629,9 +629,8 @@ for (const provider of ["GitHub", "Google"]) test(`OAuth signup with ${provider}
   expect((await page.request.get("/v1/me")).status()).toBe(401);
   await page.getByRole("checkbox", { name: /I agree to the/ }).check();
   await expect(page.getByRole("checkbox", { name: /Send me occasional product updates/ })).not.toBeChecked();
-  const gettingStarted = page.waitForURL(/\/getting-started$/, { waitUntil: "commit" });
   await create.click();
-  await gettingStarted;
+  await expect(page.getByText("Add your first collection", { exact: true })).toBeVisible();
 });
 
 for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {

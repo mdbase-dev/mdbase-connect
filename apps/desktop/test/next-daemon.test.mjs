@@ -186,13 +186,15 @@ test("CLI runner removes isolated profile environment and parses failures withou
   assert.deepEqual(await nextDaemonRunner(join(directory, "missing"))([]), { exitCode: 1, value: null });
 });
 
-test("a bundled daemon that does not start is rolled back, held back on later launches, and cleared by the next app's", async () => {
+test("the first upgrade creates the previous copy used for rollback and holds the failed version until a later upgrade", async () => {
   const { ensureBundledDaemon } = require("../dist/main/next-daemon.js");
   const { UpdateStateStore } = require("../dist/main/update-state.js");
   const root = await mkdtemp(join(tmpdir(), "mdbase-held-back-"));
   const stateDir = join(root, "state");
   await mkdir(join(stateDir, "runtime"), { recursive: true });
   const installed = join(root, "installed");
+  const runtime = join(stateDir, "runtime", "mdbase");
+  const previous = join(stateDir, "runtime", "mdbase.previous");
   // A fake `mdbase`: status reports the installed version; install swaps this one
   // in and reports ready only when `ready` says so.
   const fake = async (path, own, ready) => {
@@ -200,12 +202,17 @@ test("a bundled daemon that does not start is rolled back, held back on later la
 const fs = require("node:fs");
 const report = (v, ok) => console.log(JSON.stringify({ registration: "installed", binary_version: v, readiness: ok ? { ready: true, binary_version: v, control_protocol: 1, schema_version: 1 } : null }));
 if (process.argv.includes("status")) { const v = fs.readFileSync(${JSON.stringify(installed)}, "utf8"); report(v, true); }
-else { fs.writeFileSync(${JSON.stringify(installed)}, ${JSON.stringify(own)}); report(${JSON.stringify(own)}, ${ready}); process.exit(${ready ? 0 : 3}); }
+else {
+  // service install stages its source before rotating the registered binary.
+  const staged = fs.readFileSync(__filename);
+  fs.renameSync(${JSON.stringify(runtime)}, ${JSON.stringify(previous)});
+  fs.writeFileSync(${JSON.stringify(runtime)}, staged, { mode: 0o700 });
+  fs.writeFileSync(${JSON.stringify(installed)}, ${JSON.stringify(own)}); report(${JSON.stringify(own)}, ${ready}); process.exit(${ready ? 0 : 3}); }
 `);
     await chmod(path, 0o700);
   };
   await writeFile(installed, "0.2.0-beta.1");
-  await fake(join(stateDir, "runtime", "mdbase.previous"), "0.2.0-beta.1", true);
+  await fake(runtime, "0.2.0-beta.1", true);
   await fake(join(root, "broken"), "0.2.0-beta.2", false);
   const store = new UpdateStateStore(join(root, "updates", "state.json"));
 

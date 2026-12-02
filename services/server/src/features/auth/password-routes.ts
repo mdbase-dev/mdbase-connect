@@ -491,12 +491,7 @@ export function registerPasswordAuthRoutes(
       clientName: sessionClientName(request.headers["user-agent"])
     });
     setSessionCookie(reply, session.token, options.publicUrl);
-    return reply.code(201).send({
-      user: session.user,
-      onboarding: session.starterCollectionPending
-        ? { starter_collection: "pending" }
-        : null
-    });
+    return reply.code(201).send({ user: session.user, onboarding: null });
   });
 
   app.post("/v1/auth/password/invitation", async (request, reply) => {
