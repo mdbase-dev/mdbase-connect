@@ -3,6 +3,7 @@ import type { PlainValue } from "../values.js";
 import type { Uuid } from "../wire.js";
 import type { JsonObject, Receipt, RecordView } from "../plain.js";
 import type { Problem } from "../wire.js";
+import type { RecordRoom, RoomProvider } from "./room.js";
 
 export type RecordSessionState =
     | "saved"
@@ -74,6 +75,11 @@ export interface RecordSessionSnapshot {
     readonly recovery: RecordRecovery | null;
     /** Actual last original receipt, including settled rejection/conflict. */
     readonly lastReceipt: Receipt | null;
+    /** The live room that holds the body, when the session was opened with
+     * `room` and the replica serves one. While it is set the body is edited
+     * through the room's text, `setBody` is refused, and `body` is the
+     * record's saved body. */
+    readonly room: RecordRoom | null;
 }
 export type RecordResolution =
     | { readonly keep: "mine" | "theirs" }
@@ -122,6 +128,11 @@ export interface RecordOpenOptions {
     /** Caller-retained identity for a settled mutation whose readback failed.
      * Pending operations can also be recovered from the native pending API. */
     recovery?: RecordRecoveryRef;
+    /** Edit the body with the other people who have the record open: pass
+     * `liveRooms` from `@mdbase-dev/sdk/room`. The session joins the record's
+     * room whenever it has no draft of its own and the replica serves rooms,
+     * and edits the record as it does without one otherwise. */
+    room?: RoomProvider;
 }
 export interface Records {
     open(ref: RecordRef, options?: RecordOpenOptions): Promise<RecordLease>;

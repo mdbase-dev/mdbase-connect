@@ -2,7 +2,7 @@ import { decode, encode, type CborValue } from "../cbor.js";
 import type { MdbaseClient, UpdateInput, Write } from "../client.js";
 import { MdbaseError, mdbaseError } from "../errors.js";
 import { WriteRefusal } from "../session.js";
-import { toPlain, toValue, uuidv7, type PlainValue } from "../values.js";
+import { revisionOf, toPlain, toValue, uuidv7, type PlainValue } from "../values.js";
 import { fieldOf, type JsonValue, type Receipt, type RecordView } from "../plain.js";
 import type { Problem } from "../wire.js";
 import {
@@ -18,6 +18,7 @@ import {
     timeout,
 } from "./witness.js";
 import { browserDraftStore, DraftCheckpoint, packPatch, unpackPatch, type DraftBase, type StoredDraft } from "./checkpoint.js";
+import type { RoomFlight, RoomHandle, RoomProvider, RoomUnsaved } from "./room.js";
 import type {
     RecordCheckpointOptions,
     RecordFlushOptions,
@@ -37,7 +38,11 @@ type Captured = {
     recovery: RecordRecovery;
     body: string;
     patch: Map<string, CborValue | undefined>;
+    /** The body went as a merge against `handed.base`, not against the record. */
+    merged?: boolean;
 };
+/** Largest body a room holds, in UTF-8 bytes (`replica-client-api.md` §15). */
+const MAX_ROOM_BODY = 1 << 20;
 // A null key denotes the body. Each field keeps only its latest local intent,
 // even when several writes are accepted on the device before going online.
 type PendingEdits = Map<string | null, { mutation: string; value: CborValue | undefined }>;
@@ -74,6 +79,18 @@ export class RecordSessionImpl {
     private idle: number | false = false;
     private requireLive = false;
     private defaultTimeout = 30_000;
+    private rooms: RoomProvider | null = null;
+    /** The room that holds the body. While there is one, this session's own
+     * draft is the frontmatter patch alone and `body` follows the record. */
+    private room: RoomHandle | null = null;
+    private joining = false;
+    /** The revision at which the replica last refused a room, so that one
+     * refusal is not asked again until the record changes. */
+    private declined: string | null = null;
+    /** `body` is text a room handed back. It was typed against `base` here,
+     * not against the record, and is saved as a merge with whatever the
+     * record has become. */
+    private handed: { base: string; flight?: RoomFlight } | null = null;
     constructor(
         private readonly client: MdbaseClient,
         record: RecordView,
@@ -120,10 +137,10 @@ export class RecordSessionImpl {
         this.publish();
     }
     private currentBase(): DraftBase {
-        return { body: this.base.body!, revision: this.base.revision, frontmatter: this.base.frontmatter };
+        return { body: this.handed?.base ?? this.base.body!, revision: this.base.revision, frontmatter: this.base.frontmatter };
     }
     private storedDraft(): StoredDraft | null {
-        if (!this.dirty && !this.captured && !this.needsReview) return null;
+        if (!this.drafted && !this.captured && !this.needsReview) return null;
         const capture = this.captured;
         const ref = capture?.recovery;
         return { version: 1, base: this.draftBase ?? this.currentBase(), body: this.body, patch: packPatch(this.patch),
@@ -158,6 +175,7 @@ export class RecordSessionImpl {
             const dirty = body !== remote.body || patch.size > 0;
             await this.checkpoint!.write(dirty ? { version: 1, base, body, patch: packPatch(patch), capture: null } : null, true);
             this.needsReview = false;
+            this.handed = null;
             this.base = remote;
             this.draftBase = dirty ? base : undefined;
             this.body = body;
@@ -232,14 +250,31 @@ export class RecordSessionImpl {
     get id(): string {
         return this.base.id;
     }
-    get dirty(): boolean {
-        return this.body !== this.base.body || this.patch.size > 0;
+    /** Whether this session has a draft of its own to write. What a room
+     * holds is the room's to save. */
+    private get drafted(): boolean {
+        return this.bodyDrafted || this.patch.size > 0;
     }
-    private get restState(): "saved" | "saved_on_device" {
-        return !this.pendingEdits.size && confirmed(this.base) ? "saved" : "saved_on_device";
+    private get bodyDrafted(): boolean {
+        return this.body !== (this.handed ? this.handed.base : this.base.body);
+    }
+    get dirty(): boolean {
+        return this.drafted || (this.room !== null && !this.room.saved);
+    }
+    /** Whether the log holds every write this session made. */
+    private get confirmed(): boolean {
+        return !this.pendingEdits.size && confirmed(this.base);
+    }
+    /** The state of a session with no draft of its own. */
+    private get restState(): "saved" | "saved_on_device" | "unsaved" {
+        if (this.room && !this.room.saved) return "unsaved";
+        return this.confirmed ? "saved" : "saved_on_device";
+    }
+    private rested(record: RecordView): RecordFlushResult {
+        return this.confirmed ? { ok: true, record: copy(record) } : { ok: true, record: copy(record), saved: "on_device" };
     }
     get retained(): boolean {
-        return this.needsReview || !!this.checkpoint?.problem || this.dirty || this.captured !== null || this.pendingEdits.size > 0 || !confirmed(this.base);
+        return this.needsReview || !!this.checkpoint?.problem || this.dirty || this.handed !== null || this.captured !== null || this.pendingEdits.size > 0 || !confirmed(this.base);
     }
     getSnapshot = (): RecordSessionSnapshot => this.snapshot;
     subscribe = (listener: () => void): (() => void) => {
@@ -255,13 +290,149 @@ export class RecordSessionImpl {
         this.requireLive = options.requireLive ?? false;
         this.defaultTimeout = timeout(options.timeoutMs);
         this.idle = options.autosave ? options.autosave.idleMs : false;
+        this.rooms = options.room ?? null;
+        this.declined = null;
         this.schedule();
+        this.seekRoom();
     }
     suspend(): void {
+        this.leaveRoom();
         this.checkpoint?.suspend();
         this.active = false;
         this.clearTimer();
         this.life.abort();
+    }
+
+    // ---- the room (ADR 0015) ----
+
+    /** Join the record's room when the session was opened with one and has
+     * nothing of its own to save: a room starts from the confirmed record. */
+    private seekRoom(): void {
+        const rooms = this.rooms;
+        if (!rooms || this.room || this.joining || !this.active || this.running) return;
+        if (this.state !== "saved" || this.handed || this.needsReview || this.checkpoint?.problem) return;
+        if (this.declined === this.base.revision || !this.client.hello.features.includes(rooms.feature)) return;
+        if (new TextEncoder().encode(this.base.body!).length > MAX_ROOM_BODY) {
+            this.declined = this.base.revision;
+            return;
+        }
+        this.joining = true;
+        const life = this.life;
+        const asked = this.base.revision;
+        let room: RoomHandle | null = null;
+        let over = false;
+        rooms
+            .join(this.client, this.id, {
+                changed: () => {
+                    if (this.room === room) this.roomChanged();
+                },
+                ended: (unsaved) => {
+                    over = true;
+                    if (!room || this.room !== room) return;
+                    this.room = null;
+                    this.adopt(unsaved);
+                    this.publish();
+                    this.schedule();
+                },
+            })
+            .then(
+                (joined) => {
+                    this.joining = false;
+                    if (over) return this.publish();
+                    // The body may have a draft of its own since the session asked.
+                    const open = this.state === "saved" || this.state === "saved_on_device" || this.state === "unsaved" || this.state === "saving";
+                    if (life !== this.life || !this.active || !open || this.bodyDrafted || this.handed || this.needsReview) {
+                        joined.close();
+                        return this.publish();
+                    }
+                    this.room = room = joined;
+                    this.roomChanged();
+                },
+                () => {
+                    // Refused: the record is edited without a room, as before.
+                    this.joining = false;
+                    this.declined = asked;
+                    this.publish();
+                },
+            );
+        this.publish();
+    }
+    private roomChanged(): void {
+        if (this.state === "saved" || this.state === "saved_on_device" || this.state === "unsaved") {
+            this.state = this.dirty ? "unsaved" : this.restState;
+        }
+        this.publish();
+    }
+    private leaveRoom(): void {
+        const room = this.room;
+        if (!room) return;
+        this.room = null;
+        this.adopt(room.close());
+        this.publish();
+    }
+    /** Take text a room could not save as this session's own draft. */
+    private adopt(unsaved: RoomUnsaved | null): void {
+        if (!unsaved) return;
+        const flight = unsaved.flight;
+        this.handed = flight ? { base: unsaved.base, flight } : { base: unsaved.base };
+        this.body = unsaved.body;
+        if (flight) {
+            const landed = (confirmed: boolean): void => {
+                const handed = this.handed;
+                if (handed?.flight !== flight) return;
+                delete handed.flight;
+                // The log has the checkpoint's body: the text was typed on top of it.
+                if (confirmed) handed.base = flight.body;
+                void this.refresh();
+                this.schedule();
+            };
+            flight.outcome.then((outcome) => landed(outcome === "confirmed"), () => landed(false));
+        }
+        if (this.checkpoint) {
+            this.draftBase ??= this.currentBase();
+            this.checkpoint.edited();
+        }
+        if (!this.captured && this.state !== "conflict" && this.state !== "deleted") {
+            this.state = "unsaved";
+            this.why = null;
+        }
+    }
+    /** Whether a draft that was not made against the record's whole revision
+     * still applies to `current`: no field it sets has changed underneath. */
+    private follows(current: RecordView): boolean {
+        if (!this.room && !this.handed) return false;
+        for (const key of this.patch.keys()) {
+            const before = fieldOf(this.base.frontmatter, key);
+            if (!matches(current, key, before === undefined ? undefined : toValue(before))) return false;
+        }
+        return true;
+    }
+    /** Have the room save its text, within the flush's time. A room that
+     * cannot hands its text back, and the session writes it itself. */
+    private async flushRoom(signal: AbortSignal, budget: Budget): Promise<void> {
+        const room = this.room!;
+        const saved = await within(room.flush().then(() => true, () => false), signal, budget);
+        signal.throwIfAborted();
+        if (!saved && this.room === room) this.leaveRoom();
+    }
+    /** A checkpoint was on its way when the room handed its text back. Wait
+     * for it: whether it landed decides what the text is merged against. */
+    private async awaitFlight(signal: AbortSignal, budget: Budget): Promise<void> {
+        const handed = this.handed!;
+        const flight = handed.flight!;
+        // `adopt` hears the same outcome first and sets the base.
+        await within(flight.outcome.then(() => true, () => true), signal, budget);
+        signal.throwIfAborted();
+        if (handed.flight !== flight) return;
+        // Still pending: the log is away. The checkpoint is on this device, so
+        // the text goes on top of it, and the session watches the checkpoint
+        // like any write it has pending.
+        delete handed.flight;
+        handed.base = flight.body;
+        const edits: PendingEdits = new Map(this.pendingEdits);
+        edits.set(null, { mutation: flight.mutation, value: flight.body });
+        this.charge(this.body, this.patch, this.base, this.remote, this.lastReceipt, this.captured, edits);
+        this.pendingEdits = edits;
     }
     private ensure(): void {
         if (!this.active)
@@ -270,6 +441,7 @@ export class RecordSessionImpl {
     setBody = (body: string): void => {
         this.ensure();
         if (this.needsReview) throw this.reviewRequired();
+        if (this.room || this.joining) throw this.inRoom();
         if (typeof body !== "string")
             throw mdbaseError("invalid_request", "record body must be text");
         this.charge(body, this.patch);
@@ -308,11 +480,14 @@ export class RecordSessionImpl {
         this.patch = next;
         this.edited();
     };
+    private inRoom(): MdbaseError {
+        return mdbaseError("invalid_request", "The record's body is in a live room: type into the room's text.", "record_room");
+    }
     private edited(): void {
         if (this.checkpoint) {
             this.checkpoint.edited();
             this.draftBase ??= this.currentBase();
-            if (!this.dirty && !this.captured) this.draftBase = undefined;
+            if (!this.drafted && !this.captured) this.draftBase = undefined;
         }
         if (
             !this.captured &&
@@ -382,6 +557,11 @@ export class RecordSessionImpl {
             recovery: this.captured
                 ? Object.freeze({ ...this.captured.recovery })
                 : null,
+            room: this.room
+                ? Object.freeze({ status: this.room.status, text: this.room.text })
+                : this.joining
+                  ? Object.freeze({ status: "joining" as const, text: null })
+                  : null,
         });
         for (const listener of [...this.listeners]) {
             try {
@@ -390,6 +570,7 @@ export class RecordSessionImpl {
                 /* Consumer callback does not own native recovery. */
             }
         }
+        this.seekRoom();
     }
     private clearTimer(): void {
         if (this.timer !== undefined) clearTimeout(this.timer);
@@ -400,7 +581,7 @@ export class RecordSessionImpl {
         if (
             this.active && !this.needsReview && !this.checkpoint?.problem &&
             this.idle !== false &&
-            this.dirty &&
+            this.drafted &&
             this.state === "unsaved" &&
             !this.running
         ) {
@@ -450,7 +631,7 @@ export class RecordSessionImpl {
         if (!receipts.size) return;
         const remaining = new Map(this.pendingEdits);
         const patch = new Map(this.patch);
-        const bodyEdited = this.body !== this.base.body;
+        const bodyEdited = this.bodyDrafted;
         let body = bodyEdited ? this.body : current.body!;
         let rolledBack = false;
         for (const [key, { mutation, value }] of this.pendingEdits) {
@@ -476,6 +657,8 @@ export class RecordSessionImpl {
             this.remote = differs ? copy(current) : null;
             this.body = body;
             this.patch = patch;
+            // The text a refused write held is not in the log to merge against.
+            this.handed = null;
             if (differs) {
                 this.state = "conflict";
                 this.why = refusal("conflict", "a device write was refused at head", "record_session_conflict").toProblem();
@@ -521,14 +704,21 @@ export class RecordSessionImpl {
                     }
                     this.reconcilePending(current, receipts);
                     this.charge(this.body, this.patch, this.base, current);
-                    if (!this.dirty) {
+                    if (!this.drafted && !this.handed?.flight) {
                         this.base = copy(current);
                         this.body = current.body!;
+                        this.handed = null;
                         this.remote = null;
                         this.state = isProtected(current)
                             ? "conflict"
                             : this.restState;
                         this.why = null;
+                    } else if (!isProtected(current) && this.follows(current)) {
+                        // The draft is not tied to the revision it was read at.
+                        this.base = copy(current);
+                        if (this.room) this.body = current.body!;
+                        if (this.state === "saved" || this.state === "saved_on_device" || this.state === "unsaved")
+                            this.state = this.dirty ? "unsaved" : this.restState;
                     } else if (
                         current.revision !== this.base.revision ||
                         isProtected(current)
@@ -613,6 +803,7 @@ export class RecordSessionImpl {
             this.running = null;
             this.writing = false;
             this.schedule();
+            this.seekRoom();
         });
         this.running = run;
         this.writing = write;
@@ -623,6 +814,7 @@ export class RecordSessionImpl {
         budget: Budget,
         submit: boolean,
     ): Promise<RecordFlushResult> {
+        let flushed = false;
         try {
             for (;;) {
                 signal.throwIfAborted();
@@ -633,14 +825,16 @@ export class RecordSessionImpl {
                     continue;
                 }
                 if (this.needsReview && submit) throw this.reviewRequired();
-                if (!submit)
-                    return this.restState === "saved"
-                        ? { ok: true, record: copy(this.base) }
-                        : {
-                              ok: true,
-                              record: copy(this.base),
-                              saved: "on_device",
-                          };
+                if (!submit) return this.rested(this.base);
+                if (this.room && !this.room.saved && !flushed) {
+                    flushed = true;
+                    await this.flushRoom(signal, budget);
+                    continue;
+                }
+                if (this.handed?.flight) {
+                    await this.awaitFlight(signal, budget);
+                    continue;
+                }
                 const { current, receipts } = await this.readWithReceipts(signal);
                 this.reconcilePending(current, receipts);
                 if (isProtected(current)) {
@@ -658,21 +852,20 @@ export class RecordSessionImpl {
                         "the original record was deleted",
                         "record_deleted",
                     );
-                if (!this.dirty) {
+                if (!this.drafted) {
                     this.charge(current.body!, this.patch, current, null);
                     this.base = copy(current);
                     this.body = current.body!;
+                    this.handed = null;
                     this.remote = null;
                     this.state = this.restState;
                     this.why = null;
                     this.publish();
-                    return this.restState === "saved"
-                        ? { ok: true, record: copy(current) }
-                        : { ok: true, record: copy(current), saved: "on_device" };
+                    return this.rested(current);
                 }
                 if (
-                    current.revision !== this.base.revision ||
-                    this.state === "conflict"
+                    this.state === "conflict" ||
+                    (current.revision !== this.base.revision && !this.follows(current))
                 ) {
                     this.charge(this.body, this.patch, this.base, current);
                     this.remote = copy(current);
@@ -683,7 +876,12 @@ export class RecordSessionImpl {
                     );
                 }
                 complete(this.base, this.id);
-                this.base = copy(current); // Same SHA, now actual current native state, not inferred confirmation.
+                this.base = copy(current); // The actual current native state, not inferred confirmation.
+                if (this.room) this.body = current.body!;
+                const handed = this.handed;
+                // A room's record changes under this session all the time, and
+                // handed-back text is merged: neither write names a revision.
+                const whole = !this.room && !handed;
                 const body = this.body,
                     patch = new Map(this.patch),
                     mutationId = uuidv7();
@@ -694,11 +892,12 @@ export class RecordSessionImpl {
                     recovery: {
                         mutationId,
                         recordId: this.id,
-                        baseRevision: this.base.revision,
+                        baseRevision: whole ? this.base.revision : null,
                         receipt: null,
                         write: null,
                     },
                 };
+                if (handed && body !== handed.base) captured.merged = true;
                 this.charge(
                     this.body,
                     this.patch,
@@ -720,9 +919,13 @@ export class RecordSessionImpl {
                         throw error;
                     }
                 }
-                const changes: UpdateInput = { ifRevision: this.base.revision };
+                const changes: UpdateInput = whole ? { ifRevision: this.base.revision } : {};
                 if (this.requireLive) changes.requireLive = true;
-                if (body !== this.base.body) changes.body = body;
+                if (captured.merged) {
+                    changes.body = body;
+                    changes.bodyBase = revisionOf(handed!.base);
+                    changes.bodyBaseText = handed!.base;
+                } else if (whole && body !== this.base.body) changes.body = body;
                 const sets = new Map<string, PlainValue>(),
                     unset: string[] = [];
                 for (const [key, value] of patch) {
@@ -846,13 +1049,16 @@ export class RecordSessionImpl {
         const kept = receipt.state === "pending";
         const edits: PendingEdits = new Map(this.pendingEdits);
         const submitted = new Map<string | null, CborValue | undefined>(captured.patch);
-        if (captured.body !== (this.draftBase?.body ?? this.base.body)) submitted.set(null, captured.body);
+        // A merged body is the replica's to compose: what it projects is what was written.
+        if (captured.merged) submitted.set(null, current.body!);
+        else if (!this.room && !this.handed && captured.body !== (this.draftBase?.body ?? this.base.body)) submitted.set(null, captured.body);
         for (const [key, value] of submitted) {
             if (kept) edits.set(key, { mutation: receipt.mutation, value });
             else edits.delete(key);
         }
+        // In a room the record may already hold the room's next checkpoint.
         if (kept ? isProtected(current) || [...submitted].some(([key, value]) => !matches(current, key, value))
-                 : !confirmed(current))
+                 : this.room ? isProtected(current) : !confirmed(current))
             throw refusal(
                 "outcome_unknown",
                 "record readback does not qualify the native receipt",
@@ -883,6 +1089,8 @@ export class RecordSessionImpl {
         const conflict =
             !kept &&
             !sameBody &&
+            !captured.merged &&
+            !this.handed &&
             !acknowledgedOwnRevision &&
             current.body !== captured.body &&
             current.body !== this.body;
@@ -899,9 +1107,15 @@ export class RecordSessionImpl {
                 this.patch.delete(key);
         }
         this.base = copy(current);
-        if (sameBody) this.body = current.body!;
+        if (sameBody) {
+            this.body = current.body!;
+            this.handed = null;
+        } else if (captured.merged) {
+            // Typed since, on top of the text that was merged.
+            this.handed = { base: captured.body };
+        }
         this.captured = null;
-        this.draftBase = this.checkpoint && this.dirty ? this.currentBase() : undefined;
+        this.draftBase = this.checkpoint && this.drafted ? this.currentBase() : undefined;
         this.remote = conflict ? copy(current) : null;
         if (conflict)
             throw refusal("conflict", "record body changed while saving an earlier draft", "record_session_conflict");
@@ -918,6 +1132,7 @@ export class RecordSessionImpl {
                 "recover the original mutation before resolving or preparing another",
                 "record_recovery_required",
             );
+        if ("body" in choice && (this.room || this.joining)) throw this.inRoom();
         const remote = this.remote;
         if (!remote || !confirmed(remote))
             throw refusal(
@@ -936,12 +1151,14 @@ export class RecordSessionImpl {
                 ? new Map<string, CborValue | undefined>()
                 : this.patch;
         this.charge(body, patch, remote, null);
+        // The person chose a body: it is a draft against `remote` now.
+        this.handed = null;
         this.base = copy(remote);
         this.body = body;
         this.patch = patch;
         this.remote = null;
         this.state = this.dirty ? "unsaved" : "saved";
-        if (this.checkpoint) { this.draftBase = this.dirty ? this.currentBase() : undefined; void this.keepDraft().catch(() => {}); }
+        if (this.checkpoint) { this.draftBase = this.drafted ? this.currentBase() : undefined; void this.keepDraft().catch(() => {}); }
         this.why = null;
         this.publish();
         this.schedule();
@@ -951,6 +1168,25 @@ function equal(a: CborValue, b: CborValue): boolean {
     const x = encode(a),
         y = encode(b);
     return x.length === y.length && x.every((v, i) => v === y[i]);
+}
+/** What `promise` resolves to, or undefined when the flush's time for
+ * waiting runs out or the flush is cancelled first. */
+async function within<T>(promise: Promise<T>, signal: AbortSignal, budget: Budget): Promise<T | undefined> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let stop!: () => void;
+    try {
+        return await Promise.race([
+            promise,
+            new Promise<undefined>((resolve) => {
+                stop = () => resolve(undefined);
+                timer = setTimeout(stop, Math.max(1, budget.until - Date.now() - budget.margin));
+                signal.addEventListener("abort", stop, { once: true });
+            }),
+        ]);
+    } finally {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", stop);
+    }
 }
 /** A deadline signal on the page's timers, cleared once its drive ends. */
 function deadline(ms: number): { signal: AbortSignal; clear: () => void } {

@@ -15,6 +15,7 @@
  */
 import * as Y from "yjs";
 import { mdbaseError } from "../errors.js";
+import type { RoomUnsaved } from "../records/room.js";
 import { Frames, type Message } from "./messages.js";
 import { applyEntry, encodeData, forward, FROM_LOG, FROM_PEER, liveDoc, seed, shadowDoc, textOf } from "./profile.js";
 
@@ -47,18 +48,7 @@ export interface RoomCheckpoint {
   data: Uint8Array;
 }
 
-/**
- * Text a room showed that the log lacks, handed back when the room can no
- * longer save it as a checkpoint. Its owner writes it as an ordinary edit of
- * `base`, which the writer merges by lines. A checkpoint that was on its way
- * may still land with some of it.
- */
-export interface RoomUnsaved {
-  /** The confirmed body the text was typed against. */
-  base: string;
-  /** The body as the room showed it. */
-  body: string;
-}
+export type { RoomUnsaved };
 
 export interface RoomPort {
   /** Send one message to everyone else on the stream. At most once. */
@@ -125,7 +115,7 @@ const nonce = (): number => crypto.getRandomValues(new Uint32Array(1))[0]!;
 const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((v, i) => v === b[i]);
 
 export class Room {
-  private readonly self: RoomMember;
+  private self: RoomMember;
   private readonly port: RoomPort;
   private head: { position: number; revision: string };
   /** The confirmed body, kept only while there is no document to hold it. */
@@ -134,6 +124,8 @@ export class Room {
   private link: boolean;
   private docs: Documents | null = null;
   private state: RoomStatus = "joining";
+  /** `saved` as the listeners were last told. */
+  private toldSaved = true;
   private listeners = new Set<() => void>();
 
   private frames = new Frames();
@@ -182,7 +174,7 @@ export class Room {
     return !this.self.writer || !this.ahead();
   }
 
-  /** Called when `status` or `text` changes. */
+  /** Called when `status`, `text` or `saved` changes. */
   subscribe(listener: () => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
@@ -209,6 +201,7 @@ export class Room {
       docs.position = entry.position;
     }
     this.review();
+    this.note();
   }
 
   /** A room message from `from`, already opened and verified by the replica. */
@@ -296,14 +289,23 @@ export class Room {
   }
 
   /** Who else this replica can reach on the stream, and whether it can reach
-   * the log service at all. */
-  roster(members: RoomMember[], link: boolean): void {
+   * the log service at all. `self` is this session when that changed: it may
+   * write now or no longer, or its replica gave it another ID. */
+  roster(members: RoomMember[], link: boolean, self: RoomMember = this.self): void {
     if (this.state === "closed") return;
     const back = link && !this.link;
+    const writer = self.writer !== this.self.writer;
     this.members = members;
     this.link = link;
+    this.self = self;
     if (this.asking && !this.writers().length) this.seed();
     else if (back && this.docs) this.resync();
+    if (writer) {
+      // A writer saves at the next pause. A viewer waits for someone to.
+      this.disarm();
+      if (this.ahead()) this.arm();
+      this.note();
+    }
   }
 
   /** Resolves when the log holds everything this document does. Saves at once
@@ -359,7 +361,13 @@ export class Room {
 
   private set(status: RoomStatus): void {
     this.state = status;
+    this.toldSaved = this.saved;
     for (const listener of [...this.listeners]) listener();
+  }
+
+  /** Tell the listeners if `saved` changed. */
+  private note(): void {
+    if (this.saved !== this.toldSaved) this.set(this.state);
   }
 
   private writers(): RoomMember[] {
@@ -435,6 +443,7 @@ export class Room {
         this.pump();
       }
       this.arm();
+      this.note();
     });
     this.docs = docs;
     this.body = null;
@@ -454,6 +463,7 @@ export class Room {
     }
     docs.unsaved.push(update);
     this.arm();
+    this.note();
     return true;
   }
 

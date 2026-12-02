@@ -30,6 +30,7 @@ export type {
     RecordFlushResult,
     Records,
 } from "./records/types.js";
+export type { RecordRoom, RecordRoomStatus, RoomProvider } from "./records/room.js";
 type Slot = {
     checkpoint: RecordOpenOptions["checkpoint"];
     session: RecordSessionImpl;
@@ -128,6 +129,7 @@ export class RecordsApi implements Records {
             options.autosave ? options.autosave.idleMs : false,
             options.timeoutMs ?? 30_000,
             options.requireLive ?? false,
+            options.room !== undefined,
         ]);
         let slot = this.slots.get(current.id);
         if (slot && slot.leases > 0 && slot.policy !== policy)

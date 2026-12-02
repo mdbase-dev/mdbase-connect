@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { MdbaseError } from "../src/errors.js";
-import { Room } from "../src/room/index.js";
+import { Room } from "../src/room/room.js";
 import { Hub, type Session } from "./room.fixture.js";
 
 const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);

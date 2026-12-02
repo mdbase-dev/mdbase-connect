@@ -911,6 +911,8 @@ export interface SubmitParams {
   wait?: "pending" | "confirmed" | "published";
   validation?: ValidationLevel;
   source?: MutationSource;
+  /** Makes the one `update` a room checkpoint carrying these bytes (§15). */
+  room?: Uint8Array;
 }
 
 /** Validation level (spec 04). */
@@ -933,6 +935,7 @@ export const submitParams = struct<SubmitParams>("submit-params", [
   [8, "wait", enumOf("wait-for", ["pending", "confirmed", "published"] as const), "opt"],
   [9, "validation", validationLevel, "opt"],
   [10, "source", mutationSource, "opt"],
+  [11, "room", bytes, "opt"],
 ]);
 
 export type ConflictValue =
@@ -1384,6 +1387,69 @@ export const roomJoinResult = struct<RoomJoinResult>("room-join-result", [
   [2, "head", roomHead],
   [3, "members", list(roomMember)],
   [4, "link", bool],
+]);
+
+export interface RoomFramePush {
+  record: Uuid;
+  /** The sending member's ID. */
+  from: Uint8Array;
+  /** Whether the sender may write the record. */
+  writer: boolean;
+  frame: Uint8Array;
+}
+
+export const roomFramePush = struct<RoomFramePush>("room-frame", [
+  [0, "record", uuid],
+  [1, "from", bytes],
+  [2, "writer", bool],
+  [3, "frame", bytes],
+]);
+
+export interface RoomMembersPush {
+  record: Uuid;
+  members: RoomMember[];
+  link: boolean;
+  /** Whether this session may write the record. */
+  writer: boolean;
+}
+
+export const roomMembersPush = struct<RoomMembersPush>("room-members", [
+  [0, "record", uuid],
+  [1, "members", list(roomMember)],
+  [2, "link", bool],
+  [3, "writer", bool],
+]);
+
+export interface RoomEntryPush {
+  record: Uuid;
+  seq: number;
+  revision: Hash;
+  /** Present when the entry changed the body, and always on a reset. */
+  body?: string;
+  /** The entry's checkpoint data, when it is a room checkpoint. */
+  data?: Uint8Array;
+  /** The confirmed record moved without the entries between. */
+  reset?: boolean;
+}
+
+export const roomEntryPush = struct<RoomEntryPush>("room-entry", [
+  [0, "record", uuid],
+  [1, "seq", uint],
+  [2, "revision", hash],
+  [3, "body", tstr, "opt"],
+  [4, "data", bytes, "opt"],
+  [5, "reset", bool, "opt"],
+]);
+
+export interface RoomEndPush {
+  record: Uuid;
+  /** `removed` or `forbidden`. */
+  reason: string;
+}
+
+export const roomEndPush = struct<RoomEndPush>("room-end", [
+  [0, "record", uuid],
+  [1, "reason", tstr],
 ]);
 
 // ------------------------------------------------------------------ editor fence (§14)

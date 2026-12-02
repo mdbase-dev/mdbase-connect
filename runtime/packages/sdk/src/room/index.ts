@@ -1,7 +1,7 @@
 /**
- * Live rooms (ADR 0015). Not an entry point of the package yet: no replica
- * serves rooms, so nothing outside the tests constructs one.
+ * Live rooms (ADR 0015): people editing the same note see each other's typing.
+ * This entry carries Yjs, which is why it is not part of the main one. Open a
+ * record with `records.open(ref, { room: liveRooms })` and bind the editor to
+ * `roomText(session.getSnapshot())`.
  */
-export { MAX_ROOM_BODY, Room } from "./room.js";
-export type { RoomCheckpoint, RoomEntry, RoomMember, RoomOptions, RoomPort, RoomStatus, RoomUnsaved } from "./room.js";
-export { PROFILE } from "./profile.js";
+export { liveRooms, roomText } from "./live.js";
