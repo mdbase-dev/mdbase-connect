@@ -47,7 +47,8 @@ interface Options {
   setDocument(document?: NoteDocument): void;
   setDraft(draft?: Draft): void;
   setPathDraft(path: string): void;
-  setEditingPath(editing: boolean): void;
+  editingPath?: NoteLocation;
+  setEditingPath(note?: NoteLocation): void;
   setRenamePlan(plan?: RenamePlan): void;
   setRecentPaths(change: (current: string[]) => string[]): void;
   setNotice(message?: string, tone?: "info" | "success" | "error"): void;
@@ -85,7 +86,7 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
   typeDescriptors, document, pathDraft, canCreateNotes, canEditNotes, canRenameNotes, canDeleteNotes,
   runNoteOperation, syncAfterWrite, touchSession, updateNoteSummary,
   openNote, navigateToNote, changeWorkspace, remapPin, setPin, pinnedPaths, onRestore, clearSelection, focusNoteList,
-  setDocument, setDraft, setPathDraft, setEditingPath, setRenamePlan, setRecentPaths,
+  setDocument, setDraft, setPathDraft, editingPath, setEditingPath, setRenamePlan, setRecentPaths,
   setNotice }: Options) {
   const [bulkBusy, setBulkBusy] = useState(false);
   const batchRunning = useRef(false);
@@ -129,7 +130,7 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
   async function renameNote(path: string, id = allNotes.find(note => note.path === path)?.id) {
     if (!canRenameNotes) { setNotice(t`This application does not have permission to make that change.`, "info"); return; }
     if (mutationScope.current.isFrozen) return;
-    if (id && await openNote(path, { recordId: id })) { setPathDraft(path); setEditingPath(true); }
+    if (id && await openNote(path, { recordId: id })) { setPathDraft(path); setEditingPath({ path, id }); }
   }
 
   async function duplicateNote(path: string, id?: string) {
@@ -269,23 +270,23 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
   async function requestRename(path = pathDraft, reportUndo = true) {
     if (mutationScope.current.isFrozen || !canRenameNotes) return;
     const token = mutationScope.current.token();
-    const session = noteSessions.current.active;
+    const session = editingPath?.id ? noteSessions.current.byId(editingPath.id) : noteSessions.current.active;
     if (!session) return;
     const nextPath = safeRenamePath(path);
     if (!nextPath || !nextPath.toLocaleLowerCase().endsWith(".md")) {
       setNotice(t`Use a collection-relative path ending in .md.`);
       return;
     }
-    if (nextPath === session.document.path) {
-      setEditingPath(false);
+    const shown = editingPath ?? session.document;
+    if (nextPath === shown.path) {
+      setEditingPath(undefined);
       return;
     }
-    setEditingPath(false);
-    const requestKey = `${session.document.path}\n${nextPath}`;
+    setEditingPath(undefined);
+    const requestKey = `${shown.id}\n${shown.path}\n${nextPath}`;
     if (renameRequest.current === requestKey) return;
     renameRequest.current = requestKey;
     try {
-      const shown = document ?? session.document;
       const from = shown.path;
       const preflight = await runNoteOperation(session, "moving", () => gateway.preflightRename(shown, nextPath));
       if (!mutationScope.current.isCurrent(token)) return;
@@ -355,7 +356,7 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
       if (interruptedRequestId) {
         if (noteSessions.current.active === session) {
           setPathDraft(to);
-          setEditingPath(true);
+          setEditingPath({ path: from, id: session.snapshot.record.id });
         }
       } else if (noteSessions.current.active === session) {
         setPathDraft(session.document.path);

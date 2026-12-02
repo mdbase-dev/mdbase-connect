@@ -853,6 +853,19 @@ it("allows signing out after refusing a paste at admission", async () => {
   expect(f.replica.allRecords[0].body).toBe("Original");
 });
 
+it("keeps the source of a single rename while its destination is being typed", async () => {
+  const { replica, id } = await opened();
+  fireEvent.click(screen.getByRole("button", {name: "one.md"}));
+  const path = await screen.findByRole("textbox", {name: "Markdown path"});
+  change(path, "mine.md");
+  act(() => replica.renameElsewhere(id, "peer.md"));
+  await screen.findByRole("option", {name: /peer/i});
+  expect(path).toHaveValue("mine.md");
+  fireEvent.submit(path.closest("form")!);
+  expect(await screen.findByText(/This item changed elsewhere/)).toBeVisible();
+  expect(replica.allRecords.find(record => record.id === id)?.path).toBe("peer.md");
+});
+
 it.each(["body", "path"] as const)("Move to pins the chosen ID and path across a peer %s change", async change => {
   const { replica, session, id } = await opened();
   act(() => { replica.seed({path: "dest/other.md", body: "Other"}); });

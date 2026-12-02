@@ -334,7 +334,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   const [notice, setNoticeState] = useState<{ message: string; tone: ToastTone } | undefined>();
   const [inspector, setInspector] = useState<InspectorKind>();
   const [mentionsOpen, setMentionsOpen] = useState(false);
-  const [editingPath, setEditingPath] = useState(false);
+  const [editingPath, setEditingPath] = useState<NoteLocation>();
   const [pathDraft, setPathDraft] = useState("");
   const [moveNotes, setMoveNotes] = useState<NoteLocation[]>();
   const [outlineOpen, setOutlineOpen] = useState(false);
@@ -577,7 +577,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
       changeWorkspace(current => renameInWorkspace(current, from, path));
       remapPin(from, path);
       if (active) {
-        setPathDraft(path);
+        if (!editingPath) setPathDraft(path);
         const url = new URL(location.href);
         const fragment = new URLSearchParams(url.hash.slice(1));
         if (fragment.get("note") === from) {
@@ -649,7 +649,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     setPendingNotePath(undefined);
     setNoteOpenFailure(undefined);
     closeNewNote();
-    setEditingPath(false);
+    setEditingPath(undefined);
     if (session.error && (session.saveState !== "error" || session.remoteDocument)) setNotice(session.error);
     setRecentPaths((current) => rememberRecentPath(current, session.document.path));
   }, [closeNewNote]);
@@ -1286,7 +1286,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     openNote, navigateToNote, changeWorkspace, remapPin, setPin, pinnedPaths, onRestore: setArrivingNotePath,
     clearSelection: () => { setSelection(undefined); setBulkPropertyKind(undefined); },
     focusNoteList,
-    setDocument, setDraft, setPathDraft, setEditingPath, setRenamePlan, setRecentPaths, setNotice
+    setDocument, setDraft, setPathDraft, editingPath, setEditingPath, setRenamePlan, setRecentPaths, setNotice
   });
   const recoveryToastId = useMemo(() => `recovery:${recoveryAction?.kind === "pin" ? recoveryAction.id : crypto.randomUUID()}`, [recoveryAction]);
 
@@ -1379,7 +1379,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     newNoteWrites.current.clear();
     publishNewNotes({ notes: [] });
     closeSidePanels();
-    setEditingPath(false);
+    setEditingPath(undefined);
     setPathDraft("");
     setMoveNotes(undefined);
     setSelection(undefined);
@@ -2456,14 +2456,14 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   const notePathControl = openNew ? <p className={mobileLayout ? "mobile-note-path" : "note-path-pending"} title={editing!.path}><PathLabel path={editing!.path} /></p> : document && (editingPath ? <form onSubmit={(event) => { event.preventDefault(); void requestRename(); }} onKeyDown={(event) => {
     if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
     event.preventDefault();
-    setEditingPath(false);
+    setEditingPath(undefined);
     setPathDraft(document.path);
     requestAnimationFrame(focusNoteList);
   }}>
     <label className="sr-only" htmlFor="note-path"><Trans>Markdown path</Trans></label>
     <input id="note-path" className="path-input" value={pathDraft} onChange={(event) => setPathDraft(event.target.value)} onBlur={() => void requestRename()} disabled={mutationsFrozen || !canRenameNotes} spellCheck="false" autoCapitalize="none" autoCorrect="off" autoFocus />
   </form> : mobileLayout ? <p className="mobile-note-path" title={document.path}><PathLabel path={document.path} /></p>
-    : <button className="path-button" disabled={!canRenameNotes || mutationsFrozen} onClick={() => setEditingPath(true)} title={t`Rename Markdown path`} aria-label={document.path}><PathLabel path={document.path} /><Pencil aria-hidden="true" /></button>);
+    : <button className="path-button" disabled={!canRenameNotes || mutationsFrozen} onClick={() => setEditingPath(document)} title={t`Rename Markdown path`} aria-label={document.path}><PathLabel path={document.path} /><Pencil aria-hidden="true" /></button>);
   // A new note says why it is not in the collection yet: nothing to keep, a required field, or a create that was refused.
   const noteSaveIndicator = openNew && openNewForm ? openNewWrite
     ? <SaveIndicator identity={editing!.key} state={openNewWrite === "failed" ? "error" : "saving"} retryLabel={newNoteWrites.current.get(openNew.id)?.landed ? t`Retry opening note` : undefined} onRetry={() => void writeNewNote(openNew.id)} />
@@ -2556,7 +2556,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
               ><ArrowRight aria-hidden="true" /></button>
             </div>
             <button className={`note-bar-title${!focused || noteTitleVisible ? "" : " is-shown"}`} title={t`Go to note title`} onClick={revealNoteTitle}>{shown.title || t`Untitled`}</button>
-            {!mobileLayout && <div className="path-wrap">{focused ? notePathControl : <button className="path-button" disabled={!canRenameNotes || mutationsFrozen} onClick={() => setEditingPath(true)} title={t`Rename Markdown path`} aria-label={shown.path}><PathLabel path={shown.path} /><Pencil aria-hidden="true" /></button>}</div>}
+            {!mobileLayout && <div className="path-wrap">{focused ? notePathControl : <button className="path-button" disabled={!canRenameNotes || mutationsFrozen} onClick={() => setEditingPath({ id: session?.snapshot.record.id, path: shown.path })} title={t`Rename Markdown path`} aria-label={shown.path}><PathLabel path={shown.path} /><Pencil aria-hidden="true" /></button>}</div>}
             {!mobileLayout && focused && noteLoading && <span role="status" className="note-opening-status" title={pendingNotePath}><Trans>Opening “{pendingNotePath}”…</Trans></span>}
             {!mobileLayout && !isNew && !canEditNotes && <span className="connect-muted"><Trans>Read only</Trans></span>}
             {!mobileLayout && (focused ? noteSaveIndicator : session && <SaveIndicator identity={session.editorSessionKey} state={session.activity === "saving" ? "saving" : session.saveState}
