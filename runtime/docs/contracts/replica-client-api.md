@@ -1254,6 +1254,13 @@ file-state = &(
 | `list_files` | `{? 0: path folder, ? 1: [media-class], ? 2: cursor, ? 3: limit}` | `{0: [file-view], ? 1: cursor, 2: complete}` | `collection.read` (within `file_folders`) |
 | `get_file` | `{0: uuid / path}` | `file-view` | `collection.read` |
 
+File lists are ordered by path after applying the grant, folder and media filters.
+When a positive limit is reached, the replica returns `complete: false` and a
+session-bound cursor. Repeat the same selection with that cursor until a short
+(possibly empty) terminal page returns `complete: true` without a cursor.
+Earlier runtimes could mark a full page complete without a cursor. Clients
+should stop and flag that the inventory may be truncated in this case.
+
 File changes appear in the change feed (§4) like record changes. Move and delete go
 through `submit` (`file_move` with optional `update_refs`, `file_delete`), with the
 file's digest as `if_revision` when the app wants CAS.

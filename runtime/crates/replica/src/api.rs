@@ -680,7 +680,7 @@ pub struct FileList {
     pub files: Vec<FileView>,
     /// Next-page cursor.
     pub cursor: Option<String>,
-    /// False during a snapshot install.
+    /// False when another page is required or the inventory is incomplete.
     pub complete: bool,
 }
 

@@ -61,6 +61,28 @@ async function fixture(overrides: Partial<FileView> = {}) {
 const cancelled = (pending: Promise<unknown>) => expect(pending).rejects.toMatchObject({ code: "cancelled", recovery: "none" });
 
 describe("native file preview gateway public-interface controls", () => {
+  it.each([false, true])("lists attachment pages and flags a full legacy terminal page (legacy=%s)", async legacy => {
+    const f = await fixture({ contentProfile: "ordinary_blob", mediaType: "application/octet-stream" });
+    const sample = f.file;
+    const list = f.list.mockClear();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const files = Array.from({ length: 1200 }, (_, n) => ({
+      ...sample, id: `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`,
+      path: `attachments/t8-attachment-${String(n).padStart(4, "0")}.bin`
+    }));
+    list.mockImplementation(async options => {
+      const start = options?.cursor ? Number(options.cursor) : 0;
+      expect(options?.limit).toBe(500);
+      const end = start + 500;
+      return { files: files.slice(start, end), ...(legacy || end >= files.length
+        ? { complete: true } : { complete: false, cursor: String(end) }) };
+    });
+    const expected = files.slice(0, legacy ? 500 : 1200).map(file => file.path);
+    expect((await f.gateway.listFiles()).map(file => file.path)).toEqual(expected);
+    expect(list.mock.calls.map(([options]) => options?.cursor)).toEqual(legacy ? [undefined] : [undefined, "500", "1000"]);
+    expect(warn.mock.calls.filter(([message]) => String(message).includes("file inventory may be incomplete"))).toHaveLength(legacy ? 1 : 0);
+  });
+
   it.each(["unindexed_markdown_blob", "unindexed_markdown_attachment_v1", "ordinary_blob", undefined] as const)(
     "preserves inventory metadata without inferring profile: %s", async contentProfile => {
       const f = await fixture({ contentProfile });
