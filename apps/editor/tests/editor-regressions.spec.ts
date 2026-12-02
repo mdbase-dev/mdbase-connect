@@ -258,3 +258,25 @@ for (const reload of [true, false]) {
       (window as ReplicaWindow).offlineFixture.replica().allRecords[0].body)).toBe("Browser offline edit");
   });
 }
+
+test("a clipboard paste over the SDK budget leaves the editor and the replica unchanged", async ({ page, context }) => {
+  type ReplicaWindow = Window & { offlineFixture: import("@mdbase-dev/sdk/testing").TestApp };
+  await page.goto("tests/fixtures/editor-regressions.html?scenario=offline-replica");
+  const app = page.frameLocator('iframe[title="Editor"]');
+  const body = app.getByRole("textbox", { name: "Note body", exact: true });
+  await expect(body).toBeEditable();
+  const before = await body.innerText();
+  const stored = () => page.evaluate(() => (window as ReplicaWindow).offlineFixture.replica().allRecords[0].body);
+  const original = await stored();
+  await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: new URL(page.url()).origin });
+  await page.evaluate(() => navigator.clipboard.writeText("a".repeat(8_388_609)));
+  await body.focus();
+  await body.press("End");
+  await body.press("Control+v");
+  await expect(app.getByText("This note is too large or too many notes are open.")).toBeVisible();
+  expect((await body.innerText()).length).toBe(before.length);
+  expect(await body.innerText()).toBe(before);
+  expect(await stored()).toBe(original);
+  await body.fill("Admitted next");
+  await expect.poll(stored).toBe("Admitted next");
+});

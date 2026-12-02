@@ -73,7 +73,7 @@ import {
 } from "./contract-catalog";
 import { reviewCatalogPackInstallation } from "./catalog-pack-installation";
 import { isMobileHistoryState, type AppPhase, type ConnectionState, type ContractCatalogLoadState, type MobileHistoryState, type MobilePane, type Surface } from "./app-state-types";
-import { editorPermissions, gatewayError, missingCoreCapabilities, OccupiedCreatePath } from "./gateway";
+import { editorPermissions, gatewayError, isSessionBudgetRefusal, missingCoreCapabilities, OccupiedCreatePath } from "./gateway";
 import { CollectionMutationScope, StaleCollectionOperationError, type CollectionScopeToken } from "./collection-mutation-scope";
 import { useTypeDefinitionLifecycle } from "./use-type-definition-lifecycle";
 import { OpeningScreen, TypeWorkspaceLoading } from "./LoadingScreens";
@@ -890,7 +890,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     const next = change(session.draft);
     try { session.edit(next); }
     catch (error) {
-      if (!(error instanceof MdbaseError) || error.reason !== "record_session_budget") throw error;
+      if (!isSessionBudgetRefusal(error)) throw error;
       setNotice(gatewayError(error));
       return false;
     }
@@ -2658,7 +2658,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
             insertion={focused && !isNew && attachments.insertion?.editorKey === shown.key ? attachments.insertion : undefined} onTitleVisibilityChange={focused ? setNoteTitleVisible : noop}
             onTitleChange={(title) => editPane({ title })} onBodyChange={(body) => {
               if (isNew || !session || body.length < LARGE_NOTE_LENGTH) return editPane({ body });
-              let accepted = true;
+              let accepted = false;
               startTransition(() => { accepted = editPane({ body }) !== false; });
               return accepted;
             }}
