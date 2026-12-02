@@ -564,7 +564,7 @@ msgctxt "Connect interface"
 msgid "Add collection"
 msgstr "Añadir colección"
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgctxt "Application access approval"
 msgid "Add new files"
 msgstr "Añadir archivos nuevos"
@@ -589,7 +589,7 @@ msgstr "Añade tu primera colección"
 msgid "Additional collection access"
 msgstr "Acceso adicional a colecciones"
 
-#. placeholder {0}: entry.approved_optional_file_actions.join(", ")
+#. placeholder {0}: actions.map(fileActionLabel).join(", ")
 #: src/ApplicationAccess.tsx
 msgid "Additional file actions approved: {0}"
 msgstr "Acciones adicionales sobre archivos aprobadas: {0}"
@@ -1423,7 +1423,7 @@ msgctxt "Application access approval"
 msgid "delete files"
 msgstr "eliminar archivos"
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgctxt "Application access approval"
 msgid "Delete files"
 msgstr "Eliminar archivos"
@@ -1976,7 +1976,7 @@ msgstr "Claro"
 msgid "Link your account to an editable record in this collection. Collection access is approved separately."
 msgstr "Vincula tu cuenta a un registro editable en esta colección. El acceso a la colección se aprueba por separado."
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgid "List file names and metadata"
 msgstr "Mostrar nombres y metadatos de archivos"
 
@@ -2121,7 +2121,7 @@ msgstr "Más apps de mdbase"
 msgid "More regular updates about new features and improvements."
 msgstr "Más noticias periódicas sobre nuevas funciones y mejoras."
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgctxt "Application access approval"
 msgid "Move and rename files"
 msgstr "Mover y cambiar el nombre de archivos"
@@ -2629,7 +2629,7 @@ msgstr "Novedades del producto"
 msgid "Public account creation is temporarily unavailable."
 msgstr "La creación pública de cuentas no está disponible temporalmente."
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgctxt "Application access approval"
 msgid "Read file contents"
 msgstr "Leer contenido de archivos"
@@ -2761,7 +2761,7 @@ msgstr "Se ha cambiado el nombre de {0} a {1}"
 msgid "Renews {renewal}"
 msgstr "Se renueva el {renewal}"
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgctxt "Application access approval"
 msgid "Replace existing files"
 msgstr "Sustituir archivos existentes"
