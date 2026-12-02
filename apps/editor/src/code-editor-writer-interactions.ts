@@ -8,7 +8,7 @@ import type { CollectionFile, LinkTarget } from "./model";
 import type { NotePreviewAnchor, NotePreviewSource } from "./NotePreview";
 
 /** Where a followed note link opens: in a new tab, in the next pane, or (unset) in place. */
-export interface LinkOpening { where?: "tab" | "beside" }
+export interface LinkOpening { where?: "tab" | "beside"; anchor?: string }
 
 export function writerInteractions(
   linkTargets: () => LinkTargets | undefined,
@@ -44,7 +44,7 @@ export function writerInteractions(
     event.preventDefault();
     dismissPreview(view);
     const open = (target: LinkTarget) => {
-      if (target.kind === "note") onOpenLink()?.(target.path, { where });
+      if (target.kind === "note") onOpenLink()?.(target.path, { where, anchor: link.anchor });
       else if (target.kind === "file") {
         const file = files().find(candidate => candidate.path === target.path);
         if (file) onOpenFileLink()?.(file);
