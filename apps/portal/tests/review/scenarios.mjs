@@ -102,7 +102,7 @@ function state(count = 5) {
       { kind: "member", id: "member-sam", name: "Sam Okafor", role: "editor", state: "active", accepted_at: clock },
       { kind: "member", id: "member-elena", name: "Elena Rossi", role: "viewer", state: "active", accepted_at: clock }
     ]])),
-    invitations: {}, onboarding: "ready", authorizationStatus: "pending",
+    invitations: {}, authorizationStatus: "pending",
     authorization: {
       ...data.pending_authorizations[0], id: authorizationId, application_name: "TaskNotes", application_id: "app-0",
       flow: "authorization_code", requested_operations: ["read", "query", "create", "update"], expires_at: authorizationExpires,
@@ -129,8 +129,6 @@ const definitions = [
   ["reset-password", "/reset-password#reset=review-reset", "Choose a new password", 0, state => { state.signedIn = false; }],
   ["unsubscribe", "/unsubscribe#unsubscribe=review-email", "Unsubscribe from mdbase email", 0, state => { state.signedIn = false; }],
   ["device-approval", "/device", "Approval code", 0],
-  ["onboarding-pending", "/getting-started", "Creating your first collection", 0, state => { state.onboarding = "pending"; }],
-  ["onboarding-failed", "/getting-started", "We couldn't create your collection", 0, state => { state.onboarding = "failed"; }],
   ["empty-account", "/collections", "No collections", 0],
   ["new-cloud-copy", "/collections", "New cloud notes", 0, state => {
     state.overview.native_collections = [{ id: "native-cloud", display_name: "New cloud notes", sync: "cloud_copy", computer_ids: [], access: { relationship: "owner", role: "owner", can_manage_members: false } }];
