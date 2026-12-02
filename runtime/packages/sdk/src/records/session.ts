@@ -446,7 +446,7 @@ export class RecordSessionImpl {
     /** Take text a room could not save as this session's own draft. */
     private adopt(unsaved: RoomUnsaved | null): void {
         if (!unsaved) return;
-        const flight = unsaved.flight && {...unsaved.flight};
+        const flight = unsaved.flight;
         this.handed = flight ? { base: unsaved.base, flight } : { base: unsaved.base };
         this.body = unsaved.body;
         if (flight) {

@@ -48,9 +48,18 @@ function unpackPatch(patch: unknown) {
         if (!Array.isArray(pair) || pair.length !== 2) throw invalidDraft();
         const [key, hex] = pair;
         if (typeof key !== "string" || !nullableText(hex) || fields.has(key)) throw invalidDraft();
-        fields.set(key, hex === null ? undefined : decode(fromHex(hex)));
+        const value = hex === null ? undefined : decode(fromHex(hex));
+        if (value !== undefined && !fieldValue(value)) throw invalidDraft();
+        fields.set(key, value);
     }
     return fields;
+}
+/** A value `patchFrontmatter` stages: text-keyed data, no byte strings. */
+function fieldValue(value: CborValue): boolean {
+    if (value instanceof Uint8Array) return false;
+    if (Array.isArray(value)) return value.every(fieldValue);
+    if (value instanceof Map) return [...value].every(([key, v]) => typeof key === "string" && fieldValue(v));
+    return true;
 }
 function decodeCapture(value: unknown, recordId: string) {
     if (value === null) return null;
@@ -60,8 +69,9 @@ function decodeCapture(value: unknown, recordId: string) {
     if (!object(ref) || ref.recordId !== recordId || typeof ref.mutationId !== "string" ||
         !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(ref.mutationId) || !nullableText(ref.baseRevision))
         throw invalidDraft();
+    // The log names a mutation in lower case, and a receipt is matched by that name.
     return {body: value.body, patch: unpackPatch(value.patch), loose: value.loose,
-        ref: {recordId, mutationId: ref.mutationId, baseRevision: ref.baseRevision}};
+        ref: {recordId, mutationId: ref.mutationId.toLowerCase(), baseRevision: ref.baseRevision}};
 }
 function importCheckpoint(input: NonNullable<RecordCheckpointOptions["importDraft"]>): StoredDraft {
     const {fields = {}, baseFrontmatter = {}, recovery} = input;

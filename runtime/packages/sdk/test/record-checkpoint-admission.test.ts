@@ -17,7 +17,7 @@ it.each([["malformed JSON", "{"], ["invalid base revision", JSON.stringify({...d
     expect((await store.read())?.value).toBe(value);
     expect(store.replace).not.toHaveBeenCalled();
 });
-it.each(["frontmatter", "patch tuple", "unset key", "packed hex", "packed CBOR", "capture body", "capture patch", "capture ref", "loose flag"])(
+it.each(["frontmatter", "patch tuple", "unset key", "packed hex", "packed CBOR", "packed bytes", "packed integer key", "capture body", "capture patch", "capture ref", "loose flag"])(
     "rejects an invalid %s before retaining the stored draft", async field => {
         const f = await fixture(), c = await f.client();
         const capture = {body: "captured", patch: [], ref: {recordId: f.record.id, mutationId: crypto.randomUUID(), baseRevision: null}};
@@ -25,6 +25,8 @@ it.each(["frontmatter", "patch tuple", "unset key", "packed hex", "packed CBOR",
             frontmatter: {base: {...draft.base, frontmatter: []}},
             "patch tuple": {patch: [["field"]]}, "unset key": {patch: [[17, null]]},
             "packed hex": {patch: [["field", "zz"]]}, "packed CBOR": {patch: [["field", "ff"]]},
+            // A byte string, and a map with an integer key inside a list: not field values.
+            "packed bytes": {patch: [["field", "420102"]]}, "packed integer key": {patch: [["field", "81a10001"]]},
             "capture body": {capture: {...capture, body: 17}}, "capture patch": {capture: {...capture, patch: {}}},
             "capture ref": {capture: {...capture, ref: {...capture.ref, baseRevision: 17}}},
             "loose flag": {capture: {...capture, loose: false}},
@@ -139,4 +141,12 @@ it("rejects a malformed conflict-resolution body before changing the session", a
     expect(() => lease.session.resolve({body: 17})).toThrowError(expect.objectContaining({code: "invalid_request"}));
     expect(lease.session.getSnapshot()).toBe(before);
     lease.release();
+});
+
+it("reads a stored capture's mutation in the log's lower case", async () => {
+    const { readDraft } = await import("../src/records/checkpoint.js");
+    const recordId = crypto.randomUUID(), mutationId = crypto.randomUUID();
+    const capture = {body: "captured", patch: [], ref: {recordId, mutationId: mutationId.toUpperCase(), baseRevision: null}};
+    const read = readDraft({revision: "r", value: JSON.stringify({...draft, capture})}, undefined, recordId);
+    expect(read?.capture?.ref.mutationId).toBe(mutationId);
 });
