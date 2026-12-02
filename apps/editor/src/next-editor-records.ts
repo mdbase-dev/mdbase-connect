@@ -22,8 +22,9 @@ const RECEIPT_WAIT_MS = 3_000;
  * ID. Sign-in owns the client. */
 export class NextEditorRecords {
   private readonly lifetime = new AbortController();
-  private readonly seen = new Map<string, { record: RecordView; bytes: number }>();
-  private seenBytes = 0;
+  /** A path and revision previously shown by this gateway still name that UUID.
+   * A direct command checks today's record, including its protection and path. */
+  private readonly seenIds = new Map<string, string>();
   /** Captured writes this adapter couldn't settle (unknown outcome, failed readback). */
   private readonly unknown = new Map<string, NextEditorPendingMutation>();
   /** Serializes direct writes so overlapping commands check the previous receipt first. */
@@ -160,12 +161,12 @@ export class NextEditorRecords {
     return (await this.confirm(mutation, this.signal(signal)))[0];
   }
 
-  dispose(): void { this.lifetime.abort(); this.clearSeen(); }
+  dispose(): void { this.lifetime.abort(); this.seenIds.clear(); }
 
   private async base(path: string, revision: string, signal: AbortSignal): Promise<RecordView> {
     this.check(signal);
     const key = JSON.stringify([path, revision]);
-    const record = this.seen.get(key)?.record ?? await this.client.get({ path }, { include: noteInclude, signal });
+    const record = await this.client.get(this.seenIds.get(key) ?? { path }, { include: noteInclude, signal });
     this.check(signal);
     if (record.path !== path || record.revision !== revision)
       throw new EditorGatewayError({ code: "conflict", reason: "revision_mismatch", recovery: "refresh", message: t`This note changed after it was opened. Reload before saving.` });
@@ -239,10 +240,8 @@ export class NextEditorRecords {
       throw new Refused(receipt.problem ?? { code: "conflict", recovery: "resolve_conflict", message: t`The note change was rejected.` });
     if (receipt.status === "conflicted")
       throw new Refused({ code: "conflict", recovery: "resolve_conflict", message: t`This note change has a conflict. Resolve it before continuing.` });
-    if (mutation.operation === "delete") { this.unknown.delete(mutation.mutationId); this.clearSeen(); return []; }
-    const options = { include: noteInclude, signal };
-    const records = mutation.recordIds.length === 1 ? [await this.client.get(mutation.recordIds[0], options)]
-      : await this.client.readMany(mutation.recordIds, options);
+    if (mutation.operation === "delete") { this.unknown.delete(mutation.mutationId); this.seenIds.clear(); return undefined; }
+    const record = await this.client.get(mutation.recordId, { include: noteInclude, signal });
     this.check(signal);
     const documents = records.map((record, index) => {
       if (record.id !== mutation.recordIds[index]) throw new Error(t`The saved note changed its record identity.`);
@@ -257,21 +256,9 @@ export class NextEditorRecords {
   private remember(record: RecordView, pendingReceipt = false): NoteDocument {
     completeSource(record);
     const key = JSON.stringify([record.path, record.revision]);
-    const previous = this.seen.get(key);
-    if (previous) this.seenBytes -= previous.bytes;
-    this.seen.delete(key);
-    const bytes = 2 * (record.body.length + record.document.length +
-      JSON.stringify(record.frontmatter).length +
-      JSON.stringify(record.effective ?? record.frontmatter).length);
-    if (bytes <= 8 * 1024 * 1024) {
-      this.seen.set(key, { record, bytes });
-      this.seenBytes += bytes;
-    }
-    while (this.seen.size > 128 || this.seenBytes > 8 * 1024 * 1024) {
-      const oldest = this.seen.keys().next().value!;
-      this.seenBytes -= this.seen.get(oldest)!.bytes;
-      this.seen.delete(oldest);
-    }
+    this.seenIds.delete(key);
+    this.seenIds.set(key, record.id);
+    if (this.seenIds.size > 128) this.seenIds.delete(this.seenIds.keys().next().value!);
     return noteDocument(record, pendingReceipt);
   }
 
@@ -280,8 +267,6 @@ export class NextEditorRecords {
       throw new EditorGatewayError({ code: "cancelled", recovery: "none", message: t`This collection is no longer open in mdbase editor.` });
     signal.throwIfAborted();
   }
-
-  private clearSeen(): void { this.seen.clear(); this.seenBytes = 0; }
 
   private signal(extra?: AbortSignal): AbortSignal {
     this.check(this.lifetime.signal);
