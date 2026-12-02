@@ -892,7 +892,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     session.edit(next);
     if (!session.remoteDocument) session.error = undefined;
     if (session === noteSessions.current.active) {
-      setDraft(next);
+      setDraft(session.draft);
       setSaveState(session.saveState);
     }
     touchSession(session);

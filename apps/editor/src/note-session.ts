@@ -100,6 +100,7 @@ export class NoteSession {
   }
 
   edit(draft: Draft): void {
+    const titleChanged = draft.title !== this.draft.title;
     this.draft = draft;
     const body = persistedBody(draft.title, draft.body, draft.source);
     if (this.refusedEdit && this.snapshot.body !== this.refusedEdit.baseBody && this.snapshot.body !== body) {
@@ -107,11 +108,14 @@ export class NoteSession {
       return;
     }
     try {
-      this.setBody(body);
+      if (body !== this.snapshot.body) this.setBody(body);
       const { frontmatter } = this.snapshot;
       const patch = titlePatch(draft.title, draft.source, frontmatter);
-      if (!matchesTitlePatch(frontmatter, patch)) this.patchFrontmatter(patch as Record<string, PlainValue>);
-      this.refusedEdit = undefined;
+      if (titleChanged && !matchesTitlePatch(frontmatter, patch)) this.patchFrontmatter(patch as Record<string, PlainValue>);
+      if (this.refusedEdit) {
+        this.refusedEdit = undefined;
+        this.reproject();
+      }
     } catch (error) {
       if (!isMdbaseError(error) || error.reason !== "record_session_budget") throw error;
       this.refusedEdit = { error, baseBody: this.snapshot.body };
