@@ -1632,7 +1632,7 @@ describe("ConnectApp", () => {
     else expect(alert).toHaveTextContent(`You're using ${used}.`);
     expect(alert).toHaveTextContent("delete a synced collection you own if Delete is available.");
     expect(Boolean(dialog.queryByRole("link", { name: "Upgrade to Plus" }))).toBe(upgrade);
-    expect(dialog.queryByText(/couldn't confirm whether/)).not.toBeInTheDocument();
+    expect(dialog.queryByText(/Your collection may already exist/)).not.toBeInTheDocument();
     expect(dialog.queryByRole("button", { name: "Retry creation" })).not.toBeInTheDocument();
     await user.click(dialog.getByRole("button", { name: "Back to collections" }));
     await user.click(add);
@@ -1641,7 +1641,7 @@ describe("ConnectApp", () => {
   });
 
   it.each([
-    ["server failure", Response.json({ error: { code: "unavailable" } }, { status: 503 }), "Something went wrong on mdbase. Try again."],
+    ["server failure", Response.json({ error: { code: "unavailable" } }, { status: 503 }), null],
     ["rate limit", Response.json({ error: { code: "rate_limited", message: "Try again later." } }, { status: 429 }), "Try again later."],
     ["account not ready", Response.json({ error: { code: "account_not_ready", message: "Try again later." } }, { status: 409 }), "Try again later."],
     ["network failure", new TypeError("Failed to fetch"), "Check your connection and try again."],
@@ -1679,7 +1679,7 @@ describe("ConnectApp", () => {
 
     if (expected) expect(dialog.getByRole("alert")).toHaveTextContent(expected);
     else expect(dialog.queryByRole("alert")).not.toBeInTheDocument();
-    expect(dialog.getByRole("status")).toHaveTextContent("We couldn't confirm whether the collection was created. Retrying won't create a second copy.");
+    expect(dialog.getByRole("status")).toHaveTextContent("Your collection may already exist. Retry to finish setting up the same collection.");
     expect(input).toHaveValue("Field notes");
     expect(input).toBeDisabled();
     expect(screen.getByRole("button", { name: "Retry creation" })).toBeInTheDocument();
@@ -1796,7 +1796,7 @@ describe("ConnectApp", () => {
     await user.click(await screen.findByRole("button",{name:"Add collection"}));
     expect(screen.getByLabelText("Collection name")).toHaveValue("Uncertain name");
     expect(screen.getByLabelText("Collection name")).toBeDisabled();
-    expect(screen.getByText(/couldn't confirm whether the collection was created/)).toBeInTheDocument();
+    expect(screen.getByText(/Your collection may already exist/)).toBeInTheDocument();
     expect(screen.getByRole("button",{name:"Retry creation"})).toBeDisabled();
     expect(screen.queryByRole("combobox", { name: "Location" })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Open desktop app" })).not.toBeInTheDocument();

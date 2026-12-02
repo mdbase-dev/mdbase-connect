@@ -3807,10 +3807,6 @@ msgstr "In attesa di sincronizzazione"
 msgid "We couldn't confirm collection creation finished. Please try again."
 msgstr "Impossibile confermare il completamento della creazione della raccolta. Riprova."
 
-#: src/ConnectApp.tsx
-msgid "We couldn't confirm whether the collection was created. Retrying won't create a second copy."
-msgstr "Non abbiamo potuto confermare la creazione della raccolta. Puoi riprovare. Non verrà creata una seconda copia."
-
 #: src/onboarding-view.tsx
 msgid "We couldn't create your collection"
 msgstr "Non abbiamo potuto creare la tua raccolta"
@@ -3903,6 +3899,10 @@ msgstr "La modifica è stata salvata, ma non è stato possibile aggiornare i det
 #: src/authorization-view.tsx
 msgid "Your choices are being checked with the collection’s main copy. The app does not have access yet."
 msgstr "Le scelte vengono verificate con la copia principale della raccolta. L'applicazione non ha ancora accesso."
+
+#: src/ConnectApp.tsx
+msgid "Your collection may already exist. Retry to finish setting up the same collection."
+msgstr "La raccolta potrebbe già esistere. Riprova per completare la configurazione della stessa raccolta."
 
 #: src/ConnectApp.tsx
 msgid "Your collections were not deleted."
