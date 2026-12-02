@@ -153,6 +153,7 @@ export class NextEditorRecords {
 
   private async base(target: NoteLocation, revision: string, signal: AbortSignal): Promise<RecordView> {
     this.check(signal);
+    this.checkSettled();
     if (!target.id) throw new Error(t`This item changed elsewhere. Review the latest version before trying again.`);
     const record = await this.client.get(target.id, { include: noteInclude, signal });
     this.check(signal);
@@ -183,8 +184,8 @@ export class NextEditorRecords {
     try {
       await waitForTurn(previous, current);
       this.check(current);
-      if (this.unknown.size) throw new Error(t`Check your unconfirmed change before making another one. Nothing new was saved.`);
-      const mutation = { mutationId: intent === undefined ? crypto.randomUUID() : "", operation, recordIds, createdAt: new Date().toISOString() };
+      this.checkSettled();
+      const mutation = { mutationId: intent === undefined ? crypto.randomUUID() : "", operation, recordId, createdAt: new Date().toISOString() };
       let confirmed: Write["receipt"] | undefined;
       try {
         const write = await submit(intent === undefined ? { mutationId: mutation.mutationId, signal: current } : { intent, signal: current });
@@ -240,6 +241,10 @@ export class NextEditorRecords {
     this.unknown.delete(mutation.mutationId);
     completeSource(record);
     return noteDocument(record, receipt.state === "pending");
+  }
+
+  private checkSettled() {
+    if (this.unknown.size) throw new Error(t`Check your unconfirmed change before making another one. Nothing new was saved.`);
   }
 
   private check(signal: AbortSignal): void {
