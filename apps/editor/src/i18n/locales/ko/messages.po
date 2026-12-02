@@ -2576,6 +2576,10 @@ msgstr "전체 컬렉션"
 msgid "Entry {0} value"
 msgstr "항목 {0} 값"
 
+#: src/NoteHistoryPanel.tsx
+msgid "Estimated maximum changes"
+msgstr "예상 최대 변경 수"
+
 #: src/PropertiesPanel.tsx
 msgid "Exact Markdown source, including YAML frontmatter and body."
 msgstr "YAML 프런트매터와 본문을 포함한 정확한 Markdown 원본입니다."

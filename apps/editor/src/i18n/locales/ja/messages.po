@@ -2576,6 +2576,10 @@ msgstr "コレクション全体"
 msgid "Entry {0} value"
 msgstr "エントリ {0} の値"
 
+#: src/NoteHistoryPanel.tsx
+msgid "Estimated maximum changes"
+msgstr "変更行数の推定上限"
+
 #: src/PropertiesPanel.tsx
 msgid "Exact Markdown source, including YAML frontmatter and body."
 msgstr "YAML フロントマターと本文を含む、正確な Markdown ソースです。"

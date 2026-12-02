@@ -114,6 +114,32 @@ describe("versionChange", () => {
 });
 
 describe("restoreChangeSummary", () => {
+  it("counts two distant edits in a long note without including unchanged lines in the preview", () => {
+    const original = Array.from({ length: 250 }, (_, i) => `Paragraph ${i + 1}`);
+    const edited = [...original];
+    edited[2] = "First revision";
+    edited[247] = "Second revision";
+    expect(restoreChangeSummary(edited.join("\n"), original.join("\n"))).toEqual({
+      added: 2,
+      removed: 2,
+      preview: [
+        { kind: "removed", text: "First revision" },
+        { kind: "added", text: "Paragraph 3" },
+        { kind: "removed", text: "Second revision" },
+        { kind: "added", text: "Paragraph 248" }
+      ],
+      omitted: 0
+    });
+  });
+
+  it("labels the changed range as an upper bound when shared lines move in a large diff", () => {
+    const lines = Array.from({ length: 300 }, (_, i) => String(i));
+    const reversed = [...lines].reverse();
+    expect(restoreChangeSummary(["start", ...lines, "end"].join("\n"), ["start", ...reversed, "end"].join("\n"))).toEqual({
+      estimated: true, added: 300, removed: 300, preview: [], omitted: 0
+    });
+  });
+
   it("counts lines added and removed and returns a capped preview", () => {
     expect(restoreChangeSummary("same", "same")).toEqual({ added: 0, removed: 0, preview: [], omitted: 0 });
     expect(restoreChangeSummary("a\nnow\nc", "a\nthen 1\nthen 2\nc")).toEqual({
