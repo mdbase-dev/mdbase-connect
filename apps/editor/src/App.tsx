@@ -1294,6 +1294,10 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   }
 
   async function flushCollectionWork() {
+    // A create owns its open and the transfer of later typing. Its lease may
+    // only enter the store while the collection is draining.
+    await mutationScope.current.drain();
+    if ([...newNoteWrites.current.values()].some(write => write.status === "failed")) throw new Error(t`Not saved yet`);
     await Promise.all([...noteSessions.current.values()]
       .filter((session) => !session.deleted && !session.deletedElsewhere && !(session.needsReview && session.snapshot.checkpoint?.stored && !session.snapshot.checkpoint.problem))
       .map((session) => session.flush()));
@@ -1372,7 +1376,11 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     const drain = intent === "switch" || intent === "choose_another";
     // Leaving writes a new note like any other way out of it; a create on its way is drained with the other writes.
     for (const note of newNoteState.current.notes) void writeNewNote(note.id);
-    const unsavedNewNote = newNoteState.current.notes.some((note) => newNoteStarted(note) && newNoteWrites.current.get(note.id)?.status !== "saving");
+    if (!drain && [...newNoteWrites.current.values()].some(write => write.status !== "failed")) {
+      setNotice(t`Saving…`, "info");
+      return false;
+    }
+    const unsavedNewNote = newNoteState.current.notes.some((note) => newNoteStarted(note) && (!newNoteWrites.current.has(note.id) || newNoteWrites.current.get(note.id)?.status === "failed"));
     if (!typeDraftDirty() && !unsavedNewNote) return drain ? drainBeforeLeave() : true;
     const copy = intent === "add"
       ? { title: t`Connect another collection?`, body: t`Unsaved type or creation changes will be discarded when the new collection opens. Note and property changes will finish saving first.`, confirmLabel: t`Continue` }
@@ -1533,17 +1541,17 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     write.status = "saving";
     newNoteWrites.current.set(id, write);
     setSessionTick((value) => value + 1);
-    try {
+    const finish = async () => {
       for (let attempt = 1; !write.landed; attempt += 1) {
         try {
-          const note = await mutationScope.current.register(token, gateway.create(input));
+          const note = await gateway.create(input);
           write.landed = { note, sent, input };
           break;
         } catch (error) {
-          if (!mutationScope.current.isCurrent(token)) return;
+          if (!mutationScope.current.owns(token)) return;
           // The index can trail the collection: a file name it took for free may be in use.
           const holder = attempt < 5 ? await gateway.read(input.path).catch(() => undefined) : undefined;
-          if (!mutationScope.current.isCurrent(token)) return;
+          if (!mutationScope.current.owns(token)) return;
           if (!holder) throw error;
           updateNoteSummary(holder);
           occupied.add(input.path.toLocaleLowerCase());
@@ -1551,7 +1559,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
           input = newNoteInput(sent, form, occupied);
         }
       }
-      if (!mutationScope.current.isCurrent(token)) return;
+      if (!mutationScope.current.owns(token)) return;
       let { note: created, sent: submitted, input: original } = write.landed;
       indexController.create(summaryFromDocument(created));
       setArrivingNotePath(created.path);
@@ -1564,14 +1572,14 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
         }
         const next = newNoteInput(latest, form, occupied);
         const patch = frontmatterPatch(original.properties, next.properties);
-        created = await mutationScope.current.register(token, gateway.update(created, { body: createdBody(next), patch }));
-        if (!mutationScope.current.isCurrent(token)) return;
+        created = await gateway.update(created, { body: createdBody(next), patch });
+        if (!mutationScope.current.owns(token)) return;
         submitted = latest;
         original = next;
         write.landed = { note: created, sent: submitted, input: original };
       }
       let session = await createSession(created.path, id);
-      if (!mutationScope.current.isCurrent(token)) return;
+      if (!mutationScope.current.owns(token)) return;
       const latest = find();
       if (latest && latest !== submitted) {
         const next = newNoteInput(latest, form, occupied);
@@ -1592,7 +1600,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
           session = await createSession(created.path, id, {
             body, fields, baseBody: createdBody(original), baseRevision: created.revision, baseFrontmatter: created.frontmatter
           });
-          if (!mutationScope.current.isCurrent(token)) return;
+          if (!mutationScope.current.owns(token)) return;
           const { checkpoint, frontmatter } = session.snapshot;
           if (!checkpoint?.stored || !checkpoint.needsReview || checkpoint.problem || checkpoint.baseRevision !== created.revision
             || session.snapshot.body !== body || Object.entries(fields).some(([key, value]) =>
@@ -1609,8 +1617,11 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
       recordNoteNavigation(session.document.path);
       // A title given while the create was on its way names the file once the title is left.
       if (globalThis.document.activeElement?.id !== paneIds(latestWorkspace.current.focused).title) nameUntitledNote();
+    };
+    try {
+      await mutationScope.current.register(token, finish());
     } catch (error) {
-      if (!mutationScope.current.isCurrent(token)) return;
+      if (!mutationScope.current.owns(token)) return;
       write.status = "failed";
       reportError({ code: "save_failed" });
       setNotice(t`Couldn’t create “${input.path}”. ${gatewayError(error)}`);

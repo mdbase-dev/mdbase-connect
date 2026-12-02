@@ -442,3 +442,13 @@ it("applies buffered typing to the created ID after another record takes its pat
   await waitFor(() => expect(replica.allRecords.find(record => record.id === created.id)?.body).toBe("Second typing"));
   expect(replica.allRecords.find(record => record.path === "Untitled.md")?.body).toBe("A different record");
 });
+
+it("drains the new note's open and later typing before allowing a collection switch", async () => {
+  const { replica, created, proceed, leave } = await typingDuringCreateOpen();
+  let allowed: boolean | undefined;
+  await act(async () => { void Promise.resolve(leave()).then(result => { allowed = result; }); });
+  expect(allowed).toBeUndefined();
+  await act(async () => proceed());
+  await waitFor(() => expect(allowed).toBe(true));
+  expect(replica.allRecords.find(record => record.id === created.id)?.body).toBe("Second typing");
+});
