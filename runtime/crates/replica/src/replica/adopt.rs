@@ -105,7 +105,7 @@ type BucketPlan = Vec<Vec<(Uuid, String, Hash)>>;
 
 struct Sealing {
     writer: Option<Gen0Writer>,
-    /// Per bucket: (ID, path, revision), ascending by ID.
+    /// Per bucket: (ID, path, revision). The writer sorts records before sealing.
     plan: BucketPlan,
     next_bucket: usize,
     /// Only the current batch is retained. A retired call loses its inflight
@@ -131,8 +131,8 @@ enum Step {
     Fail(String),
 }
 
-/// Keep the usual layout if it fits. When combining buckets, use actual ID
-/// placement and leave room for the CBOR row fields before queuing any put.
+/// Preserve the natural layout's admission limits, then combine adjacent hash
+/// prefixes while every resulting chunk fits the folded byte and row limits.
 fn plan_folder_buckets(
     writer: &mut Gen0Writer,
     records: Vec<(Uuid, String, Hash, u64)>,
@@ -143,20 +143,44 @@ fn plan_folder_buckets(
     let folded = writer.buckets() < preferred;
     // A folded chunk reserves space for the CBOR header and each encoded row.
     // A natural bucket uses the writer's original document-plus-path input limit.
-    let (header, per_row, limit) = if folded {
-        (64, 128, MAX_FOLDED_CHUNK_BYTES)
-    } else {
-        (0, 0, super::gen0::MAX_CALL_BYTES)
+    let fits_folded = |bytes: u64, rows: usize| {
+        rows <= super::gen0::MAX_CALL_ROWS
+            && 64 + bytes + 128 * rows as u64 <= MAX_FOLDED_CHUNK_BYTES
     };
-    let mut sizes = vec![header; buckets];
+    let mut sizes = vec![0; buckets];
     let mut plan: BucketPlan = (0..buckets).map(|_| Vec::new()).collect();
     for (id, path, rev, doc_bytes) in records {
         let b = writer.bucket_of(&id) as usize;
-        sizes[b] += doc_bytes + path.len() as u64 + per_row;
-        if sizes[b] > limit || plan[b].len() >= super::gen0::MAX_CALL_ROWS {
+        sizes[b] += doc_bytes + path.len() as u64;
+        let rows = plan[b].len() + 1;
+        if rows > super::gen0::MAX_CALL_ROWS
+            || sizes[b] > super::gen0::MAX_CALL_BYTES
+            || folded && !fits_folded(sizes[b], rows)
+        {
             return Err(ADOPTION_BUCKET_LIMIT);
         }
         plan[b].push((id, path, rev));
+    }
+    let mut width = 1;
+    while width < buckets {
+        let next = width * 2;
+        if !sizes
+            .chunks_exact(next)
+            .zip(plan.chunks_exact(next))
+            .all(|(sizes, buckets)| {
+                fits_folded(sizes.iter().sum(), buckets.iter().map(Vec::len).sum())
+            })
+        {
+            break;
+        }
+        width = next;
+    }
+    if width > 1 {
+        writer.combine_folder_buckets(width.ilog2());
+        let mut old = plan.into_iter();
+        plan = (0..writer.buckets())
+            .map(|_| old.by_ref().take(width).flatten().collect())
+            .collect();
     }
     Ok(plan)
 }
@@ -652,9 +676,13 @@ mod layout_tests {
         sealer.set_epoch(1);
         let mut entropy = TestEntropy::new(1);
         for (n, doc_bytes, extra, original_buckets, expected) in [
-            (10_000, 3_048, 0, 64, 64),
-            (4_096, 32_768, 0, 256, 256),
-            (4_096, 32_768, 1, 512, 256),
+            // Joining these two prefixes would fit the byte limit but exceed
+            // the row limit. The already-admissible folder keeps both buckets.
+            (10_001, 55, 0, 2, 2),
+            // At 10k typical notes the fresh-reader budget is 103 base refs.
+            (10_000, 3_048, 0, 64, 32),
+            (4_096, 32_768, 0, 256, 128),
+            (4_096, 32_768, 1, 512, 128),
             (100_000, 3_120, 0, 1_024, 256),
             (250_000, 1_500, 0, 1_024, 256),
             (250_000, 3_120, 0, 2_048, 0),

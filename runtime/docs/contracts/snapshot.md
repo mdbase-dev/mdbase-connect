@@ -532,10 +532,12 @@ When sync is turned on for an existing folder (or a hosted collection is migrate
 current files become the collection's starting state **without one entry per file and
 without rewriting any file** (FEASIBILITY §2.7):
 
-For a new folder base, the writer keeps the ordinary bucket layout whenever all
-chunk refs fit directly. Otherwise it selects the largest smaller power of two
-within the log item's 1,024-reference limit after accounting for the manifest,
-resources and the five fixed sections. With one resource chunk this gives at
+For a new folder base, the writer starts with the ordinary bucket layout and
+limits it to the largest power of two that fits the log item's 1,024 references
+after accounting for the manifest, resources and five fixed sections. Once this
+layout passes admission, it combines adjacent hash prefixes while every combined
+bucket fits the row and byte allowances below. Fewer chunks reduce the number
+of object reads and staging transactions on the first open. With one resource chunk this gives at
 most 256 buckets and 775 base refs. Every bucket must fit 10,000 rows. Natural
 buckets retain the writer's 8 MiB input limit. Combined buckets have a 2 MiB
 allowance including paths and row headers. This supports the tested layouts

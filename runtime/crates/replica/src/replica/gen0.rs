@@ -210,6 +210,11 @@ impl Gen0Writer {
         Some(())
     }
 
+    /// Remove low prefix bits after the folder planner checked every combined bucket.
+    pub(super) fn combine_folder_buckets(&mut self, levels: u32) {
+        self.bits -= u64::from(levels);
+    }
+
     /// The bucket of an ID at this writer's bits.
     pub fn bucket_of(&self, id: &Uuid) -> u64 {
         u64::from(bucket16(id)) >> (16 - self.bits)
