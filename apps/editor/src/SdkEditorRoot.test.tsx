@@ -1730,3 +1730,24 @@ it("reports the discarded invalid form after peer deletion made it read-only", a
   await screen.findByDisplayValue("Next");
   expect(screen.getByText("Invalid property edits were discarded.")).toBeVisible();
 });
+
+it("asks again when the peer changes the field after the first question was shown", async () => {
+  const f = await opened();
+  const raw = await advanced();
+  change(raw, '{"topic":"Mine"');
+  act(() => f.replica.editElsewhere(f.id, { frontmatter: { topic: "Peer one" } }));
+  await waitFor(() => expect(f.session.getSnapshot().frontmatter.topic).toBe("Peer one"));
+  change(raw, '{"topic":"Mine"}');
+  const question = await screen.findByRole("alert", { name: "Note changed elsewhere" });
+  expect(question).toHaveTextContent("Peer one");
+  act(() => f.replica.editElsewhere(f.id, { frontmatter: { topic: "Peer two" } }));
+  await waitFor(() => expect(f.session.getSnapshot().frontmatter.topic).toBe("Peer two"));
+  const submit = vi.spyOn(f.client, "submit");
+  fireEvent.click(within(question).getByRole("button", { name: "Keep my edits" }));
+  expect(question).toHaveTextContent("Peer two");
+  expect(question).toHaveTextContent("Mine");
+  expect(submit).not.toHaveBeenCalled();
+  fireEvent.click(within(question).getByRole("button", { name: "Keep my edits" }));
+  await waitFor(() => expect(f.replica.allRecords[0].frontmatter.get("topic")).toBe("Mine"));
+  expect(submit).toHaveBeenCalledTimes(1);
+});
