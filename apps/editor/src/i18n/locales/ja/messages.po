@@ -6736,7 +6736,7 @@ msgstr "ファイルをアップロード（許可をリクエスト）…"
 msgid "Upload files…"
 msgstr "ファイルをアップロード…"
 
-#. placeholder {0}: files[0]!.name
+#. placeholder {0}: uploadedFiles[0]!.path
 #: src/AttachmentUpload.tsx
 msgid "Uploaded “{0}”."
 msgstr "「{0}」をアップロードしました。"

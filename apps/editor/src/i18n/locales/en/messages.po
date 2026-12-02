@@ -6736,7 +6736,7 @@ msgstr "Upload files (asks for access)…"
 msgid "Upload files…"
 msgstr "Upload files…"
 
-#. placeholder {0}: files[0]!.name
+#. placeholder {0}: uploadedFiles[0]!.path
 #: src/AttachmentUpload.tsx
 msgid "Uploaded “{0}”."
 msgstr "Uploaded “{0}”."

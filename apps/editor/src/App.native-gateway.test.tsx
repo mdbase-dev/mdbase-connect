@@ -108,7 +108,7 @@ describe("App with the native Editor gateway", () => {
         expect(await gateway.listFiles()).toEqual([]);
         return;
       }
-      expect(await screen.findByText("Uploaded “refs.bib”.")).toBeVisible();
+      expect(await screen.findByText("Uploaded “Attachments/refs.bib”.")).toBeVisible();
       expect(await screen.findByRole("option", { name: /^refs\.bib/ })).toBeVisible();
       expect(await gateway.listFiles()).toEqual([expect.objectContaining({ path: "Attachments/refs.bib", size: source.size })]);
     } finally {
@@ -181,7 +181,7 @@ describe("App with the native Editor gateway", () => {
         expect(await drained).toBe(true);
       });
       if (action === "upload") {
-        expect(await screen.findByText("Uploaded “paper.txt”.")).toBeVisible();
+        expect(await screen.findByText("Uploaded “Attachments/paper.txt”.")).toBeVisible();
         await user.click(screen.getByRole("button", { name: "New menu" }));
         expect(screen.getByRole("menuitem", { name: "Upload files…" })).toBeEnabled();
       } else {
