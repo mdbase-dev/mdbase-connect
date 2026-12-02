@@ -243,7 +243,7 @@ export function PropertiesPanel({
     }
     if (sourceSavePromise.current) {
       const saved = await sourceSavePromise.current;
-      if (saved && closeAfterSave) onClose();
+      if (saved && closeAfterSave && latestSource.current === sourceBaseline.current.document) onClose();
       return;
     }
     const next = source;
@@ -265,7 +265,7 @@ export function PropertiesPanel({
       return;
     }
     acceptPersistedDocument(saved, next);
-    if (closeAfterSave) onClose();
+    if (closeAfterSave && latestSource.current === sourceBaseline.current.document) onClose();
   }
 
   function acceptPersistedDocument(saved: NoteDocument, submittedSource: string) {
@@ -275,14 +275,16 @@ export function PropertiesPanel({
     fieldsBaseline.current = persistedFrontmatter;
     sourceBaseline.current = { document: persistedSource, revision: saved.revision };
     latestDraft.current = persistedFrontmatter;
-    latestSource.current = persistedSource;
+    if (latestSource.current === submittedSource) {
+      latestSource.current = persistedSource;
+      setSource(persistedSource);
+    }
     lastSubmitted.current = JSON.stringify(persistedFrontmatter);
     lastSourceSubmitted.current = persistedSource;
     setDraft(structuredClone(persistedFrontmatter));
     setPersistedFrontmatter(structuredClone(persistedFrontmatter));
     setRaw(JSON.stringify(persistedFrontmatter, null, 2));
     setRawError(undefined);
-    setSource(persistedSource);
     setPersistedDocument(persistedSource);
     setAutoSaveState("saved");
   }

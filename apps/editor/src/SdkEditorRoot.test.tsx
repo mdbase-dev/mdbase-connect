@@ -15,8 +15,8 @@ import { AppErrorBoundary } from "./AppErrorBoundary";
 import { closeNativeFixtures, readyFixture, testApp } from "./test/native-fixture";
 
 vi.mock("./CodeEditor", () => ({
-  CodeEditor: ({ header, value, onChange, label, readOnly, footer }: { header?: ReactNode; value: string; onChange?: (value: string) => void; label: string; readOnly?: boolean; footer?: ReactNode }) =>
-    <>{header}<textarea aria-label={label} readOnly={readOnly} value={value} onChange={(event) => onChange?.(event.target.value)} />{footer}</>
+  CodeEditor: ({ header, value, onChange, onBlur, label, readOnly, footer }: { header?: ReactNode; value: string; onChange?: (value: string) => void; onBlur?: () => void; label: string; readOnly?: boolean; footer?: ReactNode }) =>
+    <>{header}<textarea aria-label={label} readOnly={readOnly} onBlur={onBlur} value={value} onChange={(event) => onChange?.(event.target.value)} />{footer}</>
 }));
 
 vi.mock("@tanstack/react-virtual", () => ({
@@ -729,4 +729,28 @@ it("does not replace a peer's title with a title typed before the new lease open
   expect(review).toHaveTextContent("My title");
   expect(review).toHaveTextContent("First paragraph");
   expect((await f.client.get(id)).frontmatter.name).toBe("Peer title");
+});
+
+it("keeps typing that followed a Source blur while the first save is in flight", async () => {
+  const { gateway } = await opened();
+  const source = await sourceEditor();
+  const first = source.value + " first";
+  const later = first + " second";
+  const original = gateway.updateDocument.bind(gateway);
+  let resume!: () => void;
+  const delay = new Promise<void>(resolve => { resume = resolve; });
+  const write = vi.spyOn(gateway, "updateDocument").mockImplementationOnce(async (...args) => {
+    await delay;
+    return original(...args);
+  });
+  fireEvent.change(source, { target: { value: first } });
+  fireEvent.blur(source);
+  await waitFor(() => expect(write).toHaveBeenCalledOnce());
+  fireEvent.change(source, { target: { value: later } });
+  await act(async () => resume());
+  await waitFor(() => expect(screen.getByRole("button", { name: "Save source" })).toBeEnabled());
+  await waitFor(async () => expect((await gateway.read("one.md")).body).toContain("first"));
+  expect(screen.getByRole("textbox", { name: "Complete record source" })).toHaveValue(later);
+  fireEvent.click(screen.getByRole("button", { name: "Save source" }));
+  await waitFor(async () => expect((await gateway.read("one.md")).body).toContain("first second"));
 });
