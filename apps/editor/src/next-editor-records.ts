@@ -78,7 +78,7 @@ export class NextEditorRecords {
         patch: input.properties as Record<string, PlainValue>, ...(unset.length ? { unset } : {}),
         ...(created.body === body ? {} : { body }), ifRevision: record.revision,
       }, options), current) as NoteDocument;
-      if (created.path !== input.path) created = await this.rename(created, input.path, created.revision, false, signal);
+      if (created.path !== input.path) created = await this.rename(created, input.path, false, signal);
     }
     this.creates.delete(id);
     return created;
@@ -123,12 +123,9 @@ export class NextEditorRecords {
     return this.write("update", record.id, options => this.client.replaceDocument(record, document, { ...options, ifRevision: revision }), current) as Promise<NoteDocument>;
   }
 
-  async rename(path: NoteLocation, to: string, revision: string, updateRefs = true, signal?: AbortSignal): Promise<NoteDocument> {
-    const current = this.signal(signal);
-    return this.write("rename", recordId(path), async options => {
-      const record = await this.base(path, revision, current);
-      return this.client.rename(record, to, { ...options, updateRefs, ifRevision: revision });
-    }, current) as Promise<NoteDocument>;
+  async rename(path: NoteLocation, to: string, updateRefs = true, signal?: AbortSignal): Promise<NoteDocument> {
+    const op = renameOperation(path, to, updateRefs);
+    return this.write("rename", op.id, options => this.client.submit([op], options), signal) as Promise<NoteDocument>;
   }
 
   async delete(path: NoteLocation, revision: string, signal?: AbortSignal): Promise<string> {
@@ -141,12 +138,13 @@ export class NextEditorRecords {
     return id;
   }
 
-  async preflightRename(path: NoteLocation, to: string, revision: string, signal?: AbortSignal): Promise<wire.Preflight> {
+  async preflightRename(path: NoteLocation, to: string, signal?: AbortSignal): Promise<wire.Preflight> {
     const current = this.signal(signal);
-    const record = await this.base(path, revision, current);
-    const result = await this.client.preflightRename(record, to, { updateRefs: true });
+    this.checkSettled();
+    const { receipt } = await this.client.submit([renameOperation(path, to, true)], { dryRun: true, signal: current });
     this.check(current);
-    return result;
+    if (receipt.state === "rejected") throw new MdbaseError(receipt.problem!);
+    return receipt.preflight ?? { rewrites: [], broken: [] };
   }
 
   async preflightDelete(path: NoteLocation, revision: string, signal?: AbortSignal): Promise<wire.Preflight> {
@@ -282,6 +280,10 @@ export function noteDocument(record: RecordView, pending = record.state.state ==
       frontmatter: record.frontmatter, effectiveFrontmatter: record.effective ?? record.frontmatter,
       body: record.body, document: record.document,
       file: { path: record.path, ...(record.mtime === undefined ? {} : { mtime: new Date(record.mtime).toISOString() }) } };
+}
+
+function renameOperation(target: NoteLocation, to: string, updateRefs: boolean) {
+  return { kind: "rename" as const, id: recordId(target), from: target.path, to, updateRefs };
 }
 
 function recordId(target: NoteLocation) {

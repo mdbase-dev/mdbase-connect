@@ -11,7 +11,6 @@ import { gatewayError } from "./gateway";
 export interface RenamePlan {
   session: NoteSession;
   from: string;
-  revision: string;
   to: string;
   affectedPaths: string[];
   warnings: string[];

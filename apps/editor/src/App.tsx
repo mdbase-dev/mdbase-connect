@@ -1253,6 +1253,8 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     const previous = outsideWrites.current.get(session);
     const run = async () => {
       if (!mutationScope.current.isCurrent(token)) throw new StaleCollectionOperationError();
+      if ((activity === "moving" || activity === "renaming") && session.needsReview)
+        throw new Error(t`Recover unsaved edits before moving this note.`);
       session.activity = activity;
       session.activityDetail = undefined;
       touchSession(session);
@@ -1271,7 +1273,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     }));
   }, [touchSession]);
 
-  const { actionDocument, recoveryMessage, togglePin, renameNote, duplicateNote, linkUnlinkedMention, applyBulkProperties, deleteSelectedNotes,
+  const { recoveryMessage, togglePin, renameNote, duplicateNote, linkUnlinkedMention, applyBulkProperties, deleteSelectedNotes,
     onMoveNotes, requestRename, performRename, cancelRename, saveProperties, saveRecordSource, restoreVersion,
     validateNote, requestDelete, undoRecovery, pendingRenameRecovery,
     bulkBusy, recoveryAction, setRecoveryAction, recoveryBusy, setRecoveryBusy, linkingMention,
@@ -1821,18 +1823,16 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     const token = mutationScope.current.token();
     const moves = folderChangeMoves(from, to, allNotes, fileInventory.files.map((file) => file.path));
     return mutationScope.current.register(token, (async () => {
-      const planned: FolderChangePlan["moves"] = [];
       let referenceCount = 0;
       const warnings = new Set<string>();
       for (const move of moves) {
-        const { session, note } = await actionDocument(move.from, move.id);
-        planned.push({ ...move, revision: note.revision });
-        const preview = await runNoteOperation(session, "validating", () => gateway.preflightRename(note, move.to, note.revision));
+        const session = noteSessions.current.byId(move.id);
+        const preview = await runNoteOperation(session, "moving", () => gateway.preflightRename({ path: move.from, id: move.id }, move.to));
         if (!mutationScope.current.isCurrent(token)) throw new StaleCollectionOperationError();
         referenceCount += preview.operation.referencesAffected?.length ?? preview.affectedPaths.length;
         preview.warnings.forEach((warning) => warnings.add(warning));
       }
-      return { from, to, moves: planned, referenceCount, warnings: [...warnings], ...token };
+      return { from, to, moves, referenceCount, warnings: [...warnings], ...token };
     })());
   }
 
@@ -1845,7 +1845,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
       throw new Error(t`The note or attachment index is refreshing. Wait for it to finish, then review the folder change again.`);
     }
     const latestMoves = folderChangeMoves(plan.from, plan.to, allNotes, fileInventory.files.map((file) => file.path));
-    if (JSON.stringify(latestMoves) !== JSON.stringify(plan.moves.map(({ revision, ...move }) => move))) throw new Error(t`The folder’s notes changed. Review the folder change again.`);
+    if (JSON.stringify(latestMoves) !== JSON.stringify(plan.moves)) throw new Error(t`The folder’s notes changed. Review the folder change again.`);
     setChangingFolder(true);
     return mutationScope.current.register(token, (async () => {
       const result: FolderChangeResult = { moved: 0, failures: [] };
@@ -1854,11 +1854,9 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
         onProgress({ completed: index, total: plan.moves.length, path: move.from });
         try {
           const session = noteSessions.current.byId(move.id);
-          if (session?.needsReview) throw new Error(t`Recover unsaved edits before moving this note.`);
-          const note = { path: move.from, id: move.id, revision: move.revision };
+          const note = { path: move.from, id: move.id };
           const renamed = await runNoteOperation(session, "renaming", () => {
-            session?.assertShown(note);
-            return gateway.rename(note, move.to, move.revision, true, {
+            return gateway.rename(note, move.to, true, {
               onProgress: (progress) => {
                 if (mutationScope.current.isCurrent(token)) onProgress({ completed: index, total: plan.moves.length, path: move.from,
                   detail: progress.completedUnits === undefined ? undefined : t`${progress.completedUnits} changes applied` });

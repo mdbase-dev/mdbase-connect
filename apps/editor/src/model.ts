@@ -283,8 +283,8 @@ export interface CollectionGateway {
   update(base: NoteDocument, change: import("./connect-types").MdbaseRecordChange): Promise<NoteDocument>;
   updateProperties(path: NoteLocation, patch: JsonObject, revision: string): Promise<NoteDocument>;
   updateDocument(path: NoteLocation, document: string, revision: string): Promise<NoteDocument>;
-  preflightRename(from: NoteLocation, to: string, revision: string): Promise<RenamePreflight>;
-  rename(from: NoteLocation, to: string, revision: string, updateRefs?: boolean, options?: MutationOperationOptions): Promise<NoteDocument>;
+  preflightRename(from: NoteLocation, to: string): Promise<RenamePreflight>;
+  rename(from: NoteLocation, to: string, updateRefs?: boolean, options?: MutationOperationOptions): Promise<NoteDocument>;
   preflightDelete(path: NoteLocation, revision: string): Promise<DeletePreflight>;
   delete(path: NoteLocation, revision: string, options?: MutationOperationOptions): Promise<string>;
   validate(path: string): Promise<MdbaseDiagnostic[]>;

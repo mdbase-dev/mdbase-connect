@@ -1,0 +1,20 @@
+import {expect,test} from "@playwright/test";
+import {openLocalCollection} from "./local-collection";
+test("a folder move finishes when each member links to the other", async ({page})=>{
+  await openLocalCollection(page,6);
+  const body=page.getByRole("textbox",{name:"Note body",exact:true});
+  const title=page.getByRole("textbox",{name:"Note title"});
+  await expect(title).toHaveValue("The shape of useful tools");
+  await body.fill("See [[Notes/release-notes-6]].");
+  await page.getByRole("option",{name:/Release notes 6/i}).click();
+  await expect(title).toHaveValue("Release notes 6");
+  await body.fill("See [[Notes/the-shape-of-useful-tools]].");
+  await page.waitForTimeout(1200);
+  const row=page.getByRole("button",{name:/^Show notes in Notes,/});
+  await row.focus(); await page.keyboard.press("F2");
+  const dlg=page.getByRole("dialog");
+  await dlg.getByRole("textbox",{name:"Folder name"}).fill("moved");
+  await dlg.getByRole("button",{name:"Review changes"}).click();
+  await dlg.getByRole("button",{name:"Rename folder"}).click();
+  await expect(dlg).toContainText("2 notes moved.");
+});

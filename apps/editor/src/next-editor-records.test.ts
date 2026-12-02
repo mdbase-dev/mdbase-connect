@@ -106,18 +106,18 @@ describe("NextEditorRecords (SDK stand-in, not LAB)", () => {
   it("uses genuine native rename and delete preflights", async () => {
     const f = await fixture();
     const base = await f.adapter.read(f.record.path);
-    const rename = vi.spyOn(f.client, "preflightRename");
+    const rename = vi.spyOn(f.client, "submit");
     const remove = vi.spyOn(f.client, "preflightDelete");
-    await f.adapter.preflightRename(base, "notes/new.md", base.revision);
+    await f.adapter.preflightRename(base, "notes/new.md");
     await f.adapter.preflightDelete(base, base.revision);
-    expect(rename).toHaveBeenCalledWith(expect.objectContaining({ id: f.record.id }), "notes/new.md", { updateRefs: true });
+    expect(rename).toHaveBeenCalledWith([{ kind: "rename", id: f.record.id, from: base.path, to: "notes/new.md", updateRefs: true }], expect.objectContaining({ dryRun: true }));
     expect(remove).toHaveBeenCalledWith(expect.objectContaining({ id: f.record.id }));
   });
 
   it("renames and deletes through confirmed native operations", async () => {
     const f = await fixture();
     const base = await f.adapter.read(f.record.path);
-    const moved = await f.adapter.rename(base, "notes/moved.md", base.revision);
+    const moved = await f.adapter.rename(base, "notes/moved.md");
     expect(moved.path).toBe("notes/moved.md");
     await f.adapter.delete(moved, moved.revision);
     expect(await f.client.find(f.record.id)).toBeNull();
@@ -126,19 +126,19 @@ describe("NextEditorRecords (SDK stand-in, not LAB)", () => {
   it.each([false, true])("qualifies rename Undo at submit when a peer moves the note (also edited: %s)", async (edited) => {
     const { adapter, client, record, replica } = await fixture();
     const original = await adapter.read(record.path);
-    const shown = await adapter.rename(original, "notes/moved.md", original.revision);
+    const shown = await adapter.rename(original, "notes/moved.md");
     const submit = client.submit.bind(client);
     vi.spyOn(client, "submit").mockImplementationOnce((...args) => {
       replica.renameElsewhere(record.id, "notes/peer.md");
       if (edited) replica.editElsewhere(record.id, { body: "Changed elsewhere" });
       return submit(...args);
     });
-    const undo = adapter.rename(shown, original.path, shown.revision);
-    await expect(undo).rejects.toMatchObject({ code: "conflict", reason: edited ? "revision" : "renamed" });
+    const undo = adapter.rename(shown, original.path);
+    await expect(undo).rejects.toMatchObject({ code: "conflict", reason: "renamed" });
     const current = await client.get(record.id, { include: { body: true } });
     expect(current.path).toBe("notes/peer.md");
     expect(current.body).toBe(edited ? "Changed elsewhere" : shown.body);
-    await expect(undo).rejects.toMatchObject({ details: edited ? { revision: current.revision } : { path: current.path } });
+    await expect(undo).rejects.toMatchObject({ details: { path: current.path } });
   });
 
   it("creates/restores full records without provisioning app-specific definitions", async () => {

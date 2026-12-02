@@ -619,8 +619,8 @@ export class NativeEditorGateway implements CollectionGateway {
   async updateProperties(path: NoteLocation, patch: JsonObject, revision: string): Promise<NoteDocument> { await this.checkWritable(); return this.records.updateProperties(path, patch, revision); }
   async updateDocument(path: NoteLocation, document: string, revision: string): Promise<NoteDocument> { await this.checkWritable(); return this.records.updateDocument(path, document, revision); }
 
-  async preflightRename(from: NoteLocation, to: string, revision: string): Promise<RenamePreflight> {
-    const result = await this.records.preflightRename(from, to, revision);
+  async preflightRename(from: NoteLocation, to: string): Promise<RenamePreflight> {
+    const result = await this.records.preflightRename(from, to);
     const affectedPaths = uniquePaths(result.rewrites);
     const brokenPaths = uniquePaths(result.broken);
     return {
@@ -630,9 +630,9 @@ export class NativeEditorGateway implements CollectionGateway {
     };
   }
 
-  async rename(from: NoteLocation, to: string, revision: string, updateRefs = true, options: MutationOperationOptions = {}): Promise<NoteDocument> {
+  async rename(from: NoteLocation, to: string, updateRefs = true, options: MutationOperationOptions = {}): Promise<NoteDocument> {
     await this.checkWritable();
-    return this.records.rename(from, to, revision, updateRefs, options.signal);
+    return this.records.rename(from, to, updateRefs, options.signal);
   }
 
   async preflightDelete(path: NoteLocation, revision: string): Promise<DeletePreflight> {

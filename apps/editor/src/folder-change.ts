@@ -4,7 +4,7 @@ export const FOLDER_PATH_MIME = "application/x-mdbase-folder-path";
 export interface FolderChangePlan {
   from: string;
   to: string;
-  moves: Array<{ from: string; to: string; id: string; revision: string }>;
+  moves: Array<{ from: string; to: string; id: string }>;
   referenceCount: number;
   warnings: string[];
   collectionId?: string;

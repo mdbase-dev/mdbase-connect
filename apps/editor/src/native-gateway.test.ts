@@ -120,7 +120,7 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
       () => f.gateway.update(base, { body: "viewer" }),
       () => f.gateway.updateDocument(base, "viewer", base.revision),
       () => f.gateway.updateProperties(base, { title: "viewer" }, base.revision),
-      () => f.gateway.rename(base, "renamed.md", base.revision),
+      () => f.gateway.rename(base, "renamed.md"),
       () => f.gateway.delete(base, base.revision),
       () => f.gateway.createType("invalid type"),
       () => f.gateway.updateType(type, "invalid type"),
@@ -318,7 +318,7 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
     const f = await fixture({}, seedNotes);
     const base = await f.gateway.read("notes/plan.md");
     vi.spyOn(f.client, "awaitReceipt").mockImplementationOnce(async mutation => ({ mutation, state: "unknown" }));
-    const error: unknown = await f.gateway.rename(base, "notes/final.md", base.revision).catch(error => error);
+    const error: unknown = await f.gateway.rename(base, "notes/final.md").catch(error => error);
     const [mutation] = f.gateway.pendingNoteMutations();
     expect(mutation).toBeDefined();
     expect(pendingNoteRequestId(error)).toBe(mutation!.requestId);
@@ -339,7 +339,7 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
     expect(observation.getSnapshot().total).toBe(3);
     expect(changes).toContainEqual({ source: "native", kind: "record.created", path: "notes/draft.md", revision: created.revision });
 
-    const renamed = await f.gateway.rename(created, "notes/final.md", created.revision);
+    const renamed = await f.gateway.rename(created, "notes/final.md");
     await settled(observation, (snapshot) => snapshot.records.some((record) => record.path === "notes/final.md")
       && !snapshot.records.some((record) => record.path === "notes/draft.md"));
     expect(changes).toContainEqual({ source: "native", kind: "record.renamed", from: "notes/draft.md", to: "notes/final.md", revision: renamed.revision });
@@ -998,7 +998,7 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
       replica.seed({ path: "notes/source.md", body: "See [[target]]\n" });
     });
     const target = await f.gateway.read("notes/target.md");
-    const rename = await f.gateway.preflightRename(target, "notes/moved.md", target.revision);
+    const rename = await f.gateway.preflightRename(target, "notes/moved.md");
     expect(rename.affectedPaths).toEqual(["notes/source.md"]);
     const removal = await f.gateway.preflightDelete(target, target.revision);
     expect(removal.brokenLinkPaths).toEqual(["notes/source.md"]);

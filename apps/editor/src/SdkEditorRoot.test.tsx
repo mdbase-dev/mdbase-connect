@@ -842,6 +842,25 @@ it("allows signing out after refusing a paste at admission", async () => {
   expect(f.replica.allRecords[0].body).toBe("Original");
 });
 
+it.each(["body", "path"] as const)("Move to pins the chosen ID and path across a peer %s change", async change => {
+  const { replica, session, id } = await opened();
+  act(() => { replica.seed({path: "dest/other.md", body: "Other"}); });
+  fireEvent.click(await menu(/Move to/));
+  const dialog = await screen.findByRole("dialog", { name: "Move note" });
+  fireEvent.click(within(dialog).getByRole("combobox", { name: "Destination folder" }));
+  fireEvent.click(await screen.findByRole("option", { name: "dest", exact: true }));
+  act(() => {
+    if (change === "body") replica.editElsewhere(id, { body: "Peer edit" });
+    else replica.renameElsewhere(id, "peer.md");
+  });
+  await waitFor(() => expect(session.getSnapshot().record).toMatchObject(change === "body" ? {body: "Peer edit"} : {path: "peer.md"}));
+  fireEvent.click(within(dialog).getByRole("button", {name: "Move", exact: true}));
+  await waitFor(() => expect(dialog).not.toBeInTheDocument());
+  if (change === "path") expect(await screen.findByText(/couldn’t be changed.*changed elsewhere/i)).toBeVisible();
+  expect(replica.allRecords.find(r => r.id === id)).toMatchObject(change === "body"
+    ? {path: "dest/one.md", body: "Peer edit"} : {path: "peer.md", body: "Original"});
+});
+
 it("never undoes a rename on a replacement record at the destination path", async () => {
   const { replica, id, gateway } = await opened();
   fireEvent.click(screen.getByRole("button", { name: "one.md" }));
@@ -1152,9 +1171,10 @@ it("retains a peer field added while Advanced JSON was temporarily invalid", asy
 
 it("clears rename recovery when the receipt settles without returning the resulting record", async () => {
   const { gateway, client, replica, body } = await opened();
-  const rename = client.rename.bind(client);
-  vi.spyOn(client, "rename").mockImplementationOnce(async (...args) => {
-    await rename(...args);
+  const submit = client.submit.bind(client);
+  vi.spyOn(client, "submit").mockImplementation(async (...args) => {
+    if (args[1]?.dryRun || args[0][0].kind !== "rename") return submit(...args);
+    await submit(...args);
     throw new Error("Submit reply lost");
   });
   vi.spyOn(client, "awaitReceipt")
@@ -1328,10 +1348,11 @@ it("allows leaving after closing the Advanced draft of a deleted note", async ()
 
 it("Undo may not reverse a move a peer made before rename acknowledgement", async () => {
   const f = await opened();
-  const orig = f.client.rename.bind(f.client);
+  const submit = f.client.submit.bind(f.client);
   const wait = gate();
-  vi.spyOn(f.client,"rename").mockImplementationOnce(async (...args) => {
-    const result = await orig(...args);
+  vi.spyOn(f.client,"submit").mockImplementation(async (...args) => {
+    const result = await submit(...args);
+    if (args[1]?.dryRun || args[0][0].kind !== "rename") return result;
     await wait.held;
     return result;
   });

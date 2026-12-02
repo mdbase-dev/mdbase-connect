@@ -56,7 +56,7 @@ interface Options {
 
 type BatchUndo = { kind: "delete"; document: DeletedNote } | { kind: "properties"; document: NoteDocument; revision: string };
 
-type UndoMove = { from: string; to: string; id: NoteDocument["id"]; revision: string };
+type UndoMove = { from: string; to: string; id: NoteDocument["id"] };
 
 type RecoveryAction =
   | { kind: "pin"; id: string; path: string; pinned: boolean }
@@ -237,14 +237,15 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
       if (to === path) return;
       const id = selected.get(path);
       if (!id) throw new Error(t`This item changed elsewhere. Review the latest version before trying again.`);
-      const { session, note } = await actionDocument(path, id);
-      const preflight = await runNoteOperation(session, "validating", () => gateway.preflightRename(note, to, note.revision));
+      const session = noteSessions.current.byId(id);
+      const note = { path, id };
+      const preflight = await runNoteOperation(session, "moving", () => gateway.preflightRename(note, to));
       const renamed = session
-        ? await performRename({ session, from: path, revision: note.revision, to, affectedPaths: preflight.affectedPaths, warnings: preflight.warnings }, true, undefined, false)
+        ? await performRename({ session, from: path, to, affectedPaths: preflight.affectedPaths, warnings: preflight.warnings }, true, undefined, false)
         : await renameClosed(note, to);
       if (!renamed) throw new Error(t`The move did not complete.`);
       references += preflight.affectedPaths.length;
-      return { from: path, to, id: renamed.id, revision: renamed.revision };
+      return { from: path, to, id: renamed.id };
     }, (result) => {
       const links = references ? plural(references, { one: "Also updated links in # note.", other: "Also updated links in # notes." }) : "";
       const message = [batchMessage("Moved", result), links].filter(Boolean).join(" ");
@@ -254,9 +255,9 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
     });
   }
 
-  async function renameClosed(note: NoteDocument, to: string) {
+  async function renameClosed(note: NoteLocation, to: string) {
     const token = mutationScope.current.token();
-    const renamed = await mutationScope.current.register(token, gateway.rename(note, to, note.revision, true));
+    const renamed = await mutationScope.current.register(token, gateway.rename(note, to, true));
     if (!mutationScope.current.isCurrent(token)) throw new StaleCollectionOperationError();
     updateNoteSummary(renamed, note.path);
     setRecentPaths(current => rememberRecentPath(forgetRecentPath(current, note.path), renamed.path));
@@ -285,16 +286,9 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
     if (renameRequest.current === requestKey) return;
     renameRequest.current = requestKey;
     try {
-      const from = session.document.path;
-      const base = await session.flush(document?.id === session.document.id ? document : undefined);
-      if (base.path !== from) {
-        throw new Error(t`This note moved before the rename check could begin.`);
-      }
-      const preflight = await runNoteOperation(session, "validating", () => gateway.preflightRename(
-        base,
-        nextPath,
-        base.revision
-      ));
+      const shown = document ?? session.document;
+      const from = shown.path;
+      const preflight = await runNoteOperation(session, "moving", () => gateway.preflightRename(shown, nextPath));
       if (!mutationScope.current.isCurrent(token)) return;
       if (noteSessions.current.active !== session) {
         renameRequest.current = undefined;
@@ -302,7 +296,7 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
       }
       const plan: RenamePlan = {
         session,
-        from, revision: base.revision,
+        from,
         to: nextPath,
         affectedPaths: preflight.affectedPaths,
         warnings: preflight.warnings
@@ -337,9 +331,8 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
     try {
       const renamed = await runNoteOperation(session, updateRefs ? "renaming" : "moving", token => {
         if (requestId) return recoveredNote(gateway, requestId);
-        const shown = { id: session.snapshot.record.id, path: from, revision: plan.revision };
-        session.assertShown(shown);
-        return gateway.rename(shown, to, shown.revision, updateRefs, {
+        const shown = { id: session.snapshot.record.id, path: from };
+        return gateway.rename(shown, to, updateRefs, {
           signal: controller.signal,
           onProgress: progress => {
             if (mutationScope.current.isCurrent(token)) updateMutationActivity(session, progress, touchSession);
@@ -350,7 +343,7 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
       setPendingRenameRecovery(undefined);
       await syncAfterWrite(session);
       session.error = undefined;
-      if (reportUndo) setRecoveryAction({ kind: "rename", from, to, id: renamed.id, revision: renamed.revision });
+      if (reportUndo) setRecoveryAction({ kind: "rename", from, to, id: renamed.id });
       touchSession(session);
       return renamed;
     } catch (error) {
@@ -603,13 +596,12 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
         const result = await runNoteBatch([...moves].reverse().map((move) => move.to), async (path) => {
           const move = moves.find((move) => move.to === path)!;
           if (!move.id) throw new Error(t`This item changed elsewhere. Review the latest version before trying again.`);
-          const { session, note } = await actionDocument(move.to, move.id);
-          const target = { path: move.to, id: move.id, revision: move.revision };
-          if (note.revision !== move.revision) throw new Error(t`This item changed elsewhere. Review the latest version before trying again.`);
+          const session = noteSessions.current.byId(move.id);
+          const target = { path: move.to, id: move.id };
           if (session) {
-            await runNoteOperation(session, "renaming", () => { session.assertShown(target); return gateway.rename(target, move.from, move.revision, true); });
+            await runNoteOperation(session, "renaming", () => gateway.rename(target, move.from));
             await syncAfterWrite(session);
-          } else await renameClosed(note, move.from);
+          } else await renameClosed(target, move.from);
           return move;
         });
         if (!mutationScope.current.isCurrent(token)) return;
@@ -666,7 +658,7 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
     setPin(path, !pinned);
     setRecoveryAction({ kind: "pin", id: crypto.randomUUID(), path, pinned });
   }
-  return { actionDocument, recoveryMessage, togglePin, renameNote, duplicateNote, linkUnlinkedMention, applyBulkProperties, deleteSelectedNotes,
+  return { recoveryMessage, togglePin, renameNote, duplicateNote, linkUnlinkedMention, applyBulkProperties, deleteSelectedNotes,
     onMoveNotes, requestRename, performRename, cancelRename, saveProperties, saveRecordSource, restoreVersion,
     validateNote, requestDelete, undoRecovery, pendingRenameRecovery,
     bulkBusy, recoveryAction, setRecoveryAction, recoveryBusy, setRecoveryBusy, linkingMention,
