@@ -71,6 +71,36 @@ describe("note sessions", () => {
     } finally { note.release(); }
   });
 
+  it("marks later typing as unbacked when storing its newly confirmed base fails", async () => {
+    const { note, client, gateway } = await opened("Original");
+    const lease = await gateway.openNote("one.md");
+    const receipt = client.awaitReceipt.bind(client);
+    vi.spyOn(client, "awaitReceipt").mockImplementationOnce(async (...args) => {
+      const confirmed = await receipt(...args);
+      note.setBody("Later");
+      await lease.session.keepDraft();
+      expect(note.snapshot.checkpoint?.stored).toBe(true);
+      vi.spyOn(IDBObjectStore.prototype, "add").mockImplementationOnce(() => {
+        throw new DOMException("Draft storage full", "QuotaExceededError");
+      });
+      return confirmed;
+    });
+    try {
+      note.setBody("First save");
+      await note.save();
+      expect(note.snapshot).toMatchObject({
+        body: "Later", dirty: true, recovery: null,
+        checkpoint: { baseBody: "First save", stored: false, problem: expect.objectContaining({ message: expect.any(String) }) }
+      });
+      expect((await gateway.read("one.md")).body).toBe("First save");
+      await note.flush();
+      expect((await gateway.read("one.md")).body).toBe("Later");
+    } finally {
+      lease.release();
+      note.release();
+    }
+  });
+
   it("projects a remote edit and follows a rename under the same identity", async () => {
     const { note, replica } = await opened();
     const store = new NoteSessionStore();
