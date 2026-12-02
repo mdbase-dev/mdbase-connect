@@ -151,7 +151,8 @@ export class RecordSessionImpl {
             this.remote = copy(this.base);
             if (draft.capture) {
                 const { ref, body, patch, loose } = draft.capture;
-                this.captured = { bound: false, body, patch: unpackPatch(patch), recovery: { ...ref, write: null, receipt: null }, ...(loose ? { loose } : {}) };
+                // The checkpoint binds this mutation to the record in its storage key.
+                this.captured = { bound: true, body, patch: unpackPatch(patch), recovery: { ...ref, write: null, receipt: null }, ...(loose ? { loose } : {}) };
             }
             this.state = this.captured ? "recovery" : "conflict";
         }
@@ -1194,6 +1195,27 @@ export class RecordSessionImpl {
                       "record_session_conflict",
                   );
         }
+        if (this.needsReview && receipt.state === "confirmed") {
+            // The receipt settles the capture. Even if readback fails, keep only
+            // the draft for review and never submit it as part of this recovery.
+            this.captured = null;
+            this.remote = null;
+            const current = await this.read(signal);
+            if (confirmed(current) && current.body === this.body &&
+                [...this.patch].every(([key, value]) => matches(current, key, value))) {
+                this.base = current;
+                this.patch.clear();
+                this.draftBase = undefined;
+                this.needsReview = false;
+                this.state = this.restState;
+            } else {
+                this.remote = current;
+                this.state = "conflict";
+            }
+            this.why = null;
+            this.publish();
+            return;
+        }
         const current = await this.read(signal);
         // Still pending after the wait: the write is kept on this device and the
         // ledger settles it. Not a failure, and nothing is resubmitted.
@@ -1244,8 +1266,8 @@ export class RecordSessionImpl {
         // its mutation names no revision, and a field may have changed since.
         const typedNeedsReview = (): boolean => this.body !== captured.body &&
             (!!this.room || !!this.handed || captured.merged || current.body !== captured.body);
-        if (this.checkpoint && (this.needsReview || (whole && current.revision !== linkedRecord?.revision &&
-            (typedNeedsReview() || fieldsNeedReview())))) {
+        if (this.checkpoint && whole && current.revision !== linkedRecord?.revision &&
+            (typedNeedsReview() || fieldsNeedReview())) {
             this.charge(this.body, this.patch, this.base, current, receipt, null);
             this.needsReview = true;
             this.remote = copy(current);

@@ -273,6 +273,63 @@ describe("device-local record draft", () => {
         expect(update).not.toHaveBeenCalled();
     });
 
+    it.each(["matches", "matches later edits", "changed body", "changed field", "wrong record"] as const)(
+        "recovers a stored capture from its confirmed receipt (%s)", async variant => {
+            const f = fixture();
+            f.replica.setOnline(false);
+            const first = await f.open();
+            vi.spyOn(first, "awaitReceipt").mockImplementation(async mutation => ({ mutation, state: "pending" }));
+            const a = await first.records.open(f.record.id, { checkpoint: f.checkpoint });
+            a.session.setBody("Offline note");
+            a.session.patchFrontmatter({ title: undefined, tags: ["saved"] });
+            expect(await a.session.flush()).toMatchObject({ ok: true, saved: "on_device" });
+            const mutation = a.session.getSnapshot().recovery!.mutationId;
+            const draftBody = variant === "matches later edits" ? "Typed later" : "Offline note";
+            if (variant === "matches later edits") {
+                a.session.setBody(draftBody);
+                a.session.patchFrontmatter({ tags: ["later"] });
+                await a.session.keepDraft();
+            }
+            a.release();
+            first.close();
+
+            const second = await f.open();
+            const update = vi.spyOn(second, "update");
+            const lookup = second.awaitReceipt.bind(second);
+            const other = f.replica.seed({ path: "other.md", body: "Other" });
+            vi.spyOn(second, "awaitReceipt").mockImplementation(async (...args) => {
+                const { records, ...receipt } = await lookup(...args);
+                return variant === "wrong record" ? { ...receipt, records: [{ ...records![0]!, id: other.id }] } : receipt;
+            });
+            const b = await second.records.open(f.record.id, { checkpoint: f.checkpoint });
+            f.replica.confirmAll();
+            if (variant === "matches later edits")
+                f.replica.editElsewhere(f.record.id, { body: draftBody, frontmatter: { tags: ["later"] } });
+            if (variant === "changed body") f.replica.editElsewhere(f.record.id, { body: "Peer text" });
+            if (variant === "changed field") f.replica.editElsewhere(f.record.id, { frontmatter: { title: "Peer title", tags: ["saved"] } });
+            const result = await b.session.flush();
+            if (variant === "wrong record") {
+                expect(result).toMatchObject({ ok: false, problem: { reason: "receipt_record_witness_required" } });
+                expect(b.session.getSnapshot().recovery?.mutationId).toBe(mutation);
+            } else {
+                expect(b.session.getSnapshot()).toMatchObject({ recovery: null, lastReceipt: { mutation, state: "confirmed" } });
+                const current = await second.get(f.record.id, { include: { body: true } });
+                expect(current.body).toBe(variant === "changed body" ? "Peer text" : draftBody);
+                const clean = variant === "matches" || variant === "matches later edits";
+                expect(result.ok).toBe(clean);
+                const expected = { state: clean ? "saved" : "conflict", body: draftBody,
+                    remote: clean ? null : { revision: current.revision }, checkpoint: { needsReview: !clean, stored: !clean } };
+                expect(b.session.getSnapshot()).toMatchObject(expected);
+                b.release();
+                second.close();
+                const c = await (await f.open()).records.open(f.record.id, { checkpoint: f.checkpoint });
+                expect(c.session.getSnapshot()).toMatchObject({ ...expected, recovery: null });
+                if (!clean) await c.session.reviewDraft("theirs");
+            }
+            expect(update).not.toHaveBeenCalled();
+        },
+    );
+
     it("reads the peer copy when a recovered pending save is rejected during refresh", async () => {
         const f = fixture();
         f.replica.setOnline(false);
