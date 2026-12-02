@@ -1206,8 +1206,12 @@ fn hosted_reader_installs_a_large_direct_folder_base() {
             })
         }
 
-        fn read(&mut self, _: &str) -> Result<Option<String>, String> {
-            Ok(Some("a".repeat(32 << 10)))
+        fn read(&mut self, path: &str) -> Result<Option<String>, String> {
+            // This ID's seven-bit prefix contains 38 other 32 KiB notes.
+            // Its combined bucket would exceed 2 MiB, so keep the 256-bucket
+            // fixture that exercises a hosted join with 775 direct references.
+            let kib = if path == "5.md" { 896 } else { 32 };
+            Ok(Some("a".repeat(kib << 10)))
         }
     }
 
