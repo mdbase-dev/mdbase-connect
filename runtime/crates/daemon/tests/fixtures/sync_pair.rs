@@ -1072,15 +1072,39 @@ fn room_field(fields: &[(Cbor, Cbor)], key: u64) -> Option<&Cbor> {
         .map(|(_, v)| v)
 }
 
+/// Depending on when the other device joined, its membership arrives in the
+/// join result or a later roster push.
+async fn other_room_writer(
+    out: &mut tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>,
+    record: Uuid,
+    joined: &mdbn_wire::client::RoomJoinResult,
+    wait: Duration,
+    what: &str,
+) -> Vec<u8> {
+    use mdbn_wire::client::RoomMember;
+    let other = |members: &[RoomMember], linked: bool| match members {
+        [peer] if linked && peer.writer => Some(peer.id.0.clone()),
+        _ => None,
+    };
+    if let Some(id) = other(&joined.members, joined.link) {
+        return id;
+    }
+    let mut members = room_push("room_members", record);
+    room_until(out, wait, what, |frame| {
+        let fields = members(frame)?;
+        let list = Vec::from_cbor(room_field(&fields, 1)?).unwrap();
+        other(&list, room_field(&fields, 2) == Some(&Cbor::Bool(true)))
+    })
+    .await
+}
+
 /// A live room between two desktops (`replica-client-api.md` §15) through the
 /// log service: both are given the same confirmed record, each is told the
 /// other is there, a frame crosses signed by one device and verified by the
 /// other, and a checkpoint reaches both sessions with its data and both
 /// folders with its text.
 pub async fn run_rooms(log: &str, dir: &Path) {
-    use mdbn_wire::client::{
-        Receipt, ReceiptState, RoomJoinResult, RoomMember, SubmitParams, WaitFor,
-    };
+    use mdbn_wire::client::{Receipt, ReceiptState, RoomJoinResult, SubmitParams, WaitFor};
     use mdbn_wire::common::{Bytes, Text};
     use mdbn_wire::hash::sha256;
     use mdbn_wire::intent::{BodyEdit, Create, Op, Update};
@@ -1153,25 +1177,9 @@ pub async fn run_rooms(log: &str, dir: &Path) {
     assert!(joined_a.writer && joined_b.writer);
 
     // Each is told the other device is there, as a writer, on a joined stream.
-    let mut devices = Vec::new();
-    for (out, own, what) in [
-        (&mut out_a, &joined_a, "A sees B"),
-        (&mut out_b, &joined_b, "B sees A"),
-    ] {
-        let mut members = room_push("room_members", record);
-        let other = room_until(out, wait, what, |frame| {
-            let fields = members(frame)?;
-            let list = Vec::<RoomMember>::from_cbor(room_field(&fields, 1)?).unwrap();
-            let linked = room_field(&fields, 2) == Some(&Cbor::Bool(true));
-            (linked && list.len() == 1).then(|| list[0].clone())
-        })
-        .await;
-        assert_eq!(other.id.0.len(), 16, "{what}: a device");
-        assert!(other.writer, "{what}");
-        assert_ne!(other.id.0[..], own.member.0[..16], "{what}: not itself");
-        devices.push(other.id.0);
-    }
-    let (b_device, a_device) = (devices.remove(0), devices.remove(0));
+    let b_device = other_room_writer(&mut out_a, record, &joined_a, wait, "A sees B").await;
+    let a_device = other_room_writer(&mut out_b, record, &joined_b, wait, "B sees A").await;
+    assert_ne!(a_device, b_device, "each roster names the other device");
     assert_eq!(a_device[..], joined_a.member.0[..16]);
     assert_eq!(b_device[..], joined_b.member.0[..16]);
     println!("PASS: two desktops join one room from the same confirmed record");
@@ -1269,13 +1277,14 @@ pub async fn run_rooms(log: &str, dir: &Path) {
     rh.stop().await;
 }
 
-/// Presence between a desktop and the real SDK app runtime (run by `node` from
-/// `packages/sdk/scripts/app-presence-native-pair.mjs` with the app-runtime
-/// `wasm`), whose stream calls travel on the log's push socket: each sees the
-/// other, changes cross both ways after `idle`, the app drops out while its
-/// socket is suspended (every tab hidden) and returns when it resumes, and it
-/// disappears when its process closes without leaving.
-pub async fn run_presence_sdk(log: &str, dir: &Path, idle: Duration, node: &str, wasm: &str) {
+/// The same app-runtime WASM, push socket and enrolled desktop for both tests.
+pub enum SdkScenario {
+    Presence(Duration),
+    Room,
+}
+
+/// Start the Node participant and drive the native side through the real log service.
+pub async fn run_sdk_pair(log: &str, dir: &Path, scenario: SdkScenario, node: &str, wasm: &str) {
     std::fs::create_dir_all(dir).unwrap();
     let cp = Arc::new(ControlPlane::new(CP_LABEL));
     let c = B16(random());
@@ -1315,8 +1324,10 @@ pub async fn run_presence_sdk(log: &str, dir: &Path, idle: Duration, node: &str,
     let command = dir.join("sdk-command");
     let fixture = serde_json::json!({
         "publicConformanceFixture": true,
+        "scenario": match scenario { SdkScenario::Presence(_) => "presence", SdkScenario::Room => "room" },
         "collection": c.to_uuid_string(),
         "device": app.tk.id.to_uuid_string(),
+        "desktop": a.tk.id.to_uuid_string(),
         "account": owner.to_uuid_string(),
         "sign": mdbn_daemon::secrets::hex(&app.secrets().sign_sk),
         "kem": mdbn_daemon::secrets::hex(&app.kem_sk),
@@ -1346,16 +1357,50 @@ pub async fn run_presence_sdk(log: &str, dir: &Path, idle: Duration, node: &str,
         .spawn()
         .unwrap();
 
+    let desktop = async {
+        match scenario {
+            SdkScenario::Presence(idle) => sdk_presence_peer(&ra, record, dir, idle).await,
+            SdkScenario::Room => {
+                sdk_room_peer(
+                    &ra,
+                    record,
+                    app.tk.id,
+                    dir,
+                    &dir.join(a.label).join("room.md"),
+                )
+                .await
+            }
+        }
+    };
+    let sdk = async {
+        let status = child.wait().await.unwrap();
+        assert!(status.success(), "the SDK participant failed: {status}");
+    };
+    // Report an SDK assertion even when the desktop is still waiting for a
+    // frame the SDK would have sent.
+    tokio::pin!(desktop, sdk);
+    tokio::select! {
+        () = &mut sdk => desktop.await,
+        () = &mut desktop => tokio::time::timeout(Duration::from_secs(60), sdk)
+            .await.expect("the SDK participant did not exit"),
+    }
+    ra.stop().await;
+    rh.stop().await;
+}
+
+async fn sdk_presence_peer(ra: &Runtime, record: Uuid, dir: &Path, idle: Duration) {
+    let stage = dir.join("sdk-stage");
+    let command = dir.join("sdk-command");
     let wait = Duration::from_secs(60);
-    let (sa, mut out_a) = presence_host(&ra).await;
-    presence_call(&ra, sa, 1, "subscribe_presence", record, None);
-    presence_call(&ra, sa, 2, "presence_join", record, Some("a reading"));
+    let (sa, mut out_a) = presence_host(ra).await;
+    presence_call(ra, sa, 1, "subscribe_presence", record, None);
+    presence_call(ra, sa, 2, "presence_join", record, Some("a reading"));
     let t = presence_until(&mut out_a, record, &["sdk reading"], wait, "A sees the app").await;
     converge(&stage, "joined", wait).await;
     println!("PASS: a desktop and the SDK app see each other (A saw the app after {t:?})");
 
     tokio::time::sleep(idle).await;
-    presence_call(&ra, sa, 3, "presence_update", record, Some("a editing"));
+    presence_call(ra, sa, 3, "presence_update", record, Some("a editing"));
     std::fs::write(&command, "edit").unwrap();
     let t = presence_until(
         &mut out_a,
@@ -1391,13 +1436,76 @@ pub async fn run_presence_sdk(log: &str, dir: &Path, idle: Duration, node: &str,
     std::fs::write(&command, "close").unwrap();
     let t = presence_until(&mut out_a, record, &[], wait, "the app closed").await;
     println!("PASS: the app disappeared {t:?} after closing without leaving");
-    let status = tokio::time::timeout(wait, child.wait())
-        .await
-        .expect("the SDK participant did not exit")
-        .unwrap();
-    assert!(status.success(), "the SDK participant failed: {status}");
-    ra.stop().await;
-    rh.stop().await;
+}
+
+async fn sdk_room_peer(ra: &Runtime, record: Uuid, sdk_id: Uuid, dir: &Path, note: &Path) {
+    let wait = Duration::from_secs(60);
+    let stage = dir.join("sdk-stage");
+    let command = dir.join("sdk-command");
+    converge(&stage, "room open", wait).await;
+    converge(note, "Hello\n", wait).await;
+    let (session, mut out) = room_host(ra).await;
+    room_call(
+        ra,
+        session,
+        1,
+        "room_join",
+        Cbor::Map(vec![(Cbor::Uint(0), record.to_cbor())]),
+    );
+    let result = room_until(&mut out, wait, "desktop joins SDK room", room_result(1)).await;
+    let joined = mdbn_wire::client::RoomJoinResult::from_cbor(&result).unwrap();
+    assert!(joined.writer);
+    assert_eq!(joined.head.body, "Hello\n");
+    let peer = other_room_writer(
+        &mut out,
+        record,
+        &joined,
+        wait,
+        "SDK writer in desktop roster",
+    )
+    .await;
+    assert_eq!(peer, sdk_id.0);
+    room_call(
+        ra,
+        session,
+        2,
+        "room_send",
+        Cbor::Map(vec![
+            (Cbor::Uint(0), record.to_cbor()),
+            (Cbor::Uint(1), Cbor::Bytes(b"desktop frame".to_vec())),
+        ]),
+    );
+    let mut frames = room_push("room_frame", record);
+    room_until(&mut out, wait, "SDK frame on desktop", |frame| {
+        let fields = frames(frame)?;
+        (room_field(&fields, 3) == Some(&Cbor::Bytes(b"SDK frame".to_vec()))).then(|| {
+            assert_eq!(
+                room_field(&fields, 1),
+                Some(&Cbor::Bytes(sdk_id.0.to_vec()))
+            );
+            assert_eq!(room_field(&fields, 2), Some(&Cbor::Bool(true)));
+        })
+    })
+    .await;
+    std::fs::write(&command, "checkpoint").unwrap();
+    let entry = room_until(
+        &mut out,
+        wait,
+        "SDK checkpoint on desktop",
+        room_push("room_entry", record),
+    )
+    .await;
+    assert!(matches!(room_field(&entry, 1), Some(Cbor::Uint(seq)) if *seq > joined.head.seq));
+    assert_eq!(
+        room_field(&entry, 3),
+        Some(&Cbor::Text("SDK Hello\n".into()))
+    );
+    assert!(matches!(room_field(&entry, 4), Some(Cbor::Bytes(data)) if !data.is_empty()));
+    assert_eq!(room_field(&entry, 5), None, "checkpoint, not a reset");
+    converge(note, "SDK Hello\n", wait).await;
+    println!(
+        "PASS: SDK app and desktop share membership, exchange frames and confirm the SDK checkpoint"
+    );
 }
 
 /// Incompressible pseudo-random bytes for an attachment of `size`.
