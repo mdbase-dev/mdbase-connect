@@ -245,6 +245,48 @@ cover text typed in a room, only the session's own draft. So text taken back
 while a save of it is on its way stays taken back only if the page lives until
 that save settles: closed before, the note reopens with the saved text.
 
+## A room without a session
+
+Use `records.open` to edit a record. Join a room directly when the text lives
+somewhere outside the app's control, such as an editor buffer that another
+program saves to a file. The replica reads that file. If the room hands back
+unsaved text, the buffer's owner still saves it through the file.
+
+```ts
+import { joinRoom } from "@mdbase-dev/sdk/room";
+
+const room = await joinRoom(db, record.id, {
+  changed: refreshBinding,
+  ended: () => setEditorBinding(null), // the file editor keeps its buffer
+});
+function refreshBinding() {
+  setEditorBinding(room.status === "live" && room.writer ? room.text : null);
+}
+refreshBinding();
+// When the editor leaves, detach its Yjs binding and keep the file save path.
+setEditorBinding(null);
+room.close();
+```
+
+Keep one handle per client and record. Another join for the same record waits
+until the previous membership ends, including one held by a record session.
+Close the handle before joining again or closing the client. Waiters join in
+order, after the previous member's final checkpoint has been answered and its
+leave sent. The handle rejoins when the connection returns.
+
+Check `writer` before binding an editable view. During `joining`, show the
+file text read-only. During `moving`, show the previous text read-only and
+bind to the new Yjs text when it becomes live. Read the initial state from
+the returned handle. A room that ends during the join rejects with
+`unavailable` and reason `room_ended`.
+
+For a writer, `saved` means the log holds what the room shows. Await
+`flush()` when you need that confirmation. Both `close()` and an unsolicited
+`ended(unsaved)` can hand back text. If the file does not already carry that
+text to the log, the caller must write `unsaved.body` as an ordinary edit of
+`unsaved.base`, accounting for any outstanding `unsaved.flight`. A record
+session handles that for you.
+
 ## Recovering unsent edits on this device
 
 Pass `checkpoint: {scope}` to `records.open` to keep a local draft in IndexedDB. Use a stable scope for the application and signed-in account or local workspace. The SDK also keys by the native account when available, collection and record UUID. A host with a shorter storage lifetime can pass a `RecordCheckpointStore` whose `replace` compares and writes atomically. Keep its lifetime consistent across opens.

@@ -4,4 +4,5 @@
  * record with `records.open(ref, { room: liveRooms })` and bind the editor to
  * `roomText(session.getSnapshot())`.
  */
-export { liveRooms, roomText } from "./live.js";
+export type { RoomEvents, RoomFlight, RoomUnsaved } from "../records/room.js";
+export { joinRoom, liveRooms, roomText, type RoomHandle } from "./live.js";
