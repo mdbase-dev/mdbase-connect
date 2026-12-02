@@ -879,11 +879,13 @@ in what Obsidian saves.
   it wrote nor what it wants and holds the person's typing as of unknown
   origin.
 - **When the write has reached the file.** When a read of the file shows it:
-  the expected bytes; for a change of fields only, every changed field with
-  its value, or gone, whatever the body holds; for a change of the body, the
-  expected body whatever the fields hold. Nothing weaker counts. A body
-  rewritten since proves nothing, and that write's wait for publication runs
-  out (`replica-client-api.md` §6).
+  the expected bytes, or every part the write changed. A changed field is
+  shown by its value, or by being gone; a changed body by the expected body.
+  What the write did not change may hold anything. A write of a field and
+  the body needs both: a save from before it can carry the new body with
+  the old field. Nothing weaker counts. A body rewritten since proves
+  nothing, and that write's wait for publication runs out
+  (`replica-client-api.md` §6).
 - **When the session is gone**, by a disconnect or because the daemon
   restarted, the replica cannot ask. A save outlives the plugin by at most
   Obsidian's 2 seconds, so an outstanding write waits 5 seconds for a
