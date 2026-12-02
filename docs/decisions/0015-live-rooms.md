@@ -848,6 +848,54 @@ to observe until the replica serves the fence (8.2), and a real room, which
 needs the binding (8.4). Obsidian's side of both is the above: it keeps
 saving every 2 seconds whether a daemon is there or not.
 
+### Serving the fence (8.2)
+
+What the fence is for, in the code as it is. The replica replaces a file's
+text A with B while Obsidian has the note open. Obsidian usually notices and
+merges B into what it holds. When its save lands first, the file holds A with
+the typing, ingest reads that against B, and the log records B's reversal as
+the person's edit: no conflict, no hold. Delivered to the buffer first, B is
+in what Obsidian saves.
+
+- **Who holds a fence.** A session of the app that hosts the replica on this
+  machine, which is what the plugin's link is, on a replica that keeps files.
+  One session holds a path: a report naming a path another session holds is
+  refused whole. The claim ends with the session.
+- **A write of a held path goes to the buffer**, as `fence_apply` against the
+  document the replica last showed, one at a time for a path. After
+  `applied` the replica waits for the file. After `buffer_changed` it merges
+  the returned buffer, the document it was changing and its target with
+  Core's record merge and asks again against the returned buffer; where they
+  overlap, both are kept in a hold. `not_open` from the session that holds
+  the path is the only answer after which the replica writes the file
+  itself. An answer that failed, cannot be read or is late is not that
+  answer, and neither is a session that has gone.
+- **What the replica keeps.** What it knows of a file stays what it read or
+  wrote there. What an editor accepted is not that, and is kept apart: one
+  outstanding write through the fence for a record and path, durable, made
+  in the transaction that makes the write necessary, with what the file
+  held, the target and what the editor was asked to hold. Without it, a
+  restart between `applied` and the save finds a file that is neither what
+  it wrote nor what it wants and holds the person's typing as of unknown
+  origin.
+- **When the write has reached the file.** When a read of the file shows it:
+  the expected bytes; for a change of fields only, every changed field with
+  its value, or gone, whatever the body holds; for a change of the body, the
+  expected body whatever the fields hold. Nothing weaker counts. A body
+  rewritten since proves nothing, and that write's wait for publication runs
+  out (`replica-client-api.md` §6).
+- **When the session is gone**, by a disconnect or because the daemon
+  restarted, the replica cannot ask. A save outlives the plugin by at most
+  Obsidian's 2 seconds, so an outstanding write waits 5 seconds for a
+  session to hold the path again and is then settled against the file as an
+  ordinary write is. An Obsidian that stays open without the plugin is an
+  editor without a fence, like any other.
+- **Order.** Collections with sync first: there a receipt does not depend on
+  the file. A collection without sync confirms only what is published (§6),
+  so the fence is offered there once a write through it stays pending until
+  the file shows it. The released plugin already asks for `fence`, so the
+  replica offers it only where all of this holds.
+
 ## Build order
 
 1. **The room module in the SDK**, with the simulation's scenarios as its
