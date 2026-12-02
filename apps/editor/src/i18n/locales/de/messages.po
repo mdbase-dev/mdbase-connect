@@ -1753,6 +1753,7 @@ msgctxt "editor text size"
 msgid "Compact"
 msgstr "Kompakt"
 
+#: src/App.tsx
 #: src/ConflictResolver.tsx
 msgid "Compare your edits with the latest version before choosing which one to save."
 msgstr "Vergleichen Sie Ihre Änderungen mit der neuesten Version, bevor Sie entscheiden, welche gespeichert werden soll."
@@ -3169,6 +3170,7 @@ msgstr "Späteste zuerst"
 msgid "Latest title"
 msgstr "Neuester Titel"
 
+#: src/App.tsx
 #: src/ConflictResolver.tsx
 msgid "Latest version"
 msgstr "Neueste Version"
@@ -6983,6 +6985,7 @@ msgstr "Ihre Kommentare werden nicht signiert."
 msgid "Your deletion from {date} isn’t confirmed yet. Check again to finish saving it."
 msgstr "Ihre Löschung vom {date} ist noch nicht bestätigt. Prüfen Sie sie erneut, um das Speichern abzuschließen."
 
+#: src/App.tsx
 #: src/ConflictResolver.tsx
 msgid "Your edits"
 msgstr "Ihre Änderungen"

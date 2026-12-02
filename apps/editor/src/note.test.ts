@@ -4,6 +4,7 @@ import {
   createdBody,
   editableNote,
   folderTree,
+  frontmatterPatch,
   markdownPlainText,
   noteExcerpt,
   noteHeadings,
@@ -19,7 +20,6 @@ import {
   types
 } from "./note";
 import { fieldReferencePatch } from "./field-reference";
-import { frontmatterPatch } from "./note";
 import type { NoteDocument, NoteSummary } from "./model";
 
 describe("note editing", () => {

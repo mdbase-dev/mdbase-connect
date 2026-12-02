@@ -63,14 +63,19 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
     expect(await f.gateway.checkDirectAccess()).toBeNull();
   });
 
-  it("marks a Private collection so the editor keeps its text out of plain browser storage", async () => {
-    const f = await fixture();
+  it("opens a Private note without a plaintext draft checkpoint", async () => {
+    const f = await fixture({}, seedNotes);
     const before = f.gateway.sessionSnapshot();
     expect(before.status === "ready" && before.connection.private).toBeUndefined();
     const snapshot = f.mdbase.getSnapshot();
     f.controls.publishSnapshot({ ...snapshot, collections: snapshot.collections.map((entry) => ({ ...entry, kind: "private" as const })) });
     const after = f.gateway.sessionSnapshot();
     expect(after.status === "ready" && after.connection.private).toBe(true);
+    const lease = await f.gateway.openNote("notes/plan.md");
+    lease.session.setBody("Private edit");
+    await lease.session.keepDraft();
+    expect(lease.session.getSnapshot().checkpoint).toBeUndefined();
+    lease.release();
   });
 
   it("a Viewer grant exposes no write operations or misleading access-update prompts", async () => {
@@ -828,7 +833,7 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
     const index = new CollectionIndexController(f.gateway);
     const files = new FileInventoryController(f.gateway);
     const input = { phase: "ready", index, files, assets: new FileAssetStore(f.gateway),
-      refreshCachedNote: vi.fn(async () => {}), noteRemoved: vi.fn(), refreshDescription: vi.fn(async () => {}),
+      refreshDescription: vi.fn(async () => {}),
       setConnectionState: vi.fn(), setConnectionIssue: vi.fn(), setNotice: vi.fn() };
     const hook = renderHook(() => useCollectionWatch(input));
     const paths = () => files.getSnapshot().files.map(file => file.path);

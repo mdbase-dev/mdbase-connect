@@ -1753,6 +1753,7 @@ msgctxt "editor text size"
 msgid "Compact"
 msgstr "コンパクト"
 
+#: src/App.tsx
 #: src/ConflictResolver.tsx
 msgid "Compare your edits with the latest version before choosing which one to save."
 msgstr "どちらを保存するか選ぶ前に、自分の編集を最新版と比較してください。"
@@ -3169,6 +3170,7 @@ msgstr "遅い順"
 msgid "Latest title"
 msgstr "最新のタイトル"
 
+#: src/App.tsx
 #: src/ConflictResolver.tsx
 msgid "Latest version"
 msgstr "最新バージョン"
@@ -6983,6 +6985,7 @@ msgstr "コメントは署名されません。"
 msgid "Your deletion from {date} isn’t confirmed yet. Check again to finish saving it."
 msgstr "{date}の削除はまだ確認されていません。再確認して保存を完了してください。"
 
+#: src/App.tsx
 #: src/ConflictResolver.tsx
 msgid "Your edits"
 msgstr "自分の編集"

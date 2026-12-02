@@ -1,4 +1,4 @@
-import { MdbaseError, type RecordLease, type RecordSession } from "@mdbase-dev/sdk";
+import { MdbaseError, type PlainValue, type RecordLease, type RecordSession } from "@mdbase-dev/sdk";
 import { t } from "@lingui/core/macro";
 import type { CollectionTypeDescriptor, JsonObject } from "./connect-types";
 import type { CollectionGateway, NoteDocument, TitleSource } from "./model";
@@ -87,16 +87,19 @@ export class NoteSession {
     this.setBody(persistedBody(draft.title, draft.body, draft.source));
     const { frontmatter } = this.snapshot;
     const patch = titlePatch(draft.title, draft.source, frontmatter);
-    if (!matchesTitlePatch(frontmatter, patch)) this.patchFrontmatter(patch as Record<string, import("@mdbase-dev/sdk").PlainValue>);
+    if (!matchesTitlePatch(frontmatter, patch)) this.patchFrontmatter(patch as Record<string, PlainValue>);
   }
 
   /**
    * Re-derive the draft when the record session replaced the text itself
    * (an adopted remote version, "Use latest", discard). Returns whether it did.
    */
-  reproject(): boolean {
-    if (this.projects(this.draft)) return false;
-    this.draft = this.project();
+  reproject(metadataChanged = false): boolean {
+    if (!metadataChanged && this.projects(this.draft)) return false;
+    const next = this.project();
+    if (next.body === this.draft.body && next.title === this.draft.title &&
+        JSON.stringify(next.source) === JSON.stringify(this.draft.source)) return false;
+    this.draft = next;
     return true;
   }
 
@@ -159,6 +162,14 @@ export class NoteSessionStore {
 
   values(): IterableIterator<NoteSession> {
     return this.sessions.values();
+  }
+
+  releaseHidden(shown: readonly string[]) {
+    for (const [path, session] of this.sessions) {
+      if (session === this.active || shown.includes(path) || session.activity || session.deleted || session.mutationController) continue;
+      if (session.dirty || session.needsReview || session.snapshot.recovery || session.snapshot.state === "saved_on_device") continue;
+      this.delete(path);
+    }
   }
 
   clear(): void {

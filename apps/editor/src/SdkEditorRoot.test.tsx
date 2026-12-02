@@ -217,6 +217,26 @@ describe("SdkEditorRoot behind the shared collection gate", () => {
   });
 });
 
+it("keeps the new editor and its later typing when opening the created record needs a retry", async () => {
+  const h = await readyFixture({}, replica => replica.seed({ path: "existing.md", body: "Already here" }));
+  const gateway = new NativeEditorGateway(h.mdbase, h.connection);
+  onTestFinished(() => gateway.dispose());
+  render(<App gateway={gateway} />);
+  await screen.findByDisplayValue("Already here");
+  const create = vi.spyOn(gateway, "create");
+  vi.spyOn(gateway, "openNote").mockRejectedValueOnce(new Error("Interrupted read"));
+  fireEvent.click(screen.getByRole("button", { name: "New note" }));
+  const body = screen.getByRole("textbox", { name: "Note body" });
+  fireEvent.change(body, { target: { value: "First words" } });
+  const retry = await screen.findByRole("button", { name: "Retry save" });
+  fireEvent.change(body, { target: { value: "Later typing" } });
+  fireEvent.click(retry);
+  await waitFor(() => expect(h.replica.allRecords.some(record => record.body === "Later typing")).toBe(true), { timeout: 3000 });
+  expect(create).toHaveBeenCalledOnce();
+  expect(h.replica.allRecords).toHaveLength(2);
+  expect(screen.getByRole("textbox", { name: "Note body" })).toBe(body);
+});
+
 it("follows an external rename with the same editable draft", async () => {
   const from = "notes/plan.md";
   const to = "notes/final.md";
@@ -231,7 +251,6 @@ it("follows an external rename with the same editable draft", async () => {
   expect(body).toHaveValue("Keep this draft");
   expect(body).not.toHaveAttribute("readonly");
   await waitFor(() => expect(h.replica.allRecords.find(record => record.path === to)?.body).toContain("Keep this draft"));
-
 });
 
 describe("a note deleted in another app", () => {

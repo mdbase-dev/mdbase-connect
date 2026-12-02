@@ -1753,6 +1753,7 @@ msgctxt "editor text size"
 msgid "Compact"
 msgstr "紧凑"
 
+#: src/App.tsx
 #: src/ConflictResolver.tsx
 msgid "Compare your edits with the latest version before choosing which one to save."
 msgstr "先将你的编辑与最新版本进行比较，再选择要保存的版本。"
@@ -3169,6 +3170,7 @@ msgstr "最晚优先"
 msgid "Latest title"
 msgstr "最新标题"
 
+#: src/App.tsx
 #: src/ConflictResolver.tsx
 msgid "Latest version"
 msgstr "最新版本"
@@ -6983,6 +6985,7 @@ msgstr "你的评论将不带署名。"
 msgid "Your deletion from {date} isn’t confirmed yet. Check again to finish saving it."
 msgstr "你在 {date} 所做的删除尚未确认。请再次检查以完成保存。"
 
+#: src/App.tsx
 #: src/ConflictResolver.tsx
 msgid "Your edits"
 msgstr "你的编辑"

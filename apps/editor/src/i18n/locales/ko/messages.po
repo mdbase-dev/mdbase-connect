@@ -1753,6 +1753,7 @@ msgctxt "editor text size"
 msgid "Compact"
 msgstr "간결하게"
 
+#: src/App.tsx
 #: src/ConflictResolver.tsx
 msgid "Compare your edits with the latest version before choosing which one to save."
 msgstr "저장할 항목을 선택하기 전에 편집 내용을 최신 버전과 비교하세요."
@@ -3169,6 +3170,7 @@ msgstr "늦은 순"
 msgid "Latest title"
 msgstr "최신 제목"
 
+#: src/App.tsx
 #: src/ConflictResolver.tsx
 msgid "Latest version"
 msgstr "최신 버전"
@@ -6983,6 +6985,7 @@ msgstr "댓글에 서명이 포함되지 않습니다."
 msgid "Your deletion from {date} isn’t confirmed yet. Check again to finish saving it."
 msgstr "{date}의 삭제가 아직 확인되지 않았습니다. 저장을 완료하려면 다시 확인하세요."
 
+#: src/App.tsx
 #: src/ConflictResolver.tsx
 msgid "Your edits"
 msgstr "편집 내용"

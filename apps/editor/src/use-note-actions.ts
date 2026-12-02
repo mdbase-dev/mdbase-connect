@@ -388,9 +388,10 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
     if (!session) return;
     setPropertiesError(undefined);
     try {
-      await session.flush();
+      const patch = frontmatterPatch(session.document.frontmatter, next);
+      if (!Object.keys(patch).length) return;
       await runNoteOperation(session, "properties", async () => {
-        session.patchFrontmatter(frontmatterPatch(session.document.frontmatter, next));
+        session.patchFrontmatter(patch);
         await session.flush();
       });
       if (!mutationScope.current.isCurrent(token)) return;

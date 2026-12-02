@@ -234,21 +234,26 @@ for (const reload of [true, false]) {
       const reloaded = await navigation;
       expect(await reloaded.evaluate(() => navigator.onLine)).toBe(false);
       await expect(body).toHaveText("Browser offline edit");
+      await expect(body).not.toBeEditable();
+      await expect(editor.getByRole("status", { name: "Unsaved draft found" })).toBeVisible();
     }
+    const [checkpoint] = await page.evaluate(draftCheckpoints);
     await context.setOffline(false);
-    await page.evaluate(() => {
-      const fixture = (window as ReplicaWindow).offlineFixture;
-      const [pending] = fixture.client().ledger.getSnapshot().pending;
-      fixture.replica().reject(pending.mutationId);
-      fixture.replica().editElsewhere(pending.records[0], { body: "Concurrent remote edit" });
-      fixture.replica().setOnline(true);
-    });
+    await page.evaluate(mutationId => {
+      const replica = (window as ReplicaWindow).offlineFixture.replica();
+      replica.reject(mutationId, { code: "conflict", reason: "revision", recovery: "refresh", message: "Concurrent change" });
+      replica.editElsewhere(replica.allRecords[0].id, { body: "Concurrent remote edit" });
+      replica.setOnline(true);
+    }, checkpoint.capture!.ref.mutationId);
     await expect(body).toHaveText("Browser offline edit");
-    const keep = editor.getByRole("button", { name: "Keep my edits" });
-    const restore = editor.getByRole("button", { name: "Restore unsaved edits" });
-    await expect(keep.or(restore)).toBeVisible();
-    if (await restore.isVisible()) await restore.click();
-    else await keep.click();
+    if (reload) {
+      const recovery = editor.getByRole("status", { name: "Unsaved draft found" });
+      await recovery.getByText("Review recovered text").click();
+      await expect(recovery).toContainText("Concurrent remote edit");
+      await recovery.getByRole("button", { name: "Restore unsaved edits" }).click();
+    } else {
+      await editor.getByRole("button", { name: "Keep my edits" }).click();
+    }
     await expect.poll(() => page.evaluate(() =>
       (window as ReplicaWindow).offlineFixture.replica().allRecords[0].body)).toBe("Browser offline edit");
   });

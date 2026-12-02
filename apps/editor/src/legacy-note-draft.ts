@@ -39,6 +39,7 @@ export function legacyNoteDraft(server: string, collection: string, path: string
     draft,
     matches(record: NoteDocument) { return !record.pendingSync && matches(record.body, record.frontmatter as JsonObject); },
     finish(snapshot: RecordSessionSnapshot, imported: boolean) {
+      if (draft && !imported && (snapshot.record.state.state === "pending" || !matches(snapshot.record.body, snapshot.record.frontmatter))) return;
       if (imported && !(snapshot.checkpoint?.stored && !snapshot.checkpoint.problem && matches(snapshot.body, snapshot.frontmatter)
           && snapshot.checkpoint.baseBody === draft?.baseBody && JSON.stringify(snapshot.checkpoint.baseFrontmatter) === JSON.stringify(draft?.baseFrontmatter))) return;
       if (localStorage.getItem(key) === raw) localStorage.removeItem(key);

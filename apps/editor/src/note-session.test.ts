@@ -53,6 +53,24 @@ describe("note sessions", () => {
     note.release();
   });
 
+  // A confirmed local receipt can omit inline records. With checkpoints the
+  // packed SDK pauses even a live session when more typing arrived in flight.
+  it.fails("continues typing after its own confirmed write without an inline revision", async () => {
+    const { note, client } = await opened("Base");
+    const receipt = client.awaitReceipt.bind(client);
+    vi.spyOn(client, "awaitReceipt").mockImplementationOnce(async (...args) => {
+      const { records: _inline, ...confirmed } = await receipt(...args);
+      note.setBody("Later typing");
+      return confirmed;
+    });
+    try {
+      note.setBody("First edit");
+      await note.save();
+      expect(note.snapshot.body).toBe("Later typing");
+      expect(note.needsReview).toBe(false);
+    } finally { note.release(); }
+  });
+
   it("projects a remote edit and follows a rename under the same identity", async () => {
     const { note, replica } = await opened();
     const store = new NoteSessionStore();
@@ -68,6 +86,66 @@ describe("note sessions", () => {
     expect(store.get("two.md")).toBe(store.active);
     expect(store.has("one.md")).toBe(false);
     store.clear();
+  });
+
+  it("updates the file-name title when a heading-less note moves", async () => {
+    const { note, replica } = await opened("Body without a heading");
+    expect(note.draft.title).toBe("one");
+    replica.renameElsewhere("one.md", "renamed.md");
+    await vi.waitFor(() => expect(note.document.path).toBe("renamed.md"));
+    note.reproject(true);
+    expect(note.draft.title).toBe("renamed");
+    expect(note.draft.body).toBe("Body without a heading");
+    note.release();
+  });
+
+  it("keeps the focused and dirty notes and releases a hidden lease after saving", async () => {
+    const { note, gateway, replica } = await opened();
+    replica.seed({ path: "two.md", body: "Other" });
+    const other = new NoteSession(await gateway.openNote("two.md"), () => []);
+    const store = new NoteSessionStore();
+    store.set("one.md", note);
+    store.set("two.md", other);
+    store.activate(note);
+    store.releaseHidden(["two.md"]);
+    other.setBody("Background text");
+    store.releaseHidden([]);
+    expect(store.get("two.md")).toBe(other);
+    await other.flush();
+    store.releaseHidden([]);
+    expect(store.has("two.md")).toBe(false);
+    expect(() => other.setBody("Late delivery")).toThrow();
+    expect(store.get("one.md")).toBe(note);
+    store.clear();
+  });
+
+  it("follows a field change under a body draft, but asks about a disjoint change under a field draft", async () => {
+    const { note, replica } = await opened("Base", { topic: "before" });
+    note.setBody("Draft");
+    replica.editElsewhere(note.snapshot.record.id, { frontmatter: { topic: "remote" } });
+    await vi.waitFor(() => expect(note.document.frontmatter.topic).toBe("remote"));
+    expect(note.saveState).toBe("waiting");
+    await note.flush();
+    note.patchFrontmatter({ title: "Mine" });
+    replica.editElsewhere(note.snapshot.record.id, { frontmatter: { topic: "elsewhere" } });
+    await vi.waitFor(() => expect(note.saveState).toBe("conflict"));
+    note.resolve("mine");
+    await note.flush();
+    expect(note.document.frontmatter).toEqual({ topic: "elsewhere", title: "Mine" });
+    note.release();
+  });
+
+  it("stops a dependent command when a checkpointed device write still owns the pending receipt", async () => {
+    const { note, client, replica } = await opened();
+    replica.setOnline(false);
+    vi.spyOn(client, "awaitReceipt").mockImplementation(async mutation => ({ mutation, state: "pending" }));
+    const update = vi.spyOn(client, "update");
+    note.setBody("Offline edit");
+    await expect(note.flush()).rejects.toThrow("Check whether this change went through");
+    expect(note.snapshot).toMatchObject({ state: "saved_on_device", dirty: true, recovery: { mutationId: expect.any(String) } });
+    expect(note.document.pendingSync).toBe(true);
+    expect(update).toHaveBeenCalledOnce();
+    note.release();
   });
 
   it("reports a refused write with its actionable field diagnostic", async () => {

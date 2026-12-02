@@ -1,8 +1,7 @@
 import { EditorGatewayError } from "./gateway";
 import { t } from "@lingui/core/macro";
 import { isMdbaseError, MdbaseError, revisionOf, type MdbaseClient, type PlainValue, type RecordView, type Write, type wire } from "@mdbase-dev/sdk";
-import type { JsonObject } from "./connect-types";
-import type { MdbaseRecordChange } from "./connect-types";
+import type { JsonObject, MdbaseRecordChange } from "./connect-types";
 import type { CreateNoteInput, DeletedNote, NoteDocument } from "./model";
 import { createdBody } from "./note";
 
@@ -16,8 +15,7 @@ export interface NextEditorPendingMutation {
 /** How long a save waits for the log before it counts as saved on this device (as `client.save()`). */
 const RECEIPT_WAIT_MS = 3_000;
 
-/** Native record operations for the existing note-session boundary. The session
- * store still owns serialization/drafts; this adapter owns no second record index.
+/** Direct record operations outside an editing lease, including path and whole-source changes.
  * A write the replica captured is saved: confirmed, or saved on this device when
  * the log hasn't confirmed it within the wait; the SDK's write ledger keeps and
  * settles those. Only an unknown outcome is kept here, for recovery by its exact
@@ -28,7 +26,7 @@ export class NextEditorRecords {
   private seenBytes = 0;
   /** Captured writes this adapter couldn't settle (unknown outcome, failed readback). */
   private readonly unknown = new Map<string, NextEditorPendingMutation>();
-  /** Serializes record writes so a background create (e.g. create-and-link) and a concurrent note save wait their turn. */
+  /** Serializes direct writes so overlapping commands check the previous receipt first. */
   private writeTail: Promise<void> = Promise.resolve();
   /** Per create ID until confirmed: the first request, and every property key requested since. */
   private readonly creates = new Map<string, { first: string; keys: Set<string> }>();
@@ -92,8 +90,11 @@ export class NextEditorRecords {
   async update(base: NoteDocument, change: MdbaseRecordChange, signal?: AbortSignal): Promise<NoteDocument> {
     const current = this.signal(signal);
     const record = await this.base(base.path, base.revision, current);
+    const fields = Object.entries(change.patch ?? {});
+    const unset = fields.filter(([, value]) => value === undefined).map(([key]) => key);
     return this.write("update", record.id, options => this.client.update(record, {
-      patch: (change.patch ?? {}) as Record<string, PlainValue>,
+      patch: Object.fromEntries(fields.filter(([, value]) => value !== undefined)) as Record<string, PlainValue>,
+      ...(unset.length ? { unset } : {}),
       ...(change.body === undefined ? {} : { body: change.body }),
       ifRevision: base.revision,
       requireLive: true,

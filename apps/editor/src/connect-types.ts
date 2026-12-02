@@ -56,30 +56,6 @@ export interface MdbaseRecordChange {
   patch?: JsonObject;
 }
 
-export interface ConnectSuccess<Value> {
-  ok: true;
-  value: Value;
-}
-
-export interface ConnectFailure<Code extends ConnectProblemCode = ConnectProblemCode> {
-  ok: false;
-  problem: ConnectProblem<Code>;
-}
-
-export type ConnectOutcome<Value, Code extends ConnectProblemCode = ConnectProblemCode> =
-  | ConnectSuccess<Value>
-  | ConnectFailure<Code>;
-
-export function connectSuccess<Value>(value: Value): ConnectSuccess<Value> {
-  return { ok: true, value };
-}
-
-export function connectFailure<Code extends ConnectProblemCode = ConnectProblemCode>(
-  problem: ConnectProblem<Code>
-): ConnectFailure<Code> {
-  return { ok: false, problem };
-}
-
 export interface ConnectRequestOptions {
   signal?: AbortSignal;
   timeoutMs?: number | null;
