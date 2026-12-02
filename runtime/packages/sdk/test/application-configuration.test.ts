@@ -276,6 +276,19 @@ describe("scoped application configuration phase", () => {
     const { reason: _reason, ...chosen } = kept;
     expect(setupPlan(pack("current", [chosen]), input)).toMatchObject({ status: "current", conflicts: [] });
   });
+  it.each(["task", "journal-entry", "writer-manuscript"])("offers the named %s restore through normal setup", type => {
+    const target = `Models/${type}.md`;
+    const assessed = { status: "provision", assessmentDigest: digest, review: { configuration: [], staged: [], packs: [
+      { id: "example.pack", version: "1.0.0", installedVersion: "1.0.0", status: "current",
+        resources: [{ target, kind: "type", mode: "seed", installed: true, action: "create" }] }
+    ] } } as const;
+    const input = { canManage: true, canCreateRecords: false, records: [] };
+    expect(setupPlan(assessed, input)).toMatchObject({ canApply: true,
+      changes: [{ kind: "create", target, message: `Restore the missing "${type}" note type.` }] });
+    expect(setupPlan(assessed, { ...input, canManage: false })).toMatchObject({
+      canApply: false, refusal: { code: "setup_forbidden" }
+    });
+  });
   it("nothing to apply while readiness still needs setup is unresolved, not nothing to do", () => {
     const facet = (status: "ready" | "setup_required" | null) => ({ checking: false, problem: null,
       assessment: status ? { status, problem: status === "ready" ? null : { code: "readiness_implementation_missing" } } : null });
