@@ -178,13 +178,16 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
     }
 
     /// Is an outstanding observation already reporting exactly this?
+    fn reported_observation(&self, path: &str, rev: Option<Hash>) -> Option<(u64, &Outstanding)> {
+        self.outstanding_at.get(path)?.iter().find_map(|token| {
+            let o = self.outstanding.get(token)?;
+            (o.known_after.as_ref().map(|k| k.rev) == rev && o.evidence.is_none())
+                .then_some((*token, o))
+        })
+    }
+
     pub(super) fn already_reported(&self, path: &str, rev: Option<Hash>) -> bool {
-        self.outstanding_at
-            .get(path)
-            .into_iter()
-            .flatten()
-            .filter_map(|t| self.outstanding.get(t))
-            .any(|o| o.known_after.as_ref().map(|k| k.rev) == rev && o.evidence.is_none())
+        self.reported_observation(path, rev).is_some()
     }
 
     /// Compare what `path` holds with what the store knows and report a
@@ -313,6 +316,17 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
             return Ok(found);
         };
         let rev = seen.rev;
+        if editor_read && let Some((token, original)) = self.reported_observation(path, Some(rev)) {
+            out.push(Observation {
+                token: ObservationId(token),
+                path: path.into(),
+                base: original.base,
+                now: Some(self.observed(path, &seen)),
+                moved_from: original.moved_from.clone(),
+                provenance: Provenance::Normal,
+            });
+            return Ok(found);
+        }
         match known {
             Some(k) if k.rev == rev => {
                 // Same bytes, new metadata (touch, our swap): just remember it.

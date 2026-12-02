@@ -149,7 +149,12 @@ impl<S: Store> Replica<S> {
                 .map(|(p, _)| p.as_str())
                 .or_else(|| was.as_ref().map(|w| w.path.as_str()));
             if id.is_some_and(|i| {
-                held_ids.contains(&i) && self.editor_publications.writes.contains_key(&i)
+                held_ids.contains(&i)
+                    && self
+                        .editor_publications
+                        .writes
+                        .get(&i)
+                        .is_some_and(|r| !r.steps.is_empty())
             }) {
                 // An editor publication stays pending while its ordinary external-edit hold is open.
                 continue;
@@ -177,6 +182,19 @@ impl<S: Store> Replica<S> {
                 continue;
             }
             if let Some(id) = id
+                && now.is_none()
+                && let Some(row) = self.editor_publications.writes.get(&id)
+                && let Some(delete) = row.deletion
+            {
+                deletes.push(Publish::Delete {
+                    id: Some(id),
+                    path: row.path.clone(),
+                    expect: delete.expected.map_or(Expect::Absent, Expect::Revision),
+                });
+                continue;
+            }
+            if let Some(id) = id
+                && now.is_some()
                 && self.editor_materializing(id, path)?
             {
                 continue;
@@ -261,7 +279,16 @@ impl<S: Store> Replica<S> {
             .iter()
             .map(|p| {
                 let k = publish_key(p);
-                let w = self.publish_waits.issue(&k);
+                // A real read can still prove an earlier editor target while the conditional delete is in flight.
+                let delete = match p {
+                    Publish::Delete { id: Some(id), .. } => self
+                        .editor_publications
+                        .writes
+                        .get(id)
+                        .and_then(|r| r.deletion),
+                    _ => None,
+                };
+                let w = delete.map_or_else(|| self.publish_waits.issue(&k), |d| vec![d.mutation]);
                 (k, w)
             })
             .collect();
@@ -312,7 +339,23 @@ impl<S: Store> Replica<S> {
             self.on_drift(d);
         }
         for (k, ms) in issued {
-            match outcome.get(&k).copied().flatten() {
+            let state = outcome.get(&k).copied().flatten();
+            if let DiskKey::Record(id) = &k
+                && let Some(delete) = self
+                    .editor_publications
+                    .writes
+                    .get(id)
+                    .and_then(|r| r.deletion)
+                && ms.as_slice() == [delete.mutation]
+            {
+                if let Some(st) = state
+                    && let Err(e) = self.verify_editor_deletion(*id, st)
+                {
+                    self.terminal_store_fault(&format!("editor removal verification: {e:?}"));
+                }
+                continue;
+            }
+            match state {
                 Some(st) => {
                     for m in ms {
                         self.publish_waits.resolve(m, st);
@@ -508,6 +551,11 @@ impl<S: Store> Replica<S> {
         let mut stray = Vec::new();
         for (path, rev) in &known {
             if wanted.contains_key(path)
+                || self
+                    .editor_publications
+                    .writes
+                    .values()
+                    .any(|row| row.path == *path && row.deletion.is_some())
                 || held.contains(path)
                 || self.refused.fenced(None, &[Some(path)])
             {
@@ -1207,6 +1255,7 @@ impl<S: Store> Replica<S> {
             .or_else(|| self.holder_at(&o.path))
             .or_else(|| fence.as_ref().and_then(|f| f.id));
         let fence = refused(id).or(fence);
+        self.prove_text_before_editor_delete(&o)?;
         // A held record collects saves.
         if let Some(i) = id
             && let Some(mut h) = self.store.hold(&i)?
@@ -1458,7 +1507,7 @@ impl<S: Store> Replica<S> {
         tokens: Vec<ObservationId>,
         session: Option<SessionId>,
     ) -> Result<Receipt, StoreError> {
-        self.queue_mutation_inner(m, tokens, session, false, Vec::new())
+        self.queue_mutation_inner(m, tokens, session, false, Tx::default())
     }
 
     /// Queue a hold's resolution and delete the hold in the SAME commit as its
@@ -1470,7 +1519,16 @@ impl<S: Store> Replica<S> {
         session: SessionId,
         hold: B16,
     ) -> Result<Receipt, StoreError> {
-        self.queue_mutation_inner(m, Vec::new(), Some(session), false, vec![hold])
+        self.queue_mutation_inner(
+            m,
+            Vec::new(),
+            Some(session),
+            false,
+            Tx {
+                holds_del: vec![hold],
+                ..Tx::default()
+            },
+        )
     }
 
     fn queue_resource_observations(
@@ -1478,16 +1536,16 @@ impl<S: Store> Replica<S> {
         m: Mutation,
         tokens: Vec<ObservationId>,
     ) -> Result<Receipt, StoreError> {
-        self.queue_mutation_inner(m, tokens, None, true, Vec::new())
+        self.queue_mutation_inner(m, tokens, None, true, Tx::default())
     }
 
-    fn queue_mutation_inner(
+    pub(super) fn queue_mutation_inner(
         &mut self,
         m: Mutation,
         tokens: Vec<ObservationId>,
         session: Option<SessionId>,
         retain_on_refusal: bool,
-        holds_del: Vec<B16>,
+        mut tx: Tx,
     ) -> Result<Receipt, StoreError> {
         if let Err(e) = self.check_new_record_sources(&m.ops) {
             self.record_admission_incident(e);
@@ -1621,12 +1679,9 @@ impl<S: Store> Replica<S> {
         self.next_order += 1;
         let id = m.id;
         let mutation = m.into();
-        let mut tx = Tx {
-            ack_observations: tokens,
-            holds_del,
-            meta: vec![(meta_keys::COUNTERS.into(), i64_meta(self.clock_floor))],
-            ..Tx::default()
-        };
+        tx.ack_observations = tokens;
+        tx.meta
+            .push((meta_keys::COUNTERS.into(), i64_meta(self.clock_floor)));
         let refused = self.release_refused(&mutation, false, &mut tx)?;
         tx.pending_put.push(PendingRow {
             order,
@@ -1638,9 +1693,7 @@ impl<S: Store> Replica<S> {
             refs: Vec::new(),
             submitted: false,
         });
-        if tx.ack_observations.is_empty() {
-            self.stage_editor_writes(&mut tx, &effects, id);
-        }
+        self.stage_editor_writes(&mut tx, &effects, id)?;
         let editor_writes = tx.editor_writes_put.clone();
         self.store.commit(tx)?;
         self.remember_editor_writes(editor_writes);

@@ -1339,6 +1339,24 @@ fn inner_abort_cannot_certify_outer_file_durability() {
 }
 
 #[test]
+fn editor_read_of_an_already_reported_save_preserves_its_token_and_base() {
+    let w = World::new(ReplaceStrategy::Exchange, CaseSensitivity::Sensitive);
+    let mut s = w.open();
+    assert!(publish(&mut s, write("a.md", RExpect::Absent, "old")).is_empty());
+    w.p.fs.write_replace("a.md", b"saved").unwrap();
+    s.request_rescan();
+    let queued = s.observe(None).unwrap();
+    assert_eq!(queued.len(), 1);
+    let read = s.observe_editor_file("a.md").unwrap();
+    assert_eq!(read.len(), 1);
+    assert_eq!(text(&read[0]), Some("saved"));
+    assert_eq!(read[0].token, queued[0].token);
+    assert_eq!(read[0].base, Some(revision(b"old")));
+    ack(&mut s, &read);
+    assert_eq!(s.disk_revision("a.md"), Some(revision(b"saved")));
+}
+
+#[test]
 fn publish_then_external_edit_round_trip() {
     for strategy in ALL {
         let w = World::new(strategy, CaseSensitivity::Sensitive);

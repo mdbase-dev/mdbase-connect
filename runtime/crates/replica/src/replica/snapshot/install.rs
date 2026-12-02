@@ -884,6 +884,14 @@ impl<S: Store> Replica<S> {
         staged
             .meta
             .push((LAST_MANIFEST.into(), manifest.to_bytes().ok()));
+        if let Err(e) = self.stage_snapshot_editor_writes(&mut staged) {
+            self.policy = policy_before;
+            return self.install_abort(
+                IncidentKind::Integrity,
+                &format!("staged editor document: {e}"),
+            );
+        }
+        let editor_writes = staged.editor_writes_put.clone();
         if let Err(e) = self.store.commit(staged) {
             self.policy = policy_before;
             if !matches!(e, StoreError::CommitAborted(_)) {
@@ -891,6 +899,7 @@ impl<S: Store> Replica<S> {
             }
             return self.install_abort(IncidentKind::Integrity, &format!("store: {e}"));
         }
+        self.remember_editor_writes(editor_writes);
         // Swapped in: nothing after this is a reason to try another snapshot.
         self.install_offer = None;
         self.install_refused = None;

@@ -1539,7 +1539,24 @@ impl<I: IndexStorage> Store for SqlStore<I> {
                     Ok(Cbor::Array(items)) => Ok(items),
                     _ => Err(corrupt("editor write array")),
                 };
-                let steps = array(steps)?
+                let mut encoded = array(steps)?;
+                let deletion = if let Some(Cbor::Array(v)) = encoded.last()
+                    && let [id, deadline, revision] = v.as_slice()
+                {
+                    let deletion = mdbn_replica::store::EditorDelete {
+                        mutation: w(id, "delete mutation")?,
+                        deadline: w(deadline, "delete deadline")?,
+                        expected: match revision {
+                            Cbor::Null => None,
+                            other => Some(w(other, "delete expectation")?),
+                        },
+                    };
+                    encoded.pop();
+                    Some(deletion)
+                } else {
+                    None
+                };
+                let steps = encoded
                     .into_iter()
                     .map(|item| {
                         let Cbor::Array(v) = item else {
@@ -1574,6 +1591,7 @@ impl<I: IndexStorage> Store for SqlStore<I> {
                     path: path.clone(),
                     base: base.clone(),
                     steps,
+                    deletion,
                     expired,
                 })
             },
@@ -1618,6 +1636,13 @@ impl<I: IndexStorage> Store for SqlStore<I> {
     }
     /// Snapshot-install staging is persistent: staged rows survive a reopen
     /// until a swap or a discard (`Tx::stage`).
+    fn staged_record_at(&self, path_key: &str) -> StoreResult<Option<RecordRow>> {
+        self.one(
+            "SELECT row FROM sg_rec WHERE path_key = ? ORDER BY id LIMIT 1",
+            vec![t(path_key)],
+            |row| record_d(row0(row)?),
+        )
+    }
     fn stages(&self) -> bool {
         true
     }
@@ -1903,7 +1928,7 @@ impl<I: IndexStorage> SqlStore<I> {
             s.push(st("DELETE FROM st_editor_write WHERE id=?", vec![b(id)]));
         }
         for row in &tx.editor_writes_put {
-            let steps = row
+            let mut steps: Vec<_> = row
                 .steps
                 .iter()
                 .map(|s| {
@@ -1916,6 +1941,13 @@ impl<I: IndexStorage> SqlStore<I> {
                     ])
                 })
                 .collect();
+            if let Some(delete) = &row.deletion {
+                steps.push(Cbor::Array(vec![
+                    delete.mutation.to_cbor(),
+                    delete.deadline.to_cbor(),
+                    delete.expected.as_ref().map_or(Cbor::Null, Wire::to_cbor),
+                ]));
+            }
             let expired = row
                 .expired
                 .iter()

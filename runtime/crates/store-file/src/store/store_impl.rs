@@ -260,6 +260,14 @@ impl<P: FilePlatform + 'static, M: Store, D: DiskDb> Store for FileStore<P, M, D
         let timers = self.timers.clone();
         run_ready(&timers, self.editor_observation_task(path)).ok_or_else(suspended)?
     }
+    fn editor_file_absent(&self, path: &str) -> StoreResult<bool> {
+        let path = Self::rel(path)?;
+        match run_ready(&self.timers, self.p.stat(&path)).ok_or_else(suspended)? {
+            Ok(_) => Ok(false),
+            Err(e) if e.is_not_found() => Ok(true),
+            Err(e) => Err(fs_err(e)),
+        }
+    }
     fn editor_writes(&self) -> StoreResult<Vec<mdbn_replica::store::EditorWrite>> {
         self.inner.editor_writes()
     }
@@ -342,6 +350,9 @@ impl<P: FilePlatform + 'static, M: Store, D: DiskDb> Store for FileStore<P, M, D
 
     /// Snapshot-install staging lives in the inner store: staged rows are
     /// never published to, or observed on, the disk.
+    fn staged_record_at(&self, path_key: &str) -> StoreResult<Option<RecordRow>> {
+        self.inner.staged_record_at(path_key)
+    }
     fn stages(&self) -> bool {
         self.inner.stages()
     }

@@ -833,6 +833,9 @@ fn record_version_params(params: &Cbor) -> ApiResult<mdbn_wire::client::RecordVe
 
 fn fence_result(c: &Cbor) -> Option<FenceResult> {
     let m = fields(c).ok()?;
+    if field(m, 1).is_some_and(|buffer| !matches!(buffer, Cbor::Text(_))) {
+        return None;
+    }
     match field(m, 0)? {
         Cbor::Uint(0) => Some(FenceResult::Applied),
         Cbor::Uint(1) => Some(FenceResult::NotOpen),

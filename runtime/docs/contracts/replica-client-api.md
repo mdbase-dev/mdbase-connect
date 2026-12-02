@@ -1853,7 +1853,7 @@ preserves the previous claims. Closing the session releases its claims.
 |---|---|---|
 | client → replica | `fence_report {0: [* {0: path, 1: bool dirty, 2: hash buffer}]}` | the files open in editors, sent on open, close, dirty change, and after each editor save |
 | replica → client | request `fence_apply {0: path, 1: hash base, 2: [+ [uint, uint, tstr]] edits, 3: hash expected}` | apply these edits (Unicode scalar offsets, as `body_edits`, over the whole document) to the buffer whose content hashes to `base`, giving `expected` |
-| client → replica | result `{0: &(applied: 0, not_open: 1, buffer_changed: 2), ? 1: tstr buffer}` | `buffer_changed` returns the current buffer, so the replica can re-plan or hold |
+| client → replica | result `{0: &(applied: 0, not_open: 1, buffer_changed: 2), ? 1: tstr buffer}` | `buffer_changed` returns the current buffer, for a merge and retry, or a wait for the editor to save |
 
 The replica sends a write of a held record to its editor, one request at a time
 for the path. An `applied` answer waits for a save. On `buffer_changed` the
@@ -1874,8 +1874,15 @@ longest prefix whose last target matches the file on every piece changed in
 that prefix. A read can also include an intervening edit from outside. Core
 merges that edit using its ordinary record merge. When the file holds exactly
 the resulting document, it has reached the replica’s document at or after the
-write and the write is published. Each write keeps its own deadline. Expiry removes that write
-from the outstanding sequence. A rewritten piece can leave publication
+write and the write is published. Deleting the record ends its path claim and
+invalidates its callback. The replica removes the file conditionally against
+its last known revision. Verified absence at the former path publishes all
+earlier outstanding writes and the delete in order. A save that wins the
+conditional removal goes through ordinary external-edit ingest (§8.1). A save
+that lands after removal goes through ordinary ingest for a new file.
+
+Each write keeps its own deadline. Expiry
+removes that write from the outstanding sequence. A rewritten piece can leave publication
 unproved through the five-minute deadline. After disconnect or restart, an
 outstanding write has five seconds for an editor to reclaim the path before the
 replica settles it against the file as an ordinary write.

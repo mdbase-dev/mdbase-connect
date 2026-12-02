@@ -1492,6 +1492,18 @@ impl Store for MemStore {
         Ok(())
     }
 
+    fn staged_record_at(&self, path_key: &str) -> StoreResult<Option<RecordRow>> {
+        let data = self.data.borrow();
+        Ok(data
+            .staging
+            .as_ref()
+            .and_then(|s| {
+                s.record_paths
+                    .get(path_key)
+                    .and_then(|id| s.records.get(id))
+            })
+            .cloned())
+    }
     fn stages(&self) -> bool {
         !self.data.borrow().no_staging
     }

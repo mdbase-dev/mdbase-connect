@@ -597,7 +597,8 @@ impl<S: Store> Replica<S> {
             meta: vec![(meta_keys::COUNTERS.into(), i64_meta(self.clock_floor))],
             ..Tx::default()
         };
-        self.stage_editor_writes(&mut tx, &effects_for_disk, id);
+        self.stage_editor_writes(&mut tx, &effects_for_disk, id)
+            .map_err(store_err)?;
         let editor_writes = tx.editor_writes_put.clone();
         self.store.commit(tx).map_err(store_err)?;
         self.remember_editor_writes(editor_writes);

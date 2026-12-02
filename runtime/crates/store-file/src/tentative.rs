@@ -417,6 +417,9 @@ impl<I: IndexStorage> Store for TentativeStore<I> {
         Ok(())
     }
 
+    fn staged_record_at(&self, path_key: &str) -> StoreResult<Option<RecordRow>> {
+        self.inner.staged_record_at(path_key)
+    }
     fn stages(&self) -> bool {
         self.inner.stages()
     }

@@ -2118,12 +2118,20 @@ impl<S: Store> Replica<S> {
         } else {
             // Confirming the same capture does not ask the editor to apply it
             // again: it may already have saved a later view of the same record.
-            if !tx.own_retained_put.iter().any(|(_, pending)| pending.effects == legacy_effects) {
-                self.stage_editor_writes(&mut tx, &legacy_effects, payload.mutation.id);
+            if !tx
+                .own_retained_put
+                .iter()
+                .any(|(_, pending)| pending.effects == legacy_effects)
+            {
+                self.stage_editor_writes(&mut tx, &legacy_effects, payload.mutation.id)?;
             }
             let editor_writes = tx.editor_writes_put.clone();
+            let pruned = tx.prune.is_some();
             self.commit_retained(head, tx, Verdict::Applied)?;
             self.remember_editor_writes(editor_writes);
+            if pruned {
+                self.prune_editor_receipts()?;
+            }
         }
         if self.apply_fault.is_some() {
             // The head/receipt/own handover committed, but a defensive read

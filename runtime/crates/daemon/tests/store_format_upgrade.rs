@@ -217,6 +217,7 @@ fn editor_write() -> mdbn_replica::store::EditorWrite {
             mutation: B16([0x70; 16]),
             deadline: 1_700_000_300_000,
         }],
+        deletion: None,
         expired: vec![],
     }
 }
@@ -457,14 +458,20 @@ fn prior_format_gains_an_empty_editor_write_table() {
     let mut store = open(&path);
     assert_fixture_content(&store);
     assert!(store.editor_writes().unwrap().is_empty());
+    let mut row = editor_write();
+    row.deletion = Some(mdbn_replica::store::EditorDelete {
+        mutation: B16([0x71; 16]),
+        deadline: 1_700_000_300_001,
+        expected: Some(mdbn_wire::hash::sha256(b"old")),
+    });
     store
         .commit(Tx {
-            editor_writes_put: vec![editor_write()],
+            editor_writes_put: vec![row.clone()],
             ..Tx::default()
         })
         .unwrap();
     drop(store);
-    assert_eq!(open(&path).editor_writes().unwrap(), vec![editor_write()]);
+    assert_eq!(open(&path).editor_writes().unwrap(), vec![row]);
 }
 
 #[test]

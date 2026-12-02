@@ -907,7 +907,8 @@ in what Obsidian saves.
   comment, as it does between two devices. Nothing weaker counts. A piece
   rewritten since proves nothing by itself, and a write whose file never
   reaches the wanted document has its wait for publication run out
-  (`replica-client-api.md` §6).
+  (`replica-client-api.md` §6). When a later write deletes the record, verified
+  absence at its former path publishes the preceding writes and the delete in order.
 - **When the session is gone**, by a disconnect or because the daemon
   restarted, the replica cannot ask. A save outlives the plugin by at most
   Obsidian's 2 seconds, so an outstanding write waits 5 seconds for a

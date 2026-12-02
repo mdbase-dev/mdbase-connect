@@ -786,8 +786,21 @@ pub struct EditorWrite {
     pub base: String,
     /// Targets not yet proved by a read of the file.
     pub steps: Vec<EditorTarget>,
+    /// A conditional deletion following these text targets. Verified absence shows the entire prefix.
+    pub deletion: Option<EditorDelete>,
     /// Terminal unpublished receipts and their deadlines, kept through receipt retention.
     pub expired: Vec<(Uuid, TimeMs)>,
+}
+
+/// The terminal absence target for a record removed with an editor claim.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EditorDelete {
+    /// Mutation that removed the record.
+    pub mutation: Uuid,
+    /// Deadline for observing the removal.
+    pub deadline: TimeMs,
+    /// The last known revision, against which ordinary conditional removal runs.
+    pub expected: Option<Hash>,
 }
 
 /// One target in a record's ordered editor publication.
@@ -1272,6 +1285,12 @@ pub trait Store {
     fn observe_editor_file(&mut self, path: &str) -> StoreResult<Vec<Observation>> {
         self.observe(Some(&[path.to_owned()]))
     }
+    /// Verify absence on the filesystem, independently of the last disk revision.
+    fn editor_file_absent(&self, _path: &str) -> StoreResult<bool> {
+        Err(StoreError::Io(
+            "editor file verification unavailable".into(),
+        ))
+    }
     /// Outstanding file-backed editor publications, in record order.
     fn editor_writes(&self) -> StoreResult<Vec<EditorWrite>> {
         Ok(Vec::new())
@@ -1406,6 +1425,12 @@ pub trait Store {
     fn files_read_only(&self) -> bool {
         false
     }
+    /// Staged snapshot record at a path, read before swapping the snapshot into
+    /// a file-backed replica with an editor holding that path.
+    fn staged_record_at(&self, _path_key: &str) -> StoreResult<Option<RecordRow>> {
+        Err(StoreError::Io("staged record access unsupported".into()))
+    }
+
     /// Whether the store implements [`Tx::stage`]. Without it a snapshot install
     /// holds the whole staged state in memory.
     fn stages(&self) -> bool {
