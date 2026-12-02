@@ -535,7 +535,7 @@ pub fn select<I: IndexStorage>(
     };
     body_params.extend(predicate_params);
     let mut from_with_c = from_base.clone();
-    if req.after.is_some() {
+    if req.after.is_some() && !order.is_empty() {
         from_with_c.push_str(" CROSS JOIN c");
     }
     from_base.push_str(&format!(" WHERE {predicate}"));
@@ -647,8 +647,15 @@ pub fn select<I: IndexStorage>(
                     equal.push(format!("{expr}={cursor}"));
                 }
             }
+            // A scalar bound lets SQLite seek into the path index. Joining the
+            // cursor after q instead scans every path preceding this page.
+            let cursor_path = if order.is_empty() {
+                "(SELECT path FROM c)"
+            } else {
+                "c.path"
+            };
             terms.push(format!(
-                "({}{}{final_path}>c.path)",
+                "({}{}{final_path}>{cursor_path})",
                 equal.join(" AND "),
                 if equal.is_empty() { "" } else { " AND " }
             ));
