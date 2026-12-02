@@ -42,6 +42,7 @@ export function gatewayError(error: unknown): string {
   }
   if (error instanceof EditorGatewayError) return error.message;
   if (isMdbaseError(error)) {
+    if (error.reason === "native_protection_resolution_required") return t`Resolve this note's protected edit before changing it.`;
     if (error.reason === "record_session_budget") return t`This note is too large or too many notes are open.`;
     if (error.recovery === "reauthorize") {
       return t`This collection needs authorization again. Choose the collection to continue.`;

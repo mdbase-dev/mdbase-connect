@@ -809,3 +809,14 @@ it("selects the replacement row after another app deletes and recreates the acti
   fireEvent.click(row);
   await waitFor(() => expect(screen.getByRole("textbox", { name: "Note body" })).toHaveValue("Replacement"), { timeout: 1000 });
 });
+
+it("handles the refused conflict choice when the replica holds the record", async () => {
+  const { replica, id, body } = await opened();
+  fireEvent.change(body, { target: { value: "My draft" } });
+  act(() => { replica.hold(id); });
+  const choose = await screen.findByRole("button", { name: "Keep my edits" });
+  fireEvent.click(choose);
+  expect(await screen.findByText("Resolve this note's protected edit before changing it.")).toBeVisible();
+  expect(body).toHaveValue("My draft");
+  expect(replica.allRecords.find(record => record.id === id)?.body).toBe("Original");
+});
