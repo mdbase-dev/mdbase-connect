@@ -524,15 +524,67 @@ describe("device-local record draft", () => {
         expect((await again.get(f.record.id, { include: { body: true } })).body).toBe("Original");
     });
 
-    it("rejects a stored capture that names no mutation, and keeps the entry", async () => {
+    it.each([undefined, "", "not a mutation"])("rejects a stored capture that names no usable mutation (%j), and keeps the entry", async mutationId => {
         const f = fixture();
         const client = await f.open();
         const key = JSON.stringify([f.checkpoint.scope, client.hello.grant.account ?? null, client.collection, f.record.id]);
-        const capture = { body: "Edit", patch: [], ref: { recordId: f.record.id, baseRevision: null } };
+        const capture = { body: "Edit", patch: [], ref: { recordId: f.record.id, baseRevision: null, mutationId } };
         const value = JSON.stringify({ version: 1, base: { body: "Original", frontmatter: {}, revision: null }, body: "Edit", patch: [], capture });
         await browserDraftStore.replace(key, null, { revision: "kept", value });
         await expect(client.records.open(f.record.id, { checkpoint: f.checkpoint })).rejects.toThrow("The stored record draft cannot be read");
         expect(await browserDraftStore.read(key)).toEqual({ revision: "kept", value });
+    });
+
+    it("keeps an undo made after a save that settles into a review while the note is open", async () => {
+        const f = fixture();
+        f.replica.setOnline(false);
+        const first = await f.open();
+        const pending = vi.spyOn(first, "awaitReceipt").mockImplementation(async mutation => ({ mutation, state: "pending" }));
+        const a = await first.records.open(f.record.id, { checkpoint: f.checkpoint });
+        a.session.setBody("First");
+        expect(await a.session.flush()).toMatchObject({ ok: true, saved: "on_device" });
+        a.session.setBody("Original");
+        await a.session.keepDraft();
+        pending.mockRestore();
+        f.replica.confirmAll();
+        f.replica.setOnline(true);
+        f.replica.editElsewhere(f.record.id, { body: "Peer text" });
+        await a.session.flush();
+        expect(a.session.getSnapshot()).toMatchObject({ body: "Original", recovery: null,
+            remote: { body: "Peer text" }, checkpoint: { needsReview: true, baseBody: "First" } });
+        await a.session.keepDraft();
+        a.release();
+        first.close();
+
+        const second = await f.open();
+        const b = await second.records.open(f.record.id, { checkpoint: f.checkpoint });
+        expect(b.session.getSnapshot()).toMatchObject({ body: "Original", remote: { body: "Peer text" } });
+        await b.session.reviewDraft("mine");
+        expect(await b.session.flush()).toMatchObject({ ok: true });
+        expect((await second.get(f.record.id, { include: { body: true } })).body).toBe("Original");
+    });
+
+    it("removes a settled draft on the next flush when its removal failed", async () => {
+        const f = fixture();
+        await closedWithPendingSave(f);
+        let fail = true;
+        const store: RecordCheckpointStore = {
+            read: browserDraftStore.read,
+            async replace(key, generation, next) {
+                if (next === null && fail) throw new Error("storage unavailable");
+                return browserDraftStore.replace(key, generation, next);
+            },
+        };
+        const client = await f.open();
+        const key = JSON.stringify([f.checkpoint.scope, client.hello.grant.account ?? null, client.collection, f.record.id]);
+        const b = await client.records.open(f.record.id, { checkpoint: { ...f.checkpoint, store } });
+        expect(await b.session.flush()).toMatchObject({ ok: false });
+        expect(b.session.getSnapshot()).toMatchObject({ recovery: null, checkpoint: { needsReview: false, stored: false, problem: { message: "storage unavailable" } } });
+        expect(await browserDraftStore.read(key)).not.toBeNull();
+        fail = false;
+        expect(await b.session.flush()).toMatchObject({ ok: true });
+        expect(b.session.getSnapshot().checkpoint).toMatchObject({ stored: false, problem: null });
+        expect(await browserDraftStore.read(key)).toBeNull();
     });
 
     it("keeps an undo made after a save that was confirmed once the note was closed", async () => {

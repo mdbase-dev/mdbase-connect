@@ -17,7 +17,7 @@ import {
     textBytes,
     timeout,
 } from "./witness.js";
-import { browserDraftStore, DraftCheckpoint, packPatch, unpackPatch, type DraftBase, type StoredDraft } from "./checkpoint.js";
+import { browserDraftStore, DraftCheckpoint, mutationId, packPatch, unpackPatch, type DraftBase, type StoredDraft } from "./checkpoint.js";
 import type { RoomFlight, RoomHandle, RoomProvider, RoomUnsaved } from "./room.js";
 import type {
     RecordCheckpointEntry,
@@ -149,6 +149,8 @@ export class RecordSessionImpl {
             const patch = packPatch(new Map(Object.entries(imported.fields ?? {}).map(([k, v]) => [k, v === undefined ? undefined : toValue(v)])));
             if (imported.recovery && imported.recovery.recordId !== this.id)
                 throw mdbaseError("invalid_request", "Imported draft names a different record.");
+            if (imported.recovery && !mutationId(imported.recovery.mutationId))
+                throw mdbaseError("invalid_request", "Imported draft names no mutation.");
             draft = { version: 1, body: imported.body, patch,
                 base: { body: imported.baseBody, revision: imported.baseRevision ?? null, frontmatter: imported.baseFrontmatter ?? {} },
                 capture: imported.recovery ? { ref: imported.recovery, body: imported.body, patch } : null };
@@ -986,6 +988,9 @@ export class RecordSessionImpl {
                     if (pending) return { ok: true, record: pending, saved: "on_device" };
                     continue;
                 }
+                // A draft write that failed is made again, so that a flush does
+                // not end with something stored that the session no longer holds.
+                if (this.checkpoint?.problem && !this.checkpoint.displaced) await this.keepDraft();
                 if (this.needsReview && submit) throw this.reviewRequired();
                 if (!submit) return this.rested(this.base);
                 if (this.room && !this.room.saved && !flushed) {
@@ -1319,6 +1324,10 @@ export class RecordSessionImpl {
             (typedNeedsReview() || fieldsNeedReview())) {
             this.charge(this.body, this.patch, this.base, current, receipt, null);
             this.needsReview = true;
+            // As for a draft read back from the device: the acknowledged save
+            // moves the base body, so an undo made after it is the draft.
+            if (!captured.merged && this.body !== captured.body)
+                this.draftBase = { ...(this.draftBase ?? this.currentBase()), body: captured.body };
             this.remote = copy(current);
             this.captured = null;
             this.state = "conflict";

@@ -29,6 +29,10 @@ export function unpackPatch(patch: PackedPatch): Map<string, CborValue | undefin
     return new Map(patch.map(([k, v]) => [k, v === null ? undefined : decode(fromHex(v))]));
 }
 
+/** A mutation a receipt can be looked up by. Any other leaves a capture that never settles. */
+export function mutationId(value: unknown): value is string {
+    return typeof value === "string" && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
+}
 function stale() {
     return mdbaseError("conflict", "The stored draft changed in another editor.");
 }
@@ -131,7 +135,7 @@ export class DraftCheckpoint {
         if (entry.value.length * 2 > MAX_BYTES) throw mdbaseError("invalid_request", "The stored draft exceeds the record session budget.");
         const draft: StoredDraft = JSON.parse(entry.value);
         if (draft.version !== 1 || typeof draft.body !== "string" || (draft.base?.body !== null && typeof draft.base?.body !== "string") ||
-            (draft.capture && (draft.capture.ref.recordId !== recordId || typeof draft.capture.ref.mutationId !== "string"))) {
+            (draft.capture && (draft.capture.ref.recordId !== recordId || !mutationId(draft.capture.ref.mutationId)))) {
             throw mdbaseError("invalid_request", "The stored record draft cannot be read.");
         }
         return draft;
