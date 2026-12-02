@@ -222,6 +222,63 @@ describe("SdkEditorRoot behind the shared collection gate", () => {
   });
 });
 
+it.each([
+  ["creates the second filename", false],
+  ["stops after a lost reply on the second filename", true],
+] as const)("after a definite refusal of the first filename, New note %s", async (_, loseReply) => {
+  const { gateway, client, replica } = await opened();
+  const attempts = vi.spyOn(gateway, "create");
+  const open = vi.spyOn(gateway, "openNote");
+  const submit = client.submit.bind(client);
+  let lost: string | undefined;
+  const writes: { path?: string; id: string; mutationId?: string }[] = [];
+  vi.spyOn(client, "submit").mockImplementation(async (ops, options) => {
+    const op = ops[0];
+    if (op.kind !== "create") return submit(ops, options);
+    writes.push({ path: op.path, id: op.id, mutationId: options?.mutationId });
+    if (writes.length === 1) replica.seed({ path: op.path!, body: "A peer reached this path first" });
+    const captured = await submit(ops, options);
+    if (loseReply && writes.length === 2) {
+      lost = captured.mutationId;
+      throw new MdbaseError({ code: "unavailable", recovery: "retry", message: "Submit reply lost" }, { mutationId: lost });
+    }
+    return captured;
+  });
+  const awaitReceipt = client.awaitReceipt.bind(client);
+  vi.spyOn(client, "awaitReceipt").mockImplementation((id, options) =>
+    id === lost ? Promise.resolve({ mutation: id, state: "confirmed" }) : awaitReceipt(id, options));
+  fireEvent.click(screen.getByRole("button", { name: "New note" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "Note body" }), { target: { value: "My new note" } });
+  if (loseReply) await screen.findByText(/original complete note source is unavailable/i);
+  else await waitFor(() => expect(open).toHaveBeenCalledWith("Untitled (2).md", attempts.mock.calls[0][0].id, undefined));
+  const recordId = attempts.mock.calls[0][0].id;
+  expect(writes.map(w => [w.path, w.id])).toEqual([["Untitled.md", recordId], ["Untitled (2).md", recordId]]);
+  expect(writes.every(w => Boolean(w.mutationId))).toBe(true);
+  expect(new Set(writes.map(w => w.mutationId)).size).toBe(2);
+  expect(attempts).toHaveBeenCalledTimes(2);
+  expect(replica.allRecords.filter(record => record.body === "My new note")).toMatchObject([{ id: recordId, path: "Untitled (2).md" }]);
+  expect(replica.allRecords.find(record => record.path === "Untitled.md")?.body).toBe("A peer reached this path first");
+  expect(gateway.pendingNoteMutations()).toEqual([]);
+});
+
+it("stops a new-note command after a settled create without a write record", async () => {
+  const { gateway, client, replica } = await opened();
+  const create = client.create.bind(client);
+  const attempts = vi.spyOn(gateway, "create");
+  vi.spyOn(client, "create").mockImplementationOnce(async (...args) => {
+    const captured = await create(...args);
+    throw new MdbaseError({ code: "unavailable", recovery: "retry", message: "Submit reply lost" }, { mutationId: captured.mutationId });
+  });
+  vi.spyOn(client, "awaitReceipt").mockImplementationOnce(async mutation => ({ mutation, state: "confirmed" }));
+  fireEvent.click(screen.getByRole("button", { name: "New note" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "Note body" }), { target: { value: "First words" } });
+  await waitFor(() => expect(replica.allRecords.find(record => record.body === "First words")?.path).toBe("Untitled.md"));
+  await screen.findByText(/original complete note source is unavailable/i);
+  expect(attempts).toHaveBeenCalledOnce();
+  expect(gateway.pendingNoteMutations()).toEqual([]);
+  expect(replica.allRecords.map(record => record.path).sort()).toEqual(["Untitled.md", "one.md"]);
+});
+
 it("keeps the new editor and its later typing when opening the created record needs a retry", async () => {
   const h = await readyFixture({}, replica => replica.seed({ path: "existing.md", body: "Already here" }));
   const gateway = new NativeEditorGateway(h.mdbase, h.connection);

@@ -31,6 +31,9 @@ export function editorPermissions(connection: ConnectionSummary | null) {
 /** Problems constructed by Editor already carry a translated, operation-specific message. */
 export class EditorGatewayError extends MdbaseError {}
 
+/** Only the create itself was refused for its filename. */
+export class OccupiedCreatePath extends MdbaseError {}
+
 export function gatewayError(error: unknown): string {
   if (error instanceof MdbaseConnectError) {
     if (error.problem.code === "connector_offline") return t`The computer holding this collection is offline.`;

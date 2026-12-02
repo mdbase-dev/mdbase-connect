@@ -1,4 +1,4 @@
-import { EditorGatewayError } from "./gateway";
+import { EditorGatewayError, OccupiedCreatePath } from "./gateway";
 import { t } from "@lingui/core/macro";
 import { isMdbaseError, MdbaseError, revisionOf, type MdbaseClient, type PlainValue, type RecordView, type Write, type wire } from "@mdbase-dev/sdk";
 import type { JsonObject, MdbaseRecordChange } from "./connect-types";
@@ -45,20 +45,31 @@ export class NextEditorRecords {
    * attempt's content, so a retry with edited input then applies the edit as an
    * update (and rename) of the created note. */
   async create(input: CreateNoteInput, signal?: AbortSignal): Promise<NoteDocument> {
-    const intent = input.id;
-    const id = intent ?? crypto.randomUUID();
+    const id = input.id ?? crypto.randomUUID();
     const body = createdBody(input);
-    const request = JSON.stringify([input.path, body, input.properties]);
-    const attempt = intent === undefined ? undefined : this.creates.get(intent) ?? { first: request, keys: new Set<string>() };
-    if (intent !== undefined && attempt) {
-      for (const key of Object.keys(input.properties)) attempt.keys.add(key);
-      this.creates.set(intent, attempt);
-    }
-    let created = await this.write("create", id, current => this.client.create({
+    const operation = {
       id, path: input.path, ...(input.type ? { type: input.type } : {}),
       frontmatter: input.properties as Record<string, PlainValue>, body,
-    }, current), signal, intent) as NoteDocument;
-    if (intent === undefined || !attempt) return created;
+    };
+    const request = JSON.stringify(operation);
+    const attempt = input.id === undefined ? undefined : this.creates.get(id) ?? { first: request, keys: new Set<string>() };
+    if (attempt) {
+      for (const key of Object.keys(input.properties)) attempt.keys.add(key);
+      this.creates.set(id, attempt);
+    }
+    // Even if the form has changed, replay the original operation byte-for-byte.
+    // After a path refusal a different filename starts its own mutation for this ID.
+    const original = attempt && attempt.first !== request ? JSON.parse(attempt.first) as typeof operation : operation;
+    let created: NoteDocument;
+    try {
+      created = await this.write("create", id, options => this.client.create(original, options),
+        signal, attempt && revisionOf(attempt.first)) as NoteDocument;
+    } catch (error) {
+      if (!isMdbaseError(error, "conflict") || (error.reason !== "path_taken" && error.reason !== "path_conflict")) throw error;
+      this.creates.delete(id);
+      throw new OccupiedCreatePath(error.toProblem(), { mutationId: error.mutationId });
+    }
+    if (!attempt) return created;
     if (attempt.first !== request) {
       const current = this.signal(signal);
       const record = await this.base(created, created.revision, current);
@@ -69,7 +80,7 @@ export class NextEditorRecords {
       }, options), current) as NoteDocument;
       if (created.path !== input.path) created = await this.rename(created, input.path, created.revision, false, signal);
     }
-    this.creates.delete(intent);
+    this.creates.delete(id);
     return created;
   }
 

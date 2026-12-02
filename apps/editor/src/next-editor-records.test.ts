@@ -167,6 +167,7 @@ describe("NextEditorRecords (SDK stand-in, not LAB)", () => {
 
   it("an edited create retried after a lost reply lands once, then applies the edit", async () => {
     const f = await fixture();
+    const submitted = vi.spyOn(f.client, "submit");
     const original = f.client.create.bind(f.client);
     vi.spyOn(f.client, "create").mockImplementationOnce(async (input, options) => {
       await original(input, options);
@@ -175,6 +176,10 @@ describe("NextEditorRecords (SDK stand-in, not LAB)", () => {
     const id = crypto.randomUUID();
     await expect(f.adapter.create({ id, title: "Draft", body: "first", path: "notes/draft.md", titleField: "title", properties: { title: "Draft", stale: true } })).rejects.toThrow("Reply lost");
     const created = await f.adapter.create({ id, title: "Final", body: "edited", path: "notes/final.md", titleField: "title", properties: { title: "Final" } });
+    const creates = submitted.mock.calls.filter(([ops]) => ops[0].kind === "create");
+    expect(creates).toHaveLength(2);
+    expect(creates[1][0]).toEqual(creates[0][0]);
+    expect(creates[1][1]?.mutationId).toBe(creates[0][1]?.mutationId);
     expect([created.path, created.body, created.frontmatter]).toEqual(["notes/final.md", "edited", { title: "Final" }]);
     expect((await f.client.query({})).records.filter(r => r.path !== "notes/plan.md").map(r => r.id)).toEqual([id]);
   });

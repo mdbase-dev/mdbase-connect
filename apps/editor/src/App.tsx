@@ -73,7 +73,7 @@ import {
 } from "./contract-catalog";
 import { reviewCatalogPackInstallation } from "./catalog-pack-installation";
 import { isMobileHistoryState, type AppPhase, type ConnectionState, type ContractCatalogLoadState, type MobileHistoryState, type MobilePane, type Surface } from "./app-state-types";
-import { editorPermissions, gatewayError, missingCoreCapabilities } from "./gateway";
+import { editorPermissions, gatewayError, missingCoreCapabilities, OccupiedCreatePath } from "./gateway";
 import { CollectionMutationScope, StaleCollectionOperationError, type CollectionScopeToken } from "./collection-mutation-scope";
 import { useTypeDefinitionLifecycle } from "./use-type-definition-lifecycle";
 import { OpeningScreen, TypeWorkspaceLoading } from "./LoadingScreens";
@@ -1603,8 +1603,9 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
           break;
         } catch (error) {
           if (!mutationScope.current.owns(token)) return;
-          // The index can trail the collection: a file name it took for free may be in use.
-          const holder = attempt < 5 ? await gateway.read(input.path).catch(() => undefined) : undefined;
+          if (attempt >= 5 || !(error instanceof OccupiedCreatePath)) throw error;
+          // Only a definite path refusal permits trying another name.
+          const holder = await gateway.read(input.path).catch(() => undefined);
           if (!mutationScope.current.owns(token)) return;
           if (!holder) throw error;
           updateNoteSummary(holder);

@@ -11,3 +11,4 @@
 - Switching collections can proceed once writing is safe on the device. Signing out checks for unsaved writing.
 - Undo restores a deleted note with its draft available for review. Undoing a rename checks the note’s identity, and selecting a new note at a reused path opens that note.
 - Note commands check record identity when a path is reused. Switching large notes releases the previous note before opening the next.
+- If another writer takes the proposed filename, New note tries the next available name. A lost create reply stops the attempt.
