@@ -308,3 +308,25 @@ test("a shortcut changed in Settings formats note text and stays after a reload"
   await page.keyboard.press("Control+Shift+B");
   await expect(body).toHaveText("**alpha beta**");
 });
+
+test("Search filters stays clickable beside an active tag at 1042px", async ({ page }) => {
+  await page.setViewportSize({ width: 1042, height: 800 });
+  await openLocalCollection(page, 4);
+  await page.getByRole("option", { name: /Garden notes 2/ }).click({ modifiers: ["Shift"] });
+  await page.getByRole("button", { name: "Selection actions" }).click();
+  await page.getByRole("menuitem", { name: /Add tag/i }).click();
+  await page.getByRole("textbox", { name: "Tag", exact: true }).fill("t27-scale");
+  await page.getByRole("button", { name: "Apply", exact: true }).click();
+  await expect(page.getByText("Updated 2 notes.", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Clear selection" }).click();
+  const filters = page.getByRole("button", { name: "Search filters", exact: true });
+  await filters.click();
+  const choices = page.getByRole("listbox", { name: "Search filters" });
+  await choices.getByRole("option", { name: /#t27-scale/ }).click();
+  await expect(page.getByRole("button", { name: "Remove tag filter t27-scale" })).toBeVisible();
+  const field = await page.locator(".search-field").boundingBox();
+  const button = await filters.boundingBox();
+  expect(button!.y + button!.height).toBeLessThanOrEqual(field!.y + field!.height);
+  await filters.click();
+  await expect(choices).toBeVisible();
+});

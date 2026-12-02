@@ -3,19 +3,11 @@
   min-width: 0;
 }
 
-.search-field {
-  flex-wrap: wrap;
-}
-
-.search-field input {
-  flex: 1;
-  min-width: 40px;
-}
-
 .search-field .search-filter-chip {
   display: inline-flex;
   width: auto;
-  max-width: 100%;
+  min-width: 0;
+  max-width: 50%;
   gap: var(--space-1);
   padding: var(--space-1) var(--space-2);
   overflow: hidden;
