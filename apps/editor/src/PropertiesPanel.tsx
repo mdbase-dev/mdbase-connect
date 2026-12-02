@@ -112,6 +112,10 @@ export function PropertiesPanel({
     setHasNativeEmptyToggle(Boolean(container.querySelector(".mdbase-properties .mdbase-properties-action.is-toggle")));
   }, [mode, displayedDraft, declared, showEmpty, listResetKey, readOnly]);
 
+  // Keep the editing control mounted until its normal blur handler hands over its text.
+  const finishingField = readOnly && edits.heldFocus;
+  useLayoutEffect(() => { if (finishingField) finishingField.input.blur(); }, [finishingField]);
+
   function toggleEmptyProperties() {
     const next = !showEmpty;
     writeShowEmptyProperties(next);
@@ -266,7 +270,7 @@ export function PropertiesPanel({
         }
       }}>
       {!declared.length && !Object.keys(draft).length && <p className="quiet-empty"><Trans>Add a property to keep details like tags, dates, or a status with this note.</Trans></p>}
-      <PropertyList key={listResetKey} values={displayedDraft} declared={declared} errors={fieldErrors} records={records} labels={propertyListLabels} onChange={readOnly ? undefined : changeField} />
+      <PropertyList key={listResetKey} values={displayedDraft} declared={declared} errors={fieldErrors} records={records} labels={propertyListLabels} onChange={readOnly && !finishingField ? undefined : changeField} />
       {!readOnly && !hasNativeEmptyToggle && (emptyTopLevel > 0 || emptyNested > 0) && <div className="mdbase-properties-foot property-fields-empty-foot">
         <button type="button" className="mdbase-properties-action is-toggle" aria-expanded={showEmpty} onClick={toggleEmptyProperties}>
           {showEmpty

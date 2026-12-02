@@ -43,3 +43,14 @@ test("Advanced compares a held edit with the field value it displayed", async ({
   await expect(editor.getByRole("button", { name: "Keep my edits" })).toBeVisible();
   expect(await page.evaluate(()=>(window as Harness).offlineFixture.replica().allRecords[0].frontmatter.get("topic"))).toBe("Old");
 });
+
+test("focused Fields writing is visible for copying after deletion", async ({ page }) => {
+  const editor = page.frameLocator('iframe[title="Editor"]');
+  await editor.getByRole("textbox", { name: "topic" }).fill("Last unsent words");
+  await page.evaluate(() => {
+    const replica = (window as Harness).offlineFixture.replica();
+    replica.deleteElsewhere(replica.allRecords[0].id);
+  });
+  await expect(editor.getByRole("status", { name: "Note deleted elsewhere" })).toBeVisible();
+  await expect(editor.getByText("Last unsent words", { exact: true })).toBeVisible();
+});

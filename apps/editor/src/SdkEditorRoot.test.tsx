@@ -1119,6 +1119,20 @@ it.each([false, true])("compares a continuing Advanced edit with its projected f
   expect(writing).toHaveBeenCalledTimes(2);
 });
 
+it("hands focused Fields text to the deleted session and shows it for copying", async () => {
+  await noteProperties.preload();
+  const { replica, id, session } = await opened();
+  fireEvent.click(screen.getByRole("button", { name: "Note properties" }));
+  const field = await screen.findByRole("textbox", { name: "topic" });
+  field.focus();
+  change(field, "Last unsent words");
+  act(() => replica.deleteElsewhere(id));
+  await screen.findByRole("status", { name: "Note deleted elsewhere" });
+  expect(session.getSnapshot()).toMatchObject({ state: "deleted", frontmatter: { topic: "Last unsent words" } });
+  expect(await screen.findByText("Last unsent words")).toBeVisible();
+  expect(replica.allRecords).toHaveLength(0);
+});
+
 it("offers a held field and its peer value before writing the chosen value exactly once", async () => {
   const { replica, id, session, client } = await opened();
   const raw = await advanced();
