@@ -9,6 +9,9 @@ contextBridge.exposeInMainWorld("mdbaseConnect", {
   checkForUpdates: () => ipcRenderer.invoke("connect:updates:check"),
   installUpdate: () => ipcRenderer.invoke("connect:updates:install"),
   setEarlyAccess: (enabled: boolean) => ipcRenderer.invoke("connect:updates:early-access", enabled === true),
+  legacyFolders: () => ipcRenderer.invoke("connect:legacy-folders"),
+  reconnectFolder: (folder: { id: string; path: string }, epoch: number) =>
+    ipcRenderer.invoke("connect:reconnect-folder", folder, epoch),
   addCollection: () => ipcRenderer.invoke("connect:collections:add"),
   chooseCreateFolder: () => ipcRenderer.invoke("connect:collections:choose-create"),
   createCollection: (input: { parent: string; name: string }) =>

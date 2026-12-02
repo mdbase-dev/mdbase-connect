@@ -253,6 +253,10 @@ msgstr "첫 컬렉션 추가"
 msgid "Advanced"
 msgstr "고급"
 
+#: src/renderer/legacy-folder-recovery.tsx
+msgid "After reconnecting your folders, open Computers in the Portal and remove the old computer."
+msgstr "폴더를 다시 연결한 후 포털의 컴퓨터 페이지를 열고 이전 컴퓨터를 삭제하세요."
+
 #: src/renderer/device-requests.tsx
 msgid "Allow"
 msgstr "허용"
@@ -742,6 +746,7 @@ msgstr "로컬 변경 사항 버리기"
 msgid "Discard local changes to {0}? They haven't been synced. Copy the file first if you want to keep them."
 msgstr "{0}의 로컬 변경 사항을 버릴까요? 아직 동기화되지 않았습니다. 보관하려면 먼저 파일을 복사하세요."
 
+#: src/renderer/legacy-folder-recovery.tsx
 #: src/renderer/main.tsx
 msgid "Dismiss"
 msgstr "닫기"
@@ -1426,6 +1431,18 @@ msgctxt "Connect interface"
 msgid "Recent activity"
 msgstr "최근 활동"
 
+#: src/renderer/legacy-folder-recovery.tsx
+msgid "Reconnect"
+msgstr "다시 연결"
+
+#: src/main/main.ts
+msgid "Reconnect {folder} as a local collection? This removes its old collection ID from mdbase.yaml. Your notes and attachments stay where they are."
+msgstr "{folder} 폴더를 로컬 컬렉션으로 다시 연결할까요? mdbase.yaml에서 이전 컬렉션 ID가 삭제됩니다. 노트와 첨부 파일은 원래 위치에 유지됩니다."
+
+#: src/renderer/legacy-folder-recovery.tsx
+msgid "Reconnect local folders"
+msgstr "로컬 폴더 다시 연결"
+
 #: src/renderer/main.tsx
 msgid "Releases are checked against signed provenance before installation."
 msgstr "설치 전 서명된 출처 정보로 릴리스를 확인합니다."
@@ -1865,6 +1882,10 @@ msgstr "이 컴퓨터에서 로그인함"
 #: src/renderer/daemon-view.mts
 msgid "This computer signed out"
 msgstr "이 컴퓨터에서 로그아웃함"
+
+#: src/renderer/legacy-folder-recovery.tsx
+msgid "This computer used an older version of Connect. Sign in again to reconnect your local folders."
+msgstr "이 컴퓨터는 이전 버전의 Connect를 사용했습니다. 로컬 폴더를 다시 연결하려면 다시 로그인하세요."
 
 #: src/renderer/main.tsx
 msgid "This computer's account, app approval and background behavior."

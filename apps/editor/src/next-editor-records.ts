@@ -172,18 +172,20 @@ export class NextEditorRecords {
       this.check(current);
       if (this.unknown.size) throw new Error(t`Check your unconfirmed change before making another one. Nothing new was saved.`);
       const mutation = { mutationId: intent === undefined ? crypto.randomUUID() : "", operation, recordId, createdAt: new Date().toISOString() };
+      let confirmed: Write["receipt"] | undefined;
       try {
         const write = await submit(intent === undefined ? { mutationId: mutation.mutationId, signal: current } : { intent, signal: current });
         if (intent !== undefined) mutation.mutationId = write.mutationId;
         this.check(current);
         if (write.mutationId !== mutation.mutationId) throw new Error(t`The native write changed its mutation identity.`);
+        if (write.receipt.state === "confirmed") confirmed = write.receipt;
       } catch (error) {
         if (!mutation.mutationId && error instanceof MdbaseError && error.mutationId) mutation.mutationId = error.mutationId;
         // An error code alone does not prove non-capture: only the exact receipt
         // settles it. No receipt for this ID means nothing was written.
         if (!mutation.mutationId || !await this.captured(mutation.mutationId)) throw error;
       }
-      try { return await this.confirm(mutation, current); }
+      try { return await this.confirm(mutation, current, confirmed); }
       catch (error) {
         // Captured but not settled here: keep the exact ID for recovery, never a new write.
         if (!(error instanceof Refused)) this.unknown.set(mutation.mutationId, mutation);
@@ -197,9 +199,9 @@ export class NextEditorRecords {
     catch (error) { return !isMdbaseError(error, "not_found"); }
   }
 
-  private async confirm(mutation: NextEditorPendingMutation, signal: AbortSignal): Promise<NoteDocument | undefined> {
+  private async confirm(mutation: NextEditorPendingMutation, signal: AbortSignal, confirmed?: Write["receipt"]): Promise<NoteDocument | undefined> {
     // Still pending after the wait is saved on this device, not a failure.
-    const receipt = await this.client.awaitReceipt(mutation.mutationId, { timeoutMs: RECEIPT_WAIT_MS, signal }).catch((error: unknown) => {
+    const receipt = confirmed ?? await this.client.awaitReceipt(mutation.mutationId, { timeoutMs: RECEIPT_WAIT_MS, signal }).catch((error: unknown) => {
       if (isMdbaseError(error, "cancelled")) throw error;
       this.check(signal);
       return this.client.receipt(mutation.mutationId, { signal });

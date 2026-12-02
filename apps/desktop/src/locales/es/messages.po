@@ -253,6 +253,10 @@ msgstr "Añade tu primera colección"
 msgid "Advanced"
 msgstr "Avanzado"
 
+#: src/renderer/legacy-folder-recovery.tsx
+msgid "After reconnecting your folders, open Computers in the Portal and remove the old computer."
+msgstr "Después de volver a conectar tus carpetas, abre Equipos en el Portal y elimina el equipo anterior."
+
 #: src/renderer/device-requests.tsx
 msgid "Allow"
 msgstr "Permitir"
@@ -742,6 +746,7 @@ msgstr "Descartar cambios locales"
 msgid "Discard local changes to {0}? They haven't been synced. Copy the file first if you want to keep them."
 msgstr "¿Descartar los cambios locales de {0}? No se han sincronizado. Copia primero el archivo si quieres conservarlos."
 
+#: src/renderer/legacy-folder-recovery.tsx
 #: src/renderer/main.tsx
 msgid "Dismiss"
 msgstr "Descartar"
@@ -1426,6 +1431,18 @@ msgctxt "Connect interface"
 msgid "Recent activity"
 msgstr "Actividad reciente"
 
+#: src/renderer/legacy-folder-recovery.tsx
+msgid "Reconnect"
+msgstr "Volver a conectar"
+
+#: src/main/main.ts
+msgid "Reconnect {folder} as a local collection? This removes its old collection ID from mdbase.yaml. Your notes and attachments stay where they are."
+msgstr "¿Volver a conectar {folder} como colección local? Se eliminará su antiguo ID de colección de mdbase.yaml. Tus notas y archivos adjuntos permanecerán en su ubicación."
+
+#: src/renderer/legacy-folder-recovery.tsx
+msgid "Reconnect local folders"
+msgstr "Volver a conectar carpetas locales"
+
 #: src/renderer/main.tsx
 msgid "Releases are checked against signed provenance before installation."
 msgstr "Las versiones se comprueban frente a una procedencia firmada antes de instalarlas."
@@ -1865,6 +1882,10 @@ msgstr "Este ordenador inició sesión"
 #: src/renderer/daemon-view.mts
 msgid "This computer signed out"
 msgstr "Este ordenador cerró sesión"
+
+#: src/renderer/legacy-folder-recovery.tsx
+msgid "This computer used an older version of Connect. Sign in again to reconnect your local folders."
+msgstr "Este equipo usaba una versión anterior de Connect. Vuelve a iniciar sesión para conectar tus carpetas locales."
 
 #: src/renderer/main.tsx
 msgid "This computer's account, app approval and background behavior."

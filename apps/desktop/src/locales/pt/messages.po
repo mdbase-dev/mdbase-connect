@@ -253,6 +253,10 @@ msgstr "Adicione sua primeira coleção"
 msgid "Advanced"
 msgstr "Avançado"
 
+#: src/renderer/legacy-folder-recovery.tsx
+msgid "After reconnecting your folders, open Computers in the Portal and remove the old computer."
+msgstr "Depois de reconectar suas pastas, abra a página Computadores no Portal e remova o computador antigo."
+
 #: src/renderer/device-requests.tsx
 msgid "Allow"
 msgstr "Permitir"
@@ -742,6 +746,7 @@ msgstr "Descartar alterações locais"
 msgid "Discard local changes to {0}? They haven't been synced. Copy the file first if you want to keep them."
 msgstr "Descartar as alterações locais de {0}? Elas não foram sincronizadas. Copie o arquivo primeiro se quiser mantê-las."
 
+#: src/renderer/legacy-folder-recovery.tsx
 #: src/renderer/main.tsx
 msgid "Dismiss"
 msgstr "Dispensar"
@@ -1426,6 +1431,18 @@ msgctxt "Connect interface"
 msgid "Recent activity"
 msgstr "Atividade recente"
 
+#: src/renderer/legacy-folder-recovery.tsx
+msgid "Reconnect"
+msgstr "Reconectar"
+
+#: src/main/main.ts
+msgid "Reconnect {folder} as a local collection? This removes its old collection ID from mdbase.yaml. Your notes and attachments stay where they are."
+msgstr "Reconectar {folder} como uma coleção local? Isso remove o ID antigo da coleção de mdbase.yaml. Suas notas e anexos permanecem onde estão."
+
+#: src/renderer/legacy-folder-recovery.tsx
+msgid "Reconnect local folders"
+msgstr "Reconectar pastas locais"
+
 #: src/renderer/main.tsx
 msgid "Releases are checked against signed provenance before installation."
 msgstr "A procedência assinada das versões é verificada antes da instalação."
@@ -1865,6 +1882,10 @@ msgstr "Este computador iniciou uma sessão"
 #: src/renderer/daemon-view.mts
 msgid "This computer signed out"
 msgstr "Este computador encerrou a sessão"
+
+#: src/renderer/legacy-folder-recovery.tsx
+msgid "This computer used an older version of Connect. Sign in again to reconnect your local folders."
+msgstr "Este computador usava uma versão anterior do Connect. Entre novamente para reconectar suas pastas locais."
 
 #: src/renderer/main.tsx
 msgid "This computer's account, app approval and background behavior."
