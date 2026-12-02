@@ -754,3 +754,18 @@ it("keeps typing that followed a Source blur while the first save is in flight",
   fireEvent.click(screen.getByRole("button", { name: "Save source" }));
   await waitFor(async () => expect((await gateway.read("one.md")).body).toContain("first second"));
 });
+
+it("keeps the only copy of an over-budget paste when signing out", async () => {
+  const f = await readyFixture({}, r => r.seed({ path: "one.md", body: "Original" }));
+  const view = render(<SdkEditorRoot sdk={f.mdbase} />);
+  const body = await screen.findByDisplayValue("Original");
+  const pasted = "z".repeat(4 * 1024 * 1024 + 1024);
+  fireEvent.change(body, { target: { value: pasted } });
+  await screen.findByText("This note is too large or too many notes are open.");
+  expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(false);
+  fireEvent.click(view.container.querySelector<HTMLButtonElement>(".collection-rail .mdbase-collections-trigger")!);
+  fireEvent.click(await screen.findByRole("button", { name: "Sign out" }));
+  await act(async () => {});
+  expect(f.calls("signOut")).toHaveLength(0);
+  expect((body as HTMLTextAreaElement).value === pasted).toBe(true);
+});

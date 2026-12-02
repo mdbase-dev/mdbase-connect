@@ -1386,7 +1386,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
    * could not be saved are confirmed, and switching drains saves and mutations first. Adding a collection
    * resolves inside the click so its Connect window keeps the gesture. */
   function beforeCollectionLeave(intent: LeaveIntent): boolean | Promise<boolean> {
-    const drain = intent === "switch" || intent === "choose_another";
+    const drain = intent === "switch" || intent === "choose_another" || intent === "sign_out";
     // Leaving writes a new note like any other way out of it; a create on its way is drained with the other writes.
     for (const note of newNoteState.current.notes) void writeNewNote(note.id);
     if (!drain && [...newNoteWrites.current.values()].some(write => write.status !== "failed")) {
