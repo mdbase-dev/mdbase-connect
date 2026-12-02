@@ -457,7 +457,7 @@ export class NativeEditorGateway implements CollectionGateway {
     return result.records[0]?.path;
   }
 
-  read(path: string): Promise<NoteDocument> { return this.records.read(path); }
+  read(path: string, id?: string): Promise<NoteDocument> { return this.records.read(path, id); }
 
   async listFiles({ signal, onProgress }: FileListRequest = {}): Promise<CollectionFile[]> {
     const current = this.signal(signal);

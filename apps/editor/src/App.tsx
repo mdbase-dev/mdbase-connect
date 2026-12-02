@@ -94,6 +94,7 @@ import type {
   CollectionSessionSnapshot,
   ConnectionSummary,
   ImportedNoteDraft,
+  NoteLocation,
   NoteDocument
 } from "./model";
 import {
@@ -334,7 +335,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   const [mentionsOpen, setMentionsOpen] = useState(false);
   const [editingPath, setEditingPath] = useState(false);
   const [pathDraft, setPathDraft] = useState("");
-  const [movePaths, setMovePaths] = useState<string[]>();
+  const [moveNotes, setMoveNotes] = useState<NoteLocation[]>();
   const [outlineOpen, setOutlineOpen] = useState(false);
   const [renamePlan, setRenamePlan] = useState<RenamePlan>();
   const palette = useRef<WorkspacePaletteHandle>(null);
@@ -710,7 +711,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     if (mobileLayout) {
       closeSidePanels();
     }
-    setMovePaths(undefined);
+    setMoveNotes(undefined);
     setOutlineOpen(false);
     endRename();
     if (!options.keepList) setMobilePane("editor");
@@ -1362,7 +1363,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     closeSidePanels();
     setEditingPath(false);
     setPathDraft("");
-    setMovePaths(undefined);
+    setMoveNotes(undefined);
     setSelection(undefined);
     setBulkPropertyKind(undefined);
     resetNoteActions();
@@ -1808,7 +1809,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
         const session = noteSessions.current.byId(move.id);
         if (session?.needsReview) throw new Error(t`Recover the unsaved edits in “${move.from}” before moving this folder.`);
         await session?.flush();
-        const note = session?.document ?? await gateway.read(move.from);
+        const note = session?.document ?? await gateway.read(move.from, move.id);
         if (!mutationScope.current.isCurrent(token)) throw new StaleCollectionOperationError();
         if (note.id !== move.id || note.path !== move.from) throw new Error(t`The folder’s notes changed. Review the folder change again.`);
         const preview = await runNoteOperation(session, "validating", () => gateway.preflightRename(note, move.to, note.revision));
@@ -1840,7 +1841,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
           const session = noteSessions.current.byId(move.id);
           if (session?.needsReview) throw new Error(t`Recover unsaved edits before moving this note.`);
           await session?.flush();
-          const note = session?.document ?? await gateway.read(move.from);
+          const note = session?.document ?? await gateway.read(move.from, move.id);
           if (note.id !== move.id || note.path !== move.from) throw new Error(t`This note already moved elsewhere.`);
           const renamed = await runNoteOperation(session, "renaming", () => gateway.rename(note, move.to, note.revision, true, {
             onProgress: (progress) => {
@@ -1901,15 +1902,19 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     return { label: t`Discard note`, icon: <Trash2 aria-hidden="true" />, onSelect: () => discardNewNote(id), disabled, tone: "danger", separatorBefore: true };
   }
 
-  function noteActions(path: string, renameLabel?: string): ActionMenuItem[] {
+  function selectedLocations(paths: string[]): NoteLocation[] {
+    return paths.map(path => ({ path, id: visibleNoteIds.get(path) }));
+  }
+
+  function noteActions(path: string, renameLabel?: string, id = visibleNoteIds.get(path)): ActionMenuItem[] {
     return [
-      menuCommand("rename", <Pencil aria-hidden="true" />, () => void renameNote(path), mutationsFrozen || !canRenameNotes, renameLabel),
-      menuCommand("move", <Folder aria-hidden="true" />, () => setMovePaths([path]), mutationsFrozen || !canRenameNotes),
-      menuCommand("duplicate", <Copy aria-hidden="true" />, () => void duplicateNote(path), mutationsFrozen || !canCreateNotes),
+      menuCommand("rename", <Pencil aria-hidden="true" />, () => void renameNote(path, id), mutationsFrozen || !canRenameNotes, renameLabel),
+      menuCommand("move", <Folder aria-hidden="true" />, () => setMoveNotes([{ path, id }]), mutationsFrozen || !canRenameNotes),
+      menuCommand("duplicate", <Copy aria-hidden="true" />, () => void duplicateNote(path, id), mutationsFrozen || !canCreateNotes),
       menuCommand("copy-link", <Link2 aria-hidden="true" />, () => copyFacet(`[[${path.replace(/\.md$/i, "")}]]`, t`note link`)),
       menuCommand("copy-path", <Copy aria-hidden="true" />, () => copyFacet(path, t`note path`)),
       menuCommand(pinnedPaths.includes(path) ? "unpin" : "pin", <Pin aria-hidden="true" />, () => togglePin(path)),
-      { ...menuCommand("delete", <Trash2 aria-hidden="true" />, () => void requestDelete(path), mutationsFrozen || !canDeleteNotes || bulkBusy), tone: "danger" }
+      { ...menuCommand("delete", <Trash2 aria-hidden="true" />, () => void requestDelete(path, id), mutationsFrozen || !canDeleteNotes || bulkBusy), tone: "danger" }
     ];
   }
   function openBulkProperty(kind: BulkPropertyChange["kind"]) {
@@ -1921,7 +1926,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   function bulkActions(paths: string[]): ActionMenuItem[] {
     const disabled = mutationsFrozen || bulkBusy || recoveryBusy;
     return [
-      menuCommand("move-selected", <Folder aria-hidden="true" />, () => setMovePaths(paths), disabled || !canRenameNotes),
+      menuCommand("move-selected", <Folder aria-hidden="true" />, () => setMoveNotes(selectedLocations(paths)), disabled || !canRenameNotes),
       menuCommand("add-tag", <Tag aria-hidden="true" />, () => openBulkProperty("add-tag"), disabled || !canEditNotes),
       menuCommand("remove-tag", <Tag aria-hidden="true" />, () => openBulkProperty("remove-tag"), disabled || !canEditNotes),
       menuCommand("set-property", <Pencil aria-hidden="true" />, () => openBulkProperty("property"), disabled || !canEditNotes || !selectionFields.some((field) => field.shared)),
@@ -2355,7 +2360,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
       "switch-collection": collectionSwitcher ? openCollectionSwitcher : undefined,
       ...tabCommands(),
       ...(multipleSelected && !mutationsFrozen && !bulkBusy && !recoveryBusy ? {
-        "move-selected": canRenameNotes ? () => setMovePaths(listSelection.paths) : undefined,
+        "move-selected": canRenameNotes ? () => setMoveNotes(selectedLocations(listSelection.paths)) : undefined,
         "delete-selected": canDeleteNotes ? () => void deleteSelectedNotes(listSelection.paths) : undefined,
         "add-tag": canEditNotes ? () => openBulkProperty("add-tag") : undefined,
         "remove-tag": canEditNotes ? () => openBulkProperty("remove-tag") : undefined,
@@ -2363,12 +2368,12 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
       } : {}),
       ...(multipleSelected ? { "clear-selection": () => { setSelection({ ...listSelection, paths: [] }); setBulkPropertyKind(undefined); } } : {}),
       ...(document && draft && surface === "notes" && !openNew && !selectedCollectionFile ? {
-        rename: canRenameNotes && !mutationsFrozen ? () => void renameNote(document.path) : undefined,
+        rename: canRenameNotes && !mutationsFrozen ? () => void renameNote(document.path, document.id) : undefined,
         "open-in-new-tab": mobileLayout ? undefined : () => openInNewTab(document.path),
         "open-beside": mobileLayout ? undefined : () => openNoteBeside(document.path),
-        move: canRenameNotes && !mutationsFrozen && !multipleSelected ? () => setMovePaths([document.path]) : undefined,
-        duplicate: canCreateNotes && !mutationsFrozen ? () => void duplicateNote(document.path) : undefined,
-        delete: canDeleteNotes && !mutationsFrozen && !bulkBusy && !multipleSelected ? () => void requestDelete(document.path) : undefined,
+        move: canRenameNotes && !mutationsFrozen && !multipleSelected ? () => setMoveNotes([document]) : undefined,
+        duplicate: canCreateNotes && !mutationsFrozen ? () => void duplicateNote(document.path, document.id) : undefined,
+        delete: canDeleteNotes && !mutationsFrozen && !bulkBusy && !multipleSelected ? () => void requestDelete(document.path, document.id) : undefined,
         "copy-link": () => copyFacet(`[[${document.path.replace(/\.md$/i, "")}]]`, t`note link`),
         "copy-path": () => copyFacet(document.path, t`note path`),
         "attach-file": !attachFileAction.disabled ? attachFileAction.onSelect : undefined,
@@ -2568,7 +2573,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
                 ...(noteHistory ? [menuCommand("version-history", <ClockCounterClockwise aria-hidden="true" />, () => showInspector("history"))] : []),
                 menuCommand("quick-open", <Search aria-hidden="true" />, () => { palette.current?.show("notes"); })
               ] : []),
-              ...noteActions(shown.path, mobileLayout ? t`Rename path` : undefined).map((item, actionIndex) => mobileLayout && actionIndex === 0 ? { ...item, separatorBefore: true } : item),
+              ...noteActions(shown.path, mobileLayout ? t`Rename path` : undefined, session?.snapshot.record.id).map((item, actionIndex) => mobileLayout && actionIndex === 0 ? { ...item, separatorBefore: true } : item),
               { ...menuCommand("outline", <ListBullets aria-hidden="true" />, () => setOutlineOpen(true)), separatorBefore: true },
               menuCommand("backlinks", <Link2 aria-hidden="true" />, () => { window.document.getElementById(ids.backlinks)?.focus(); }),
               menuCommand("focus", <ListBullets aria-hidden="true" />, toggleFocus, false, focusMode ? t`Exit focus mode` : undefined),
@@ -2697,7 +2702,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
       onCreateNoteInFolder={canCreateNotes && !mutationsFrozen ? openNewNoteInFolder : undefined}
       onPlanFolderChange={canRenameNotes && !mutationsFrozen ? planFolderChange : undefined}
       onChangeFolder={canRenameNotes && !mutationsFrozen ? changeFolder : undefined}
-      onMoveNotes={canRenameNotes && !mutationsFrozen ? (paths, folder) => void onMoveNotes(paths, folder) : undefined}
+      onMoveNotes={canRenameNotes && !mutationsFrozen ? (paths, folder) => void onMoveNotes(selectedLocations(paths), folder) : undefined}
       onCopyFacet={copyFacet}
       onTypes={() => selectSurface("types")}
       onSettings={() => selectSurface("settings")}
@@ -2849,7 +2854,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
           onOpenRecord={navigateToNote} onOpenSettings={() => selectSurface("settings")} onClose={() => setInspector(undefined)} />
         : inspector === "history" && noteHistory ? <NoteHistoryPanel key={document.path} history={noteHistory} gateway={gateway}
           path={document.path} title={draft?.title || t`Untitled`} current={document.document ?? composeRecordSource(document.frontmatter, document.body ?? "")}
-          onRestore={noteReadOnly ? undefined : (source) => restoreVersion(document.path, source)}
+          onRestore={noteReadOnly ? undefined : (source) => restoreVersion(document, source)}
           onAuthorize={() => void connectCollection()} onClose={() => setInspector(undefined)} />
         : <noteProperties.Component
           key={document.id ?? document.path}
@@ -2990,7 +2995,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     {quickCreate && <QuickCreateRecord key={quickCreate.note.id} note={quickCreate.note} types={typeDescriptors}
       linking={{ ...linking, targets: focusedLinkTargets }} anchor={quickCreate.creation.anchor}
       onCreate={submitQuickCreate} onClose={closeQuickCreate} />}
-    {movePaths && <MoveNoteDialog paths={movePaths} folders={[...new Set([...allNotes.map((note) => note.path), ...fileInventory.files.map((file) => file.path)].flatMap((path) => { const parts = path.split("/"); return parts.slice(0, -1).map((_, index) => parts.slice(0, index + 1).join("/")); }))].sort()} onMove={onMoveNotes} onClose={() => setMovePaths(undefined)} />}
+    {moveNotes && <MoveNoteDialog notes={moveNotes} folders={[...new Set([...allNotes.map((note) => note.path), ...fileInventory.files.map((file) => file.path)].flatMap((path) => { const parts = path.split("/"); return parts.slice(0, -1).map((_, index) => parts.slice(0, index + 1).join("/")); }))].sort()} onMove={onMoveNotes} onClose={() => setMoveNotes(undefined)} />}
     {confirmationDialog}
     {openFileAsset && <Suspense fallback={null}><FileViewer asset={openFileAsset} onClose={() => setOpenFileAsset(undefined)} /></Suspense>}
     <CollectionFileUploadInput controller={attachments} folder={uploadFolder} />

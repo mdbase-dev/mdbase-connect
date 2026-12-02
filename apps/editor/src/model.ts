@@ -267,7 +267,7 @@ export interface CollectionGateway {
    * order, by the collection's own rules (Core resolution; `from` may be unsaved). */
   resolveLinks(from: string, links: readonly string[], options?: { signal?: AbortSignal }): Promise<LinkTarget[]>;
   mostRecentNote(): Promise<string | undefined>;
-  read(path: string): Promise<NoteDocument>;
+  read(path: string, id?: string): Promise<NoteDocument>;
   listFiles(options?: FileListRequest): Promise<CollectionFile[]>;
   readFile(file: CollectionFile, options?: FileReadRequest): Promise<Blob>;
   /** Write provisional chunks in order. Commit the destination only after this resolves. */

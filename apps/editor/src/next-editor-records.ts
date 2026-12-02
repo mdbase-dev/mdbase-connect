@@ -33,9 +33,9 @@ export class NextEditorRecords {
    * connection fences every later await, including receipt readback. */
   constructor(private readonly client: MdbaseClient, private readonly isCurrent: () => boolean = () => true) {}
 
-  async read(path: string, signal?: AbortSignal): Promise<NoteDocument> {
+  async read(path: string, id?: string, signal?: AbortSignal): Promise<NoteDocument> {
     const current = this.signal(signal);
-    const record = await this.client.get({ path }, { include: noteInclude, signal: current });
+    const record = await this.client.get(id ?? { path }, { include: noteInclude, signal: current });
     this.check(current);
     completeSource(record);
     return noteDocument(record);
