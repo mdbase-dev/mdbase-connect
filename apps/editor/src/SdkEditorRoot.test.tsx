@@ -1,3 +1,4 @@
+import { noteWriter } from "./workspace-chunks";
 import { NoteSession } from "./note-session";
 import type { EditorCollectionSwitcher } from "./editor-collections";
 import { NativeEditorGateway } from "./native-gateway";
@@ -639,4 +640,32 @@ it("keeps an over-budget paste visible and warns before unloading until a shorte
   fireEvent.change(body, { target: { value: "Shorter text" } });
   await waitFor(() => expect(f.replica.allRecords[0].body).toBe("Shorter text"));
   await waitFor(() => expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(true));
+});
+
+async function opened() {
+  await noteWriter.preload();
+  const f = await readyFixture({}, r => r.seed({ path: "one.md", body: "Original", frontmatter: { topic: "Old" } }));
+  const gateway = new NativeEditorGateway(f.mdbase, f.connection);
+  onTestFinished(() => gateway.dispose());
+  const view = render(<App gateway={gateway} />);
+  const body = await screen.findByDisplayValue("Original");
+  return { ...f, gateway, view, body, id: f.replica.allRecords[0].id };
+}
+
+it("offers the original ID's stored draft after Delete and Undo", async () => {
+  const { replica, connection, mdbase, id, gateway } = await opened();
+  // Another window checkpoints after the deleting window has opened its clean lease.
+  const peerClient = await replica.client();
+  const peer = new NativeEditorGateway(mdbase, { ...connection, records: peerClient });
+  onTestFinished(async () => { peer.dispose(); await peerClient.close(); });
+  const lease = await peer.openNote("one.md");
+  lease.session.setBody("Text in the other window");
+  await lease.session.keepDraft();
+  lease.release();
+  fireEvent.click(screen.getByRole("button", { name: "More note actions" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: /Delete/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+  const review = await screen.findByRole("status", { name: "Unsaved draft found" });
+  expect(review).toHaveTextContent("Text in the other window");
+  expect(await gateway.read("one.md")).toMatchObject({ id, body: "Original" });
 });
