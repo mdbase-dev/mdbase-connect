@@ -16,10 +16,12 @@ import {
   type wire
 } from "@mdbase-dev/sdk";
 import type { CollectionDescription, DataContractSelector, JsonObject, MdbaseDiagnostic, MdbaseFileSource, PendingMutationSummary, TypePackAssessment, TypePackProvision } from "./connect-types";
-import type { MdbaseRecordChange } from "./record-session";
+import type { MdbaseRecordChange } from "./connect-types";
 import { NativeNoteObservation } from "./native-note-observation";
 import { downloadNativeFile, streamNativeFile, type NativeFileSelection } from "./native-file-download";
 import { fileAssetKey } from "./file-reference-resolution";
+import { connectServerUrl } from "./connect-endpoint";
+import { legacyNoteDraft, purgePrivateDrafts } from "./legacy-note-draft";
 import { NextEditorRecords } from "./next-editor-records";
 import { bodySearchWhere, tagSearchWhere } from "./body-search";
 import type {
@@ -49,6 +51,9 @@ import type {
 } from "./model";
 import type { EditorSyncState } from "./app-state-types";
 import { EDITOR_APP_ID } from "./note-history";
+
+// The SDK reserves one quarter for reads, leaving 3 s to await the receipt.
+const NOTE_SESSION_TIMEOUT_MS = 4000;
 
 type CollectionOperation = CollectionDescription["operations"][number];
 
@@ -101,7 +106,7 @@ export class NativeEditorGateway implements CollectionGateway {
   private disposed = false;
   private membershipDowngrade = false;
   private readonly stops: Array<() => void> = [];
-  private readonly fileLifetime = new AbortController();
+  private readonly scopeLifetime = new AbortController();
   private readonly plans = new Map<string, TypePackPlan>();
 
   /** `declaration` is the bundled app declaration; with it the summary reports
@@ -119,7 +124,7 @@ export class NativeEditorGateway implements CollectionGateway {
         this.check();
         if (this.role() === "viewer" || !fileGrant(this.client.hello)?.actions.includes("add")) return "declined";
         const result = await request({ files: ["add"] }, {
-          reason: t`Editor adds the files you choose to this collection.`, signal: this.fileLifetime.signal
+          reason: t`Editor adds the files you choose to this collection.`, signal: this.scopeLifetime.signal
         });
         this.check();
         if (result.status === "granted") return result.actions.includes("add") ? "granted" : "declined";
@@ -129,6 +134,7 @@ export class NativeEditorGateway implements CollectionGateway {
       };
     }
     if (connection.id !== this.client.collection) throw new Error(t`The editor requires its original SDK collection client.`);
+    if (this.summary().private) purgePrivateDrafts(connectServerUrl(), connection.id);
     this.records = new NextEditorRecords(this.client, () => this.current());
     let membership = this.membershipRole();
     this.membershipDowngrade = membership === "viewer";
@@ -171,7 +177,7 @@ export class NativeEditorGateway implements CollectionGateway {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    this.fileLifetime.abort("The editor collection scope was retired");
+    this.scopeLifetime.abort("The editor collection scope was retired");
     for (const stop of this.stops) stop();
     this.records.dispose();
     const snapshot = this.sessionSnapshot();
@@ -482,43 +488,7 @@ export class NativeEditorGateway implements CollectionGateway {
   }
 
   async readFile(file: CollectionFile, { signal, onProgress }: FileReadRequest = {}): Promise<Blob> {
-    const bytes = await this.withFileSelection(file, this.signal(signal), onProgress, downloadNativeFile);
-    return new Blob([bytes as BlobPart]);
-  }
-
-  /** Files beyond the preview limit can take minutes, so the download has no
-   * overall deadline. It fails only when the source sends nothing for 45 s;
-   * time spent in `write` does not count. */
-  async downloadFile(file: CollectionFile, write: (chunk: Uint8Array) => Promise<void>, { signal, onProgress }: FileReadRequest): Promise<void> {
-    this.check();
-    signal?.throwIfAborted();
-    const stalled = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const resetDeadline = () => {
-      clearTimeout(timer);
-      timer = setTimeout(() => stalled.abort(), DOWNLOAD_STALL_MS);
-    };
-    resetDeadline();
-    try {
-      await this.withFileSelection(file, signal ? AbortSignal.any([signal, stalled.signal]) : stalled.signal, onProgress,
-        (...args) => streamNativeFile(...args, async chunk => {
-          clearTimeout(timer);
-          await write(chunk);
-          resetDeadline();
-        }));
-    } catch (error) {
-      if (stalled.signal.aborted && !signal?.aborted)
-        throw new EditorGatewayError({ code: "unavailable", recovery: "none", message: t`The download stopped receiving data. Try again.` });
-      throw error;
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-
-  private async withFileSelection<T>(file: CollectionFile, signal: AbortSignal, onProgress: FileReadRequest["onProgress"],
-    read: (...args: Parameters<typeof downloadNativeFile>) => Promise<T>
-  ): Promise<T> {
-    const current = AbortSignal.any([signal, this.fileLifetime.signal]);
+    const current = AbortSignal.any([this.signal(signal), this.scopeLifetime.signal]);
     if (file.confirmedSeq === undefined)
       throw new Error(t`This file has no native confirmation metadata. Reload its preview.`);
     const key = fileAssetKey(file);
@@ -620,6 +590,24 @@ export class NativeEditorGateway implements CollectionGateway {
       clearTimeout(timer!);
       current.removeEventListener("abort", onAbort);
     }
+  }
+
+  async openNote(path: string) {
+    this.check();
+    const server = connectServerUrl();
+    const isPrivate = this.summary().private;
+    const legacy = isPrivate ? undefined : legacyNoteDraft(server, this.connection.id, path);
+    const importDraft = legacy?.draft && !legacy.matches(await this.read(path)) ? legacy.draft : undefined;
+    const lease = await this.client.records.open({ path }, {
+      autosave: { idleMs: 650 }, requireLive: true, timeoutMs: NOTE_SESSION_TIMEOUT_MS,
+      signal: this.scopeLifetime.signal,
+      ...(isPrivate ? {} : { checkpoint: { scope: `mdbase-editor:${server}`, importDraft } })
+    });
+    try {
+      this.check();
+      legacy?.finish(lease.session.getSnapshot(), !!importDraft);
+      return lease;
+    } catch (error) { lease.release(); throw error; }
   }
 
   async create(input: CreateNoteInput): Promise<NoteDocument> { await this.checkWritable(); return this.records.create(input); }

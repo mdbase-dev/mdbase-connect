@@ -2,8 +2,8 @@ import { EditorGatewayError } from "./gateway";
 import { t } from "@lingui/core/macro";
 import { isMdbaseError, MdbaseError, revisionOf, type MdbaseClient, type PlainValue, type RecordView, type Write, type wire } from "@mdbase-dev/sdk";
 import type { JsonObject } from "./connect-types";
-import type { MdbaseRecordChange } from "./record-session";
-import type { CreateNoteInput, DeletedNote, DocumentReplacement, NoteDocument } from "./model";
+import type { MdbaseRecordChange } from "./connect-types";
+import type { CreateNoteInput, DeletedNote, NoteDocument } from "./model";
 import { createdBody } from "./note";
 
 export interface NextEditorPendingMutation {
@@ -271,11 +271,7 @@ export class NextEditorRecords {
       this.seenBytes -= this.seen.get(oldest)!.bytes;
       this.seen.delete(oldest);
     }
-    return { ...(pendingReceipt || record.state.state === "pending" ? { pendingSync: true as const } : {}),
-      path: record.path, revision: record.revision, types: [...record.types],
-      frontmatter: record.frontmatter, effectiveFrontmatter: record.effective ?? record.frontmatter,
-      body: record.body, document: record.document,
-      file: { path: record.path, ...(record.mtime === undefined ? {} : { mtime: new Date(record.mtime).toISOString() }) } };
+    return noteDocument(record, pendingReceipt);
   }
 
   private check(signal: AbortSignal): void {
@@ -291,6 +287,14 @@ export class NextEditorRecords {
     extra?.throwIfAborted();
     return AbortSignal.any([this.lifetime.signal, ...(extra ? [extra] : []), AbortSignal.timeout(45_000)]);
   }
+}
+
+export function noteDocument(record: RecordView, pendingReceipt = false): NoteDocument {
+  return { ...(pendingReceipt || record.state.state === "pending" ? { pendingSync: true as const } : {}),
+      path: record.path, revision: record.revision, types: [...record.types],
+      frontmatter: record.frontmatter, effectiveFrontmatter: record.effective ?? record.frontmatter,
+      body: record.body, document: record.document,
+      file: { path: record.path, ...(record.mtime === undefined ? {} : { mtime: new Date(record.mtime).toISOString() }) } };
 }
 
 const noteInclude = { body: true, effective: true, document: true };

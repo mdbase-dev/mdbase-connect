@@ -1,3 +1,4 @@
+import "fake-indexeddb/auto";
 import "@testing-library/jest-dom/vitest";
 // Non-React presentation helpers also use the real, synchronously loaded English catalogue.
 import "./i18n/runtime";
