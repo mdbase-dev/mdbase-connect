@@ -57,7 +57,7 @@ function Workspace({ store, files }: { store: FileAssetStore; files: readonly Co
   const workspace = useFileWorkspace(store, files, "");
   return <>
     {files.map(file => <button key={file.fileId} onClick={() => workspace.setSelectedFile(file)}>Select {file.path}</button>)}
-    {workspace.selectedFile && workspace.selectedAsset && <FileWorkspace
+    {workspace.selectedFile && workspace.selectedAsset && <FileWorkspace gateway={{ downloadFile: async () => {} }}
       file={workspace.selectedFile} asset={workspace.selectedAsset}
       onBack={() => workspace.setSelectedFile(undefined)}
       onRetry={() => void store.retry(workspace.selectedFile!)}

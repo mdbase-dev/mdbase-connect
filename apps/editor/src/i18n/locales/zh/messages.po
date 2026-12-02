@@ -1354,6 +1354,10 @@ msgstr "取消"
 msgid "Cancel conversion"
 msgstr "取消转换"
 
+#: src/LargeFileDownload.tsx
+msgid "Cancel download"
+msgstr "取消下载"
+
 #: src/TypeBrowser.tsx
 msgid "Catalog"
 msgstr "资源目录"
@@ -2403,6 +2407,14 @@ msgstr "文档"
 #: src/writing-toolbar.tsx
 msgid "Done"
 msgstr "完成"
+
+#: src/LargeFileDownload.tsx
+msgid "Download"
+msgstr "下载"
+
+#: src/LargeFileDownload.tsx
+msgid "Downloading…"
+msgstr "正在下载…"
 
 #: src/WorkspaceChrome.tsx
 msgid "Drag to resize · Double-click to reset"
@@ -5840,6 +5852,10 @@ msgstr "检查期间定义已更改。"
 msgid "The destination folder “{to}” already exists. Choose another name or move its notes individually; folders are not merged automatically."
 msgstr "目标文件夹“{to}”已存在。请选择其他名称，或逐一移动其中的笔记；文件夹不会自动合并。"
 
+#: src/native-gateway.ts
+msgid "The download stopped receiving data. Try again."
+msgstr "下载已停止接收数据。请重试。"
+
 #: src/YourPersonPanel.tsx
 msgid "The Editor can link a person record only to an identity you let it read. Approve the Editor again for this collection and allow “See your account identity and display name”."
 msgstr "Editor 只能将人员记录关联到你允许它读取的身份。请重新批准 Editor 访问此集合，并允许“查看你的账户身份和显示名称”。"
@@ -6287,6 +6303,10 @@ msgstr "此文件超出了下载大小限制。"
 #: src/native-gateway.ts
 msgid "This file has no native confirmation metadata. Reload its preview."
 msgstr "此文件没有原生确认元数据。请重新加载预览。"
+
+#: src/LargeFileDownload.tsx
+msgid "This file is too large to download in this browser. Use Chrome, Edge or another Chromium browser, or mdbase Desktop."
+msgstr "此文件太大，无法在此浏览器中下载。请使用 Chrome、Edge 或其他基于 Chromium 的浏览器，或使用 mdbase Desktop。"
 
 #: src/native-file-download.ts
 #: src/native-gateway.ts

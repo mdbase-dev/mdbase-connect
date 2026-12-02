@@ -1354,6 +1354,10 @@ msgstr "Abbrechen"
 msgid "Cancel conversion"
 msgstr "Umwandlung abbrechen"
 
+#: src/LargeFileDownload.tsx
+msgid "Cancel download"
+msgstr "Download abbrechen"
+
 #: src/TypeBrowser.tsx
 msgid "Catalog"
 msgstr "Katalog"
@@ -2403,6 +2407,14 @@ msgstr "Dokumentation"
 #: src/writing-toolbar.tsx
 msgid "Done"
 msgstr "Fertig"
+
+#: src/LargeFileDownload.tsx
+msgid "Download"
+msgstr "Herunterladen"
+
+#: src/LargeFileDownload.tsx
+msgid "Downloading…"
+msgstr "Wird heruntergeladen…"
 
 #: src/WorkspaceChrome.tsx
 msgid "Drag to resize · Double-click to reset"
@@ -5840,6 +5852,10 @@ msgstr "Die Definitionen wurden während der Prüfung geändert."
 msgid "The destination folder “{to}” already exists. Choose another name or move its notes individually; folders are not merged automatically."
 msgstr "Der Zielordner „{to}“ existiert bereits. Wählen Sie einen anderen Namen oder verschieben Sie seine Notizen einzeln; Ordner werden nicht automatisch zusammengeführt."
 
+#: src/native-gateway.ts
+msgid "The download stopped receiving data. Try again."
+msgstr "Der Download empfängt keine Daten mehr. Versuchen Sie es erneut."
+
 #: src/YourPersonPanel.tsx
 msgid "The Editor can link a person record only to an identity you let it read. Approve the Editor again for this collection and allow “See your account identity and display name”."
 msgstr "Der Editor kann einen Personendatensatz nur mit einer Identität verknüpfen, die Sie ihn lesen lassen. Genehmigen Sie den Editor erneut für diese Sammlung und erlauben Sie „Kontoidentität und Anzeigename einsehen“."
@@ -6287,6 +6303,10 @@ msgstr "Diese Datei überschreitet die Downloadgrenze."
 #: src/native-gateway.ts
 msgid "This file has no native confirmation metadata. Reload its preview."
 msgstr "Für diese Datei fehlen native Bestätigungsmetadaten. Laden Sie ihre Vorschau neu."
+
+#: src/LargeFileDownload.tsx
+msgid "This file is too large to download in this browser. Use Chrome, Edge or another Chromium browser, or mdbase Desktop."
+msgstr "Diese Datei ist zu groß, um sie in diesem Browser herunterzuladen. Verwenden Sie Chrome, Edge oder einen anderen Chromium-Browser oder mdbase Desktop."
 
 #: src/native-file-download.ts
 #: src/native-gateway.ts

@@ -18,7 +18,7 @@ function file(source: string, contentProfile: CollectionFile["contentProfile"] =
 function Preview({ store, selected, modal = false }: { store: FileAssetStore; selected: CollectionFile; modal?: boolean }) {
   const asset = useFileAsset(store, selected)!;
   return modal ? <FileViewer asset={asset.status === "ready" ? asset : undefined} onClose={() => {}} />
-    : <FileWorkspace file={selected} asset={asset} onBack={() => {}} onRetry={() => void store.retry(selected)} />;
+    : <FileWorkspace gateway={{ downloadFile: async () => {} }} file={selected} asset={asset} onBack={() => {}} onRetry={() => void store.retry(selected)} />;
 }
 
 beforeEach(() => {

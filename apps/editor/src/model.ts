@@ -266,6 +266,8 @@ export interface CollectionGateway {
   read(path: string): Promise<NoteDocument>;
   listFiles(options?: FileListRequest): Promise<CollectionFile[]>;
   readFile(file: CollectionFile, options?: FileReadRequest): Promise<Blob>;
+  /** Write provisional chunks in order. Commit the destination only after this resolves. */
+  downloadFile(file: CollectionFile, write: (chunk: Uint8Array) => Promise<void>, options: FileReadRequest): Promise<void>;
   /** Installation collections can ask Connect for optional attachment access. */
   readonly requestAttachmentAccess?: () => Promise<"granted" | "declined" | "cancelled">;
   uploadFile(path: string, source: MdbaseFileSource, options?: FileUploadRequest): Promise<CollectionFile>;
