@@ -27,7 +27,8 @@ The route entry point lazy-loads `App`. Connect links open the canonical server
 origin with `?collection=<id>`; the portal remembers valid collection context
 without selecting an arbitrary collection. **Open editor** returns to the
 Editor with collection context, where the SDK reuses an existing authorization
-or begins the standard approval transaction.
+or begins the standard approval transaction. Editor supplies its package version
+in the SDK application declaration for local request diagnostics.
 
 Views may depend on model types and pure domain helpers. They do not own remote
 request generations, snapshot tokens, mutation queues, or authoritative note

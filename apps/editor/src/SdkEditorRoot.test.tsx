@@ -3,11 +3,17 @@ import { App } from "./App";
 // @vitest-environment-options {"url": "https://editor.mdbase.dev/"}
 import { act, fireEvent, render, screen, waitFor, within } from "./test/locale";
 import { StrictMode, useEffect, type ReactNode } from "react";
-import { isMdbaseError, type Mdbase } from "@mdbase-dev/sdk";
+import { version } from "../package.json";
+import { createMdbase, isMdbaseError, type Mdbase } from "@mdbase-dev/sdk";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createEditorMdbase, SdkEditorRoot, type EditorNativeScope } from "./SdkEditorRoot";
 import { AppErrorBoundary } from "./AppErrorBoundary";
 import { closeNativeFixtures, readyFixture, testApp } from "./test/native-fixture";
+
+vi.mock("@mdbase-dev/sdk", async (original) => {
+  const sdk = await original<typeof import("@mdbase-dev/sdk")>();
+  return { ...sdk, createMdbase: vi.fn(sdk.createMdbase) };
+});
 
 vi.mock("./CodeEditor", () => ({
   CodeEditor: ({ header, value, onChange, label, readOnly, footer }: { header?: ReactNode; value: string; onChange?: (value: string) => void; label: string; readOnly?: boolean; footer?: ReactNode }) =>
@@ -295,6 +301,7 @@ describe("createEditorMdbase", () => {
     vi.stubGlobal("Worker", worker);
     vi.stubGlobal("MessageChannel", channel);
     const sdk = createEditorMdbase({ origin: location.origin, environment: "lab" });
+    expect(vi.mocked(createMdbase).mock.lastCall?.[0].version).toBe(version);
     expect(sdk.connection("any")).toBeNull();
     expect(sdk.getSnapshot()).toMatchObject({ status: "not_started", problem: null, selection: { state: "none" }, readiness: { assessment: null } });
     expect(worker).not.toHaveBeenCalled();
