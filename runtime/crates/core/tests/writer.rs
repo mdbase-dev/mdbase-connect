@@ -1,6 +1,6 @@
 //! Writer format fidelity (spec 12A): one test per rule, plus the fallbacks.
 
-use mdbn_core::doc::{Document, RecordFormat};
+use mdbn_core::doc::{Document, LineEnding, RecordFormat};
 use mdbn_core::value::{Map, Value};
 use mdbn_core::writer::{Change, WriteError, entry_copy, render_new, write};
 
@@ -158,6 +158,74 @@ fn field_and_body_write_preserves_the_closing_delimiter() {
             .collect::<Map>();
         assert_eq!(after.frontmatter(), &expected);
         assert_eq!(after.body(), body);
+    }
+}
+
+#[test]
+fn body_only_writes_and_creates_round_trip() {
+    for (eol, body, needs_block) in [
+        (LineEnding::Lf, "---\ntitle: body\n---\nafter\n", true),
+        (LineEnding::CrLf, "---\r\nprose\r\n---", true),
+        (LineEnding::CrLf, "\u{feff}body\n", true),
+        (LineEnding::Lf, "---\njust one rule\n", false),
+        (LineEnding::Lf, "", false),
+    ] {
+        let e = eol.as_str();
+        let original = md(&format!("Original{e}"));
+        let expected = if needs_block {
+            format!("---{e}---{e}{body}")
+        } else {
+            body.to_owned()
+        };
+        for source in [
+            write(&original, &[], Some(body)).unwrap(),
+            render_new(&Map::new(), body, RecordFormat::Markdown, eol).unwrap(),
+        ] {
+            assert_eq!(source, expected);
+            let parsed = md(&source);
+            assert_eq!(parsed.body(), body);
+            assert!(parsed.frontmatter().is_empty() && parsed.problem().is_none());
+        }
+    }
+}
+
+#[test]
+fn existing_document_bom_is_preserved_separately_from_body() {
+    let doc = md("\u{feff}orig\r\n");
+    for (body, prefix) in [
+        ("---\na: 1\n---", "\u{feff}---\r\n---\r\n"),
+        ("\u{feff}text", "\u{feff}"),
+    ] {
+        let source = write(&doc, &[], Some(body)).unwrap();
+        assert_eq!(source, format!("{prefix}{body}"));
+        let parsed = md(&source);
+        assert_eq!(parsed.body(), body);
+        assert!(parsed.has_bom() && parsed.frontmatter().is_empty() && parsed.problem().is_none());
+    }
+}
+
+#[test]
+fn fields_and_body_have_one_frontmatter_block() {
+    let body = "---\ntitle: body\n---\nafter\n";
+    let expected = md("---\ntitle: field\n---\n");
+    let change = [set("title", Value::string("field"))];
+    for source in [
+        write(&md("Original"), &change, Some(body)).unwrap(),
+        write(&md("---\ntitle: old\n---"), &change, Some(body)).unwrap(),
+        write(&expected, &[], Some(body)).unwrap(),
+        render_new(
+            expected.frontmatter(),
+            body,
+            RecordFormat::Markdown,
+            LineEnding::Lf,
+        )
+        .unwrap(),
+    ] {
+        assert_eq!(source, format!("{}{body}", expected.source()));
+        let parsed = md(&source);
+        assert_eq!(parsed.body(), body);
+        assert_eq!(parsed.frontmatter(), expected.frontmatter());
+        assert!(parsed.problem().is_none());
     }
 }
 

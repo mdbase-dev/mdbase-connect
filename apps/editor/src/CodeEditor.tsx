@@ -19,7 +19,9 @@ import {
 } from "@codemirror/language";
 import { forEachDiagnostic, lintGutter, setDiagnosticsEffect, linter, lintKeymap, type Diagnostic } from "@codemirror/lint";
 import { closeSearchPanel, highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
-import { registerActiveEditor, unregisterActiveEditor } from "./code-editor-reveal";
+import { markdownAnchorLine } from "./markdown-fragments";
+import { firstBodyMatch } from "./note-search";
+import { registerActiveEditor, unregisterActiveEditor, type NotePassage } from "./code-editor-reveal";
 import { changedSpan } from "./changed-span";
 import { Compartment, EditorSelection, EditorState, Prec, StateEffect, StateField, Transaction, type Extension, type Text } from "@codemirror/state";
 import {
@@ -112,6 +114,8 @@ interface CodeEditorProps {
   /** The passages of the note's open comment threads. */
   commentAnchors?: readonly CommentAnchor[];
   activeComment?: string | null;
+  passage?: NotePassage;
+  onPassageHandled?: (passage: NotePassage) => void;
   /** Bring this thread's passage into view; a new token asks again. */
   commentReveal?: { id: string; token: number };
   onCommentAnchor?: (id: string) => void;
@@ -196,6 +200,8 @@ export function CodeEditor({
   commentAnchors: anchors = EMPTY_ANCHORS,
   activeComment = null,
   commentReveal,
+  passage,
+  onPassageHandled,
   onCommentAnchor,
   commentCard
 }: CodeEditorProps) {
@@ -579,6 +585,26 @@ export function CodeEditor({
     shownComments.current = { anchors, active: activeComment };
     showCommentAnchors(view, anchors, activeComment);
   }, [anchors, activeComment]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || !passage) return;
+    // Mount restores the tab's scroll position on its first frame. Navigate after that.
+    const frame = requestAnimationFrame(() => {
+      const doc = view.state.doc;
+      let range;
+      if ("anchor" in passage) {
+        const line = markdownAnchorLine(doc.toString().split("\n"), passage.anchor);
+        if (line >= 0) range = doc.line(line + 1);
+      } else {
+        range = firstBodyMatch(doc.toString(), passage.query);
+      }
+      if (range) view.dispatch({ selection: EditorSelection.range(range.from, range.to),
+        effects: EditorView.scrollIntoView(range.from, { y: "center" }) });
+      onPassageHandled?.(passage);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [passage, onPassageHandled]);
 
   useEffect(() => {
     const view = viewRef.current;
