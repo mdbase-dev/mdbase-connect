@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { api } from "./api";
-import { Signup } from "./auth-view";
+import { api, ApiError } from "./api";
+import { ResetPassword, Signup } from "./auth-view";
 import { fireEvent, render, screen } from "./test/render";
 
 vi.mock("./api", async original => ({ ...await original<typeof import("./api")>(), api: vi.fn() }));
@@ -27,4 +27,23 @@ it("does not blame a missing link when public signup is paused", async () => {
   render(<Signup invitationToken="" verificationToken="" />);
   expect(await screen.findByRole("heading", { name: "Account creation is paused" })).toHaveFocus();
   expect(screen.getByRole("link", { name: /waitlist/i })).toHaveAttribute("href", "https://mdbase.dev/beta/");
+});
+
+it.each([
+  { code: "invalid_password_reset", terminal: true },
+  { code: "password_policy", terminal: false }
+])("offers the appropriate next step after $code", async ({ code, terminal }) => {
+  vi.mocked(api).mockResolvedValueOnce({ password_login: true, password_recovery: true })
+    .mockRejectedValueOnce(new ApiError(400, "Could not change the password.", code));
+  render(<ResetPassword resetToken="one-time-link" />);
+  const submit = await screen.findByRole("button", { name: "Change password" });
+  fireEvent.submit(submit.closest("form")!);
+  if (terminal) {
+    expect(await screen.findByRole("heading", { name: "This reset link can’t be opened" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Change password" })).toBeNull();
+    expect(screen.getByRole("link", { name: "Reset your password" })).toHaveAttribute("href", "/forgot-password");
+  } else {
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not change the password.");
+    expect(submit).toBeEnabled();
+  }
 });
