@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { api, ApiError } from "./api";
 import { ResetPassword, Signup } from "./auth-view";
-import { fireEvent, render, screen } from "./test/render";
+import { fireEvent, render, screen, waitFor } from "./test/render";
 
 vi.mock("./api", async original => ({ ...await original<typeof import("./api")>(), api: vi.fn() }));
 
@@ -45,5 +45,28 @@ it.each([
   } else {
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not change the password.");
     expect(submit).toBeEnabled();
+  }
+});
+
+it.each([
+  ["/pair/11111111-1111-4111-8111-111111111111", "/pair/11111111-1111-4111-8111-111111111111"],
+  ["/authorize/11111111-1111-4111-8111-111111111111", "/authorize/11111111-1111-4111-8111-111111111111"],
+  ["/", "/getting-started"]
+])("continues invited signup at the intended destination for %s", async (target, expected) => {
+  const origin = location.origin;
+  const page = new URL("/signup?" + new URLSearchParams({ return_to: target }), origin);
+  vi.stubGlobal("location", { origin, search: page.search, href: page.href });
+  try {
+    vi.mocked(api).mockResolvedValueOnce({
+      password_invitation_registration: true,
+      agreements: { terms: { version: "1", url: "/terms" }, privacy: { version: "1", url: "/privacy" } }
+    }).mockResolvedValueOnce({ invitation: { email: "reader@example.test" } })
+      .mockResolvedValueOnce({ onboarding: { starter_collection: "pending" } });
+    render(<Signup invitationToken="invitation" verificationToken="" />);
+    fireEvent.click(await screen.findByRole("checkbox", { name: /I agree/ }));
+    fireEvent.submit(screen.getByRole("button", { name: "Create account" }).closest("form")!);
+    await waitFor(() => expect(new URL(location.href, origin).pathname).toBe(expected));
+  } finally {
+    vi.unstubAllGlobals();
   }
 });

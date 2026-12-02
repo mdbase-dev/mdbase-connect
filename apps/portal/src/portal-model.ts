@@ -229,11 +229,8 @@ export function capturePortalBootstrapSecrets(
   return secrets;
 }
 export function isAuthorizationReturnTarget() {
-  try {
-    return new URL(returnTarget(), location.origin).pathname.startsWith("/authorize/");
-  } catch {
-    return false;
-  }
+  const pathname = validatedReturnTarget(location)?.pathname;
+  return Boolean(pathname?.startsWith("/authorize/") || pathname?.startsWith("/pair/"));
 }
 export function relativeTime(value: string) {
   const seconds = Math.round((new Date(value).getTime() - Date.now()) / 1_000);
