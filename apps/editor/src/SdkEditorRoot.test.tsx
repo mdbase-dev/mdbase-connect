@@ -1751,3 +1751,26 @@ it("asks again when the peer changes the field after the first question was show
   await waitFor(() => expect(f.replica.allRecords[0].frontmatter.get("topic")).toBe("Mine"));
   expect(submit).toHaveBeenCalledTimes(1);
 });
+
+it("leaves a just-checkpointed edit according to the switch intent during an in-flight submit", async () => {
+  const f = await opened();
+  const first = gate();
+  const submit = f.client.submit.bind(f.client);
+  const held = vi.spyOn(f.client, "submit").mockImplementationOnce(async (...args) => {
+    await first.held;
+    return submit(...args);
+  });
+  change(f.body, "First");
+  await waitFor(() => expect(held).toHaveBeenCalled(), { timeout: 2000 });
+  change(f.body, "Second");
+  await act(() => f.session.keepDraft());
+  expect(f.session.getSnapshot()).toMatchObject({ state: "saving", checkpoint: { stored: true } });
+  let left = false;
+  const leave = Promise.resolve(f.leave("switch")).then(ok => { left = true; return ok; });
+  try {
+    await pause(70);
+    expect(left).toBe(false);
+  } finally { await act(async () => first.resume()); }
+  expect(await leave).toBe(true);
+  expect(f.replica.allRecords[0].body).toBe("Second");
+});

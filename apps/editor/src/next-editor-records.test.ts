@@ -281,10 +281,11 @@ describe("NextEditorRecords (SDK stand-in, not LAB)", () => {
     expect(f.replica.allRecords.filter(record => record.path === "notes/one.md")).toHaveLength(1);
   });
 
-  it("refuses protected records before any submission", async () => {
+  it.each(["hold", "unresolved"])("refuses protected records before any submission (%s)", async protection => {
     const f = await fixture();
     const record = await f.client.get(f.record.id, { include: { body: true, effective: true, document: true } });
-    vi.spyOn(f.client, "get").mockResolvedValue({ ...record, state: { ...record.state, unresolved: 1 } });
+    if (protection === "hold") f.replica.hold(record.id);
+    else vi.spyOn(f.client, "get").mockResolvedValue({ ...record, state: { ...record.state, unresolved: 1 } });
     const base = await f.adapter.read(record.path);
     const submit = vi.spyOn(f.client, "submit");
     await expect(f.adapter.updateProperties(base, { status: "done" }, base.revision)).rejects.toMatchObject({ code: "conflict", reason: "protected_edit" });
