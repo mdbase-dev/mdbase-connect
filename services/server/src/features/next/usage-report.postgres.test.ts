@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { runAuthAdminCommand } from "../../auth-admin.js";
 import { createDatabase, type DatabasePool } from "../../db.js";
 import { pruneUsageHistory } from "../usage/usage-report.js";
+import { EgressMeter } from "../usage/egress.js";
 import { LogServiceError } from "./log-service-client.js";
 import { FileQuotaWorker } from "./storage-usage.js";
 
@@ -115,5 +116,23 @@ describePg("usage report on PostgreSQL", () => {
     expect((await pruneUsageHistory(db)).device_activity_days).toBe(1);
     const left = await db.query("SELECT 1 FROM device_activity_days WHERE connector_id = $1", [connector]);
     expect(left.rows.length).toBe(1);
+  });
+
+  it("adds two instances' byte counts to the same hour and reports them", async () => {
+    const errors: unknown[] = [];
+    const instances = [new EgressMeter(db, (error) => errors.push(error)), new EgressMeter(db, (error) => errors.push(error))];
+    for (const meter of instances) {
+      meter.add("http", "GET /assets/*", 2 ** 40);
+      meter.add("ws", "pipe.device_to_client.sent", 65_539, "bundle:dev.example.notes");
+    }
+    await Promise.all(instances.map((meter) => meter.flush()));
+    await instances[0]!.flush();
+    expect(errors).toEqual([]);
+    const report = await runAuthAdminCommand(["usage", "report", "--days", "1"], { db, defaultRegistrationMode: "closed" }) as {
+      egress: { http: { bytes: number; routes: Record<string, unknown> }; pipe_bundles: Record<string, unknown> };
+    };
+    expect(report.egress.http.bytes).toBe(2 ** 41);
+    expect(report.egress.http.routes["GET /assets/*"]).toEqual({ bytes: 2 ** 41, responses: 2 });
+    expect(report.egress.pipe_bundles["bundle:dev.example.notes"]).toEqual({ client_to_device_received: 0, device_to_client_sent: 131_078 });
   });
 });

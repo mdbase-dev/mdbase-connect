@@ -7,6 +7,7 @@ import type { DatabasePool } from "../../database-types.js";
 import { tokenHash } from "../../security.js";
 import { LocalRelayBroker, pipeSubject } from "../relay/relay-broker.js";
 import { DEFAULT_NOISE_PIPE_LIMITS, registerNoisePipeClientRoute } from "./noise-pipes.js";
+import type { EgressMeter } from "../usage/egress.js";
 
 class Socket extends EventEmitter {
   readyState = 1;
@@ -55,7 +56,7 @@ async function fixture(native = false) {
   });
   await accept(state.connector);
   const get = vi.fn();
-  registerNoisePipeClientRoute({ get } as unknown as FastifyInstance, { db: { query } as unknown as DatabasePool, broker });
+  registerNoisePipeClientRoute({ get } as unknown as FastifyInstance, { db: { query } as unknown as DatabasePool, broker, egress: { add: vi.fn() } as unknown as EgressMeter });
   const handle = get.mock.calls[0]![2] as (socket: WebSocket) => void;
   const clients: Socket[] = [];
   cleanup.push(async () => {
