@@ -537,35 +537,35 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
       clearSelection();
       if (next) void openNote(next);
     }
-      // Acknowledge the delete at once: confirmation can take seconds, and the
-      // note has already left the list. Undo becomes available once confirmed.
-      const pendingRecovery: RecoveryAction | undefined = reportUndo ? { kind: "delete", document: note, pending: true } : undefined;
-      if (pendingRecovery) setRecoveryAction(pendingRecovery);
-      try {
-        const deletedDocument = await runNoteOperation(session, "deleting", async (token) => {
-          const snapshot = structuredClone(note);
-          const recordId = await gateway.delete(note.path, note.revision, {
-            onProgress: (progress) => {
-              if (session && mutationScope.current.isCurrent(token)) updateMutationActivity(session, progress, touchSession);
-            }
-          });
-          return { ...snapshot, recordId, restoreIntent: crypto.randomUUID() };
+    // Acknowledge the delete at once: confirmation can take seconds, and the
+    // note has already left the list. Undo becomes available once confirmed.
+    const pendingRecovery: RecoveryAction | undefined = reportUndo ? { kind: "delete", document: note, pending: true } : undefined;
+    if (pendingRecovery) setRecoveryAction(pendingRecovery);
+    try {
+      const deletedDocument = await runNoteOperation(session, "deleting", async (token) => {
+        const snapshot = structuredClone(note);
+        const recordId = await gateway.delete(note.path, note.revision, {
+          onProgress: (progress) => {
+            if (session && mutationScope.current.isCurrent(token)) updateMutationActivity(session, progress, touchSession);
+          }
         });
-        if (!mutationScope.current.owns(token)) return;
-        noteSessions.current.delete(path);
-        removal?.commit();
-        setRecentPaths((current) => forgetRecentPath(current, path));
-        if (pendingRecovery) setRecoveryAction((current) => current !== pendingRecovery ? current : { kind: "delete", document: deletedDocument });
-        return deletedDocument;
-      } catch (error) {
-        if (pendingRecovery) setRecoveryAction((current) => current === pendingRecovery ? undefined : current);
-        if (!mutationScope.current.owns(token)) return;
-        if (session) session.deleted = false;
-        removal?.rollback();
-        if (session) { session.error = gatewayError(error); touchSession(session); }
-        setNotice(t`Couldn’t delete “${path}”. ${gatewayError(error)}`);
-        throw error;
-      }
+        return { ...snapshot, recordId, restoreIntent: crypto.randomUUID() };
+      });
+      if (!mutationScope.current.owns(token)) return;
+      noteSessions.current.delete(path);
+      removal?.commit();
+      setRecentPaths((current) => forgetRecentPath(current, path));
+      if (pendingRecovery) setRecoveryAction((current) => current !== pendingRecovery ? current : { kind: "delete", document: deletedDocument });
+      return deletedDocument;
+    } catch (error) {
+      if (pendingRecovery) setRecoveryAction((current) => current === pendingRecovery ? undefined : current);
+      if (!mutationScope.current.owns(token)) return;
+      if (session) session.deleted = false;
+      removal?.rollback();
+      if (session) { session.error = gatewayError(error); touchSession(session); }
+      setNotice(t`Couldn’t delete “${path}”. ${gatewayError(error)}`);
+      throw error;
+    }
   }
 
   async function undoRecovery() {

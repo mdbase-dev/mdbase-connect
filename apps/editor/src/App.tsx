@@ -1550,21 +1550,20 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
       let { note: created, sent: submitted, input: original } = write.landed;
       indexController.create(summaryFromDocument(created));
       setArrivingNotePath(created.path);
-      if (newNoteState.current.open !== id) {
+      while (newNoteState.current.open !== id) {
         const latest = find();
-        if (latest && latest !== submitted) {
-          original = newNoteInput(latest, form, occupied);
-          const patch = frontmatterPatch(write.landed.input.properties, original.properties);
-          created = await mutationScope.current.register(token, gateway.update(created, { body: createdBody(original), patch }));
-          if (!mutationScope.current.isCurrent(token)) return;
-          submitted = latest;
-          write.landed = { note: created, sent: submitted, input: original };
-        }
-        const state = newNoteState.current;
-        if (state.open !== id) {
+        if (!latest || latest === submitted) {
+          const state = newNoteState.current;
           publishNewNotes({ ...state, notes: state.notes.filter(note => note.id !== id) });
           return;
         }
+        const next = newNoteInput(latest, form, occupied);
+        const patch = frontmatterPatch(original.properties, next.properties);
+        created = await mutationScope.current.register(token, gateway.update(created, { body: createdBody(next), patch }));
+        if (!mutationScope.current.isCurrent(token)) return;
+        submitted = latest;
+        original = next;
+        write.landed = { note: created, sent: submitted, input: original };
       }
       const session = await createSession(created.path);
       if (!mutationScope.current.isCurrent(token)) return;
