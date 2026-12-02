@@ -1595,6 +1595,11 @@ fn fence_apply_round_trips_as_a_replica_request() {
             FenceResult::Failed,
         ),
         (
+            Some(smap(vec![(0, Cbor::Uint(1)), (1, Cbor::Bool(false))])),
+            None,
+            FenceResult::Failed,
+        ),
+        (
             None,
             Some(ErrorCode::Unavailable.problem("failed")),
             FenceResult::Failed,

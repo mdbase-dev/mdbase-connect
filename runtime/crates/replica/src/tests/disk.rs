@@ -5224,10 +5224,28 @@ fn a_save_with_the_expected_body_and_old_field_is_still_unpublished() {
     assert_eq!(write.published_prefix(&n.file("a.md").unwrap()), 1);
 }
 
+fn editor_hello() -> HelloParams {
+    let mut hello = super::handover::hello_params();
+    hello.features = Some(vec!["fence".into()]);
+    hello
+}
+
 fn editor_session(n: &mut Node) -> SessionId {
-    let (session, _) = n.r.hello(SessionAuth::Host, super::handover::hello_params()).unwrap();
-    n.r.sessions.get_mut(&session).unwrap().editors = Some(BTreeMap::new());
+    let (session, result) = n.r.hello(SessionAuth::Host, editor_hello()).unwrap();
+    assert!(result.features.iter().any(|f| f == "fence"));
     session
+}
+
+#[test]
+fn a_collection_without_sync_does_not_offer_the_editor_fence() {
+    let mut n = node_mode(
+        &FakeLogService::new(),
+        1,
+        mdbn_wire::client::SyncMode::LocalOnly,
+    );
+    let (session, hello) = n.r.hello(SessionAuth::Host, editor_hello()).unwrap();
+    assert!(!hello.features.iter().any(|f| f == "fence"));
+    assert!(n.r.fence_report(session, vec![]).is_err());
 }
 
 fn open_editor(n: &mut Node) -> SessionId {

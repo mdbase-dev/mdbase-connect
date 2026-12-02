@@ -961,6 +961,14 @@ impl<S: Store> ClientApi for Replica<S> {
             return Err(ErrorCode::InvalidRequest
                 .err_with_reason("invalid_timezone", format!("unknown time zone {tz}")));
         }
+        let fence = matches!(auth, SessionAuth::Host)
+            && !self.local_only()
+            && !self.is_hosted()
+            && self.store.has_files()
+            && params
+                .features
+                .as_ref()
+                .is_some_and(|wanted| wanted.iter().any(|f| f == "fence"));
         let id = SessionId(self.next_session);
         self.next_session += 1;
         self.sessions.insert(
@@ -968,7 +976,7 @@ impl<S: Store> ClientApi for Replica<S> {
             Session {
                 auth,
                 tz: params.timezone.clone(),
-                editors: None,
+                editors: fence.then(Default::default),
                 status_sub: false,
                 holds_sub: false,
                 conflicts_sub: false,
@@ -1023,7 +1031,8 @@ impl<S: Store> ClientApi for Replica<S> {
                                 || (mtime_order_supported
                                     && f == CONTRACT_QUERY_ORDER_MTIME_FEATURE)
                         } else {
-                            GRANTABLE_FEATURES.contains(&f.as_str())
+                            (fence && f == "fence")
+                                || GRANTABLE_FEATURES.contains(&f.as_str())
                                 || (f == super::presence::FEATURE && !self.is_hosted())
                                 || (f == super::room::FEATURE && !self.is_hosted())
                                 || (mtime_order_supported
