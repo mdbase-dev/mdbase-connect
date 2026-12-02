@@ -119,7 +119,7 @@ export class RecordSessionImpl {
         let draft = this.checkpoint.read(this.id);
         const imported = options.importDraft;
         if (!draft && imported) {
-            const patch = packPatch(new Map(Object.entries(imported.fields ?? {}).map(([k, v]) => [k, toValue(v)])));
+            const patch = packPatch(new Map(Object.entries(imported.fields ?? {}).map(([k, v]) => [k, v === undefined ? undefined : toValue(v)])));
             if (imported.recovery && imported.recovery.recordId !== this.id)
                 throw mdbaseError("invalid_request", "Imported draft names a different record.");
             draft = { version: 1, body: imported.body, patch,

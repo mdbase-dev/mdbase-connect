@@ -5496,7 +5496,7 @@ RecordCheckpointEntry@records/types.ts
   readonly value: string
 
 RecordCheckpointOptions@records/types.ts
-  importDraft?: { baseBody: string | null; baseRevision?: string; baseFrontmatter?: JsonObject; body: string; fields?: JsonObject; recovery?: RecordRecoveryRef; } | undefined
+  importDraft?: { baseBody: string | null; baseRevision?: string; baseFrontmatter?: JsonObject; body: string; fields?: { [key: string]: JsonValue | undefined; }; recovery?: RecordRecoveryRef; } | undefined
   scope: string
   store?: RecordCheckpointStore | undefined
 
