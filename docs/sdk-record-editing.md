@@ -49,7 +49,8 @@ when the receipt settled but readback failed. Ordinary leases infer no ownership
 A definite refusal that proves the write was not applied clears the capture and
 its retained recovery identity, while keeping the unsaved body and frontmatter
 patch dirty. A revision conflict enters `conflict` with current native `remote`
-readback for explicit `resolve`; `not_found` enters `deleted`; validation and
+readback for explicit `resolve`, when the change underneath touches what the
+draft changes (below); `not_found` enters `deleted`; validation and
 permission refusals enter `error`. Correct the draft or restore access, then
 deliberately flush again. Release/reopen on the same client retains the draft
 without restoring a nonexistent mutation. A transport failure, timeout,
@@ -64,6 +65,32 @@ late delivery, retaining unsaved/recovering data for reopen on the same client.
 Client close suspends all leases. Retention is bounded to 64 sessions and 8 MiB
 of serialized retained-data accounting; budget refusal never evicts drafts.
 This accounting is not a measured peak-heap claim.
+
+A draft of the body follows changes to the frontmatter. While a session holds
+a draft that edits only the body, a change someone else makes to the record's
+fields is not a conflict: it becomes the record the draft is made against. The
+snapshot shows it, the next save names its revision, and a stored draft
+(below) has it as its base. The session asks, with `conflict`, when the body
+changed, also when it changed to the very text the draft has: the choice is
+then between two equal things, and the session does not take someone else's
+save, which may still be refused, for its own. It also asks when the
+frontmatter block itself came or went, or no longer ends its last line,
+because the body is written after it.
+
+A draft that sets or removes a field does not follow. What a field patch does
+depends on the rest of the frontmatter, the record's path and its type, so any
+change to the record is a conflict, as is a rename that changed a field the
+path holds. A rename that left the source and every field as they were is
+followed. In a room, fields are written by name and only a change to a field
+the draft sets is a conflict (below).
+
+A write of the body that the replica or the log refuses because the record
+moved between the session's read and the write is made again, once, under the
+same rule, while the flush that made it is still running, the session still
+has its draft and its checkpoint store has no problem. A write refused after
+its flush answered, as one that `flush` reported `saved: "on_device"` can be,
+is a conflict. A save that follows a change is an ordinary write of the body:
+the record's type rules run for it as for any other.
 
 For a settled CAS conflict, `resolve({keep: "mine" | "theirs"})` or
 `resolve({body})` explicitly rebases on a genuine confirmed/unprotected remote
@@ -191,7 +218,7 @@ that save settles: closed before, the note reopens with the saved text.
 
 Pass `checkpoint: {scope}` to `records.open` to keep a local draft in IndexedDB. Use a stable scope for the application and signed-in account or local workspace. The SDK also keys by the native account when available, collection and record UUID. A host with a shorter storage lifetime can pass a `RecordCheckpointStore` whose `replace` compares and writes atomically. Keep its lifetime consistent across opens.
 
-The SDK checkpoints the first edit's base, draft body and staged field changes within 250 ms of typing. Page hide and final lease release start a local flush. Await `session.keepDraft()` to wait for storage. Check `snapshot.checkpoint.stored` for the local copy and `snapshot.checkpoint.problem` for a storage failure. A save persists the submitted edits and original mutation ID before dispatch.
+The SDK checkpoints the first edit's base, draft body and staged field changes within 250 ms of typing. The base moves with the record when a draft of the body follows a change to the frontmatter (above), except in a room and for text a room handed back. The base body moves only when a save is acknowledged. Page hide and final lease release start a local flush. Await `session.keepDraft()` to wait for storage. Check `snapshot.checkpoint.stored` for the local copy and `snapshot.checkpoint.problem` for a storage failure. A save persists the submitted edits and original mutation ID before dispatch.
 
 When `checkpoint.needsReview` is true, display the recovered body and fields alongside the current record from `remote`. Pause the editor until `await session.reviewDraft("mine" | "theirs")` succeeds. A competing window can invalidate that choice. An unsettled capture keeps its original ID and text available for copying or receipt recovery. A pending receipt keeps the checkpoint until confirmation. A new submission still requires genuine readback and ordinary revision checks.
 

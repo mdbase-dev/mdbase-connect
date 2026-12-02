@@ -52,6 +52,22 @@ const MAX_ROOM_BODY = 1 << 20;
 // text this session wrote, which the record need not show while it is pending.
 type PendingEdits = Map<string | null, { mutation: string; value: CborValue | undefined; merged?: true }>;
 
+/** The record's source before its body: its frontmatter as it is written.
+ * Null when the body is not the end of the source. */
+function head(record: RecordView): string | null {
+    const source = record.document!, body = record.body!;
+    return source.endsWith(body) ? source.slice(0, source.length - body.length) : null;
+}
+
+/** Whether a body typed after `before`'s frontmatter can be written after
+ * `current`'s: the block is the same, or was and is one that ends its last
+ * line. Where the block came or went, or its closing line has no end, what
+ * the body would be written after is not what it was typed after. */
+function sameBlock(before: RecordView, current: RecordView): boolean {
+    const was = head(before), written = head(current);
+    return was !== null && written !== null && (was === written || (was.endsWith("\n") && written.endsWith("\n")));
+}
+
 function matches(record: RecordView, key: string | null, value: CborValue | undefined): boolean {
     if (key === null) return value === record.body;
     const actual = fieldOf(record.frontmatter, key);
@@ -428,10 +444,42 @@ export class RecordSessionImpl {
             void this.keepDraft().catch(() => {});
         }
     }
-    /** Whether a draft that was not made against the record's whole revision
-     * still applies to `current`: no field it sets has changed underneath. */
+    /** Whether the draft still applies to `current`.
+     *
+     * A draft of the body alone follows a change to the frontmatter: the
+     * body is as it was, and so is the block it is written after.
+     *
+     * A draft that sets or removes a field is written against the record it
+     * was made on, because what a field patch does depends on the rest of
+     * the frontmatter, the path and the type. It follows only a rename that
+     * left the source and every field the record shows as they were.
+     *
+     * Text in a room, or handed back by one, is not a change to the record's
+     * body, and its fields are written by name: no field the draft sets may
+     * have changed. */
     private follows(current: RecordView): boolean {
-        return (!!this.room || !!this.handed) && [...this.patch.keys()].every((key) => matches(current, key, this.shown(key)));
+        if (this.room || this.handed) return [...this.patch.keys()].every((key) => matches(current, key, this.shown(key)));
+        if (current.body !== this.base.body) return false;
+        if (this.patch.size)
+            return current.revision === this.base.revision && equal(toValue(current.frontmatter), toValue(this.base.frontmatter));
+        return sameBlock(this.base, current);
+    }
+    /** Take `current` as the record the draft is made against. A body this
+     * session has not changed is the record's. A stored draft is against it
+     * too, except where the text is a room's: that draft's base is the text
+     * the room had. A conflict already shown is shown against it. Nothing
+     * is taken when it does not fit the budget. */
+    private rebase(current: RecordView): void {
+        const body = this.room || (!this.handed && !this.bodyDrafted) ? current.body! : this.body;
+        this.charge(body, this.patch, current, this.remote && current);
+        const moved = current.revision !== this.base.revision || current.path !== this.base.path;
+        this.body = body;
+        this.base = copy(current);
+        if (this.remote) this.remote = copy(current);
+        if (moved && this.draftBase && !this.room && !this.handed) {
+            this.draftBase = this.currentBase();
+            this.checkpoint!.edited();
+        }
     }
     /** A field as the record this draft was made against has it. */
     private shown(key: string): CborValue | undefined {
@@ -748,6 +796,7 @@ export class RecordSessionImpl {
                         continue;
                     }
                     if (this.needsReview) {
+                        this.charge(this.body, this.patch, this.base, current);
                         this.remote = copy(current);
                         this.state = "conflict";
                         this.publish();
@@ -764,16 +813,21 @@ export class RecordSessionImpl {
                             ? "conflict"
                             : this.restState;
                         this.why = null;
-                    } else if (!isProtected(current) && this.follows(current)) {
-                        // The draft is not tied to the revision it was read at.
-                        this.base = copy(current);
-                        if (this.room) this.body = current.body!;
+                    } else if (!isProtected(current) && ((this.state !== "conflict" && !this.remote) || this.room || this.handed) && this.follows(current)) {
+                        // What changed is not what the draft changes. A draft
+                        // that waits for the person's choice waits for it
+                        // against the record as it is now, below.
+                        this.rebase(current);
                         if (this.state === "saved" || this.state === "saved_on_device" || this.state === "unsaved")
                             this.state = this.dirty ? "unsaved" : this.restState;
                     } else if (
+                        this.remote ||
                         current.revision !== this.base.revision ||
+                        current.path !== this.base.path ||
                         isProtected(current)
                     ) {
+                        // A choice already asked for is made against the
+                        // record as it is now, whatever revision that is.
                         this.remote = copy(current);
                         this.state = "conflict";
                         this.why = refusal(
@@ -875,13 +929,21 @@ export class RecordSessionImpl {
         signal: AbortSignal,
         budget: Budget,
         submit: boolean,
+        refused: unknown = null,
     ): Promise<RecordFlushResult> {
         let flushed = false;
+        /** The revision a write of this drive named and has not been
+         * answered for, when it changes the record itself and not a room's or
+         * handed-back text. */
+        let named: string | null = null;
+        /** This drive makes a refused write again: it is the last attempt. */
+        const again = refused !== null;
         try {
             for (;;) {
                 signal.throwIfAborted();
                 if (this.captured) {
                     const pending = await this.settle(signal, budget);
+                    named = null; // The write was taken: nothing is made again.
                     if (this.checkpoint) await this.keepDraft();
                     if (pending) return { ok: true, record: pending, saved: "on_device" };
                     continue;
@@ -914,6 +976,9 @@ export class RecordSessionImpl {
                         "the original record was deleted",
                         "record_deleted",
                     );
+                // Made again after a refusal, and the draft is gone meanwhile:
+                // the write this flush made was refused.
+                if (refused && !this.drafted) throw refused;
                 if (!this.drafted) {
                     this.charge(current.body!, this.patch, current, null);
                     this.base = copy(current);
@@ -927,7 +992,11 @@ export class RecordSessionImpl {
                 }
                 if (
                     this.state === "conflict" ||
-                    (current.revision !== this.base.revision && !this.follows(current))
+                    // A choice was asked for, and a failed read since changed the state.
+                    this.remote ||
+                    // The same source at another path can be another record:
+                    // its path holds fields, and says how the source is read.
+                    ((current.revision !== this.base.revision || current.path !== this.base.path) && !this.follows(current))
                 ) {
                     this.charge(this.body, this.patch, this.base, current);
                     this.remote = copy(current);
@@ -938,8 +1007,7 @@ export class RecordSessionImpl {
                     );
                 }
                 complete(this.base, this.id);
-                this.base = copy(current); // The actual current native state, not inferred confirmation.
-                if (this.room) this.body = current.body!;
+                this.rebase(current); // The actual current native state, not inferred confirmation.
                 const handed = this.handed;
                 // A room's record changes under this session all the time, and
                 // handed-back text is merged: neither write names a revision.
@@ -1001,6 +1069,14 @@ export class RecordSessionImpl {
                 if (sets.size) changes.patch = sets;
                 if (unset.length) changes.unset = unset;
                 let write: Write;
+                named = captured.loose || handed ? null : this.base.revision;
+                // Made again after a refusal, and undone while the capture was
+                // stored: nothing is sent, and the refusal stands.
+                if (refused && !this.drafted) {
+                    this.captured = null;
+                    throw refused;
+                }
+                refused = null; // The draft is written again: this write answers for it.
                 try {
                     write = await this.client.update(
                         copy(this.base),
@@ -1026,31 +1102,40 @@ export class RecordSessionImpl {
                 this.publish();
             }
         } catch (error) {
-            this.why = problem(error);
-            if (this.checkpoint && this.captured && this.why.code === "not_found")
-                this.why = refusal("outcome_unknown", "The runtime has no receipt for the original mutation.", "record_receipt_pending").toProblem();
+            // An edit made while this waits clears `this.why`: the problem of
+            // this drive is its own until it is published.
+            let why = problem(error);
+            if (this.checkpoint && this.captured && why.code === "not_found")
+                why = refusal("outcome_unknown", "The runtime has no receipt for the original mutation.", "record_receipt_pending").toProblem();
+            this.why = why;
             if (this.checkpoint && !this.checkpoint?.problem) await this.keepDraft().catch(() => {});
-            if (!this.captured && !this.remote && (this.needsReview || this.why.code === "conflict")) {
+            if (!this.captured && !this.remote && (this.needsReview || why.code === "conflict")) {
                 // A CAS can fail after the pre-check. Resolution needs the
                 // actual current source, never the stale pre-submit base.
                 try {
                     const current = await this.read(signal);
+                    // The record left the revision the write named, by a change
+                    // the draft does not depend on: write to what it is now, once.
+                    if (named !== null && !again && !this.needsReview && !this.checkpoint?.problem && this.drafted &&
+                        current.revision !== named && !isProtected(current) && this.follows(current))
+                        return this.drive(signal, budget, submit, error);
                     this.charge(this.body, this.patch, this.base, current);
                     this.remote = copy(current);
                 }
-                catch (readError) { this.why = problem(readError); }
+                catch (readError) { why = problem(readError); }
             }
+            this.why = why;
             this.state = this.captured
                 ? "recovery"
-                : this.why.code === "conflict"
+                : why.code === "conflict"
                   ? "conflict"
-                  : this.why.code === "not_found"
+                  : why.code === "not_found"
                     ? "deleted"
-                    : this.why.code === "outcome_unknown"
+                    : why.code === "outcome_unknown"
                       ? "recovery"
                       : "error";
             this.publish();
-            return { ok: false, problem: this.why };
+            return { ok: false, problem: why };
         }
     }
     private async settle(signal: AbortSignal, budget: Budget): Promise<RecordView | void> {
@@ -1155,6 +1240,7 @@ export class RecordSessionImpl {
         );
         if (this.checkpoint && (this.needsReview || (whole && current.revision !== linkedRecord?.revision &&
             (this.body !== captured.body || fieldsNeedReview())))) {
+            this.charge(this.body, this.patch, this.base, current, receipt, null);
             this.needsReview = true;
             this.remote = copy(current);
             this.captured = null;

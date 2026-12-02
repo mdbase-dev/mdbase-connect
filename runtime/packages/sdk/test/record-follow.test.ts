@@ -1,0 +1,439 @@
+// What a draft does when the record changes underneath it, over the real SDK
+// and MemoryReplica. The plain cases are in record-leases.test.ts and
+// record-checkpoint.test.ts; these are the ones a wider rule got wrong.
+import "fake-indexeddb/auto";
+import { describe, expect, it, vi } from "vitest";
+import { mdbaseError } from "../src/errors.js";
+import { browserDraftStore } from "../src/records/checkpoint.js";
+import type { RoomEvents, RoomProvider } from "../src/records/room.js";
+import { RecordSessionImpl } from "../src/records/session.js";
+import { MAX_BYTES, include } from "../src/records/witness.js";
+import { BODY, fixture, shows, snap, text } from "./record-room.fixture.js";
+
+describe("a draft and a change to the body it edits", () => {
+    it("keeps the draft when someone else's pending save of the same text is refused", async () => {
+        const f = await fixture({ confirmDelayMs: null });
+        const client = await f.client();
+        const a = await client.records.open(f.record.id);
+        a.session.setBody("My text");
+        const peer = await f.client();
+        const write = await peer.update(f.record.id, { body: "My text" });
+        await a.session.flush();
+        f.replica.reject(write.mutationId);
+        f.replica.editElsewhere(f.record.id, { frontmatter: { title: "After rollback" } });
+        await vi.waitFor(() => expect((snap(a).remote ?? snap(a).record).frontmatter.title).toBe("After rollback"));
+        expect(snap(a).body).toBe("My text");
+    });
+
+    it("shows the record as it is now when it returns to the revision the draft was made against", async () => {
+        const f = await fixture();
+        const a = await (await f.client()).records.open(f.record.id);
+        a.session.setBody("My draft");
+        f.replica.editElsewhere(f.record.id, { body: "Intermediate" });
+        await vi.waitFor(() => expect(snap(a).remote?.body).toBe("Intermediate"));
+        f.replica.editElsewhere(f.record.id, { body: BODY });
+        await vi.waitFor(() => expect(snap(a).remote?.body).toBe(BODY));
+        a.session.resolve({ keep: "theirs" });
+        expect(snap(a)).toMatchObject({ body: BODY, state: "saved" });
+    });
+
+    it("answers a refused save with the conflict when the person types while it reads the record", async () => {
+        const f = await fixture();
+        const c = await f.client();
+        const a = await c.records.open(f.record.id);
+        const update = c.update.bind(c);
+        vi.spyOn(c, "update").mockImplementationOnce(async (...args) => {
+            f.replica.editElsewhere(f.record.id, { body: "Theirs" });
+            f.replica.failNextWrite({ code: "conflict", reason: "revision", message: "Moved", recovery: "refresh" });
+            try { return await update(...args); }
+            finally {
+                const get = c.get.bind(c);
+                vi.spyOn(c, "get").mockImplementationOnce(async (...args) => {
+                    const current = await get(...args);
+                    a.session.setBody("My later typing");
+                    return current;
+                });
+            }
+        });
+        a.session.setBody("Mine");
+        await expect(a.session.flush()).resolves.toMatchObject({ ok: false, problem: { code: "conflict" } });
+        expect(snap(a)).toMatchObject({ state: "conflict", body: "My later typing", remote: { body: "Theirs" } });
+    });
+});
+
+describe("a stored draft that followed a change", () => {
+    it("reports a draft another window settled, after its own save was confirmed", async () => {
+        const f = await fixture();
+        const c = await f.client();
+        const checkpoint = { scope: crypto.randomUUID() };
+        const a = await c.records.open(f.record.id, { checkpoint });
+        const awaitReceipt = c.awaitReceipt.bind(c);
+        vi.spyOn(c, "awaitReceipt").mockImplementationOnce(async (...args) => {
+            const receipt = await awaitReceipt(...args);
+            const b = await (await f.client()).records.open(f.record.id, { checkpoint });
+            await vi.waitFor(() => expect(snap(b).recovery).toBeNull());
+            await b.session.reviewDraft("theirs");
+            return receipt;
+        });
+        a.session.setBody("Mine");
+        const flushed = await a.session.flush();
+        expect(snap(a).checkpoint?.problem?.code).toBe("conflict");
+        expect(flushed).toMatchObject({ ok: false, problem: { code: "conflict" } });
+    });
+});
+
+describe("a draft typed during a save, and a record too large to follow", () => {
+    it("asks about a field typed during a save that someone set to another type of the same value", async () => {
+        const f = await fixture();
+        const c = await f.client();
+        const a = await c.records.open(f.record.id, { checkpoint: { scope: crypto.randomUUID() } });
+        const receipt = c.awaitReceipt.bind(c);
+        vi.spyOn(c, "awaitReceipt").mockImplementationOnce(async (...args) => {
+            const confirmed = await receipt(...args);
+            a.session.patchFrontmatter({ rating: "9007199254740993" });
+            f.replica.editElsewhere(f.record.id, { frontmatter: { rating: 9007199254740993n } });
+            return confirmed;
+        });
+        a.session.setBody("My edit");
+        expect(await a.session.flush()).toMatchObject({ ok: false, problem: { code: "conflict" } });
+        expect(f.stored().frontmatter.get("rating")).toBe(9007199254740993n);
+    });
+
+    it("answers a flush with its problem when the frontmatter someone saved does not fit", async () => {
+        const f = await fixture();
+        const c = await f.client();
+        const a = await c.records.open(f.record.id);
+        a.session.setBody("Mine");
+        const get = c.get.bind(c);
+        vi.spyOn(c, "get").mockImplementationOnce(async (...args) => {
+            f.replica.editElsewhere(f.record.id, { frontmatter: { title: "x".repeat(1_450_000) } });
+            return get(...args);
+        });
+        // Twice: the session is left as it was, and can say so again.
+        expect(await a.session.flush()).toMatchObject({ ok: false, problem: { reason: "record_session_budget" } });
+        expect(await a.session.flush()).toMatchObject({ ok: false });
+        expect(snap(a).body).toBe("Mine");
+    });
+});
+
+describe("a write that is refused", () => {
+    it("stops at a second refusal, with the draft", async () => {
+        const f = await fixture();
+        const c = await f.client();
+        const a = await c.records.open(f.record.id);
+        const send = c.update.bind(c);
+        let attempts = 0;
+        vi.spyOn(c, "update").mockImplementation(async (...args) => {
+            f.replica.editElsewhere(f.record.id, { frontmatter: { status: `peer-${++attempts}` } });
+            return send(...args);
+        });
+        a.session.setBody("My body");
+        expect(await a.session.flush()).toMatchObject({ ok: false, problem: { code: "conflict" } });
+        expect(attempts).toBe(2);
+        expect(snap(a)).toMatchObject({ state: "conflict", body: "My body" });
+    });
+
+    it("asks when the log refuses a write after its flush answered", async () => {
+        const f = await fixture({ confirmDelayMs: null });
+        const c = await f.client();
+        const a = await c.records.open(f.record.id, { checkpoint: { scope: crypto.randomUUID() } });
+        const lookup = vi.spyOn(c, "awaitReceipt").mockImplementation((m) => c.receipt(m));
+        const update = vi.spyOn(c, "update");
+        a.session.setBody("Mine");
+        expect(await a.session.flush()).toMatchObject({ ok: true, saved: "on_device" });
+        f.replica.reject(snap(a).recovery!.mutationId);
+        f.replica.editElsewhere(f.record.id, { frontmatter: { status: "Peer" } });
+        lookup.mockImplementation((m) => {
+            f.replica.confirmAll();
+            return c.receipt(m);
+        });
+        // The flush that wrote is over: the write is not made again unasked.
+        expect(await a.session.flush()).toMatchObject({ ok: false, problem: { code: "conflict" } });
+        expect(update).toHaveBeenCalledTimes(1);
+        expect(snap(a)).toMatchObject({ body: "Mine", remote: { frontmatter: { status: "Peer" } } });
+    });
+});
+
+describe("a stored draft and the record it is against", () => {
+    it("keeps text typed during a save of fields when someone saves the same text and then another", async () => {
+        const f = await fixture();
+        const c = await f.client();
+        const a = await c.records.open(f.record.id, { checkpoint: { scope: crypto.randomUUID() } });
+        const receipt = c.awaitReceipt.bind(c);
+        vi.spyOn(c, "awaitReceipt").mockImplementationOnce(async (...args) => {
+            const confirmed = await receipt(...args);
+            a.session.setBody("My later typing");
+            f.replica.editElsewhere(f.record.id, { body: "My later typing" });
+            return confirmed;
+        });
+        const update = vi.spyOn(c, "update");
+        a.session.patchFrontmatter({ title: "Mine" });
+        expect(await a.session.flush()).toMatchObject({ ok: false, problem: { code: "conflict" } });
+        f.replica.editElsewhere(f.record.id, { body: "Replacement" });
+        await vi.waitFor(() => expect(snap(a).remote?.body).toBe("Replacement"));
+        expect(update).toHaveBeenCalledTimes(1);
+        expect(snap(a)).toMatchObject({ body: "My later typing", checkpoint: { needsReview: true } });
+    });
+
+    it("keeps the body it was typed over when a change it followed is taken back", async () => {
+        const f = await fixture({ confirmDelayMs: null });
+        const c = await f.client(), peer = await f.client();
+        const checkpoint = { scope: crypto.randomUUID() };
+        const a = await c.records.open(f.record.id, { checkpoint });
+        const baseBody = snap(a).body;
+        a.session.setBody("Older local draft");
+        const write = await peer.update(f.record.id, { patch: { status: "Unconfirmed" } });
+        await vi.waitFor(() => expect(snap(a).record.frontmatter.status).toBe("Unconfirmed"));
+        f.replica.reject(write.mutationId);
+        f.replica.editElsewhere(f.record.id, { body: "Different remote body" });
+        await vi.waitFor(() => expect(snap(a).remote?.body).toBe("Different remote body"));
+        await a.session.keepDraft();
+        a.release();
+        c.close();
+        const reopened = await (await f.client()).records.open(f.record.id, { checkpoint });
+        expect(snap(reopened)).toMatchObject({ body: "Older local draft", checkpoint: { baseBody, needsReview: true } });
+    });
+
+    it("leaves a draft another window reviews alone while the room's text changes", async () => {
+        const f = await fixture();
+        const checkpoint = { scope: crypto.randomUUID() };
+        const a = await f.open(await f.client(), { checkpoint });
+        a.session.patchFrontmatter({ title: "My title" });
+        await a.session.keepDraft();
+        const b = await (await f.client()).records.open(f.record.id, { checkpoint });
+        f.replica.editElsewhere(f.record.id, { body: "Peer text" });
+        await vi.waitFor(() => expect(snap(a).body).toBe("Peer text"));
+        await vi.waitFor(() => expect(snap(b).remote?.body).toBe("Peer text"));
+        await a.session.keepDraft();
+        await expect(b.session.reviewDraft("mine")).resolves.toBeUndefined();
+    });
+
+    it("keeps text a room handed back that reads as a body the record had on the way", async () => {
+        const f = await fixture();
+        const c = await f.client();
+        const checkpoint = { scope: crypto.randomUUID() };
+        const a = await f.open(c, { checkpoint });
+        a.session.patchFrontmatter({ title: "My title" });
+        f.replica.editElsewhere(f.record.id, { body: "B" });
+        await shows(a, "B");
+        await vi.waitFor(() => expect(snap(a).record.body).toBe("B"));
+        f.replica.editElsewhere(f.record.id, { body: "C", frontmatter: { title: "Their title" } });
+        await shows(a, "C");
+        await vi.waitFor(() => expect(snap(a).state).toBe("conflict"));
+        const editor = text(a);
+        editor.delete(0, editor.length);
+        editor.insert(0, "B");
+        f.replica.editElsewhere(f.record.id, {}, { snapshot: true });
+        await vi.waitFor(() => expect(snap(a)).toMatchObject({ room: null, body: "B" }));
+        await a.session.keepDraft();
+        a.release();
+        c.close();
+        const reopened = await (await f.client()).records.open(f.record.id, { checkpoint });
+        expect(snap(reopened).body).toBe("B");
+        await reopened.session.reviewDraft("mine");
+        expect(await reopened.session.flush()).toMatchObject({ ok: true, record: { body: "B", frontmatter: { title: "My title" } } });
+    });
+});
+
+describe("a conflict in a room", () => {
+    it("shows the record as it is now when the field returns to what the draft was made against", async () => {
+        const f = await fixture();
+        const a = await f.open(await f.client());
+        const title = snap(a).record.frontmatter.title as string;
+        a.session.patchFrontmatter({ title: "Mine" });
+        f.replica.editElsewhere(f.record.id, { frontmatter: { title: "Theirs" } });
+        await vi.waitFor(() => expect(snap(a).remote?.frontmatter.title).toBe("Theirs"));
+        f.replica.editElsewhere(f.record.id, { frontmatter: { title, status: "later" } });
+        await vi.waitFor(() => expect(snap(a).remote?.frontmatter.status).toBe("later"));
+        expect(snap(a).remote?.revision).toBe(snap(a).record.revision);
+    });
+});
+
+describe("a refused write and what is made again", () => {
+    it("keeps a reversion typed during a refused body save for review against a different peer body", async () => {
+        const f = await fixture();
+        const c = await f.client();
+        const a = await c.records.open(f.record.id);
+        const update = c.update.bind(c);
+        vi.spyOn(c, "update").mockImplementationOnce(async (...args) => {
+            a.session.setBody(BODY);
+            f.replica.editElsewhere(f.record.id, { body: "Peer" });
+            return update(...args);
+        });
+        a.session.setBody("First");
+        expect(await a.session.flush()).toMatchObject({ok: false, problem: {code: "conflict"}});
+        expect(snap(a)).toMatchObject({state: "conflict", body: BODY, remote: {body: "Peer"}});
+    });
+
+    it("surfaces a checkpoint write failure when retiring a refused mutation before retry", async () => {
+        const f = await fixture();
+        const c = await f.client();
+        let failure = false;
+        const checkpoint = {scope: crypto.randomUUID(), store: {
+            read: browserDraftStore.read, replace: vi.fn<typeof browserDraftStore.replace>(async (key, rev, next) => {
+                if (!failure && next && !JSON.parse(next.value).capture) {
+                    failure = true;
+                    throw Error("device write failed");
+                }
+                return browserDraftStore.replace(key, rev, next);
+            }),
+        }};
+        const a = await c.records.open(f.record.id, { checkpoint });
+        const update = c.update.bind(c);
+        const calls = vi.spyOn(c, "update").mockImplementationOnce(async (...args) => {
+            f.replica.editElsewhere(f.record.id, { frontmatter: { title: "Peer" } });
+            return update(...args);
+        });
+        a.session.setBody("Mine");
+        const result = await a.session.flush();
+        expect(failure).toBe(true);
+        expect(result.ok).toBe(false);
+        expect(calls).toHaveBeenCalledTimes(1);
+        expect(snap(a).checkpoint?.problem?.message).toBe("device write failed");
+    });
+
+    it.each(["conflict", "not_found", "outcome_unknown", "timeout"] as const)("classifies the second dispatch's %s", async code => {
+        const f = await fixture();
+        const c = await f.client();
+        const a = await c.records.open(f.record.id);
+        const update = c.update.bind(c);
+        const calls = vi.spyOn(c, "update").mockImplementationOnce(async (...args) => {
+            f.replica.editElsewhere(f.record.id, {frontmatter: {status: "first"}});
+            return update(...args);
+        }).mockImplementationOnce(async (...args) => {
+            if (code === "timeout") {
+                const signal = args[2]!.signal!;
+                await new Promise<void>(r => signal.addEventListener("abort", () => r(), { once: true }));
+                throw signal.reason;
+            }
+            f.replica.failNextWrite(mdbaseError(code, "second refusal").toProblem());
+            return update(...args);
+        });
+        a.session.setBody("Mine");
+        const expectedCode = code === "timeout" ? "cancelled" : code;
+        expect(await a.session.flush({timeoutMs: 180})).toMatchObject({ok: false, problem: {code: expectedCode}});
+        expect(calls).toHaveBeenCalledTimes(2);
+        expect(snap(a)).toMatchObject({
+            body: "Mine", problem: {code: expectedCode},
+            state: code === "not_found" ? "deleted" : code === "conflict" ? "conflict" : "recovery",
+            remote: code === "conflict" ? {frontmatter: {status: "first"}} : null,
+            recovery: code === "not_found" || code === "conflict" ? null : {mutationId: calls.mock.calls[1]![2]!.mutationId},
+        });
+    });
+
+    it("cancellation in refusal readback stops retry before dispatch", async () => {
+        const f = await fixture(), c = await f.client();
+        const a = await c.records.open(f.record.id);
+        const cancel = new AbortController();
+        const update = c.update.bind(c);
+        const calls = vi.spyOn(c, "update").mockImplementationOnce(async (...args) => {
+            f.replica.editElsewhere(f.record.id, {frontmatter: {title: "Peer"}});
+            try { return await update(...args); }
+            finally {
+                const get = c.get.bind(c);
+                vi.spyOn(c, "get").mockImplementationOnce(async (...getArgs) => {
+                    const seen = await get(...getArgs);
+                    cancel.abort();
+                    return seen;
+                });
+            }
+        });
+        a.session.setBody("Mine");
+        expect(await a.session.flush({signal: cancel.signal})).toMatchObject({ok: false, problem: {code: "cancelled"}});
+        expect(calls).toHaveBeenCalledTimes(1);
+        expect(snap(a)).toMatchObject({body: "Mine", recovery: null});
+    });
+});
+
+describe("a room that ends or grows under a draft of fields", () => {
+    function roomHarness() {
+        let events!: RoomEvents;
+        const room: RoomProvider = { feature: "room-v1", async join(_c, _id, ev) {
+            events = ev;
+            return {status: "live", saved: true, text: {}, flush: async () => {}, close: () => null};
+        }};
+        return {room, end: () => events.ended(null)};
+    }
+
+    it("does not retry a room write if the room ends during the pre-dispatch checkpoint", async () => {
+        const f = await fixture();
+        const c = await f.client();
+        const h = roomHarness();
+        const checkpoint = {scope: crypto.randomUUID(), store: {
+            read: browserDraftStore.read, replace: vi.fn<typeof browserDraftStore.replace>(async (key, rev, next) => {
+                if (next && JSON.parse(next.value).capture?.loose) h.end();
+                return browserDraftStore.replace(key, rev, next);
+            }),
+        }};
+        const a = await c.records.open(f.record.id, {checkpoint, room: h.room});
+        await vi.waitFor(() => expect(snap(a).room?.status).toBe("live"));
+        const update = c.update.bind(c);
+        const calls = vi.spyOn(c, "update").mockImplementationOnce(async (...args) => {
+            expect(args[1].ifRevision).toBeUndefined();
+            f.replica.editElsewhere(f.record.id, {body: "Peer"});
+            f.replica.failNextWrite({code: "conflict", message: "refused", recovery: "refresh"});
+            return update(...args);
+        });
+        a.session.patchFrontmatter({title: "Mine"});
+        expect(await a.session.flush()).toMatchObject({ok: false, problem: {code: "conflict"}});
+        expect(calls).toHaveBeenCalledTimes(1);
+    });
+
+    it("a room conflict that follows a big body stays within its retention budget", async () => {
+        const f = await fixture();
+        const c = await f.client();
+        const s = new RecordSessionImpl(c, await c.get(f.record.id, {include}), bytes => {
+            if (bytes > MAX_BYTES) throw mdbaseError("invalid_request", "over budget", "record_session_budget");
+        });
+        s.resume({room: roomHarness().room});
+        try {
+            await vi.waitFor(() => expect(s.getSnapshot().room?.status).toBe("live"));
+            s.patchFrontmatter({title: "Mine"});
+            f.replica.editElsewhere(f.record.id, {frontmatter: {title: "Peer"}});
+            await s.refresh();
+            expect(s.getSnapshot().state).toBe("conflict");
+            f.replica.editElsewhere(f.record.id, {body: "x".repeat(900_000), frontmatter: {title: "Shared"}});
+            const refresh = await s.refresh().then(() => "resolved", () => "threw");
+            const flush = await s.flush().then(() => "resolved", () => "threw");
+            expect({refresh, flush}).toEqual({refresh: "resolved", flush: "resolved"});
+        } finally { try { s.suspend(); } catch {} }
+    });
+});
+
+describe("a draft that follows, stored and budgeted", () => {
+    it("returns a budget problem when post-confirmation checkpoint review cannot retain the peer", async () => {
+        const f = await fixture(), c = await f.client();
+        const s = new RecordSessionImpl(c, await c.get(f.record.id, {include}), bytes => {
+            if (bytes > MAX_BYTES) throw mdbaseError("invalid_request", "over budget", "record_session_budget");
+        });
+        await s.openCheckpoint({scope: crypto.randomUUID()});
+        s.resume({});
+        const receipt = c.awaitReceipt.bind(c);
+        vi.spyOn(c, "awaitReceipt").mockImplementationOnce(async (...args) => {
+            const original = await receipt(...args);
+            s.setBody("Later");
+            f.replica.editElsewhere(f.record.id, {body: "x".repeat(2_150_000)});
+            return original;
+        });
+        s.setBody("Mine");
+        try {
+            await expect(s.flush()).resolves.toMatchObject({ok: false, problem: {reason: "record_session_budget"}});
+        } finally { try { s.suspend(); } catch {} }
+    });
+
+    it("a second window cannot clear the generation that advanced with an ordinary follow", async () => {
+        const f = await fixture();
+        const checkpoint = { scope: crypto.randomUUID() };
+        const a = await (await f.client()).records.open(f.record.id, { checkpoint });
+        a.session.setBody("Mine");
+        await a.session.keepDraft();
+        const b = await (await f.client()).records.open(f.record.id, { checkpoint });
+        f.replica.editElsewhere(f.record.id, { frontmatter: { title: "Shared", status: "Peer" } });
+        await vi.waitFor(() => expect(snap(a).checkpoint?.baseFrontmatter).toMatchObject({ status: "Peer" }));
+        await a.session.keepDraft();
+        await vi.waitFor(() => expect(snap(b).remote?.frontmatter.status).toBe("Peer"));
+        await expect(b.session.reviewDraft("theirs")).rejects.toMatchObject({ code: "conflict" });
+        const reopened = await (await f.client()).records.open(f.record.id, { checkpoint });
+        expect(snap(reopened)).toMatchObject({ body: "Mine", checkpoint: { baseFrontmatter: { status: "Peer" }, needsReview: true } });
+    });
+});
