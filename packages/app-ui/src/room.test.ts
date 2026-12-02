@@ -172,6 +172,39 @@ describe("a room's text after the frontmatter of a whole file", () => {
     expect(shown(view)).toBe("---\ntitle: A\n---\nOe\ntwo\n");
     expect(theirs.toString()).toBe("Oe\ntwo\n");
   });
+
+  it("leaves out a block that a file without one gains in one change", () => {
+    const [mine, theirs] = room("one\n");
+    const view = editor(mine, afterFrontmatter);
+    type(view, 0, file);
+    expect(theirs.toString()).toBe("one\n");
+    theirs.insert(0, "zero\n");
+    expect(shown(view)).toBe(`${file}zero\none\n`);
+    type(view, shown(view).length, "two\n");
+    expect(theirs.toString()).toBe("zero\none\ntwo\n");
+  });
+
+  it("takes a block out of the text when its closing line is typed", () => {
+    const [mine, theirs] = room("one\n");
+    const view = editor(mine, afterFrontmatter);
+    // Until the closing line ends, what is typed at the top is body.
+    type(view, 0, "---\ntitle: A\n---");
+    expect(theirs.toString()).toBe("---\ntitle: A\n---one\n");
+    type(view, 16, "\n");
+    expect(shown(view)).toBe(`${file}one\n`);
+    expect(theirs.toString()).toBe("one\n");
+    theirs.insert(3, "!");
+    expect(shown(view)).toBe(`${file}one!\n`);
+  });
+
+  it("puts a block into the text when it stops being one", () => {
+    const [mine, theirs] = room("one\n");
+    const view = editor(mine, afterFrontmatter, file);
+    remove(view, file.length - 2, file.length - 1);
+    expect(theirs.toString()).toBe("---\ntitle: A\n--\none\n");
+    type(view, file.length - 2, "-");
+    expect(theirs.toString()).toBe("one\n");
+  });
 });
 
 describe("an editor that leaves out the beginning of the text", () => {

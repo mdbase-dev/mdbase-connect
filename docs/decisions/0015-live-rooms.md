@@ -650,6 +650,21 @@ binding under a real room and anything in Obsidian.
 - **A server-side participant.** The hosted replica could be a permanent
   checkpointer for hosted collections. Private collections have nothing
   equivalent, and the feature must be the same for both.
+- **In Obsidian, the editor owns the file while a room is bound.** No fence:
+  the replica never writes the file and reads only its frontmatter, and the
+  plugin puts confirmed frontmatter into its own buffer from its record
+  session. Dropped because:
+  - The replica cannot tell an old frontmatter saved late from a new edit
+    that restores it. A property goes from A to B in the log. Either Obsidian
+    saves A before it has seen B, or it shows B, the person sets A again, and
+    it saves. The file, the base and the log are the same in both. Taking A
+    undoes the other person's change in the first case; leaving it loses this
+    person's in the second. The fence's result says which buffer took which
+    change.
+  - A collection without sync confirms a write only once the file has it, and
+    the plugin would put a change into the buffer only once it is confirmed.
+  - The plugin already offers the fence, reports its open files and applies
+    what it is sent. The missing half is in the replica and the daemon.
 
 ## Open questions
 
@@ -734,7 +749,12 @@ What is there, and what is missing:
   acknowledged as known, or the reconciliation at startup takes the log's
   body for the newer one and writes it over the file.
 - **The buffer is the whole file.** The binding maps the room's text to the
-  body's range (`editorFrom`, §9).
+  body's range (`editorFrom`, §9), and asks where the body begins after every
+  change made in the editor: a block typed at the top of a file becomes
+  frontmatter when its closing line is typed, and leaves the room's text then.
+  The plugin has to decide what it answers while a block is not valid, as when
+  its closing line is being edited. If it answers "no block", the YAML goes to
+  everyone as body, and a checkpoint can write it there.
 - **Undo** needs nothing: the binding of step 6 keeps the editor's own
   history, and Obsidian's undo stays in place.
 - **The plugin does not edit through `records.open`** and pins an SDK without
@@ -746,6 +766,43 @@ Not decided: who holds a record's body when another client on the same
 machine joins a room for a note that Obsidian has open without a binding, as
 during a staged rollout of the plugin. Obsidian's saves of that file are then
 neither a room member's nor an outside edit that can wait.
+
+A review of the fence and the file rule against the code found cases that
+both have to cover. None of them has been run in Obsidian.
+
+- **One editor holds the file.** Other sessions on the machine may join the
+  room; a second session that declares the file is refused. The file rule
+  ends when that editor leaves, not when the room is empty, or an edit made
+  to the file afterwards is never captured.
+- **A daemon that restarts while Obsidian keeps the note open** has lost the
+  session and not the editor. What it kept about the file has to be read
+  before the reconciliation at startup, which would otherwise write the log's
+  body over the file or capture the file's.
+- **Rename and delete.** The fence names one path. A record renamed or
+  deleted elsewhere during a room leaves Obsidian saving the old path.
+- **Two panes or windows on one note** are two buffers that save. The
+  plugin's fence reports one hash for a path.
+- **A fence request that fails** is not an answer of "not open". The frame
+  layer reads it as one today, and "not open" permits writing the file.
+- **A collection without sync** shows a write as confirmed only once the file
+  has it (`replica-client-api.md` §6). A field changed by another app on the
+  machine therefore has to reach the buffer before it is confirmed, or the
+  write waits on a save that only its confirmation would cause.
+- **Waiting for publication.** While people type, the bytes the fence
+  expects may never be on disk as a whole. What ends a `wait: published` has
+  to be the effect of the write, and it has to survive a restart: the waits
+  are kept in memory, and an unknown one is answered as published.
+- **Where the plugin owns the sync**, its own code writes the vault and the
+  open editors. A rule in the replica does not reach it; the same rule has
+  to be in that code.
+
+Before 8.2 is designed in detail, run this in a vault made for it: one note
+in a pane and in a second window, a peer typing in its room, a property
+changed in the Properties view; then the same while the plugin is unloaded
+before a save, and while the daemon restarts. Record each view's changes,
+each save and the file after it. It shows whether two panes save separately,
+whether a save is still queued after the plugin is gone, and whether the
+bytes the fence expects reach the disk while someone types.
 
 ## Build order
 
