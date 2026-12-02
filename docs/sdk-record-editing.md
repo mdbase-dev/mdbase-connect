@@ -139,7 +139,9 @@ While the session is in a room:
   those fields was changed by someone else.
 - `flush` first has the room save, then writes the session's own draft. It
   resolves when the log holds what the text showed at that moment; a peer who
-  keeps typing can delay it.
+  keeps typing can delay it. A flush for text typed while another flush is
+  running runs after that one, and is rejected as `cancelled` if its own
+  `timeoutMs` passes while it waits.
 - `lease.release()` on the last lease sends one more save of unsaved text
   through the room and leaves it. Text typed in a room is already with the
   other people in it, who save it too, so release does not hold it back the

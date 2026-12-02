@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MdbaseClient, RecordLease } from "../src/index.js";
 import { liveRooms, roomText } from "../src/room/index.js";
+import { uuid } from "../src/codec.js";
 import { WasmRuntime } from "../src/runtime/wasm.js";
 import { connect, inProcessConnector } from "../src/thin-client.js";
 import { revisionOf, uuidv7 } from "../src/values.js";
@@ -165,6 +166,30 @@ describe("record rooms on the Wasm runtime", () => {
         // Both changed the same line: refused, for the person to settle.
         const write = await f.a.update(f.id, { body: BODY.replace("First", "Opening"), bodyBase: revisionOf(BODY), bodyBaseText: BODY });
         await expect(write.confirmed).rejects.toMatchObject({ code: "conflict", reason: "body" });
+    });
+
+    it("answers as the session's flight and join handling expects", async () => {
+        const f = await fixture();
+        // A checkpoint whose answer was lost is settled by its receipt.
+        await expect(f.a.receipt(uuidv7())).rejects.toMatchObject({ code: "not_found" });
+        // A join whose answer was lost is followed by a leave, member or not.
+        await f.a.call("room_leave", new Map([[0, uuid.enc(f.id)]])).catch(() => {});
+        const a = await f.join(f.a);
+        // A rename leaves the revision a checkpoint names alone.
+        const before = (await f.stored()).revision;
+        await (await f.b.rename(await f.stored(), "notes/moved.md")).confirmed;
+        await vi.waitFor(() => expect(a.session.getSnapshot().record.path).toBe("notes/moved.md"));
+        expect((await f.stored()).revision).toBe(before);
+        text(a).insert(0, "After the move. ");
+        expect(await a.session.flush()).toMatchObject({ ok: true });
+        await saved(a, `After the move. ${BODY}`);
+    });
+
+    it("puts two lines appended without a terminator on lines of their own", async () => {
+        const f = await fixture();
+        await (await f.b.update(await f.stored(), { body: `${BODY}Peer` })).confirmed;
+        await (await f.a.update(f.id, { body: `${BODY}Mine`, bodyBase: revisionOf(BODY), bodyBaseText: BODY })).confirmed;
+        expect((await f.stored()).body).toBe(`${BODY}Peer\nMine`);
     });
 
     it("ends the room and marks the session deleted when the record is deleted", async () => {
