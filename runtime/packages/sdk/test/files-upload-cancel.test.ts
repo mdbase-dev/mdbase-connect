@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { connect, type Connector, type FramePort } from "../src/thin-client.js";
 import { MemoryReplica } from "../src/testing/index.js";
+import { mdbaseError } from "../src/errors.js";
 import { clientFrame } from "../src/wire.js";
 
 it.each([
@@ -110,4 +111,25 @@ it.each([
     for await (const file of client.files.list()) files.push(file.path);
     expect(files.sort()).toEqual(captured ? ["files/fresh.bin", "files/stopped.bin"] : ["files/fresh.bin"]);
   } finally { client.close(); vi.useRealTimers(); }
+});
+
+it("returns an early chunk refusal without attempting to commit the upload", async () => {
+  const replica = new MemoryReplica();
+  const client = await connect({ connector: replica.connector(), app: { name: "chunks", version: "test" }, reconnect: false });
+  try {
+    const session = client.currentSession(), request = session.request.bind(session);
+    let refused = false;
+    const calls = vi.spyOn(session, "request").mockImplementation(async (method, params, options) => {
+      if (method === "upload_chunk" && !refused) {
+        refused = true;
+        throw mdbaseError("unavailable", "First chunk refused");
+      }
+      return request(method, params, options);
+    });
+    const source = new Blob([new Uint8Array(1024 * 1024 + 1)]);
+    await expect(client.files.upload("files/two-chunks.bin", source)).rejects.toMatchObject({
+      code: "unavailable", message: "First chunk refused"
+    });
+    expect(calls.mock.calls.map(([method]) => method)).not.toContain("commit_upload");
+  } finally { client.close(); }
 });
