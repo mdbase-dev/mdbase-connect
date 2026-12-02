@@ -690,3 +690,14 @@ it("keeps the peer body when Source was already dirty before the peer edit arriv
   expect(source.value).toContain("Mine");
   expect((await gateway.read("one.md")).body).toBe("Peer writing");
 });
+
+it("saves just the property changed while the panel had a pending edit", async () => {
+  const { replica, id, gateway } = await opened();
+  fireEvent.click(screen.getByRole("button", { name: "Note properties" }));
+  fireEvent.click(await screen.findByRole("tab", { name: "Advanced" }));
+  const raw = await screen.findByRole("textbox", { name: "Raw frontmatter JSON" });
+  fireEvent.change(raw, { target: { value: JSON.stringify({ topic: "Mine" }) } });
+  act(() => replica.editElsewhere(id, { frontmatter: { author: "Peer" } }));
+  await waitFor(async () => expect((await gateway.read("one.md")).frontmatter.topic).toBe("Mine"));
+  expect((await gateway.read("one.md")).frontmatter.author).toBe("Peer");
+});

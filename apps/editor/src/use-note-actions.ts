@@ -6,7 +6,7 @@ import type { CollectionIndexController } from "./collection-index-controller";
 import { StaleCollectionOperationError, type CollectionMutationScope, type CollectionScopeToken } from "./collection-mutation-scope";
 import { gatewayError } from "./gateway";
 import type { CollectionGateway, CollectionFile, DeletedNote, NoteDocument, NoteSummary } from "./model";
-import { frontmatterPatch, noteTitle, safeRenamePath, summaryFromDocument } from "./note";
+import { noteTitle, safeRenamePath, summaryFromDocument } from "./note";
 import { recoveredNote, type NoteSession, type NoteSessionStore, type Draft, type NoteActivity } from "./note-session";
 import { updateMutationActivity } from "./note-mutation-presentation";
 import { pendingNoteRequestId, type RenamePlan, type PendingRenameRecovery } from "./pending-note-mutation";
@@ -386,7 +386,7 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
     if (session) setPathDraft(session.document.path);
   }
 
-  async function saveProperties(path: string, next: Record<string, unknown>) {
+  async function saveProperties(path: string, patch: Parameters<NoteSession["patchFrontmatter"]>[0]) {
     if (mutationScope.current.isFrozen || !canEditNotes) return;
     const token = mutationScope.current.token();
     const session = noteSessions.current.get(path);
@@ -394,7 +394,6 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
     setPropertiesError(undefined);
     try {
       const base = session.document;
-      const patch = frontmatterPatch(base.frontmatter, next);
       if (!Object.keys(patch).length) return;
       await runNoteOperation(session, "properties", async () => {
         if (session.document.revision !== base.revision || session.document.path !== base.path)

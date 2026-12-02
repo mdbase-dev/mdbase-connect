@@ -114,7 +114,7 @@ describe("typed note properties", () => {
     expect(screen.queryByText("Enter text.")).toBeNull();
     commit(screen.getByRole("textbox", { name: "title" }), "After");
     await act(async () => vi.advanceTimersByTime(500));
-    expect(onSave).toHaveBeenCalledExactlyOnceWith(note.path, { title: "After" });
+    expect(onSave).toHaveBeenCalledExactlyOnceWith(note.path, { rating: undefined, title: "After" });
   });
 
   it("never saves on closing while a field is still wrong", async () => {
@@ -315,7 +315,7 @@ describe("typed note properties", () => {
 
     await user.clear(title);
     await user.type(title, "Edited title{Enter}");
-    await waitFor(() => expect(onSave).toHaveBeenCalledWith("Notes/invalid.md", { title: "Edited title", nullable: null }), { timeout: 1_500 });
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith("Notes/invalid.md", { title: "Edited title" }), { timeout: 1_500 });
     expect(screen.getByRole("textbox", { name: "title" })).toHaveValue("Edited title");
     expect(screen.getByRole("complementary", { name: "Note properties" })).toBeInTheDocument();
   });
@@ -380,7 +380,7 @@ describe("typed note properties", () => {
     fireEvent.change(screen.getByLabelText("Raw frontmatter JSON"), {
       target: { value: JSON.stringify(noteWithFieldEdit.frontmatter, null, 2) }
     });
-    await waitFor(() => expect(onSave).toHaveBeenCalledWith(sourceNote.path, noteWithFieldEdit.frontmatter), { timeout: 1_500 });
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith(sourceNote.path, { custom: "old" }), { timeout: 1_500 });
     view.rerender(<PropertiesPanel
       note={noteWithFieldEdit}
       types={[]}

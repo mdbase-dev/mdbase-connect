@@ -15,7 +15,7 @@ import { CodeEditor } from "./CodeEditor";
 import { Menu, useMenuTrigger } from "@mdbase-dev/ui/menu";
 import type { NoteDocument } from "./model";
 import { composeRecordSource, parseRecordSource } from "./record-source";
-import { noteWordCount } from "./note";
+import { frontmatterPatch, noteWordCount } from "./note";
 import { useDelayedBusy } from "./use-delayed-busy";
 import { isEmptyValue, PropertyList, type PropertyInfo } from "@mdbase-dev/ui/properties";
 import "@mdbase-dev/ui/properties.css";
@@ -36,7 +36,7 @@ interface PropertiesPanelProps {
   readOnly?: boolean;
   onClose: () => void;
   onDiscardInvalid?: () => void;
-  onSave: (path: string, value: JsonObject) => Promise<void>;
+  onSave: (path: string, patch: ReturnType<typeof frontmatterPatch>) => Promise<void>;
   onSaveDocument?: (document: string, revision: string) => Promise<NoteDocument | false> | NoteDocument | false;
 }
 
@@ -125,16 +125,17 @@ export function PropertiesPanel({
   sourceSaveCallback.current = onSaveDocument;
   readOnlyRef.current = readOnly;
   useEffect(() => {
-    const previous = fieldsBaseline.current;
+    const edits = frontmatterPatch(fieldsBaseline.current, latestDraft.current);
+    const next = { ...initial };
+    for (const [key, value] of Object.entries(edits)) {
+      if (value === undefined) delete next[key];
+      else next[key] = value;
+    }
     fieldsBaseline.current = initial;
     setPersistedFrontmatter(initial);
-    setDraft((current) => {
-      if (JSON.stringify(current) !== JSON.stringify(previous)) return current;
-      setRaw(JSON.stringify(initial, null, 2));
-      latestDraft.current = initial;
-      lastSubmitted.current = JSON.stringify(initial);
-      return initial;
-    });
+    latestDraft.current = next;
+    setDraft(next);
+    if (!latestFieldsInvalid.current) setRaw(JSON.stringify(next, null, 2));
   }, [initial]);
   useEffect(() => {
     if (latestSource.current !== sourceBaseline.current.document) return;
@@ -158,7 +159,7 @@ export function PropertiesPanel({
     const timer = window.setTimeout(() => {
       lastSubmitted.current = draftFingerprint;
       setAutoSaveState("saving");
-      void Promise.resolve(saveCallback.current(note.path, draft)).then(() => {
+      void Promise.resolve(saveCallback.current(note.path, frontmatterPatch(persistedFrontmatter, draft))).then(() => {
         if (generation === saveGeneration.current) setAutoSaveState("saved");
       }).catch((failure: unknown) => {
         if (generation === saveGeneration.current) {
@@ -168,13 +169,13 @@ export function PropertiesPanel({
       });
     }, 500);
     return () => window.clearTimeout(timer);
-  }, [changed, draft, draftFingerprint, fieldsInvalid, note.path, readOnly, retry, validationFingerprint]);
+  }, [changed, draft, persistedFrontmatter, draftFingerprint, fieldsInvalid, note.path, readOnly, retry, validationFingerprint]);
   useEffect(() => () => {
     notifyInvalidDiscard.current?.();
     const latest = latestDraft.current;
     const fingerprint = JSON.stringify(latest);
     if (!readOnlyRef.current && !latestFieldsInvalid.current && fingerprint !== lastSubmitted.current) {
-      void Promise.resolve(saveCallback.current(note.path, latest)).catch(() => undefined);
+      void Promise.resolve(saveCallback.current(note.path, frontmatterPatch(fieldsBaseline.current, latest))).catch(() => undefined);
     }
   }, [note.path]);
   useEffect(() => () => {
