@@ -432,7 +432,10 @@ the device, the shadow when it was refused. Text written on top of a body
 write that is still pending also names the revision that write leaves, as an
 offline save does today: if the log refuses the pending write, a merge alone
 would remove its text from the later one, so the two are refused together and
-the session asks. `flush` has the room save and,
+the session asks. Releasing the last lease sends one more checkpoint of
+unsaved text before leaving, so that text keeps its identity for the peers who
+hold it, and the leave follows the replica's answer to it, because a replica
+takes a checkpoint only from a member. `flush` has the room save and,
 when the room cannot within its time, takes the text back and writes it that
 way. Yjs is an optional peer dependency that only the
 `@mdbase-dev/sdk/room` entry point imports, so apps that ask for no room do
@@ -489,9 +492,14 @@ own sync extension. Remote cursors are drawn from presence.
   to be written as an ordinary edit, which has no `data`; the session then
   joins again.
 - **Closing.** The module's `close` hands back what is not saved, and `flush`
-  resolves when the log has it. The record session makes the write without
-  `if_revision` described in the first item, and keeps the text as a retained
-  draft when the last lease is released before it is saved.
+  resolves when the log has it. A session that closes sends a last checkpoint
+  first. When that does not land, the record session makes the write without
+  `if_revision` described in the first item, from the draft it retains for the
+  next time the record is opened. If a peer that held the same text saves in
+  between, the text can be saved twice, as in the first item.
+- **Losing the right to write.** A session that may no longer write the record
+  cannot save what it typed. The room ends for it and the text stays its
+  draft, which the replica refuses until the person may write again.
 - **Frontmatter beside a room.** A frontmatter write and a checkpoint are two
   mutations of one record, so one delays the other: a checkpoint is refused
   while the session's replica has the frontmatter write pending, and saves
@@ -505,11 +513,12 @@ own sync extension. Remote cursors are drawn from presence.
   together a moment before, each holds the others' unsaved text, and what was
   typed in the last seconds before the loss can be saved twice.
 - **A crashed tab** loses what it typed since its last delivered update or
-  checkpoint, unless the app opted the record into the SDK's draft checkpoints
-  (ADR 0014). Those keep the draft as text with the revision it was made
-  against, and on reopen the person chooses. Keeping the draft is then an
-  ordinary edit typed into the live document, so the room needs no storage of
-  its own and no Yjs state is persisted.
+  checkpoint. The SDK's draft checkpoints (ADR 0014) do not cover text typed
+  in a room yet (open question 2): they keep the session's own draft, which is
+  frontmatter and text a room handed back. The intent is that they keep the
+  room's text as text with the revision it was made against, and on reopen the
+  person chooses, so that the room needs no storage of its own and no Yjs
+  state is persisted.
 
 ## 11. Evidence
 

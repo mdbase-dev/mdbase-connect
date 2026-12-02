@@ -140,6 +140,14 @@ While the session is in a room:
 - `flush` first has the room save, then writes the session's own draft. It
   resolves when the log holds what the text showed at that moment; a peer who
   keeps typing can delay it.
+- `lease.release()` on the last lease sends one more save of unsaved text
+  through the room and leaves it. Text typed in a room is already with the
+  other people in it, who save it too, so release does not hold it back the
+  way it holds back a draft made with `setBody`. Await `flush` first when the
+  app needs to know the text is saved.
+- `requireLive` applies to the session's own writes. A room's save names the
+  revision it was made against, so it never restores a record deleted
+  elsewhere.
 
 The session joins when it has nothing of its own to save and the replica
 serves rooms (`room-v1`), and joins again by itself after each of the cases
@@ -147,20 +155,27 @@ below. It needs no code beyond rendering `snapshot.room`:
 
 - **The replica serves no rooms, or refuses this one** (the hosted replica, a
   body over 1 MiB, more than 16 records with rooms on one replica or 16
-  sessions in one room). The record is
-  edited as it is without a room. The session asks again when the record
-  changes or the lease is reopened.
+  sessions in one room). The record is edited as it is without a room. The
+  session asks again when the record changes, the lease is reopened or the
+  client reconnects.
 - **The session opened with a draft of its own** (a retained or recovered
   draft, a pending write). It joins once that is saved.
 - **The room cannot save its text.** The room ends when the replica skipped
   entries it had not saved against, when a save is too large for one
-  checkpoint, when `flush` runs out of time (the log is unreachable), and when
-  the last lease is released with unsaved text. The text becomes the session's
+  checkpoint, when the session may no longer write the record, when `flush`
+  runs out of time (the log is unreachable), and when the last lease is
+  released and its last save does not land. The text becomes the session's
   ordinary draft: `snapshot.room` is null, `snapshot.body` is the text, and
   `setBody` works. It is saved as an edit of the body it was typed against,
   merged by lines with what the record has become, so other people's saves are
   kept. A merge the replica refuses (both changed the same lines) puts the
-  session in `conflict`, to be settled with `resolve` as any other.
+  session in `conflict`, to be settled with `resolve` as any other. A draft
+  left by a released lease is kept for the next `records.open`, as any unsaved
+  draft is.
+- **A flush runs out of time before the replica has answered for the room's
+  last save.** `flush` returns `unavailable` with reason
+  `room_checkpoint_unsettled` and the text stays the session's draft: until
+  the replica answers, nothing says whether that save will land. Flush again.
 
 Known limits, from the ADR: text typed while the log is unreachable is only in
 memory after the first pending checkpoint until `flush` or release hands it

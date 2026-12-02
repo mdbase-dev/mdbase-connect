@@ -337,6 +337,10 @@ export const INTERNAL_PROBLEM_CODES = [
   "body", "cursor_stale", "data_contract_ambiguous", "data_contract_field_conflict", "data_contract_field_unmapped", "data_contract_not_found",
   "data_contract_not_implemented", "data_contract_promote_typed", "digest_mismatch", "external_op", "invalid_type_definition", "path_taken",
   "revision", "size_mismatch", "transfer_expired", "type_conflict",
+  // Live rooms: what a replica refuses a room or a checkpoint for, why a room
+  // ended, and a flush that could not wait for the room's last save
+  // (`unavailable` carries the copy).
+  "body_base_unavailable", "removed", "room_checkpoint", "room_checkpoint_unsettled", "room_records", "room_sessions",
   // Developer misuse (invalid_request / invalid_record carry the copy).
   "account_secret_length", "access_invalid", "access_no_collection", "application_sign_in_opener", "change_entity_unsupported",
   "click_target_cross_origin", "context_required", "context_type_mismatch", "cursor_expired", "file_upload_identity_mismatch",
@@ -344,7 +348,7 @@ export const INTERNAL_PROBLEM_CODES = [
   "invalid_timeout", "invalid_timer_response", "invalid_typing_response", "invalid_validation_result", "invalid_view",
   "key_id_changed", "query_cursor_required", "read_many_bounds", "read_many_identity_mismatch", "read_many_selection", "record_identity_mismatch",
   "record_lease_policy", "record_links_bounds", "record_links_missing", "record_links_response", "record_links_unsupported",
-  "record_recovery_mismatch", "record_session_budget", "record_validation_stale", "record_witness_required", "strength",
+  "record_recovery_mismatch", "record_room", "record_session_budget", "record_validation_stale", "record_witness_required", "strength",
   "strict_mode", "typing_bounds", "unsupported_push_version", "validation_bounds", "validation_selection",
   "unsynced_transfer_needs_collection", "unsynced_transfer_plan_stale", "unlock_not_locked", "unlock_secret_invalid",
   // The build does not match the app's registration: apps describe this in
