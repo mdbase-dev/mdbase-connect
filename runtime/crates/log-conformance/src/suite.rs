@@ -1769,6 +1769,28 @@ async fn ephemeral_streams(t: &Target) -> Result<(), String> {
         ca.push(Duration::from_millis(200)).await.is_none(),
         "message echoed to its sender"
     );
+    // A signed message (a room's) is relayed like any other, byte for byte.
+    let signed = fx.a.ephemeral_signed(fx.c, s, 1, filler("room", 64));
+    ca.call(
+        "stream_send",
+        StreamSendParams {
+            collection: fx.c,
+            stream: s,
+            message: Bytes(signed.clone()),
+        }
+        .to_cbor(),
+    )
+    .await
+    .map_err(e2s)?;
+    let p = cb
+        .push(Duration::from_secs(3))
+        .await
+        .ok_or("no signed stream message")?;
+    let m = StreamMsg::from_cbor(&p.payload).map_err(|e| e.to_string())?;
+    ensure!(
+        m.from == fx.a.id && m.message.0 == signed,
+        "signed message differs"
+    );
     // Size limit.
     let big = fx.a.ephemeral(fx.c, s, 1, filler("big", 17 * 1024));
     expect_code(

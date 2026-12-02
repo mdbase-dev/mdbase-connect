@@ -1,9 +1,9 @@
 # ADR 0015: Live rooms
 
-- Status: proposed (second draft). Steps 1 and 2 of the build order exist: the
-  SDK room module, tested against an in-memory log and stream, and the
-  contracts. No replica serves rooms and the module is not built into the
-  package.
+- Status: proposed (second draft). Steps 1 to 3 of the build order exist: the
+  SDK room module, tested against an in-memory log and stream, the contracts,
+  and the log service's envelope check. No replica serves rooms and the module
+  is not built into the package.
 - Date: 2026-12-01, revised 2026-12-02 after building the module and writing
   the contracts
 
@@ -612,8 +612,9 @@ elsewhere:
    in-memory log and stream behind the module's port, not `MemoryReplica`.
    The module is left out of the package build until a replica serves rooms.
 2. **Contracts.** **Done** (§9).
-3. **Log service**: accept `sig` on ephemeral messages. Deployed before step 4
-   ships.
+3. **Log service**: accept `sig` on ephemeral messages. **Done** in the code
+   (the envelope shape rule in `mdbn-wire`, checked by the log conformance
+   suite). It must be released to production before step 4 ships.
 4. **Replica**: `room-v1`. The stream plumbing in the presence module (link,
    join, refusal, backoff, rekey, seal and open) is factored out for a second
    purpose; signing and verifying room messages; `room-entry` from the apply
