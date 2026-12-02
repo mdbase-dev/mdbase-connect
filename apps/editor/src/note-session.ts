@@ -59,9 +59,10 @@ export class NoteSession {
   get pendingRequestId() { return this.snapshot.state === "recovery" ? this.snapshot.recovery?.mutationId : undefined; }
   get dirty() { return !!this.refusedEdit || this.snapshot.dirty; }
   get needsReview() { return !!this.snapshot.checkpoint?.needsReview; }
-  get storedForReview() {
-    const checkpoint = this.snapshot.checkpoint;
-    return !this.refusedEdit && checkpoint?.needsReview && checkpoint.stored && !checkpoint.problem;
+  get windowWriting() {
+    const { checkpoint, dirty, recovery } = this.snapshot;
+    return this.propertyEdits.dirty || !!this.refusedEdit ||
+      ((dirty || !!recovery) && !(checkpoint?.stored && !checkpoint.problem));
   }
   get deletedElsewhere() { return this.snapshot.state === "deleted"; }
 
@@ -202,11 +203,16 @@ export class NoteSessionStore {
     return this.sessions.values();
   }
 
+  releaseIfUnused(session: NoteSession, shown: readonly string[]) {
+    if (shown.includes(session.path) || session.windowWriting || session.activity || session.deleted ||
+        session.mutationController || session.snapshot.state === "saving") return false;
+    this.delete(session);
+    return true;
+  }
+
   releaseHidden(shown: readonly string[]) {
     for (const session of this.sessions.values()) {
-      if (session === this.active || shown.includes(session.path) || session.activity || session.deleted || session.mutationController) continue;
-      if (session.dirty || session.needsReview || session.snapshot.recovery || session.snapshot.state === "saved_on_device") continue;
-      this.delete(session);
+      if (session !== this.active) this.releaseIfUnused(session, shown);
     }
   }
 

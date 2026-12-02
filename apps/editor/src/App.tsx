@@ -1096,7 +1096,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
 
   useEffect(() => {
     const beforeUnload = (event: BeforeUnloadEvent) => {
-      if ([...noteSessions.current.values()].some((session) => !session.deleted && (session.dirty || session.pendingRequestId))
+      if ([...noteSessions.current.values()].some((session) => session.windowWriting)
           || newNoteState.current.notes.some(newNoteStarted)
           || typeCreating
           || Boolean(typeDocument && typeSource !== typeDocument.document)) {
@@ -1311,9 +1311,15 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     // A create owns its open and the transfer of later typing. Its lease may
     // only enter the store while the collection is draining.
     await mutationScope.current.drain();
-    await Promise.all([...noteSessions.current.values()]
-      .filter((session) => !session.deleted && !session.deletedElsewhere && !session.storedForReview)
-      .map((session) => session.flush()));
+    await Promise.all([...noteSessions.current.values()].map(async session => {
+      if (!session.windowWriting) return;
+      if (session.propertyEdits.dirty) throw new Error(t`Recover the unsaved edits in this note before changing it.`);
+      const result = await session.save();
+      if (session.windowWriting) {
+        if (!result.ok) throw new MdbaseError(result.problem);
+        throw new Error(t`Unsaved edits cannot be backed up in this browser. Keep this tab open until saving finishes.`);
+      }
+    }));
     await mutationScope.current.drain();
   }
 
@@ -1390,6 +1396,10 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     const drain = intent === "switch" || intent === "choose_another" || intent === "sign_out";
     // Leaving writes a new note like any other way out of it; a create on its way is drained with the other writes.
     for (const note of newNoteState.current.notes) void writeNewNote(note.id);
+    if (!drain && [...noteSessions.current.values()].some(session => session.windowWriting)) {
+      setNotice(t`Recover the unsaved edits in this note before changing it.`);
+      return false;
+    }
     if (!drain && [...newNoteWrites.current.values()].some(write => write.status !== "failed")) {
       setNotice(t`Saving…`, "info");
       return false;
