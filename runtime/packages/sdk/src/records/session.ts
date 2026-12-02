@@ -209,6 +209,13 @@ export class RecordSessionImpl {
     reviewDraft = async (keep: "mine" | "theirs"): Promise<void> => {
         this.ensure();
         if (!this.needsReview || this.choosing) throw this.reviewRequired();
+        // A flush whose write is settled is only finishing: the snapshot
+        // already shows the draft for review, so the choice waits for it.
+        if (this.running && !this.captured) {
+            await this.running.catch(() => {});
+            this.ensure();
+            if (!this.needsReview || this.choosing) throw this.reviewRequired();
+        }
         if (this.running || this.captured)
             throw refusal("outcome_unknown", "Settle the original mutation before choosing.", "record_recovery_required");
         const remote = this.remote;

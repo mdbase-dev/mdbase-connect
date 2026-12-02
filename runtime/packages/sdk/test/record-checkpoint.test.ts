@@ -587,6 +587,23 @@ describe("device-local record draft", () => {
         expect(await browserDraftStore.read(key)).toBeNull();
     });
 
+    it("takes a choice made as soon as the snapshot shows a settled save for review", async () => {
+        const f = fixture();
+        await closedWithPendingSave(f, session => session.setBody("Typed later"));
+        const client = await f.open();
+        const b = await client.records.open(f.record.id, { checkpoint: f.checkpoint });
+        let choice: Promise<void> | undefined;
+        b.session.subscribe(() => {
+            const { recovery, remote, checkpoint } = b.session.getSnapshot();
+            if (!choice && !recovery && remote && checkpoint?.needsReview) choice = b.session.reviewDraft("mine");
+        });
+        await b.session.flush();
+        await choice!;
+        expect(b.session.getSnapshot()).toMatchObject({ body: "Typed later", state: "unsaved", checkpoint: { needsReview: false } });
+        expect(await b.session.flush()).toMatchObject({ ok: true });
+        expect((await client.get(f.record.id, { include: { body: true } })).body).toBe("Typed later");
+    });
+
     it("keeps an undo made after a save that was confirmed once the note was closed", async () => {
         const f = fixture();
         f.replica.setOnline(false);
