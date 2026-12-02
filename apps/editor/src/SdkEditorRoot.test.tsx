@@ -799,3 +799,13 @@ it("copies the visible refused paste if the peer deletes the note", async () => 
   expect((body as HTMLTextAreaElement).value === pasted).toBe(true);
   expect(copy.mock.calls[0]?.[0] === pasted).toBe(true);
 });
+
+it("selects the replacement row after another app deletes and recreates the active path", async () => {
+  const { replica, id } = await opened();
+  act(() => replica.deleteElsewhere(id));
+  await screen.findByRole("status", { name: "Note deleted elsewhere" });
+  act(() => { replica.seed({ path: "one.md", body: "Replacement", frontmatter: { topic: "New" } }); });
+  const row = await screen.findByRole("option", { name: /one/i });
+  fireEvent.click(row);
+  await waitFor(() => expect(screen.getByRole("textbox", { name: "Note body" })).toHaveValue("Replacement"), { timeout: 1000 });
+});

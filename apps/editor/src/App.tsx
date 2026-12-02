@@ -231,6 +231,7 @@ interface Confirmation {
 }
 
 interface NoteNavigationOptions {
+  recordId?: string;
   passage?: NotePassage;
   keepList?: boolean;
   historyIndex?: number;
@@ -697,7 +698,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     const navigation = navigationGeneration.current;
     const current = () => epoch === collectionEpoch.current
       && generation === documentGeneration.current && navigation === navigationGeneration.current;
-    const id = notesByPath(indexController.getSnapshot().notes).get(path)?.id;
+    const id = options.recordId ?? notesByPath(indexController.getSnapshot().notes).get(path)?.id;
     const cached = id ? noteSessions.current.byId(id) : noteSessions.current.get(path);
     if (cached?.deleted) return false;
     closeNewNote();
@@ -724,7 +725,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
       // Startup may fetch early, but title/body projection needs the type metadata.
       setPendingNotePath(path);
       setNoteLoading(true);
-      const [session] = await Promise.all([createSession(path), descriptionReady]);
+      const [session] = await Promise.all([createSession(path, id), descriptionReady]);
       if (!current()) { setSessionTick(value => value + 1); return false; }
       session.reproject(!!descriptionReady);
       activateSession(session);
@@ -920,7 +921,8 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     closeNewNote();
     const generation = ++navigationGeneration.current;
     setNoteOpenFailure(undefined);
-    if (path === noteSessions.current.active?.document.path && !noteLoading && !selectedCollectionFile) {
+    const active = noteSessions.current.active;
+    if (active?.path === path && (!options.recordId || active.snapshot.record.id === options.recordId) && !noteLoading && !selectedCollectionFile) {
       setPendingNotePath(undefined);
       if (!options.keepList) {
         setMobilePane("editor");
@@ -1157,13 +1159,13 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     const pins = new Set(!deferredSearch.trim() && !noteFilter ? pinnedPaths : []);
     return pins.size ? [...browserEntries.filter((entry) => entry.kind === "note" && pins.has(entry.path)), ...browserEntries.filter((entry) => entry.kind !== "note" || !pins.has(entry.path))] : browserEntries;
   }, [browserEntries, deferredSearch, noteFilter, pinnedPaths]);
-  const visibleNotePaths = useMemo(() => {
-    const paths = new Set<string>();
-    for (const entry of visibleBrowserEntries) if (entry.kind === "note") paths.add(entry.path);
-    return paths;
+  const visibleNoteIds = useMemo(() => {
+    const ids = new Map<string, string | undefined>();
+    for (const entry of visibleBrowserEntries) if (entry.kind === "note") ids.set(entry.path, entry.note.id);
+    return ids;
   }, [visibleBrowserEntries]);
-  const noteOrder = useMemo(() => [...visibleNotePaths], [visibleNotePaths]);
-  const listSelection = useMemo(() => selectedCollectionFile || openNew ? { paths: [] } : selection ? { ...selection, paths: selection.paths.filter((path) => visibleNotePaths.has(path)) } : { paths: selectedPath && visibleNotePaths.has(selectedPath) ? [selectedPath] : [], anchor: selectedPath, focus: selectedPath }, [openNew, selectedCollectionFile, selectedPath, selection, visibleNotePaths, i18n.locale]);
+  const noteOrder = useMemo(() => [...visibleNoteIds.keys()], [visibleNoteIds]);
+  const listSelection = useMemo(() => selectedCollectionFile || openNew ? { paths: [] } : selection ? { ...selection, paths: selection.paths.filter((path) => visibleNoteIds.has(path)) } : { paths: selectedPath && visibleNoteIds.has(selectedPath) ? [selectedPath] : [], anchor: selectedPath, focus: selectedPath }, [openNew, selectedCollectionFile, selectedPath, selection, visibleNoteIds, i18n.locale]);
   // Selection mode ends with its selection: after a bulk action, or when the last note is deselected.
   const selectionEmpty = listSelection.paths.length === 0;
   useEffect(() => { if (selectionEmpty) setSelectingNotes(false); }, [selectionEmpty]);
@@ -2754,7 +2756,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
         onSelect={(path, options) => {
           if (peekPath && options?.keyboard) { setPeekPath(path); return; }
           setPeekPath(undefined);
-          navigateToNote(path, { keepList: options?.keyboard, passage: searchPassage(path) });
+          navigateToNote(path, { recordId: visibleNoteIds.get(path), keepList: options?.keyboard, passage: searchPassage(path) });
         }}
         onSelectFile={navigateToFile}
         onOpenInNewTab={mobileLayout ? undefined : path => openInNewTab(path, searchPassage(path))}
@@ -2833,7 +2835,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
           onRestore={noteReadOnly ? undefined : (source) => restoreVersion(document.path, source)}
           onAuthorize={() => void connectCollection()} onClose={() => setInspector(undefined)} />
         : <noteProperties.Component
-          key={document.path}
+          key={document.id ?? document.path}
           note={document}
           body={draft?.body}
           types={description.types}
