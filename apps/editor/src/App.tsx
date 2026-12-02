@@ -1747,7 +1747,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     void mutationScope.current.register(token, gateway.create(input)).then((created) => {
       if (mutationScope.current.isCurrent(token)) indexController.create(summaryFromDocument(created));
     }).catch((error: unknown) => {
-      if (mutationScope.current.isCurrent(token)) setNotice(t`Couldn’t create “${write.input.path}”. ${gatewayError(error)}`);
+      if (mutationScope.current.isCurrent(token)) setNotice(t`Couldn’t create “${input.path}”. ${gatewayError(error)}`);
     }).finally(() => {
       if (mutationScope.current.isCurrent(token)) linkCreations.current.delete(input.path);
     });
@@ -2877,7 +2877,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
           linking={{ ...linking, targets: focusedLinkTargets, currentPath: document.path }}
           readOnly={noteReadOnly}
           onClose={() => setInspector(undefined)}
-          edits={renderedSession?.propertyEdits}
+          edits={renderedSession.propertyEdits}
           values={renderedSession.snapshot.frontmatter}
           confirmDiscard={confirmDiscardPanelInput}
           onDiscardInvalid={() => setNotice(t`Invalid property edits were discarded.`, "info")}

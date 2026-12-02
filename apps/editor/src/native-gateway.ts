@@ -33,8 +33,6 @@ import type {
   CollectionSessionSnapshot,
   ConnectionSummary,
   CreateNoteInput,
-  DeletePreflight,
-  DocumentReplacement,
   EditorCollectionDescription,
   FileListRequest,
   FileReadRequest,
@@ -633,12 +631,6 @@ export class NativeEditorGateway implements CollectionGateway {
   async rename(from: NoteLocation, to: string, updateRefs = true, options: MutationOperationOptions = {}): Promise<NoteDocument> {
     await this.checkWritable();
     return this.records.rename(from, to, updateRefs, options.signal);
-  }
-
-  async preflightDelete(path: NoteLocation, revision: string): Promise<DeletePreflight> {
-    const result = await this.records.preflightDelete(path, revision);
-    const brokenLinkPaths = uniquePaths(result.broken);
-    return { brokenLinkPaths, operation: { path: path.path, deleted: false, dryRun: true, wouldDelete: true, brokenLinks: brokenLinkPaths.map((broken) => ({ path: broken })) } };
   }
 
   async delete(path: NoteLocation, revision: string, options: MutationOperationOptions = {}): Promise<string> {

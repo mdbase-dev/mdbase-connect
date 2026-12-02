@@ -992,7 +992,7 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
     await new Promise<void>(resolve => setImmediate(resolve));
   });
 
-  it("maps native preflight rewrites and broken links", async () => {
+  it("maps native rename preflight rewrites", async () => {
     const f = await fixture({}, (replica) => {
       replica.seed({ path: "notes/target.md", body: "Target\n" });
       replica.seed({ path: "notes/source.md", body: "See [[target]]\n" });
@@ -1000,7 +1000,5 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
     const target = await f.gateway.read("notes/target.md");
     const rename = await f.gateway.preflightRename(target, "notes/moved.md");
     expect(rename.affectedPaths).toEqual(["notes/source.md"]);
-    const removal = await f.gateway.preflightDelete(target, target.revision);
-    expect(removal.brokenLinkPaths).toEqual(["notes/source.md"]);
   });
 });

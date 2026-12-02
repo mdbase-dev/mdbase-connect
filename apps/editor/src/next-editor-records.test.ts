@@ -103,15 +103,12 @@ describe("NextEditorRecords (SDK stand-in, not LAB)", () => {
     expect(update).not.toHaveBeenCalled();
   });
 
-  it("uses genuine native rename and delete preflights", async () => {
+  it("uses the native rename dry run", async () => {
     const f = await fixture();
     const base = await f.adapter.read(f.record.path);
     const rename = vi.spyOn(f.client, "submit");
-    const remove = vi.spyOn(f.client, "preflightDelete");
     await f.adapter.preflightRename(base, "notes/new.md");
-    await f.adapter.preflightDelete(base, base.revision);
     expect(rename).toHaveBeenCalledWith([{ kind: "rename", id: f.record.id, from: base.path, to: "notes/new.md", updateRefs: true }], expect.objectContaining({ dryRun: true }));
-    expect(remove).toHaveBeenCalledWith(expect.objectContaining({ id: f.record.id }));
   });
 
   it("renames and deletes through confirmed native operations", async () => {

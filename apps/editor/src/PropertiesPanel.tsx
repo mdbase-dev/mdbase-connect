@@ -15,7 +15,7 @@ import { CodeEditor } from "./CodeEditor";
 import { ConflictResolver } from "./ConflictResolver";
 import { Menu, useMenuTrigger } from "@mdbase-dev/ui/menu";
 import type { NoteDocument } from "./model";
-import { PropertyEdits, sourceOf, type FieldPatch, type HeldFieldConflict } from "./property-edits";
+import { type PropertyEdits, sourceOf, type FieldPatch, type HeldFieldConflict } from "./property-edits";
 import { frontmatterPatch, noteWordCount, sameFieldValue } from "./note";
 import { useDelayedBusy } from "./use-delayed-busy";
 import { isEmptyValue, PropertyList, type PropertyInfo } from "@mdbase-dev/ui/properties";
@@ -35,7 +35,7 @@ interface PropertiesPanelProps {
   linking?: RecordLinking;
   readOnly?: boolean;
   onClose: () => void;
-  edits?: PropertyEdits;
+  edits: PropertyEdits;
   values: JsonObject;
   confirmDiscard: () => Promise<boolean>;
   onDiscardInvalid?: () => void;
@@ -50,7 +50,7 @@ export function PropertiesPanel({
   linking,
   readOnly = false,
   onClose,
-  edits: sessionEdits,
+  edits,
   values, confirmDiscard, onDiscardInvalid,
   onSave,
   onSaveDocument
@@ -60,7 +60,6 @@ export function PropertiesPanel({
   // Counting waits until typing pauses, so a long note keeps up with the keyboard.
   const countedBody = useDeferredValue(body);
   const wordCount = useMemo(() => noteWordCount(countedBody), [countedBody]);
-  const [edits] = useState(() => sessionEdits ?? new PropertyEdits());
   const invalidDiscard = useRef(onDiscardInvalid);
   invalidDiscard.current = readOnly ? undefined : onDiscardInvalid;
   useSyncExternalStore(edits.subscribe, edits.snapshot);

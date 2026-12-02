@@ -147,14 +147,6 @@ export class NextEditorRecords {
     return receipt.preflight ?? { rewrites: [], broken: [] };
   }
 
-  async preflightDelete(path: NoteLocation, revision: string, signal?: AbortSignal): Promise<wire.Preflight> {
-    const current = this.signal(signal);
-    const record = await this.base(path, revision, current);
-    const result = await this.client.preflightDelete(record);
-    this.check(current);
-    return result;
-  }
-
   pendingMutations(): readonly NextEditorPendingMutation[] { return [...this.unknown.values()].map(entry => entry.mutation); }
 
   async recover(mutationId: string, signal?: AbortSignal): Promise<NoteDocument | undefined> {

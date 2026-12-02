@@ -244,14 +244,6 @@ export interface PendingMutationSummary {
   createdAt: string;
 }
 
-export interface DeletePreflightResult {
-  path: string;
-  deleted: false;
-  dryRun: true;
-  wouldDelete: true;
-  brokenLinks?: Array<{ path: string }>;
-}
-
 export interface RenamePreflightResult {
   from: string;
   to: string;

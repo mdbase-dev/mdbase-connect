@@ -9,14 +9,18 @@ import { PropertiesPanel as Panel } from "./PropertiesPanel";
 import { schemaDateInputValue } from "./schema-date";
 import { chooseOption } from "./test/select";
 
-function PropertiesPanel(props: Omit<ComponentProps<typeof Panel>, "values" | "confirmDiscard" | "onSave"> & {
+function PropertiesPanel(props: Omit<ComponentProps<typeof Panel>, "values" | "confirmDiscard" | "onSave" | "edits"> & {
+  edits?: PropertyEdits;
   onSave: (base: NoteDocument, patch: Record<string, unknown>) => Promise<unknown>;
 }) {
+  const [edits] = useState(() => props.edits ?? new PropertyEdits());
+  const [failure, setFailure] = useState<{ error: unknown }>();
   const [staged, setStaged] = useState<{ note: NoteDocument; values: NoteDocument["frontmatter"] }>();
   const [source, setSource] = useState<{ before: NoteDocument; after: NoteDocument }>();
   const note = source?.before === props.note ? source.after : props.note;
   const values = staged?.note === note ? staged.values : note.frontmatter;
-  return <Panel {...props} note={note} onSaveDocument={props.onSaveDocument && (async (text, base) => {
+  if (failure) throw failure.error;
+  return <Panel {...props} edits={edits} note={note} onSaveDocument={props.onSaveDocument && (async (text, base) => {
     const saved = await props.onSaveDocument!(text, base);
     if (saved) setSource({ before: props.note, after: saved });
     return saved;
@@ -27,7 +31,7 @@ function PropertiesPanel(props: Omit<ComponentProps<typeof Panel>, "values" | "c
         if (value === undefined) delete next[key]; else next[key] = value;
       }
       setStaged({ note, values: next });
-      void Promise.resolve(props.onSave(note, patch)).catch(() => undefined);
+      void Promise.resolve(props.onSave(note, patch)).catch(error => setFailure({ error }));
     }} />;
 }
 
@@ -359,9 +363,9 @@ describe("typed note properties", () => {
     await waitFor(() => expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ path: "Notes/missing.md" }), { title: "Ready" }), { timeout: 1_500 });
   });
 
-  it("validates inline and keeps the edited draft open after a failed save", async () => {
+  it("validates inline and hands over the corrected form", async () => {
     const user = userEvent.setup();
-    const onSave = vi.fn().mockRejectedValue(new Error("Server rejected the record."));
+    const onSave = vi.fn().mockResolvedValue(undefined);
     render(<PropertiesPanel note={invalidNote} types={[schemaLedType]} onClose={vi.fn()} onSave={onSave} />);
 
     const title = screen.getByRole("textbox", { name: "title" });

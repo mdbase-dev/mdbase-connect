@@ -2016,8 +2016,8 @@ msgstr "无法复制{label}。"
 msgid "Couldn’t copy the path. Clipboard access is unavailable."
 msgstr "无法复制路径。剪贴板访问不可用。"
 
-#. placeholder {0}: input.path
 #. placeholder {0}: linked.path
+#. placeholder {0}: write.input.path
 #. placeholder {1}: gatewayError(error)
 #: src/App.tsx
 msgid "Couldn’t create “{0}”. {1}"
@@ -6331,10 +6331,6 @@ msgstr "此笔记中没有“{0}”小节或块。"
 #: src/gateway.ts
 msgid "This note is too large or too many notes are open."
 msgstr "这篇笔记太大，或打开的笔记过多。"
-
-#: src/use-note-actions.ts
-msgid "This note moved before the rename check could begin."
-msgstr "重命名检查开始前，此笔记已被移动。"
 
 #: src/App.tsx
 msgid "This note was deleted in another app or on another device."

@@ -2016,8 +2016,8 @@ msgstr "Impossible de copier {label}."
 msgid "Couldn’t copy the path. Clipboard access is unavailable."
 msgstr "Impossible de copier le chemin. L’accès au presse-papiers n’est pas disponible."
 
-#. placeholder {0}: input.path
 #. placeholder {0}: linked.path
+#. placeholder {0}: write.input.path
 #. placeholder {1}: gatewayError(error)
 #: src/App.tsx
 msgid "Couldn’t create “{0}”. {1}"
@@ -6331,10 +6331,6 @@ msgstr "Cette note n’a aucune section ni aucun bloc « {0} »."
 #: src/gateway.ts
 msgid "This note is too large or too many notes are open."
 msgstr "Cette note est trop volumineuse ou trop de notes sont ouvertes."
-
-#: src/use-note-actions.ts
-msgid "This note moved before the rename check could begin."
-msgstr "Cette note a été déplacée avant le début de la vérification du renommage."
 
 #: src/App.tsx
 msgid "This note was deleted in another app or on another device."

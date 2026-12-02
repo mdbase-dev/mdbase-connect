@@ -2016,8 +2016,8 @@ msgstr "No se pudo copiar: {label}."
 msgid "Couldn’t copy the path. Clipboard access is unavailable."
 msgstr "No se pudo copiar la ruta. El acceso al portapapeles no está disponible."
 
-#. placeholder {0}: input.path
 #. placeholder {0}: linked.path
+#. placeholder {0}: write.input.path
 #. placeholder {1}: gatewayError(error)
 #: src/App.tsx
 msgid "Couldn’t create “{0}”. {1}"
@@ -6331,10 +6331,6 @@ msgstr "Esta nota no tiene una sección ni un bloque «{0}»."
 #: src/gateway.ts
 msgid "This note is too large or too many notes are open."
 msgstr "Esta nota es demasiado grande o hay demasiadas notas abiertas."
-
-#: src/use-note-actions.ts
-msgid "This note moved before the rename check could begin."
-msgstr "Esta nota se movió antes de que pudiera empezar la comprobación del cambio de nombre."
 
 #: src/App.tsx
 msgid "This note was deleted in another app or on another device."

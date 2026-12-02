@@ -1169,6 +1169,22 @@ it("an invalid form reports the discarded sibling after navigation to an uncache
   expect(f.replica.allRecords.find(record => record.path === "one.md")?.frontmatter.get("topic")).toBe("Old");
 });
 
+it("shows the session's refusal of a handed-over field and retries the retained value", async () => {
+  const { replica, session } = await opened();
+  const raw = await advanced();
+  replica.failNextWrite({ code: "invalid_record", recovery: "fix_request", message: "Invalid",
+    issues: [{ severity: "error", code: "schema_enum", message: "Choose a declared value", details: { location: "/topic" } }] });
+  change(raw, '{"topic":"Retained edit"}');
+  await waitFor(() => expect(session.getSnapshot().state).toBe("error"));
+  const message = await screen.findByText("topic: Choose a declared value");
+  expect(message.closest('[role="alert"]')).toBeVisible();
+  expect(session.getSnapshot().frontmatter.topic).toBe("Retained edit");
+  expect(replica.allRecords[0].frontmatter.get("topic")).toBe("Old");
+  fireEvent.click(screen.getByRole("button", { name: "Retry save" }));
+  await waitFor(() => expect(replica.allRecords[0].frontmatter.get("topic")).toBe("Retained edit"));
+  expect(screen.queryByText("topic: Choose a declared value")).toBeNull();
+});
+
 it("offers a held field and its peer value before writing the chosen value exactly once", async () => {
   const { replica, id, session, client } = await opened();
   const raw = await advanced();

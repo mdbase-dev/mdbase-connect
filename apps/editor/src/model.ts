@@ -1,4 +1,4 @@
-import type { CollectionDescription, DescribeOptions, CollectionFileDescriptor, CollectionTypeDocument, MdbaseFileProgress, MdbaseFileSource, JsonObject, MdbaseDiagnostic, MutationProgress, MdbaseUnavailableReason, RenamePreflightResult, DeletePreflightResult, DirectAccessStatus, RecordDocument, QueryRecord, TypePackProvision, TypePackAssessment } from "./connect-types";
+import type { CollectionDescription, DescribeOptions, CollectionFileDescriptor, CollectionTypeDocument, MdbaseFileProgress, MdbaseFileSource, JsonObject, MdbaseDiagnostic, MutationProgress, MdbaseUnavailableReason, RenamePreflightResult, DirectAccessStatus, RecordDocument, QueryRecord, TypePackProvision, TypePackAssessment } from "./connect-types";
 
 export type TypePackApplyResult = import("./connect-types").TypePackApplyResult;
 
@@ -88,11 +88,6 @@ export interface RenamePreflight {
   affectedPaths: string[];
   warnings: string[];
   operation: RenamePreflightResult;
-}
-
-export interface DeletePreflight {
-  brokenLinkPaths: string[];
-  operation: DeletePreflightResult;
 }
 
 export interface MutationOperationOptions {
@@ -285,7 +280,6 @@ export interface CollectionGateway {
   updateDocument(path: NoteLocation, document: string, revision: string): Promise<NoteDocument>;
   preflightRename(from: NoteLocation, to: string): Promise<RenamePreflight>;
   rename(from: NoteLocation, to: string, updateRefs?: boolean, options?: MutationOperationOptions): Promise<NoteDocument>;
-  preflightDelete(path: NoteLocation, revision: string): Promise<DeletePreflight>;
   delete(path: NoteLocation, revision: string, options?: MutationOperationOptions): Promise<string>;
   validate(path: string): Promise<MdbaseDiagnostic[]>;
   readType(name: string): Promise<CollectionTypeDocument>;
