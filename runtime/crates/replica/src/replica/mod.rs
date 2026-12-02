@@ -536,6 +536,8 @@ pub struct Replica<S: Store> {
     pub(crate) connection: Connection,
     pub(crate) subscribed: bool,
     pub(crate) reading: bool,
+    /// Earliest retry of an ordinary log read after a transient service refusal.
+    read_retry_at: Option<i64>,
     pub(crate) caught_up: bool,
     pub(crate) moved_streak: u32,
     /// Send only the head row next: a batch was refused for one of its items.
@@ -949,6 +951,7 @@ impl<S: Store> Replica<S> {
             connection: Connection::Connecting,
             subscribed: false,
             reading: false,
+            read_retry_at: None,
             caught_up: false,
             moved_streak: 0,
             append_probe: false,
@@ -1269,6 +1272,7 @@ impl<S: Store> Replica<S> {
         self.append = append::AppendState::Idle;
         self.subscribed = false;
         self.reading = false;
+        self.read_retry_at = None;
         self.caught_up = false;
         self.queue_head_fetch();
         if self.head.seq > 0 {
