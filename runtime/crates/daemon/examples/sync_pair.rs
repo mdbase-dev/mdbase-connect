@@ -26,6 +26,9 @@
 //! against the real SDK app runtime, whose stream calls use the log's push
 //! socket (`packages/sdk/scripts/app-presence-native-pair.mjs`; build the SDK
 //! first).
+//!
+//! `--rooms` runs a live room instead: two desktops join one record's room,
+//! a frame crosses on its stream and a checkpoint reaches both.
 #![allow(clippy::disallowed_methods, clippy::disallowed_types)]
 
 use std::path::PathBuf;
@@ -50,7 +53,9 @@ async fn main() {
     let attach_bytes = arg("--attach-bytes")
         .map(|v| v.parse().expect("--attach-bytes"))
         .unwrap_or(600_000);
-    if let Some(idle) = arg("--presence") {
+    if std::env::args().any(|a| a == "--rooms") {
+        scenario::run_rooms(&log, &dir).await;
+    } else if let Some(idle) = arg("--presence") {
         // Presence only; the argument is how long the desktops stay silent
         // between steps, in seconds (15 outlasts a Durable Object's memory).
         let idle = std::time::Duration::from_secs(idle.parse().expect("--presence <seconds>"));

@@ -933,6 +933,11 @@ impl<S: Store> Replica<S> {
         self.query_context = None;
         self.clear_incident(IncidentKind::Integrity);
         self.clear_incident(IncidentKind::WaitingForKey);
+        // Confirmed records were replaced without the entries between. During
+        // a lost-tail replay the rooms are told once, when it is over.
+        if !self.rolling_back() {
+            self.room_reconcile();
+        }
         // The install replaced confirmed state; the derived query index follows,
         // on a device once it has applied the tail it knows of, or sooner when
         // a query needs it (`flush_query_index`).

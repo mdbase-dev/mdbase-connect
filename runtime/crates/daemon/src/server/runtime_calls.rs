@@ -62,6 +62,7 @@ pub(super) async fn submit_as(
         wait: Some(WaitFor::Confirmed),
         validation: None,
         source: None,
+        room: None,
     };
     let result = host_call(rt, "submit", submit.to_cbor()).await?;
     let receipts: Vec<Receipt> = Wire::from_cbor(&result)

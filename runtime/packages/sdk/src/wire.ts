@@ -1339,6 +1339,53 @@ export const presencePush = struct<PresencePush>("presence", [
   [1, "peers", list(peer)],
 ]);
 
+// ------------------------------------------------------------------ rooms (§15)
+
+/** The confirmed record a room starts from. */
+export interface RoomHead {
+  /** The last log position that changed the record. */
+  seq: number;
+  revision: Hash;
+  body: string;
+}
+
+export const roomHead = struct<RoomHead>("room-head", [
+  [0, "seq", uint],
+  [1, "revision", hash],
+  [2, "body", tstr],
+]);
+
+/** Another member of a room. */
+export interface RoomMember {
+  /** A device ID, or this device's ID followed by a session pseudonym. */
+  id: Uint8Array;
+  writer: boolean;
+}
+
+export const roomMember = struct<RoomMember>("room-member", [
+  [0, "id", bytes],
+  [1, "writer", bool],
+]);
+
+export interface RoomJoinResult {
+  /** This session's member ID. */
+  member: Uint8Array;
+  writer: boolean;
+  head: RoomHead;
+  /** The other members reachable now. */
+  members: RoomMember[];
+  /** Whether the room's stream is joined. */
+  link: boolean;
+}
+
+export const roomJoinResult = struct<RoomJoinResult>("room-join-result", [
+  [0, "member", bytes],
+  [1, "writer", bool],
+  [2, "head", roomHead],
+  [3, "members", list(roomMember)],
+  [4, "link", bool],
+]);
+
 // ------------------------------------------------------------------ editor fence (§14)
 
 export interface FenceApply {
@@ -1421,7 +1468,7 @@ export interface Mutation {
   onBehalf?: Uuid;
   conflictMode?: ConflictMode;
   validatedAt?: ValidationLevel;
-  room?: { stream: Uint8Array; state: Hash };
+  room?: { stream: Uint8Array; state: Hash; data?: Uint8Array };
 }
 
 /**
@@ -1446,9 +1493,10 @@ export const mutation = struct<Mutation>("mutation", [
   [
     10,
     "room",
-    struct<{ stream: Uint8Array; state: Hash }>("room-checkpoint", [
+    struct<{ stream: Uint8Array; state: Hash; data?: Uint8Array }>("room-checkpoint", [
       [0, "stream", b16],
       [1, "state", hash],
+      [2, "data", bytes, "opt"],
     ]),
     "opt",
   ],

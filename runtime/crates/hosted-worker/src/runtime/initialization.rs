@@ -119,6 +119,7 @@ impl<S: Store> Engine<S> {
                 wait: None,
                 validation: None,
                 source: None,
+                room: None,
             },
         );
         self.replica.close(session);

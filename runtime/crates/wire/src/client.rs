@@ -868,6 +868,8 @@ wire_struct! {
         /// for external-allowed ops (`intent.md` §1). Clients must check the
         /// `submit-external-source-v1` hello feature before sending `external`.
         10 opt source: Source,
+        /// Room checkpoint `data` (§15): makes the mutation a room checkpoint.
+        11 opt room: Bytes,
     }
 }
 
@@ -1154,6 +1156,54 @@ wire_struct! {
         1 req roster: Vec<B16>,
         /// The state of some of them.
         2 req entries: Vec<PresenceEntry>,
+    }
+}
+
+wire_struct! {
+    /// The confirmed record a room starts from (replica-client-api.md §15).
+    pub struct RoomHead {
+        /// The last log position that changed the record.
+        0 req seq: u64,
+        /// Its confirmed revision.
+        1 req revision: Hash,
+        /// Its confirmed body.
+        2 req body: String,
+    }
+}
+
+wire_struct! {
+    /// Another member of a room (replica-client-api.md §15).
+    pub struct RoomMember {
+        /// A device ID, or this device's ID followed by a session pseudonym.
+        0 req id: Bytes,
+        /// Whether the member may write the record.
+        1 req writer: bool,
+    }
+}
+
+wire_struct! {
+    /// `room_join` result (replica-client-api.md §15).
+    pub struct RoomJoinResult {
+        /// This session's member ID.
+        0 req member: Bytes,
+        /// Whether this session may write the record.
+        1 req writer: bool,
+        /// The confirmed record.
+        2 req head: RoomHead,
+        /// The other members reachable now.
+        3 req members: Vec<RoomMember>,
+        /// Whether the room's stream is joined.
+        4 req link: bool,
+    }
+}
+
+wire_struct! {
+    /// The sealed body of a room stream message (replica-client-api.md §15).
+    pub struct RoomMsg [fmt = 1] {
+        /// Whether the sending session may write the record.
+        1 req writer: bool,
+        /// The frame, which replicas carry and never read.
+        2 req frame: Bytes,
     }
 }
 

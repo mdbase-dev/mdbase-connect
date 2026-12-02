@@ -1,6 +1,6 @@
 {
   "source": {
-    "commit": "71b4e4ab3c5a41f1d306dd76154aa79677abd513",
+    "commit": "f3e5706eddd7aec1cf7917d2dc3a4c34ede63889",
     "path": "runtime/crates/replica/src/frames.rs"
   },
   "methods": [
@@ -53,6 +53,9 @@
     "reject_device",
     "resolve_hold",
     "resolve_links",
+    "room_join",
+    "room_leave",
+    "room_send",
     "set_materialization",
     "submit",
     "subscribe",

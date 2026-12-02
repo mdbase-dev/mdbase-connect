@@ -2125,6 +2125,7 @@ impl<S: Store> Replica<S> {
                             wait: None,
                             validation: None,
                             source: None,
+                            room: None,
                         },
                     )?
                     .pop()

@@ -146,6 +146,7 @@ fn submit_at(node: &mut Node, ops: Vec<Op>, validation: Option<mdbn_wire::intent
                 wait: None,
                 validation,
                 source: None,
+                room: None,
             },
         )
         .expect("submit");

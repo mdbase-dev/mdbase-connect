@@ -246,6 +246,7 @@ fn submit(node: &mut Node, ops: Vec<Op>) {
                 wait: None,
                 validation: None,
                 source: None,
+                room: None,
             },
         )
         .expect("submit");

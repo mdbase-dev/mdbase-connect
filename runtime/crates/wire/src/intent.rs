@@ -1,7 +1,7 @@
 //! The mutation and its operations (`docs/contracts/intent.md`).
 
 use crate::cbor::Cbor;
-use crate::common::{B16, B32, DataMap, Hash, Text, Uuid, Value};
+use crate::common::{B16, B32, Bytes, DataMap, Hash, Text, Uuid, Value};
 use crate::schema::{Ann, SchemaError, Wire, array};
 use crate::{wire_enum, wire_struct, wire_union};
 
@@ -88,8 +88,11 @@ wire_struct! {
     pub struct RoomCheckpoint {
         /// Ephemeral stream ID of the room.
         0 req stream: B16,
-        /// Digest of the room state captured.
+        /// SHA-256 of `data`.
         1 req state: Hash,
+        /// The room profile's bytes (`room-profile.md` §5), which replicas
+        /// carry and never read. Absent in a mutation captured before rooms.
+        2 opt data: Bytes,
     }
 }
 

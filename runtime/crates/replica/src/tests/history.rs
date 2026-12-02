@@ -79,6 +79,7 @@ fn submit(n: &mut Node, s: SessionId, op: Op) {
             wait: None,
             validation: None,
             source: None,
+            room: None,
         },
     )
     .expect("submit");

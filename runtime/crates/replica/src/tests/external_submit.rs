@@ -73,6 +73,7 @@ fn submit_params(ops: Vec<Op>, source: Option<Source>) -> SubmitParams {
         wait: None,
         validation: Some(Level::Warn),
         source,
+        room: None,
     }
 }
 

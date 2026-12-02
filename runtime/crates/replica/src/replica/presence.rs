@@ -7,22 +7,21 @@
 //! replica's roster drops it, its device leaves the stream, or this replica's
 //! own stream link ends.
 //!
-//! The stream plumbing (link state, join, rejoin after a rekey, seal and open)
-//! is what a live room will reuse; the roster and the peer lists are presence.
+//! The stream itself (link state, join, rejoin after a rekey, seal and open)
+//! is `stream.rs`, shared with rooms; the roster and the peer lists are here.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use mdbn_wire::client::{Peer, PresenceEntry, PresenceMsg};
-use mdbn_wire::common::{B16, Bytes, Uuid, Value};
-use mdbn_wire::envelope::{Item, ItemKind};
+use mdbn_wire::common::{B16, Uuid, Value};
 use mdbn_wire::log_service::StreamEventKind;
 use mdbn_wire::schema::Wire;
 
 use super::Replica;
-use super::append::Inflight;
+use super::stream::{Channel, JoinAnswer, Membership, SendFailure};
 use crate::api::{ApiResult, ErrorCode, Push, SessionAuth, SessionId};
 use crate::crypto::keys::StreamPurpose;
-use crate::log::{LogError, LogErrorCode, LogReply, LogRequest, LogResponse};
+use crate::log::{LogReply, LogResponse};
 use crate::store::Store;
 
 /// The hello marker of this implementation.
@@ -41,18 +40,10 @@ const SEND_INTERVAL_MS: i64 = 100;
 /// Plaintext of one message: sealed and padded it stays under the log
 /// service's 16 KiB.
 const MAX_MESSAGE_BYTES: usize = 12 * 1024;
-/// First wait before trying a stream call again after a failure that names
-/// no wait; joins double it each time, up to [`MAX_RETRY_MS`].
-const RETRY_MS: i64 = 5_000;
-const MAX_RETRY_MS: i64 = 5 * 60_000;
 
 #[derive(Debug, Default)]
 pub(crate) struct Presence {
-    /// The host's stream transport is connected ([`Replica::set_stream_link`]).
-    link: bool,
     records: BTreeMap<Uuid, Record>,
-    /// Streams joined or being joined, to their record.
-    streams: BTreeMap<B16, Uuid>,
 }
 
 #[derive(Debug, Default)]
@@ -61,24 +52,11 @@ struct Record {
     watchers: BTreeSet<SessionId>,
     /// By sending device and session pseudonym.
     remote: BTreeMap<(Uuid, B16), Remote>,
-    stream: Stream,
-    /// The other devices' connections in the stream, by device. Nothing is
-    /// sent while it is empty: a replica alone on a record costs the service
-    /// nothing after its join.
-    members: BTreeMap<Uuid, u32>,
-    /// Membership events that arrived while the join was unanswered, as a net
-    /// change in connections per device. A host may hand the replica a call's
-    /// answer after the pushes that followed it on the wire, so these are
-    /// later than the answer's list and are applied on top of it.
-    early: BTreeMap<Uuid, i64>,
+    channel: Channel,
     /// Local sessions whose state the stream has not been sent.
     unsent: BTreeSet<SessionId>,
     /// A local session left: the next roster says so.
     roster_unsent: bool,
-    /// Earliest next send or join attempt (host clock).
-    not_before: i64,
-    /// Joins in a row that got no usable answer: they back off.
-    join_failures: u32,
 }
 
 #[derive(Debug)]
@@ -96,37 +74,18 @@ struct Remote {
     last_seen: i64,
 }
 
-/// The record's stream under the epoch it was joined in.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-enum Stream {
-    #[default]
-    Idle,
-    Joining(B16, u64),
-    Joined(B16, u64),
-    /// The service refused the join for what this device is, not for load:
-    /// asking again on the same connection would get the same answer. A new
-    /// stream link tries once more.
-    Refused,
-}
-
 impl Record {
     /// Joined, with something to tell somebody.
     fn has_unsent(&self) -> bool {
-        matches!(self.stream, Stream::Joined(..))
-            && !self.members.is_empty()
-            && (!self.unsent.is_empty() || self.roster_unsent)
+        self.channel.reaches_someone() && (!self.unsent.is_empty() || self.roster_unsent)
     }
 
     /// The stream is gone: nothing is joined and nobody remote is known.
     /// Returns whether a watcher's list changed.
     fn reset_stream(&mut self) -> bool {
-        self.stream = Stream::Idle;
-        self.not_before = 0;
-        self.join_failures = 0;
+        self.channel.reset();
         self.unsent = self.local.keys().copied().collect();
         self.roster_unsent = false;
-        self.members.clear();
-        self.early.clear();
         let had_peers = !self.remote.is_empty();
         self.remote.clear();
         had_peers
@@ -138,21 +97,6 @@ fn rate_limited(what: &str) -> crate::api::ApiError {
 }
 
 impl<S: Store> Replica<S> {
-    /// HOST ONLY: whether ephemeral stream calls can reach the log service now.
-    /// A host with one socket for everything calls this beside its log session
-    /// bind and retire; a host whose requests go over HTTPS calls it as its push
-    /// socket comes and goes. Going down empties every remote peer list.
-    pub fn set_stream_link(&mut self, up: bool) {
-        if self.presence.link == up {
-            return;
-        }
-        self.presence.link = up;
-        if !up {
-            self.presence_unlink();
-        }
-        self.presence_step();
-    }
-
     pub(super) fn presence_join_now(
         &mut self,
         session: SessionId,
@@ -377,8 +321,7 @@ impl<S: Store> Replica<S> {
     }
 
     /// The stream link ended: nothing is joined and nobody remote is known.
-    fn presence_unlink(&mut self) {
-        self.presence.streams.clear();
+    pub(super) fn presence_unlink(&mut self) {
         let records: Vec<Uuid> = self.presence.records.keys().copied().collect();
         for record in records {
             let Some(r) = self.presence.records.get_mut(&record) else {
@@ -387,17 +330,6 @@ impl<S: Store> Replica<S> {
             if r.reset_stream() {
                 self.presence_notify(record);
             }
-        }
-    }
-
-    fn presence_leave_stream(&mut self, stream: B16) {
-        self.presence.streams.remove(&stream);
-        if self.presence.link {
-            let call = self.queue(LogRequest::StreamLeave {
-                collection: self.cfg.collection,
-                stream,
-            });
-            self.inflight.insert(call, Inflight::Other);
         }
     }
 
@@ -414,16 +346,8 @@ impl<S: Store> Replica<S> {
                 continue;
             };
             let wanted = !r.local.is_empty() || !r.watchers.is_empty();
-            let stream = r.stream;
-            // Not wanted, or joined under an epoch that is no longer current.
-            let stale = match stream {
-                Stream::Idle | Stream::Refused => false,
-                Stream::Joining(_, e) | Stream::Joined(_, e) => !wanted || Some(e) != epoch,
-            };
-            if stale {
-                if let Stream::Joining(id, _) | Stream::Joined(id, _) = stream {
-                    self.presence_leave_stream(id);
-                }
+            if let Some(stale) = r.channel.stale(wanted, epoch) {
+                self.stream_leave(stale);
                 if self
                     .presence
                     .records
@@ -437,38 +361,24 @@ impl<S: Store> Replica<S> {
                 self.presence.records.remove(&record);
                 continue;
             }
-            if !self.presence.link || self.local_only() {
+            if !self.streams_reachable() {
                 continue;
             }
             let Some(r) = self.presence.records.get(&record) else {
                 continue;
             };
-            match r.stream {
-                Stream::Idle if now >= r.not_before => self.presence_join_stream(record),
-                Stream::Joined(id, _) if now >= r.not_before && r.has_unsent() => {
-                    self.presence_send(record, id, now)
+            if r.channel.wants_join(now) {
+                let joining = self.stream_join(StreamPurpose::Presence, record);
+                if let (Some(joining), Some(r)) = (joining, self.presence.records.get_mut(&record))
+                {
+                    r.channel.joining(joining);
                 }
-                _ => {}
+            } else if let Some(stream) = r.channel.joined()
+                && now >= r.channel.not_before
+                && r.has_unsent()
+            {
+                self.presence_send(record, stream, now);
             }
-        }
-    }
-
-    fn presence_join_stream(&mut self, record: Uuid) {
-        let (Some(epoch), Some(stream)) = (
-            self.sealer.current_epoch(),
-            self.sealer.stream_id(StreamPurpose::Presence, &record),
-        ) else {
-            return; // not keyed yet: the step after the key arrives joins
-        };
-        let call = self.queue(LogRequest::StreamJoin {
-            collection: self.cfg.collection,
-            stream,
-        });
-        self.inflight
-            .insert(call, Inflight::PresenceJoin(record, stream));
-        self.presence.streams.insert(stream, record);
-        if let Some(r) = self.presence.records.get_mut(&record) {
-            r.stream = Stream::Joining(stream, epoch);
         }
     }
 
@@ -502,140 +412,67 @@ impl<S: Store> Replica<S> {
         let Ok(plain) = (PresenceMsg { roster, entries }).to_bytes() else {
             return;
         };
-        let mut item = Item {
-            kind: ItemKind::Ephemeral,
-            collection: self.cfg.collection,
-            seq: None,
-            prev: None,
-            epoch: None,
-            signer: Some(self.cfg.device_id),
-            salt: None,
-            idem: None,
-            refs: None,
-            stream: Some(stream),
-            body: Bytes(Vec::new()),
-            sig: None,
-        };
-        let sealed = self
-            .sealer
-            .seal_ephemeral(&mut item, &plain, &mut *self.host.entropy)
-            .ok()
-            .and_then(|()| item.to_bytes().ok());
-        let Some(message) = sealed else {
-            return; // the key went away: the next step rejoins under the new one
-        };
-        let call = self.queue(LogRequest::StreamSend {
-            collection: self.cfg.collection,
-            stream,
-            message,
-        });
-        self.inflight
-            .insert(call, Inflight::PresenceSend(record, stream));
+        if self
+            .stream_send(StreamPurpose::Presence, record, stream, &plain, false)
+            .is_none()
+        {
+            return;
+        }
         if let Some(r) = self.presence.records.get_mut(&record) {
             for session in sent {
                 r.unsent.remove(&session);
             }
             r.roster_unsent = false;
-            r.not_before = now.saturating_add(SEND_INTERVAL_MS);
+            r.channel.not_before = now.saturating_add(SEND_INTERVAL_MS);
         }
     }
 
     /// The stream `record`'s presence is joined on.
     #[cfg(test)]
     pub(crate) fn presence_stream_for_test(&self, record: Uuid) -> Option<B16> {
-        match self.presence.records.get(&record)?.stream {
-            Stream::Joined(stream, _) => Some(stream),
-            Stream::Idle | Stream::Joining(..) | Stream::Refused => None,
-        }
+        self.presence.records.get(&record)?.channel.joined()
     }
 
     /// When presence next needs [`Replica::tick`]: a paced send or a join retry.
     pub(crate) fn presence_next_wakeup(&self) -> Option<i64> {
-        if !self.presence.link || self.local_only() || self.apply_fault.is_some() {
+        if !self.streams_reachable() {
             return None;
         }
         self.presence
             .records
             .values()
-            .filter(|r| match r.stream {
-                Stream::Idle => r.not_before > 0,
-                Stream::Joining(..) | Stream::Refused => false,
-                Stream::Joined(..) => r.has_unsent(),
-            })
-            .map(|r| r.not_before)
+            .filter_map(|r| r.channel.wakeup(r.has_unsent()))
             .min()
     }
 
     pub(super) fn on_presence_joined(&mut self, record: Uuid, stream: B16, reply: LogReply) {
         let now = self.now();
-        let current = self
-            .presence
-            .records
-            .get(&record)
-            .map(|r| r.stream)
-            .unwrap_or_default();
-        let Stream::Joining(id, epoch) = current else {
-            return; // the link ended or the record was dropped meanwhile
-        };
-        if id != stream {
-            return; // an answer for the stream of an earlier epoch
-        }
         let Some(r) = self.presence.records.get_mut(&record) else {
             return;
         };
-        let mut changed = false;
-        match reply {
-            Ok(LogResponse::StreamJoined(devices)) => {
-                r.stream = Stream::Joined(stream, epoch);
-                r.not_before = 0;
-                r.join_failures = 0;
+        let changed = match r
+            .channel
+            .on_joined(stream, &reply, &self.cfg.device_id, now)
+        {
+            JoinAnswer::Stale => return,
+            JoinAnswer::Joined { gone } => {
                 r.unsent = r.local.keys().copied().collect();
                 r.roster_unsent = false;
-                r.members.clear();
-                for device in devices {
-                    if device != self.cfg.device_id {
-                        *r.members.entry(device).or_default() += 1;
-                    }
-                }
-                // What happened after the service answered, heard before the
-                // answer was.
-                for (device, change) in std::mem::take(&mut r.early) {
-                    let connections = i64::from(r.members.remove(&device).unwrap_or(0)) + change;
-                    match u32::try_from(connections) {
-                        Ok(connections) if connections > 0 => {
-                            r.members.insert(device, connections);
-                        }
-                        _ => {
-                            // Gone again: forget what it said in between.
-                            let before = r.remote.len();
-                            r.remote.retain(|(from, _), _| *from != device);
-                            changed |= r.remote.len() != before;
-                        }
-                    }
-                }
+                let before = r.remote.len();
+                r.remote.retain(|(from, _), _| !gone.contains(from));
                 // A device heard from is there, whatever the events said.
                 for (device, _) in r.remote.keys() {
-                    r.members.entry(*device).or_insert(1);
+                    r.channel.count_in(*device);
                 }
+                r.remote.len() != before
             }
-            other => {
-                self.presence.streams.remove(&stream);
-                r.early.clear();
-                changed = !r.remote.is_empty();
+            JoinAnswer::Failed => {
+                self.streams.forget(stream);
+                let had_peers = !r.remote.is_empty();
                 r.remote.clear();
-                match retry_ms(&other) {
-                    Some(wait) => {
-                        let backoff = RETRY_MS
-                            .saturating_mul(1 << r.join_failures.min(8))
-                            .min(MAX_RETRY_MS);
-                        r.join_failures = r.join_failures.saturating_add(1);
-                        r.stream = Stream::Idle;
-                        r.not_before = now.saturating_add(wait.max(backoff));
-                    }
-                    None => r.stream = Stream::Refused,
-                }
+                had_peers
             }
-        }
+        };
         if changed {
             self.presence_notify(record);
         }
@@ -650,71 +487,48 @@ impl<S: Store> Replica<S> {
         let Some(r) = self.presence.records.get_mut(&record) else {
             return;
         };
-        if !matches!(r.stream, Stream::Joined(id, _) if id == stream) {
-            return;
-        }
-        if matches!(
-            reply,
-            Err(LogError::Service {
-                code: LogErrorCode::Forbidden,
-                ..
-            })
-        ) {
-            // The service no longer has us in the stream: join again, and the
-            // join says everything.
-            self.presence.streams.remove(&stream);
-            if r.reset_stream() {
-                self.presence_notify(record);
+        match r.channel.send_failure(stream, &reply) {
+            SendFailure::Stale => return,
+            SendFailure::Rejoin => {
+                // The join says everything.
+                self.streams.forget(stream);
+                if r.reset_stream() {
+                    self.presence_notify(record);
+                }
             }
-        } else if let Some(wait) = retry_ms(&reply) {
-            // The message did not go out: every entry is unsent again.
-            r.unsent = r.local.keys().copied().collect();
-            r.roster_unsent = true;
-            r.not_before = now.saturating_add(wait.max(SEND_INTERVAL_MS));
+            SendFailure::Retry(wait) => {
+                // The message did not go out: every entry is unsent again.
+                r.unsent = r.local.keys().copied().collect();
+                r.roster_unsent = true;
+                r.channel.not_before = now.saturating_add(wait.max(SEND_INTERVAL_MS));
+            }
+            // About that message: the next change sends a new one.
+            SendFailure::Refused => {}
         }
-        // Anything else is about that message: the next change sends a new one.
         self.presence_step();
     }
 
-    pub(super) fn on_stream_event(&mut self, stream: B16, device: Uuid, event: StreamEventKind) {
-        let Some(record) = self.presence.streams.get(&stream).copied() else {
-            return;
-        };
+    pub(super) fn on_presence_event(
+        &mut self,
+        record: Uuid,
+        stream: B16,
+        device: Uuid,
+        event: StreamEventKind,
+    ) {
         let Some(r) = self.presence.records.get_mut(&record) else {
             return;
         };
-        if device == self.cfg.device_id {
-            return;
-        }
-        match r.stream {
-            Stream::Joined(id, _) if id == stream => {}
-            Stream::Joining(id, _) if id == stream => {
-                // The join is not answered yet: keep it for the answer.
-                *r.early.entry(device).or_default() += match event {
-                    StreamEventKind::Joined => 1,
-                    StreamEventKind::Left => -1,
-                };
-                return;
-            }
-            _ => return,
-        }
-        match event {
-            StreamEventKind::Joined => {
-                *r.members.entry(device).or_default() += 1;
+        match r
+            .channel
+            .on_event(stream, device, &self.cfg.device_id, event)
+        {
+            Membership::Unchanged => {}
+            Membership::Came => {
                 // The newcomer knows nobody: tell it everyone here.
                 r.unsent = r.local.keys().copied().collect();
                 self.presence_step();
             }
-            StreamEventKind::Left => {
-                // One event per connection: the device is gone with its last.
-                let Some(connections) = r.members.get_mut(&device) else {
-                    return;
-                };
-                *connections -= 1;
-                if *connections > 0 {
-                    return;
-                }
-                r.members.remove(&device);
+            Membership::Went(device) => {
                 let before = r.remote.len();
                 r.remote.retain(|(from, _), _| *from != device);
                 if r.remote.len() != before {
@@ -724,29 +538,23 @@ impl<S: Store> Replica<S> {
         }
     }
 
-    pub(super) fn on_stream_msg(&mut self, stream: B16, from: Uuid, message: &[u8]) {
-        let Some(record) = self.presence.streams.get(&stream).copied() else {
-            return;
-        };
+    pub(super) fn on_presence_msg(
+        &mut self,
+        record: Uuid,
+        stream: B16,
+        from: Uuid,
+        message: &[u8],
+    ) {
         // A message can reach the replica before the answer to its own join.
-        let asked = self.presence.records.get(&record).is_some_and(
-            |r| matches!(r.stream, Stream::Joining(id, _) | Stream::Joined(id, _) if id == stream),
-        );
-        if !asked || from == self.cfg.device_id || message.len() > 16 * 1024 {
+        let asked = self
+            .presence
+            .records
+            .get(&record)
+            .is_some_and(|r| r.channel.hears(stream));
+        if !asked {
             return;
         }
-        let Ok(item) = Item::from_bytes(message) else {
-            return;
-        };
-        if item.kind != ItemKind::Ephemeral
-            || item.collection != self.cfg.collection
-            || item.stream != Some(stream)
-            || item.signer != Some(from)
-            || item.epoch != self.sealer.current_epoch()
-        {
-            return;
-        }
-        let Ok(plain) = self.sealer.open(&item, message) else {
+        let Some(plain) = self.stream_open(stream, from, message, false) else {
             return;
         };
         let Ok(msg) = PresenceMsg::from_bytes(&plain) else {
@@ -790,30 +598,13 @@ impl<S: Store> Replica<S> {
         }
         // A sender this replica did not count as joined is joined: tell it who
         // is here, as for any newcomer.
-        let uncounted = matches!(r.stream, Stream::Joined(..)) && !r.members.contains_key(&from);
+        let uncounted = r.channel.count_in(from);
         if uncounted {
-            r.members.insert(from, 1);
             r.unsent = r.local.keys().copied().collect();
         }
         self.presence_notify(record);
         if uncounted {
             self.presence_step();
         }
-    }
-}
-
-/// How long to wait before repeating a stream call that failed, or `None`
-/// when repeating it cannot help: the answer was about the caller or the
-/// request, not about load or the connection.
-fn retry_ms(reply: &LogReply) -> Option<i64> {
-    match reply {
-        Err(LogError::Service {
-            code: LogErrorCode::RateLimited | LogErrorCode::Unavailable,
-            retry_after_ms,
-            ..
-        }) => Some(retry_after_ms.map_or(RETRY_MS, |ms| i64::try_from(ms).unwrap_or(MAX_RETRY_MS))),
-        Err(LogError::Service { .. }) => None,
-        // No answer, or an answer of the wrong shape.
-        _ => Some(RETRY_MS),
     }
 }

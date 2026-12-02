@@ -1803,6 +1803,12 @@ problemCodeOf -> problemCodeOf@describe-error.ts
   export peer
   export PresencePush
   export presencePush
+  export RoomHead
+  export roomHead
+  export RoomMember
+  export roomMember
+  export RoomJoinResult
+  export roomJoinResult
   export FenceApply
   export fenceApply
   export FenceReportEntry

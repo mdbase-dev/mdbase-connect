@@ -159,6 +159,7 @@ fn bundled_task_policy_local_identity_path_children_restore_and_confirm() {
                 wait: Some(WaitFor::Pending),
                 validation: None,
                 source: None,
+                room: None,
             },
         )
         .unwrap()

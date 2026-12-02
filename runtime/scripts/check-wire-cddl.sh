@@ -54,6 +54,7 @@ rule_for() {
     log-service/get-object-range) echo get-object-params ;;
     log-service/stream-event) echo stream-event ;;
     stream/presence-msg) echo presence-msg ;;
+    stream/room-msg) echo room-msg ;;
     log-service/*) echo ls-frame ;;
     list-resources-params-*) echo list-resources-params ;;
     list-resources-result-*) echo list-resources-result ;;
@@ -76,6 +77,7 @@ rule_for() {
     client/hello) echo hello-params ;;
     client/hello-result-*) echo hello-result ;;
     client/presence-peer) echo peer ;;
+    client/room-join-result) echo room-join-result ;;
     client/*) echo client-frame ;;
     *) echo "" ;;
   esac

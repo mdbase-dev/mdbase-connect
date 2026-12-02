@@ -465,7 +465,7 @@ endorse-snapshot-result = { 0: bool }    ; endorsed
 
 ## 8. Ephemeral per-record streams
 
-Presence, and future live rooms, ride on **ephemeral streams**. They are separate from
+Presence and live rooms ride on **ephemeral streams**. They are separate from
 the canonical log and never replayed.
 
 ### 8.1 Stream identifiers

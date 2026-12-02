@@ -126,6 +126,8 @@ mod lost_tail;
 mod original_history;
 mod orphans;
 mod presence;
+mod room;
+mod stream;
 pub use lost_tail::{RepairPhase, RepairStats, RepairStatus};
 pub use original_history::ObservedOriginalRecord;
 /// `REPAIR_REFS_WAIT` (§4.1), for tests and sim.
@@ -559,6 +561,8 @@ pub struct Replica<S: Store> {
     pub(crate) view_version: u64,
     pub(crate) live: live::Live,
     presence: presence::Presence,
+    rooms: room::Rooms,
+    streams: stream::Streams,
     bases_discovery: bases::discovery::DiscoverySlots,
     pub(crate) before: disk::Before,
     pub(crate) retry_publish: disk::Before,
@@ -960,6 +964,8 @@ impl<S: Store> Replica<S> {
             view_version: 0,
             live: live::Live::default(),
             presence: presence::Presence::default(),
+            rooms: room::Rooms::default(),
+            streams: stream::Streams::default(),
             bases_discovery: bases::discovery::DiscoverySlots::default(),
             before: Default::default(),
             retry_publish: Default::default(),
