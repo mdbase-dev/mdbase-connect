@@ -768,7 +768,7 @@ during a staged rollout of the plugin. Obsidian's saves of that file are then
 neither a room member's nor an outside edit that can wait.
 
 A review of the fence and the file rule against the code found cases that
-both have to cover. None of them has been run in Obsidian.
+both have to cover. Those that need only Obsidian have been run in it (below).
 
 - **One editor holds the file.** Other sessions on the machine may join the
   room; a second session that declares the file is refused. The file rule
@@ -778,10 +778,18 @@ both have to cover. None of them has been run in Obsidian.
   session and not the editor. What it kept about the file has to be read
   before the reconciliation at startup, which would otherwise write the log's
   body over the file or capture the file's.
-- **Rename and delete.** The fence names one path. A record renamed or
-  deleted elsewhere during a room leaves Obsidian saving the old path.
-- **Two panes or windows on one note** are two buffers that save. The
-  plugin's fence reports one hash for a path.
+- **Rename and delete.** The fence names one path. A record deleted, or
+  renamed by the daemon, during a room closes the note's views in Obsidian,
+  and what was typed since the last save is written to neither path. It is
+  in the room if the binding sent it. Where the plugin renames through
+  Obsidian, the views follow and so does the save.
+- **Two panes or windows on one note** are several editors that Obsidian
+  keeps level, with one save. The plugin's fence reports one hash for a
+  path, which fits. The binding does not: a change it makes in one view is
+  replayed in the others, so a binding in each would send it once per view,
+  and a binding in one sees the person's typing in another pane only as that
+  replay. Not decided: which view is bound, and what the binding does with a
+  view that takes the file's text over unsaved typing (below).
 - **A fence request that fails** is not an answer of "not open". The frame
   layer reads it as one today, and "not open" permits writing the file.
 - **A collection without sync** shows a write as confirmed only once the file
@@ -796,13 +804,117 @@ both have to cover. None of them has been run in Obsidian.
   open editors. A rule in the replica does not reach it; the same rule has
   to be in that code.
 
-Before 8.2 is designed in detail, run this in a vault made for it: one note
-in a pane and in a second window, a peer typing in its room, a property
-changed in the Properties view; then the same while the plugin is unloaded
-before a save, and while the daemon restarts. Record each view's changes,
-each save and the file after it. It shows whether two panes save separately,
-whether a save is still queued after the plugin is gone, and whether the
-bytes the fence expects reach the disk while someone types.
+### What Obsidian does
+
+Measured in Obsidian 1.14.4, in a vault made for it: one note in a pane, in a
+split and in a second window. A plugin recorded every change of every view
+and every write of the file, and stood in for a peer by dispatching changes
+into an editor, as the binding does. No room and no daemon took part.
+
+- **Any change is saved 2 seconds later, whoever made it.** A change
+  dispatched by a plugin starts the same timer as a typed one. While changes
+  keep arriving, a save happens about every 2.1 seconds with whatever the
+  buffer holds then. The file therefore holds states that were never the
+  whole of anyone's edit, and the bytes a fence expects are on disk only when
+  nothing arrived in the 2 seconds before a save.
+- **A save outlives the plugin.** A change dispatched 200 ms before the
+  plugin was disabled was saved on time. The file rule cannot take the end of
+  the binding for the end of the saves.
+- **One note has several editors and one save.** A change in one view is
+  replayed in the note's other views about 10 ms later, as a transaction of
+  the same ranges whose user event is `set`. One write follows, with the text
+  they all hold.
+- **A property committed in the Properties view** changes every view at once
+  (`set`, the range of the value), not while it is typed, and writes the
+  whole buffer immediately, without the 2 second wait.
+- **A write to the file from outside** reaches every view within
+  milliseconds. With nothing unsaved, the views take the file's text and
+  nothing is written back. With a change unsaved, a view that itself
+  received a change since the last save merges the file's text with its own,
+  also while changes keep arriving, and nothing is lost. A view that only
+  followed another takes the file's text without the unsaved change, and is
+  brought level by the next save, up to 2 seconds later. A write of the
+  frontmatter alone, as the fence makes, behaves the same. A binding in a
+  view that follows would see unsaved text deleted and typed again, and send
+  both to the room.
+- **A delete or a rename from outside closes the note's views.** A change
+  not yet saved is written nowhere: Obsidian does not save to the old path. A
+  rename through Obsidian (`vault.rename`, which the plugin uses where it
+  owns the sync) carries the views, and the pending save goes to the new
+  path.
+
+Not run: the daemon restarting while the note stays open, which has nothing
+to observe until the replica serves the fence (8.2), and a real room, which
+needs the binding (8.4). Obsidian's side of both is the above: it keeps
+saving every 2 seconds whether a daemon is there or not.
+
+### Serving the fence (8.2)
+
+What the fence is for, in the code as it is. The replica replaces a file's
+text A with B while Obsidian has the note open. Obsidian usually notices and
+merges B into what it holds. When its save lands first, the file holds A with
+the typing, ingest reads that against B, and the log records B's reversal as
+the person's edit: no conflict, no hold. Delivered to the buffer first, B is
+in what Obsidian saves.
+
+- **Who holds a fence.** A session of the app that hosts the replica on this
+  machine, which is what the plugin's link is, on a replica that keeps files.
+  One session holds a path: a report naming a path another session holds is
+  refused whole. The claim ends with the session. Only a record's file is
+  held. A report may name other files a view shows, a type's definition
+  among them; they are not claimed and are written as before.
+- **A write of a held path goes to the buffer**, as `fence_apply` against the
+  document the replica last showed, one at a time for a path. After
+  `applied` the replica waits for the file. After `buffer_changed` it merges
+  the returned buffer, the document it was changing and its target with
+  Core's record merge and asks again against the returned buffer. Where they
+  overlap it asks nothing more. The write stays outstanding, the editor's
+  text reaches the file with its next save, and that read is merged against
+  what the file held before the write: the overlap then makes the hold an
+  edit from outside makes (`replica-client-api.md` §8.1), with the file's
+  bytes as `mine`. No hold is made from a buffer. `not_open` from the
+  session that holds the path is the only answer after which the replica
+  writes the file itself. An answer that failed, cannot be read or is late
+  is not that answer, and neither is a session that has gone.
+- **What the replica keeps.** What it knows of a file stays what it read or
+  wrote there. What an editor accepted is not that, and is kept apart: one
+  outstanding write through the fence for a record and path, durable, made
+  in the transaction that makes the write necessary, with what the file
+  held, the target and what the editor was asked to hold. Without it, a
+  restart between `applied` and the save finds a file that is neither what
+  it wrote nor what it wants and holds the person's typing as of unknown
+  origin.
+- **When the write has reached the file.** A document is two pieces of
+  source: what comes before the body, with the frontmatter block and its
+  delimiters, and the body. Core's parser divides them. A read of the file
+  shows a write when each piece the write changed reads exactly as the write
+  left it; a piece it did not change may hold anything. So a change of a
+  field is shown while the body is being typed in, a change of the body
+  while a property is being edited, and a write of both needs both: a save
+  from before it can carry the new body with the old field. The pieces are
+  compared as text, not field by field: a write can change a comment or the
+  order of keys and no field. Writes of one record wait in order, and a
+  read that shows a later one has shown those before it. A read that shows
+  neither is an edit from outside and is merged as one; when the file then
+  holds exactly the document the replica wants, the file is at or past the
+  write, and it counts as published whatever the merge made of it. Core
+  merges a field's entry whole, with its comment, so an edit of a value
+  made at the same time as a write of that entry's comment keeps the old
+  comment, as it does between two devices. Nothing weaker counts. A piece
+  rewritten since proves nothing by itself, and a write whose file never
+  reaches the wanted document has its wait for publication run out
+  (`replica-client-api.md` §6).
+- **When the session is gone**, by a disconnect or because the daemon
+  restarted, the replica cannot ask. A save outlives the plugin by at most
+  Obsidian's 2 seconds, so an outstanding write waits 5 seconds for a
+  session to hold the path again and is then settled against the file as an
+  ordinary write is. An Obsidian that stays open without the plugin is an
+  editor without a fence, like any other.
+- **Order.** Collections with sync first: there a receipt does not depend on
+  the file. A collection without sync confirms only what is published (§6),
+  so the fence is offered there once a write through it stays pending until
+  the file shows it. The released plugin already asks for `fence`, so the
+  replica offers it only where all of this holds.
 
 ## Build order
 
