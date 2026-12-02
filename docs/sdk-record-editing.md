@@ -68,13 +68,16 @@ Client close suspends all leases. A client admits up to 64 record sessions and
 uses **96 MiB** as its admission budget across active and retained sessions.
 The following calls can refuse with `record_session_budget`:
 
-- `records.open` when adding a record, including a stored or imported draft.
+- `records.open` when adding a record or accepting an imported draft.
   Reopening a retained session adds no record and lets its owner settle the draft.
 - `setBody` when supplying a body.
 - `patchFrontmatter` when supplying field edits.
 - `resolve({body})` when supplying new text for a conflict.
 
-A refusal leaves existing drafts and stored entries intact. Peer versions,
+A refusal leaves existing drafts and stored entries intact. Once the current
+record is admitted, a valid SDK checkpoint is restored at any size. Its base
+or captured body may include a peer version larger than the text limit.
+Restored drafts, peer versions,
 readbacks, receipts, save captures, review bases and text returned by a room
 all count. A session always accepts them, even when they take the client over
 96 MiB. While over budget, new records and edits that increase the total are

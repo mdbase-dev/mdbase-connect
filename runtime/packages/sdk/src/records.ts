@@ -179,7 +179,7 @@ export class RecordsApi implements Records {
                 );
                 // Other sessions may be edited while the checkpoint store is read.
                 this.slots.set(current.id, slot);
-                if (options.checkpoint) await slot.session.openCheckpoint(options.checkpoint);
+                if (options.checkpoint) await slot.session.openCheckpoint(options.checkpoint, options.signal);
                 await slot.session.restore(options.signal, options.recovery);
                 if (this.closed) throw mdbaseError("unavailable", "record sessions client closed");
                 options.signal?.throwIfAborted();
@@ -234,15 +234,16 @@ export class RecordsApi implements Records {
                 return owned.session.flush(opts);
             },
         });
+        const signal = options.signal;
         const release = () => {
             if (released) return;
             released = true;
-            options.signal?.removeEventListener("abort", release);
+            signal?.removeEventListener("abort", release);
             for (const off of offs) off();
             offs.clear();
             if (--owned.leases === 0) {
                 owned.session.suspend();
-                if (!owned.session.retained) this.slots.delete(current.id);
+                if (!owned.session.retained) this.slots.delete(owned.session.id);
             }
             if (![...this.slots.values()].some((s) => s.leases > 0))
                 this.stopWatch();

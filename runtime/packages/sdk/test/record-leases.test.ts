@@ -1060,7 +1060,7 @@ describe("shared native record leases", () => {
             for (const lease of leases) lease.release();
         }
     }, 60_000);
-    it("refuses restored and imported drafts against the client total without changing storage", async () => {
+    it("validates the import budget and restores a stored draft above it without changing storage", async () => {
         const {client, replica, record} = await fixture();
         const big = "a".repeat(8 * 1024 * 1024);
         const rows = Array.from({length: 5}, (_, i) => replica.seed({path: `notes/retained-${i}.md`, body: big}));
@@ -1072,15 +1072,16 @@ describe("shared native record leases", () => {
         const restored = {scope: "restored", store: stored};
         const imported = {scope: "imported", store: empty, importDraft: {baseBody, body}};
         try {
-            for (const checkpoint of [restored, imported]) {
-                await expect(client.records.open(record.id, {checkpoint})).rejects.toMatchObject({reason: "record_session_budget"});
-                expect(checkpoint.store.replace).not.toHaveBeenCalled();
-            }
-            leases[0]!.release();
-            leases[1]!.release();
+            await expect(client.records.open(record.id, {checkpoint: imported})).rejects.toMatchObject({reason: "record_session_budget"});
+            expect(empty.replace).not.toHaveBeenCalled();
             const reopened = await client.records.open(record.id, {checkpoint: restored});
             expect(reopened.session.getSnapshot().body === body).toBe(true);
             expect(reopened.session.getSnapshot().checkpoint?.needsReview).toBe(true);
+            expect(stored.replace).not.toHaveBeenCalled();
+            expect(() => leases[0]!.session.patchFrontmatter({title: "new"})).toThrowError(expect.objectContaining({reason: "record_session_budget"}));
+            leases[1]!.release();
+            leases[2]!.release();
+            leases[0]!.session.patchFrontmatter({title: "new"});
             reopened.release();
         } finally { for (const lease of leases) lease.release(); }
     }, 60_000);

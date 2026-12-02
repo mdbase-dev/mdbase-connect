@@ -5,8 +5,9 @@ import type { Problem } from "../wire.js";
 export const include = { body: true, document: true, effective: true };
 /** Source limit for a record or edit offered by a caller. Native readback
  * still has to be a complete witness when it arrives during a session. */
-export function admitText(text: string | null | undefined): void {
-    if (text && text.length > 8 * 1024 * 1024)
+export function admitText(text: string): void {
+    if (typeof text !== "string") throw mdbaseError("invalid_request", "record body must be text");
+    if (text.length > 8 * 1024 * 1024)
         throw mdbaseError("invalid_request", "record session text exceeds the source budget", "record_session_budget");
 }
 export function complete(record: RecordView, id?: string): void {
@@ -75,13 +76,14 @@ export function head(record: RecordView): string | null {
     return source.slice(0, source.length - body.length);
 }
 
-/** One reservation counts equal source text once, including the body at the
- * end of a native document. There is no interning or cache between charges. */
+/** A measurement can share text with an already measured set of witnesses.
+ * Additional receipts never modify the session-owned measurement. */
 export class RetainedBytes {
     private readonly texts = new Set<string>();
+    constructor(private readonly prior?: RetainedBytes) {}
 
     text(text: string): number {
-        if (this.texts.has(text)) return 0;
+        if (this.texts.has(text) || this.prior?.texts.has(text)) return 0;
         this.texts.add(text);
         return text.length * 2;
     }
