@@ -1,3 +1,4 @@
+import { PropertyEdits } from "./property-edits";
 import { isMdbaseError, MdbaseError, type RecordSessionSnapshot, type PlainValue, type RecordLease, type RecordSession } from "@mdbase-dev/sdk";
 import { t } from "@lingui/core/macro";
 import type { CollectionTypeDescriptor, JsonObject } from "./connect-types";
@@ -27,6 +28,7 @@ export function displayedRecord(snapshot: RecordSessionSnapshot) {
  * its Markdown into the editor's title/body draft and back.
  */
 export class NoteSession {
+  readonly propertyEdits = new PropertyEdits();
   readonly editorSessionKey: string;
   draft: Draft;
   activity?: NoteActivity;

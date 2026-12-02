@@ -1,4 +1,4 @@
-import { isMdbaseError } from "@mdbase-dev/sdk";
+import { fieldsOverlap, type FieldPatch } from "./property-edits";
 import { t, plural } from "@lingui/core/macro";
 import { useRef, useState, type RefObject } from "react";
 import type { CollectionTypeDescriptor } from "./connect-types";
@@ -394,17 +394,17 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
     if (session) setPathDraft(session.document.path);
   }
 
-  async function saveProperties(path: string, patch: Parameters<NoteSession["patchFrontmatter"]>[0]) {
-    if (mutationScope.current.isFrozen || !canEditNotes) return;
+  async function saveProperties(base: NoteDocument, patch: FieldPatch) {
+    if (mutationScope.current.isFrozen || !canEditNotes) throw new StaleCollectionOperationError();
     const token = mutationScope.current.token();
-    const session = noteSessions.current.get(path);
-    if (!session) return;
+    const session = base.id && noteSessions.current.byId(base.id);
+    if (!session) throw new StaleCollectionOperationError();
     setPropertiesError(undefined);
     try {
-      const base = session.document;
       if (!Object.keys(patch).length) return;
       await runNoteOperation(session, "properties", async () => {
-        if (session.document.revision !== base.revision || session.document.path !== base.path)
+        await session.flush();
+        if (fieldsOverlap(base, session.document, patch))
           throw new Error(t`This item changed elsewhere. Review the latest version before trying again.`);
         session.patchFrontmatter(patch);
         await session.flush();
@@ -412,8 +412,9 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
       if (!mutationScope.current.isCurrent(token)) return;
       session.error = undefined;
       touchSession(session);
+      return session.document;
     } catch (error) {
-      if (!mutationScope.current.isCurrent(token)) return;
+      if (!mutationScope.current.isCurrent(token)) throw error;
       const message = gatewayError(error);
       session.error = message;
       setPropertiesError(message);
@@ -425,7 +426,7 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
     }
   }
 
-  async function saveRecordSource(base: NoteDocument, source: string, revision: string): Promise<NoteDocument | false> {
+  async function saveRecordSource(source: string, base: NoteDocument): Promise<NoteDocument | false> {
     if (mutationScope.current.isFrozen || !canEditNotes) return false;
     const token = mutationScope.current.token();
     const session = base.id ? noteSessions.current.byId(base.id) : undefined;
@@ -434,7 +435,7 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
     try {
       await session.flush();
       if (!mutationScope.current.isCurrent(token)) return false;
-      const updated = await runNoteOperation(session, "properties", () => gateway.updateDocument(base, source, revision));
+      const updated = await runNoteOperation(session, "properties", () => gateway.updateDocument(base, source, base.revision));
       if (!mutationScope.current.isCurrent(token)) return false;
       await syncAfterWrite(session);
       session.error = undefined;
@@ -442,14 +443,10 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
       return updated;
     } catch (error) {
       if (!mutationScope.current.isCurrent(token)) return false;
-      const message = isMdbaseError(error) && error.reason === "revision_mismatch"
-        ? t`This note finished saving after Source was opened. Your source draft is preserved; close and reopen the panel to start from the latest record.`
-        : gatewayError(error);
+      const message = gatewayError(error);
       session.error = message;
       if (noteSessions.current.active === session) setPropertiesError(message);
-      setNotice(noteSessions.current.active === session
-        ? message
-        : t`Couldn’t update source for “${session.draft.title || session.document.path}”. ${message}`);
+      else setNotice(t`Couldn’t update source for “${session.draft.title || session.document.path}”. ${message}`);
       touchSession(session);
       return false;
     }

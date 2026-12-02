@@ -690,7 +690,7 @@ it("keeps the peer body when Source was already dirty before the peer edit arriv
   await waitFor(() => expect(body).toHaveValue("Peer writing"));
   expect(source.value).toContain("Original");
   fireEvent.click(screen.getByRole("button", { name: "Save source" }));
-  await screen.findByText(/Your source draft is preserved/);
+  await screen.findByText(/This note changed after it was opened/);
   expect(source.value).toContain("Mine");
   expect((await gateway.read("one.md")).body).toBe("Peer writing");
 });

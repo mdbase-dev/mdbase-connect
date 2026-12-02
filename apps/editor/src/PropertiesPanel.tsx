@@ -8,13 +8,13 @@ import {
   DotsThreeIcon as MoreHorizontal,
   XIcon as X
 } from "./icons";
-import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { CollectionTypeDescriptor, JsonObject } from "./connect-types";
 import { declaredFields } from "./field-reference";
 import { CodeEditor } from "./CodeEditor";
 import { Menu, useMenuTrigger } from "@mdbase-dev/ui/menu";
 import type { NoteDocument } from "./model";
-import { composeRecordSource, parseRecordSource } from "./record-source";
+import { fieldsOverlap, PropertyEdits, sourceOf } from "./property-edits";
 import { frontmatterPatch, noteWordCount } from "./note";
 import { useDelayedBusy } from "./use-delayed-busy";
 import { isEmptyValue, PropertyList, type PropertyInfo } from "@mdbase-dev/ui/properties";
@@ -35,9 +35,10 @@ interface PropertiesPanelProps {
   error?: string;
   readOnly?: boolean;
   onClose: () => void;
+  edits?: PropertyEdits;
   onDiscardInvalid?: () => void;
-  onSave: (path: string, patch: ReturnType<typeof frontmatterPatch>) => Promise<void>;
-  onSaveDocument?: (document: string, revision: string) => Promise<NoteDocument | false> | NoteDocument | false;
+  onSave: (base: NoteDocument, patch: ReturnType<typeof frontmatterPatch>) => Promise<NoteDocument | void>;
+  onSaveDocument?: (document: string, base: NoteDocument) => Promise<NoteDocument | false> | NoteDocument | false;
 }
 
 export function PropertiesPanel({
@@ -48,6 +49,7 @@ export function PropertiesPanel({
   error,
   readOnly = false,
   onClose,
+  edits: sessionEdits,
   onDiscardInvalid,
   onSave,
   onSaveDocument
@@ -57,12 +59,18 @@ export function PropertiesPanel({
   // Counting waits until typing pauses, so a long note keeps up with the keyboard.
   const countedBody = useDeferredValue(body);
   const wordCount = useMemo(() => noteWordCount(countedBody), [countedBody]);
-  const initial = useMemo(() => structuredClone(note.frontmatter), [note, i18n.locale]);
-  const initialDocument = note.document ?? composeRecordSource(note.frontmatter, note.body ?? "");
+  const [edits] = useState(() => sessionEdits ?? new PropertyEdits());
+  useSyncExternalStore(edits.subscribe, edits.snapshot);
+  const [ack, setAck] = useState<{ before: NoteDocument; after: NoteDocument }>();
+  const current = ack?.before === note ? ack.after : note;
+  const fields = edits.fields;
+  const draft = fields?.values ?? current.frontmatter;
+  const raw = fields?.raw ?? JSON.stringify(draft, null, 2);
+  const rawError = fields?.error;
+  const source = edits.source?.text ?? sourceOf(current);
   const contract = useMemo(() => mergedSchema(note.types, types), [note.types, types, i18n.locale]);
   const linkRules = useMemo(() => recordLinkProperties(note.types, types), [note.types, types]);
   const links = useMemo(() => linking && { ...linking, properties: linkRules }, [linking, linkRules]);
-  const [draft, setDraft] = useState<JsonObject>(initial);
   const declared = useMemo(() => propertyInfos(contract.properties, contract.required, linkRules, draft), [contract, linkRules, draft]);
   const [showEmpty, setShowEmpty] = useState(readShowEmptyProperties);
   const [listResetKey, setListResetKey] = useState(0);
@@ -79,18 +87,7 @@ export function PropertiesPanel({
     showEmpty: (count: number) => showEmptyFieldsLabel(count <= emptyTopLevel ? count + emptyNested : count),
     hideEmpty: t`Hide empty fields`
   }), [emptyTopLevel, emptyNested, i18n.locale]);
-  const [persistedFrontmatter, setPersistedFrontmatter] = useState(initial);
-  const [mode, setMode] = useState<"fields" | "json" | "source">("fields");
-  const [raw, setRaw] = useState(() => JSON.stringify(initial, null, 2));
-  const [source, setSource] = useState(initialDocument);
-  const [persistedDocument, setPersistedDocument] = useState(initialDocument);
-  const sourceBaseline = useRef({ document: initialDocument, revision: note.revision });
-  const latestSource = useRef(source);
-  const sourceSaveCallback = useRef(onSaveDocument);
-  const readOnlyRef = useRef(readOnly);
-  const sourceSavePromise = useRef<Promise<NoteDocument | false> | undefined>(undefined);
-  const lastSourceSubmitted = useRef(initialDocument);
-  const [rawError, setRawError] = useState<string>();
+  const [mode, setMode] = useState<"fields" | "json" | "source">(() => edits.source ? "source" : fields ? "json" : "fields");
   const [autoSaveState, setAutoSaveState] = useState<"saved" | "waiting" | "saving">("saved");
   const [saving, setSaving] = useState(false);
   const slowFieldsSave = useDelayedBusy(autoSaveState === "saving", note.path);
@@ -98,10 +95,8 @@ export function PropertiesPanel({
   const [autoSaveError, setAutoSaveError] = useState<string>();
   const [sourceSaveError, setSourceSaveError] = useState<string>();
   const [retry, setRetry] = useState(0);
-  const changed = JSON.stringify(draft) !== JSON.stringify(persistedFrontmatter);
-  const sourceChanged = source !== persistedDocument;
-  const initialFingerprint = JSON.stringify(persistedFrontmatter);
-  const draftFingerprint = JSON.stringify(draft);
+  const sourceChanged = !!edits.source;
+  const conflict = !!fields && fieldsOverlap(fields.base, current, frontmatterPatch(fields.base.frontmatter, fields.values));
   const fieldErrors = propertyValidationErrors(draft, contract);
   const validationFingerprint = JSON.stringify(fieldErrors);
   const fieldsInvalid = Boolean(rawError) || validationFingerprint !== "{}";
@@ -109,91 +104,38 @@ export function PropertiesPanel({
   // What the note's type provides without the file holding it: a default, or a value worked out from others.
   const automatic = Object.fromEntries(Object.entries(note.effectiveFrontmatter ?? {})
     .filter(([name, value]) => !(name in draft) || JSON.stringify(draft[name]) !== JSON.stringify(value)));
-  const latestDraft = useRef(draft);
-  const latestFieldsInvalid = useRef(fieldsInvalid);
-  const notifyInvalidDiscard = useRef<(() => void) | undefined>(undefined);
-  notifyInvalidDiscard.current = !readOnly && (rawError || (changed && fieldsInvalid)) ? onDiscardInvalid : undefined;
-  const saveCallback = useRef(onSave);
-  const lastSubmitted = useRef(initialFingerprint);
-  const saveGeneration = useRef(0);
-  const fieldsBaseline = useRef(initial);
-
-  useEffect(() => { latestDraft.current = draft; }, [draft]);
-  useEffect(() => { latestFieldsInvalid.current = fieldsInvalid; }, [fieldsInvalid]);
-  useEffect(() => { saveCallback.current = onSave; }, [onSave]);
-  latestSource.current = source;
-  sourceSaveCallback.current = onSaveDocument;
-  readOnlyRef.current = readOnly;
-  useEffect(() => {
-    if (JSON.stringify(initial) === JSON.stringify(fieldsBaseline.current)) return;
-    const edits = frontmatterPatch(fieldsBaseline.current, latestDraft.current);
-    const next = { ...initial };
-    for (const [key, value] of Object.entries(edits)) {
-      if (value === undefined) delete next[key];
-      else next[key] = value;
-    }
-    fieldsBaseline.current = initial;
-    setPersistedFrontmatter(initial);
-    latestDraft.current = next;
-    setDraft(next);
-    if (!latestFieldsInvalid.current) setRaw(JSON.stringify(next, null, 2));
-  }, [initial]);
-  useEffect(() => {
-    if (sourceSavePromise.current || latestSource.current !== sourceBaseline.current.document) return;
-    sourceBaseline.current = { document: initialDocument, revision: note.revision };
-    latestSource.current = initialDocument;
-    lastSourceSubmitted.current = initialDocument;
-    setSource(initialDocument);
-    setPersistedDocument(initialDocument);
-  }, [initialDocument, note.revision]);
-  useEffect(() => {
-    if (readOnly || !changed || fieldsInvalid) {
-      if (!changed) {
-        lastSubmitted.current = draftFingerprint;
-        setAutoSaveState("saved");
-      }
-      return;
-    }
-    setAutoSaveState("waiting");
+  async function submitFields() {
+    if (!edits.fields || fieldsInvalid || conflict || readOnly) return;
+    setAutoSaveState("saving");
     setAutoSaveError(undefined);
-    const generation = ++saveGeneration.current;
-    const timer = window.setTimeout(() => {
-      lastSubmitted.current = draftFingerprint;
-      setAutoSaveState("saving");
-      void Promise.resolve(saveCallback.current(note.path, frontmatterPatch(persistedFrontmatter, draft))).then(() => {
-        if (generation === saveGeneration.current) setAutoSaveState("saved");
-      }).catch((failure: unknown) => {
-        if (generation === saveGeneration.current) {
-          setAutoSaveState("waiting");
-          setAutoSaveError(failure instanceof Error ? failure.message : t`Properties could not be saved.`);
-        }
-      });
-    }, 500);
-    return () => window.clearTimeout(timer);
-  }, [changed, draft, persistedFrontmatter, draftFingerprint, fieldsInvalid, note.path, readOnly, retry, validationFingerprint]);
-  useEffect(() => () => {
-    notifyInvalidDiscard.current?.();
-    const latest = latestDraft.current;
-    const fingerprint = JSON.stringify(latest);
-    if (!readOnlyRef.current && !latestFieldsInvalid.current && fingerprint !== lastSubmitted.current) {
-      void Promise.resolve(saveCallback.current(note.path, frontmatterPatch(fieldsBaseline.current, latest))).catch(() => undefined);
+    try {
+      const saved = await edits.saveFields(onSave);
+      if (saved) setAck({ before: note, after: saved });
+      setAutoSaveState("saved");
+    } catch (failure) {
+      setAutoSaveState("waiting");
+      setAutoSaveError(failure instanceof Error ? failure.message : t`Properties could not be saved.`);
     }
-  }, [note.path]);
-  useEffect(() => () => {
-    const latest = latestSource.current;
-    const baseline = sourceBaseline.current;
-    if (readOnlyRef.current || latest === baseline.document || latest === lastSourceSubmitted.current || sourceSavePromise.current) return;
-    lastSourceSubmitted.current = latest;
-    void Promise.resolve(sourceSaveCallback.current?.(latest, baseline.revision)).catch(() => undefined);
-  }, [note.path]);
+  }
+
+  const submit = useRef(submitFields);
+  submit.current = submitFields;
+  useEffect(() => {
+    if (!fields || fieldsInvalid || conflict || readOnly) return;
+    setAutoSaveState("waiting");
+    const timer = window.setTimeout(() => void submit.current(), 500);
+    return () => window.clearTimeout(timer);
+  }, [fields, fieldsInvalid, conflict, readOnly, retry]);
+
+  const onLeave = useRef(() => {});
+  onLeave.current = () => {
+    void submit.current();
+    if (!readOnly && edits.source && onSaveDocument) void edits.saveSource(onSaveDocument).catch(() => {});
+  };
+  useEffect(() => () => onLeave.current(), []);
 
   function change(next: JsonObject) {
-    if (readOnly) return;
-    // A link to a record still being made is written later, onto whatever the fields hold by then.
-    latestDraft.current = next;
-    setDraft(next);
-    setRaw(JSON.stringify(next, null, 2));
-    setRawError(undefined);
+    if (!readOnly) edits.editFields(current, next, JSON.stringify(next, null, 2));
   }
 
   useLayoutEffect(() => {
@@ -215,82 +157,42 @@ export function PropertiesPanel({
   /** One field changed in the list. A field cleared or taken off leaves the file. */
   function changeField(name: string, value: unknown) {
     const cleaned = stripUndefinedValues(value);
-    const { [name]: _was, ...others } = latestDraft.current;
+    const { [name]: _was, ...others } = draft;
     const removed = cleaned === null
-      || (isPlainObject(cleaned) && Object.keys(cleaned).length === 0 && !(name in latestDraft.current));
-    change(removed ? others : { ...latestDraft.current, [name]: cleaned } as JsonObject);
+      || (isPlainObject(cleaned) && Object.keys(cleaned).length === 0 && !(name in draft));
+    change(removed ? others : { ...draft, [name]: cleaned } as JsonObject);
   }
 
   function updateRaw(value: string) {
     if (readOnly) return;
-    setRaw(value);
     try {
       const parsed = JSON.parse(value) as unknown;
-      if (!parsed || Array.isArray(parsed) || typeof parsed !== "object") {
-        throw new Error(t`Frontmatter must be a JSON object.`);
-      }
-      setDraft(parsed as JsonObject);
-      setRawError(undefined);
+      if (!isPlainObject(parsed)) throw new Error(t`Frontmatter must be a JSON object.`);
+      edits.editFields(current, parsed as JsonObject, value);
     } catch (parseError) {
-      setRawError(parseError instanceof Error ? parseError.message : t`Invalid JSON.`);
+      edits.editFields(current, draft, value, parseError instanceof Error ? parseError.message : t`Invalid JSON.`);
     }
   }
 
   async function saveSource(closeAfterSave = false) {
-    if (readOnly) return;
-    if (!sourceChanged) {
-      if (closeAfterSave) onClose();
-      return;
-    }
-    if (sourceSavePromise.current) {
-      const saved = await sourceSavePromise.current;
-      if (saved && closeAfterSave && latestSource.current === sourceBaseline.current.document) onClose();
-      return;
-    }
-    const next = source;
-    const baseline = sourceBaseline.current;
-    lastSourceSubmitted.current = next;
+    if (readOnly || !onSaveDocument || !edits.source) return;
     setSaving(true);
     setSourceSaveError(undefined);
-    const pending: Promise<NoteDocument | false> = onSaveDocument
-      ? Promise.resolve(onSaveDocument(next, baseline.revision))
-        .catch(() => false as const)
-      : Promise.resolve(false as const);
-    sourceSavePromise.current = pending;
-    const saved = await pending;
-    sourceSavePromise.current = undefined;
-    setSaving(false);
-    if (!saved) {
+    try {
+      const saved = await edits.saveSource(onSaveDocument);
+      if (!saved) throw new Error();
+      setAck({ before: note, after: saved });
+      if (closeAfterSave && !edits.source) onClose();
+    } catch {
       setSourceSaveError(t`Source could not be saved. Your edits are still here.`);
-      lastSourceSubmitted.current = baseline.document;
-      return;
-    }
-    acceptPersistedDocument(saved, next);
-    if (closeAfterSave && latestSource.current === sourceBaseline.current.document) onClose();
-  }
-
-  function acceptPersistedDocument(saved: NoteDocument, submittedSource: string) {
-    const persistedSource = saved.document ?? submittedSource;
-    const persistedFrontmatter = saved.frontmatter ?? parseRecordSource(persistedSource).frontmatter;
-    saveGeneration.current += 1;
-    fieldsBaseline.current = persistedFrontmatter;
-    sourceBaseline.current = { document: persistedSource, revision: saved.revision };
-    latestDraft.current = persistedFrontmatter;
-    if (latestSource.current === submittedSource) {
-      latestSource.current = persistedSource;
-      setSource(persistedSource);
-    }
-    lastSubmitted.current = JSON.stringify(persistedFrontmatter);
-    lastSourceSubmitted.current = persistedSource;
-    setDraft(structuredClone(persistedFrontmatter));
-    setPersistedFrontmatter(structuredClone(persistedFrontmatter));
-    setRaw(JSON.stringify(persistedFrontmatter, null, 2));
-    setRawError(undefined);
-    setPersistedDocument(persistedSource);
-    setAutoSaveState("saved");
+    } finally { setSaving(false); }
   }
 
   function closePanel() {
+    if (mode === "fields" && fields && fieldsInvalid) {
+      edits.resolveFields(current, false);
+      onDiscardInvalid?.();
+    }
     if (mode === "source" && sourceChanged) {
       void saveSource(true);
       return;
@@ -352,7 +254,7 @@ export function PropertiesPanel({
       {rawError && <p className="property-error" role="alert">{rawError}</p>}
     </div> : <div id="properties-source-panel" className="record-source" role="region" aria-label={t`Record source`}>
       <p><Trans>Exact Markdown source, including YAML frontmatter and body.</Trans></p>
-      <CodeEditor value={source} onChange={(value) => { if (!readOnly) setSource(value); }} onBlur={() => { if (!readOnly) void saveSource(); }} label={t`Complete record source`} language="markdown" lineWrapping={false} readOnly={readOnly} />
+      <CodeEditor value={source} onChange={(value) => { if (!readOnly) edits.editSource(current, value); }} onBlur={() => { if (!readOnly) void saveSource(); }} label={t`Complete record source`} language="markdown" lineWrapping={false} readOnly={readOnly} />
     </div>}
 
     <dl className="file-facts">
@@ -362,6 +264,15 @@ export function PropertiesPanel({
     </dl>
 
     <div className="property-footer">
+      {sourceSaveError && sourceChanged && <button onClick={() => {
+        edits.editSource(edits.source!.base, sourceOf(edits.source!.base));
+        setSourceSaveError(undefined);
+      }}>{t`Use latest`}</button>}
+      {conflict && <div role="alert">
+        <p>{t`This item changed elsewhere. Review the latest version before trying again.`}</p>
+        <button disabled={readOnly} onClick={() => edits.resolveFields(current, false)}>{t`Use latest`}</button>
+        <button disabled={readOnly || fieldsInvalid} onClick={() => edits.resolveFields(current, true)}>{t`Keep my edits`}</button>
+      </div>}
       {(error || (mode === "source" ? sourceSaveError : autoSaveError)) && <p className="property-error" role="alert">{error || (mode === "source" ? sourceSaveError : autoSaveError)}{mode !== "source" && autoSaveError && <button className="property-save mdbase-button is-secondary" onClick={() => setRetry((value) => value + 1)}><Trans>Retry save</Trans></button>}</p>}
       {mode === "source"
         ? <div className="source-save-actions">

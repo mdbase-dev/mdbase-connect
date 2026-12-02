@@ -2844,9 +2844,10 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
           error={propertiesError}
           readOnly={noteReadOnly}
           onClose={() => setInspector(undefined)}
+          edits={renderedSession?.propertyEdits}
           onDiscardInvalid={() => setNotice(t`Invalid property edits were discarded.`, "info")}
           onSave={saveProperties}
-          onSaveDocument={(source, revision) => saveRecordSource(document, source, revision)}
+          onSaveDocument={saveRecordSource}
         />}
       </Suspense> : noteLoading ? <InspectorPanelLoading label={inspectorLabel(inspector)} /> : null}</InspectorFrame>}
     </>}
