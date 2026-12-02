@@ -2576,6 +2576,10 @@ msgstr "Coleção inteira"
 msgid "Entry {0} value"
 msgstr "Valor da entrada {0}"
 
+#: src/NoteHistoryPanel.tsx
+msgid "Estimated maximum changes"
+msgstr "Número máximo estimado de alterações"
+
 #: src/PropertiesPanel.tsx
 msgid "Exact Markdown source, including YAML frontmatter and body."
 msgstr "Código-fonte Markdown exato, incluindo frontmatter YAML e corpo."

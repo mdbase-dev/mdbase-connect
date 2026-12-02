@@ -2576,6 +2576,10 @@ msgstr "整个集合"
 msgid "Entry {0} value"
 msgstr "条目 {0} 的值"
 
+#: src/NoteHistoryPanel.tsx
+msgid "Estimated maximum changes"
+msgstr "预计更改数量上限"
+
 #: src/PropertiesPanel.tsx
 msgid "Exact Markdown source, including YAML frontmatter and body."
 msgstr "完整的 Markdown 源码，包含 YAML 前置元数据和正文。"
