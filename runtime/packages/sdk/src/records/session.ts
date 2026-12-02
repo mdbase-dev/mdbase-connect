@@ -446,9 +446,6 @@ export class RecordSessionImpl {
     /** Take text a room could not save as this session's own draft. */
     private adopt(unsaved: RoomUnsaved | null): void {
         if (!unsaved) return;
-        if (typeof unsaved.body !== "string" || typeof unsaved.base !== "string" ||
-            (unsaved.flight && typeof unsaved.flight.body !== "string"))
-            throw mdbaseError("invalid_request", "Room handback requires body text.");
         const flight = unsaved.flight && {...unsaved.flight};
         this.handed = flight ? { base: unsaved.base, flight } : { base: unsaved.base };
         this.body = unsaved.body;
@@ -1349,7 +1346,8 @@ export class RecordSessionImpl {
             !matches(current, key, captured.patch.has(key) ? captured.patch.get(key) : this.shown(key)));
         const conflict = bodyChanged || fieldChanged;
         this.pendingEdits = edits;
-        for (const key of [...this.patch.keys()]) if (sent(key)) this.patch.delete(key);
+        // A new map: the measurement of what the session holds compares its inputs by identity.
+        this.patch = new Map([...this.patch].filter(([key]) => !sent(key)));
         this.base = copy(current);
         // A write that carried no body says nothing of text handed back since.
         if (sameBody && (whole || captured.merged || !this.handed)) {

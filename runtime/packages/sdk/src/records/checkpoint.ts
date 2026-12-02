@@ -84,7 +84,7 @@ export function readDraft(entry: RecordCheckpointEntry | null, imported: RecordC
         return {packedImport, body: draft.body, base: {body, revision, frontmatter: frontmatter as JsonObject},
             patch: unpackPatch(draft.patch), capture: decodeCapture(draft.capture, id)};
     } catch {
-        throw invalidDraft();
+        throw entry ? invalidDraft() : mdbaseError("invalid_request", "The imported record draft cannot be read.");
     }
 }
 function stale() {
