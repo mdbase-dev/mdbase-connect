@@ -7,6 +7,7 @@ msgstr ""
 "X-Generator: @lingui/cli\n"
 "Language: zh\n"
 
+#: src/note-session.ts
 #: src/use-note-actions.ts
 msgid "Recover the unsaved edits in this note before changing it."
 msgstr "更改此笔记前，请先恢复其中未保存的编辑。"
@@ -46,6 +47,12 @@ msgstr "“{0}”已在其他地方更改。你的编辑仍然保留。"
 #: src/code-editor-reference-diagnostics.ts
 msgid "“{0}” has no “{1}” section or block."
 msgstr "“{0}”中没有“{1}”章节或块。"
+
+#. placeholder {0}: created.path
+#. placeholder {1}: gatewayError(error)
+#: src/App.tsx
+msgid "“{0}” was created, but could not be opened. {1}"
+msgstr "已创建“{0}”，但无法打开。{1}"
 
 #: src/LinkPropertyEditor.tsx
 msgid "“{raw}” does not lead to a note."
@@ -2347,6 +2354,7 @@ msgid "Discard unsaved changes?"
 msgstr "放弃未保存的更改？"
 
 #: direct/DirectEditor.tsx
+#: src/App.tsx
 msgid "Discard unsaved text"
 msgstr "丢弃未保存的文本"
 
@@ -3913,6 +3921,7 @@ msgid "No validation issues."
 msgstr "没有验证问题。"
 
 #: src/collection-browser.ts
+#: src/ConflictResolver.tsx
 msgid "No value"
 msgstr "无值"
 
@@ -5042,6 +5051,10 @@ msgstr "重试加载笔记"
 msgid "Retry opening editor"
 msgstr "重试打开编辑器"
 
+#: src/App.tsx
+msgid "Retry opening note"
+msgstr "重新打开笔记"
+
 #: src/PropertiesPanel.tsx
 #: src/WorkspaceChrome.tsx
 msgid "Retry save"
@@ -5666,6 +5679,11 @@ msgstr "资源目录中存在重复的 {label} {identity}。"
 msgid "The catalog has no published types."
 msgstr "资源目录中没有已发布的类型。"
 
+#. placeholder {0}: gatewayError(error)
+#: src/App.tsx
+msgid "The change was applied, but syncing the note failed. {0}"
+msgstr "更改已应用，但笔记同步失败。{0}"
+
 #: src/collection-mutation-scope.ts
 msgid "The collection changed before this operation completed."
 msgstr "此操作完成前，集合已更改。"
@@ -5936,6 +5954,8 @@ msgid "The note change was rejected."
 msgstr "笔记更改已被拒绝。"
 
 #: direct/RecordWorkspace.tsx
+#: src/App.tsx
+#: src/note-session.ts
 msgid "The note changed elsewhere. Copy your text before reopening it."
 msgstr "这篇笔记已在其他地方更改。请先复制文本，再重新打开笔记。"
 
@@ -6294,6 +6314,7 @@ msgid "This is the earliest version mdbase has for this note."
 msgstr "这是 mdbase 中此笔记最早的版本。"
 
 #: src/gateway.ts
+#: src/use-note-actions.ts
 msgid "This item changed elsewhere. Review the latest version before trying again."
 msgstr "此项已在别处更改。请查看最新版本后再重试。"
 
@@ -6333,6 +6354,10 @@ msgstr "此笔记在打开“源码”后完成了保存。你的源码草稿已
 #: src/code-editor-reference-diagnostics.ts
 msgid "This note has no “{0}” section or block."
 msgstr "此笔记中没有“{0}”小节或块。"
+
+#: src/gateway.ts
+msgid "This note is too large or too many notes are open."
+msgstr "这篇笔记太大，或打开的笔记过多。"
 
 #: src/use-note-actions.ts
 msgid "This note moved before the rename check could begin."
@@ -7017,19 +7042,3 @@ msgstr "你的标题"
 #: src/App.tsx
 msgid "Your unsaved changes to this type definition won’t be kept."
 msgstr "你对此类型定义所做的未保存更改将不会保留。"
-
-#: src/App.tsx
-msgid "The change was applied, but syncing the note failed. {0}"
-msgstr "更改已应用，但笔记同步失败。{0}"
-
-#: src/gateway.ts
-msgid "This note is too large or too many notes are open."
-msgstr "这篇笔记太大，或打开的笔记过多。"
-
-#: src/App.tsx
-msgid "“{0}” was created, but could not be opened. {1}"
-msgstr "已创建“{0}”，但无法打开。{1}"
-
-#: src/App.tsx
-msgid "Retry opening note"
-msgstr "重新打开笔记"

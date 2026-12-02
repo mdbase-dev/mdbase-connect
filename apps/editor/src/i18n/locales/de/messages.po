@@ -7,6 +7,7 @@ msgstr ""
 "X-Generator: @lingui/cli\n"
 "Language: de\n"
 
+#: src/note-session.ts
 #: src/use-note-actions.ts
 msgid "Recover the unsaved edits in this note before changing it."
 msgstr "Stellen Sie die nicht gespeicherten Änderungen an dieser Notiz wieder her, bevor Sie sie bearbeiten."
@@ -46,6 +47,12 @@ msgstr "„{0}“ wurde an anderer Stelle geändert. Ihre Änderungen sind noch 
 #: src/code-editor-reference-diagnostics.ts
 msgid "“{0}” has no “{1}” section or block."
 msgstr "„{0}“ enthält keinen Abschnitt oder Block „{1}“."
+
+#. placeholder {0}: created.path
+#. placeholder {1}: gatewayError(error)
+#: src/App.tsx
+msgid "“{0}” was created, but could not be opened. {1}"
+msgstr "„{0}“ wurde erstellt, konnte aber nicht geöffnet werden. {1}"
 
 #: src/LinkPropertyEditor.tsx
 msgid "“{raw}” does not lead to a note."
@@ -2347,6 +2354,7 @@ msgid "Discard unsaved changes?"
 msgstr "Ungespeicherte Änderungen verwerfen?"
 
 #: direct/DirectEditor.tsx
+#: src/App.tsx
 msgid "Discard unsaved text"
 msgstr "Ungespeicherten Text verwerfen"
 
@@ -3913,6 +3921,7 @@ msgid "No validation issues."
 msgstr "Keine Validierungsprobleme."
 
 #: src/collection-browser.ts
+#: src/ConflictResolver.tsx
 msgid "No value"
 msgstr "Kein Wert"
 
@@ -5042,6 +5051,10 @@ msgstr "Notizen erneut laden"
 msgid "Retry opening editor"
 msgstr "Editor erneut öffnen"
 
+#: src/App.tsx
+msgid "Retry opening note"
+msgstr "Notiz erneut öffnen"
+
 #: src/PropertiesPanel.tsx
 #: src/WorkspaceChrome.tsx
 msgid "Retry save"
@@ -5666,6 +5679,11 @@ msgstr "Der Katalog enthält {label} {identity} mehrfach."
 msgid "The catalog has no published types."
 msgstr "Der Katalog enthält keine veröffentlichten Typen."
 
+#. placeholder {0}: gatewayError(error)
+#: src/App.tsx
+msgid "The change was applied, but syncing the note failed. {0}"
+msgstr "Die Änderung wurde übernommen, aber die Notiz konnte nicht synchronisiert werden. {0}"
+
 #: src/collection-mutation-scope.ts
 msgid "The collection changed before this operation completed."
 msgstr "Die Sammlung wurde geändert, bevor dieser Vorgang abgeschlossen war."
@@ -5936,6 +5954,8 @@ msgid "The note change was rejected."
 msgstr "Die Notizänderung wurde abgelehnt."
 
 #: direct/RecordWorkspace.tsx
+#: src/App.tsx
+#: src/note-session.ts
 msgid "The note changed elsewhere. Copy your text before reopening it."
 msgstr "Die Notiz wurde an anderer Stelle geändert. Kopieren Sie Ihren Text, bevor Sie sie erneut öffnen."
 
@@ -6294,6 +6314,7 @@ msgid "This is the earliest version mdbase has for this note."
 msgstr "Dies ist die älteste Version dieser Notiz in mdbase."
 
 #: src/gateway.ts
+#: src/use-note-actions.ts
 msgid "This item changed elsewhere. Review the latest version before trying again."
 msgstr "Dieses Element wurde an anderer Stelle geändert. Prüfen Sie vor einem erneuten Versuch die aktuelle Version."
 
@@ -6333,6 +6354,10 @@ msgstr "Das Speichern dieser Notiz wurde abgeschlossen, nachdem der Quelltext ge
 #: src/code-editor-reference-diagnostics.ts
 msgid "This note has no “{0}” section or block."
 msgstr "Diese Notiz enthält keinen Abschnitt oder Block „{0}“."
+
+#: src/gateway.ts
+msgid "This note is too large or too many notes are open."
+msgstr "Diese Notiz ist zu groß oder es sind zu viele Notizen geöffnet."
 
 #: src/use-note-actions.ts
 msgid "This note moved before the rename check could begin."
@@ -7017,19 +7042,3 @@ msgstr "Ihr Titel"
 #: src/App.tsx
 msgid "Your unsaved changes to this type definition won’t be kept."
 msgstr "Ihre nicht gespeicherten Änderungen an dieser Typdefinition gehen verloren."
-
-#: src/App.tsx
-msgid "The change was applied, but syncing the note failed. {0}"
-msgstr "Die Änderung wurde übernommen, aber die Notiz konnte nicht synchronisiert werden. {0}"
-
-#: src/gateway.ts
-msgid "This note is too large or too many notes are open."
-msgstr "Diese Notiz ist zu groß oder es sind zu viele Notizen geöffnet."
-
-#: src/App.tsx
-msgid "“{0}” was created, but could not be opened. {1}"
-msgstr "„{0}“ wurde erstellt, konnte aber nicht geöffnet werden. {1}"
-
-#: src/App.tsx
-msgid "Retry opening note"
-msgstr "Notiz erneut öffnen"
