@@ -24,8 +24,10 @@ const EMPTY_STATE: FileInventoryState = {
 export class FileInventoryController {
   private state: FileInventoryState = EMPTY_STATE;
   private readonly listeners = new Set<() => void>();
-  private generation = 0;
-  private request?: AbortController;
+  private request?: {
+    controller: AbortController;
+    changes: Map<string, CollectionFile | null>;
+  };
 
   constructor(
     private readonly source: FileInventorySource,
@@ -40,18 +42,18 @@ export class FileInventoryController {
   };
 
   async reload(): Promise<CollectionFile[]> {
-    this.request?.abort("A newer file inventory request started");
+    this.request?.controller.abort("A newer file inventory request started");
     const controller = new AbortController();
-    const generation = ++this.generation;
-    this.request = controller;
+    const changes = new Map<string, CollectionFile | null>();
+    this.request = { controller, changes };
     this.publish({ ...this.state, loading: true, complete: false, error: undefined });
 
     const acceptProgress = (progress: FileListProgress) => {
-      if (!this.isCurrent(controller, generation)) return;
+      if (!this.isCurrent(controller)) return;
       this.publish({
         // Partial inventories are usable in source order. Sort only the final
         // result, rather than re-sorting every cumulative pagination snapshot.
-        files: [...progress.files],
+        files: reconcileFiles(progress.files, changes),
         loading: !progress.complete,
         complete: progress.complete,
         error: undefined
@@ -63,12 +65,12 @@ export class FileInventoryController {
         signal: controller.signal,
         onProgress: acceptProgress
       });
-      if (!this.isCurrent(controller, generation)) return [];
-      const ordered = stableFileOrder(files);
+      if (!this.isCurrent(controller)) return [];
+      const ordered = stableFileOrder(reconcileFiles(files, changes));
       this.publish({ files: ordered, loading: false, complete: true });
       return ordered;
     } catch (error) {
-      if (!this.isCurrent(controller, generation)) return [];
+      if (!this.isCurrent(controller)) return [];
       this.publish({
         ...this.state,
         loading: false,
@@ -77,11 +79,12 @@ export class FileInventoryController {
       });
       throw error;
     } finally {
-      if (this.request === controller) this.request = undefined;
+      if (this.request?.controller === controller) this.request = undefined;
     }
   }
 
   upsert(file: CollectionFile): void {
+    this.request?.changes.set(file.fileId, file);
     const files = stableFileOrder([
       file,
       ...this.state.files.filter((candidate) => candidate.fileId !== file.fileId)
@@ -90,19 +93,19 @@ export class FileInventoryController {
   }
 
   remove(fileId: string): void {
+    this.request?.changes.set(fileId, null);
     const files = this.state.files.filter((file) => file.fileId !== fileId);
     if (files.length !== this.state.files.length) this.publish({ ...this.state, files });
   }
 
   reset(): void {
-    this.request?.abort("File inventory reset");
+    this.request?.controller.abort("File inventory reset");
     this.request = undefined;
-    this.generation += 1;
     this.publish(EMPTY_STATE);
   }
 
-  private isCurrent(controller: AbortController, generation: number): boolean {
-    return this.request === controller && !controller.signal.aborted && this.generation === generation;
+  private isCurrent(controller: AbortController): boolean {
+    return this.request?.controller === controller && !controller.signal.aborted;
   }
 
   private publish(state: FileInventoryState): void {
@@ -111,10 +114,19 @@ export class FileInventoryController {
   }
 }
 
+function reconcileFiles(files: readonly CollectionFile[], changes: ReadonlyMap<string, CollectionFile | null>): CollectionFile[] {
+  if (!changes.size) return [...files];
+  const result = files.filter(file => !changes.has(file.fileId));
+  for (const file of changes.values()) {
+    if (file) result.push(file);
+  }
+  return result;
+}
+
 const filePathCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
-function stableFileOrder(files: readonly CollectionFile[]): CollectionFile[] {
-  return [...files].sort((left, right) => filePathCollator.compare(left.path, right.path));
+function stableFileOrder(files: CollectionFile[]): CollectionFile[] {
+  return files.sort((left, right) => filePathCollator.compare(left.path, right.path));
 }
 
 function defaultErrorMessage(error: unknown): string {
