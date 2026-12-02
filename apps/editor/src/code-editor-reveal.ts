@@ -1,5 +1,7 @@
 import type { EditorView } from "@codemirror/view";
 
+export type NotePassage = { anchor: string } | { query: string };
+
 /**
  * Tracks the live writer view per document so lightweight UI (like the document
  * outline) can scroll the lazily loaded CodeMirror instance without importing

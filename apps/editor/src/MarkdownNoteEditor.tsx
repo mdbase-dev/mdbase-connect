@@ -16,6 +16,7 @@ import type { EditorPreferences } from "./preferences";
 import type { ResolvedFileReference } from "./use-file-assets";
 import type { AttachmentUploadGesture } from "./AttachmentUpload";
 import type { ParsedEmbeds } from "./code-editor-embed-positions";
+import type { NotePassage } from "./code-editor-reveal";
 import type { LinkOpening } from "./code-editor-writer-interactions";
 
 import { noteWriter } from "./workspace-chunks";
@@ -63,6 +64,8 @@ interface MarkdownNoteEditorProps {
   /** The note's open comment threads, shown on the passages they are about. */
   commentAnchors?: readonly CommentAnchor[];
   activeComment?: string | null;
+  passage?: NotePassage;
+  onPassageHandled?: (passage: NotePassage) => void;
   commentReveal?: { id: string; token: number };
   onCommentAnchor?: (id: string) => void;
   commentCard?: (id: string) => CommentAnchorCard | null;
@@ -149,7 +152,7 @@ export function MarkdownNoteEditor({ editorKey, titleId = "note-title", draft, p
   onOpenLink, onCreateLink, onPreviewLink, onDismissLinkPreview, onOpenFile, onOpenFileLink,
   onVisibleFileEmbeds, onVisibleNoteEmbeds, footer, autoFocus = true, readOnly = false, provenance,
   titlePlaceholder, focusTitle, titleProperties, onTitleCommit,
-  commentAnchors, activeComment, commentReveal, onCommentAnchor, commentCard }: MarkdownNoteEditorProps) {
+  commentAnchors, activeComment, commentReveal, onCommentAnchor, commentCard, passage, onPassageHandled }: MarkdownNoteEditorProps) {
   useLingui();
   const titleCaret = useRef<TitleCaret | undefined>(undefined);
   const header = <NoteHeader title={draft.title} titleId={titleId} readOnly={readOnly} provenance={provenance} titlePlaceholder={titlePlaceholder} focusTitle={focusTitle} caret={titleCaret} editorKey={editorKey}
@@ -165,7 +168,7 @@ export function MarkdownNoteEditor({ editorKey, titleId = "note-title", draft, p
         onOpenFile={onOpenFile} files={files} notes={notes} onOpenFileLink={onOpenFileLink}
         onVisibleFileEmbeds={onVisibleFileEmbeds} onVisibleNoteEmbeds={onVisibleNoteEmbeds} insertion={insertion}
         remoteApplyToken={remoteApplyToken} valueIsCurrent={valueIsCurrent} header={header} footer={footer} onUploadAttachment={onUploadAttachment}
-        commentAnchors={commentAnchors} activeComment={activeComment} commentReveal={commentReveal}
+        passage={passage} onPassageHandled={onPassageHandled} commentAnchors={commentAnchors} activeComment={activeComment} commentReveal={commentReveal}
         onCommentAnchor={onCommentAnchor} commentCard={commentCard} />
     </Suspense>
   </article>;

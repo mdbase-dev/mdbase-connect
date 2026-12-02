@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from "./test/locale";
+import { EditorView } from "@codemirror/view";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MdbaseError } from "@mdbase-dev/sdk";
@@ -30,6 +31,38 @@ describe("App with the native Editor gateway", () => {
     await screen.findByRole("textbox", { name: "Note body" });
     return client;
   }
+
+  it.each([
+    ["[[Target#Details|Read more]]", "## Details"],
+    ["[[Target#^decision|Read more]]", "Agreed on Friday. ^decision"],
+    ["body search", "needle"]
+  ])("selects and scrolls to the passage opened from %s", async (source, selected) => {
+    const { mdbase, connection } = await readyFixture({
+      where: (expr, record) => expr === 'file.body.lower().contains("needle")' && record.body.includes("needle")
+    }, replica => {
+      replica.seed({ path: "Target.md", frontmatter: { title: "Target" },
+        body: "Introduction.\n".repeat(70) + "## Details\nFind the needle here.\nAgreed on Friday. ^decision" });
+      replica.seed({ path: "Source.md", frontmatter: { title: "Source" }, body: "Start here.\n\n" + source });
+    });
+    gateway = new NativeEditorGateway(mdbase, connection);
+    render(<App gateway={gateway} />);
+    await screen.findByRole("textbox", { name: "Note body" }, { timeout: 10_000 });
+    await userEvent.click(await screen.findByRole("option", { name: /^Source/ }));
+    const scroll = vi.spyOn(EditorView, "scrollIntoView");
+    if (source === "body search") {
+      fireEvent.change(await screen.findByRole("combobox", { name: "Search notes and files" }), { target: { value: "needle" } });
+      fireEvent.click(await screen.findByRole("option", { name: /Target.*needle/i }));
+    } else {
+      fireEvent.click(await screen.findByRole("link", { name: "Read more" }));
+    }
+    await waitFor(() => {
+      const view = EditorView.findFromDOM(screen.getByRole("textbox", { name: "Note body" }))!;
+      const { from, to } = view.state.selection.main;
+      expect(view.state.sliceDoc(from, to)).toBe(selected);
+      expect(scroll).toHaveBeenCalledWith(from, { y: "center" });
+    });
+    scroll.mockRestore();
+  });
 
   it("renames the open note on the replica and in the workspace", async () => {
     const client = await openPlan();
