@@ -180,6 +180,23 @@ describe("NextEditorRecords (SDK stand-in, not LAB)", () => {
     expect(f.adapter.pendingMutations()).toEqual([]);
   });
 
+  it("reads the saved note without requesting an already confirmed receipt again", async () => {
+    const f = await fixture();
+    const create = f.client.create.bind(f.client);
+    vi.spyOn(f.client, "create").mockImplementation(async (...args) => {
+      const write = await create(...args);
+      await write.confirmed;
+      expect(write.state).toBe("confirmed");
+      return write;
+    });
+    const wait = vi.spyOn(f.client, "awaitReceipt");
+    const get = vi.spyOn(f.client, "get");
+    const note = await f.adapter.create({ title: "Heading", path: "notes/new.md", body: "", properties: {} });
+    expect(note.path).toBe("notes/new.md");
+    expect(wait).not.toHaveBeenCalled();
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+
   it("retains a confirmed create when readback fails so recovery cannot create a duplicate", async () => {
     const f = await fixture();
     const original = f.client.get.bind(f.client);
