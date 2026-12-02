@@ -1140,8 +1140,21 @@ export class RecordSessionImpl {
             this.publish();
             return current;
         }
+        /** Whether the write carried the field as the draft still has it. */
+        const sent = (key: string): boolean => {
+            if (!captured.patch.has(key)) return false;
+            const value = captured.patch.get(key), latest = this.patch.get(key);
+            return value === undefined ? latest === undefined : latest !== undefined && equal(value, latest);
+        };
+        // Native receipt lookups can omit inline records. A live, bound write can
+        // finish if readback has its body and every field still in the submitted patch.
+        const fieldsNeedReview = (): boolean => this.patch.size > 0 && (
+            linkedRecord?.revision !== undefined || current.body !== captured.body ||
+            this.patch.size !== captured.patch.size ||
+            [...this.patch].some(([key, value]) => !sent(key) || !matches(current, key, value))
+        );
         if (this.checkpoint && (this.needsReview || (whole && current.revision !== linkedRecord?.revision &&
-            (this.body !== captured.body || this.patch.size > 0)))) {
+            (this.body !== captured.body || fieldsNeedReview())))) {
             this.needsReview = true;
             this.remote = copy(current);
             this.captured = null;
@@ -1167,12 +1180,6 @@ export class RecordSessionImpl {
             !acknowledgedOwnRevision &&
             current.body !== captured.body &&
             current.body !== this.body;
-        /** Whether the write carried the field as the draft still has it. */
-        const sent = (key: string): boolean => {
-            if (!captured.patch.has(key)) return false;
-            const value = captured.patch.get(key), latest = this.patch.get(key);
-            return value === undefined ? latest === undefined : latest !== undefined && equal(value, latest);
-        };
         // A field edited since was edited over what this session showed: its
         // own write where it made one, the record otherwise. Unless the
         // record reads as the draft wants it anyway. The edit stays in the
