@@ -118,7 +118,10 @@ export class NativeEditorGateway implements CollectionGateway {
           reason: t`Editor adds the files you choose to this collection.`, signal: this.fileLifetime.signal
         });
         this.check();
-        return result.status === "granted" && !result.actions.includes("add") ? "declined" : result.status;
+        if (result.status === "granted") return result.actions.includes("add") ? "granted" : "declined";
+        if (result.status === "declined" || result.status === "cancelled") return result.status;
+        // The request ended without an answer: the caller reports that it failed.
+        throw new Error("The attachment access request was not answered.");
       };
     }
     if (connection.id !== this.client.collection) throw new Error(t`The editor requires its original SDK collection client.`);
