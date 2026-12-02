@@ -177,14 +177,11 @@ pub fn write(
     let eol = doc.line_ending();
     let body_text = body.unwrap_or_else(|| doc.body());
     if effective.is_empty() {
-        let mut out = String::with_capacity(doc.source().len());
-        out.push_str(doc.prefix());
-        if let Some(y) = doc.frontmatter_source() {
-            out.push_str(y);
-        }
-        out.push_str(doc.delimiter_after_yaml());
-        out.push_str(body_text);
-        return Ok(out);
+        return Ok(with_existing_delimiters(
+            doc,
+            doc.frontmatter_source().unwrap_or_default(),
+            body_text,
+        ));
     }
 
     // The mapping the frontmatter must parse to afterwards.
@@ -208,22 +205,27 @@ pub fn write(
         None => reemit_all(&expected, eol)?,
     };
 
-    let mut out = String::with_capacity(doc.source().len() + 64);
     if doc.has_frontmatter() {
-        out.push_str(doc.prefix());
-        out.push_str(&yaml);
-        out.push_str(doc.delimiter_after_yaml());
-    } else {
-        // A Markdown record without frontmatter gains a block.
-        out.push_str(doc.prefix());
-        out.push_str("---");
-        out.push_str(eol.as_str());
-        out.push_str(&yaml);
-        out.push_str("---");
-        out.push_str(eol.as_str());
+        return Ok(with_existing_delimiters(doc, &yaml, body_text));
     }
-    out.push_str(body_text);
-    Ok(out)
+    // A Markdown record without frontmatter gains a block.
+    Ok(format!(
+        "{prefix}---{e}{yaml}---{e}{body_text}",
+        prefix = doc.prefix(),
+        e = eol.as_str(),
+    ))
+}
+
+/// Reparsing a delimited write must recover the intended frontmatter and exact
+/// body. The closing line owns its line ending, even if the body starts with one.
+fn with_existing_delimiters(doc: &Document, yaml: &str, body: &str) -> String {
+    let close = doc.delimiter_after_yaml();
+    let end = if close == "---" && !body.is_empty() {
+        doc.line_ending().as_str()
+    } else {
+        ""
+    };
+    [doc.prefix(), yaml, close, end, body].concat()
 }
 
 /// Render a new document from a mapping and a body (create). Keys are written

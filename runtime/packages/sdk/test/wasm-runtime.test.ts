@@ -54,6 +54,23 @@ settings:
     }
   });
 
+  it("preserves frontmatter when adding a body after a closing delimiter at EOF", async () => {
+    const rt = await WasmRuntime.instantiate(readFileSync(path));
+    rt.open({collection: uuidv7(), replicaId: uuidv7(), deviceId: uuidv7(), mode: "local_only", signSecretKey: crypto.getRandomValues(new Uint8Array(32)), kemSecretKey: crypto.getRandomValues(new Uint8Array(32))});
+    const c = await connect({app: {name: "body-update", version: "1"}, connector: inProcessConnector(rt), reconnect: false});
+    try {
+      const document = "---\ntitle: peer\n---";
+      const created = await c.create({path: "note.md", document});
+      await created.confirmed;
+      const include = {body: true, document: true};
+      const before = await c.get(created.recordId, {include});
+      await (await c.update(before, {body: "Mine\n"})).confirmed;
+      expect(await c.get(created.recordId, {include})).toMatchObject({
+        document: document + "\nMine\n", frontmatter: {title: "peer"}, body: "Mine\n",
+      });
+    } finally {c.close(); rt.dispose();}
+  });
+
   it("refuses a guarded update of a deleted ID but still restores it for an ordinary update", async () => {
     const rt = await WasmRuntime.instantiate(readFileSync(path));
     rt.open({collection: uuidv7(), replicaId: uuidv7(), deviceId: uuidv7(), mode: "local_only", signSecretKey: crypto.getRandomValues(new Uint8Array(32)), kemSecretKey: crypto.getRandomValues(new Uint8Array(32))});
