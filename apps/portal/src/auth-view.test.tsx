@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { api, ApiError } from "./api";
-import { ResetPassword, Signup } from "./auth-view";
+import { Login, ResetPassword, Signup } from "./auth-view";
 import { fireEvent, render, screen, waitFor } from "./test/render";
 
 vi.mock("./api", async original => ({ ...await original<typeof import("./api")>(), api: vi.fn() }));
@@ -66,6 +66,42 @@ it.each([
     fireEvent.click(await screen.findByRole("checkbox", { name: /I agree/ }));
     fireEvent.submit(screen.getByRole("button", { name: "Create account" }).closest("form")!);
     await waitFor(() => expect(new URL(location.href, origin).pathname).toBe(expected));
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("returns to the same pairing after leaving an unfinished invitation to sign in", async () => {
+  const origin = location.origin;
+  const pairing = new URL("/pair/11111111-1111-4111-8111-111111111111?collection_hint=work", origin);
+  const signup = new URL("/signup", origin);
+  signup.searchParams.set("return_to", pairing.href);
+  vi.stubGlobal("location", { origin, search: signup.search, href: signup.href });
+  try {
+    const requests = vi.mocked(api).mockClear();
+    requests.mockResolvedValueOnce({
+      password_invitation_registration: true,
+      agreements: { terms: { version: "1", url: "/terms" }, privacy: { version: "1", url: "/privacy" } }
+    }).mockResolvedValueOnce({ invitation: { email: "invitee@example.test" } });
+    const invitation = render(<Signup invitationToken="invitation" verificationToken="" />);
+    fireEvent.change(await screen.findByRole("textbox", { name: "Name" }), { target: { value: "Unfinished" } });
+    const login = new URL(screen.getByRole("link", { name: "Return to sign in" }).getAttribute("href")!, origin);
+    expect(login.pathname).toBe("/login");
+    invitation.unmount();
+
+    vi.stubGlobal("location", { origin, search: login.search, href: login.href });
+    requests.mockRejectedValueOnce(new ApiError(401, "Sign in"))
+      .mockResolvedValueOnce({ providers: [], password_login: true })
+      .mockResolvedValueOnce({ ok: true });
+    render(<Login />);
+    await screen.findByRole("heading", { name: "Sign in to continue" });
+    fireEvent.change(screen.getByRole("textbox", { name: "Email" }), { target: { value: "existing@example.test" } });
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "fixture password" } });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    await waitFor(() => expect(location.href).toBe(pairing.href));
+    expect(requests.mock.calls.map(([path]) => path)).toEqual([
+      "/v1/auth/config", "/v1/auth/password/invitation", "/v1/me", "/v1/auth/config", "/v1/auth/password/login"
+    ]);
   } finally {
     vi.unstubAllGlobals();
   }
