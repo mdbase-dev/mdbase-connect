@@ -1,5 +1,6 @@
-import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { approvedRelay, fakeWebSocket } from "./support/relay.js";
+import { chmodSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { createServer, Server } from "node:net";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -10,71 +11,21 @@ import { memoryKeyStorage, loadOrCreateClientKey } from "../src/keys.js";
 import { daemonIdentityFile, defaultDaemonStateDir, ipcConnector, readDaemonIdentity } from "../src/node.js";
 import { inProcessConnector } from "../src/transport/inprocess.js";
 import { clientPrologue, generateKeyPair } from "../src/transport/noise.js";
-import { MessageCarrier, streamCarrier, WebSocketLike } from "../src/transport/noise-session.js";
+import { streamCarrier } from "../src/transport/noise-session.js";
 import { portPair } from "../src/transport/port.js";
 import { relayConnector } from "../src/transport/relay.js";
 import { pipeCloseError } from "../src/transport/relay-pipe.js";
 import { MemoryReplica } from "../src/testing/index.js";
 import { serveNoise } from "../src/testing/noise-server.js";
+import { apiMinors, expectOpenData, openPathReplica, wireProducer } from "./support/open-path.js";
 import { uuidv7 } from "../src/values.js";
 
 const app = { name: "t", version: "0" };
 
-/** A pair of fake WebSockets: the client end and a server-side carrier. */
-function fakeWebSocket(onServer: (c: MessageCarrier) => void): (url: string) => WebSocketLike {
-  return () => {
-    const ws: WebSocketLike = {
-      binaryType: "blob",
-      readyState: 0,
-      onopen: null,
-      onmessage: null,
-      onclose: null,
-      onerror: null,
-      send: (d) => queueMicrotask(() => server.onmessage?.((d as Uint8Array).slice())),
-      close: () => {
-        queueMicrotask(() => {
-          ws.onclose?.({ code: 1000 });
-          server.onclose?.();
-        });
-      },
-    };
-    const server: MessageCarrier = {
-      onmessage: null,
-      onclose: null,
-      send: (m) => queueMicrotask(() => ws.onmessage?.({ data: m.slice().buffer })),
-      close: () => queueMicrotask(() => ws.onclose?.({ code: 1000 })),
-    };
-    onServer(server);
-    queueMicrotask(() => ws.onopen?.({}));
-    return ws;
-  };
-}
-
 describe("relay transport (Noise over WebSocket)", () => {
   it("connects, authenticates and serves the client API end to end", async () => {
     const replica = new MemoryReplica({ confirmDelayMs: 0 });
-    const device = uuidv7();
-    const grant = uuidv7();
-    const replicaKey = generateKeyPair();
-    const clientKey = await loadOrCreateClientKey("app", { storage: memoryKeyStorage() });
-    const prologue = clientPrologue(uuidToBytes(replica.collection), uuidToBytes(grant), uuidToBytes(device));
-    const ws = fakeWebSocket((carrier) =>
-      serveNoise(carrier, replica.connector(), {
-        staticKey: replicaKey,
-        prologue,
-        authorize: (k) => toHex(k) === toHex(clientKey.publicKey),
-      }),
-    );
-    const c = await connect({
-      app,
-      connector: relayConnector({
-        collection: replica.collection,
-        grant,
-        staticKey: clientKey,
-        webSocket: ws,
-        resolveRoute: async () => ({ url: "wss://relay.test/s/1", targetDevice: device, noisePublicKey: replicaKey.publicKey }),
-      }),
-    });
+    const c = await connect({app, connector: approvedRelay(replica.collection, uuidv7(), replica.connector())});
     const w = await c.create({ path: "a.md", body: "x".repeat(200_000) }); // spans many Noise messages
     await w.confirmed;
     expect((await c.get({ path: "a.md" }, { include: { body: true } })).body).toHaveLength(200_000);
@@ -240,16 +191,16 @@ describe("relay transport (Noise over WebSocket)", () => {
 });
 
 describe("local IPC (Noise over a Unix socket)", () => {
-  const dir = join(import.meta.dirname, "..", ".test-ipc");
-  const path = join(dir, "replica.sock");
-  const replica = new MemoryReplica({ confirmDelayMs: 0 });
+  let dir: string, path: string;
+  let replica = new MemoryReplica({ confirmDelayMs: 0 });
+  let producer = replica.connector();
   const daemonKey = generateKeyPair();
   const device = uuidv7();
   let server: Server;
 
   beforeAll(async () => {
-    rmSync(dir, { recursive: true, force: true });
-    mkdirSync(dir, { recursive: true });
+    dir = mkdtempSync(join(tmpdir(), "mdbase-ipc-"));
+    path = join(dir, "replica.sock");
     chmodSync(dir, 0o700);
     writeFileSync(join(dir, "daemon.json"), JSON.stringify({ device, noise_pk: toHex(daemonKey.publicKey) }), {
       mode: 0o600,
@@ -261,6 +212,9 @@ describe("local IPC (Noise over a Unix socket)", () => {
         write: (b: Uint8Array) => void sock.write(b),
         close: () => sock.destroy(),
       };
+      sock.on("error", (error: NodeJS.ErrnoException) => {
+        if (error.code !== "EPIPE" && error.code !== "ECONNRESET") throw error;
+      });
       sock.on("data", (d: Buffer) => bs.ondata?.(new Uint8Array(d)));
       sock.on("close", () => bs.onclose?.());
       // The daemon reads the clear prologue record first, then serves Noise with it.
@@ -268,7 +222,7 @@ describe("local IPC (Noise over a Unix socket)", () => {
       carrier.onmessage = (pro) => {
         const expected = clientPrologue(uuidToBytes(replica.collection), null, uuidToBytes(device));
         if (toHex(pro) !== toHex(expected)) return sock.destroy();
-        serveNoise(carrier, replica.connector(), { staticKey: daemonKey, prologue: pro });
+        serveNoise(carrier, producer, { staticKey: daemonKey, prologue: pro });
       };
     });
     await new Promise<void>((r) => server.listen(path, r));
@@ -278,29 +232,19 @@ describe("local IPC (Noise over a Unix socket)", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it("hosting app connects through the daemon socket", async () => {
-    const step = (name: string) => (e: unknown) => {
-      throw new Error(`${name}: ${e instanceof Error ? `${e.name} ${e.message}` : String(e)}`);
-    };
-    const c = await connect({
-      app,
-      reconnect: false,
-      signal: AbortSignal.timeout(3000),
-      connector: ipcConnector({
-        collection: replica.collection,
-        grant: null,
-        staticKey: generateKeyPair(),
-        path,
-        stateDir: dir,
-      }),
-    }).catch(step("connect"));
-    const w = await c.create({ path: "ipc.md" }).catch(step("create"));
-    await Promise.race([
-      w.confirmed,
-      new Promise((_, rej) => setTimeout(() => rej(new Error(`confirm: still ${w.state}`)), 2000)),
-    ]);
-    expect((await c.get({ path: "ipc.md" })).path).toBe("ipc.md");
-    c.close();
+  it.each(apiMinors)("native daemon SDK data matrix (API 1.%i)", async minor => {
+    replica = openPathReplica();
+    producer = wireProducer(replica.connector(), minor);
+    const client = await connect({app, reconnect: false, connector: ipcConnector({
+      collection: replica.collection, grant: null, staticKey: generateKeyPair(), path, stateDir: dir,
+    })});
+    try {
+      // A host IPC session has no application approval window. Its hello
+      // grant describes the available actions even before API 1.2.
+      expect(client).not.toHaveProperty("requestAccess");
+      expect(client.files.grant).toMatchObject({scope: {kind: "collection"}, actions: expect.arrayContaining(["add"])});
+      await expectOpenData(client, client.files, minor);
+    } finally { client.close(); }
   });
 
   it("the identity never comes from beside a named pipe", () => {
