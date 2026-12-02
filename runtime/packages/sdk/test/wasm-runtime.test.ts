@@ -71,6 +71,25 @@ settings:
     } finally {c.close(); rt.dispose();}
   });
 
+  it("keeps a frontmatter-shaped body intact after a confirmed update", async () => {
+    const rt = await WasmRuntime.instantiate(readFileSync(path));
+    rt.open({collection: uuidv7(), replicaId: uuidv7(), deviceId: uuidv7(), mode: "local_only", signSecretKey: crypto.getRandomValues(new Uint8Array(32)), kemSecretKey: crypto.getRandomValues(new Uint8Array(32))});
+    const client = await connect({app: {name: "body-round-trip", version: "1"}, connector: inProcessConnector(rt), reconnect: false});
+    try {
+      const created = await client.create({path: "note.md", body: "Original\n"});
+      const include = {body: true, document: true};
+      const before = await client.get(created.records[0]!.id, {include});
+      expect(before.document).toBe("Original\n");
+      const body = "---\ntitle: this is my body\n---\nlater\n";
+      const write = await client.update(before, {body});
+      await write.confirmed;
+      const after = await client.get(before.id, {include});
+      expect(after.document).toBe(`---\n---\n${body}`);
+      expect(after.frontmatter).toEqual({});
+      expect(after.body).toBe(body);
+    } finally {client.close(); rt.dispose();}
+  });
+
   it("refuses a guarded update of a deleted ID but still restores it for an ordinary update", async () => {
     const rt = await WasmRuntime.instantiate(readFileSync(path));
     rt.open({collection: uuidv7(), replicaId: uuidv7(), deviceId: uuidv7(), mode: "local_only", signSecretKey: crypto.getRandomValues(new Uint8Array(32)), kemSecretKey: crypto.getRandomValues(new Uint8Array(32))});
