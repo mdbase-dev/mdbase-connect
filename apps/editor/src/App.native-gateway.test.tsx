@@ -116,13 +116,19 @@ describe("App with the native Editor gateway", () => {
     }
   });
 
-  it.each(["Upload files (asks for access)…", "Request attachment access"])(
-    "offers %s on an ordinary installation and keeps the picker closed after a refusal", async label => {
+  it.each([
+    ["Upload files (asks for access)…", "declined", "Attachment access was declined."],
+    ["Request attachment access", "declined", "Attachment access was declined."],
+    // The SDK could not learn the answer: nothing says access was given.
+    ["Request attachment access", "outcome_unknown", "Couldn’t request attachment access. Try again."]
+  ] as const)(
+    "offers %s on an ordinary installation and keeps the picker closed after %s", async (label, status, notice) => {
       const { mdbase, connection } = await readyFixture({}, replica => {
         replica.seed({ path: "Notes/plan.md", body: "Plan" });
       });
       vi.spyOn(connection.files, "grant", "get").mockReturnValue({ actions: ["list", "read"], scope: { kind: "collection" } });
-      const requestAccess = vi.fn(async () => ({ status: "declined" as const }));
+      // Older SDKs do not type the unanswered outcome.
+      const requestAccess = vi.fn(async () => ({ status, requestId: null })) as unknown as NonNullable<typeof mdbase.requestAccess>;
       const reauthorize = vi.fn(mdbase.reauthorize);
       const gateway = new NativeEditorGateway({ ...mdbase, requestAccess, reauthorize }, connection);
       try {
@@ -133,7 +139,7 @@ describe("App with the native Editor gateway", () => {
         await screen.findByRole("textbox", { name: "Note body" });
         await user.click(screen.getByRole("button", { name: label.startsWith("Upload") ? "New menu" : "More note actions" }));
         await user.click(screen.getByRole("menuitem", { name: label }));
-        expect(await screen.findByText("Attachment access was declined.")).toBeVisible();
+        expect(await screen.findByText(notice)).toBeVisible();
         expect(requestAccess).toHaveBeenCalledOnce();
         expect(reauthorize).not.toHaveBeenCalled();
         expect(picker).not.toHaveBeenCalled();
