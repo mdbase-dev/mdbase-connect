@@ -7021,3 +7021,7 @@ msgstr "No se conservarán tus cambios sin guardar en esta definición de tipo."
 #: src/App.tsx
 msgid "The change was applied, but syncing the note failed. {0}"
 msgstr "Se aplicó el cambio, pero no se pudo sincronizar la nota. {0}"
+
+#: src/gateway.ts
+msgid "This note is too large or too many notes are open."
+msgstr "Esta nota es demasiado grande o hay demasiadas notas abiertas."

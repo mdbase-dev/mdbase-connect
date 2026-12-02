@@ -1,4 +1,4 @@
-import { MdbaseError, type PlainValue, type RecordLease, type RecordSession } from "@mdbase-dev/sdk";
+import { isMdbaseError, MdbaseError, type PlainValue, type RecordLease, type RecordSession } from "@mdbase-dev/sdk";
 import { t } from "@lingui/core/macro";
 import type { CollectionTypeDescriptor, JsonObject } from "./connect-types";
 import type { CollectionGateway, NoteDocument, TitleSource } from "./model";
@@ -28,6 +28,7 @@ export class NoteSession {
   mutationController?: AbortController;
   mutationCancellable?: boolean;
   error?: string;
+  refusedEdit?: { error: MdbaseError; baseBody: string };
   /** Staged tombstone: set when deletion starts, cleared if it fails. */
   deleted?: boolean;
   /** An earlier version is being written over the note; the editor takes no typing meanwhile. */
@@ -48,11 +49,12 @@ export class NoteSession {
   get document() { return noteDocument(this.needsReview ? this.record : this.snapshot.record, this.snapshot.state === "saved_on_device"); }
   get remoteDocument() { return this.snapshot.remote && noteDocument(this.snapshot.remote); }
   get pendingRequestId() { return this.snapshot.state === "recovery" ? this.snapshot.recovery?.mutationId : undefined; }
-  get dirty() { return this.snapshot.dirty; }
+  get dirty() { return !!this.refusedEdit || this.snapshot.dirty; }
   get needsReview() { return !!this.snapshot.checkpoint?.needsReview; }
   get deletedElsewhere() { return this.snapshot.state === "deleted"; }
 
   get saveState(): SaveState {
+    if (this.refusedEdit) return "error";
     const { state } = this.snapshot;
     if (this.needsReview || state === "deleted" || state === "saved_on_device") return "saved";
     return state === "unsaved" ? "waiting" : state;
@@ -64,7 +66,10 @@ export class NoteSession {
   resolve(keep: "mine" | "theirs") { this.lease.session.resolve({ keep }); }
   reviewDraft(keep: "mine" | "theirs") { return this.lease.session.reviewDraft(keep); }
   release() { this.lease.release(); }
-  save() { return this.lease.session.flush(); }
+  async save() {
+    if (this.refusedEdit) return { ok: false as const, problem: this.refusedEdit.error.toProblem() };
+    return this.lease.session.flush();
+  }
   async sync() {
     const result = await this.save();
     if (!result.ok) throw new MdbaseError(result.problem);
@@ -86,10 +91,22 @@ export class NoteSession {
 
   edit(draft: Draft): void {
     this.draft = draft;
-    this.setBody(persistedBody(draft.title, draft.body, draft.source));
-    const { frontmatter } = this.snapshot;
-    const patch = titlePatch(draft.title, draft.source, frontmatter);
-    if (!matchesTitlePatch(frontmatter, patch)) this.patchFrontmatter(patch as Record<string, PlainValue>);
+    const body = persistedBody(draft.title, draft.body, draft.source);
+    if (this.refusedEdit && this.snapshot.body !== this.refusedEdit.baseBody && this.snapshot.body !== body) {
+      this.refusedEdit.error = new MdbaseError({ code: "conflict", recovery: "refresh", message: t`The note changed elsewhere. Copy your text before reopening it.` });
+      return;
+    }
+    try {
+      this.setBody(body);
+      const { frontmatter } = this.snapshot;
+      const patch = titlePatch(draft.title, draft.source, frontmatter);
+      if (!matchesTitlePatch(frontmatter, patch)) this.patchFrontmatter(patch as Record<string, PlainValue>);
+      this.refusedEdit = undefined;
+    } catch (error) {
+      if (!isMdbaseError(error) || error.reason !== "record_session_budget") throw error;
+      this.refusedEdit = { error, baseBody: this.snapshot.body };
+      this.draft = draft;
+    }
   }
 
   /**
@@ -97,7 +114,7 @@ export class NoteSession {
    * (an adopted remote version, "Use latest", discard). Returns whether it did.
    */
   reproject(metadataChanged = false): boolean {
-    if (!metadataChanged && this.projects(this.draft)) return false;
+    if (this.refusedEdit || (!metadataChanged && this.projects(this.draft))) return false;
     const next = this.project();
     if (next.body === this.draft.body && next.title === this.draft.title &&
         JSON.stringify(next.source) === JSON.stringify(this.draft.source)) return false;

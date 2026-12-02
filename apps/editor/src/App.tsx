@@ -1310,7 +1310,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     await mutationScope.current.drain();
     if ([...newNoteWrites.current.values()].some(write => write.status === "failed")) throw new Error(t`Not saved yet`);
     await Promise.all([...noteSessions.current.values()]
-      .filter((session) => !session.deleted && !session.deletedElsewhere && !(session.needsReview && session.snapshot.checkpoint?.stored && !session.snapshot.checkpoint.problem))
+      .filter((session) => !session.deleted && !session.deletedElsewhere && !(!session.refusedEdit && session.needsReview && session.snapshot.checkpoint?.stored && !session.snapshot.checkpoint.problem))
       .map((session) => session.flush()));
     await mutationScope.current.drain();
   }
@@ -2413,7 +2413,11 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     : <span className="note-unsaved" role="status">{newNoteBlocker(openNew, openNewForm) ?? t`Not saved yet`}</span>
     : <><CollectionSaveWarning /><SaveIndicator
     identity={noteSessions.current.active?.editorSessionKey ?? document?.path}
-    onRetry={canEditNotes ? () => { void noteSessions.current.active?.save(); } : undefined}
+    onRetry={canEditNotes ? () => {
+      const session = noteSessions.current.active;
+      if (session?.refusedEdit) changeSessionDraft(session, current => current);
+      void session?.save();
+    } : undefined}
     state={pendingNoteMutations.length > 0 ? "recovery" : saveState}
     savedOnDevice={document?.pendingSync === true}
     activity={noteSessions.current.active?.activity}
@@ -2545,9 +2549,9 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
             </div>
           </header>
           {focused && connectionSummary?.role === "viewer" && <p role="status"><Trans>You have view access, so changes can't be saved.</Trans></p>}
-          {!isNew && session?.saveState === "error" && session.error && !session.remoteDocument && <div className="notice save-error-notice" role="alert">
+          {!isNew && session?.saveState === "error" && (session.refusedEdit || (session.error && !session.remoteDocument)) && <div className="notice save-error-notice" role="alert">
             <CircleAlert aria-hidden="true" />
-            <span>{session.error}</span>
+            <span>{session.refusedEdit ? gatewayError(session.refusedEdit.error) : session.error}</span>
           </div>}
           {focused && !isNew && session?.snapshot.checkpoint?.problem && <p role="alert">{recoveryUnavailable()}</p>}
           {focused && !isNew && session?.needsReview && <section className="conflict-resolver draft-recovery" role="status" aria-label={t`Unsaved draft found`}>

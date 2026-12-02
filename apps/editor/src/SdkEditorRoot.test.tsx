@@ -502,3 +502,20 @@ it("keeps Undo for a completed rename when syncing the open note fails", async (
   fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
   await waitFor(() => expect(f.replica.allRecords[0].path).toBe("one.md"));
 });
+
+it("keeps an over-budget paste visible and warns before unloading until a shorter edit saves", async () => {
+  const f = await readyFixture({}, replica => replica.seed({ path: "one.md", body: "Original" }));
+  const gateway = new NativeEditorGateway(f.mdbase, f.connection);
+  onTestFinished(() => gateway.dispose());
+  render(<App gateway={gateway} />);
+  const body = await screen.findByDisplayValue("Original");
+  const pasted = "x".repeat(4 * 1024 * 1024 + 1024);
+  fireEvent.change(body, { target: { value: pasted } });
+  expect(await screen.findByText("This note is too large or too many notes are open.")).toBeVisible();
+  expect((body as HTMLTextAreaElement).value === pasted).toBe(true);
+  expect(f.replica.allRecords[0].body).toBe("Original");
+  expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(false);
+  fireEvent.change(body, { target: { value: "Shorter text" } });
+  await waitFor(() => expect(f.replica.allRecords[0].body).toBe("Shorter text"));
+  await waitFor(() => expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(true));
+});
