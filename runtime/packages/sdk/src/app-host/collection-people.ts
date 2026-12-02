@@ -9,6 +9,7 @@ export type CollectionPeopleResource = "identity" | "members";
 type Profile = {issuer: string; subject: string; name: string; account_id?: string};
 export type CollectionPeopleDto = (Profile & {person_settings_url?: string}) | {members: Array<Profile & {role: "owner" | "editor" | "viewer"}>};
 export interface CollectionPeopleErrorDto {code: ErrorCode; reason: string}
+export const peopleBusyError = () => mdbaseError("unavailable", "Another collection request is still in progress. Try loading people again.", "people_busy");
 const response = () => mdbaseError("unavailable", "invalid people response", "people_response");
 const utf8 = new TextEncoder();
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
@@ -97,6 +98,7 @@ export function decodeCollectionPeopleError(value: unknown): MdbaseError {
     (row.code === "upgrade_required" && row.reason === "people_unsupported") ||
     (row.code === "unavailable" && ["people_response", "people_busy"].includes(row.reason as string));
   if (!valid || Object.keys(row).length !== 2) throw response();
+  if (row.reason === "people_busy") return peopleBusyError();
   return mdbaseError(row.code as ErrorCode, "people metadata request failed", row.reason as string);
 }
 /** Borrow SAME public UI client/control; lifecycle remains their original owner. */
