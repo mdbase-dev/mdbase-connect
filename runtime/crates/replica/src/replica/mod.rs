@@ -421,6 +421,8 @@ pub struct Stats {
 pub(crate) struct Session {
     pub(crate) auth: SessionAuth,
     pub(crate) tz: Option<String>,
+    /// Reported editor paths by collection path key, only on a negotiated host session.
+    pub(crate) editors: Option<BTreeMap<String, String>>,
     pub(crate) status_sub: bool,
     pub(crate) holds_sub: bool,
     pub(crate) conflicts_sub: bool,

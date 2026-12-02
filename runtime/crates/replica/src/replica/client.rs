@@ -965,6 +965,7 @@ impl<S: Store> ClientApi for Replica<S> {
             Session {
                 auth,
                 tz: params.timezone.clone(),
+                editors: None,
                 status_sub: false,
                 holds_sub: false,
                 conflicts_sub: false,
@@ -1601,8 +1602,31 @@ impl<S: Store> ClientApi for Replica<S> {
         self.room_leave_now(session, record)
     }
 
-    fn fence_report(&mut self, _session: SessionId, _editors: Vec<FenceEditor>) -> ApiResult<()> {
-        not_yet("fence")
+    fn fence_report(&mut self, session: SessionId, editors: Vec<FenceEditor>) -> ApiResult<()> {
+        self.host_only(session)?;
+        if self.session(session)?.editors.is_none() {
+            return Err(ErrorCode::Unavailable.err("editor fence was not negotiated"));
+        }
+        let mut paths = std::collections::BTreeMap::new();
+        for editor in editors {
+            mdbn_core::paths::check_path(&editor.path)
+                .map_err(|_| ErrorCode::InvalidRequest.err("invalid editor path"))?;
+            let key = mdbn_core::paths::path_key(&editor.path);
+            if self.sessions.iter().any(|(id, s)| {
+                *id != session && s.editors.as_ref().is_some_and(|p| p.contains_key(&key))
+            }) {
+                return Err(ErrorCode::Conflict.err_with_reason(
+                    "editor_path_claimed",
+                    "another editor session holds this path",
+                ));
+            }
+            paths.insert(key, editor.path);
+        }
+        self.sessions
+            .get_mut(&session)
+            .expect("live session")
+            .editors = Some(paths);
+        Ok(())
     }
 
     fn fence_result(

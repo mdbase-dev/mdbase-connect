@@ -5127,3 +5127,39 @@ fn local_web_session_and_file_backed_external_submit_invariants() {
     assert_eq!(rejected[0].problem.as_ref().unwrap().code, "conflict");
     assert_eq!(refused(&a).len(), 0);
 }
+
+#[test]
+fn editor_path_claims_are_atomic_and_session_scoped() {
+    use crate::api::FenceEditor;
+
+    let mut n = node(&FakeLogService::new(), 1);
+    let first = n.s;
+    let second =
+        n.r.hello(SessionAuth::Host, super::handover::hello_params())
+            .unwrap()
+            .0;
+    let report = |paths: &[&str]| {
+        paths
+            .iter()
+            .map(|path| FenceEditor {
+                path: (*path).into(),
+                dirty: false,
+                buffer: h(""),
+            })
+            .collect()
+    };
+    for s in [first, second] {
+        n.r.sessions.get_mut(&s).unwrap().editors = Some(BTreeMap::new());
+    }
+    n.r.fence_report(first, report(&["Notes/A.md"])).unwrap();
+    n.r.fence_report(second, report(&["keep.md"])).unwrap();
+    let err =
+        n.r.fence_report(second, report(&["free.md", "notes/a.md"]))
+            .unwrap_err();
+    assert_eq!(err.problem().reason.as_deref(), Some("editor_path_claimed"));
+    assert!(n.r.fence_report(first, report(&["keep.md"])).is_err());
+    n.r.fence_report(first, report(&["free.md", "Notes/A.md"]))
+        .unwrap();
+    n.r.close(first);
+    n.r.fence_report(second, report(&["notes/a.md"])).unwrap();
+}

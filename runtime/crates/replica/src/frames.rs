@@ -677,12 +677,9 @@ impl Frames {
         };
         let result = match (&r.result, &r.problem) {
             (Some(c), None) => fence_result(c),
-            // A client that failed the callback: treat the buffer as unknown.
-            _ => Some(FenceResult::NotOpen),
+            _ => None,
         };
-        if let Some(fr) = result {
-            let _ = api.fence_result(session, cb, fr);
-        }
+        let _ = api.fence_result(session, cb, result.unwrap_or(FenceResult::Failed));
     }
 
     fn on_request(&mut self, api: &mut dyn ClientApi, session: SessionId, r: ClientRequest) {
@@ -841,7 +838,7 @@ fn fence_result(c: &Cbor) -> Option<FenceResult> {
         Cbor::Uint(1) => Some(FenceResult::NotOpen),
         Cbor::Uint(2) => match field(m, 1) {
             Some(Cbor::Text(b)) => Some(FenceResult::BufferChanged(b.clone())),
-            _ => Some(FenceResult::NotOpen),
+            _ => None,
         },
         _ => None,
     }
