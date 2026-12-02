@@ -462,7 +462,7 @@ it("writes Source against the revision checked before another note command delay
   const gate = new Promise<void>(resolve => { unblock = resolve; });
   const validate = vi.spyOn(gateway, "validate").mockImplementation(async () => { await gate; return []; });
   const replace = vi.spyOn(gateway, "updateDocument");
-  const initial = await gateway.read("one.md");
+  const initial = await f.client.get({ path: "one.md" });
   render(<App gateway={gateway} />);
   const body = await screen.findByDisplayValue("Base");
   fireEvent.click(screen.getByRole("button", { name: "More note actions" }));

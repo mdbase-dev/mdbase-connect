@@ -1542,8 +1542,9 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     const previousWrite = newNoteWrites.current.get(id);
     if (mutationScope.current.isFrozen || !canCreateNotes || (previousWrite && previousWrite.status !== "failed")) return;
     const find = () => newNoteState.current.notes.find((note) => note.id === id);
-    let sent = find();
-    if (!sent) return;
+    const initial = find();
+    if (!initial) return;
+    let sent = initial;
     const form = newNoteForm(sent.type, typeDescriptorsRef.current);
     if (!newNoteStarted(sent) || newNoteBlocker(sent, form)) return;
     const token = mutationScope.current.token();

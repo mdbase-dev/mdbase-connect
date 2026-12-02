@@ -390,5 +390,5 @@ export function noteWordCount(body: string): number {
 export function frontmatterPatch(base: JsonObject, current: JsonObject) {
   return Object.fromEntries([...new Set([...Object.keys(base), ...Object.keys(current)])]
     .filter(key => JSON.stringify(base[key]) !== JSON.stringify(current[key]))
-    .map(key => [key, current[key] as import("@mdbase-dev/sdk").PlainValue | undefined]));
+    .map(key => [key, current[key] as import("@mdbase-dev/sdk").JsonValue | undefined]));
 }
