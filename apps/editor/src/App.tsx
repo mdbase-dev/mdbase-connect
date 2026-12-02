@@ -650,7 +650,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     setNoteOpenFailure(undefined);
     closeNewNote();
     setEditingPath(false);
-    setNotice(session.saveState === "error" && !session.remoteDocument ? undefined : session.error);
+    if (session.error && (session.saveState !== "error" || session.remoteDocument)) setNotice(session.error);
     setRecentPaths((current) => rememberRecentPath(current, session.document.path));
   }, [closeNewNote]);
 
@@ -698,13 +698,13 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     const id = options.recordId ?? notesByPath(indexController.getSnapshot().notes).get(path)?.id;
     const cached = id ? noteSessions.current.byId(id) : noteSessions.current.get(path);
     if (cached?.deleted) return false;
+    setNotice(undefined);
     const leaving = noteSessions.current.active;
     if (leaving && leaving !== cached && leaving.propertyEdits.dirty && leaving.propertyEdits.finish) {
       if (!await leaving.propertyEdits.finish() || !current()) return false;
     }
     closeNewNote();
     setSelectedCollectionFile(undefined);
-    setNotice(undefined);
     setNoteOpenFailure(undefined);
     if (mobileLayout) {
       closeSidePanels();
@@ -936,7 +936,6 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     }
 
     setPendingNotePath(path);
-    setNotice(undefined);
     void openNote(path, options).then((opened) => {
       if (generation !== navigationGeneration.current) return;
       if (!opened) setPendingNotePath(undefined);
@@ -1596,6 +1595,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     const occupied = new Set(getTakenPaths());
     // A retry replays the submitted create, even after the watch has indexed its path.
     const write = previousWrite ?? { status: "saving" as const, sent: initial, input: newNoteInput(initial, form, occupied) };
+    if (write.status === "failed") setNotice(undefined);
     write.status = "saving";
     newNoteWrites.current.set(id, write);
     setSessionTick((value) => value + 1);

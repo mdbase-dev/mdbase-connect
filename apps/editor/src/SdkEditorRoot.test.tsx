@@ -1144,6 +1144,31 @@ it("hands focused Fields text to the deleted session and shows it for copying", 
   expect(replica.allRecords).toHaveLength(0);
 });
 
+it("an invalid form reports the discarded sibling after navigation to an uncached note", async () => {
+  const f = await readyFixture({}, r=>{
+    r.seedType("book", {schema:{value:{type:"object",properties:{rating:{type:"integer",maximum:5}}}}});
+    r.seed({path:"two.md",body:"Next"});
+    r.seed({path:"one.md",body:"Original",frontmatter:{type:"book",rating:3,topic:"Old"},types:["book"]});
+  });
+  const gateway=new NativeEditorGateway(f.mdbase,f.connection);
+  onTestFinished(()=>gateway.dispose());
+  render(<App gateway={gateway}/>);
+  fireEvent.click(await screen.findByRole("option",{name:/one/i}));
+  await screen.findByDisplayValue("Original");
+  const raw=await advanced();
+  change(raw,'{"type":"book","rating":99,"topic":"Held sibling"}');
+  expect(screen.getByText("Fix invalid fields to continue saving")).toBeVisible();
+  const wait=gate(), open=gateway.openNote.bind(gateway);
+  const pending=vi.spyOn(gateway,"openNote").mockImplementationOnce(async (...a)=>{ await wait.held; return open(...a); });
+  fireEvent.click(screen.getByRole("option",{name:/two/i}));
+  await waitFor(()=>expect(pending).toHaveBeenCalled());
+  expect(screen.queryByDisplayValue("Next")).toBeNull();
+  await act(async()=>wait.resume());
+  await screen.findByDisplayValue("Next");
+  expect(screen.getByText("Invalid property edits were discarded.")).toBeVisible();
+  expect(f.replica.allRecords.find(record => record.path === "one.md")?.frontmatter.get("topic")).toBe("Old");
+});
+
 it("offers a held field and its peer value before writing the chosen value exactly once", async () => {
   const { replica, id, session, client } = await opened();
   const raw = await advanced();
