@@ -7,7 +7,6 @@ import type { UpdateArtifact } from "./update-policy";
 import { temporaryServiceStatus, transportFailure, UpdateServiceUnavailable } from "./update-service-error";
 
 const DEFAULT_DOWNLOAD_TIMEOUT_MS = 60_000;
-const responseTimeouts = new WeakMap<Response, ReturnType<typeof setTimeout>>();
 
 export async function downloadBytes(
   url: string,
@@ -16,7 +15,7 @@ export async function downloadBytes(
   timeoutMs = DEFAULT_DOWNLOAD_TIMEOUT_MS,
   signal?: AbortSignal
 ): Promise<Buffer> {
-  const response = await secureFetch(url, fetchImpl, timeoutMs, signal);
+  const { response, timeout } = await secureFetch(url, fetchImpl, timeoutMs, signal);
   try {
     signal?.throwIfAborted();
     const declared = contentLength(response);
@@ -34,7 +33,7 @@ export async function downloadBytes(
     }
     return Buffer.concat(chunks, length);
   } finally {
-    clearResponseTimeout(response);
+    clearTimeout(timeout);
   }
 }
 
@@ -46,7 +45,7 @@ export async function downloadArtifact(
   timeoutMs = DEFAULT_DOWNLOAD_TIMEOUT_MS,
   signal?: AbortSignal
 ): Promise<void> {
-  const response = await secureFetch(artifact.url, fetchImpl, timeoutMs, signal);
+  const { response, timeout } = await secureFetch(artifact.url, fetchImpl, timeoutMs, signal);
   const temporary = `${destination}.part-${process.pid}-${randomUUID()}`;
   try {
     signal?.throwIfAborted();
@@ -67,6 +66,8 @@ export async function downloadArtifact(
           callback(new Error("Update artifact exceeds its signed size."));
           return;
         }
+        // Active transfers use the coordinator's longer staging deadline.
+        if (chunk.length > 0) timeout.refresh();
         hash.update(chunk);
         onProgress((received / artifact.size) * 100);
         callback(null, chunk);
@@ -86,7 +87,7 @@ export async function downloadArtifact(
     await rm(temporary, { force: true });
     throw error;
   } finally {
-    clearResponseTimeout(response);
+    clearTimeout(timeout);
   }
 }
 
@@ -107,7 +108,7 @@ async function secureFetch(
   fetchImpl: typeof fetch,
   timeoutMs: number,
   signal?: AbortSignal
-): Promise<Response> {
+): Promise<{ response: Response; timeout: NodeJS.Timeout }> {
   if (!url.startsWith("https://")) throw new Error("Update downloads must use HTTPS.");
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
@@ -132,14 +133,7 @@ async function secureFetch(
     clearTimeout(timeout);
     throw new Error("Update download redirected to an insecure URL.");
   }
-  responseTimeouts.set(response, timeout);
-  return response;
-}
-
-function clearResponseTimeout(response: Response): void {
-  const timeout = responseTimeouts.get(response);
-  if (timeout) clearTimeout(timeout);
-  responseTimeouts.delete(response);
+  return { response, timeout };
 }
 
 function contentLength(response: Response): number | null {
