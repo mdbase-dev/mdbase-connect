@@ -123,6 +123,24 @@ describe("NextEditorRecords (SDK stand-in, not LAB)", () => {
     expect(await f.client.find(f.record.id)).toBeNull();
   });
 
+  it.each([false, true])("qualifies rename Undo at submit when a peer moves the note (also edited: %s)", async (edited) => {
+    const { adapter, client, record, replica } = await fixture();
+    const original = await adapter.read(record.path);
+    const shown = await adapter.rename(original, "notes/moved.md", original.revision);
+    const submit = client.submit.bind(client);
+    vi.spyOn(client, "submit").mockImplementationOnce((...args) => {
+      replica.renameElsewhere(record.id, "notes/peer.md");
+      if (edited) replica.editElsewhere(record.id, { body: "Changed elsewhere" });
+      return submit(...args);
+    });
+    const undo = adapter.rename(shown, original.path, shown.revision);
+    await expect(undo).rejects.toMatchObject({ code: "conflict", reason: edited ? "revision" : "renamed" });
+    const current = await client.get(record.id, { include: { body: true } });
+    expect(current.path).toBe("notes/peer.md");
+    expect(current.body).toBe(edited ? "Changed elsewhere" : shown.body);
+    await expect(undo).rejects.toMatchObject({ details: edited ? { revision: current.revision } : { path: current.path } });
+  });
+
   it("creates/restores full records without provisioning app-specific definitions", async () => {
     const f = await fixture();
     const created = await f.adapter.create({ title: "Heading", body: "Text", path: "notes/new.md", properties: {} });
