@@ -3,11 +3,26 @@ import { i18n } from "@mdbase-dev/ui/i18n";
 import { managedAppOrigins } from "../../../scripts/lib/managed-app-origins.mjs";
 import { isDiagnosticMessage } from "./request-error.mjs";
 import type {
+  ApplicationFileAction,
   AvailableCollection,
   ContractRequirement,
   PendingAuthorization,
   TypePackProvision
 } from "./api";
+
+const FILE_ACTION_LABELS: Record<ApplicationFileAction, string> = {
+  get list() { return t(i18n)({ message: "List file names and metadata" }); },
+  get read() { return t(i18n)({ message: "Read file contents", context: "Application access approval" }); },
+  get add() { return t(i18n)({ message: "Add new files", context: "Application access approval" }); },
+  get replace() { return t(i18n)({ message: "Replace existing files", context: "Application access approval" }); },
+  get move() { return t(i18n)({ message: "Move and rename files", context: "Application access approval" }); },
+  get delete() { return t(i18n)({ message: "Delete files", context: "Application access approval" }); }
+};
+
+/** Standalone permission labels also used by the exact-file consent screen. */
+export function fileActionLabel(action: string): string {
+  return Object.hasOwn(FILE_ACTION_LABELS, action) ? FILE_ACTION_LABELS[action as ApplicationFileAction] : action;
+}
 
 /** This portal's managed environment origins, or undefined on a custom server. */
 export function managedOriginsFor(origin: string = location.origin) {

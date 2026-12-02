@@ -607,6 +607,11 @@ describePg("installation device sign-in on daemon pairing", () => {
     expect((await approvePrivate(p,collection,shown)).statusCode).toBe(200);
     const grant=(await db.query("SELECT g.reviewed_file_actions FROM grants g JOIN authorization_requests ar ON ar.grant_id=g.id WHERE ar.id=$1",[n.id])).rows[0];
     expect(grant.reviewed_file_actions).toEqual(reviewed ? shown : null);
+    const overview = await app.inject({ method: "GET", url: "/v1/me", headers: p.owner.headers });
+    expect(overview.statusCode, overview.body).toBe(200);
+    expect(overview.json().grants).toContainEqual(expect.objectContaining({
+      collection_id: collection, reviewed_file_actions: reviewed ? shown : null
+    }));
   });
   async function servingNative(owner:string,collection:string) {
     const connector=randomUUID(),device=randomUUID(),signKey=ed25519RawPublicKey(generateKeyPairSync("ed25519").privateKey),kem=Buffer.from(rawX(),"hex"),noise=Buffer.from(rawX(),"hex");
