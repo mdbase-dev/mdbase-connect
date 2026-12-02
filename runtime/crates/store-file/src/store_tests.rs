@@ -289,7 +289,10 @@ fn a_first_scan_over_65536_files_defers_and_certifies_its_resource_set() {
     world
         .p
         .fs
-        .write_replace("_types/task.md", b"---\nkind: mdbase.type\nname: task\n---\n")
+        .write_replace(
+            "_types/task.md",
+            b"---\nkind: mdbase.type\nname: task\n---\n",
+        )
         .unwrap();
     for n in 0..65_536 {
         world
