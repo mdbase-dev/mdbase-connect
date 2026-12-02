@@ -1871,7 +1871,10 @@ text before the body (including a BOM and frontmatter delimiters) and the body.
 Each changed piece must match the expected text. A piece the write left alone
 may hold anything. For successive writes to one record, a read publishes the
 longest prefix whose last target matches the file on every piece changed in
-that prefix. Each write keeps its own deadline. Expiry removes that write
+that prefix. A read can also include an intervening edit from outside. Core
+merges that edit using its ordinary record merge. When the file holds exactly
+the resulting document, it has reached the replica’s document at or after the
+write and the write is published. Each write keeps its own deadline. Expiry removes that write
 from the outstanding sequence. A rewritten piece can leave publication
 unproved through the five-minute deadline. After disconnect or restart, an
 outstanding write has five seconds for an editor to reclaim the path before the

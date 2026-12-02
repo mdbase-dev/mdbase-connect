@@ -12,6 +12,8 @@ use mdbn_wire::hash::sha256;
 use mdbn_wire::intent::{DocVersion, Document, Op};
 use std::collections::BTreeMap;
 
+const RECLAIM_MS: i64 = 5_000;
+
 #[derive(Default)]
 pub(crate) struct EditorPublications {
     pub(super) writes: BTreeMap<B16, EditorWrite>,
@@ -29,6 +31,8 @@ enum Delivery {
     Applied(B16),
     Overlap,
     Failed,
+    Grace(i64),
+    Ordinary,
 }
 
 impl<S: Store> Replica<S> {
@@ -37,6 +41,85 @@ impl<S: Store> Replica<S> {
         self.sessions
             .iter()
             .find_map(|(id, s)| Some((*id, s.editors.as_ref()?.get(&key)?.clone())))
+    }
+
+    pub(super) fn restore_editor_writes(&mut self) -> Result<(), StoreError> {
+        if !self.store.has_files() || self.local_only() {
+            return Ok(());
+        }
+        let until = self.now().saturating_add(RECLAIM_MS);
+        for row in self.store.editor_writes()? {
+            for step in &row.steps {
+                self.publish_waits.wait_for_key(
+                    DiskKey::Record(row.id),
+                    step.mutation,
+                    step.deadline,
+                );
+            }
+            if !row.steps.is_empty() {
+                self.editor_publications
+                    .deliveries
+                    .insert(row.id, Delivery::Grace(until));
+            }
+            self.editor_publications.writes.insert(row.id, row);
+        }
+        Ok(())
+    }
+
+    /// The callback belongs to the holder that received it. Dropping a claim
+    /// starts one grace period; repeated reports for other paths cannot extend it.
+    pub(super) fn editor_claims_changed(&mut self) -> Result<(), StoreError> {
+        let rows: Vec<_> = self
+            .editor_publications
+            .writes
+            .values()
+            .filter(|r| !r.steps.is_empty())
+            .map(|r| (r.id, r.path.clone()))
+            .collect();
+        let until = self.now().saturating_add(RECLAIM_MS);
+        for (id, path) in rows {
+            if self.editor_for(&path).is_some() {
+                if matches!(
+                    self.editor_publications.deliveries.get(&id),
+                    Some(Delivery::Grace(_) | Delivery::Ordinary)
+                ) {
+                    self.editor_publications.deliveries.remove(&id);
+                    self.editor_materializing(id, Some(&path))?;
+                }
+            } else if !matches!(
+                self.editor_publications.deliveries.get(&id),
+                Some(Delivery::Grace(_) | Delivery::Ordinary)
+            ) {
+                self.editor_publications
+                    .deliveries
+                    .insert(id, Delivery::Grace(until));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn next_editor_wakeup(&self) -> Option<i64> {
+        let grace = self
+            .editor_publications
+            .deliveries
+            .values()
+            .filter_map(|d| match d {
+                Delivery::Grace(due) => Some(*due),
+                _ => None,
+            });
+        let deadlines = self
+            .editor_publications
+            .writes
+            .values()
+            .flat_map(|r| r.steps.iter().map(|s| s.deadline));
+        grace.chain(deadlines).min()
+    }
+
+    pub(super) fn editor_unpublished(&self, mutation: &B16) -> bool {
+        self.editor_publications
+            .writes
+            .values()
+            .any(|r| r.expired.iter().any(|(m, _)| m == mutation))
     }
 
     /// Stage the obligation in the capture/apply transaction, before the new view can survive a crash.
@@ -97,6 +180,13 @@ impl<S: Store> Replica<S> {
 
     pub(super) fn remember_editor_writes(&mut self, rows: Vec<EditorWrite>) {
         for row in rows {
+            if let Some(step) = row.steps.last() {
+                self.publish_waits.wait_for_key(
+                    DiskKey::Record(row.id),
+                    step.mutation,
+                    step.deadline,
+                );
+            }
             self.editor_publications.writes.insert(row.id, row);
         }
     }
@@ -255,7 +345,8 @@ impl<S: Store> Replica<S> {
                     .as_mut()
                     .expect("negotiated editor")
                     .remove(&mdbn_core::paths::path_key(&row.path));
-                self.settle_editor_to_file(row).map_err(store_err)?;
+                self.settle_editor_to_file(id, &row.path)
+                    .map_err(store_err)?;
             }
             FenceResult::BufferChanged(buffer) => {
                 self.record_write_admission()
@@ -278,20 +369,28 @@ impl<S: Store> Replica<S> {
         Ok(())
     }
 
-    fn settle_editor_to_file(&mut self, mut row: EditorWrite) -> Result<(), StoreError> {
-        let key = DiskKey::Record(row.id);
-        self.editor_publications.deliveries.remove(&row.id);
-        let shown = self.store.disk_revision(&row.path)?.map(|_| Shown {
-            path: row.path.clone(),
-            rev: sha256(row.base.as_bytes()),
-        });
-        self.before.insert(key, shown);
-        row.steps.clear();
-        self.persist_editor_row(row, Tx::default())?;
-        self.materialize()
+    fn settle_editor_to_file(&mut self, id: B16, path: &str) -> Result<(), StoreError> {
+        self.editor_publications
+            .deliveries
+            .insert(id, Delivery::Ordinary);
+        let observed = self.store.observe_editor_file(path)?;
+        self.ingest(observed);
+        Ok(())
     }
 
     pub(super) fn expire_editor_writes(&mut self, now: i64) -> Result<(), StoreError> {
+        let gone: Vec<_> = self
+            .editor_publications
+            .deliveries
+            .iter()
+            .filter_map(|(id, d)| {
+                matches!(d,Delivery::Grace(until) if *until <= now).then_some(*id)
+            })
+            .collect();
+        for id in gone {
+            let path = self.editor_publications.writes[&id].path.clone();
+            self.settle_editor_to_file(id, &path)?;
+        }
         let ids: Vec<_> = self
             .editor_publications
             .writes
@@ -301,6 +400,15 @@ impl<S: Store> Replica<S> {
             .collect();
         for id in ids {
             let mut row = self.editor_publications.writes[&id].clone();
+            if row.steps.iter().all(|s| s.deadline <= now) && self.store.hold(&id)?.is_none() {
+                // The final obligation owns the pre-write file base. Hand a
+                // divergent real file to ordinary ingest before discarding it.
+                self.editor_publications
+                    .deliveries
+                    .insert(id, Delivery::Overlap);
+                let observations = self.store.observe_editor_file(&row.path)?;
+                self.ingest(observations);
+            }
             row.steps.retain(|s| {
                 if s.deadline > now {
                     return true;
@@ -341,7 +449,11 @@ impl<S: Store> Replica<S> {
         if row.steps.is_empty() || row.path != o.path || o.moved_from.is_some() {
             return Ok(false);
         }
-        let mut through = row.published_prefix(text);
+        let mut through = if row.steps[0].deadline <= self.now() {
+            0
+        } else {
+            row.published_prefix(text)
+        };
         if let Some(Delivery::Applied(mutation)) = self.editor_publications.deliveries.get(&id)
             && let Some(index) = row.steps.iter().position(|step| step.mutation == *mutation)
             && through <= index
@@ -358,7 +470,11 @@ impl<S: Store> Replica<S> {
             self.editor_publications.deliveries.get(&id),
             Some(Delivery::Overlap)
         );
-        if through == 0 && (!overlap || *text == row.base) {
+        let ordinary = matches!(
+            self.editor_publications.deliveries.get(&id),
+            Some(Delivery::Ordinary)
+        );
+        if through == 0 && !ordinary && (!overlap || *text == row.base) {
             self.store.commit(Tx {
                 ack_observations: vec![o.token],
                 ..Tx::default()
@@ -395,6 +511,31 @@ impl<S: Store> Replica<S> {
             )?;
         } else {
             tx.ack_observations.push(o.token);
+        }
+        if ordinary {
+            let target = &row.steps.last().expect("outstanding editor write").target;
+            let merged = self.editor_merge(&row.path, &row.base, target, text);
+            if merged.conflicts.is_empty() && through < row.steps.len() {
+                // The ordinary materializer owns these remaining waits and its
+                // conditional write starts from the bytes we actually read.
+                self.before.insert(
+                    key,
+                    Some(Shown {
+                        path: row.path.clone(),
+                        rev: sha256(text.as_bytes()),
+                    }),
+                );
+                self.editor_publications.deliveries.remove(&id);
+                row.steps.clear();
+                row.base.clear();
+                self.persist_editor_row(row, tx)?;
+                return Ok(true);
+            }
+            if !merged.conflicts.is_empty() {
+                self.editor_publications
+                    .deliveries
+                    .insert(id, Delivery::Overlap);
+            }
         }
         let settled: Vec<_> = row.steps.drain(..through).map(|s| s.mutation).collect();
         if !settled.is_empty() {

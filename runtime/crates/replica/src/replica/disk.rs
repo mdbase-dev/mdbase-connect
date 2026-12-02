@@ -376,7 +376,11 @@ impl<S: Store> Replica<S> {
             r.published = None;
             return;
         }
-        r.published = Some(self.publish_waits.state(&r.mutation));
+        r.published = Some(if self.editor_unpublished(&r.mutation) {
+            PublishState::NotPublished
+        } else {
+            self.publish_waits.state(&r.mutation)
+        });
     }
 
     pub(super) fn mark_local_web_unpublished(&mut self, mutation: B16) {
@@ -2322,10 +2326,9 @@ impl PublishWaits {
         if keys.is_empty() {
             return;
         }
-        self.open
-            .insert(m, (keys.len(), false, now.saturating_add(PUBLISH_WAIT_MS)));
-        for k in keys {
-            self.waiting.entry(k).or_default().push(m);
+        let deadline = now.saturating_add(PUBLISH_WAIT_MS);
+        for key in keys {
+            self.wait_for_key(key, m, deadline);
         }
     }
 
@@ -2336,6 +2339,14 @@ impl PublishWaits {
 
     fn requeue(&mut self, key: &DiskKey, ms: Vec<B16>) {
         self.waiting.entry(key.clone()).or_default().extend(ms);
+    }
+
+    pub(super) fn wait_for_key(&mut self, key: DiskKey, mutation: B16, deadline: i64) {
+        let waiting = self.waiting.entry(key).or_default();
+        if !waiting.contains(&mutation) {
+            waiting.push(mutation);
+            self.open.entry(mutation).or_insert((0, false, deadline)).0 += 1;
+        }
     }
 
     pub(super) fn resolve_editor(&mut self, key: &DiskKey, mutation: B16, state: PublishState) {

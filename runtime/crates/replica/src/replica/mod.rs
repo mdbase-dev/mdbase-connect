@@ -1097,6 +1097,7 @@ impl<S: Store> Replica<S> {
         // Whatever the view captured while rebuilding is replaced by what the disk holds.
         r.before.clear();
         r.load_regressed().map_err(OpenError::Store)?;
+        r.restore_editor_writes().map_err(OpenError::Store)?;
         r.reconcile_disk()
             .map_err(|e| OpenError::StoreAt("reconcile_disk", e))?;
         if r.local_only() {

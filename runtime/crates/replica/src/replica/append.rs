@@ -1875,6 +1875,7 @@ impl<S: Store> Replica<S> {
             reverse_upload,
             install_native,
             install_text,
+            self.next_editor_wakeup(),
             self.attachment_read_deadline(),
             self.declared_setup_rpc_job.as_ref().map(|job| job.deadline),
             self.presence_next_wakeup(),

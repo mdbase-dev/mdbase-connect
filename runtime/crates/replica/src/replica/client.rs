@@ -602,6 +602,9 @@ impl<S: Store> Replica<S> {
             self.pushes.push((id, Push::Closed(problem)));
             self.client_files_close(id);
             self.sessions.remove(&id);
+            if let Err(error) = self.editor_claims_changed() {
+                self.terminal_store_fault(&format!("editor session release: {error}"));
+            }
             self.bases_discovery.remove(id);
             self.query_cursors.close(id);
             self.submitted_by.retain(|_, s| *s != id);
@@ -1043,6 +1046,9 @@ impl<S: Store> ClientApi for Replica<S> {
         self.hosted_drop_session(session);
         self.client_files_close(session);
         self.sessions.remove(&session);
+        if let Err(error) = self.editor_claims_changed() {
+            self.terminal_store_fault(&format!("editor session release: {error}"));
+        }
         self.declared_setup_rpc_prune();
         self.bases_discovery.remove(session);
         self.query_cursors.close(session);
@@ -1632,7 +1638,7 @@ impl<S: Store> ClientApi for Replica<S> {
             .get_mut(&session)
             .expect("live session")
             .editors = Some(paths);
-        Ok(())
+        self.editor_claims_changed().map_err(store_err)
     }
 
     fn fence_result(
