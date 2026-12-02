@@ -894,9 +894,16 @@ in what Obsidian saves.
   from before it can carry the new body with the old field. The pieces are
   compared as text, not field by field: a write can change a comment or the
   order of keys and no field. Writes of one record wait in order, and a
-  read that shows a later one has shown those before it. Nothing weaker
-  counts. A piece rewritten since proves nothing, and that write's wait for
-  publication runs out (`replica-client-api.md` §6).
+  read that shows a later one has shown those before it. A read that shows
+  neither is an edit from outside and is merged as one; when the file then
+  holds exactly the document the replica wants, the file is at or past the
+  write, and it counts as published whatever the merge made of it. Core
+  merges a field's entry whole, with its comment, so an edit of a value
+  made at the same time as a write of that entry's comment keeps the old
+  comment, as it does between two devices. Nothing weaker counts. A piece
+  rewritten since proves nothing by itself, and a write whose file never
+  reaches the wanted document has its wait for publication run out
+  (`replica-client-api.md` §6).
 - **When the session is gone**, by a disconnect or because the daemon
   restarted, the replica cannot ask. A save outlives the plugin by at most
   Obsidian's 2 seconds, so an outstanding write waits 5 seconds for a
