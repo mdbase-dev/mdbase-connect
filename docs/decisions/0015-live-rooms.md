@@ -695,29 +695,57 @@ Obsidian is where most notes are written, and its editor is CodeMirror 6, so a
 plugin can be a room participant with the same module and profile as the web
 apps. A person in Obsidian and a person in the Editor would share a room. It
 is the last step of the build order because more is missing there than
-elsewhere:
+elsewhere.
 
-- **The stream link.** The Obsidian runtime host does not yet tell its replica
-  when a stream connection comes and goes, so neither presence nor rooms have a
-  stream there.
-- **The editor fence.** The plugin side of the fence exists
-  (`replica-client-api.md` §14). The replica side does not: `fence_report`
-  answers "not yet" and `fence_apply` is never sent.
+The plugin (`mdbase-dev/mdbase-obsidian`, read at `755db233`) syncs a vault in
+one of two ways, and neither is the shared file-backed host of
+`runtime/packages/obsidian-runtime`:
+
+- **Attached to the daemon.** The plugin is an SDK client of the daemon on
+  this machine. The daemon's replica owns the files.
+- **Owning the sync itself.** The plugin runs the SDK's application host in an
+  iframe and mirrors the vault from TypeScript.
+
+What is there, and what is missing:
+
+- **The stream.** Both ways already give the replica a stream transport: the
+  daemon has its own, and the application host has the SDK's. No new host
+  interface is needed. What is missing is a test at the plugin's boundary
+  that presence and a room reach a peer through each.
+- **The editor fence.** The contract (`replica-client-api.md` §14) and its
+  frames exist. The replica does not serve it: `fence_report` and
+  `fence_result` answer `unavailable`, `fence` is not offered in the
+  handshake, and nothing produces a `fence_apply`. The daemon's host queue has
+  no operation for one.
 - **Obsidian saves the buffer every 2 seconds.** With a room bound to the
   editor, the file then holds peers' typing before any checkpoint has put it
   in the log. Ingest would capture it as an outside change, and the same text
-  would arrive twice. The file layer needs a rule: while a session of this
-  replica holds a room for a record, a body change read from its file is not
-  captured, and a confirmed body change is not published into its editor,
-  because the room already carries both. Frontmatter goes through the fence as
-  usual. The replica knows which records have a room from `room_join`.
+  would arrive twice. The rule belongs in the replica, which knows from
+  `room_join` which records a local session holds a room for: while there is
+  one, a body change read from the record's file is not captured, and a
+  confirmed body change is not published into its editor, because the room
+  already carries both. Frontmatter goes through the fence as usual, so the
+  replica has to split what it read from the file into frontmatter and body
+  with Core's parser, not by position.
 - **A crash leaves the file ahead of the log.** On restart there is no room,
-  so ingest captures the difference as an ordinary edit, with the limits of
-  §10.
-- **The buffer is the whole file.** The binding must map the room's text to
-  the body's range (§9).
-- **Undo.** The room's undo has to replace Obsidian's own history for a bound
-  note. How cleanly Obsidian allows that is not checked.
+  so ingest must capture the difference as an ordinary edit, with the limits
+  of §10. This is the rule's acceptance test, because the obvious
+  implementation fails it: a file observation that was set aside must not be
+  acknowledged as known, or the reconciliation at startup takes the log's
+  body for the newer one and writes it over the file.
+- **The buffer is the whole file.** The binding maps the room's text to the
+  body's range (`editorFrom`, §9).
+- **Undo** needs nothing: the binding of step 6 keeps the editor's own
+  history, and Obsidian's undo stays in place.
+- **The plugin does not edit through `records.open`** and pins an SDK without
+  rooms. Attached to the daemon, the SDK client and the editor are in the
+  same window. Owning the sync, the client is in the iframe and the editor in
+  its parent, so the binding needs a client port beside the editor.
+
+Not decided: who holds a record's body when another client on the same
+machine joins a room for a note that Obsidian has open without a binding, as
+during a staged rollout of the plugin. Obsidian's saves of that file are then
+neither a room member's nor an outside edit that can wait.
 
 ## Build order
 
@@ -743,5 +771,12 @@ elsewhere:
    until step 7.
 7. **Editor**: adopt room mode, which means editing through `records.open`
    (§9), and show remote cursors from presence.
-8. **Obsidian** (above): the stream link, the replica side of the fence, the
-   file-layer rule, then the plugin.
+8. **Obsidian** (above), as five changes:
+   1. Plugin: a test that presence and a room reach a peer through each of
+      its two ways of syncing.
+   2. Replica and daemon: serve the fence of §14.
+   3. Replica: the file rule for a record with a local room, with the crash
+      case as its test.
+   4. Plugin: an SDK with rooms, and the binding for notes of a vault
+      attached to the daemon.
+   5. Plugin: the same for a vault whose sync the plugin owns.
