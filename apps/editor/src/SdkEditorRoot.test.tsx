@@ -329,6 +329,13 @@ describe("createEditorMdbase", () => {
 
 const noDraftBackup = "Unsaved edits cannot be backed up in this browser. Keep this tab open until saving finishes.";
 
+async function anotherEditor(f: Awaited<ReturnType<typeof readyFixture>>) {
+  const client = await f.replica.client();
+  const gateway = new NativeEditorGateway(f.mdbase, { ...f.connection, records: client });
+  onTestFinished(() => { gateway.dispose(); return client.close(); });
+  return gateway;
+}
+
 it("autosaves without a local backup when IndexedDB is blocked and keeps the legacy draft for a later import", async () => {
   const f = await readyFixture({}, replica => replica.seed({ path: "one.md", body: "Original" }));
   const key = "mdbase-editor:draft:v1:" + JSON.stringify([connectServerUrl(), f.connection.id, "one.md"]);
@@ -346,10 +353,7 @@ it("autosaves without a local backup when IndexedDB is blocked and keeps the leg
   await waitFor(() => expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(true));
   view.unmount();
 
-  const next = await f.replica.client();
-  onTestFinished(() => next.close());
-  const gateway = new NativeEditorGateway(f.mdbase, { ...f.connection, records: next });
-  onTestFinished(() => gateway.dispose());
+  const gateway = await anotherEditor(f);
   const lease = await gateway.openNote("one.md");
   expect(lease.session.getSnapshot()).toMatchObject({
     body: "Older draft", remote: { body: "New writing" }, checkpoint: { needsReview: true, stored: true, problem: null }
@@ -434,6 +438,54 @@ it.each([undefined, "Edits after saving"])("settles the original pending save in
   fireEvent.change(body, { target: { value: "Can continue writing" } });
   await waitFor(() => expect(replica.allRecords[0].body).toBe("Can continue writing"));
   expect(update).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ["stored", "Restore unsaved edits"], ["stored", "Discard recovered edits"],
+  ["discarded", "Restore unsaved edits"], ["discarded", "Discard recovered edits"]
+] as const)("reviews this window's displaced draft when a peer %s its copy and I choose %s", async (peerAction, choice) => {
+  const f = await readyFixture({}, replica => replica.seed({ path: "one.md", body: "Original" }));
+  const gateway = new NativeEditorGateway(f.mdbase, f.connection);
+  onTestFinished(() => gateway.dispose());
+  const local = await gateway.openNote("one.md");
+  const peer = await anotherEditor(f);
+  render(<App gateway={gateway} />);
+  const body = await screen.findByDisplayValue("Original");
+  fireEvent.change(body, { target: { value: "Earlier writing" } });
+  await act(() => local.session.keepDraft());
+  const other = await peer.openNote("one.md");
+  const competing = peerAction === "stored";
+  if (competing) {
+    await other.session.reviewDraft("mine");
+    other.session.setBody("Second window");
+    await other.session.keepDraft();
+  } else {
+    await other.session.reviewDraft("theirs");
+  }
+  peer.dispose();
+
+  fireEvent.change(body, { target: { value: "First window" } });
+  await act(async () => { await expect(local.session.keepDraft()).rejects.toThrow(); });
+  const review = await screen.findByRole("status", { name: "Unsaved draft found" });
+  expect(body).toHaveAttribute("readonly");
+  expect(review).toHaveTextContent("First window");
+  expect(review).toHaveTextContent("Original");
+  expect(f.replica.allRecords[0].body).toBe("Original");
+  fireEvent.click(within(review).getByRole("button", { name: choice }));
+  await waitFor(() => expect(body).not.toHaveAttribute("readonly"));
+  const mine = choice === "Restore unsaved edits";
+  expect(body).toHaveValue(mine ? "First window" : "Original");
+  if (mine && competing) {
+    expect(screen.getByText(noDraftBackup)).toBeVisible();
+    expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(false);
+  }
+  if (mine) await waitFor(() => expect(f.replica.allRecords[0].body).toBe("First window"));
+  const next = await (await anotherEditor(f)).openNote("one.md");
+  expect(next.session.getSnapshot()).toMatchObject({
+    body: competing ? "Second window" : mine ? "First window" : "Original",
+    checkpoint: { needsReview: competing }
+  });
+  expect(f.replica.allRecords[0].body).toBe(mine ? "First window" : "Original");
 });
 
 it("reuses and releases the reviewed note's lease when its renamed row is selected", async () => {
