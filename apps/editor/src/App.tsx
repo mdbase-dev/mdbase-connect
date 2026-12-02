@@ -1609,7 +1609,12 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
         const body = createdBody(next);
         const baseBody = createdBody(original);
         const fields = frontmatterPatch(original.properties, next.properties);
-        if (session.snapshot.record.body === baseBody && !session.dirty && !session.needsReview && !session.snapshot.recovery) {
+        const opened = session.snapshot.record;
+        // Include newly typed fields: a peer may already have set a previously absent title.
+        const createdFields = new Set([...Object.keys(created.frontmatter), ...Object.keys(fields)]);
+        const sameFields = [...createdFields].every(key =>
+          JSON.stringify(opened.frontmatter[key]) === JSON.stringify(created.frontmatter[key]));
+        if (opened.body === baseBody && sameFields && !session.dirty && !session.needsReview && !session.snapshot.recovery) {
           session.setBody(body);
           if (Object.keys(fields).length) session.patchFrontmatter(fields);
           session.reproject();

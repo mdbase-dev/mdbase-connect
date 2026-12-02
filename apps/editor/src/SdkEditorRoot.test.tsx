@@ -701,3 +701,32 @@ it("saves just the property changed while the panel had a pending edit", async (
   await waitFor(async () => expect((await gateway.read("one.md")).frontmatter.topic).toBe("Mine"));
   expect((await gateway.read("one.md")).frontmatter.author).toBe("Peer");
 });
+
+it("does not replace a peer's title with a title typed before the new lease opened", async () => {
+  const f = await readyFixture({}, r => r.seed({ path: "existing.md", body: "Existing" }));
+  const gateway = new NativeEditorGateway(f.mdbase, f.connection);
+  onTestFinished(() => gateway.dispose());
+  const description = await gateway.describe();
+  vi.spyOn(gateway, "describe").mockResolvedValue({ ...description, types: [{
+    name: "book", extensions: {}, collection: { display: { name_field: "name" } },
+    schema: { type: "object", properties: { name: { type: "string" } } }
+  }] });
+  render(<App gateway={gateway} />);
+  await screen.findByDisplayValue("Existing");
+  fireEvent.keyDown(document.body, { key: "C", code: "KeyC", shiftKey: true });
+  fireEvent.click(await screen.findByRole("option", { name: /book/i }));
+  let resume!: () => void;
+  const gate = new Promise<void>(resolve => { resume = resolve; });
+  const original = gateway.openNote.bind(gateway);
+  const open = vi.spyOn(gateway, "openNote").mockImplementationOnce(async (...args) => { await gate; return original(...args); });
+  fireEvent.change(screen.getByRole("textbox", { name: "Note body" }), { target: { value: "First paragraph" } });
+  await waitFor(() => expect(open).toHaveBeenCalledOnce());
+  const id = open.mock.calls[0][1]!;
+  fireEvent.change(screen.getByRole("textbox", { name: "Note title" }), { target: { value: "My title" } });
+  act(() => f.replica.editElsewhere(id, { frontmatter: { name: "Peer title" } }));
+  await act(async () => resume());
+  const review = await screen.findByRole("status", { name: "Unsaved draft found" });
+  expect(review).toHaveTextContent("My title");
+  expect(review).toHaveTextContent("First paragraph");
+  expect((await f.client.get(id)).frontmatter.name).toBe("Peer title");
+});
