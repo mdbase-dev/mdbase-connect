@@ -139,17 +139,22 @@ export class SqliteIndex {
       const synchronous = opts.synchronous ?? "NORMAL";
       if (synchronous !== "NORMAL" && synchronous !== "FULL") throw new IndexError("Other", "unsupported synchronous profile");
       if (opts.pragmas !== false) {
-        db.exec(synchronous === "FULL" ? "PRAGMA page_size=65536" : "PRAGMA page_size=32768");
+        db.exec("PRAGMA page_size=32768");
         db.exec("PRAGMA locking_mode=EXCLUSIVE");
         db.exec("PRAGMA journal_mode=WAL");
         db.exec(`PRAGMA synchronous=${synchronous}`);
         if (synchronous === "FULL") {
-          // SQLite keeps the stored page size on reopen. Preserve the previous
-          // checkpoint interval for older databases and the 128 MiB target for
-          // fresh 64 KiB pages. Negative cache_size is a target in KiB.
-          db.exec("PRAGMA cache_size=-65536");
-          const frames = db.selectValue("PRAGMA page_size") === 65536 ? 2048 : 4096;
-          db.exec(`PRAGMA wal_autocheckpoint=${frames}`);
+          // SQLite keeps the stored page size on reopen. The 10k indexed open
+          // uses an 11 MiB pager with 32 KiB pages and a 16 MiB WAL checkpoint.
+          const pageSize = db.selectValue("PRAGMA page_size");
+          if (pageSize === 32768) {
+            db.exec("PRAGMA cache_size=-11264; PRAGMA wal_autocheckpoint=512");
+          } else {
+            // Keep the previous profile for other layouts. A small cache on
+            // 64 KiB pages amplifies OPFS reads during projection.
+            db.exec("PRAGMA cache_size=-65536");
+            db.exec(`PRAGMA wal_autocheckpoint=${pageSize === 65536 ? 2048 : 4096}`);
+          }
         }
       }
       if (opts.verifyPragmas && (
