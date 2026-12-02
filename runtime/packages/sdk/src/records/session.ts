@@ -1238,8 +1238,14 @@ export class RecordSessionImpl {
             this.patch.size !== captured.patch.size ||
             [...this.patch].some(([key, value]) => !sent(key) || !matches(current, key, value))
         );
+        // Text typed since was typed over the body the write carried, so it
+        // carries on while the record reads that body: the next write is of
+        // the body alone, on the record as it is now. A receipt looked up by
+        // its mutation names no revision, and a field may have changed since.
+        const typedNeedsReview = (): boolean => this.body !== captured.body &&
+            (!!this.room || !!this.handed || captured.merged || current.body !== captured.body);
         if (this.checkpoint && (this.needsReview || (whole && current.revision !== linkedRecord?.revision &&
-            (this.body !== captured.body || fieldsNeedReview())))) {
+            (typedNeedsReview() || fieldsNeedReview())))) {
             this.charge(this.body, this.patch, this.base, current, receipt, null);
             this.needsReview = true;
             this.remote = copy(current);

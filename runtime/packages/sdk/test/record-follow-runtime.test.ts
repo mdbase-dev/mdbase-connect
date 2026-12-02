@@ -3,7 +3,8 @@
 // written, which MemoryReplica does not write the way Core does.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import "fake-indexeddb/auto";
+import { afterEach, expect, it, vi } from "vitest";
 import type { MdbaseClient } from "../src/index.js";
 import { include } from "../src/records/witness.js";
 import { WasmRuntime } from "../src/runtime/wasm.js";
@@ -15,6 +16,7 @@ const clients: MdbaseClient[] = [];
 let runtime: WasmRuntime | undefined;
 
 afterEach(() => {
+    vi.restoreAllMocks();
     for (const client of clients.splice(0)) client.close();
     runtime?.dispose();
     runtime = undefined;
@@ -104,6 +106,29 @@ it.each([
             expect(result).toMatchObject({ ok: false, problem: { code: "conflict" } });
             expect(saved.document).toBe(after + body);
         }
+    });
+});
+
+it.each([
+    ["a body", "---\ntitle: Old\n---\nOriginal\n", false, "---\ntitle: Old\n---\nLater\n"],
+    ["a body and a field", "---\ntitle: Old\n---\nOriginal\n", true, "---\ntitle: Mine\n---\nLater\n"],
+    ["a body and the record's first field", "Original\n", true, "---\ntitle: Mine\n---\nLater\n"],
+] as const)("text typed while a save of %s is confirmed is saved without a review", async (_name, initial, field, document) => {
+    await written(initial, async (c, id) => {
+        const a = await c.records.open(id, { autosave: false, checkpoint: { scope: crypto.randomUUID() } });
+        const lookup = c.awaitReceipt.bind(c);
+        // A receipt looked up by its mutation has no inline record.
+        vi.spyOn(c, "awaitReceipt").mockImplementationOnce(async (...args) => {
+            const { records: _records, ...status } = await lookup(...args);
+            a.session.setBody("Later\n");
+            return status;
+        });
+        a.session.setBody("First\n");
+        if (field) a.session.patchFrontmatter({ title: "Mine" });
+        expect(await a.session.flush()).toMatchObject({ ok: true });
+        expect(a.session.getSnapshot()).toMatchObject({ state: "saved", body: "Later\n", checkpoint: { needsReview: false } });
+        expect((await c.get(id, { include })).document).toBe(document);
+        a.release();
     });
 });
 
