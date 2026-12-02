@@ -45,7 +45,7 @@ interface MarkdownNoteEditorProps {
   valueIsCurrent?: (value: string, remoteApplyToken: number | undefined) => boolean;
   onTitleChange: (title: string) => void;
   onTitleVisibilityChange: (visible: boolean) => void;
-  onBodyChange: (body: string) => void;
+  onBodyChange: (body: string) => void | boolean;
   onOpenLink: (path: string, options?: LinkOpening) => void;
   onCreateLink: (target: string, label: string | undefined, format: "wikilink" | "markdown") => void;
   onPreviewLink: (path: string, anchor: NotePreviewAnchor, source: NotePreviewSource) => void;

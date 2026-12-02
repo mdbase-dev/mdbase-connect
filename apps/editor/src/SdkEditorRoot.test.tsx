@@ -8,7 +8,7 @@ import { connectServerUrl } from "./connect-endpoint";
 import { act, fireEvent, render, screen, waitFor, within } from "./test/locale";
 import userEvent from "@testing-library/user-event";
 import { StrictMode, useEffect, type ReactNode } from "react";
-import { isMdbaseError, type Mdbase } from "@mdbase-dev/sdk";
+import { isMdbaseError, MdbaseError, type Mdbase } from "@mdbase-dev/sdk";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createEditorMdbase, SdkEditorRoot, type EditorNativeScope } from "./SdkEditorRoot";
 import { AppErrorBoundary } from "./AppErrorBoundary";
@@ -625,18 +625,24 @@ it("keeps Undo for a completed rename when syncing the open note fails", async (
   await waitFor(() => expect(f.replica.allRecords[0].path).toBe("one.md"));
 });
 
-it("keeps an over-budget paste visible and warns before unloading until a shorter edit saves", async () => {
+function refuseNextAdmission() {
+  vi.spyOn(NoteSession.prototype, "setBody").mockImplementationOnce(() => {
+    throw new MdbaseError({ code: "invalid_request", reason: "record_session_budget", recovery: "fix_request", message: "Session admission exceeds 96 MiB" });
+  });
+}
+
+it("rejects an over-budget insertion and accepts the next edit", async () => {
   const f = await readyFixture({}, replica => replica.seed({ path: "one.md", body: "Original" }));
   const gateway = new NativeEditorGateway(f.mdbase, f.connection);
   onTestFinished(() => gateway.dispose());
   render(<App gateway={gateway} />);
   const body = await screen.findByDisplayValue("Original");
-  const pasted = "x".repeat(4 * 1024 * 1024 + 1024);
+  const pasted = "x".repeat(8 * 1024 * 1024 + 1);
   fireEvent.change(body, { target: { value: pasted } });
   expect(await screen.findByText("This note is too large or too many notes are open.")).toBeVisible();
-  expect((body as HTMLTextAreaElement).value === pasted).toBe(true);
+  expect(body).toHaveValue("Original");
   expect(f.replica.allRecords[0].body).toBe("Original");
-  expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(false);
+  expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(true);
   fireEvent.change(body, { target: { value: "Shorter text" } });
   await waitFor(() => expect(f.replica.allRecords[0].body).toBe("Shorter text"));
   await waitFor(() => expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(true));
@@ -761,19 +767,20 @@ it("keeps typing that followed a Source blur while the first save is in flight",
   await waitFor(async () => expect((await gateway.read("one.md")).body).toContain("first second"));
 });
 
-it("keeps the only copy of an over-budget paste when signing out", async () => {
+it("allows signing out after refusing a paste at admission", async () => {
   const f = await readyFixture({}, r => r.seed({ path: "one.md", body: "Original" }));
   const view = render(<SdkEditorRoot sdk={f.mdbase} />);
   const body = await screen.findByDisplayValue("Original");
-  const pasted = "z".repeat(4 * 1024 * 1024 + 1024);
+  refuseNextAdmission();
+  const pasted = "Refused input";
   fireEvent.change(body, { target: { value: pasted } });
   await screen.findByText("This note is too large or too many notes are open.");
-  expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(false);
+  expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(true);
   fireEvent.click(view.container.querySelector<HTMLButtonElement>(".collection-rail .mdbase-collections-trigger")!);
   const signOut = await screen.findByRole("button", { name: "Sign out" });
   await act(async () => { fireEvent.click(signOut); });
-  expect(f.calls("signOut")).toHaveLength(0);
-  expect((body as HTMLTextAreaElement).value === pasted).toBe(true);
+  expect(f.calls("signOut")).toHaveLength(1);
+  expect(f.replica.allRecords[0].body).toBe("Original");
 });
 
 it("never undoes a rename on a replacement record at the destination path", async () => {
@@ -793,17 +800,18 @@ it("never undoes a rename on a replacement record at the destination path", asyn
   expect(replica.allRecords.find(note => note.id === other.id)?.path).toBe("two.md");
 });
 
-it("copies the visible refused paste if the peer deletes the note", async () => {
+it("copies the visible session text after rejected input and peer deletion", async () => {
   const { replica, id, body } = await opened();
   userEvent.setup();
   const copy = vi.spyOn(navigator.clipboard, "writeText");
-  const pasted = "z".repeat(4 * 1024 * 1024 + 1024);
+  refuseNextAdmission();
+  const pasted = "Refused input";
   fireEvent.change(body, { target: { value: pasted } });
   await screen.findByText("This note is too large or too many notes are open.");
   act(() => replica.deleteElsewhere(id));
   fireEvent.click(await screen.findByRole("button", { name: "Copy text" }));
-  expect((body as HTMLTextAreaElement).value === pasted).toBe(true);
-  expect(copy.mock.calls[0]?.[0] === pasted).toBe(true);
+  expect(body).toHaveValue("Original");
+  expect(copy).toHaveBeenCalledWith("Original");
 });
 
 it("selects the replacement row after another app deletes and recreates the active path", async () => {
@@ -937,7 +945,8 @@ it("keeps a peer's frontmatter title when shortening a refused body paste", asyn
   render(<App gateway={gateway} />);
   const body = await screen.findByDisplayValue("Original");
   expect(screen.getByRole("textbox", { name: "Note title" })).toHaveValue("Old title");
-  fireEvent.change(body, { target: { value: "x".repeat(4 * 1024 * 1024 + 48) } });
+  refuseNextAdmission();
+  fireEvent.change(body, { target: { value: "Refused paste" } });
   act(() => f.replica.editElsewhere(f.replica.allRecords[0].id, { frontmatter: { name: "Peer title" } }));
   await waitFor(() => expect(lease.session.getSnapshot().record.frontmatter.name).toBe("Peer title"));
   fireEvent.change(body, { target: { value: "Shortened" } });
@@ -989,16 +998,17 @@ it("switches between two existing 800 KiB notes that each open alone", async () 
   await waitFor(() => expect(current()?.startsWith("Next\n")).toBe(true), { timeout: 1500 });
 });
 
-it("retains the refused paste when a peer deletes the note and I sign out", async () => {
+it("can leave a deleted note after a refused paste", async () => {
   const f = await opened();
-  const mine = "x".repeat(4 * 1024 * 1024 + 24);
+  refuseNextAdmission();
+  const mine = "Refused input";
   fireEvent.change(f.body, { target: { value: mine } });
   act(() => f.replica.deleteElsewhere(f.id));
   await screen.findByRole("status", { name: "Note deleted elsewhere" });
   let allowed: boolean | undefined;
   await act(async () => { allowed = await f.leave("sign_out"); });
-  expect((f.body as HTMLTextAreaElement).value === mine).toBe(true);
-  expect(allowed).toBe(false);
+  expect(f.body).toHaveValue("Original");
+  expect(allowed).toBe(true);
 });
 
 it("retains a peer field added while Advanced JSON was temporarily invalid", async () => {

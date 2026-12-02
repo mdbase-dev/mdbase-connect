@@ -69,7 +69,7 @@ export type MarkdownFormat = "bold" | "italic" | "code" | "link";
 
 interface CodeEditorProps {
   value: string;
-  onChange?: (value: string) => void;
+  onChange?: (value: string) => void | boolean;
   label: string;
   language?: EditorLanguage;
   variant?: EditorVariant;
@@ -389,14 +389,7 @@ export function CodeEditor({
       // The note's own focus events: CodeMirror drops its focus update when another
       // transaction follows a tap before the update is dispatched.
       touch ? EditorView.domEventHandlers({ focus: () => { setFocused(true); }, blur: () => { setFocused(false); } }) : [],
-      EditorView.updateListener.of((update) => {
-        if (update.docChanged && !syncing.current) {
-          const doc = update.state.doc;
-          const next = doc.sliceString(0, doc.length, lineSeparator);
-          lastChange.current = { doc, value: next };
-          onChangeRef.current?.(next);
-        }
-      })
+
     ];
     const remembered = documentId ? rememberedEditors.get(documentId) : undefined;
     const config = { extensions };
@@ -404,7 +397,17 @@ export function CodeEditor({
       ? EditorState.fromJSON(remembered.state, config, { history: historyField })
       : EditorState.create({ doc: value, extensions });
     const focusBeforeMount = parentRef.current.ownerDocument.activeElement;
-    const view = new EditorView({ parent: parentRef.current, state });
+    const view = new EditorView({ parent: parentRef.current, state,
+      dispatchTransactions(transactions, editor) {
+        if (!syncing.current && transactions.some(transaction => transaction.docChanged)) {
+          const doc = transactions[transactions.length - 1].newDoc;
+          const next = doc.sliceString(0, doc.length, lineSeparator);
+          if (onChangeRef.current?.(next) === false) return;
+          lastChange.current = { doc, value: next };
+        }
+        editor.update(transactions);
+      }
+    });
     viewRef.current = view;
     if (headerHost) view.scrollDOM.prepend(headerHost);
     if (variant === "writer" && footer) {

@@ -1,10 +1,9 @@
 import { PropertyEdits } from "./property-edits";
-import { isMdbaseError, MdbaseError, type RecordSessionSnapshot, type PlainValue, type RecordLease, type RecordSession } from "@mdbase-dev/sdk";
+import { MdbaseError, type RecordSessionSnapshot, type PlainValue, type RecordLease, type RecordSession } from "@mdbase-dev/sdk";
 import { t } from "@lingui/core/macro";
 import type { CollectionTypeDescriptor, JsonObject } from "./connect-types";
 import type { CollectionGateway, NoteDocument, TitleSource } from "./model";
 import { noteDocument } from "./next-editor-records";
-import { EditorGatewayError } from "./gateway";
 import { newNoteEditorKey } from "./new-note";
 import { editableNote, persistedBody, titlePatch } from "./note";
 
@@ -36,7 +35,6 @@ export class NoteSession {
   mutationController?: AbortController;
   mutationCancellable?: boolean;
   error?: string;
-  refusedEdit?: { error: MdbaseError; baseBody: string };
   /** Staged tombstone: set when deletion starts, cleared if it fails. */
   deleted?: boolean;
   /** An earlier version is being written over the note; the editor takes no typing meanwhile. */
@@ -57,17 +55,16 @@ export class NoteSession {
   get document() { return noteDocument(displayedRecord(this.snapshot), this.snapshot.state === "saved_on_device"); }
   get remoteDocument() { return this.snapshot.remote && noteDocument(this.snapshot.remote); }
   get pendingRequestId() { return this.snapshot.state === "recovery" ? this.snapshot.recovery?.mutationId : undefined; }
-  get dirty() { return !!this.refusedEdit || this.snapshot.dirty; }
+  get dirty() { return this.snapshot.dirty; }
   get needsReview() { return !!this.snapshot.checkpoint?.needsReview; }
   get windowWriting() {
     const { checkpoint, dirty, recovery } = this.snapshot;
-    return this.propertyEdits.dirty || !!this.refusedEdit ||
+    return this.propertyEdits.dirty ||
       ((dirty || !!recovery) && !(checkpoint?.stored && !checkpoint.problem));
   }
   get deletedElsewhere() { return this.snapshot.state === "deleted"; }
 
   get saveState(): SaveState {
-    if (this.refusedEdit) return "error";
     const { state } = this.snapshot;
     if (this.needsReview || state === "deleted" || state === "saved_on_device") return "saved";
     return state === "unsaved" ? "waiting" : state;
@@ -80,7 +77,6 @@ export class NoteSession {
   reviewDraft(keep: "mine" | "theirs") { return this.lease.session.reviewDraft(keep); }
   release() { this.lease.release(); }
   async save() {
-    if (this.refusedEdit) return { ok: false as const, problem: this.refusedEdit.error.toProblem() };
     return this.lease.session.flush();
   }
   async sync() {
@@ -104,25 +100,18 @@ export class NoteSession {
 
   edit(draft: Draft): void {
     const titleChanged = draft.title !== this.draft.title;
-    this.draft = draft;
     const body = persistedBody(draft.title, draft.body, draft.source);
-    if (this.refusedEdit && this.snapshot.body !== this.refusedEdit.baseBody && this.snapshot.body !== body) {
-      this.refusedEdit.error = new EditorGatewayError({ code: "conflict", recovery: "refresh", message: t`The note changed elsewhere. Copy your text before reopening it.` });
-      return;
-    }
+    const previous = this.draft;
+    this.draft = draft;
     try {
       if (body !== this.snapshot.body) this.setBody(body);
       const { frontmatter } = this.snapshot;
       const patch = titlePatch(draft.title, draft.source, frontmatter);
       if (titleChanged && !matchesTitlePatch(frontmatter, patch)) this.patchFrontmatter(patch as Record<string, PlainValue>);
-      if (this.refusedEdit) {
-        this.refusedEdit = undefined;
-        this.reproject();
-      }
     } catch (error) {
-      if (!isMdbaseError(error) || error.reason !== "record_session_budget") throw error;
-      this.refusedEdit = { error, baseBody: this.snapshot.body };
-      this.draft = draft;
+      this.draft = previous;
+      this.reproject();
+      throw error;
     }
   }
 
@@ -131,7 +120,7 @@ export class NoteSession {
    * (an adopted remote version, "Use latest", discard). Returns whether it did.
    */
   reproject(metadataChanged = false): boolean {
-    if (this.refusedEdit || (!metadataChanged && this.projects(this.draft))) return false;
+    if (!metadataChanged && this.projects(this.draft)) return false;
     const next = this.project();
     if (next.body === this.draft.body && next.title === this.draft.title &&
         JSON.stringify(next.source) === JSON.stringify(this.draft.source)) return false;

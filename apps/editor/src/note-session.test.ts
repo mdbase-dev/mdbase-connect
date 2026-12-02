@@ -192,9 +192,21 @@ describe("note sessions", () => {
 
   it("explains the SDK editing limit when a readable record is too large to open", async () => {
     const { gateway, replica, note } = await opened();
-    replica.seed({ path: "large.md", body: "x".repeat(4 * 1024 * 1024) });
+    replica.seed({ path: "large.md", body: "x".repeat(8 * 1024 * 1024 + 1) });
     await expect(gateway.openNote("large.md")).rejects.toSatisfy(error =>
       error.reason === "record_session_budget" && gatewayError(error) === "This note is too large or too many notes are open.");
+    note.release();
+  });
+
+  it("keeps an admitted body in the session and checkpoint when a synced replica refuses its source size", async () => {
+    const { note, replica } = await opened("Original");
+    const body = "x".repeat(1024 * 1024 + 1);
+    replica.failNextWrite({ code: "invalid_request", reason: "record_too_large", recovery: "fix_request", message: "Source exceeds 1 MiB" });
+    note.setBody(body);
+    expect((await note.save()).ok).toBe(false);
+    expect(note.snapshot.body === body).toBe(true);
+    await vi.waitFor(() => expect(note.snapshot.checkpoint?.stored).toBe(true));
+    expect(replica.allRecords[0].body).toBe("Original");
     note.release();
   });
 

@@ -104,7 +104,6 @@ import {
   notesByPath,
   noteHasType,
   noteTitle,
-  persistedBody,
   noteNeedsBodyTitle,
   summaryFromDocument,
   tags as collectionTags,
@@ -879,7 +878,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   /** An edit in the editor: to the open new note, or to the active note's session. Routed when it happens, not when it rendered. */
   function editNote(change: Partial<Pick<Draft, "title" | "body">>) {
     const open = newNoteState.current.open;
-    if (!open) changeActiveDraft((current) => ({ ...current, ...change }));
+    if (!open) return changeActiveDraft((current) => ({ ...current, ...change }));
     else if (!mutationScope.current.isFrozen && canCreateNotes) {
       editNewNote(open, change);
       // Writing in the body is what first saves a note; a refused create waits for a deliberate retry.
@@ -889,14 +888,19 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
 
   function changeActiveDraft(change: (current: Draft) => Draft) {
     const session = noteSessions.current.active;
-    if (session) changeSessionDraft(session, change);
+    if (session) return changeSessionDraft(session, change);
   }
 
   /** An edit to a saved note, from whichever pane shows it. */
   function changeSessionDraft(session: NoteSession, change: (current: Draft) => Draft) {
     if (mutationScope.current.isFrozen || !canEditNotes || session.needsReview || session.deleted || session.deletedElsewhere || session.restoring) return;
     const next = change(session.draft);
-    session.edit(next);
+    try { session.edit(next); }
+    catch (error) {
+      if (!(error instanceof MdbaseError) || error.reason !== "record_session_budget") throw error;
+      setNotice(gatewayError(error));
+      return false;
+    }
     if (!session.remoteDocument) session.error = undefined;
     if (session === noteSessions.current.active) {
       setDraft(session.draft);
@@ -2452,11 +2456,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     : <span className="note-unsaved" role="status">{newNoteBlocker(openNew, openNewForm) ?? t`Not saved yet`}</span>
     : <><CollectionSaveWarning /><SaveIndicator
     identity={noteSessions.current.active?.editorSessionKey ?? document?.path}
-    onRetry={canEditNotes ? () => {
-      const session = noteSessions.current.active;
-      if (session?.refusedEdit) changeSessionDraft(session, current => current);
-      void session?.save();
-    } : undefined}
+    onRetry={canEditNotes ? () => { void noteSessions.current.active?.save(); } : undefined}
     state={pendingNoteMutations.length > 0 ? "recovery" : saveState}
     savedOnDevice={document?.pendingSync === true}
     activity={noteSessions.current.active?.activity}
@@ -2506,8 +2506,8 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     const leadingActions = index === 0 ? editorLeadingActions : undefined;
     /** An edit reaches the note this pane shows, even one that arrives before the pane has the focus. */
     const editPane = (change: Partial<Pick<Draft, "title" | "body">>) => {
-      if (focused) editNote(change);
-      else if (session) changeSessionDraft(session, (current) => ({ ...current, ...change }));
+      if (focused) return editNote(change);
+      else if (session) return changeSessionDraft(session, (current) => ({ ...current, ...change }));
     };
     // A click or the keyboard reaching a pane gives it the focus first, so what follows acts in it.
     return <div className="editor-slot" onPointerDownCapture={() => focusEditorPane(index)} onFocusCapture={() => focusEditorPane(index)}>
@@ -2588,9 +2588,9 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
             </div>
           </header>
           {focused && connectionSummary?.role === "viewer" && <p role="status"><Trans>You have view access, so changes can't be saved.</Trans></p>}
-          {!isNew && session?.saveState === "error" && (session.refusedEdit || (session.error && !session.remoteDocument)) && <div className="notice save-error-notice" role="alert">
+          {!isNew && session?.saveState === "error" && session.error && !session.remoteDocument && <div className="notice save-error-notice" role="alert">
             <CircleAlert aria-hidden="true" />
-            <span>{session.refusedEdit ? gatewayError(session.refusedEdit.error) : session.error}</span>
+            <span>{session.error}</span>
           </div>}
           {focused && !isNew && session?.snapshot.checkpoint?.problem && <p role="alert">{recoveryUnavailable()}</p>}
           {focused && !isNew && session?.needsReview && <section className="conflict-resolver draft-recovery" role="status" aria-label={t`Unsaved draft found`}>
@@ -2608,8 +2608,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
           {deletedElsewhere && session && <section className="conflict-resolver" role="status" aria-label={t`Note deleted elsewhere`}>
             <strong><Trans>This note was deleted in another app or on another device.</Trans></strong>
             <p><Trans>It is no longer in the collection. Its last text is shown here so you can copy it.</Trans></p>
-            <button onClick={() => void navigator.clipboard.writeText(session.refusedEdit
-              ? persistedBody(shown.title, shown.body, session.draft.source) : session.snapshot.body)
+            <button onClick={() => void navigator.clipboard.writeText(session.snapshot.body)
               .then(() => setNotice(t`Copied the note’s text.`, "success"), () => setNotice(t`The note’s text could not be copied. Select it in the editor instead.`))}><Trans>Copy text</Trans></button>
           </section>}
           {focused && <AttachmentTransfer controller={attachments} />}
@@ -2644,10 +2643,10 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
             onUploadAttachment={focused && !isNew && canStartUpload && !attachments.disabled ? attachments : undefined}
             insertion={focused && !isNew && attachments.insertion?.editorKey === shown.key ? attachments.insertion : undefined} onTitleVisibilityChange={focused ? setNoteTitleVisible : noop}
             onTitleChange={(title) => editPane({ title })} onBodyChange={(body) => {
-              // CodeMirror has applied the input and the session keeps it synchronously.
-              // Let the surrounding React workspace yield to painting a long note.
-              if (!isNew && session && body.length >= LARGE_NOTE_LENGTH) startTransition(() => editPane({ body }));
-              else editPane({ body });
+              if (isNew || !session || body.length < LARGE_NOTE_LENGTH) return editPane({ body });
+              let accepted: false | void;
+              startTransition(() => { accepted = editPane({ body }); });
+              return accepted!;
             }}
             valueIsCurrent={!isNew && session ? (body, token) => session.draft.body === body && session.replaced === token : undefined}
             onOpenLink={(path, options) => {
