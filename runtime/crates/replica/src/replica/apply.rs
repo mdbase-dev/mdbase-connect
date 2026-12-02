@@ -2125,7 +2125,7 @@ impl<S: Store> Replica<S> {
             {
                 self.stage_editor_writes(&mut tx, &legacy_effects, payload.mutation.id)?;
             }
-            let editor_writes = tx.editor_writes_put.clone();
+            let editor_writes = self.editor_changes(&mut tx);
             let pruned = tx.prune.is_some();
             self.commit_retained(head, tx, Verdict::Applied)?;
             self.remember_editor_writes(editor_writes);

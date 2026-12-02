@@ -242,6 +242,7 @@ struct Mock {
     pushes: Vec<(SessionId, Push)>,
     receipts: Vec<Receipt>,
     submit_receipts: Option<Vec<Receipt>>,
+    fence_callback: Option<(SessionId, CallbackId)>,
     fence_results: Vec<(CallbackId, FenceResult)>,
     closed: Vec<SessionId>,
     next_session: u64,
@@ -633,6 +634,7 @@ impl ClientApi for Mock {
     fn fence_report(&mut self, s: SessionId, editors: Vec<FenceEditor>) -> ApiResult<()> {
         // Ask the client to apply an edit to the first open file.
         if let Some(e) = editors.first() {
+            self.fence_callback = Some((s, CallbackId(77)));
             self.pushes.push((
                 s,
                 Push::FenceApply {
@@ -648,7 +650,11 @@ impl ClientApi for Mock {
         }
         Ok(())
     }
-    fn fence_result(&mut self, _: SessionId, id: CallbackId, r: FenceResult) -> ApiResult<()> {
+    fn fence_result(&mut self, s: SessionId, id: CallbackId, r: FenceResult) -> ApiResult<()> {
+        if self.fence_callback != Some((s, id)) {
+            return Err(ErrorCode::InvalidRequest.err("unknown callback"));
+        }
+        self.fence_callback = None;
         self.fence_results.push((id, r));
         Ok(())
     }

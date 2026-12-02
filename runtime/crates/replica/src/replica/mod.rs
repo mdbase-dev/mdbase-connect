@@ -163,7 +163,7 @@ use crate::layer::Layer;
 use crate::log::{CallId, EndpointId, LogCall, LogRequest};
 use crate::plan::{Planner, StoreView, TouchIndex};
 use crate::seal::Sealer;
-use crate::store::{Head, Page, PendingRow, Store, StoreError, meta_keys};
+use crate::store::{Head, Page, PendingRow, Store, StoreError, Tx, meta_keys};
 
 pub use admission::{
     HostedAdmission, HostedAdmissionDenial, HostedBootstrapAdmission, HostedKeyOperationDenial,
@@ -1352,6 +1352,16 @@ impl<S: Store> Replica<S> {
         &mut self,
         changed: &BTreeSet<String>,
     ) -> Result<BTreeSet<B16>, StoreError> {
+        self.rebuild_local_view_with_tx(changed, Tx::default())
+    }
+
+    /// Removing a rejected pending layer can require a new file obligation.
+    /// Commit it with the rejection so reopening sees the same physical base.
+    fn rebuild_local_view_with_tx(
+        &mut self,
+        changed: &BTreeSet<String>,
+        mut tx: Tx,
+    ) -> Result<BTreeSet<B16>, StoreError> {
         let mut changed = changed.clone();
         let mut layer = Layer::default();
         let mut touch = TouchIndex::default();
@@ -1361,7 +1371,7 @@ impl<S: Store> Replica<S> {
         let mut conflicted = Vec::new();
         let mut last = None;
         let mut max_order = 0;
-        let mut rows_seen = 0u64;
+        let removed: BTreeSet<_> = tx.pending_del.iter().copied().collect();
         let catalog = self.catalog.clone();
         loop {
             let rows = self.store.pending(last, 256)?;
@@ -1370,7 +1380,9 @@ impl<S: Store> Replica<S> {
             };
             last = Some(l.order);
             for row in rows {
-                rows_seen += 1;
+                if removed.contains(&row.mutation.id) {
+                    continue;
+                }
                 max_order = max_order.max(row.order);
                 if self.local_only() && local_web::pending_owner(&row).is_some() {
                     continue;
@@ -1480,17 +1492,16 @@ impl<S: Store> Replica<S> {
                 keys_by_order.insert(row.order, keys);
             }
         }
-        let _ = rows_seen;
-        let mut tx = crate::store::Tx {
-            pending_put: updates,
-            ..crate::store::Tx::default()
-        };
+        tx.pending_put = updates;
         for (m, conflicts) in conflicted {
             self.prepare_conflict_holds(&m, &conflicts, &mut tx, &convert::inline_only)?;
         }
         let holds_changed = !tx.holds_put.is_empty();
-        if !tx.pending_put.is_empty() || holds_changed {
+        if !removed.is_empty() || !tx.pending_put.is_empty() || holds_changed {
+            self.stage_rebuilt_editor_writes(&mut tx, &layer)?;
+            let changes = self.editor_changes(&mut tx);
             self.store.commit(tx)?;
+            self.remember_editor_writes(changes);
         }
         if holds_changed {
             self.status_dirty = true;

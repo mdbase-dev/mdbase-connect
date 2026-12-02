@@ -51,6 +51,12 @@ pub(crate) struct DigestIndex {
 }
 
 impl DigestIndex {
+    pub(super) fn record_files(&self) -> impl Iterator<Item = (&str, Hash)> {
+        self.records
+            .values()
+            .map(|(path, revision)| (path.as_str(), *revision))
+    }
+
     /// Index a store's records, a page at a time, so their documents are never
     /// all in memory. `false` as soon as their text passes `limit`.
     fn store_records(&mut self, s: &dyn Store, limit: u64) -> Result<bool, StoreError> {

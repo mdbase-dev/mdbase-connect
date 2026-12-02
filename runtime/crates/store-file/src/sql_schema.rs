@@ -64,7 +64,7 @@ pub(super) fn migrate(index: &mut impl IndexStorage) -> StoreResult<()> {
                     .map(|s| st(s, vec![])),
             ),
             3 => stmts.push(st(
-                "CREATE TABLE IF NOT EXISTS st_editor_write(id BLOB PRIMARY KEY, path TEXT NOT NULL, base TEXT NOT NULL, steps BLOB NOT NULL, expired BLOB NOT NULL) WITHOUT ROWID",
+                "CREATE TABLE IF NOT EXISTS st_editor_write(kind INTEGER NOT NULL, key BLOB NOT NULL, row BLOB NOT NULL, PRIMARY KEY(kind,key)) WITHOUT ROWID",
                 vec![],
             )),
             _ => unreachable!("missing SQL store migration"),

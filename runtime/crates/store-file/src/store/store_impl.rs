@@ -260,13 +260,20 @@ impl<P: FilePlatform + 'static, M: Store, D: DiskDb> Store for FileStore<P, M, D
         let timers = self.timers.clone();
         run_ready(&timers, self.editor_observation_task(path)).ok_or_else(suspended)?
     }
-    fn editor_file_absent(&self, path: &str) -> StoreResult<bool> {
-        let path = Self::rel(path)?;
-        match run_ready(&self.timers, self.p.stat(&path)).ok_or_else(suspended)? {
-            Ok(_) => Ok(false),
-            Err(e) if e.is_not_found() => Ok(true),
+    fn editor_file_text(&self, path: &str) -> StoreResult<Option<String>> {
+        let rel = Self::rel(path)?;
+        match run_ready(&self.timers, self.p.read(&rel)).ok_or_else(suspended)? {
+            Ok(r) => String::from_utf8(r.bytes)
+                .map(Some)
+                .map_err(|_| StoreError::Io("file is no longer a text record".into())),
+            Err(e) if e.is_not_found() => Ok(None),
             Err(e) => Err(fs_err(e)),
         }
+    }
+    fn editor_outcomes(
+        &self,
+    ) -> StoreResult<Vec<(mdbn_wire::common::Uuid, mdbn_replica::store::EditorOutcome)>> {
+        self.inner.editor_outcomes()
     }
     fn editor_writes(&self) -> StoreResult<Vec<mdbn_replica::store::EditorWrite>> {
         self.inner.editor_writes()
@@ -343,16 +350,15 @@ impl<P: FilePlatform + 'static, M: Store, D: DiskDb> Store for FileStore<P, M, D
     fn has_files(&self) -> bool {
         true
     }
+    /// Whether a file publication completes before the next client request.
+    fn publishes_immediately(&self) -> bool {
+        !self.cfg.queued_publication
+    }
 
     fn files_read_only(&self) -> bool {
         self.strategy() == ReplaceStrategy::ReadOnly
     }
 
-    /// Snapshot-install staging lives in the inner store: staged rows are
-    /// never published to, or observed on, the disk.
-    fn staged_record_at(&self, path_key: &str) -> StoreResult<Option<RecordRow>> {
-        self.inner.staged_record_at(path_key)
-    }
     fn stages(&self) -> bool {
         self.inner.stages()
     }

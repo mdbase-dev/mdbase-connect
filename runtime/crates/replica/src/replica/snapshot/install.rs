@@ -819,7 +819,6 @@ impl<S: Store> Replica<S> {
         let digest = self.install_rows.index.digest();
         let catalog = self.install_rows.catalog();
         let record_stamp = crate::plan::record_meta_stamp(&catalog);
-        self.install_rows.clear();
         if digest != manifest.state_digest {
             return self.install_fail("state digest mismatch");
         }
@@ -884,14 +883,17 @@ impl<S: Store> Replica<S> {
         staged
             .meta
             .push((LAST_MANIFEST.into(), manifest.to_bytes().ok()));
-        if let Err(e) = self.stage_snapshot_editor_writes(&mut staged) {
+        if let Err(e) =
+            self.stage_snapshot_editor_writes(&mut staged, self.install_rows.index.record_files())
+        {
             self.policy = policy_before;
             return self.install_abort(
                 IncidentKind::Integrity,
                 &format!("staged editor document: {e}"),
             );
         }
-        let editor_writes = staged.editor_writes_put.clone();
+        self.install_rows.clear();
+        let editor_writes = crate::replica::editor_fence::EditorChanges::from_tx(&staged);
         if let Err(e) = self.store.commit(staged) {
             self.policy = policy_before;
             if !matches!(e, StoreError::CommitAborted(_)) {

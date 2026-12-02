@@ -601,10 +601,7 @@ impl<S: Store> Replica<S> {
                 .retain(|(session, p)| *session != id || matches!(p, Push::Closed(_)));
             self.pushes.push((id, Push::Closed(problem)));
             self.client_files_close(id);
-            self.sessions.remove(&id);
-            if let Err(error) = self.editor_claims_changed() {
-                self.terminal_store_fault(&format!("editor session release: {error}"));
-            }
+            self.editor_session_ended(id);
             self.bases_discovery.remove(id);
             self.query_cursors.close(id);
             self.submitted_by.retain(|_, s| *s != id);
@@ -965,6 +962,7 @@ impl<S: Store> ClientApi for Replica<S> {
             && !self.local_only()
             && !self.is_hosted()
             && self.store.has_files()
+            && self.store.publishes_immediately()
             && params
                 .features
                 .as_ref()
@@ -1054,10 +1052,7 @@ impl<S: Store> ClientApi for Replica<S> {
         self.local_web_close(session);
         self.hosted_drop_session(session);
         self.client_files_close(session);
-        self.sessions.remove(&session);
-        if let Err(error) = self.editor_claims_changed() {
-            self.terminal_store_fault(&format!("editor session release: {error}"));
-        }
+        self.editor_session_ended(session);
         self.declared_setup_rpc_prune();
         self.bases_discovery.remove(session);
         self.query_cursors.close(session);
@@ -1643,11 +1638,29 @@ impl<S: Store> ClientApi for Replica<S> {
             }
             paths.insert(key, editor.path);
         }
-        self.sessions
+        let claims = self
+            .sessions
             .get_mut(&session)
-            .expect("live session")
-            .editors = Some(paths);
-        self.editor_claims_changed().map_err(store_err)
+            .and_then(|s| s.editors.as_mut())
+            .expect("negotiated editor session");
+        let ended: Vec<_> = claims
+            .keys()
+            .filter(|k| !paths.contains_key(*k))
+            .cloned()
+            .collect();
+        let started: Vec<_> = paths
+            .iter()
+            .filter(|(k, _)| !claims.contains_key(*k))
+            .map(|(_, p)| p.clone())
+            .collect();
+        *claims = paths;
+        for key in ended {
+            self.editor_claim_ended(&key);
+        }
+        for path in started {
+            self.editor_claim_started(&path).map_err(store_err)?;
+        }
+        Ok(())
     }
 
     fn fence_result(

@@ -775,69 +775,86 @@ pub struct Prune {
     pub time_floor: TimeMs,
 }
 
-/// One record's outstanding editor publications, in capture order.
+/// A path whose last verified file state and wanted document differ. Removed
+/// only after a read or verified publication shows the wanted state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditorWrite {
-    /// Record identity.
-    pub id: Uuid,
-    /// Exact collection path.
+    /// Exact collection path; its canonical path key identifies this row.
     pub path: String,
-    /// Last disk document before these writes, for ordinary external-edit reconciliation.
-    pub base: String,
-    /// Targets not yet proved by a read of the file.
+    /// Verified file contents. Absence is distinct from an empty document.
+    pub disk: Option<String>,
+    /// Ordered targets with a live mutation wait.
     pub steps: Vec<EditorTarget>,
-    /// A conditional deletion following these text targets. Verified absence shows the entire prefix.
-    pub deletion: Option<EditorDelete>,
-    /// Terminal unpublished receipts and their deadlines, kept through receipt retention.
-    pub expired: Vec<(Uuid, TimeMs)>,
 }
 
-/// The terminal absence target for a record removed with an editor claim.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct EditorDelete {
-    /// Mutation that removed the record.
-    pub mutation: Uuid,
-    /// Deadline for observing the removal.
-    pub deadline: TimeMs,
-    /// The last known revision, against which ordinary conditional removal runs.
-    pub expected: Option<Hash>,
-}
-
-/// One target in a record's ordered editor publication.
+/// Source-piece proof for one target. Absence supersedes every earlier target.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditorTarget {
-    /// Original mutation identity, also identifying a redelivered confirmation.
+    /// Receipt whose deadline and other outstanding keys are tracked together.
     pub mutation: Uuid,
-    /// Local view before the mutation.
-    pub before: String,
-    /// Replica's local view after the mutation.
-    pub target: String,
-    /// Document requested of the editor, including merged typing.
-    pub expected: String,
-    /// Five-minute local publication deadline.
-    pub deadline: TimeMs,
+    /// Whether the mutation changed the prefix and body respectively.
+    pub changed: [bool; 2],
+    /// Logical target used as the base for edits beyond a proved prefix.
+    pub target: Option<String>,
+    /// Text requested from the editor, including merged typing.
+    pub expected: Option<String>,
+}
+
+/// One outcome per mutation that touched an outstanding path. Pruning the
+/// mutation's receipt removes this row independently of the path obligation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EditorOutcome {
+    /// Every path (including ordinary siblings) must publish before this deadline.
+    Pending {
+        /// Original publication deadline on the host clock.
+        deadline: TimeMs,
+        /// Canonical paths still to be proved for this mutation.
+        paths: Vec<String>,
+    },
+    /// All keys reached the file.
+    Published,
+    /// At least one key failed or the deadline elapsed.
+    NotPublished,
 }
 
 impl EditorWrite {
+    fn pieces<'a>(&self, text: &'a str) -> (&'a str, &'a str) {
+        let body = mdbn_core::doc::Document::parse_at(&self.path, text)
+            .body()
+            .len();
+        text.split_at(text.len() - body)
+    }
+
+    /// Which exact source pieces this write changed.
+    pub fn changed(&self, before: Option<&str>, after: Option<&str>) -> [bool; 2] {
+        match (before, after) {
+            (Some(a), Some(b)) => {
+                let a = self.pieces(a);
+                let b = self.pieces(b);
+                [a.0 != b.0, a.1 != b.1]
+            }
+            _ => [true, true],
+        }
+    }
+
     /// Largest ordered prefix whose cumulative changes are visible in the file (§14).
-    pub fn published_prefix(&self, observed: &str) -> usize {
-        let pieces = |source: &str| {
-            let document = mdbn_core::doc::Document::parse_at(&self.path, source);
-            source.len() - document.body().len()
-        };
-        let file = observed.split_at(pieces(observed));
-        let mut prefix_changed = false;
-        let mut body_changed = false;
+    pub fn published_prefix(&self, observed: Option<&str>) -> usize {
+        let file = observed.map(|s| self.pieces(s));
+        let mut changed = [false; 2];
         let mut through = 0;
-        for (index, step) in self.steps.iter().enumerate() {
-            let before = step.before.split_at(pieces(&step.before));
-            let target = step.target.split_at(pieces(&step.target));
-            let expected = step.expected.split_at(pieces(&step.expected));
-            prefix_changed |= before.0 != target.0;
-            body_changed |= before.1 != target.1;
-            if (!prefix_changed || file.0 == expected.0) && (!body_changed || file.1 == expected.1)
-            {
-                through = index + 1;
+        for (i, step) in self.steps.iter().enumerate() {
+            changed[0] |= step.changed[0];
+            changed[1] |= step.changed[1];
+            let shown = match (file, step.expected.as_deref()) {
+                (None, None) => true,
+                (Some(file), Some(target)) => {
+                    let target = self.pieces(target);
+                    (!changed[0] || file.0 == target.0) && (!changed[1] || file.1 == target.1)
+                }
+                _ => false,
+            };
+            if shown {
+                through = i + 1
             }
         }
         through
@@ -897,10 +914,14 @@ pub struct Tx {
     pub local_receipts_put: Vec<LocalReceipt>,
     /// Drop local receipts resolved before this time.
     pub local_receipts_prune: Option<TimeMs>,
-    /// Outstanding writes to editors, keyed by record.
+    /// Outstanding editor obligations, keyed by the canonical path.
     pub editor_writes_put: Vec<EditorWrite>,
     /// Settled editor publications.
-    pub editor_writes_del: Vec<Uuid>,
+    pub editor_writes_del: Vec<String>,
+    /// Mutation publication changes committed with the evidence deciding them.
+    pub editor_outcomes_put: Vec<(Uuid, EditorOutcome)>,
+    /// Mutation outcomes whose receipts have been pruned.
+    pub editor_outcomes_del: Vec<Uuid>,
     /// Holds to put (by ID).
     pub holds_put: Vec<Hold>,
     /// Holds to release.
@@ -1285,14 +1306,16 @@ pub trait Store {
     fn observe_editor_file(&mut self, path: &str) -> StoreResult<Vec<Observation>> {
         self.observe(Some(&[path.to_owned()]))
     }
-    /// Verify absence on the filesystem, independently of the last disk revision.
-    fn editor_file_absent(&self, _path: &str) -> StoreResult<bool> {
-        Err(StoreError::Io(
-            "editor file verification unavailable".into(),
-        ))
+    /// Read the current record file (or verify absence) independently of the disk index.
+    fn editor_file_text(&self, _path: &str) -> StoreResult<Option<String>> {
+        Err(StoreError::Io("editor file read unavailable".into()))
     }
     /// Outstanding file-backed editor publications, in record order.
     fn editor_writes(&self) -> StoreResult<Vec<EditorWrite>> {
+        Ok(Vec::new())
+    }
+    /// Publication outcomes retained with the corresponding receipts.
+    fn editor_outcomes(&self) -> StoreResult<Vec<(Uuid, EditorOutcome)>> {
         Ok(Vec::new())
     }
     /// A hold by ID.
@@ -1420,15 +1443,15 @@ pub trait Store {
     fn has_files(&self) -> bool {
         false
     }
+    /// Whether a file publication completes before the next client request.
+    fn publishes_immediately(&self) -> bool {
+        false
+    }
+
     /// Whether this file-backed store's volume is read-only: it observes the
     /// folder but cannot safely publish writes to files (`ReplaceStrategy::ReadOnly`).
     fn files_read_only(&self) -> bool {
         false
-    }
-    /// Staged snapshot record at a path, read before swapping the snapshot into
-    /// a file-backed replica with an editor holding that path.
-    fn staged_record_at(&self, _path_key: &str) -> StoreResult<Option<RecordRow>> {
-        Err(StoreError::Io("staged record access unsupported".into()))
     }
 
     /// Whether the store implements [`Tx::stage`]. Without it a snapshot install

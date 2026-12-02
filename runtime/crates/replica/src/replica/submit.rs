@@ -599,7 +599,7 @@ impl<S: Store> Replica<S> {
         };
         self.stage_editor_writes(&mut tx, &effects_for_disk, id)
             .map_err(store_err)?;
-        let editor_writes = tx.editor_writes_put.clone();
+        let editor_writes = self.editor_changes(&mut tx);
         self.store.commit(tx).map_err(store_err)?;
         self.remember_editor_writes(editor_writes);
         if let Some(owner) = local_owner {

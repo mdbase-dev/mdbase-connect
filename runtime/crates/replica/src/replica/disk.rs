@@ -58,6 +58,9 @@ pub(crate) struct Shown {
     pub(crate) rev: Hash,
 }
 
+/// The key, ordinary waits, and any tracked path revisions issued in this batch.
+type IssuedFile = (DiskKey, Vec<B16>, Vec<(String, Option<Hash>)>);
+
 /// A publishable key.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum DiskKey {
@@ -71,17 +74,25 @@ fn rev(s: &str) -> Hash {
 
 impl<S: Store> Replica<S> {
     pub(super) fn local_view_doc(&self, key: &DiskKey) -> Option<(String, String)> {
+        self.read_view_doc(key).ok().flatten()
+    }
+
+    pub(super) fn read_view_doc(
+        &self,
+        key: &DiskKey,
+    ) -> Result<Option<(String, String)>, StoreError> {
         let view = StoreView::new(&self.store, self.catalog.clone());
         let lv = LayerView {
             base: &view,
             layer: &self.layer,
         };
-        match key {
+        let result = match key {
             DiskKey::Record(id) => lv
                 .record(&convert::uuid(id))
                 .map(|r| (r.path, r.source.to_string())),
             DiskKey::Resource(p) => lv.resource(p).map(|d| (p.clone(), d.to_string())),
-        }
+        };
+        view.error().map_or(Ok(result), Err)
     }
 
     /// Remember what the local view shows for `key` now, before it changes.
@@ -137,32 +148,26 @@ impl<S: Store> Replica<S> {
         let mut moves = Vec::new();
         let mut writes = Vec::new();
         // Keys whose file already shows the view (or that are held): resolved now.
-        let mut settled: Vec<(DiskKey, PublishState)> = Vec::new();
-        for (key, was) in before {
+        let mut settled = Vec::new();
+        for (key, mut was) in before {
             let id = match &key {
                 DiskKey::Record(id) => Some(*id),
                 DiskKey::Resource(_) => None,
             };
-            let now = self.local_view_doc(&key);
+            let now = self.read_view_doc(&key)?;
             let path = now
                 .as_ref()
                 .map(|(p, _)| p.as_str())
                 .or_else(|| was.as_ref().map(|w| w.path.as_str()));
-            if id.is_some_and(|i| {
-                held_ids.contains(&i)
-                    && self
-                        .editor_publications
-                        .writes
-                        .get(&i)
-                        .is_some_and(|r| !r.steps.is_empty())
-            }) {
-                // An editor publication stays pending while its ordinary external-edit hold is open.
+            if path.is_some_and(|p| self.editor_row(p).is_some())
+                && id.is_some_and(|i| held_ids.contains(&i))
+            {
                 continue;
             }
             if id.is_none()
                 && path.is_some_and(|p| held_paths.contains(&mdbn_core::paths::path_key(p)))
             {
-                settled.push((key, PublishState::NotPublished));
+                settled.push((key, path.map(str::to_owned), PublishState::NotPublished));
                 continue;
             }
             if let Some(i) = id
@@ -170,7 +175,7 @@ impl<S: Store> Replica<S> {
                     || path.is_some_and(|p| held_paths.contains(&mdbn_core::paths::path_key(p)))
                     || self.pending_file_materialization_fenced(i, path)?)
             {
-                settled.push((key, PublishState::NotPublished));
+                settled.push((key, path.map(str::to_owned), PublishState::NotPublished));
                 continue;
             }
             // A refused change: the file keeps the user's bytes (`refused.rs`).
@@ -178,26 +183,38 @@ impl<S: Store> Replica<S> {
                 .refused
                 .fenced(id, &[path, was.as_ref().map(|w| w.path.as_str())])
             {
-                settled.push((key, PublishState::NotPublished));
+                settled.push((key, path.map(str::to_owned), PublishState::NotPublished));
                 continue;
             }
-            if let Some(id) = id
-                && now.is_none()
-                && let Some(row) = self.editor_publications.writes.get(&id)
-                && let Some(delete) = row.deletion
-            {
-                deletes.push(Publish::Delete {
-                    id: Some(id),
-                    path: row.path.clone(),
-                    expect: delete.expected.map_or(Expect::Absent, Expect::Revision),
-                });
-                continue;
-            }
-            if let Some(id) = id
-                && now.is_some()
-                && self.editor_materializing(id, path)?
-            {
-                continue;
+            let settled_path = path.map(str::to_owned);
+            if id.is_some() {
+                if let Some(old) = was.as_ref().map(|s| s.path.clone())
+                    && now.as_ref().is_none_or(|(p, _)| p != &old)
+                {
+                    // A snapshot can replace the record identity at an occupied path
+                    // without requiring any unlink of that file.
+                    if now.is_none() && self.relevant(&old) && self.read_holder_at(&old)?.is_some()
+                    {
+                        continue;
+                    }
+                    if self.editor_row(&old).is_some() {
+                        was = self.editor_shown(&old);
+                    }
+                    self.end_editor_claim(&old);
+                }
+                if let Some((path, doc)) = &now
+                    && was.as_ref().is_none_or(|w| w.path == *path)
+                {
+                    if self.guard_editor_text(path, doc)? {
+                        if self.editor_row(path).is_none() {
+                            settled.push((key, Some(path.clone()), PublishState::Published));
+                        }
+                        continue;
+                    }
+                    if self.editor_row(path).is_some() {
+                        was = self.editor_shown(path);
+                    }
+                }
             }
             let publish = match (was, now) {
                 (None, None) => None,
@@ -237,13 +254,18 @@ impl<S: Store> Replica<S> {
                 }
             };
             match publish {
-                None => settled.push((key, PublishState::Published)),
+                None => settled.push((key, settled_path, PublishState::Published)),
                 Some(p @ Publish::Delete { .. }) => deletes.push(p),
                 Some(p @ Publish::Move { .. }) => moves.push(p),
                 Some(p) => writes.push(p),
             }
         }
-        for (k, st) in settled {
+        for (k, path, st) in settled {
+            if let Some(path) = path
+                && self.editor_row(&path).is_none()
+            {
+                self.finish_editor_file(&path, None, st == PublishState::Published)?;
+            }
             self.published_key(&k, st);
         }
         let mut publish = deletes;
@@ -275,21 +297,16 @@ impl<S: Store> Replica<S> {
         }
         // The mutations waiting on these keys are satisfied by this batch (a later
         // mutation on the same key waits for a later one).
-        let issued: Vec<(DiskKey, Vec<B16>)> = publish
+        self.issue_file_publications(publish)
+    }
+
+    fn issue_file_publications(&mut self, publish: Vec<Publish>) -> Result<(), StoreError> {
+        let issued: Vec<_> = publish
             .iter()
             .map(|p| {
                 let k = publish_key(p);
-                // A real read can still prove an earlier editor target while the conditional delete is in flight.
-                let delete = match p {
-                    Publish::Delete { id: Some(id), .. } => self
-                        .editor_publications
-                        .writes
-                        .get(id)
-                        .and_then(|r| r.deletion),
-                    _ => None,
-                };
-                let w = delete.map_or_else(|| self.publish_waits.issue(&k), |d| vec![d.mutation]);
-                (k, w)
+                let waits = self.publish_waits.issue(&k);
+                (k, waits, self.editor_file_targets(p))
             })
             .collect();
         let report = self.store.commit(Tx {
@@ -322,10 +339,10 @@ impl<S: Store> Replica<S> {
         self.flush_status();
     }
 
-    fn on_batch_done(&mut self, issued: Vec<(DiskKey, Vec<B16>)>, drifts: Vec<Drift>) {
+    fn on_batch_done(&mut self, issued: Vec<IssuedFile>, drifts: Vec<Drift>) {
         let mut outcome: BTreeMap<DiskKey, Option<PublishState>> = issued
             .iter()
-            .map(|(k, _)| (k.clone(), Some(PublishState::Published)))
+            .map(|(k, _, _)| (k.clone(), Some(PublishState::Published)))
             .collect();
         for d in drifts {
             let k = publish_key(&d.publish);
@@ -338,22 +355,13 @@ impl<S: Store> Replica<S> {
             outcome.insert(k, st);
             self.on_drift(d);
         }
-        for (k, ms) in issued {
+        for (k, ms, publication) in issued {
             let state = outcome.get(&k).copied().flatten();
-            if let DiskKey::Record(id) = &k
-                && let Some(delete) = self
-                    .editor_publications
-                    .writes
-                    .get(id)
-                    .and_then(|r| r.deletion)
-                && ms.as_slice() == [delete.mutation]
+            if let Some(st) = state
+                && let Err(e) = self.finish_editor_publication(&publication, st)
             {
-                if let Some(st) = state
-                    && let Err(e) = self.verify_editor_deletion(*id, st)
-                {
-                    self.terminal_store_fault(&format!("editor removal verification: {e:?}"));
-                }
-                continue;
+                self.terminal_store_fault(&format!("file publication verification: {e}"));
+                return;
             }
             match state {
                 Some(st) => {
@@ -377,7 +385,7 @@ impl<S: Store> Replica<S> {
 
     /// Track a captured mutation until its effects are in the files.
     pub(crate) fn wait_published(&mut self, mutation: B16, effects: &[mdbn_wire::entry::Effect]) {
-        if !self.store.has_files() {
+        if !self.store.has_files() || self.editor_receipt_state(&mutation).is_some() {
             return;
         }
         let keys = effect_disk_keys(effects);
@@ -419,11 +427,10 @@ impl<S: Store> Replica<S> {
             r.published = None;
             return;
         }
-        r.published = Some(if self.editor_unpublished(&r.mutation) {
-            PublishState::NotPublished
-        } else {
-            self.publish_waits.state(&r.mutation)
-        });
+        r.published = Some(
+            self.editor_receipt_state(&r.mutation)
+                .unwrap_or_else(|| self.publish_waits.state(&r.mutation)),
+        );
     }
 
     pub(super) fn mark_local_web_unpublished(&mut self, mutation: B16) {
@@ -538,6 +545,7 @@ impl<S: Store> Replica<S> {
             // A record whose file already holds what the view shows needs no
             // publish, unless something was captured for it before this call.
             if shows.is_some() && on_disk == shows.as_ref() && !self.before.contains_key(key) {
+                self.finish_editor_file(path, None, true)?;
                 continue;
             }
             let shown = on_disk.map(|r| Shown {
@@ -551,11 +559,6 @@ impl<S: Store> Replica<S> {
         let mut stray = Vec::new();
         for (path, rev) in &known {
             if wanted.contains_key(path)
-                || self
-                    .editor_publications
-                    .writes
-                    .values()
-                    .any(|row| row.path == *path && row.deletion.is_some())
                 || held.contains(path)
                 || self.refused.fenced(None, &[Some(path)])
             {
@@ -582,13 +585,7 @@ impl<S: Store> Replica<S> {
         // Fix stray copies first (a move's source), then publish the view; the
         // per-key comparison skips everything already right.
         if !stray.is_empty() {
-            let report = self.store.commit(Tx {
-                publish: stray,
-                ..Tx::default()
-            })?;
-            for d in report.drifts {
-                self.on_drift(d);
-            }
+            self.issue_file_publications(stray)?;
         }
         // `before` holds what is on disk; materialize compares with the view. A
         // record whose path changed but whose old path is still known needs the
@@ -596,10 +593,11 @@ impl<S: Store> Replica<S> {
         let keys: Vec<DiskKey> = self.before.keys().cloned().collect();
         for k in keys {
             if let Some(Some(s)) = self.before.get(&k).cloned()
-                && let Some((path, doc)) = self.local_view_doc(&k)
+                && let Some((path, doc)) = self.read_view_doc(&k)?
                 && path == s.path
                 && rev(&doc) == s.rev
             {
+                self.finish_editor_file(&path, None, true)?;
                 self.before.remove(&k);
             }
         }
@@ -952,15 +950,20 @@ impl<S: Store> Replica<S> {
     }
 
     fn holder_at(&self, path: &str) -> Option<B16> {
+        self.read_holder_at(path).ok().flatten()
+    }
+
+    pub(super) fn read_holder_at(&self, path: &str) -> Result<Option<B16>, StoreError> {
         let view = StoreView::new(&self.store, self.catalog.clone());
         let lv = LayerView {
             base: &view,
             layer: &self.layer,
         };
-        match lv.at_path_key(&mdbn_core::paths::path_key(path)) {
+        let holder = match lv.at_path_key(&mdbn_core::paths::path_key(path)) {
             Some(PathHolder::Record(id)) => Some(convert::wuuid(&id)),
             _ => None,
-        }
+        };
+        view.error().map_or(Ok(holder), Err)
     }
 
     /// The hinted ID for a new record at `path`, consumed.
@@ -1255,7 +1258,7 @@ impl<S: Store> Replica<S> {
             .or_else(|| self.holder_at(&o.path))
             .or_else(|| fence.as_ref().and_then(|f| f.id));
         let fence = refused(id).or(fence);
-        self.prove_text_before_editor_delete(&o)?;
+
         // A held record collects saves.
         if let Some(i) = id
             && let Some(mut h) = self.store.hold(&i)?
@@ -1270,32 +1273,33 @@ impl<S: Store> Replica<S> {
             self.push_holds();
             return Ok(());
         }
-        if let Some(id) = id
-            && self.ingest_editor_save(id, &o)?
+        // What did this replica show at the path before the edit?
+        let shown = id.and_then(|i| self.local_view_doc(&DiskKey::Record(i)));
+        if let (Some(f), Some(i)) = (&fence, id)
+            && self.hold_moved_refused(i, f, &o.path, text.as_deref(), o.token)?
         {
             return Ok(());
         }
-        // What did this replica show at the path before the edit?
-        let shown = id.and_then(|i| self.local_view_doc(&DiskKey::Record(i)));
-        // The file already holds exactly the local view (an install over bytes
-        // already in the folder: adopt, join): nothing to capture or hold,
-        // whatever the store last knew was there (`snapshot.md` §9).
-        if o.moved_from.is_none()
+        if self.editor_row(&o.path).is_none()
+            && o.moved_from.is_none()
             && let (Some((p, d)), Some(t)) = (&shown, &text)
             && *p == o.path
             && d == t
         {
             return self.ack_releasing(o.token, id, &o.path);
         }
-        if let (Some(f), Some(i)) = (&fence, id)
-            && self.hold_moved_refused(i, f, &o.path, text.as_deref(), o.token)?
-        {
-            return Ok(());
-        }
+        let editor_base = id
+            .and_then(|_| self.editor_row(&o.path))
+            .and_then(|r| r.disk.as_ref())
+            .filter(|d| Some(rev(d)) == o.base);
         let base = match (&shown, o.base) {
             // The new edit continues the refused one: plan it from what that
             // was based on, so anything confirmed since conflicts.
             _ if fence.is_some() => fence.as_ref().and_then(|f| f.base.clone()),
+            _ if editor_base.is_some() => editor_base.map(|d| DocVersion {
+                path: o.path.clone(),
+                doc: Text::Inline(d.clone()),
+            }),
             (Some((p, d)), Some(b)) if rev(d) == b => Some(DocVersion {
                 path: p.clone(),
                 doc: Text::Inline(d.clone()),
@@ -1317,6 +1321,11 @@ impl<S: Store> Replica<S> {
             && let Some(t) = &text
         {
             return self.hold_unknown(id, &o, t, HoldReason::SuspectWrite);
+        }
+        if let Some(id) = id
+            && self.ingest_editor_save(id, &o)?
+        {
+            return Ok(());
         }
         // Nothing changed relative to the local view: just acknowledge.
         if let (Some((p, d)), Some(t)) = (&shown, &text)
@@ -1694,8 +1703,15 @@ impl<S: Store> Replica<S> {
             submitted: false,
         });
         self.stage_editor_writes(&mut tx, &effects, id)?;
-        let editor_writes = tx.editor_writes_put.clone();
+        let editor_writes = self.editor_changes(&mut tx);
         self.store.commit(tx)?;
+        // An observed unlink also ends the claim when the file was already
+        // absent, so no physical delete needs to run.
+        for e in &effects {
+            if let mdbn_wire::entry::Effect::RemoveRecord(r) = e {
+                self.end_editor_claim(&r.path);
+            }
+        }
         self.remember_editor_writes(editor_writes);
         self.refused_released(refused);
         {
@@ -2365,11 +2381,11 @@ pub(crate) struct PublishWaits {
     /// when it gives up.
     open: BTreeMap<B16, (usize, bool, i64)>,
     /// Deferred batches and the mutations each satisfies.
-    batches: BTreeMap<crate::store::PublishBatch, Vec<(DiskKey, Vec<B16>)>>,
+    batches: BTreeMap<crate::store::PublishBatch, Vec<IssuedFile>>,
     /// Recent mutations whose effects were not written.
     not_published: std::collections::VecDeque<B16>,
     /// Mutations whose state became final since the last push.
-    done: Vec<B16>,
+    pub(super) done: Vec<B16>,
 }
 
 impl PublishWaits {
@@ -2399,18 +2415,6 @@ impl PublishWaits {
         if !waiting.contains(&mutation) {
             waiting.push(mutation);
             self.open.entry(mutation).or_insert((0, false, deadline)).0 += 1;
-        }
-    }
-
-    pub(super) fn resolve_editor(&mut self, key: &DiskKey, mutation: B16, state: PublishState) {
-        if let Some(waiting) = self.waiting.get_mut(key)
-            && let Some(index) = waiting.iter().position(|m| *m == mutation)
-        {
-            waiting.remove(index);
-            if waiting.is_empty() {
-                self.waiting.remove(key);
-            }
-            self.resolve(mutation, state);
         }
     }
 
@@ -2456,12 +2460,15 @@ impl PublishWaits {
             !ms.is_empty()
         });
         for issued in self.batches.values_mut() {
-            for (_, ms) in issued.iter_mut() {
+            for (_, ms, _) in issued.iter_mut() {
                 ms.retain(|m| !gone.contains(m));
             }
         }
-        self.batches
-            .retain(|_, issued| issued.iter().any(|(_, ms)| !ms.is_empty()));
+        self.batches.retain(|_, issued| {
+            issued
+                .iter()
+                .any(|(_, ms, targets)| !ms.is_empty() || !targets.is_empty())
+        });
         for m in late {
             if let Some(e) = self.open.get_mut(&m) {
                 e.0 = 1;

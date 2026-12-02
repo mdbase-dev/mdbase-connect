@@ -1,951 +1,1053 @@
-//! Editor-owned paths and durable publications awaiting a real read of the file.
-
+//! File obligations are keyed by path. Receipt lifetimes and editor sessions
+//! are independent of how long the file takes to reach the local view.
 use super::disk::{DiskKey, PUBLISH_WAIT_MS, Shown};
 use super::{Replica, submit::store_err};
 use crate::api::{ApiResult, CallbackId, ErrorCode, FenceApply, FenceResult, Push, SessionId};
 use crate::store::{
-    EditorDelete, EditorTarget, EditorWrite, Observation, Observed, Store, StoreError, Tx,
+    EditorOutcome, EditorTarget, EditorWrite, Observation, Observed, Store, StoreError, Tx,
 };
-use mdbn_core::merge::{Merged, Version, merge_records};
-use mdbn_wire::client::PublishState;
-use mdbn_wire::common::{B16, Text};
-use mdbn_wire::entry::Effect;
-use mdbn_wire::hash::sha256;
-use mdbn_wire::intent::{DocVersion, Document, Op};
-use std::collections::BTreeMap;
+use mdbn_core::{
+    merge::{Merged, Version, merge_records},
+    paths::path_key,
+};
+use mdbn_wire::{
+    client::PublishState,
+    common::{B16, Text},
+    entry::Effect,
+    hash::sha256,
+    intent::{DocVersion, Document, Op},
+};
+use std::collections::{BTreeMap, BTreeSet};
 
 const RECLAIM_MS: i64 = 5_000;
-
 #[derive(Default)]
 pub(crate) struct EditorPublications {
-    pub(super) writes: BTreeMap<B16, EditorWrite>,
-    deliveries: BTreeMap<B16, Delivery>,
+    paths: BTreeMap<String, EditorWrite>,
+    outcomes: BTreeMap<B16, EditorOutcome>,
+    deliveries: BTreeMap<String, Delivery>,
     next: u64,
 }
-
 enum Delivery {
     Asked {
         session: SessionId,
-        callback: CallbackId,
+        id: CallbackId,
         deadline: i64,
-        mutation: B16,
+        mutation: Option<B16>,
         base: String,
+        target: String,
     },
-    Applied(B16),
-    WaitingForFile(B16),
+    Applied {
+        mutation: Option<B16>,
+        buffer: String,
+    },
+    Wait,
     Grace(i64),
-    Ordinary,
+    Released(String),
+}
+
+/// Mirror only changes which the store has committed.
+pub(super) struct EditorChanges {
+    paths: Vec<EditorWrite>,
+    removed: Vec<String>,
+    outcomes: Vec<(B16, EditorOutcome)>,
+    pruned: Vec<B16>,
+}
+impl EditorChanges {
+    pub(super) fn from_tx(tx: &Tx) -> Self {
+        Self {
+            paths: tx.editor_writes_put.clone(),
+            removed: tx.editor_writes_del.clone(),
+            outcomes: tx.editor_outcomes_put.clone(),
+            pruned: tx.editor_outcomes_del.clone(),
+        }
+    }
 }
 
 impl<S: Store> Replica<S> {
-    fn editor_for(&self, path: &str) -> Option<(SessionId, String)> {
-        let key = mdbn_core::paths::path_key(path);
+    fn owner(&self, path: &str) -> Option<SessionId> {
+        let key = path_key(path);
         self.sessions
             .iter()
-            .find_map(|(id, s)| Some((*id, s.editors.as_ref()?.get(&key)?.clone())))
+            .find_map(|(s, state)| state.editors.as_ref()?.contains_key(&key).then_some(*s))
+    }
+    pub(super) fn editor_row(&self, path: &str) -> Option<&EditorWrite> {
+        self.editor_publications.paths.get(&path_key(path))
+    }
+    fn wanted(&self, path: &str) -> Result<Option<(B16, String)>, StoreError> {
+        let Some(id) = self.read_holder_at(path)? else {
+            return Ok(None);
+        };
+        Ok(self
+            .read_view_doc(&DiskKey::Record(id))?
+            .map(|(_, text)| (id, text)))
+    }
+    fn known_disk(&self, path: &str) -> Result<Option<String>, StoreError> {
+        if let Some(row) = self.editor_row(path) {
+            return Ok(row.disk.clone());
+        }
+        let known = self.store.disk_revision(path)?;
+        if let Some((_, doc)) = self.wanted(path)?
+            && Some(sha256(doc.as_bytes())) == known
+        {
+            return Ok(Some(doc));
+        }
+        self.store.editor_file_text(path)
+    }
+    pub(super) fn relevant(&self, path: &str) -> bool {
+        self.owner(path).is_some() || self.editor_row(path).is_some()
+    }
+
+    pub(super) fn remember_editor_writes(&mut self, changes: EditorChanges) {
+        for key in changes.removed {
+            self.editor_publications.paths.remove(&key);
+        }
+        for row in changes.paths {
+            if row.steps.last().is_some_and(|s| s.target.is_none()) {
+                self.end_editor_claim(&row.path);
+            }
+            self.editor_publications
+                .paths
+                .insert(path_key(&row.path), row);
+        }
+        for m in changes.pruned {
+            self.editor_publications.outcomes.remove(&m);
+        }
+        for (m, o) in changes.outcomes {
+            let terminal = !matches!(o, EditorOutcome::Pending { .. });
+            if self.editor_publications.outcomes.insert(m, o).is_some() && terminal {
+                self.publish_waits.done.push(m);
+            }
+        }
+    }
+    /// Retire the source-piece proofs when a receipt ends, including when a
+    /// different key of the same mutation fails. Its files still need delivery.
+    pub(super) fn editor_changes(&self, tx: &mut Tx) -> EditorChanges {
+        let finished: BTreeSet<_> =
+            tx.editor_outcomes_del
+                .iter()
+                .copied()
+                .chain(tx.editor_outcomes_put.iter().filter_map(|(m, o)| {
+                    (!matches!(o, EditorOutcome::Pending { .. })).then_some(*m)
+                }))
+                .collect();
+        if !finished.is_empty() {
+            for (key, row) in &self.editor_publications.paths {
+                if row.steps.iter().any(|s| finished.contains(&s.mutation))
+                    && !tx.editor_writes_del.contains(key)
+                    && !tx
+                        .editor_writes_put
+                        .iter()
+                        .any(|r| path_key(&r.path) == *key)
+                {
+                    tx.editor_writes_put.push(row.clone());
+                }
+            }
+            for row in &mut tx.editor_writes_put {
+                row.steps.retain(|s| !finished.contains(&s.mutation));
+            }
+        }
+        EditorChanges::from_tx(tx)
+    }
+    fn commit_editor(&mut self, mut tx: Tx) -> Result<(), StoreError> {
+        let changes = self.editor_changes(&mut tx);
+        self.store.commit(tx)?;
+        self.remember_editor_writes(changes);
+        self.push_published();
+        Ok(())
+    }
+    pub(super) fn editor_receipt_state(&self, m: &B16) -> Option<PublishState> {
+        self.editor_publications.outcomes.get(m).map(|o| match o {
+            EditorOutcome::Pending { .. } => PublishState::Publishing,
+            EditorOutcome::Published => PublishState::Published,
+            EditorOutcome::NotPublished => PublishState::NotPublished,
+        })
+    }
+    fn complete_key(&self, tx: &mut Tx, m: B16, path: &str, shown: bool) {
+        let old = tx
+            .editor_outcomes_put
+            .iter()
+            .rev()
+            .find(|(k, _)| *k == m)
+            .map(|(_, o)| o)
+            .or_else(|| self.editor_publications.outcomes.get(&m));
+        let Some(EditorOutcome::Pending { deadline, paths }) = old else {
+            return;
+        };
+        let path = path_key(path);
+        if !paths.contains(&path) {
+            return;
+        }
+        let o = if !shown || self.now() >= *deadline {
+            EditorOutcome::NotPublished
+        } else if paths.len() == 1 {
+            EditorOutcome::Published
+        } else {
+            EditorOutcome::Pending {
+                deadline: *deadline,
+                paths: paths.iter().filter(|p| **p != path).cloned().collect(),
+            }
+        };
+        tx.editor_outcomes_put.retain(|(id, _)| *id != m);
+        tx.editor_outcomes_put.push((m, o));
+    }
+    pub(super) fn waiting_on_path(&self, path: &str) -> Vec<B16> {
+        let key = path_key(path);
+        self.editor_publications
+            .outcomes
+            .iter()
+            .filter_map(|(id, o)| {
+                matches!(o,EditorOutcome::Pending{paths,..} if paths.contains(&key)).then_some(*id)
+            })
+            .collect()
+    }
+    pub(super) fn prune_editor_receipts(&mut self) -> Result<(), StoreError> {
+        let mut tx = Tx::default();
+        for m in self.editor_publications.outcomes.keys() {
+            if !self.receipt_exists(m)? {
+                tx.editor_outcomes_del.push(*m)
+            }
+        }
+        if !tx.editor_outcomes_del.is_empty() {
+            self.commit_editor(tx)?;
+        }
+        Ok(())
+    }
+    fn stage_target(
+        &self,
+        tx: &mut Tx,
+        path: &str,
+        target: Option<&str>,
+        mutation: Option<B16>,
+    ) -> Result<bool, StoreError> {
+        if !self.relevant(path) {
+            return Ok(false);
+        }
+        let prior = self.editor_row(path);
+        let disk = self.known_disk(path)?;
+        if prior.is_none() && disk.as_deref() == target {
+            return Ok(false);
+        }
+        // There is no editor text to replace when the file is being created.
+        if disk.is_none() && prior.is_none() {
+            return Ok(false);
+        }
+        let mut row = prior.cloned().unwrap_or_else(|| EditorWrite {
+            path: path.into(),
+            disk,
+            steps: Vec::new(),
+        });
+        if let Some(m) = mutation
+            && !row.steps.iter().any(|s| s.mutation == m)
+        {
+            let before = self.wanted(path)?.map(|(_, t)| t);
+            let step = EditorTarget {
+                mutation: m,
+                changed: row.changed(before.as_deref(), target),
+                target: target.map(str::to_owned),
+                expected: target.map(str::to_owned),
+            };
+            row.steps.push(step);
+        }
+        tx.editor_writes_put.push(row);
+        Ok(true)
+    }
+    pub(super) fn stage_editor_writes(
+        &self,
+        tx: &mut Tx,
+        effects: &[Effect],
+        m: B16,
+    ) -> Result<(), StoreError> {
+        if self.editor_publications.paths.is_empty()
+            && !self
+                .sessions
+                .values()
+                .any(|s| s.editors.as_ref().is_some_and(|e| !e.is_empty()))
+        {
+            return Ok(());
+        }
+        if self.editor_publications.outcomes.contains_key(&m) {
+            return Ok(());
+        }
+        let mut targets = BTreeMap::new();
+        let mut paths = BTreeSet::new();
+        for effect in effects {
+            match effect {
+                Effect::PutRecord(r) => {
+                    if let Some((old, _)) = self.read_view_doc(&DiskKey::Record(r.id))?
+                        && old != r.path
+                    {
+                        paths.insert(path_key(&old));
+                        targets.insert(old, None);
+                    }
+                    paths.insert(path_key(&r.path));
+                    if let Text::Inline(text) = &r.doc {
+                        targets.insert(r.path.clone(), Some(text.as_str()));
+                    }
+                }
+                Effect::RemoveRecord(r) => {
+                    paths.insert(path_key(&r.path));
+                    targets.insert(r.path.clone(), None);
+                }
+                Effect::PutResource(r) => {
+                    paths.insert(path_key(&r.path));
+                }
+                Effect::RemoveResource(r) => {
+                    paths.insert(path_key(&r.path));
+                }
+                _ => {}
+            }
+        }
+        let mut tracked = false;
+        let mut removed = Vec::new();
+        for (path, target) in targets {
+            if !tx.ack_observations.is_empty() && target.is_some() {
+                continue;
+            }
+            if self.stage_target(tx, &path, target, Some(m))? {
+                tracked = true;
+                if target.is_none() && !tx.ack_observations.is_empty() {
+                    removed.push(path);
+                }
+            }
+        }
+        if tracked {
+            tx.editor_outcomes_put.push((
+                m,
+                EditorOutcome::Pending {
+                    deadline: self.now().saturating_add(PUBLISH_WAIT_MS),
+                    paths: paths.into_iter().collect(),
+                },
+            ));
+        }
+        for path in removed {
+            let key = path_key(&path);
+            for id in self.waiting_on_path(&path).into_iter().chain([m]) {
+                self.complete_key(tx, id, &path, true);
+            }
+            tx.editor_writes_put.retain(|r| path_key(&r.path) != key);
+            tx.editor_writes_del.push(key);
+        }
+        Ok(())
+    }
+
+    pub(super) fn stage_snapshot_editor_writes<'a>(
+        &self,
+        tx: &mut Tx,
+        files: impl Iterator<Item = (&'a str, mdbn_wire::common::Hash)>,
+    ) -> Result<(), StoreError> {
+        let mut claimed: BTreeMap<_, _> = self
+            .sessions
+            .values()
+            .filter_map(|s| s.editors.as_ref())
+            .flat_map(|p| p.iter())
+            .filter(|(k, _)| !self.editor_publications.paths.contains_key(*k))
+            .map(|(k, p)| (k.clone(), (p, None)))
+            .collect();
+        if claimed.is_empty() {
+            return Ok(());
+        }
+        for (path, revision) in files {
+            if let Some((_, wanted)) = claimed.get_mut(&path_key(path)) {
+                *wanted = Some(revision);
+            }
+        }
+        for (_, (path, wanted)) in claimed {
+            let disk = self.known_disk(path)?;
+            if disk.is_some() && disk.as_ref().map(|d| sha256(d.as_bytes())) != wanted {
+                tx.editor_writes_put.push(EditorWrite {
+                    path: path.clone(),
+                    disk,
+                    steps: Vec::new(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn stage_rebuilt_editor_writes(
+        &self,
+        tx: &mut Tx,
+        layer: &crate::layer::Layer,
+    ) -> Result<(), StoreError> {
+        use crate::layer::LayerView;
+        use crate::plan::StoreView;
+        use mdbn_core::state::{PathHolder, StateView};
+        let store = StoreView::new(&self.store, self.catalog.clone());
+        let view = LayerView {
+            base: &store,
+            layer,
+        };
+        for (key, path) in self
+            .sessions
+            .values()
+            .filter_map(|s| s.editors.as_ref())
+            .flatten()
+        {
+            if self.editor_publications.paths.contains_key(key) {
+                continue;
+            }
+            let target = match view.at_path_key(key) {
+                Some(PathHolder::Record(id)) => view.record(&id).map(|r| r.source),
+                _ => None,
+            };
+            if let Some(error) = store.error() {
+                return Err(error);
+            }
+            self.stage_target(tx, path, target.as_deref(), None)?;
+        }
+        Ok(())
     }
 
     pub(super) fn restore_editor_writes(&mut self) -> Result<(), StoreError> {
         if !self.store.has_files() || self.local_only() {
             return Ok(());
         }
+        self.editor_publications.outcomes = self.store.editor_outcomes()?.into_iter().collect();
         let until = self.now().saturating_add(RECLAIM_MS);
-        let mut removed = Vec::new();
         for row in self.store.editor_writes()? {
-            for step in &row.steps {
-                self.publish_waits.wait_for_key(
-                    DiskKey::Record(row.id),
-                    step.mutation,
-                    step.deadline,
-                );
-            }
-            if let Some(delete) = row.deletion {
-                self.publish_waits.wait_for_key(
-                    DiskKey::Record(row.id),
-                    delete.mutation,
-                    delete.deadline,
-                );
-                if self.store.editor_file_absent(&row.path)?
-                    || (delete.expected.is_some() && self.store.disk_revision(&row.path)?.is_none())
-                {
-                    removed.push(row.id);
-                } else {
-                    self.before.insert(
-                        DiskKey::Record(row.id),
-                        delete.expected.map(|rev| Shown {
-                            path: row.path.clone(),
-                            rev,
-                        }),
-                    );
-                }
-            } else if !row.steps.is_empty() {
+            let key = path_key(&row.path);
+            let wanted = self.wanted(&row.path)?;
+            let path = row.path.clone();
+            self.editor_publications.paths.insert(key.clone(), row);
+            if let Some((id, _)) = wanted {
                 self.editor_publications
                     .deliveries
-                    .insert(row.id, Delivery::Grace(until));
+                    .insert(key, Delivery::Grace(until));
+                self.before
+                    .insert(DiskKey::Record(id), self.editor_shown(&path));
+            } else if self.store.disk_revision(&path)?.is_none()
+                || self.store.editor_file_text(&path)?.is_none()
+            {
+                self.finish_editor_file(&path, None, true)?;
             }
-            self.editor_publications.writes.insert(row.id, row);
-        }
-        for id in removed {
-            self.verify_editor_deletion(id, PublishState::Published)?;
         }
         self.prune_editor_receipts()
     }
-
-    /// The callback belongs to the holder that received it. Dropping a claim
-    /// starts one grace period; repeated reports for other paths cannot extend it.
-    pub(super) fn editor_claims_changed(&mut self) -> Result<(), StoreError> {
-        self.editor_publications.deliveries.retain(
-            |_, d| !matches!(d,Delivery::Asked{session,..} if !self.sessions.contains_key(session)),
-        );
-        let rows: Vec<_> = self
-            .editor_publications
-            .writes
-            .values()
-            .filter(|r| r.deletion.is_none() && !r.steps.is_empty())
-            .map(|r| (r.id, r.path.clone()))
-            .collect();
-        let until = self.now().saturating_add(RECLAIM_MS);
-        for (id, path) in rows {
-            if self.editor_for(&path).is_some() {
-                if matches!(
-                    self.editor_publications.deliveries.get(&id),
-                    Some(Delivery::Grace(_) | Delivery::Ordinary)
-                ) {
-                    self.editor_publications.deliveries.remove(&id);
-                    self.editor_materializing(id, Some(&path))?;
-                }
-            } else if !matches!(
-                self.editor_publications.deliveries.get(&id),
-                Some(Delivery::Grace(_) | Delivery::Ordinary)
-            ) {
-                self.editor_publications
-                    .deliveries
-                    .insert(id, Delivery::Grace(until));
+    pub(super) fn editor_shown(&self, path: &str) -> Option<Shown> {
+        self.editor_row(path)?.disk.as_ref().map(|d| Shown {
+            path: path.into(),
+            rev: sha256(d.as_bytes()),
+        })
+    }
+    pub(super) fn end_editor_claim(&mut self, path: &str) {
+        let key = path_key(path);
+        for state in self.sessions.values_mut() {
+            if let Some(open) = &mut state.editors {
+                open.remove(&key);
             }
         }
-        Ok(())
+        self.abandon_delivery(&key);
+    }
+
+    fn abandon_delivery(&mut self, key: &str) {
+        if let Some(Delivery::Asked { id, .. }) = self.editor_publications.deliveries.remove(key) {
+            self.pushes
+                .retain(|(_, p)| !matches!(p,Push::FenceApply{id:queued,..} if queued==&id));
+        }
+    }
+
+    pub(super) fn editor_claim_ended(&mut self, key: &str) {
+        self.abandon_delivery(key);
+        if self.editor_publications.paths.contains_key(key) {
+            let until = self.now().saturating_add(RECLAIM_MS);
+            self.editor_publications
+                .deliveries
+                .insert(key.to_owned(), Delivery::Grace(until));
+        }
+    }
+
+    pub(super) fn editor_session_ended(&mut self, session: SessionId) {
+        if let Some(paths) = self.sessions.remove(&session).and_then(|s| s.editors) {
+            for key in paths.keys() {
+                self.editor_claim_ended(key);
+            }
+        }
+    }
+
+    pub(super) fn editor_claim_started(&mut self, path: &str) -> Result<(), StoreError> {
+        self.abandon_delivery(&path_key(path));
+        self.deliver(path)
     }
 
     pub(super) fn next_editor_wakeup(&self) -> Option<i64> {
-        let grace = self
-            .editor_publications
-            .deliveries
-            .values()
-            .filter_map(|d| match d {
-                Delivery::Grace(due) | Delivery::Asked { deadline: due, .. } => Some(*due),
-                _ => None,
-            });
-        let deadlines = self.editor_publications.writes.values().flat_map(|r| {
-            r.steps
-                .iter()
-                .map(|s| s.deadline)
-                .chain(r.deletion.map(|d| d.deadline))
-        });
-        grace.chain(deadlines).min()
-    }
-
-    pub(super) fn editor_unpublished(&self, mutation: &B16) -> bool {
         self.editor_publications
-            .writes
+            .outcomes
             .values()
-            .any(|r| r.expired.iter().any(|(m, _)| m == mutation))
-    }
-
-    pub(super) fn stage_snapshot_editor_writes(&mut self, tx: &mut Tx) -> Result<(), StoreError> {
-        let paths: std::collections::BTreeSet<_> = self
-            .sessions
-            .values()
-            .filter_map(|s| s.editors.as_ref())
-            .flat_map(|p| p.keys().cloned())
+            .filter_map(|o| match o {
+                EditorOutcome::Pending { deadline, .. } => Some(*deadline),
+                _ => None,
+            })
             .chain(
                 self.editor_publications
-                    .writes
+                    .deliveries
                     .values()
-                    .filter(|r| r.deletion.is_none() && !r.steps.is_empty())
-                    .map(|r| mdbn_core::paths::path_key(&r.path)),
+                    .filter_map(|d| match d {
+                        Delivery::Asked { deadline, .. } | Delivery::Grace(deadline) => {
+                            Some(*deadline)
+                        }
+                        _ => None,
+                    }),
             )
-            .collect();
-        let mut effects = Vec::new();
-        for path in paths {
-            let row = if self.store.stages() {
-                self.store.staged_record_at(&path)?
-            } else {
-                tx.records_put.iter().find(|r| r.path_key == path).cloned()
-            };
-            if let Some(row) = row {
-                effects.push(Effect::PutRecord(mdbn_wire::entry::PutRecord {
-                    id: row.id,
-                    path: row.path,
-                    doc: Text::Inline(row.doc),
-                }));
-            } else if let Some(id) = self.store.record_at(&path)?
-                && let Some((old_path, _)) = self.local_view_doc(&DiskKey::Record(id))
-            {
-                effects.push(Effect::RemoveRecord(mdbn_wire::entry::RemoveRecord {
-                    id,
-                    path: old_path,
-                }));
-            }
-        }
-        if !effects.is_empty() {
-            // One local publication for the atomic snapshot swap. No client
-            // submitted a mutation for the swap or owns a receipt for its ID.
-            let publication = self.mint_v7();
-            self.stage_editor_writes(tx, &effects, publication)?;
-        }
-        Ok(())
+            .min()
     }
-
-    /// Stage the obligation in the capture/apply transaction, before the new view can survive a crash.
-    pub(super) fn stage_editor_writes(
-        &self,
-        tx: &mut Tx,
-        effects: &[Effect],
-        mutation: B16,
-    ) -> Result<(), StoreError> {
-        if !self
-            .sessions
-            .values()
-            .any(|s| s.editors.as_ref().is_some_and(|p| !p.is_empty()))
-            && self.editor_publications.writes.is_empty()
-        {
-            return Ok(());
-        }
-        let observed = !tx.ack_observations.is_empty();
-        for effect in effects.iter().rev() {
-            if let Effect::RemoveRecord(r) = effect {
-                let prior = self.editor_publications.writes.get(&r.id);
-                if !tx.editor_writes_put.iter().any(|w| w.id == r.id)
-                    && (self.editor_for(&r.path).is_some()
-                        || prior.is_some_and(|w| w.path == r.path && !w.steps.is_empty()))
-                    && prior.is_none_or(|w| w.deletion.is_none())
-                {
-                    let mut row = prior.cloned().unwrap_or_else(|| EditorWrite {
-                        id: r.id,
-                        path: r.path.clone(),
-                        base: String::new(),
-                        steps: Vec::new(),
-                        deletion: None,
-                        expired: Vec::new(),
-                    });
-                    row.path.clone_from(&r.path);
-                    row.deletion = Some(EditorDelete {
-                        mutation,
-                        deadline: self.now().saturating_add(PUBLISH_WAIT_MS),
-                        expected: self.store.disk_revision(&r.path)?,
-                    });
-                    tx.editor_writes_put.push(row);
-                }
-                continue;
-            }
-            if observed {
-                continue;
-            }
-            let Effect::PutRecord(r) = effect else {
-                continue;
-            };
-            let Text::Inline(target) = &r.doc else {
-                continue;
-            };
-            let prior = self.editor_publications.writes.get(&r.id);
-            let active = prior.filter(|w| w.path == r.path);
-            if self.editor_for(&r.path).is_none() && active.is_none_or(|w| w.steps.is_empty()) {
-                continue;
-            }
-            if tx.editor_writes_put.iter().any(|w| w.id == r.id)
-                || active.is_some_and(|w| w.steps.iter().any(|s| s.mutation == mutation))
-            {
-                continue;
-            }
-            let before = match self.local_view_doc(&DiskKey::Record(r.id)) {
-                Some((p, d)) if p == r.path && d != *target => d,
-                None => String::new(),
-                _ => continue,
-            };
-            let mut row = active.cloned().unwrap_or_else(|| EditorWrite {
-                id: r.id,
-                path: r.path.clone(),
-                base: before.clone(),
-                steps: Vec::new(),
-                deletion: None,
-                expired: prior.map(|w| w.expired.clone()).unwrap_or_default(),
-            });
-            if row.steps.is_empty() {
-                row.base.clone_from(&before);
-            }
-            row.steps.push(EditorTarget {
-                mutation,
-                before,
-                target: target.clone(),
-                expected: target.clone(),
-                deadline: self.now().saturating_add(PUBLISH_WAIT_MS),
-            });
-            tx.editor_writes_put.push(row);
-        }
-        Ok(())
-    }
-
-    pub(super) fn remember_editor_writes(&mut self, rows: Vec<EditorWrite>) {
-        for row in rows {
-            if let Some(delete) = row.deletion {
-                let key = mdbn_core::paths::path_key(&row.path);
-                for session in self.sessions.values_mut() {
-                    if let Some(open) = &mut session.editors {
-                        open.remove(&key);
-                    }
-                }
-                self.editor_publications.deliveries.remove(&row.id);
-                self.publish_waits.wait_for_key(
-                    DiskKey::Record(row.id),
-                    delete.mutation,
-                    delete.deadline,
-                );
-            } else if let Some(step) = row.steps.last() {
-                self.publish_waits.wait_for_key(
-                    DiskKey::Record(row.id),
-                    step.mutation,
-                    step.deadline,
-                );
-            }
-            self.editor_publications.writes.insert(row.id, row);
-        }
-    }
-
-    fn persist_editor_row(&mut self, row: EditorWrite, mut tx: Tx) -> Result<(), StoreError> {
-        Self::stage_editor_row(&row, &mut tx);
-        self.store.commit(tx)?;
-        self.remember_editor_row(row);
-        Ok(())
-    }
-
-    fn stage_editor_row(row: &EditorWrite, tx: &mut Tx) {
-        if row.steps.is_empty() && row.deletion.is_none() && row.expired.is_empty() {
-            tx.editor_writes_del.push(row.id);
-        } else {
-            tx.editor_writes_put.push(row.clone());
-        }
-    }
-
-    fn remember_editor_row(&mut self, row: EditorWrite) {
-        if row.steps.is_empty() && row.deletion.is_none() && row.expired.is_empty() {
-            self.editor_publications.writes.remove(&row.id);
-        } else {
-            self.editor_publications.writes.insert(row.id, row);
-        }
-    }
-
-    pub(super) fn prune_editor_receipts(&mut self) -> Result<(), StoreError> {
-        let rows: Vec<_> = self
-            .editor_publications
-            .writes
-            .values()
-            .filter(|r| !r.expired.is_empty())
-            .cloned()
-            .collect();
-        for mut row in rows {
-            let old = std::mem::take(&mut row.expired);
-            for &(m, d) in &old {
-                if self.receipt_exists(&m)? {
-                    row.expired.push((m, d));
-                }
-            }
-            if row.expired.len() != old.len() {
-                self.persist_editor_row(row, Tx::default())?;
-            }
-        }
-        Ok(())
-    }
-
     fn editor_merge(&self, path: &str, base: &str, target: &str, buffer: &str) -> Merged {
-        let version = |source| Version { path, source };
+        let v = |source| Version { path, source };
         merge_records(
-            version(base),
-            version(target),
-            version(buffer),
+            v(base),
+            v(target),
+            v(buffer),
             &*self.layer.catalog().unwrap_or_else(|| self.catalog.clone()),
         )
     }
-
-    fn ask_editor(&mut self, id: B16, path: &str, step: &EditorTarget, base: String) {
-        let Some((session, path)) = self.editor_for(path) else {
-            return;
-        };
-        let callback = CallbackId(self.editor_publications.next);
+    fn ask(
+        &mut self,
+        path: &str,
+        session: SessionId,
+        mutation: Option<B16>,
+        base: String,
+        target: String,
+    ) {
+        let key = path_key(path);
+        let id = CallbackId(self.editor_publications.next);
         self.editor_publications.next += 1;
+        let deadline = mutation
+            .and_then(|m| match self.editor_publications.outcomes.get(&m) {
+                Some(EditorOutcome::Pending { deadline, .. }) => Some(*deadline),
+                _ => None,
+            })
+            .unwrap_or_else(|| self.now().saturating_add(PUBLISH_WAIT_MS));
         self.pushes.push((
             session,
             Push::FenceApply {
-                id: callback,
+                id,
                 apply: FenceApply {
-                    path,
+                    path: path.into(),
                     base: sha256(base.as_bytes()),
-                    expected: sha256(step.expected.as_bytes()),
-                    edits: vec![(0, base.chars().count() as u64, step.expected.clone())],
+                    expected: sha256(target.as_bytes()),
+                    edits: vec![(0, base.chars().count() as u64, target.clone())],
                 },
             },
         ));
         self.editor_publications.deliveries.insert(
-            id,
+            key,
             Delivery::Asked {
                 session,
-                callback,
-                deadline: step.deadline,
-                mutation: step.mutation,
+                id,
+                deadline,
+                mutation,
                 base,
+                target,
             },
         );
     }
-
-    pub(super) fn editor_materializing(
-        &mut self,
-        id: B16,
-        path: Option<&str>,
-    ) -> Result<bool, StoreError> {
-        let Some(row) = self.editor_publications.writes.get(&id) else {
-            return Ok(false);
+    fn deliver(&mut self, path: &str) -> Result<(), StoreError> {
+        let Some(session) = self.owner(path) else {
+            return Ok(());
         };
-        if row.steps.is_empty() || row.deletion.is_some() || path != Some(&row.path) {
-            return Ok(false);
-        }
-        let next = match self.editor_publications.deliveries.get(&id) {
-            None => 0,
-            Some(Delivery::Applied(m)) => row
-                .steps
-                .iter()
-                .position(|s| s.mutation == *m)
-                .map_or(0, |i| i + 1),
-            _ => return Ok(true),
+        let Some((_, wanted)) = self.wanted(path)? else {
+            return Ok(());
         };
-        let Some(step) = row.steps.get(next) else {
-            return Ok(true);
+        let key = path_key(path);
+        let Some(mut row) = self.editor_row(path).cloned() else {
+            return Ok(());
         };
-        let base = if next == 0 {
-            step.before.clone()
+        let Some(disk) = row.disk.as_deref() else {
+            return Ok(());
+        };
+        let (index, base) = match self.editor_publications.deliveries.get(&key) {
+            None => (0, disk.to_owned()),
+            Some(Delivery::Applied { mutation, buffer }) => {
+                if row.steps.is_empty() && buffer == &wanted {
+                    return Ok(());
+                }
+                let next = mutation
+                    .and_then(|m| row.steps.iter().position(|s| s.mutation == m))
+                    .map_or(0, |i| i + 1);
+                if next == row.steps.len() && !row.steps.is_empty() {
+                    return Ok(());
+                }
+                (next, buffer.clone())
+            }
+            _ => return Ok(()),
+        };
+        let last = index + 1 == row.steps.len();
+        let before = if index > 0 {
+            row.steps[index - 1].target.clone()
         } else {
-            row.steps[next - 1].expected.clone()
+            row.disk.clone()
         };
-        let mut row = row.clone();
-        // Confirmed effects and snapshot rows precede the pending overlay's
-        // replan. Deliver the latest local view, as ordinary publication does.
-        if next + 1 == row.steps.len()
-            && let Some((p, local)) = self.local_view_doc(&DiskKey::Record(id))
-            && p == row.path
-            && local != step.target
-        {
-            let merged = self.editor_merge(&row.path, &step.target, &local, &step.expected);
-            row.steps[next].target = local;
-            row.steps[next].expected = merged.document;
-            self.persist_editor_row(row.clone(), Tx::default())?;
-            if !merged.conflicts.is_empty() {
-                self.wait_for_editor_save(id, &row.path, row.steps[next].mutation)?;
-                return Ok(true);
+        let mut mutation = None;
+        let mut expected = wanted.clone();
+        if let Some(step) = row.steps.get_mut(index) {
+            mutation = Some(step.mutation);
+            let Some(target) = &step.target else {
+                return Ok(());
+            };
+            expected = step.expected.clone().unwrap_or_else(|| target.clone());
+            let target_changed = last && *target != wanted;
+            if target_changed {
+                expected = self.editor_merge(path, target, &wanted, &expected).document;
+                step.target = Some(wanted);
+            }
+            if let Some(before) = before
+                && base != before
+            {
+                let merged = self.editor_merge(path, &before, &expected, &base);
+                if !merged.conflicts.is_empty() {
+                    return self.wait_for_file(path);
+                }
+                expected = merged.document;
+            }
+            if step.expected.as_ref() != Some(&expected) || target_changed {
+                step.expected = Some(expected.clone());
+                self.commit_editor(Tx {
+                    editor_writes_put: vec![row],
+                    ..Tx::default()
+                })?;
             }
         }
-        let step = &row.steps[next];
-        if base != step.before {
-            let merge = self.editor_merge(&row.path, &step.before, &step.expected, &base);
-            if !merge.conflicts.is_empty() {
-                self.wait_for_editor_save(id, &row.path, step.mutation)?;
-                return Ok(true);
-            }
-            row.steps[next].expected = merge.document;
-            self.persist_editor_row(row.clone(), Tx::default())?;
-        }
-        self.ask_editor(id, &row.path, &row.steps[next], base);
-        Ok(true)
-    }
-
-    fn wait_for_editor_save(
-        &mut self,
-        id: B16,
-        path: &str,
-        mutation: B16,
-    ) -> Result<(), StoreError> {
-        self.editor_publications
-            .deliveries
-            .insert(id, Delivery::WaitingForFile(mutation));
-        let observations = self.store.observe_editor_file(path)?;
-        self.ingest(observations);
+        self.ask(path, session, mutation, base, expected);
         Ok(())
     }
-
-    pub(super) fn answer_editor(
-        &mut self,
-        session: SessionId,
-        callback: CallbackId,
-        result: FenceResult,
-    ) -> ApiResult<()> {
-        self.host_only(session)?;
-        let (id, mutation, base) = self
-            .editor_publications
-            .deliveries
-            .iter()
-            .find_map(|(id, d)| match d {
-                Delivery::Asked {
-                    session: s,
-                    callback: c,
-                    mutation,
-                    base,
-                    ..
-                } if *s == session && *c == callback => Some((*id, *mutation, base.clone())),
-                _ => None,
-            })
-            .ok_or_else(|| ErrorCode::InvalidRequest.err("unknown editor callback"))?;
-        let Some(mut row) = self.editor_publications.writes.get(&id).cloned() else {
-            self.editor_publications.deliveries.remove(&id);
-            return Err(ErrorCode::InvalidRequest.err("settled editor callback"));
-        };
-        let Some(step) = row.steps.iter_mut().find(|s| s.mutation == mutation) else {
-            self.editor_publications.deliveries.remove(&id);
-            self.editor_materializing(id, Some(&row.path))
-                .map_err(store_err)?;
-            return Err(ErrorCode::InvalidRequest.err("settled editor callback"));
-        };
-        if self.editor_for(&row.path).map(|p| p.0) != Some(session) || self.now() >= step.deadline {
-            return Err(ErrorCode::InvalidRequest.err("expired editor callback"));
-        }
-        match result {
-            FenceResult::Failed => {
-                self.editor_publications
-                    .deliveries
-                    .insert(id, Delivery::WaitingForFile(mutation));
-            }
-            FenceResult::Applied => {
-                self.editor_publications
-                    .deliveries
-                    .insert(id, Delivery::Applied(mutation));
-                self.editor_materializing(id, Some(&row.path))
-                    .map_err(store_err)?;
-            }
-            FenceResult::NotOpen => {
-                self.sessions
-                    .get_mut(&session)
-                    .expect("live editor")
-                    .editors
-                    .as_mut()
-                    .expect("negotiated editor")
-                    .remove(&mdbn_core::paths::path_key(&row.path));
-                self.settle_editor_to_file(id, &row.path)
-                    .map_err(store_err)?;
-            }
-            FenceResult::BufferChanged(buffer) => {
-                if let Err(e) = self.record_write_admission().check_source(&buffer) {
-                    self.editor_publications
-                        .deliveries
-                        .insert(id, Delivery::WaitingForFile(mutation));
-                    return Err(super::record_admission::record_too_large(e));
-                }
-                let merged = self.editor_merge(&row.path, &base, &step.expected, &buffer);
-                if merged.conflicts.is_empty() {
-                    step.expected = merged.document;
-                    let step = step.clone();
-                    let path = row.path.clone();
-                    self.persist_editor_row(row, Tx::default())
-                        .map_err(store_err)?;
-                    self.ask_editor(id, &path, &step, buffer);
-                } else {
-                    self.wait_for_editor_save(id, &row.path, mutation)
-                        .map_err(store_err)?;
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn settle_editor_to_file(&mut self, id: B16, path: &str) -> Result<(), StoreError> {
+    fn wait_for_file(&mut self, path: &str) -> Result<(), StoreError> {
         self.editor_publications
             .deliveries
-            .insert(id, Delivery::Ordinary);
+            .insert(path_key(path), Delivery::Wait);
         let observed = self.store.observe_editor_file(path)?;
-        if observed.is_empty()
-            && self.ingest_ready()
-            && self.store.disk_revision(path)?.is_none()
-            && self
-                .local_view_doc(&DiskKey::Record(id))
-                .is_some_and(|(p, _)| p == path)
-        {
-            // A create has no previous file to observe. The ordinary publisher
-            // creates conditionally; a file appearing in the meantime is drift.
-            let mut row = self.editor_publications.writes[&id].clone();
-            row.steps.clear();
-            row.path.clear();
-            row.base.clear();
-            self.persist_editor_row(row, Tx::default())?;
-            self.editor_publications.deliveries.remove(&id);
-            self.before.insert(DiskKey::Record(id), None);
-            return self.materialize();
-        }
-        self.ingest(observed);
-        Ok(())
-    }
-
-    /// A save which beat a conditional delete still proves its own prefix.
-    /// Leave the observation and its original disk base to ordinary ingest.
-    pub(super) fn prove_text_before_editor_delete(
-        &mut self,
-        o: &Observation,
-    ) -> Result<(), StoreError> {
-        let Some(Observed::Text(text)) = &o.now else {
-            return Ok(());
-        };
-        let Some(mut row) = self
-            .editor_publications
-            .writes
-            .values()
-            .find(|r| r.deletion.is_some() && r.path == o.path && !r.steps.is_empty())
-            .cloned()
-        else {
-            return Ok(());
-        };
-        let count = row.published_prefix(text);
-        if count == 0 {
-            return Ok(());
-        }
-        let key = DiskKey::Record(row.id);
-        let now = self.now();
-        let steps: Vec<_> = row.steps.drain(..count).collect();
-        for step in &steps {
-            if step.deadline <= now && self.receipt_exists(&step.mutation)? {
-                row.expired.push((step.mutation, step.deadline));
-            }
-        }
-        self.persist_editor_row(row, Tx::default())?;
-        for step in steps {
-            self.publish_waits.resolve_editor(
-                &key,
-                step.mutation,
-                if now < step.deadline {
-                    PublishState::Published
-                } else {
-                    PublishState::NotPublished
-                },
-            );
-        }
-        self.push_published();
-        Ok(())
-    }
-
-    /// A conditional removal has finished. Account for the editor's earlier
-    /// targets before ordinary ingest sees an edit racing the deletion.
-    pub(super) fn verify_editor_deletion(
-        &mut self,
-        id: B16,
-        outcome: PublishState,
-    ) -> Result<(), StoreError> {
-        let mut row = self.editor_publications.writes[&id].clone();
-        let delete = row.deletion.expect("verifying an editor removal");
-        let key = DiskKey::Record(id);
-        let absent = self.store.editor_file_absent(&row.path)?;
-        // A completed conditional removal also cleared the store's disk revision.
-        // A file which subsequently appeared belongs to ordinary ingest.
-        let removed = absent
-            || (outcome == PublishState::Published
-                && delete.expected.is_some()
-                && self.store.disk_revision(&row.path)?.is_none());
-        if !removed && outcome == PublishState::Published {
-            self.retry_publish.insert(
-                key,
-                delete.expected.map(|rev| Shown {
-                    path: row.path,
-                    rev,
-                }),
-            );
-            return Ok(());
-        }
-        let observed = if absent {
-            Vec::new()
-        } else {
-            self.store.observe_editor_file(&row.path)?
-        };
-        let through = if removed {
-            row.steps.len()
-        } else {
-            observed
-                .iter()
-                .filter(|o| o.path == row.path)
-                .filter_map(|o| match &o.now {
-                    Some(Observed::Text(s)) => Some(row.published_prefix(s)),
-                    _ => None,
-                })
-                .max()
-                .unwrap_or(0)
-        };
-        let mut answers = Vec::new();
-        for (i, step) in std::mem::take(&mut row.steps).into_iter().enumerate() {
-            answers.push((step.mutation, step.deadline, i < through));
-        }
-        answers.push((delete.mutation, delete.deadline, removed));
-        row.deletion = None;
-        row.path.clear();
-        row.base.clear();
-        let now = self.now();
-        for &(m, deadline, shown) in &answers {
-            if (!shown || now >= deadline) && self.receipt_exists(&m)? {
-                row.expired.push((m, deadline));
-            }
-        }
-        // A refused or timed-out removal of the unchanged file has no outside edit.
-        let (unchanged, observed): (Vec<_>, Vec<_>) = observed.into_iter().partition(|o| {
-            if removed || o.moved_from.is_some() {
-                return false;
-            }
-            match &o.now {
-                Some(Observed::Text(text)) => Some(sha256(text.as_bytes())) == delete.expected,
-                _ => false,
-            }
-        });
-        let tx = Tx {
-            ack_observations: unchanged.into_iter().map(|o| o.token).collect(),
-            ..Tx::default()
-        };
-        self.persist_editor_row(row, tx)?;
-        self.retry_publish.remove(&key);
-        for (m, deadline, shown) in answers {
-            self.publish_waits.resolve_editor(
-                &key,
-                m,
-                if shown && now < deadline {
-                    PublishState::Published
-                } else {
-                    PublishState::NotPublished
-                },
-            );
-        }
-        self.published_key(
-            &key,
-            if removed {
-                PublishState::Published
-            } else {
-                outcome
-            },
-        );
         if !observed.is_empty() {
             self.ingest(observed);
         }
         Ok(())
     }
-
-    pub(super) fn expire_editor_writes(&mut self, now: i64) -> Result<(), StoreError> {
-        let ids: Vec<_> = self
-            .editor_publications
-            .writes
-            .values()
-            .filter(|row| {
-                row.steps.iter().any(|s| s.deadline <= now)
-                    || row.deletion.is_some_and(|d| d.deadline <= now)
-            })
-            .map(|row| row.id)
-            .collect();
-        for id in ids {
-            let mut row = self.editor_publications.writes[&id].clone();
-            if row.deletion.is_some_and(|d| d.deadline <= now) {
-                self.verify_editor_deletion(id, PublishState::NotPublished)?;
-                continue;
+    /// Called at file publication even for view changes without a mutation, such
+    /// as rolling back a rejected pending batch.
+    pub(super) fn guard_editor_text(
+        &mut self,
+        path: &str,
+        wanted: &str,
+    ) -> Result<bool, StoreError> {
+        if !self.relevant(path) {
+            return Ok(false);
+        }
+        let key = path_key(path);
+        if let Some(Delivery::Released(target)) = self.editor_publications.deliveries.get(&key) {
+            if target == wanted || self.owner(path).is_none() {
+                return Ok(false);
             }
-            if row.deletion.is_none()
-                && row.steps.iter().all(|s| s.deadline <= now)
-                && self.store.hold(&id)?.is_none()
-            {
-                // The final obligation owns the pre-write file base. Hand a
-                // divergent real file to ordinary ingest before discarding it.
+            self.editor_publications.deliveries.remove(&key);
+        }
+        if self.editor_row(path).is_none() {
+            let disk = self.known_disk(path)?;
+            if disk.is_none() {
+                return Ok(false);
+            }
+            if disk.as_deref() == Some(wanted) {
+                return Ok(true);
+            }
+            self.commit_editor(Tx {
+                editor_writes_put: vec![EditorWrite {
+                    path: path.to_owned(),
+                    disk,
+                    steps: Vec::new(),
+                }],
+                ..Tx::default()
+            })?;
+        }
+        if self
+            .editor_row(path)
+            .is_some_and(|r| r.disk.as_deref() == Some(wanted) && r.steps.is_empty())
+        {
+            self.commit_editor(Tx {
+                editor_writes_del: vec![key],
+                ..Tx::default()
+            })?;
+            return Ok(true);
+        }
+        self.deliver(path)?;
+        Ok(true)
+    }
+    pub(super) fn answer_editor(
+        &mut self,
+        session: SessionId,
+        id: CallbackId,
+        result: FenceResult,
+    ) -> ApiResult<()> {
+        self.host_only(session)?;
+        let key = self
+            .editor_publications
+            .deliveries
+            .iter()
+            .find_map(|(p, d)| {
+                matches!(d,Delivery::Asked{session:s,id:i,..} if *s==session && *i==id)
+                    .then(|| p.clone())
+            })
+            .ok_or_else(|| ErrorCode::InvalidRequest.err("unknown editor callback"))?;
+        if matches!(self.editor_publications.deliveries.get(&key),Some(Delivery::Asked{deadline,..}) if *deadline<=self.now())
+        {
+            self.expire_editor_writes(self.now()).map_err(store_err)?;
+            return Err(ErrorCode::InvalidRequest.err("expired editor callback"));
+        }
+        let Some(Delivery::Asked {
+            mutation,
+            base,
+            target,
+            ..
+        }) = self.editor_publications.deliveries.remove(&key)
+        else {
+            unreachable!()
+        };
+        let Some(mut row) = self.editor_publications.paths.get(&key).cloned() else {
+            return Err(ErrorCode::InvalidRequest.err("settled editor callback"));
+        };
+        let path = row.path.clone();
+        if self.owner(&path) != Some(session)
+            || mutation.is_some_and(|m| !row.steps.iter().any(|s| s.mutation == m))
+        {
+            self.deliver(&path).map_err(store_err)?;
+            return Err(ErrorCode::InvalidRequest.err("stale editor callback"));
+        }
+        match result {
+            FenceResult::Failed => {
                 self.editor_publications
                     .deliveries
-                    .insert(id, Delivery::WaitingForFile(row.steps[0].mutation));
-                let observations = self.store.observe_editor_file(&row.path)?;
-                self.ingest(observations);
+                    .insert(key, Delivery::Wait);
             }
-            for step in std::mem::take(&mut row.steps) {
-                if step.deadline > now {
-                    row.steps.push(step);
-                } else if self.receipt_exists(&step.mutation)? {
-                    row.expired.push((step.mutation, step.deadline));
+            FenceResult::Applied => {
+                self.editor_publications.deliveries.insert(
+                    key,
+                    Delivery::Applied {
+                        mutation,
+                        buffer: target,
+                    },
+                );
+                self.deliver(&path).map_err(store_err)?;
+            }
+            FenceResult::NotOpen => {
+                let Some((_, wanted)) = self.wanted(&path).map_err(store_err)? else {
+                    return Err(ErrorCode::InvalidRequest.err("removed editor path"));
+                };
+                let requested = mutation
+                    .and_then(|m| row.steps.iter().find(|s| s.mutation == m))
+                    .and_then(|s| s.target.as_ref())
+                    .unwrap_or(&target);
+                if requested == &wanted {
+                    self.release_to_file(&path).map_err(store_err)?;
+                } else if let Some(disk) = row.disk {
+                    // A release for the previous target cannot authorize a different write.
+                    let latest = row
+                        .steps
+                        .last()
+                        .filter(|s| s.target.as_ref() == Some(&wanted))
+                        .map(|s| s.mutation);
+                    self.ask(&path, session, latest, disk, wanted);
                 }
             }
-            let current = match self.editor_publications.deliveries.get(&id) {
-                Some(
-                    Delivery::Asked { mutation, .. }
-                    | Delivery::Applied(mutation)
-                    | Delivery::WaitingForFile(mutation),
-                ) => Some(*mutation),
-                _ => None,
-            };
-            if row.steps.is_empty()
-                || current.is_some_and(|m| !row.steps.iter().any(|s| s.mutation == m))
-            {
-                self.editor_publications.deliveries.remove(&id);
+            FenceResult::BufferChanged(buffer) => {
+                self.editor_publications
+                    .deliveries
+                    .insert(key.clone(), Delivery::Wait);
+                let admit = |s: &str| {
+                    self.record_write_admission()
+                        .check_source(s)
+                        .map_err(super::record_admission::record_too_large)
+                };
+                admit(&buffer)?;
+                let merge = self.editor_merge(&path, &base, &target, &buffer);
+                if merge.conflicts.is_empty() {
+                    admit(&merge.document)?;
+                    if let Some(step) = row.steps.iter_mut().find(|s| Some(s.mutation) == mutation)
+                    {
+                        step.expected = Some(merge.document.clone());
+                        self.commit_editor(Tx {
+                            editor_writes_put: vec![row],
+                            ..Tx::default()
+                        })
+                        .map_err(store_err)?;
+                    }
+                    self.ask(&path, session, mutation, buffer, merge.document);
+                } else {
+                    self.wait_for_file(&path).map_err(store_err)?;
+                }
             }
-            let path = row.path.clone();
-            if row.steps.is_empty() && row.deletion.is_none() {
-                row.base.clear();
-                row.path.clear();
-            }
-            self.persist_editor_row(row, Tx::default())?;
-            self.editor_materializing(id, Some(&path))?;
-        }
-        let unanswered: Vec<_> = self
-            .editor_publications
-            .deliveries
-            .iter()
-            .filter_map(|(id, d)| {
-                matches!(d,Delivery::Asked {deadline,..} if *deadline <= now).then_some(*id)
-            })
-            .collect();
-        for id in unanswered {
-            self.editor_publications.deliveries.remove(&id);
-            if let Some(path) = self
-                .editor_publications
-                .writes
-                .get(&id)
-                .map(|r| r.path.clone())
-            {
-                self.editor_materializing(id, Some(&path))?;
-            }
-        }
-        let gone: Vec<_> = self
-            .editor_publications
-            .deliveries
-            .iter()
-            .filter_map(|(id, d)| {
-                matches!(d,Delivery::Grace(until) if *until <= now).then_some(*id)
-            })
-            .collect();
-        for id in gone {
-            let path = self.editor_publications.writes[&id].path.clone();
-            self.settle_editor_to_file(id, &path)?;
         }
         Ok(())
     }
+    fn release_to_file(&mut self, path: &str) -> Result<(), StoreError> {
+        let Some((id, wanted)) = self.wanted(path)? else {
+            return Ok(());
+        };
+        self.editor_publications
+            .deliveries
+            .insert(path_key(path), Delivery::Released(wanted));
+        let obs = self.store.observe_editor_file(path)?;
+        self.before
+            .insert(DiskKey::Record(id), self.editor_shown(path));
+        if !obs.is_empty() {
+            self.ingest(obs);
+        } else {
+            self.materialize()?;
+        }
+        Ok(())
+    }
+    pub(super) fn expire_editor_writes(&mut self, now: i64) -> Result<(), StoreError> {
+        let expired: BTreeSet<_> = self
+            .editor_publications
+            .outcomes
+            .iter()
+            .filter_map(|(m, o)| {
+                matches!(o,EditorOutcome::Pending{deadline,..} if *deadline<=now).then_some(*m)
+            })
+            .collect();
+        let mut tx = Tx::default();
+        for m in &expired {
+            tx.editor_outcomes_put
+                .push((*m, EditorOutcome::NotPublished));
+        }
+        if !expired.is_empty() {
+            self.commit_editor(tx)?;
+        }
+        let wake: Vec<_> = self
+            .editor_publications
+            .deliveries
+            .iter()
+            .filter_map(|(k, d)| match d {
+                Delivery::Grace(t) if *t <= now => Some((k.clone(), true)),
+                Delivery::Asked { deadline, .. } if *deadline <= now => Some((k.clone(), false)),
+                _ => None,
+            })
+            .collect();
+        for (key, release) in wake {
+            self.abandon_delivery(&key);
+            if let Some(row) = self.editor_publications.paths.get(&key) {
+                let path = row.path.clone();
+                if release {
+                    self.release_to_file(&path)?;
+                } else if row.steps.is_empty() {
+                    self.editor_publications
+                        .deliveries
+                        .insert(key, Delivery::Wait);
+                } else {
+                    self.deliver(&path)?;
+                }
+            }
+        }
+        Ok(())
+    }
+    /// Only paths which currently own an obligation or a tracked sibling wait
+    /// need additional verification. Ordinary batches retain no document copy.
+    pub(super) fn editor_file_targets(
+        &self,
+        op: &crate::store::Publish,
+    ) -> Vec<(String, Option<mdbn_wire::common::Hash>)> {
+        use crate::store::{Content, Expect, Publish};
+        if self.editor_publications.paths.is_empty() && self.editor_publications.outcomes.is_empty()
+        {
+            return Vec::new();
+        }
+        let mut targets = Vec::new();
+        let mut add = |p: &str, h: Option<mdbn_wire::common::Hash>| {
+            if self.editor_row(p).is_some() || !self.waiting_on_path(p).is_empty() {
+                targets.push((p.to_owned(), h));
+            }
+        };
+        let rev = |content: &Content| match content {
+            Content::Text(t) => sha256(t.as_bytes()),
+            Content::Blob(h) => *h,
+        };
+        match op {
+            Publish::Delete { path, .. } => add(path, None),
+            Publish::Write { path, content, .. } => add(path, Some(rev(content))),
+            Publish::Move {
+                from,
+                to,
+                expect,
+                content,
+                ..
+            } => {
+                add(from, None);
+                let revision = content.as_ref().map(rev).or(match expect {
+                    Expect::Revision(h) => Some(*h),
+                    Expect::Absent => None,
+                });
+                add(to, revision);
+            }
+        }
+        targets
+    }
 
+    pub(super) fn finish_editor_publication(
+        &mut self,
+        targets: &[(String, Option<mdbn_wire::common::Hash>)],
+        state: PublishState,
+    ) -> Result<(), StoreError> {
+        use crate::store::Provenance;
+        for (path, expected) in targets {
+            let known = self.store.disk_revision(path)?;
+            if state == PublishState::Published && known == *expected {
+                self.finish_editor_file(path, None, true)?;
+                continue;
+            }
+            let observations = self.store.observe_editor_file(path)?;
+            let proof = observations.iter().find(|o| {
+                o.path == *path
+                    && o.provenance == Provenance::Normal
+                    && o.moved_from.is_none()
+                    && o.base == known
+            });
+            let text = proof.and_then(|o| match &o.now {
+                Some(Observed::Text(s)) => Some(s.as_str()),
+                _ => None,
+            });
+            let shown = proof.is_some_and(|o| match &o.now {
+                Some(Observed::Text(s)) => Some(sha256(s.as_bytes())) == *expected,
+                None => expected.is_none(),
+                _ => false,
+            });
+            self.finish_editor_file(path, text, shown)?;
+            if !observations.is_empty() {
+                self.ingest(observations);
+            }
+        }
+        Ok(())
+    }
+    /// Commit the verified outcome of an ordinary publication at this path,
+    /// including ordinary siblings of mutations which used the fence.
+    pub(super) fn finish_editor_file(
+        &mut self,
+        path: &str,
+        file: Option<&str>,
+        shown: bool,
+    ) -> Result<(), StoreError> {
+        let waits = self.waiting_on_path(path);
+        let row = self.editor_row(path).cloned();
+        if waits.is_empty() && row.is_none() {
+            return Ok(());
+        }
+        let mut tx = Tx::default();
+        let mut proved = BTreeSet::new();
+        if let Some(mut row) = row {
+            let count = if shown {
+                row.steps.len()
+            } else {
+                file.map_or(0, |text| row.published_prefix(Some(text)))
+            };
+            for step in row.steps.drain(..count) {
+                proved.insert(step.mutation);
+                self.complete_key(&mut tx, step.mutation, path, true);
+            }
+            if shown {
+                tx.editor_writes_del.push(path_key(path));
+            } else {
+                // Failed publication keeps its disk base for ordinary ingest of the actual edit.
+                row.steps.clear();
+                tx.editor_writes_put.push(row);
+            }
+        }
+        for m in waits {
+            if !proved.contains(&m) {
+                self.complete_key(&mut tx, m, path, shown);
+            }
+        }
+        self.commit_editor(tx)?;
+        if shown {
+            self.editor_publications.deliveries.remove(&path_key(path));
+        }
+        Ok(())
+    }
     pub(super) fn ingest_editor_save(
         &mut self,
         id: B16,
         o: &Observation,
     ) -> Result<bool, StoreError> {
-        let Some(mut row) = self.editor_publications.writes.get(&id).cloned() else {
+        let Some(mut row) = self.editor_row(&o.path).cloned() else {
             return Ok(false);
         };
         let Some(Observed::Text(text)) = &o.now else {
             return Ok(false);
         };
-        if row.steps.is_empty() || row.path != o.path || o.moved_from.is_some() {
+        if o.moved_from.is_some() {
             return Ok(false);
         }
-        let mut through = if row.steps[0].deadline <= self.now() {
-            0
-        } else {
-            row.published_prefix(text)
-        };
-        let key = DiskKey::Record(id);
-        let Some((current_path, target)) = self.local_view_doc(&key) else {
+        let Some((owner, target)) = self.wanted(&o.path)? else {
             return Ok(false);
         };
-        if current_path != row.path {
+        if owner != id {
             return Ok(false);
         }
-        // A file showing an intermediate write is a save of that target.
-        // Only changes beyond it are outside edits relative to the remaining writes.
-        let observed_base = through
+        let Some(disk) = row.disk.clone() else {
+            return Ok(false);
+        };
+        let key = path_key(&o.path);
+        let mut through = row.published_prefix(Some(text));
+        let base = through
             .checked_sub(1)
-            .map_or(&row.base, |i| &row.steps[i].target);
-        let merged = self.editor_merge(&row.path, observed_base, &target, text);
-        if row.steps[0].deadline > self.now()
-            && merged.conflicts.is_empty()
-            && merged.document == *text
-        {
-            // The external save may be past the write. Capture only the edit
-            // from the target to the document the real file now shows.
+            .and_then(|i| row.steps[i].target.as_deref())
+            .unwrap_or(&disk);
+        let merged = self.editor_merge(&o.path, base, &target, text);
+        let exact = merged.conflicts.is_empty() && merged.document == *text;
+        if exact {
             through = row.steps.len();
         }
-        let ordinary = matches!(
-            self.editor_publications.deliveries.get(&id),
-            Some(Delivery::Ordinary)
+        let released = matches!(
+            self.editor_publications.deliveries.get(&key),
+            Some(Delivery::Released(_))
         );
-        if through == 0
-            && !ordinary
-            && (*text == row.base || (merged.conflicts.is_empty() && merged.document == target))
-        {
-            self.store.commit(Tx {
-                ack_observations: vec![o.token],
-                ..Tx::default()
-            })?;
-            return Ok(true);
+        let mut tx = Tx::default();
+        let base = through
+            .checked_sub(1)
+            .and_then(|i| row.steps[i].target.clone())
+            .unwrap_or(disk);
+        let captured = merged.conflicts.is_empty() && merged.document == target;
+        let change = text != &base && !(through == 0 && captured);
+        let settled: Vec<_> = row.steps.drain(..through).map(|s| s.mutation).collect();
+        for &m in &settled {
+            self.complete_key(&mut tx, m, &o.path, true);
         }
-        let base = if through == 0 {
-            &row.base
+        row.disk = Some(text.clone());
+        if exact {
+            tx.editor_writes_del.push(key.clone());
         } else {
-            &row.steps[through - 1].target
-        };
-        let captured = through == 0 && merged.conflicts.is_empty() && merged.document == target;
-        let change = (text != base && !captured).then(|| {
-            let version = |s: &str| DocVersion {
-                path: row.path.clone(),
-                doc: Text::Inline(s.to_owned()),
-            };
-            Op::Document(Document {
-                id,
-                base: Some(version(base)),
-                new: Some(version(text)),
-                if_revision: None,
-            })
-        });
+            tx.editor_writes_put.push(row);
+        }
         self.before.insert(
-            key.clone(),
+            DiskKey::Record(id),
             Some(Shown {
-                path: row.path.clone(),
+                path: o.path.clone(),
                 rev: sha256(text.as_bytes()),
             }),
         );
-        let path = row.path.clone();
-        let settled: Vec<_> = row.steps.iter().take(through).map(|s| s.mutation).collect();
-        if ordinary {
-            if merged.conflicts.is_empty() && through < row.steps.len() {
-                // The ordinary conditional materializer now owns the remaining waits.
-                self.editor_publications.deliveries.remove(&id);
-                row.steps.clear();
-            } else if !merged.conflicts.is_empty() {
-                self.editor_publications
-                    .deliveries
-                    .insert(id, Delivery::WaitingForFile(row.steps[0].mutation));
-            }
-        }
-        if !row.steps.is_empty() {
-            row.steps.drain(..through);
-        }
-        if !settled.is_empty() {
-            row.base.clone_from(text);
-            let delivery_settled = match self.editor_publications.deliveries.get(&id) {
-                Some(Delivery::Asked { .. }) => false,
-                Some(Delivery::Applied(m) | Delivery::WaitingForFile(m)) => settled.contains(m),
-                Some(Delivery::Grace(_)) => row.steps.is_empty(),
-                _ => true,
+        if change {
+            let version = |doc: String| DocVersion {
+                path: o.path.clone(),
+                doc: Text::Inline(doc),
             };
-            if delivery_settled {
-                self.editor_publications.deliveries.remove(&id);
-            }
-        }
-        if row.steps.is_empty() {
-            row.base.clear();
-            row.path.clear();
-        }
-        let mut tx = Tx::default();
-        if let Some(op) = change {
-            Self::stage_editor_row(&row, &mut tx);
-            let mutation = self.capture(vec![op], mdbn_wire::intent::Source::External);
-            let receipt = self.queue_mutation_inner(mutation, vec![o.token], None, false, tx)?;
-            if receipt.state == mdbn_wire::client::ReceiptState::Rejected {
-                return Ok(true);
-            }
-            self.remember_editor_row(row);
+            let op = Op::Document(Document {
+                id,
+                base: Some(version(base)),
+                new: Some(version(text.clone())),
+                if_revision: None,
+            });
+            let m = self.capture(vec![op], mdbn_wire::intent::Source::External);
+            self.queue_mutation_inner(m, vec![o.token], None, false, tx)?;
         } else {
             tx.ack_observations.push(o.token);
-            self.persist_editor_row(row, tx)?;
+            self.commit_editor(tx)?;
         }
-        for m in settled {
-            self.publish_waits
-                .resolve_editor(&key, m, PublishState::Published);
+        let reset = match self.editor_publications.deliveries.get(&key) {
+            Some(Delivery::Applied {
+                mutation: Some(m), ..
+            }) => settled.contains(m),
+            Some(Delivery::Wait) => through > 0 || change,
+            Some(Delivery::Grace(_) | Delivery::Released(_)) => exact,
+            _ => false,
+        };
+        if reset {
+            self.editor_publications.deliveries.remove(&key);
+        }
+        if !released && !exact && merged.conflicts.is_empty() {
+            self.deliver(&o.path)?;
         }
         self.push_published();
-        self.editor_materializing(id, Some(&path))?;
         Ok(true)
     }
 }

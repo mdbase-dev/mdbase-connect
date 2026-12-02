@@ -1842,7 +1842,7 @@ runtime that is present, attaches as a client instead of hosting.
 
 ## 14. Editor fence callbacks
 
-A synced, file-backed replica can negotiate `fence` with the session of its
+A synced, file-backed replica whose store publishes immediately can negotiate `fence` with the session of its
 hosting app, including the daemon's approved localhost link. A report replaces
 that session's set of open record paths. Other files in a mixed report, including
 type definitions, keep their ordinary publication and ingest behavior. If another
@@ -1855,8 +1855,13 @@ preserves the previous claims. Closing the session releases its claims.
 | replica → client | request `fence_apply {0: path, 1: hash base, 2: [+ [uint, uint, tstr]] edits, 3: hash expected}` | apply these edits (Unicode scalar offsets, as `body_edits`, over the whole document) to the buffer whose content hashes to `base`, giving `expected` |
 | client → replica | result `{0: &(applied: 0, not_open: 1, buffer_changed: 2), ? 1: tstr buffer}` | `buffer_changed` returns the current buffer, for a merge and retry, or a wait for the editor to save |
 
-The replica sends a write of a held record to its editor, one request at a time
-for the path. An `applied` answer waits for a save. On `buffer_changed` the
+A change from text to text at a held record path goes to its editor, one
+request at a time. A removal or move uses the ordinary conditional file
+operation against the last verified file and ends the source claim. A move
+destination follows its own claim. The first request uses the last verified
+file text as its base. A retry or successor uses the buffer returned or
+acknowledged by the editor as its precondition. Only a file read or verified
+file write advances the known file state. An `applied` answer waits for a save. On `buffer_changed` the
 replica merges the returned text with the request's base and target using Core's
 record merge. It asks again against the returned buffer when the changes merge.
 An overlap waits for an actual file read and goes through ordinary external-edit
@@ -1881,11 +1886,16 @@ earlier outstanding writes and the delete in order. A save that wins the
 conditional removal goes through ordinary external-edit ingest (§8.1). A save
 that lands after removal goes through ordinary ingest for a new file.
 
-Each write keeps its own deadline. Expiry
-removes that write from the outstanding sequence. A rewritten piece can leave publication
-unproved through the five-minute deadline. After disconnect or restart, an
-outstanding write has five seconds for an editor to reclaim the path before the
-replica settles it against the file as an ordinary write.
+After the file shows a newer target, a later save of older text is an ordinary
+external edit. All saves must pass the ordinary provenance checks (§8.1).
+
+Each mutation keeps its own five-minute deadline. If any file fails to publish
+or the deadline passes, its receipt becomes `not_published` and stays so across
+restart. Later writes can still publish. The obligation to bring the file to
+the wanted state survives expiry and handoff to ordinary publication. After a
+disconnect or restart an editor has five seconds on the host clock to reclaim
+the path. The replica then reconciles it by ordinary conditional publication.
+A verified write or read at the wanted state ends the obligation.
 
 ## 15. Rooms
 

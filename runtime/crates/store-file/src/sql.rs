@@ -998,6 +998,13 @@ impl<I: IndexStorage> SqlStore<I> {
     }
 }
 
+fn editor_cbor(value: Option<&SqlValue>) -> StoreResult<Cbor> {
+    let Some(SqlValue::Blob(bytes)) = value else {
+        return Err(corrupt("editor publication bytes"));
+    };
+    cbor::decode(bytes).map_err(|_| corrupt("editor publication CBOR"))
+}
+
 fn row0(r: &[SqlValue]) -> StoreResult<&SqlValue> {
     r.first().ok_or_else(|| corrupt("row"))
 }
@@ -1522,78 +1529,56 @@ impl<I: IndexStorage> Store for SqlStore<I> {
     }
     fn editor_writes(&self) -> StoreResult<Vec<mdbn_replica::store::EditorWrite>> {
         self.all(
-            "SELECT id,path,base,steps,expired FROM st_editor_write ORDER BY id",
+            "SELECT row FROM st_editor_write WHERE kind=0 ORDER BY key",
             vec![],
             |r| {
-                let [
-                    id,
-                    SqlValue::Text(path),
-                    SqlValue::Text(base),
-                    SqlValue::Blob(steps),
-                    SqlValue::Blob(expired),
-                ] = r
-                else {
-                    return Err(corrupt("editor write"));
+                let Cbor::Array(items) = editor_cbor(r.first())? else {
+                    return Err(corrupt("editor path row"));
                 };
-                let array = |bytes: &[u8]| match cbor::decode(bytes) {
-                    Ok(Cbor::Array(items)) => Ok(items),
-                    _ => Err(corrupt("editor write array")),
+                let [path, disk, Cbor::Array(steps)] = items.as_slice() else {
+                    return Err(corrupt("editor path columns"));
                 };
-                let mut encoded = array(steps)?;
-                let deletion = if let Some(Cbor::Array(v)) = encoded.last()
-                    && let [id, deadline, revision] = v.as_slice()
-                {
-                    let deletion = mdbn_replica::store::EditorDelete {
-                        mutation: w(id, "delete mutation")?,
-                        deadline: w(deadline, "delete deadline")?,
-                        expected: match revision {
-                            Cbor::Null => None,
-                            other => Some(w(other, "delete expectation")?),
-                        },
-                    };
-                    encoded.pop();
-                    Some(deletion)
-                } else {
-                    None
-                };
-                let steps = encoded
-                    .into_iter()
-                    .map(|item| {
-                        let Cbor::Array(v) = item else {
+                let steps = steps
+                    .iter()
+                    .map(|s| {
+                        let Cbor::Array(s) = s else {
                             return Err(corrupt("editor target"));
                         };
-                        let [id, before, target, expected, deadline] = v.as_slice() else {
+                        let [m, a, b, target, expected] = s.as_slice() else {
                             return Err(corrupt("editor target columns"));
                         };
                         Ok(mdbn_replica::store::EditorTarget {
-                            mutation: w(id, "mutation")?,
-                            before: w(before, "before")?,
-                            target: w(target, "target")?,
-                            expected: w(expected, "expected")?,
-                            deadline: w(deadline, "deadline")?,
+                            mutation: w(m, "mutation")?,
+                            changed: [w(a, "prefix")?, w(b, "body")?],
+                            target: opt_w(target, "target")?,
+                            expected: opt_w(expected, "expected")?,
                         })
                     })
                     .collect::<StoreResult<_>>()?;
-                let expired = array(expired)?
-                    .into_iter()
-                    .map(|item| {
-                        let Cbor::Array(v) = item else {
-                            return Err(corrupt("expired editor receipt"));
-                        };
-                        let [id, deadline] = v.as_slice() else {
-                            return Err(corrupt("expired editor receipt columns"));
-                        };
-                        Ok((w(id, "mutation")?, w(deadline, "deadline")?))
-                    })
-                    .collect::<StoreResult<_>>()?;
                 Ok(mdbn_replica::store::EditorWrite {
-                    id: uuid_of(id)?,
-                    path: path.clone(),
-                    base: base.clone(),
+                    path: w(path, "path")?,
+                    disk: opt_w(disk, "disk")?,
                     steps,
-                    deletion,
-                    expired,
                 })
+            },
+        )
+    }
+    fn editor_outcomes(&self) -> StoreResult<Vec<(Uuid, mdbn_replica::store::EditorOutcome)>> {
+        use mdbn_replica::store::EditorOutcome::*;
+        self.all(
+            "SELECT key,row FROM st_editor_write WHERE kind=1 ORDER BY key",
+            vec![],
+            |r| {
+                let outcome = match editor_cbor(r.get(1))? {
+                    Cbor::Bool(true) => Published,
+                    Cbor::Bool(false) => NotPublished,
+                    Cbor::Array(v) if v.len() == 2 => Pending {
+                        deadline: w(&v[0], "deadline")?,
+                        paths: w(&v[1], "paths")?,
+                    },
+                    _ => return Err(corrupt("editor mutation row")),
+                };
+                Ok((uuid_of(row0(r)?)?, outcome))
             },
         )
     }
@@ -1634,15 +1619,7 @@ impl<I: IndexStorage> Store for SqlStore<I> {
             },
         )
     }
-    /// Snapshot-install staging is persistent: staged rows survive a reopen
-    /// until a swap or a discard (`Tx::stage`).
-    fn staged_record_at(&self, path_key: &str) -> StoreResult<Option<RecordRow>> {
-        self.one(
-            "SELECT row FROM sg_rec WHERE path_key = ? ORDER BY id LIMIT 1",
-            vec![t(path_key)],
-            |row| record_d(row0(row)?),
-        )
-    }
+
     fn stages(&self) -> bool {
         true
     }
@@ -1924,37 +1901,56 @@ impl<I: IndexStorage> SqlStore<I> {
                 vec![SqlValue::Integer(tm)],
             ));
         }
-        for id in &tx.editor_writes_del {
-            s.push(st("DELETE FROM st_editor_write WHERE id=?", vec![b(id)]));
+        for key in &tx.editor_writes_del {
+            s.push(st(
+                "DELETE FROM st_editor_write WHERE kind=0 AND key=?",
+                vec![blob(key.as_bytes().to_vec())],
+            ));
         }
         for row in &tx.editor_writes_put {
-            let mut steps: Vec<_> = row
+            let steps = row
                 .steps
                 .iter()
-                .map(|s| {
+                .map(|p| {
                     Cbor::Array(vec![
-                        s.mutation.to_cbor(),
-                        s.before.to_cbor(),
-                        s.target.to_cbor(),
-                        s.expected.to_cbor(),
-                        s.deadline.to_cbor(),
+                        p.mutation.to_cbor(),
+                        p.changed[0].to_cbor(),
+                        p.changed[1].to_cbor(),
+                        opt_c(&p.target),
+                        opt_c(&p.expected),
                     ])
                 })
                 .collect();
-            if let Some(delete) = &row.deletion {
-                steps.push(Cbor::Array(vec![
-                    delete.mutation.to_cbor(),
-                    delete.deadline.to_cbor(),
-                    delete.expected.as_ref().map_or(Cbor::Null, Wire::to_cbor),
-                ]));
-            }
-            let expired = row
-                .expired
-                .iter()
-                .map(|(m, d)| Cbor::Array(vec![m.to_cbor(), d.to_cbor()]))
-                .collect();
-            s.push(st("INSERT OR REPLACE INTO st_editor_write(id,path,base,steps,expired) VALUES(?,?,?,?,?)",
-                vec![b(&row.id), t(&row.path), t(&row.base), blob(enc(Cbor::Array(steps))?), blob(enc(Cbor::Array(expired))?)]));
+            let value = Cbor::Array(vec![
+                row.path.to_cbor(),
+                opt_c(&row.disk),
+                Cbor::Array(steps),
+            ]);
+            let key = mdbn_core::paths::path_key(&row.path);
+            s.push(st(
+                "INSERT OR REPLACE INTO st_editor_write(kind,key,row) VALUES(0,?,?)",
+                vec![blob(key.into_bytes()), blob(enc(value)?)],
+            ));
+        }
+        for m in &tx.editor_outcomes_del {
+            s.push(st(
+                "DELETE FROM st_editor_write WHERE kind=1 AND key=?",
+                vec![b(m)],
+            ));
+        }
+        for (m, o) in &tx.editor_outcomes_put {
+            use mdbn_replica::store::EditorOutcome::*;
+            let value = match o {
+                Pending { deadline, paths } => {
+                    Cbor::Array(vec![deadline.to_cbor(), paths.to_cbor()])
+                }
+                Published => Cbor::Bool(true),
+                NotPublished => Cbor::Bool(false),
+            };
+            s.push(st(
+                "INSERT OR REPLACE INTO st_editor_write(kind,key,row) VALUES(1,?,?)",
+                vec![b(m), blob(enc(value)?)],
+            ));
         }
         for id in &tx.holds_del {
             s.push(st("DELETE FROM st_hold WHERE id = ?", vec![b(id)]));

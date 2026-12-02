@@ -395,8 +395,13 @@ impl<S: Store> Store for KeychainKeyring<S> {
     fn observe_editor_file(&mut self, path: &str) -> StoreResult<Vec<Observation>> {
         self.inner.observe_editor_file(path)
     }
-    fn editor_file_absent(&self, path: &str) -> StoreResult<bool> {
-        self.inner.editor_file_absent(path)
+    fn editor_file_text(&self, path: &str) -> StoreResult<Option<String>> {
+        self.inner.editor_file_text(path)
+    }
+    fn editor_outcomes(
+        &self,
+    ) -> StoreResult<Vec<(mdbn_wire::common::Uuid, mdbn_replica::store::EditorOutcome)>> {
+        self.inner.editor_outcomes()
     }
     fn editor_writes(&self) -> StoreResult<Vec<EditorWrite>> {
         self.inner.editor_writes()
@@ -434,12 +439,15 @@ impl<S: Store> Store for KeychainKeyring<S> {
     fn has_files(&self) -> bool {
         self.inner.has_files()
     }
+    /// Whether a file publication completes before the next client request.
+    fn publishes_immediately(&self) -> bool {
+        self.inner.publishes_immediately()
+    }
+
     fn files_read_only(&self) -> bool {
         self.inner.files_read_only()
     }
-    fn staged_record_at(&self, path_key: &str) -> StoreResult<Option<RecordRow>> {
-        self.inner.staged_record_at(path_key)
-    }
+
     fn stages(&self) -> bool {
         self.inner.stages()
     }

@@ -55,7 +55,8 @@ pub struct MemData {
     pending: BTreeMap<u64, PendingRow>,
     pending_ids: BTreeMap<Uuid, u64>,
     local_receipts: BTreeMap<Uuid, LocalReceipt>,
-    editor_writes: BTreeMap<Uuid, crate::store::EditorWrite>,
+    editor_writes: BTreeMap<String, crate::store::EditorWrite>,
+    editor_outcomes: BTreeMap<Uuid, crate::store::EditorOutcome>,
     holds: BTreeMap<Uuid, Hold>,
     meta: BTreeMap<String, Vec<u8>>,
     transfers: BTreeMap<Uuid, TransferRow>,
@@ -152,6 +153,7 @@ impl Default for MemData {
             pending_ids: BTreeMap::new(),
             local_receipts: BTreeMap::new(),
             editor_writes: BTreeMap::new(),
+            editor_outcomes: BTreeMap::new(),
             holds: BTreeMap::new(),
             meta: BTreeMap::new(),
             transfers: BTreeMap::new(),
@@ -447,11 +449,16 @@ impl MemData {
         for id in &tx.holds_del {
             self.holds.remove(id);
         }
+        for id in tx.editor_outcomes_del {
+            self.editor_outcomes.remove(&id);
+        }
+        self.editor_outcomes.extend(tx.editor_outcomes_put);
         for id in tx.editor_writes_del {
             self.editor_writes.remove(&id);
         }
         for row in tx.editor_writes_put {
-            self.editor_writes.insert(row.id, row);
+            self.editor_writes
+                .insert(mdbn_core::paths::path_key(&row.path), row);
         }
         for h in tx.holds_put {
             self.holds.insert(h.id, h);
@@ -1330,6 +1337,15 @@ impl Store for MemStore {
     fn local_receipt(&self, mutation: &Uuid) -> StoreResult<Option<LocalReceipt>> {
         Ok(self.data.borrow().local_receipts.get(mutation).cloned())
     }
+    fn editor_outcomes(&self) -> StoreResult<Vec<(Uuid, crate::store::EditorOutcome)>> {
+        Ok(self
+            .data
+            .borrow()
+            .editor_outcomes
+            .iter()
+            .map(|(m, o)| (*m, o.clone()))
+            .collect())
+    }
     fn editor_writes(&self) -> StoreResult<Vec<crate::store::EditorWrite>> {
         Ok(self.data.borrow().editor_writes.values().cloned().collect())
     }
@@ -1492,18 +1508,6 @@ impl Store for MemStore {
         Ok(())
     }
 
-    fn staged_record_at(&self, path_key: &str) -> StoreResult<Option<RecordRow>> {
-        let data = self.data.borrow();
-        Ok(data
-            .staging
-            .as_ref()
-            .and_then(|s| {
-                s.record_paths
-                    .get(path_key)
-                    .and_then(|id| s.records.get(id))
-            })
-            .cloned())
-    }
     fn stages(&self) -> bool {
         !self.data.borrow().no_staging
     }

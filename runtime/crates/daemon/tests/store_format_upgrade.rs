@@ -207,18 +207,14 @@ fn tail() -> TailRow {
 
 fn editor_write() -> mdbn_replica::store::EditorWrite {
     mdbn_replica::store::EditorWrite {
-        id: B16([1; 16]),
         path: "Notes/Alpha.md".into(),
-        base: "old".into(),
+        disk: Some("old".into()),
         steps: vec![mdbn_replica::store::EditorTarget {
-            before: "old".into(),
-            target: "new".into(),
-            expected: "new with typing".into(),
+            changed: [false, true],
+            target: Some("new".into()),
+            expected: Some("new with typing".into()),
             mutation: B16([0x70; 16]),
-            deadline: 1_700_000_300_000,
         }],
-        deletion: None,
-        expired: vec![],
     }
 }
 
@@ -459,19 +455,29 @@ fn prior_format_gains_an_empty_editor_write_table() {
     assert_fixture_content(&store);
     assert!(store.editor_writes().unwrap().is_empty());
     let mut row = editor_write();
-    row.deletion = Some(mdbn_replica::store::EditorDelete {
+    row.steps.push(mdbn_replica::store::EditorTarget {
         mutation: B16([0x71; 16]),
-        deadline: 1_700_000_300_001,
-        expected: Some(mdbn_wire::hash::sha256(b"old")),
+        changed: [true, true],
+        target: None,
+        expected: None,
     });
+    let outcome = (
+        B16([0x71; 16]),
+        mdbn_replica::store::EditorOutcome::Pending {
+            deadline: 1_700_000_300_001,
+            paths: vec!["notes/alpha.md".into()],
+        },
+    );
     store
         .commit(Tx {
             editor_writes_put: vec![row.clone()],
+            editor_outcomes_put: vec![outcome.clone()],
             ..Tx::default()
         })
         .unwrap();
     drop(store);
     assert_eq!(open(&path).editor_writes().unwrap(), vec![row]);
+    assert_eq!(open(&path).editor_outcomes().unwrap(), vec![outcome]);
 }
 
 #[test]
