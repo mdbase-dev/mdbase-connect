@@ -373,6 +373,7 @@ export class NativeEditorGateway implements CollectionGateway {
         do {
           const page = await this.client.backlinks({ path }, { limit: BACKLINKS_PAGE, signal, ...(cursor ? { cursor } : {}) });
           this.check();
+          if (!page.complete) throw new Error(t`The collection did not return a complete list of notes.`);
           for (const backlink of page.backlinks) {
             const fields = backlink.links.flatMap((link) => link.field ? [link.field] : []);
             paths.push({ path: backlink.record.path, fields: [...new Set(fields)] });
@@ -421,6 +422,7 @@ export class NativeEditorGateway implements CollectionGateway {
     for (let start = 0; start < links.length; start += RESOLVE_LINKS_BATCH) {
       const page = await this.client.resolveLinks(from, links.slice(start, start + RESOLVE_LINKS_BATCH), { signal });
       this.check();
+      if (!page.complete) throw new Error(t`Search is incomplete.`);
       for (const resolution of page.resolutions) {
         switch (resolution.kind) {
           case "record": targets.push({ kind: "note", path: resolution.path! }); break;

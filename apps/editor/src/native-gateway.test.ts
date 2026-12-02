@@ -453,6 +453,23 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
     expect(new Set(asked)).toEqual(new Set(['file.hasTag("inlinemarker")']));
   });
 
+  it("keeps incomplete backlinks out of the Linked from panel", async () => {
+    const f = await fixture({}, seedNotes);
+    const backlinks = vi.spyOn(f.connection.records, "backlinks");
+    backlinks.mockResolvedValueOnce({ backlinks: [], cursor: "more", complete: true, asOf: 1 });
+    backlinks.mockResolvedValueOnce({ backlinks: [], complete: false, asOf: 1 });
+    await expect(f.gateway.backlinks("notes/plan.md")).rejects.toThrow();
+    expect(backlinks).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not confirm a missing link while its target could still be arriving", async () => {
+    const f = await fixture({}, seedNotes);
+    vi.spyOn(f.connection.records, "resolveLinks").mockResolvedValueOnce({
+      resolutions: [{ kind: "not_found" }], complete: false, asOf: 1
+    });
+    await expect(f.gateway.resolveLinks("notes/plan.md", ["[[target]]"])).rejects.toThrow();
+  });
+
   it("reports the properties a backlink is written in, each once", async () => {
     const f = await fixture({}, replica => {
       replica.seed({ path: "notes/target.md", types: ["note"], frontmatter: {}, body: "# Target" });

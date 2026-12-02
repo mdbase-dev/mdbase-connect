@@ -5220,6 +5220,7 @@ msgstr "検索"
 msgid "Search filters"
 msgstr "検索フィルター"
 
+#: src/native-gateway.ts
 #: src/NoteList.tsx
 msgid "Search is incomplete."
 msgstr "検索はまだ完了していません。"
