@@ -1354,6 +1354,10 @@ msgstr "취소"
 msgid "Cancel conversion"
 msgstr "변환 취소"
 
+#: src/LargeFileDownload.tsx
+msgid "Cancel download"
+msgstr "다운로드 취소"
+
 #: src/TypeBrowser.tsx
 msgid "Catalog"
 msgstr "카탈로그"
@@ -2403,6 +2407,14 @@ msgstr "문서"
 #: src/writing-toolbar.tsx
 msgid "Done"
 msgstr "완료"
+
+#: src/LargeFileDownload.tsx
+msgid "Download"
+msgstr "다운로드"
+
+#: src/LargeFileDownload.tsx
+msgid "Downloading…"
+msgstr "다운로드 중…"
 
 #: src/WorkspaceChrome.tsx
 msgid "Drag to resize · Double-click to reset"
@@ -5840,6 +5852,10 @@ msgstr "검토하는 동안 정의가 변경되었습니다."
 msgid "The destination folder “{to}” already exists. Choose another name or move its notes individually; folders are not merged automatically."
 msgstr "대상 폴더 “{to}”이(가) 이미 있습니다. 다른 이름을 선택하거나 노트를 하나씩 이동하세요. 폴더는 자동으로 병합되지 않습니다."
 
+#: src/native-gateway.ts
+msgid "The download stopped receiving data. Try again."
+msgstr "다운로드가 데이터를 더 이상 받지 않습니다. 다시 시도하세요."
+
 #: src/YourPersonPanel.tsx
 msgid "The Editor can link a person record only to an identity you let it read. Approve the Editor again for this collection and allow “See your account identity and display name”."
 msgstr "편집기는 읽도록 허용한 ID에만 사람 레코드를 연결할 수 있습니다. 이 컬렉션에 대해 편집기를 다시 승인하고 “계정 ID 및 표시 이름 보기”를 허용하세요."
@@ -6287,6 +6303,10 @@ msgstr "이 파일은 다운로드 제한을 초과합니다."
 #: src/native-gateway.ts
 msgid "This file has no native confirmation metadata. Reload its preview."
 msgstr "이 파일에는 네이티브 확인 메타데이터가 없습니다. 미리보기를 새로고침하세요."
+
+#: src/LargeFileDownload.tsx
+msgid "This file is too large to download in this browser. Use Chrome, Edge or another Chromium browser, or mdbase Desktop."
+msgstr "이 파일은 너무 커서 이 브라우저에서 다운로드할 수 없습니다. Chrome, Edge 또는 다른 Chromium 브라우저나 mdbase Desktop을 사용하세요."
 
 #: src/native-file-download.ts
 #: src/native-gateway.ts

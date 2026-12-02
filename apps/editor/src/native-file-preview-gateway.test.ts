@@ -205,6 +205,53 @@ describe("native file preview gateway public-interface controls", () => {
     expect(f.downloadStream).not.toHaveBeenCalled();
   });
 
+  it("streams a file one byte above the preview limit to the destination and waits for verification", async () => {
+    const block = new Uint8Array(1024 * 1024);
+    const f = await fixture({ size: 64 * block.length + 1, contentProfile: "ordinary_blob" });
+    const firstWrite = deferred<void>();
+    let total = 0;
+    const write = vi.fn(async (chunk: Uint8Array) => { total += chunk.length; await firstWrite.promise; });
+    const done = vi.fn();
+    const pending = f.gateway.downloadFile(f.selected, write, {}).then(done);
+    expect(f.downloadStream).toHaveBeenCalledExactlyOnceWith(f.file.id, {
+      revision: f.file.digest, signal: expect.any(AbortSignal)
+    });
+    f.metadata.resolve(f.file);
+    f.controller.enqueue(block);
+    await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+    for (let i = 1; i < 64; i++) f.controller.enqueue(block);
+    f.controller.enqueue(Uint8Array.of(42));
+    expect(f.read).toHaveBeenCalledTimes(1);
+    firstWrite.resolve();
+    await vi.waitFor(() => expect(total).toBe(f.file.size));
+    expect(done).not.toHaveBeenCalled();
+    f.controller.close();
+    await pending;
+    expect(f.download).not.toHaveBeenCalled();
+    expect(f.get).not.toHaveBeenCalled();
+  });
+
+  it("lets a download run past 45 s while chunks arrive and reports a 45 s stall", async () => {
+    const f = await fixture({ size: 3, contentProfile: "ordinary_blob" });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const write = vi.fn(async (_chunk: Uint8Array) => {});
+      const pending = f.gateway.downloadFile(f.selected, write, {});
+      void pending.catch(() => {});
+      f.metadata.resolve(f.file);
+      for (const byte of [1, 2]) {
+        vi.advanceTimersByTime(44_000);
+        f.controller.enqueue(Uint8Array.of(byte));
+        await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(byte));
+      }
+      vi.advanceTimersByTime(45_000);
+      await expect(pending).rejects.toMatchObject({ code: "unavailable", message: "The download stopped receiving data. Try again." });
+      expect(f.cancel).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("preserves ordinary binary media bytes", async () => {
     const f = await fixture({ path: "image.png", media: "image", mediaType: "image/png", contentProfile: "ordinary_attachment_v1" });
     const pending = f.gateway.readFile(f.selected);

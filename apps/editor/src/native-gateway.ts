@@ -18,7 +18,7 @@ import {
 import type { CollectionDescription, DataContractSelector, JsonObject, MdbaseDiagnostic, MdbaseFileSource, PendingMutationSummary, TypePackAssessment, TypePackProvision } from "./connect-types";
 import type { MdbaseRecordChange } from "./record-session";
 import { NativeNoteObservation } from "./native-note-observation";
-import { downloadNativeFile, type NativeFileSelection } from "./native-file-download";
+import { downloadNativeFile, streamNativeFile, type NativeFileSelection } from "./native-file-download";
 import { fileAssetKey } from "./file-reference-resolution";
 import { NextEditorRecords } from "./next-editor-records";
 import { bodySearchWhere, tagSearchWhere } from "./body-search";
@@ -67,6 +67,7 @@ const INSTALLED_BY = "dev.mdbase.editor";
 /** Reviewed plans kept for apply, newest last. */
 const PLAN_MEMORY = 8;
 const RECEIPT_TIMEOUT_MS = 30_000;
+const DOWNLOAD_STALL_MS = 45_000;
 /** The replica holds a history read for up to 5 minutes while it indexes the log on first use. */
 const HISTORY_TIMEOUT_MS = 330_000;
 /** Referring records per backlinks page; record views carry no body. */
@@ -480,7 +481,43 @@ export class NativeEditorGateway implements CollectionGateway {
   }
 
   async readFile(file: CollectionFile, { signal, onProgress }: FileReadRequest = {}): Promise<Blob> {
-    const current = AbortSignal.any([this.signal(signal), this.fileLifetime.signal]);
+    const bytes = await this.withFileSelection(file, this.signal(signal), onProgress, downloadNativeFile);
+    return new Blob([bytes as BlobPart]);
+  }
+
+  /** Files beyond the preview limit can take minutes, so the download has no
+   * overall deadline. It fails only when the source sends nothing for 45 s;
+   * time spent in `write` does not count. */
+  async downloadFile(file: CollectionFile, write: (chunk: Uint8Array) => Promise<void>, { signal, onProgress }: FileReadRequest): Promise<void> {
+    this.check();
+    signal?.throwIfAborted();
+    const stalled = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const resetDeadline = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => stalled.abort(), DOWNLOAD_STALL_MS);
+    };
+    resetDeadline();
+    try {
+      await this.withFileSelection(file, signal ? AbortSignal.any([signal, stalled.signal]) : stalled.signal, onProgress,
+        (...args) => streamNativeFile(...args, async chunk => {
+          clearTimeout(timer);
+          await write(chunk);
+          resetDeadline();
+        }));
+    } catch (error) {
+      if (stalled.signal.aborted && !signal?.aborted)
+        throw new EditorGatewayError({ code: "unavailable", recovery: "none", message: t`The download stopped receiving data. Try again.` });
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async withFileSelection<T>(file: CollectionFile, signal: AbortSignal, onProgress: FileReadRequest["onProgress"],
+    read: (...args: Parameters<typeof downloadNativeFile>) => Promise<T>
+  ): Promise<T> {
+    const current = AbortSignal.any([signal, this.fileLifetime.signal]);
     if (file.confirmedSeq === undefined)
       throw new Error(t`This file has no native confirmation metadata. Reload its preview.`);
     const key = fileAssetKey(file);
@@ -496,7 +533,7 @@ export class NativeEditorGateway implements CollectionGateway {
     };
     check();
     try {
-      const bytes = await downloadNativeFile({
+      const result = await read({
         downloadStream: (ref, options) => this.connection.files.downloadStream(ref, {
           ...options,
           ...(onProgress ? { onProgress: (progress: wire.TransferProgress) => {
@@ -505,7 +542,7 @@ export class NativeEditorGateway implements CollectionGateway {
         })
       }, selected, { signal: current, isCurrent });
       check();
-      return new Blob([bytes as BlobPart]);
+      return result;
     } catch (error) {
       check();
       throw error;

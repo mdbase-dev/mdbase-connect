@@ -8,7 +8,8 @@ import { isReadOnlyMarkdownFile, originalPresentation, type FileAssetSnapshot } 
 import { fileAssetKey } from "./file-reference-resolution";
 import { HTML_IFRAME_SANDBOX, isHtmlPreviewFile, MAX_HTML_PREVIEW_BYTES, prepareHtmlPreviewDocument, truncateHtmlSource } from "./html-preview";
 import { ReadOnlyMarkdown } from "./read-only-markdown";
-import type { CollectionFile } from "./model";
+import { LargeFileDownload } from "./LargeFileDownload";
+import type { CollectionFile, CollectionGateway } from "./model";
 import { collectionFileTitle, formatFileSize } from "./collection-browser";
 import { EmbedPdfViewer } from "./EmbedPdfViewer";
 
@@ -27,9 +28,10 @@ function fileViewerClass(file: CollectionFile, htmlView: HtmlViewMode, hasHtmlSo
   return file.mediaClass;
 }
 
-export function FileWorkspace({ file, asset, background = false, leadingActions, onBack, onRetry }: {
+export function FileWorkspace({ file, asset, gateway, background = false, leadingActions, onBack, onRetry }: {
   file: CollectionFile;
   asset: FileAssetSnapshot;
+  gateway: Pick<CollectionGateway, "downloadFile">;
   /** In an editor pane without the focus. */
   background?: boolean;
   leadingActions?: ReactNode;
@@ -53,7 +55,11 @@ export function FileWorkspace({ file, asset, background = false, leadingActions,
     <div className={`file-workspace-content file-viewer-${fileViewerClass(file, htmlView, hasHtmlSource)}`}>
       {asset.status === "ready" ? <FileContent asset={asset} htmlView={htmlView} />
         : asset.status === "error" || asset.status === "too_large"
-          ? <div className="file-workspace-message"><File aria-hidden="true" /><strong><Trans>Couldn’t preview {filename}</Trans></strong><span>{asset.error}</span>{asset.status === "error" && <button onClick={onRetry}><Trans>Try again</Trans></button>}</div>
+          ? <div className="file-workspace-message"><File aria-hidden="true" /><strong><Trans>Couldn’t preview {filename}</Trans></strong>
+            {asset.status === "too_large"
+              ? <LargeFileDownload key={fileAssetKey(file)} file={file} gateway={gateway} notice={asset.error} />
+              : <><span>{asset.error}</span><button onClick={onRetry}><Trans>Try again</Trans></button></>}
+          </div>
           : <div className="file-workspace-message" role="status" aria-busy="true"><strong><Trans>Opening {filename}</Trans></strong><span><Trans>Reading file content…</Trans></span></div>}
     </div>
   </section>;

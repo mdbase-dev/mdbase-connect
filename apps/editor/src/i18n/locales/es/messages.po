@@ -1354,6 +1354,10 @@ msgstr "Cancelar"
 msgid "Cancel conversion"
 msgstr "Cancelar la conversión"
 
+#: src/LargeFileDownload.tsx
+msgid "Cancel download"
+msgstr "Cancelar descarga"
+
 #: src/TypeBrowser.tsx
 msgid "Catalog"
 msgstr "Catálogo"
@@ -2403,6 +2407,14 @@ msgstr "Documentación"
 #: src/writing-toolbar.tsx
 msgid "Done"
 msgstr "Listo"
+
+#: src/LargeFileDownload.tsx
+msgid "Download"
+msgstr "Descargar"
+
+#: src/LargeFileDownload.tsx
+msgid "Downloading…"
+msgstr "Descargando…"
 
 #: src/WorkspaceChrome.tsx
 msgid "Drag to resize · Double-click to reset"
@@ -5840,6 +5852,10 @@ msgstr "Las definiciones cambiaron mientras se revisaban."
 msgid "The destination folder “{to}” already exists. Choose another name or move its notes individually; folders are not merged automatically."
 msgstr "La carpeta de destino «{to}» ya existe. Elige otro nombre o mueve sus notas una por una; las carpetas no se fusionan automáticamente."
 
+#: src/native-gateway.ts
+msgid "The download stopped receiving data. Try again."
+msgstr "La descarga dejó de recibir datos. Inténtalo de nuevo."
+
 #: src/YourPersonPanel.tsx
 msgid "The Editor can link a person record only to an identity you let it read. Approve the Editor again for this collection and allow “See your account identity and display name”."
 msgstr "El Editor solo puede vincular un registro de persona a una identidad que le permitas leer. Vuelve a aprobar el Editor para esta colección y permite «Ver la identidad y el nombre visible de tu cuenta»."
@@ -6287,6 +6303,10 @@ msgstr "Este archivo supera el límite de descarga."
 #: src/native-gateway.ts
 msgid "This file has no native confirmation metadata. Reload its preview."
 msgstr "Este archivo no tiene metadatos de confirmación nativos. Vuelve a cargar su vista previa."
+
+#: src/LargeFileDownload.tsx
+msgid "This file is too large to download in this browser. Use Chrome, Edge or another Chromium browser, or mdbase Desktop."
+msgstr "Este archivo es demasiado grande para descargarlo en este navegador. Usa Chrome, Edge u otro navegador basado en Chromium, o mdbase Desktop."
 
 #: src/native-file-download.ts
 #: src/native-gateway.ts

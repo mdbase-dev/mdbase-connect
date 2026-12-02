@@ -2438,6 +2438,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     return <div className="editor-slot" onPointerDownCapture={() => focusEditorPane(index)} onFocusCapture={() => focusEditorPane(index)}>
       {file ? <Suspense fallback={<PaneSkeleton label={t`Loading file viewer`} leadingActions={leadingActions} variant="canvas" />}><FileWorkspace
         file={file.file}
+        gateway={gateway}
         asset={file.asset}
         background={!focused}
         leadingActions={leadingActions}
