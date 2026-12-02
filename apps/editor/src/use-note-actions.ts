@@ -98,13 +98,17 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
   const deleteRequests = useRef(new Set<string>());
   const duplicateAttempt = useRef<{ key: string; id: string }>(undefined);
 
-  async function actionDocument(path: string) {
+  async function actionDocument(path: string, id?: string) {
     const token = mutationScope.current.token();
-    const session = noteSessions.current.get(path);
+    const session = id ? noteSessions.current.byId(id) : noteSessions.current.get(path);
+    if (session && id && session.path !== path)
+      throw new Error(t`This item changed elsewhere. Review the latest version before trying again.`);
     if (session?.needsReview) throw new Error(t`Recover the unsaved edits in this note before changing it.`);
     await session?.flush();
     const note = session?.document ?? await gateway.read(path);
     if (!mutationScope.current.isCurrent(token)) throw new StaleCollectionOperationError();
+    if (id && (note.id !== id || note.path !== path))
+      throw new Error(t`This item changed elsewhere. Review the latest version before trying again.`);
     return { session, note };
   }
 
@@ -637,11 +641,7 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
         const result = await runNoteBatch([...moves].reverse().map((move) => move.to), async (path) => {
           const move = moves.find((move) => move.to === path)!;
           if (!move.id) throw new Error(t`This item changed elsewhere. Review the latest version before trying again.`);
-          const session = noteSessions.current.byId(move.id);
-          if (session?.path === move.to) await session.flush();
-          const note = session?.document ?? await gateway.read(move.to);
-          if (note.id !== move.id || note.path !== move.to)
-            throw new Error(t`This item changed elsewhere. Review the latest version before trying again.`);
+          const { session, note } = await actionDocument(move.to, move.id);
           const target = { path: move.to, id: move.id };
           if (session) {
             await runNoteOperation(session, "renaming", () => gateway.rename(target, move.from, note.revision, true));

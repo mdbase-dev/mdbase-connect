@@ -156,11 +156,12 @@ export class NextEditorRecords {
     this.check(signal);
     const path = typeof target === "string" ? target : target.path;
     const key = JSON.stringify([path, revision]);
-    const seen = this.seen.get(key)?.record;
+    const seen = typeof target === "string" ? this.seen.get(key)?.record : undefined;
     // A whole-source replacement must still match what the author checked,
     // even if another save completed since this gateway last read the record.
-    const record = typeof target === "string" && seen && source === "observed" ? seen
-      : await this.client.get(typeof target === "string" ? seen?.id ?? { path } : target.id, { include: noteInclude, signal });
+    const identity = typeof target === "string" ? seen?.id ?? { path } : target.id;
+    const record = seen && source === "observed" ? seen
+      : await this.client.get(identity, { include: noteInclude, signal });
     this.check(signal);
     if (record.path !== path || record.revision !== revision)
       throw new EditorGatewayError({ code: "conflict", reason: "revision_mismatch", recovery: "refresh", message: t`This note changed after it was opened. Reload before saving.` });
