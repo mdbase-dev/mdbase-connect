@@ -392,6 +392,12 @@ impl<S: Store> Store for KeychainKeyring<S> {
     fn local_receipt(&self, mutation: &Uuid) -> StoreResult<Option<LocalReceipt>> {
         self.inner.local_receipt(mutation)
     }
+    fn observe_editor_file(&mut self, path: &str) -> StoreResult<Vec<Observation>> {
+        self.inner.observe_editor_file(path)
+    }
+    fn editor_writes(&self) -> StoreResult<Vec<EditorWrite>> {
+        self.inner.editor_writes()
+    }
     fn holds(&self) -> StoreResult<Vec<Hold>> {
         self.inner.holds()
     }

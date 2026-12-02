@@ -55,6 +55,7 @@ pub struct MemData {
     pending: BTreeMap<u64, PendingRow>,
     pending_ids: BTreeMap<Uuid, u64>,
     local_receipts: BTreeMap<Uuid, LocalReceipt>,
+    editor_writes: BTreeMap<Uuid, crate::store::EditorWrite>,
     holds: BTreeMap<Uuid, Hold>,
     meta: BTreeMap<String, Vec<u8>>,
     transfers: BTreeMap<Uuid, TransferRow>,
@@ -150,6 +151,7 @@ impl Default for MemData {
             pending: BTreeMap::new(),
             pending_ids: BTreeMap::new(),
             local_receipts: BTreeMap::new(),
+            editor_writes: BTreeMap::new(),
             holds: BTreeMap::new(),
             meta: BTreeMap::new(),
             transfers: BTreeMap::new(),
@@ -444,6 +446,12 @@ impl MemData {
         }
         for id in &tx.holds_del {
             self.holds.remove(id);
+        }
+        for id in tx.editor_writes_del {
+            self.editor_writes.remove(&id);
+        }
+        for row in tx.editor_writes_put {
+            self.editor_writes.insert(row.id, row);
         }
         for h in tx.holds_put {
             self.holds.insert(h.id, h);
@@ -1321,6 +1329,9 @@ impl Store for MemStore {
     }
     fn local_receipt(&self, mutation: &Uuid) -> StoreResult<Option<LocalReceipt>> {
         Ok(self.data.borrow().local_receipts.get(mutation).cloned())
+    }
+    fn editor_writes(&self) -> StoreResult<Vec<crate::store::EditorWrite>> {
+        Ok(self.data.borrow().editor_writes.values().cloned().collect())
     }
     fn holds(&self) -> StoreResult<Vec<Hold>> {
         Ok(self.data.borrow().holds.values().cloned().collect())

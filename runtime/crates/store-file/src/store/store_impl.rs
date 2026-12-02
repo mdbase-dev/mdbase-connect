@@ -256,6 +256,13 @@ impl<P: FilePlatform + 'static, M: Store, D: DiskDb> Store for FileStore<P, M, D
     fn local_receipt(&self, mutation: &Uuid) -> StoreResult<Option<LocalReceipt>> {
         self.inner.local_receipt(mutation)
     }
+    fn observe_editor_file(&mut self, path: &str) -> StoreResult<Vec<Observation>> {
+        let timers = self.timers.clone();
+        run_ready(&timers, self.editor_observation_task(path)).ok_or_else(suspended)?
+    }
+    fn editor_writes(&self) -> StoreResult<Vec<mdbn_replica::store::EditorWrite>> {
+        self.inner.editor_writes()
+    }
     fn holds(&self) -> StoreResult<Vec<Hold>> {
         self.inner.holds()
     }

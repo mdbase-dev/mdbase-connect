@@ -148,6 +148,12 @@ impl<S: Store> Replica<S> {
                 .as_ref()
                 .map(|(p, _)| p.as_str())
                 .or_else(|| was.as_ref().map(|w| w.path.as_str()));
+            if id.is_some_and(|i| {
+                held_ids.contains(&i) && self.editor_publications.writes.contains_key(&i)
+            }) {
+                // An editor publication stays pending while its ordinary external-edit hold is open.
+                continue;
+            }
             if id.is_none()
                 && path.is_some_and(|p| held_paths.contains(&mdbn_core::paths::path_key(p)))
             {
@@ -168,6 +174,11 @@ impl<S: Store> Replica<S> {
                 .fenced(id, &[path, was.as_ref().map(|w| w.path.as_str())])
             {
                 settled.push((key, PublishState::NotPublished));
+                continue;
+            }
+            if let Some(id) = id
+                && self.editor_materializing(id, path)?
+            {
                 continue;
             }
             let publish = match (was, now) {
@@ -314,7 +325,7 @@ impl<S: Store> Replica<S> {
     }
 
     /// A key resolved without a publish of its own.
-    fn published_key(&mut self, key: &DiskKey, st: PublishState) {
+    pub(super) fn published_key(&mut self, key: &DiskKey, st: PublishState) {
         for m in self.publish_waits.issue(key) {
             self.publish_waits.resolve(m, st);
         }
@@ -340,12 +351,16 @@ impl<S: Store> Replica<S> {
     /// End waits past [`PUBLISH_WAIT_MS`] (from `tick`).
     pub(crate) fn expire_publish_waits(&mut self) {
         let now = self.now();
+        if let Err(error) = self.expire_editor_writes(now) {
+            self.terminal_store_fault(&format!("editor publication expiry: {error:?}"));
+            return;
+        }
         self.publish_waits.expire(now);
         self.push_published();
     }
 
     /// Receipts whose `published` state became final, to current owner sessions.
-    fn push_published(&mut self) {
+    pub(super) fn push_published(&mut self) {
         for m in std::mem::take(&mut self.publish_waits.done) {
             if let Ok(Some(r)) = self.known_receipt(&m) {
                 self.push_durable_receipt(r);
@@ -1202,6 +1217,11 @@ impl<S: Store> Replica<S> {
             self.push_holds();
             return Ok(());
         }
+        if let Some(id) = id
+            && self.ingest_editor_save(id, &o)?
+        {
+            return Ok(());
+        }
         // What did this replica show at the path before the edit?
         let shown = id.and_then(|i| self.local_view_doc(&DiskKey::Record(i)));
         // The file already holds exactly the local view (an install over bytes
@@ -1409,7 +1429,7 @@ impl<S: Store> Replica<S> {
         }
     }
 
-    fn capture_external(
+    pub(super) fn capture_external(
         &mut self,
         ops: Vec<Op>,
         tokens: Vec<ObservationId>,
@@ -1614,7 +1634,12 @@ impl<S: Store> Replica<S> {
             refs: Vec::new(),
             submitted: false,
         });
+        if tx.ack_observations.is_empty() {
+            self.stage_editor_writes(&mut tx, &effects, id);
+        }
+        let editor_writes = tx.editor_writes_put.clone();
         self.store.commit(tx)?;
+        self.remember_editor_writes(editor_writes);
         self.refused_released(refused);
         {
             let view = StoreView::new(&self.store, self.catalog.clone());
@@ -2311,6 +2336,18 @@ impl PublishWaits {
 
     fn requeue(&mut self, key: &DiskKey, ms: Vec<B16>) {
         self.waiting.entry(key.clone()).or_default().extend(ms);
+    }
+
+    pub(super) fn resolve_editor(&mut self, key: &DiskKey, mutation: B16, state: PublishState) {
+        if let Some(waiting) = self.waiting.get_mut(key)
+            && let Some(index) = waiting.iter().position(|m| *m == mutation)
+        {
+            waiting.remove(index);
+            if waiting.is_empty() {
+                self.waiting.remove(key);
+            }
+            self.resolve(mutation, state);
+        }
     }
 
     fn resolve(&mut self, m: B16, st: PublishState) {

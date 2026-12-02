@@ -1607,11 +1607,17 @@ impl<S: Store> ClientApi for Replica<S> {
         if self.session(session)?.editors.is_none() {
             return Err(ErrorCode::Unavailable.err("editor fence was not negotiated"));
         }
+        let catalog = self.layer.catalog().unwrap_or_else(|| self.catalog.clone());
         let mut paths = std::collections::BTreeMap::new();
         for editor in editors {
             mdbn_core::paths::check_path(&editor.path)
                 .map_err(|_| ErrorCode::InvalidRequest.err("invalid editor path"))?;
             let key = mdbn_core::paths::path_key(&editor.path);
+            if !catalog.is_record_path(&editor.path)
+                || self.store.file_at(&key).map_err(store_err)?.is_some()
+            {
+                continue;
+            }
             if self.sessions.iter().any(|(id, s)| {
                 *id != session && s.editors.as_ref().is_some_and(|p| p.contains_key(&key))
             }) {
@@ -1631,11 +1637,11 @@ impl<S: Store> ClientApi for Replica<S> {
 
     fn fence_result(
         &mut self,
-        _session: SessionId,
-        _id: CallbackId,
-        _result: FenceResult,
+        session: SessionId,
+        id: CallbackId,
+        result: FenceResult,
     ) -> ApiResult<()> {
-        not_yet("fence")
+        self.answer_editor(session, id, result)
     }
 
     fn take_pushes(&mut self) -> Vec<(SessionId, Push)> {

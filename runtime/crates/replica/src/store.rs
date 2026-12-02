@@ -775,6 +775,62 @@ pub struct Prune {
     pub time_floor: TimeMs,
 }
 
+/// One record's outstanding editor publications, in capture order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditorWrite {
+    /// Record identity.
+    pub id: Uuid,
+    /// Exact collection path.
+    pub path: String,
+    /// Last disk document before these writes, for ordinary external-edit reconciliation.
+    pub base: String,
+    /// Targets not yet proved by a read of the file.
+    pub steps: Vec<EditorTarget>,
+    /// Terminal unpublished receipts and their deadlines, kept through receipt retention.
+    pub expired: Vec<(Uuid, TimeMs)>,
+}
+
+/// One target in a record's ordered editor publication.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditorTarget {
+    /// Original mutation identity, also identifying a redelivered confirmation.
+    pub mutation: Uuid,
+    /// Local view before the mutation.
+    pub before: String,
+    /// Replica's local view after the mutation.
+    pub target: String,
+    /// Document requested of the editor, including merged typing.
+    pub expected: String,
+    /// Five-minute local publication deadline.
+    pub deadline: TimeMs,
+}
+
+impl EditorWrite {
+    /// Largest ordered prefix whose cumulative changes are visible in the file (§14).
+    pub fn published_prefix(&self, observed: &str) -> usize {
+        let pieces = |source: &str| {
+            let document = mdbn_core::doc::Document::parse_at(&self.path, source);
+            source.len() - document.body().len()
+        };
+        let file = observed.split_at(pieces(observed));
+        let mut prefix_changed = false;
+        let mut body_changed = false;
+        let mut through = 0;
+        for (index, step) in self.steps.iter().enumerate() {
+            let before = step.before.split_at(pieces(&step.before));
+            let target = step.target.split_at(pieces(&step.target));
+            let expected = step.expected.split_at(pieces(&step.expected));
+            prefix_changed |= before.0 != target.0;
+            body_changed |= before.1 != target.1;
+            if (!prefix_changed || file.0 == expected.0) && (!body_changed || file.1 == expected.1)
+            {
+                through = index + 1;
+            }
+        }
+        through
+    }
+}
+
 /// One atomic change to a store.
 ///
 /// Parts apply in field order. In particular `clear_confirmed` runs first (a
@@ -828,6 +884,10 @@ pub struct Tx {
     pub local_receipts_put: Vec<LocalReceipt>,
     /// Drop local receipts resolved before this time.
     pub local_receipts_prune: Option<TimeMs>,
+    /// Outstanding writes to editors, keyed by record.
+    pub editor_writes_put: Vec<EditorWrite>,
+    /// Settled editor publications.
+    pub editor_writes_del: Vec<Uuid>,
     /// Holds to put (by ID).
     pub holds_put: Vec<Hold>,
     /// Holds to release.
@@ -1208,6 +1268,14 @@ pub trait Store {
     fn local_receipt(&self, mutation: &Uuid) -> StoreResult<Option<LocalReceipt>>;
     /// Holds, by ID.
     fn holds(&self) -> StoreResult<Vec<Hold>>;
+    /// Read a held path for settlement, also reporting bytes equal to the last disk observation.
+    fn observe_editor_file(&mut self, path: &str) -> StoreResult<Vec<Observation>> {
+        self.observe(Some(&[path.to_owned()]))
+    }
+    /// Outstanding file-backed editor publications, in record order.
+    fn editor_writes(&self) -> StoreResult<Vec<EditorWrite>> {
+        Ok(Vec::new())
+    }
     /// A hold by ID.
     fn hold(&self, id: &Uuid) -> StoreResult<Option<Hold>>;
     /// A replica-owned singleton.

@@ -1520,6 +1520,65 @@ impl<I: IndexStorage> Store for SqlStore<I> {
             |r| lreceipt_d(row0(r)?),
         )
     }
+    fn editor_writes(&self) -> StoreResult<Vec<mdbn_replica::store::EditorWrite>> {
+        self.all(
+            "SELECT id,path,base,steps,expired FROM st_editor_write ORDER BY id",
+            vec![],
+            |r| {
+                let [
+                    id,
+                    SqlValue::Text(path),
+                    SqlValue::Text(base),
+                    SqlValue::Blob(steps),
+                    SqlValue::Blob(expired),
+                ] = r
+                else {
+                    return Err(corrupt("editor write"));
+                };
+                let array = |bytes: &[u8]| match cbor::decode(bytes) {
+                    Ok(Cbor::Array(items)) => Ok(items),
+                    _ => Err(corrupt("editor write array")),
+                };
+                let steps = array(steps)?
+                    .into_iter()
+                    .map(|item| {
+                        let Cbor::Array(v) = item else {
+                            return Err(corrupt("editor target"));
+                        };
+                        let [id, before, target, expected, deadline] = v.as_slice() else {
+                            return Err(corrupt("editor target columns"));
+                        };
+                        Ok(mdbn_replica::store::EditorTarget {
+                            mutation: w(id, "mutation")?,
+                            before: w(before, "before")?,
+                            target: w(target, "target")?,
+                            expected: w(expected, "expected")?,
+                            deadline: w(deadline, "deadline")?,
+                        })
+                    })
+                    .collect::<StoreResult<_>>()?;
+                let expired = array(expired)?
+                    .into_iter()
+                    .map(|item| {
+                        let Cbor::Array(v) = item else {
+                            return Err(corrupt("expired editor receipt"));
+                        };
+                        let [id, deadline] = v.as_slice() else {
+                            return Err(corrupt("expired editor receipt columns"));
+                        };
+                        Ok((w(id, "mutation")?, w(deadline, "deadline")?))
+                    })
+                    .collect::<StoreResult<_>>()?;
+                Ok(mdbn_replica::store::EditorWrite {
+                    id: uuid_of(id)?,
+                    path: path.clone(),
+                    base: base.clone(),
+                    steps,
+                    expired,
+                })
+            },
+        )
+    }
     fn holds(&self) -> StoreResult<Vec<Hold>> {
         self.all("SELECT row FROM st_hold ORDER BY id", vec![], hold_row)
     }
@@ -1839,6 +1898,31 @@ impl<I: IndexStorage> SqlStore<I> {
                 "DELETE FROM st_lreceipt WHERE resolved < ?",
                 vec![SqlValue::Integer(tm)],
             ));
+        }
+        for id in &tx.editor_writes_del {
+            s.push(st("DELETE FROM st_editor_write WHERE id=?", vec![b(id)]));
+        }
+        for row in &tx.editor_writes_put {
+            let steps = row
+                .steps
+                .iter()
+                .map(|s| {
+                    Cbor::Array(vec![
+                        s.mutation.to_cbor(),
+                        s.before.to_cbor(),
+                        s.target.to_cbor(),
+                        s.expected.to_cbor(),
+                        s.deadline.to_cbor(),
+                    ])
+                })
+                .collect();
+            let expired = row
+                .expired
+                .iter()
+                .map(|(m, d)| Cbor::Array(vec![m.to_cbor(), d.to_cbor()]))
+                .collect();
+            s.push(st("INSERT OR REPLACE INTO st_editor_write(id,path,base,steps,expired) VALUES(?,?,?,?,?)",
+                vec![b(&row.id), t(&row.path), t(&row.base), blob(enc(Cbor::Array(steps))?), blob(enc(Cbor::Array(expired))?)]));
         }
         for id in &tx.holds_del {
             s.push(st("DELETE FROM st_hold WHERE id = ?", vec![b(id)]));

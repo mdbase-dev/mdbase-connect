@@ -2116,7 +2116,10 @@ impl<S: Store> Replica<S> {
                 })?;
             }
         } else {
+            self.stage_editor_writes(&mut tx, &legacy_effects, payload.mutation.id);
+            let editor_writes = tx.editor_writes_put.clone();
             self.commit_retained(head, tx, Verdict::Applied)?;
+            self.remember_editor_writes(editor_writes);
         }
         if self.apply_fault.is_some() {
             // The head/receipt/own handover committed, but a defensive read

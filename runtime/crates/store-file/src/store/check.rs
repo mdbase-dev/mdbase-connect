@@ -192,6 +192,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
     /// place of a `stat` (the walk lists only supported names). Returns what
     /// the path turned out to be, so a folder named by an event can be
     /// expanded to its files.
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn check_path(
         &mut self,
         path: &str,
@@ -200,6 +201,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
         out: &mut Vec<Observation>,
         quiet_recheck: bool,
         listed: Option<FileMeta>,
+        editor_read: bool,
     ) -> StoreResult<Found> {
         let rp = Self::rel(path)?;
         let stat = match listed {
@@ -303,6 +305,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
         if let Some(k) = &known
             && Self::meta_unchanged(k, &meta)
             && !revalidate_resource
+            && !editor_read
         {
             return Ok(found);
         }
@@ -315,7 +318,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
                 // Same bytes, new metadata (touch, our swap): just remember it.
                 let st = self.state_from(k.id, rev, &seen.meta, k.ours);
                 self.set_disk(changes, path, Some(st));
-                if revalidate_resource && !self.already_reported(path, Some(rev)) {
+                if (editor_read || revalidate_resource) && !self.already_reported(path, Some(rev)) {
                     self.emit(changes, out, path, Some(k.rev), Some(seen), None, k.id)?;
                 }
             }

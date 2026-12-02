@@ -98,6 +98,7 @@ pub(crate) use client_unindexed_read::{ClientFileReadNeed, ClientFileReadPin};
 mod client_upload_resume;
 mod client_uploads;
 mod disk;
+mod editor_fence;
 pub mod gen0;
 mod handover;
 mod history;
@@ -568,6 +569,7 @@ pub struct Replica<S: Store> {
     rooms: room::Rooms,
     streams: stream::Streams,
     bases_discovery: bases::discovery::DiscoverySlots,
+    editor_publications: editor_fence::EditorPublications,
     pub(crate) before: disk::Before,
     pub(crate) retry_publish: disk::Before,
     pub(crate) publish_waits: disk::PublishWaits,
@@ -972,6 +974,7 @@ impl<S: Store> Replica<S> {
             rooms: room::Rooms::default(),
             streams: stream::Streams::default(),
             bases_discovery: bases::discovery::DiscoverySlots::default(),
+            editor_publications: Default::default(),
             before: Default::default(),
             retry_publish: Default::default(),
             publish_waits: Default::default(),

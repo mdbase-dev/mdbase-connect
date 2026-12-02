@@ -592,13 +592,15 @@ impl<S: Store> Replica<S> {
         if local_owner.is_some() {
             self.session(session)?;
         }
-        self.store
-            .commit(Tx {
-                pending_put: vec![row],
-                meta: vec![(meta_keys::COUNTERS.into(), i64_meta(self.clock_floor))],
-                ..Tx::default()
-            })
-            .map_err(store_err)?;
+        let mut tx = Tx {
+            pending_put: vec![row],
+            meta: vec![(meta_keys::COUNTERS.into(), i64_meta(self.clock_floor))],
+            ..Tx::default()
+        };
+        self.stage_editor_writes(&mut tx, &effects_for_disk, id);
+        let editor_writes = tx.editor_writes_put.clone();
+        self.store.commit(tx).map_err(store_err)?;
+        self.remember_editor_writes(editor_writes);
         if let Some(owner) = local_owner {
             if let Some((digest, bytes)) = local_blob {
                 self.local_web_store_body(owner, id, digest, bytes);

@@ -1842,10 +1842,12 @@ runtime that is present, attaches as a client instead of hosting.
 
 ## 14. Editor fence callbacks
 
-A plugin with an in-process view of open editors (Obsidian) can offer the `fence`
-feature. The replica then publishes changes to open files **through the editor buffer**
-instead of the file. That is the only safe route
-while Obsidian's editor saves blindly every 2 seconds.
+A synced, file-backed replica can negotiate `fence` with the session of its
+hosting app, including the daemon's approved localhost link. A report replaces
+that session's set of open record paths. Other files in a mixed report, including
+type definitions, keep their ordinary publication and ingest behavior. If another
+session holds any reported record path, the replica refuses the entire report and
+preserves the previous claims. Closing the session releases its claims.
 
 | Direction | Message | Meaning |
 |---|---|---|
@@ -1853,11 +1855,27 @@ while Obsidian's editor saves blindly every 2 seconds.
 | replica → client | request `fence_apply {0: path, 1: hash base, 2: [+ [uint, uint, tstr]] edits, 3: hash expected}` | apply these edits (Unicode scalar offsets, as `body_edits`, over the whole document) to the buffer whose content hashes to `base`, giving `expected` |
 | client → replica | result `{0: &(applied: 0, not_open: 1, buffer_changed: 2), ? 1: tstr buffer}` | `buffer_changed` returns the current buffer, so the replica can re-plan or hold |
 
-The replica treats a publish through the fence as confirmed on disk only when ingest
-later observes the expected bytes.
+The replica sends a write of a held record to its editor, one request at a time
+for the path. An `applied` answer waits for a save. On `buffer_changed` the
+replica merges the returned text with the request's base and target using Core's
+record merge. It asks again against the returned buffer when the changes merge.
+An overlap waits for an actual file read and goes through ordinary external-edit
+ingest against the pre-write base, including its conflict hold (§8.1). Only an
+explicit `not_open` for the current request from the holder permits ordinary file
+publication. Failed, unreadable and stale answers confer no permission to write.
 
-**File-platform boundary.** When to route through the fence, and the fallbacks without the
-plugin, are `FilePlatform` and file-layer rules. This contract fixes only the messages.
+The replica durably tracks the outstanding editor write separately from its last
+observation of the file. Publication (§6) requires a read showing the expected
+bytes or the source pieces it changed. Core divides the document into the exact
+text before the body (including a BOM and frontmatter delimiters) and the body.
+Each changed piece must match the expected text. A piece the write left alone
+may hold anything. For successive writes to one record, a read publishes the
+longest prefix whose last target matches the file on every piece changed in
+that prefix. Each write keeps its own deadline. Expiry removes that write
+from the outstanding sequence. A rewritten piece can leave publication
+unproved through the five-minute deadline. After disconnect or restart, an
+outstanding write has five seconds for an editor to reclaim the path before the
+replica settles it against the file as an ordinary write.
 
 ## 15. Rooms
 
