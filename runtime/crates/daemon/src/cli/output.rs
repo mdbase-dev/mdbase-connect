@@ -90,15 +90,11 @@ pub(super) fn print_status(s: &DaemonStatus) {
     }
     println!(
         "Account: {}",
-        if s.account.signed_in {
-            if s.account.online {
-                "signed in"
-            } else {
-                "signed in, offline"
-            }
-        } else {
-            "not signed in"
-        }
+        account_status(
+            s.account.signed_in,
+            s.account.online,
+            s.account.last_error.as_deref()
+        )
     );
     if s.collections.is_empty() {
         println!("No collections.");
@@ -106,6 +102,29 @@ pub(super) fn print_status(s: &DaemonStatus) {
     for c in &s.collections {
         print_collection(c);
     }
+}
+
+fn account_status(signed_in: bool, online: bool, last_error: Option<&str>) -> &'static str {
+    match (signed_in, online, last_error) {
+        (false, _, _) => "not signed in",
+        (true, _, Some("authentication_required")) => "sign-in rejected",
+        (true, true, _) => "signed in",
+        (true, false, _) => "signed in, offline",
+    }
+}
+
+#[test]
+fn account_status_distinguishes_rejected_sign_in_from_an_offline_computer() {
+    assert_eq!(
+        account_status(true, false, Some("authentication_required")),
+        "sign-in rejected"
+    );
+    assert_eq!(
+        account_status(true, false, Some("device_registration_failed")),
+        "signed in, offline"
+    );
+    assert_eq!(account_status(true, true, None), "signed in");
+    assert_eq!(account_status(false, false, None), "not signed in");
 }
 
 pub(super) fn display_code(code: &str) -> String {
