@@ -695,11 +695,9 @@ impl<S: Store> Replica<S> {
         zone: Option<&str>,
         catalog: &mdbn_core::types::Catalog,
     ) -> ApiResult<QueryEnv> {
-        let session_zone = &self.session(session)?.tz;
-        QueryEnv::capture(now, zone, catalog, || {
-            session_zone
-                .clone()
-                .unwrap_or_else(|| self.host.zones.default_zone())
+        let session_zone = self.session(session)?.tz.as_deref();
+        QueryEnv::capture(now, zone, catalog, session_zone, || {
+            self.host.zones.default_zone()
         })
         .map_err(|e| ErrorCode::InvalidRequest.err_with_reason(&e.code, e.message))
     }

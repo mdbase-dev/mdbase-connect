@@ -373,9 +373,11 @@ classify (it left no tombstone, so its path is empty too). A client that
 follows one entity treats an unclassified removal as possibly its own and an
 unclassified put as a reason to re-read.
 
-Calendar expressions use the query’s `timezone`, falling back to the collection’s
-`settings.timezone`, the session timezone, and finally the host default. Cursor
-pages retain the first page’s instant and timezone. `now()` denotes that same
+An explicit query `timezone` must resolve in the runtime’s timezone database or
+the request returns `invalid_timezone`. When omitted, calendar expressions use
+the first recognized zone from the collection’s `settings.timezone`, the session,
+and the host, with UTC as the final default. Cursor pages retain the first page’s
+instant and timezone. `now()` denotes that same
 instant in every zone.
 
 **Query metadata** follows canonical Core/spec 11 semantics. Counts, grouping and

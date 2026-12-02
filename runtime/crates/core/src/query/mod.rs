@@ -502,15 +502,20 @@ impl QueryEnv {
         now_ms: i64,
         timezone: Option<&str>,
         catalog: &Catalog,
-        local_zone: impl FnOnce() -> String,
+        session_zone: Option<&str>,
+        host_zone: impl FnOnce() -> String,
     ) -> Result<Self, QueryError> {
         use crate::cel::time::{NamedZone, days_date, local_days};
         validate_invocation_zone(timezone)?;
-        let tz = timezone
-            .or(catalog.settings().timezone.as_deref())
-            .map(str::to_owned)
-            .unwrap_or_else(local_zone);
-        let rules = NamedZone::get(&tz).map_err(|e| QueryError {
+        let rules = match timezone {
+            Some(zone) => NamedZone::get(zone),
+            None => catalog
+                .named_zone()
+                .or_else(|| session_zone.and_then(|zone| NamedZone::get(zone).ok()))
+                .or_else(|| NamedZone::get(&host_zone()).ok())
+                .map_or_else(|| NamedZone::get("UTC"), Ok),
+        }
+        .map_err(|e| QueryError {
             code: "invalid_timezone".into(),
             message: e.0,
             location: Some("timezone".into()),
@@ -521,7 +526,11 @@ impl QueryEnv {
                 message: e.0,
                 location: None,
             })?;
-        Ok(Self { now_ms, tz, today })
+        Ok(Self {
+            now_ms,
+            tz: rules.name().to_owned(),
+            today,
+        })
     }
 
     /// The query's captured time as an op clock (for membership).

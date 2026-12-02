@@ -678,6 +678,7 @@ pub fn query(group: Group<'_>, input: &Value) -> Result<Value, Unsupported> {
         FIXTURE_INSTANT,
         parsed.timezone.as_deref(),
         &state.catalog(),
+        None,
         || "UTC".into(),
     ) {
         Ok(env) => env,
