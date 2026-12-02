@@ -312,6 +312,75 @@ pub(super) fn settle(nodes: &mut [&mut Node]) {
 }
 
 #[test]
+fn catchup_read_preserves_a_newer_head_reported_while_it_was_in_flight() {
+    use crate::log::{LogClient, LogPush, LogRequest};
+
+    let svc = FakeLogService::new();
+    let mut writer = node(&svc, 1, MemStore::new());
+    let mut reader = node(&svc, 2, MemStore::new());
+    settle(&mut [&mut writer, &mut reader]);
+    let session = reader.session().unwrap();
+    let report_head = |reader: &mut Node, head: crate::store::Head| {
+        reader
+            .r
+            .on_authenticated_log_push(&session, |_| {
+                Ok(LogPush::Head {
+                    collection: COL,
+                    head: head.seq,
+                    head_chain: head.chain,
+                })
+            })
+            .unwrap();
+    };
+    let take_read = |reader: &mut Node| {
+        let calls = reader.r.take_authenticated_log_calls(&session).unwrap();
+        assert_eq!(calls.len(), 1, "one catch-up read");
+        let (call, scope) = calls.into_iter().next().unwrap();
+        assert!(matches!(call.request, LogRequest::Read(_)));
+        (scope, reader.log.call(call.request))
+    };
+
+    writer.create(30, "first.md", "first");
+    writer.pump();
+    report_head(&mut reader, writer.r.head());
+    let (scope, first_page) = take_read(&mut reader);
+    writer.create(31, "second.md", "second");
+    writer.pump();
+    report_head(&mut reader, writer.r.head());
+    reader
+        .r
+        .on_authenticated_log_reply(scope, |_, _| first_page)
+        .unwrap();
+
+    assert_eq!(reader.doc(30).as_deref(), Some("first"));
+    let (scope, second_page) = take_read(&mut reader);
+    reader
+        .r
+        .on_authenticated_log_reply(scope, |_, _| second_page)
+        .unwrap();
+    assert_eq!(reader.r.head(), writer.r.head());
+    assert_eq!(reader.doc(31).as_deref(), Some("second"));
+
+    // A hint already present when the read began can be retired by its reply.
+    let mut ahead = writer.r.head();
+    ahead.seq += 1;
+    report_head(&mut reader, ahead);
+    let (scope, current) = take_read(&mut reader);
+    reader
+        .r
+        .on_authenticated_log_reply(scope, |_, _| current)
+        .unwrap();
+    assert!(
+        reader
+            .r
+            .take_authenticated_log_calls(&session)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(reader.r.head(), writer.r.head());
+}
+
+#[test]
 fn retained_tail_is_exact_and_own_handover_survives_reopen() {
     use crate::Store;
     let svc = FakeLogService::new();

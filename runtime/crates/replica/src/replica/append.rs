@@ -122,7 +122,10 @@ impl AppendState {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Inflight {
     Append,
-    Read,
+    /// Highest reported head when this prefix read was queued.
+    Read {
+        known_head: u64,
+    },
     Subscribe,
     VerifyHead,
     SnapPut,
@@ -291,7 +294,12 @@ impl<S: Store> Replica<S> {
             kinds: None,
             max_bytes: self.read_bytes(),
         }));
-        self.inflight.insert(id, Inflight::Read);
+        self.inflight.insert(
+            id,
+            Inflight::Read {
+                known_head: self.head_known,
+            },
+        );
     }
 
     pub(crate) fn queue_verify_head(&mut self) {
@@ -1618,6 +1626,7 @@ impl<S: Store> Replica<S> {
 
     fn on_read_reply(
         &mut self,
+        known_head: u64,
         reply: LogReply,
         _provenance: Option<super::log_session::MatchedLogReply>,
     ) {
@@ -1654,10 +1663,9 @@ impl<S: Store> Replica<S> {
                 if self.rolling_back() {
                     self.repair_step();
                 }
-                if !r.more && self.head.seq >= r.head {
-                    // A complete read is the service's word on its head: drop any
-                    // higher head heard of that it does not hold, so no unbacked
-                    // claim keeps this replica reading instead of appending.
+                if !r.more && self.head.seq >= r.head && self.head_known <= known_head {
+                    // The reply settles hints known before the request. A newer
+                    // hint may have arrived after the service answered this read.
                     self.head_known = r.head.max(self.head.seq);
                 }
                 if r.more || self.head.seq < r.head {
@@ -1667,7 +1675,7 @@ impl<S: Store> Replica<S> {
                         self.on_lost_tail(super::lost_tail::Signal::Diverged(r.head));
                         return;
                     }
-                    self.caught_up = true;
+                    self.caught_up = self.head_known == r.head;
                 }
             }
             Ok(_) => {}
@@ -1942,7 +1950,7 @@ impl<S: Store> Replica<S> {
         }
         match kind {
             Inflight::Append => self.on_append_reply(id, reply),
-            Inflight::Read => self.on_read_reply(reply, provenance),
+            Inflight::Read { known_head } => self.on_read_reply(known_head, reply, provenance),
             Inflight::VerifyHead => self.on_verify_head(reply),
             Inflight::Subscribe => match reply {
                 Ok(LogResponse::Subscribed { head, head_chain }) => {
