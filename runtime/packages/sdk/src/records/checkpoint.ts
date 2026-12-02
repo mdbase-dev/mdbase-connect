@@ -114,6 +114,16 @@ export class DraftCheckpoint {
     get stored(): boolean {
         return this.storedVersion === this.version;
     }
+    /** Another editor's draft is stored: one this session never read. */
+    get competing(): boolean {
+        return this.displaced && this.revision !== null;
+    }
+    /** Stop writing. What is stored stays as it is. */
+    detach(): void {
+        clearTimeout(this.timer);
+        this.timer = undefined;
+        this.events?.abort();
+    }
     read(recordId: string): StoredDraft | null {
         const entry = this.initial;
         this.initial = null;

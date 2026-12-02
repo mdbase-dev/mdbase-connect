@@ -125,7 +125,7 @@ export class RecordSessionImpl {
         this.publish();
     }
     private checkpoint?: DraftCheckpoint;
-    private checkpointOpenProblem?: Problem;
+    private checkpointProblem?: Problem;
     private draftBase?: DraftBase;
     private needsReview = false;
     private choosing = false;
@@ -138,7 +138,7 @@ export class RecordSessionImpl {
         try {
             entry = await store.read(key);
         } catch (error) {
-            this.checkpointOpenProblem = problem(error);
+            this.checkpointProblem = problem(error);
             this.publish();
             return;
         }
@@ -224,11 +224,22 @@ export class RecordSessionImpl {
             const patch = keep === "mine" ? this.patch : new Map<string, CborValue | undefined>();
             const base = { body: remote.body!, revision: remote.revision, frontmatter: remote.frontmatter };
             const dirty = body !== remote.body || patch.size > 0;
-            await this.checkpoint!.write(dirty ? { version: 1, base, body, patch: packPatch(patch), capture: null } : null, keep);
+            let stored = true;
+            if (keep === "mine" && this.checkpoint!.competing) {
+                // The other editor's draft was never shown here, so it is not
+                // this choice's to replace. These edits carry on unstored, as
+                // when the store could not be read, and are saved as usual.
+                this.checkpointProblem = this.checkpoint!.problem!;
+                this.checkpoint!.detach();
+                this.checkpoint = undefined;
+                stored = false;
+            } else {
+                await this.checkpoint!.write(dirty ? { version: 1, base, body, patch: packPatch(patch), capture: null } : null, keep);
+            }
             this.needsReview = false;
             this.handed = null;
             this.base = remote;
-            this.draftBase = dirty ? base : undefined;
+            this.draftBase = dirty && stored ? base : undefined;
             this.body = body;
             this.patch = patch;
             this.remote = null;
@@ -666,10 +677,10 @@ export class RecordSessionImpl {
             else fm.set(k, toPlain(v));
         }
         this.snapshot = Object.freeze({
-            ...(this.checkpoint || this.checkpointOpenProblem ? { checkpoint: { needsReview: this.needsReview, stored: this.checkpoint?.stored ?? false,
+            ...(this.checkpoint || this.checkpointProblem ? { checkpoint: { needsReview: this.needsReview, stored: this.checkpoint?.stored ?? false,
                 baseFrontmatter: structuredClone(this.draftBase?.frontmatter ?? this.base.frontmatter),
                 baseBody: this.draftBase ? this.draftBase.body : this.base.body!, baseRevision: this.draftBase ? this.draftBase.revision : this.base.revision,
-                problem: this.checkpoint?.problem ?? this.checkpointOpenProblem ?? null } } : {}),
+                problem: this.checkpoint?.problem ?? this.checkpointProblem ?? null } } : {}),
             state: this.state,
             body: this.body,
             frontmatter: structuredClone(Object.fromEntries(fm)),

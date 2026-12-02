@@ -106,7 +106,7 @@ describe("device-local record draft", () => {
         expect(await client.get(f.record.id, { include: { body: true } })).toMatchObject({ body, frontmatter: { title: "Peer title" } });
     });
 
-    it.each(["mine", "theirs"] as const)("requires a choice before replacing a newer window's stored edits (%s)", async choice => {
+    it.each(["mine", "theirs"] as const)("leaves another window's stored draft alone, whichever is chosen (%s)", async choice => {
         const f = fixture();
         const client = await f.open();
         const update = vi.spyOn(client, "update");
@@ -128,19 +128,43 @@ describe("device-local record draft", () => {
         expect(update).not.toHaveBeenCalled();
         b.session.setBody("Still typing");
         await b.session.keepDraft();
-        if (choice === "mine") {
-            await expect(a.session.reviewDraft("mine")).rejects.toThrow();
-            expect((await openAgain()).session.getSnapshot().body).toBe("Still typing");
-        }
         await a.session.reviewDraft(choice);
         const mine = choice === "mine";
         const body = mine ? "First window's work" : "Original";
-        expect(a.session.getSnapshot()).toMatchObject({ body, checkpoint: { needsReview: false, problem: null, stored: mine } });
-        expect((await openAgain()).session.getSnapshot().body).toBe(mine ? body : "Still typing");
+        // Kept, this window's edits have no stored copy: the other window's draft has the place.
+        expect(a.session.getSnapshot()).toMatchObject({ body, checkpoint: { needsReview: false, stored: false,
+            problem: mine ? { message: "The stored draft changed in another editor." } : null } });
+        expect((await openAgain()).session.getSnapshot().body).toBe("Still typing");
         expect(b.session.getSnapshot().body).toBe("Still typing");
         expect(await a.session.flush()).toMatchObject({ ok: true });
         expect(update).toHaveBeenCalledTimes(mine ? 1 : 0);
         expect((await client.get(f.record.id, { include: { body: true } })).body).toBe(body);
+        expect((await openAgain()).session.getSnapshot().body).toBe("Still typing");
+        if (mine) {
+            // The two windows now meet in the record, as two devices would.
+            expect(await b.session.flush()).toMatchObject({ ok: false });
+            expect(b.session.getSnapshot()).toMatchObject({ state: "conflict", body: "Still typing", remote: { body } });
+        }
+    });
+
+    it("asks again when a draft is stored after the one this window lost was discarded", async () => {
+        const f = fixture();
+        const a = await (await f.open()).records.open(f.record.id, { checkpoint: f.checkpoint });
+        a.session.setBody("Earlier draft");
+        await a.session.keepDraft();
+        const b = await (await f.open()).records.open(f.record.id, { checkpoint: f.checkpoint });
+        await b.session.reviewDraft("theirs");
+        a.session.setBody("Later typing in the older window");
+        await expect(a.session.keepDraft()).rejects.toThrow();
+        b.session.setBody("Typed in the other window");
+        await b.session.keepDraft();
+        await expect(a.session.reviewDraft("mine")).rejects.toThrow();
+        expect(a.session.getSnapshot()).toMatchObject({ body: "Later typing in the older window", checkpoint: { needsReview: true } });
+        await a.session.reviewDraft("mine");
+        expect(a.session.getSnapshot()).toMatchObject({ body: "Later typing in the older window", state: "unsaved",
+            checkpoint: { needsReview: false, stored: false } });
+        const c = await (await f.open()).records.open(f.record.id, { checkpoint: f.checkpoint });
+        expect(c.session.getSnapshot().body).toBe("Typed in the other window");
     });
 
     it("keeps review actionable when an unchanged flush is reading during a generation conflict", async () => {
