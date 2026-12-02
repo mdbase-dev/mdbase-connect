@@ -184,6 +184,10 @@
       "types": "./dist/ThemeSelect.d.ts",
       "import": "./dist/ThemeSelect.js"
     },
+    "./upload-progress": {
+      "types": "./dist/UploadProgress.d.ts",
+      "import": "./dist/UploadProgress.js"
+    },
     "./brand.css": "./css/brand.css",
     "./collections.css": "./css/collections.css",
     "./controls.css": "./css/controls.css",
