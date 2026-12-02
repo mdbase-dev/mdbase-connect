@@ -87,9 +87,11 @@ class LiveRoom implements RoomHandle {
         checkpoint: (checkpoint) => this.checkpoint(checkpoint),
       },
     });
-    this.room.subscribe(() => {
+    const changed = (): void => {
       if (!this.over) this.events.changed();
-    });
+    };
+    this.room.subscribe(changed);
+    this.room.subscribeSaved(changed);
     for (const push of this.early.splice(0)) push();
   }
 

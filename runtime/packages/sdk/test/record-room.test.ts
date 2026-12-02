@@ -269,13 +269,18 @@ describe("a record session in a live room", () => {
     it("writes on top of a checkpoint that is still pending when the flush runs out of time", async () => {
         const f = await fixture();
         f.replica.stallConfirmations();
-        const a = await f.open(await f.client());
+        const ca = await f.client();
+        const update = vi.spyOn(ca, "update");
+        const a = await f.open(ca);
         text(a).insert(text(a).length, "Saving\n");
         await vi.waitFor(() => expect(f.stored().body).toBe(`${BODY}Saving\n`), { timeout: 4_000 });
         text(a).insert(text(a).length, "Typed since\n");
         const body = `${BODY}Saving\nTyped since\n`;
         expect(await a.session.flush({ timeoutMs: 400 })).toMatchObject({ ok: true, saved: "on_device", record: { body } });
         expect(snap(a)).toMatchObject({ state: "saved_on_device", body, room: null });
+        // If the log refuses the checkpoint, this write must fail with it
+        // rather than be merged without the checkpoint's text.
+        expect(update.mock.calls[0]![1]).toMatchObject({ body, bodyBaseText: `${BODY}Saving\n`, ifRevision: expect.any(String) });
         f.replica.stallConfirmations(false);
         await saved(a, body);
         expect(f.stored().body).toBe(body);

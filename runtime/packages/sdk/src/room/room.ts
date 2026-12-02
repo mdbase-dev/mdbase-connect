@@ -124,9 +124,10 @@ export class Room {
   private link: boolean;
   private docs: Documents | null = null;
   private state: RoomStatus = "joining";
-  /** `saved` as the listeners were last told. */
-  private toldSaved = true;
   private listeners = new Set<() => void>();
+  /** `saved` as its listeners were last told. */
+  private toldSaved = true;
+  private savedListeners = new Set<() => void>();
 
   private frames = new Frames();
   private outbox: Uint8Array[] = [];
@@ -174,10 +175,16 @@ export class Room {
     return !this.self.writer || !this.ahead();
   }
 
-  /** Called when `status`, `text` or `saved` changes. */
+  /** Called when `status` or `text` changes. */
   subscribe(listener: () => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  }
+
+  /** Called when `saved` changes. */
+  subscribeSaved(listener: () => void): () => void {
+    this.savedListeners.add(listener);
+    return () => this.savedListeners.delete(listener);
   }
 
   /** A confirmed entry changed the record. Entries arrive in log order. */
@@ -361,13 +368,15 @@ export class Room {
 
   private set(status: RoomStatus): void {
     this.state = status;
-    this.toldSaved = this.saved;
     for (const listener of [...this.listeners]) listener();
+    this.note();
   }
 
-  /** Tell the listeners if `saved` changed. */
+  /** Tell whoever watches `saved` if it changed. */
   private note(): void {
-    if (this.saved !== this.toldSaved) this.set(this.state);
+    if (this.saved === this.toldSaved) return;
+    this.toldSaved = this.saved;
+    for (const listener of [...this.savedListeners]) listener();
   }
 
   private writers(): RoomMember[] {

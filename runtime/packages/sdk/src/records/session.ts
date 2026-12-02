@@ -296,9 +296,9 @@ export class RecordSessionImpl {
         this.seekRoom();
     }
     suspend(): void {
+        this.active = false;
         this.leaveRoom();
         this.checkpoint?.suspend();
-        this.active = false;
         this.clearTimer();
         this.life.abort();
     }
@@ -881,7 +881,10 @@ export class RecordSessionImpl {
                 const handed = this.handed;
                 // A room's record changes under this session all the time, and
                 // handed-back text is merged: neither write names a revision.
-                const whole = !this.room && !handed;
+                // Unless the text was typed on top of a body write that is
+                // still pending: if the log refuses that one, a merge would
+                // take its text out of this one, so they fail together.
+                const whole = handed ? this.pendingEdits.has(null) : !this.room;
                 const body = this.body,
                     patch = new Map(this.patch),
                     mutationId = uuidv7();
@@ -925,7 +928,7 @@ export class RecordSessionImpl {
                     changes.body = body;
                     changes.bodyBase = revisionOf(handed!.base);
                     changes.bodyBaseText = handed!.base;
-                } else if (whole && body !== this.base.body) changes.body = body;
+                } else if (!this.room && !handed && body !== this.base.body) changes.body = body;
                 const sets = new Map<string, PlainValue>(),
                     unset: string[] = [];
                 for (const [key, value] of patch) {
