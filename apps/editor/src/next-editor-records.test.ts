@@ -286,9 +286,11 @@ describe("NextEditorRecords (SDK stand-in, not LAB)", () => {
     const record = await f.client.get(f.record.id, { include: { body: true, effective: true, document: true } });
     vi.spyOn(f.client, "get").mockResolvedValue({ ...record, state: { ...record.state, unresolved: 1 } });
     const base = await f.adapter.read(record.path);
-    const update = vi.spyOn(f.client, "update");
+    const submit = vi.spyOn(f.client, "submit");
     await expect(f.adapter.updateProperties(base, { status: "done" }, base.revision)).rejects.toMatchObject({ code: "conflict", reason: "protected_edit" });
-    expect(update).not.toHaveBeenCalled();
+    await expect(f.adapter.preflightRename(base, "moved.md")).rejects.toMatchObject({ reason: "protected_edit" });
+    await expect(f.adapter.rename(base, "moved.md")).rejects.toMatchObject({ reason: "protected_edit" });
+    expect(submit).not.toHaveBeenCalled();
   });
 
   it("never publishes a readback for a different receipt mutation", async () => {
