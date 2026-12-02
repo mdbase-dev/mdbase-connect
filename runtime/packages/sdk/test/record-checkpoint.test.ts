@@ -302,6 +302,21 @@ describe("device-local record draft", () => {
         expect(c.session.getSnapshot().body).toBe("Older reader draft");
     });
 
+    it("imports a draft that removes a field, and one that sets it to null", async () => {
+        for (const [value, saved] of [[undefined, { extra: 1 }], [null, { title: null, extra: 1 }]] as const) {
+            const f = fixture();
+            f.replica.editElsewhere(f.record.id, { frontmatter: { title: "Title", extra: 1 } });
+            const client = await f.open();
+            const a = await client.records.open(f.record.id, { checkpoint: { ...f.checkpoint,
+                importDraft: { body: "Original", baseBody: "Original", fields: { title: value } } } });
+            expect(a.session.getSnapshot()).toMatchObject({ checkpoint: { needsReview: true } });
+            await a.session.reviewDraft("mine");
+            expect(await a.session.flush()).toMatchObject({ ok: true });
+            expect((await client.get(f.record.id)).frontmatter).toEqual(saved);
+            a.release();
+        }
+    });
+
     it("keeps text editable in memory and refuses dispatch when local storage fails", async () => {
         const f = fixture();
         const client = await f.open();

@@ -1,7 +1,7 @@
 import type { RecordRef, Write } from "../client.js";
 import type { PlainValue } from "../values.js";
 import type { Uuid } from "../wire.js";
-import type { JsonObject, Receipt, RecordView } from "../plain.js";
+import type { JsonObject, JsonValue, Receipt, RecordView } from "../plain.js";
 import type { Problem } from "../wire.js";
 import type { RecordRoom, RoomProvider } from "./room.js";
 
@@ -51,7 +51,8 @@ export interface RecordCheckpointOptions {
         baseRevision?: string;
         baseFrontmatter?: JsonObject;
         body: string;
-        fields?: JsonObject;
+        /** The fields the draft sets. A key with `undefined` removes the field. */
+        fields?: { [key: string]: JsonValue | undefined };
         recovery?: RecordRecoveryRef;
     };
 }
