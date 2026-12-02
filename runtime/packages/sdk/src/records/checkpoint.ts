@@ -47,8 +47,8 @@ function openDatabase(): Promise<IDBDatabase> {
             db.onclose = invalidate;
             resolve(db);
         };
-        request.onerror = () => { database = undefined; reject(request.error); };
-    });
+        request.onerror = () => reject(request.error);
+    }).catch(error => { database = undefined; throw error; });
 }
 
 export const browserDraftStore: RecordCheckpointStore = {
@@ -98,7 +98,7 @@ export class DraftCheckpoint {
     private events?: AbortController;
     problem: Problem | null = null;
 
-    private constructor(
+    constructor(
         private readonly store: RecordCheckpointStore,
         private readonly key: string,
         private initial: RecordCheckpointEntry | null,
@@ -108,9 +108,6 @@ export class DraftCheckpoint {
         this.revision = initial?.revision ?? null;
         this.contentHash = initial ? revisionOf(initial.value) : null;
         this.storedVersion = initial ? this.version : -1;
-    }
-    static async open(store: RecordCheckpointStore, key: string, keepDraft: () => Promise<void>, publish: () => void) {
-        return new DraftCheckpoint(store, key, await store.read(key), keepDraft, publish);
     }
     get stored(): boolean {
         return this.storedVersion === this.version;

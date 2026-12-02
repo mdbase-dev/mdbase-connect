@@ -439,6 +439,43 @@ describe("device-local record draft", () => {
         }
     });
 
+    it("opens every lease without draft storage when the initial read fails", async () => {
+        const f = fixture();
+        const client = await f.open();
+        const store = {
+            read: vi.fn(browserDraftStore.read).mockRejectedValueOnce(new DOMException("Storage blocked", "SecurityError")),
+            replace: vi.fn(browserDraftStore.replace),
+        };
+        const checkpoint = { ...f.checkpoint, store, importDraft: { body: "Old app draft", baseBody: null } };
+        const options = { checkpoint, autosave: { idleMs: 5 } };
+        const a = await client.records.open(f.record.id, options);
+        const b = await client.records.open(f.record.id, options);
+        const unavailable = { stored: false, needsReview: false, problem: { message: "Storage blocked" } };
+        expect(b.session.getSnapshot()).toMatchObject({ body: "Original", checkpoint: unavailable });
+        a.session.setBody("New edit");
+        await b.session.keepDraft();
+        expect(b.session.getSnapshot()).toMatchObject({ body: "New edit", checkpoint: unavailable });
+        await vi.waitFor(() => expect(a.session.getSnapshot().state).toBe("saved"));
+        expect(await b.session.flush()).toMatchObject({ ok: true });
+        expect((await client.get(f.record.id, { include: { body: true } })).body).toBe("New edit");
+        expect(a.session.getSnapshot().checkpoint).toMatchObject(unavailable);
+        a.release();
+        b.release();
+        expect(store.read).toHaveBeenCalledOnce();
+        expect(store.replace).not.toHaveBeenCalled();
+        const c = await client.records.open(f.record.id, { checkpoint });
+        expect(c.session.getSnapshot()).toMatchObject({ body: "Old app draft", checkpoint: { stored: true, needsReview: true, problem: null } });
+    });
+
+    it("rejects open and preserves an unreadable stored draft", async () => {
+        const f = fixture();
+        const store = { read: async () => ({ revision: "bad", value: "{}" }), replace: vi.fn() };
+        const client = await f.open();
+        await expect(client.records.open(f.record.id, { checkpoint: { ...f.checkpoint, store } }))
+            .rejects.toThrow("The stored record draft cannot be read");
+        expect(store.replace).not.toHaveBeenCalled();
+    });
+
     it("keeps text editable in memory and refuses dispatch when local storage fails", async () => {
         const f = fixture();
         const client = await f.open();

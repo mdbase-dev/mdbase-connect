@@ -20,6 +20,7 @@ import {
 import { browserDraftStore, DraftCheckpoint, packPatch, unpackPatch, type DraftBase, type StoredDraft } from "./checkpoint.js";
 import type { RoomFlight, RoomHandle, RoomProvider, RoomUnsaved } from "./room.js";
 import type {
+    RecordCheckpointEntry,
     RecordCheckpointOptions,
     RecordFlushOptions,
     RecordFlushResult,
@@ -124,6 +125,7 @@ export class RecordSessionImpl {
         this.publish();
     }
     private checkpoint?: DraftCheckpoint;
+    private checkpointOpenProblem?: Problem;
     private draftBase?: DraftBase;
     private needsReview = false;
     private choosing = false;
@@ -131,7 +133,16 @@ export class RecordSessionImpl {
         if (!options.scope.trim())
             throw mdbaseError("invalid_request", "Record drafts require an application storage scope.");
         const key = JSON.stringify([options.scope, this.client.hello.grant.account ?? null, this.client.collection, this.id]);
-        this.checkpoint = await DraftCheckpoint.open(options.store ?? browserDraftStore, key, this.keepDraft, () => this.publish());
+        const store = options.store ?? browserDraftStore;
+        let entry: RecordCheckpointEntry | null;
+        try {
+            entry = await store.read(key);
+        } catch (error) {
+            this.checkpointOpenProblem = problem(error);
+            this.publish();
+            return;
+        }
+        this.checkpoint = new DraftCheckpoint(store, key, entry, this.keepDraft, () => this.publish());
         let draft = this.checkpoint.read(this.id);
         const imported = options.importDraft;
         if (!draft && imported) {
@@ -640,10 +651,10 @@ export class RecordSessionImpl {
             else fm.set(k, toPlain(v));
         }
         this.snapshot = Object.freeze({
-            ...(this.checkpoint ? { checkpoint: { needsReview: this.needsReview, stored: this.checkpoint.stored,
+            ...(this.checkpoint || this.checkpointOpenProblem ? { checkpoint: { needsReview: this.needsReview, stored: this.checkpoint?.stored ?? false,
                 baseFrontmatter: structuredClone(this.draftBase?.frontmatter ?? this.base.frontmatter),
                 baseBody: this.draftBase ? this.draftBase.body : this.base.body!, baseRevision: this.draftBase ? this.draftBase.revision : this.base.revision,
-                problem: this.checkpoint.problem } } : {}),
+                problem: this.checkpoint?.problem ?? this.checkpointOpenProblem ?? null } } : {}),
             state: this.state,
             body: this.body,
             frontmatter: structuredClone(Object.fromEntries(fm)),

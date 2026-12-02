@@ -44,7 +44,7 @@ export interface RecordCheckpointOptions {
     scope: string;
     /** Defaults to IndexedDB on this device. */
     store?: RecordCheckpointStore;
-    /** Import an existing app draft on first open. Remove its old copy only after open succeeds. */
+    /** Import an existing app draft on first open. Remove its old copy only once the matching draft is stored without a checkpoint problem. */
     importDraft?: {
         /** Null when the older app did not record a base. */
         baseBody: string | null;
