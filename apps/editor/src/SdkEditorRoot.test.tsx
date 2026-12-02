@@ -2,6 +2,7 @@ import { NoteSession } from "./note-session";
 import type { EditorCollectionSwitcher } from "./editor-collections";
 import { NativeEditorGateway } from "./native-gateway";
 import { App } from "./App";
+import { connectServerUrl } from "./connect-endpoint";
 // @vitest-environment-options {"url": "https://editor.mdbase.dev/"}
 import { act, fireEvent, render, screen, waitFor, within } from "./test/locale";
 import { StrictMode, useEffect, type ReactNode } from "react";
@@ -323,6 +324,36 @@ describe("createEditorMdbase", () => {
     expect(worker).not.toHaveBeenCalled();
     expect(channel).not.toHaveBeenCalled();
   });
+});
+
+const noDraftBackup = "Unsaved edits cannot be backed up in this browser. Keep this tab open until saving finishes.";
+
+it("autosaves without a local backup when IndexedDB is blocked and keeps the legacy draft for a later import", async () => {
+  const f = await readyFixture({}, replica => replica.seed({ path: "one.md", body: "Original" }));
+  const key = "mdbase-editor:draft:v1:" + JSON.stringify([connectServerUrl(), f.connection.id, "one.md"]);
+  const legacy = JSON.stringify({ body: "Older draft", baseBody: "Original", baseFrontmatter: {}, patch: {}, savedAt: Date.now() });
+  localStorage.setItem(key, legacy);
+  vi.spyOn(IDBIndex.prototype, "get").mockImplementationOnce(() => { throw new DOMException("Storage blocked", "SecurityError"); });
+  const view = render(<SdkEditorRoot sdk={f.mdbase} />);
+  const body = await screen.findByDisplayValue("Original");
+  expect(body).not.toHaveAttribute("readonly");
+  expect(screen.getByText(noDraftBackup)).toBeVisible();
+  expect(localStorage.getItem(key)).toBe(legacy);
+  fireEvent.change(body, { target: { value: "New writing" } });
+  expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(false);
+  await waitFor(() => expect(f.replica.allRecords[0].body).toBe("New writing"));
+  await waitFor(() => expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(true));
+  view.unmount();
+
+  const next = await f.replica.client();
+  onTestFinished(() => next.close());
+  const gateway = new NativeEditorGateway(f.mdbase, { ...f.connection, records: next });
+  onTestFinished(() => gateway.dispose());
+  const lease = await gateway.openNote("one.md");
+  expect(lease.session.getSnapshot()).toMatchObject({
+    body: "Older draft", remote: { body: "New writing" }, checkpoint: { needsReview: true, stored: true, problem: null }
+  });
+  expect(localStorage.getItem(key)).toBeNull();
 });
 
 async function openStoredDraft(pending = false) {

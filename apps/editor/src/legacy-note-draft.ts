@@ -40,8 +40,15 @@ export function legacyNoteDraft(server: string, collection: string, path: string
     matches(record: NoteDocument) { return !record.pendingSync && matches(record.body, record.frontmatter as JsonObject); },
     finish(snapshot: RecordSessionSnapshot, imported: boolean) {
       if (draft && !imported && (snapshot.record.state.state === "pending" || !matches(snapshot.record.body, snapshot.record.frontmatter))) return;
-      if (imported && !(snapshot.checkpoint?.stored && !snapshot.checkpoint.problem && matches(snapshot.body, snapshot.frontmatter)
-          && snapshot.checkpoint.baseBody === draft?.baseBody && JSON.stringify(snapshot.checkpoint.baseFrontmatter) === JSON.stringify(draft?.baseFrontmatter))) return;
+      if (draft && imported) {
+        const { checkpoint, record, body, frontmatter } = snapshot;
+        if (!checkpoint?.stored || checkpoint.problem || body !== draft.body || checkpoint.baseBody !== draft.baseBody
+            || JSON.stringify(checkpoint.baseFrontmatter) !== JSON.stringify(draft.baseFrontmatter)) return;
+        // An existing SDK draft takes precedence over importDraft. Compare the
+        // whole projected note so extra field edits cannot retire the old copy.
+        const expected = { ...record.frontmatter, ...draft.fields };
+        if (Object.keys({ ...expected, ...frontmatter }).some(key => JSON.stringify(expected[key]) !== JSON.stringify(frontmatter[key]))) return;
+      }
       if (localStorage.getItem(key) === raw) localStorage.removeItem(key);
     }
   };

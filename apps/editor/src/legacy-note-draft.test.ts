@@ -52,3 +52,21 @@ it("imports unconfirmed writing even after seven days", async () => {
   expect(localStorage.getItem(key)).toBeNull();
   lease.release();
 });
+
+it("retains the old copy when the stored draft has the same body and different field edits", async () => {
+  const { gateway, key, replica, mdbase, connection } = await setup();
+  const prior = await gateway.openNote("one.md");
+  prior.session.setBody(draft.body);
+  prior.session.patchFrontmatter({ removed: undefined, added: null, priority: 2 });
+  await prior.session.keepDraft();
+  prior.release();
+
+  localStorage.setItem(key, JSON.stringify(draft));
+  const client = await replica.client();
+  const reopened = new NativeEditorGateway(mdbase, { ...connection, records: client });
+  const lease = await reopened.openNote("one.md");
+  expect(lease.session.getSnapshot().frontmatter).toEqual({ added: null, priority: 2 });
+  expect(localStorage.getItem(key)).toBe(JSON.stringify(draft));
+  reopened.dispose();
+  await client.close();
+});
