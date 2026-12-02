@@ -96,10 +96,9 @@ export function PropertiesPanel({
   const [sourceSaveError, setSourceSaveError] = useState<string>();
   const [retry, setRetry] = useState(0);
   const sourceChanged = !!edits.source;
-  const conflict = !!fields && fieldsOverlap(fields.base, current, frontmatterPatch(fields.base.frontmatter, fields.values));
+  const conflict = !!fields && !edits.fieldsSaving && fieldsOverlap(fields.base, current, frontmatterPatch(fields.base.frontmatter, fields.values));
   const fieldErrors = propertyValidationErrors(draft, contract);
-  const validationFingerprint = JSON.stringify(fieldErrors);
-  const fieldsInvalid = Boolean(rawError) || validationFingerprint !== "{}";
+  const fieldsInvalid = !!rawError || Object.keys(fieldErrors).length > 0;
   const records = usePropertyRecords(links, draft);
   // What the note's type provides without the file holding it: a default, or a value worked out from others.
   const automatic = Object.fromEntries(Object.entries(note.effectiveFrontmatter ?? {})
@@ -265,7 +264,7 @@ export function PropertiesPanel({
 
     <div className="property-footer">
       {sourceSaveError && sourceChanged && <button onClick={() => {
-        edits.editSource(edits.source!.base, sourceOf(edits.source!.base));
+        edits.discardSource();
         setSourceSaveError(undefined);
       }}>{t`Use latest`}</button>}
       {conflict && <div role="alert">

@@ -32,6 +32,7 @@ export class PropertyEdits {
   private savingFields?: Promise<NoteDocument | void>;
   private listeners = new Set<() => void>();
   private version = 0;
+  get fieldsSaving() { return !!this.savingFields; }
   get dirty() { return !!this.fields || !!this.source; }
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   snapshot = () => this.version;
@@ -40,6 +41,11 @@ export class PropertyEdits {
   editSource(note: NoteDocument, text: string) {
     const base = this.source?.base ?? note;
     this.source = !this.savingSource && text === sourceOf(base) ? undefined : { base, text };
+    this.changed();
+  }
+
+  discardSource() {
+    this.source = undefined;
     this.changed();
   }
 
@@ -61,7 +67,10 @@ export class PropertyEdits {
 
   async saveFields(save: SaveFields): Promise<NoteDocument | void> {
     if (this.savingFields) {
+      const requested = this.fields;
       await this.savingFields;
+      // A queued blur may submit the edit it validated, never later invalid text.
+      if (!requested || this.fields?.raw !== requested.raw) return;
       return this.saveFields(save);
     }
     const sent = this.fields;
@@ -76,9 +85,8 @@ export class PropertyEdits {
         // Compare later typing with the submission, including when the JSON is unfinished.
         this.fields = { ...current, base: { ...sent.base, frontmatter: sent.values } };
       }
-      this.changed();
       return saved ?? { ...sent.base, frontmatter: sent.values };
-    } finally { this.savingFields = undefined; }
+    } finally { this.savingFields = undefined; this.changed(); }
   }
 
   async saveSource(save: SaveSource): Promise<NoteDocument | false> {

@@ -533,6 +533,7 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
     if (mutationScope.current.isFrozen) return;
     const token = mutationScope.current.token();
     const path = note.path;
+    if (session?.propertyEdits.dirty) throw new Error(t`Recover the unsaved edits in this note before changing it.`);
     const position = noteOrder.indexOf(path);
     const next = position < 0 ? undefined : noteOrder[position + 1] ?? noteOrder[position - 1];
     if (session) session.deleted = true;
