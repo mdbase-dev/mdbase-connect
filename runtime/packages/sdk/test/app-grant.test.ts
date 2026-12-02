@@ -456,7 +456,7 @@ it("a refresh in flight for an unlisted grant cannot resurrect it after the sign
   await vi.waitFor(() => expect(f.requests.some(r => r.path === "/oauth/token" && r.body!.get("grant_type") === "refresh_token")).toBe(true));
   // Private collections never listed/refreshed in this page: the old sign-out
   // forgot only IDs it knew, so this grant (and its refresh) survived.
-  const privates = new ApplicationPrivateCollections({ declaration: f.declaration, grants: async () => f.grants as never, onChange: () => {} });
+  const privates = new ApplicationPrivateCollections({fileAccess:null, declaration: f.declaration, grants: async () => f.grants as never, onChange: () => {} });
   const wiping = privates.forgetAll();
   release(Response.json({ access_token: "a9", refresh_token: "r9", collection_id: COLLECTION, expires_in: 30, refresh_expires_in: 3600 }));
   await wiping;

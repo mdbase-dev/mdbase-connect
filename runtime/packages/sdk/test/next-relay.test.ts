@@ -516,6 +516,7 @@ describe("bridge scope and session regressions", () => {
     } as unknown as ApplicationPrivateGrants;
     const states: unknown[] = [];
     const controller = new ApplicationPrivateCollections({
+      fileAccess: null,
       declaration: { id: "pending-test" } as MdbaseApplicationDeclaration,
       grants: async () => grants, onChange: () => states.push(controller.state()),
     });

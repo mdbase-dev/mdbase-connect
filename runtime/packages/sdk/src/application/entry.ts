@@ -361,7 +361,7 @@ export class MdbaseEntry {
     if(options.followVisibility!==false)this.followVisibility();
     this.followPageLifecycle();this.followFocus();this.followStoragePolicy();this.followNetwork();
     this.memory=selectionMemory(this.declaration.storage.applicationNamespace);
-    if(options.privateCollections!==false)this.privates=new ApplicationPrivateCollections({declaration:this.declaration,...(this.signIn?.grantReturnUrl?{grantRedirectUri:this.signIn.grantReturnUrl}:{}),onChange:()=>{this.revision++;this.notify();}});
+    if(options.privateCollections!==false)this.privates=new ApplicationPrivateCollections({declaration:this.declaration,fileAccess:fileAccessDeclaration(this.compiled),...(this.signIn?.grantReturnUrl?{grantRedirectUri:this.signIn.grantReturnUrl}:{}),onChange:()=>{this.revision++;this.notify();}});
     this.selection=new ApplicationCollectionSelection({browser:new ApplicationBrowserSelection(this.declaration.origin,{},options.urlSelection===false?null:browserApplicationSelectionPort()),
       session:this.selectionSession(),memory:this.memory});
     this.selection.subscribe(()=>{this.unforgetApproved();this.notify(false);});

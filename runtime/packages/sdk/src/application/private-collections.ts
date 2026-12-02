@@ -26,6 +26,7 @@ import { urlOrigin } from "../app-host/app-origin.js";
 import type { MdbaseApplicationDeclaration } from "./declaration.js";
 import type { MdbaseApplicationConnection, MdbaseApplicationReadinessSnapshot } from "./entry.js";
 import type { MdbaseSetupPlan, MdbaseSetupPlanOptions } from "./setup.js";
+import { bindApplicationFileAccess, type FileAccessDeclaration } from "./file-access.js";
 import { performanceMark } from "../performance-mark.js";
 import { fieldOf } from "../plain.js";
 
@@ -34,6 +35,7 @@ export type ApplicationPrivateGrants = Pick<MdbaseAppGrants, "collections" | "av
 
 export interface ApplicationPrivateCollectionsOptions {
   readonly declaration: MdbaseApplicationDeclaration;
+  readonly fileAccess: FileAccessDeclaration | null;
   /** A declared same-origin redirect chosen by the sign-in opener; defaults to {@link appGrantRedirectUri}. */
   readonly grantRedirectUri?: string;
   /** Loads the grants on first use (the relay, Noise and grant store load lazily). */
@@ -308,6 +310,8 @@ export class ApplicationPrivateCollections {
       open.client = client;
       if (open.state.status === "blocked") this.set(open, { status: "opening", problem: null, readiness: readiness(true, null) });
       open.setup = grants.setup(client);
+      bindApplicationFileAccess(client.files, this.options.fileAccess,
+        () => this.list.find(c => c.collectionId === collectionId)?.fileActions ?? []);
       open.connection = Object.freeze({
         id: collectionId, displayName: this.list.find(c => c.collectionId === collectionId)?.displayName ?? "Collection",
         scope: Object.freeze({ account: scope.account, installation: scope.installation, collection: collectionId }),

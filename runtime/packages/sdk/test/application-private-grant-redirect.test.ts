@@ -12,7 +12,7 @@ const declaration={id:"5cdfa020-c201-4da8-845a-f2cc9969eade",name:"TaskNotes",or
 
 async function redirectFor(grantRedirectUri?:string):Promise<string>{
   constructed.length=0;
-  const privates=new ApplicationPrivateCollections({declaration,onChange(){},...(grantRedirectUri?{grantRedirectUri}:{})});
+  const privates=new ApplicationPrivateCollections({fileAccess:null,declaration,onChange(){},...(grantRedirectUri?{grantRedirectUri}:{})});
   await (privates as unknown as {grants():Promise<unknown>}).grants();
   return constructed[0]!.redirectUri;
 }
