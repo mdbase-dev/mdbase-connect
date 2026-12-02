@@ -935,6 +935,13 @@ acknowledge a capture or push a receipt before its preceding commits are durable
 The replica keeps receipts for at least 24 hours after they leave `pending`, and
 confirmed ones for the receipts horizon.
 
+`receipt` and `await` answer `not_found` when this replica retains no receipt
+for that mutation ID that the calling session may see: the replica never took a
+mutation with that ID, another grant submitted it, or its receipt is past the
+retention above. A client that still holds the exact operation may submit it
+again under the same ID: while the replica retains a receipt for an ID it does
+not apply that ID a second time, and it refuses the ID to another grant.
+
 ### 6.1. Pending-write inventory
 
 `list_pending {? 0: uuid cursor}` returns `{0: [* pending-mutation], ? 1: uuid next}`.
