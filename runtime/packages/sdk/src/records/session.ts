@@ -1,7 +1,7 @@
 import { decode, encode, type CborValue } from "../cbor.js";
 import type { MdbaseClient, UpdateInput, Write } from "../client.js";
 import { isMdbaseError, MdbaseError, mdbaseError } from "../errors.js";
-import { WriteRefusal } from "../session.js";
+import { isReplicaResponseProblem, WriteRefusal } from "../session.js";
 import { revisionOf, toPlain, toValue, uuidv7, type PlainValue } from "../values.js";
 import { fieldOf, type JsonValue, type Receipt, type RecordView } from "../plain.js";
 import type { Problem } from "../wire.js";
@@ -1136,8 +1136,6 @@ export class RecordSessionImpl {
             // An edit made while this waits clears `this.why`: the problem of
             // this drive is its own until it is published.
             let why = problem(error);
-            if (this.checkpoint && this.captured && why.code === "not_found")
-                why = refusal("outcome_unknown", "The runtime has no receipt for the original mutation.", "record_receipt_pending").toProblem();
             this.why = why;
             if (this.checkpoint && !this.checkpoint?.problem) await this.keepDraft().catch(() => {});
             if (!this.captured && !this.remote && (this.needsReview || why.code === "conflict")) {
@@ -1171,13 +1169,23 @@ export class RecordSessionImpl {
     private async settle(signal: AbortSignal, budget: Budget): Promise<RecordView | void> {
         const captured = this.captured!,
             original = captured.recovery;
-        const receipt = await this.client.awaitReceipt(original.mutationId, {
-            timeoutMs: Math.max(
-                1,
-                budget.until - Date.now() - budget.margin,
-            ),
-            signal,
-        });
+        let receipt: Receipt;
+        try {
+            receipt = await this.client.awaitReceipt(original.mutationId, {
+                timeoutMs: Math.max(1, budget.until - Date.now() - budget.margin), signal,
+            });
+        } catch (error) {
+            signal.throwIfAborted();
+            if (!captured.bound || !isMdbaseError(error, "not_found") || !isReplicaResponseProblem(error.cause)) throw error;
+            // The replica has no receipt for this draft. Keep all edits, including later typing.
+            this.captured = null;
+            if (this.needsReview) this.remote = await this.read(signal);
+            else if (!this.drafted) this.draftBase = undefined;
+            this.state = this.needsReview ? "conflict" : this.dirty ? "unsaved" : this.restState;
+            this.why = null;
+            this.publish();
+            return;
+        }
         signal.throwIfAborted();
         if (receipt.mutation !== original.mutationId)
             throw refusal(

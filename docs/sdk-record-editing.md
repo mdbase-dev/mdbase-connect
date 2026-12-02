@@ -36,11 +36,14 @@ option, an update can still restore a deleted record. Older runtimes cannot
 process the guarded operation; do not retry it as an unguarded update.
 
 Submission is serialized per UUID/client. A mutation ID is exposed through the
-snapshot **before** submission. Ambiguous submit/readback failures keep that ID;
-subsequent flush only awaits its actual receipt, never resubmits or substitutes
-another mutation. New edits made during capture remain drafts for a subsequent
-intent only after the first has genuinely settled. A unique pending operation
-from this client's native pending API can recover an editor session; foreign or
+snapshot **before** submission. After an ambiguous submit or readback failure,
+the session looks up that mutation's receipt. A pending or unknown receipt
+keeps its original identity. If the replica answers that it has no receipt
+for a captured draft, the edits return to their ordinary draft state. A draft
+typed in this session can be saved under a fresh mutation ID. A draft restored
+from a checkpoint waits for Restore or Discard. Edits made during capture stay
+with the draft. A unique pending operation from this client's native pending
+API can recover an editor session; foreign or
 ambiguous pending ownership refuses. For leases opened without a draft checkpoint, retain the
 snapshot's `RecordRecoveryRef` (`mutationId`, `recordId`, `baseRevision`) in the
 caller-owned recovery state and pass it as `open(..., {recovery})`, particularly
