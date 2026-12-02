@@ -235,6 +235,11 @@ msgstr "Действия с папкой {0}"
 
 #. placeholder {0}: resultCount.toLocaleString(displayLocale())
 #: src/NoteList.tsx
+msgid "{0} found"
+msgstr "Найдено: {0}"
+
+#. placeholder {0}: resultCount.toLocaleString(displayLocale())
+#: src/NoteList.tsx
 msgid "{0} found · relevance"
 msgstr "Найдено: {0} · по релевантности"
 

@@ -235,6 +235,11 @@ msgstr "{0} 文件夹操作"
 
 #. placeholder {0}: resultCount.toLocaleString(displayLocale())
 #: src/NoteList.tsx
+msgid "{0} found"
+msgstr "找到 {0} 项"
+
+#. placeholder {0}: resultCount.toLocaleString(displayLocale())
+#: src/NoteList.tsx
 msgid "{0} found · relevance"
 msgstr "找到 {0} 项 · 按相关性排序"
 

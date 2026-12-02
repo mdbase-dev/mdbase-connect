@@ -235,6 +235,11 @@ msgstr "{0} Ordneraktionen"
 
 #. placeholder {0}: resultCount.toLocaleString(displayLocale())
 #: src/NoteList.tsx
+msgid "{0} found"
+msgstr "{0} gefunden"
+
+#. placeholder {0}: resultCount.toLocaleString(displayLocale())
+#: src/NoteList.tsx
 msgid "{0} found · relevance"
 msgstr "{0} gefunden · Relevanz"
 

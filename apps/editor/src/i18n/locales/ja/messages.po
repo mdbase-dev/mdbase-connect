@@ -235,6 +235,11 @@ msgstr "フォルダー操作 {0} 件"
 
 #. placeholder {0}: resultCount.toLocaleString(displayLocale())
 #: src/NoteList.tsx
+msgid "{0} found"
+msgstr "検索結果 {0} 件"
+
+#. placeholder {0}: resultCount.toLocaleString(displayLocale())
+#: src/NoteList.tsx
 msgid "{0} found · relevance"
 msgstr "検索結果 {0} 件 · 関連度順"
 
