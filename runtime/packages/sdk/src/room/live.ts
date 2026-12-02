@@ -32,9 +32,10 @@ export interface RoomHandle extends SessionRoom {
 class LiveRoom implements RoomHandle {
   private events?: RoomEvents;
   private room: Room | null = null;
-  /** Pushes that arrived while a join was being answered. They are later
-   * than its answer. */
+  /** Deliveries waiting for both the join answer and the caller's listener. */
   private early: (() => void)[] = [];
+  /** The current join or rejoin has its answer. Until then its pushes wait,
+   * even if the handle already has a listener. */
   private answered = false;
   private self: RoomMember = { id: "", writer: false };
   /** The record's confirmed position, as the replica last told this room. */
@@ -111,9 +112,10 @@ class LiveRoom implements RoomHandle {
     this.settle();
   }
 
-  caughtUp(): void {
-    this.answered = true;
-    for (const push of this.early.splice(0)) push();
+  private drain(): void {
+    if ((this.answered || this.over) && this.events) {
+      for (const push of this.early.splice(0)) push();
+    }
   }
 
   /** Join on `session` and start the room from what the replica answers. */
@@ -131,18 +133,19 @@ class LiveRoom implements RoomHandle {
         send: (bytes) => void this.client.call("room_send", this.params(bytes)).catch(() => {}),
         checkpoint: (checkpoint) => this.checkpoint(checkpoint),
       },
-    });
+    }, apply => this.push(apply));
     const changed = (): void => {
       if (!this.over) this.events?.changed();
     };
     this.room.subscribe(changed);
     this.room.subscribeSaved(changed);
+    this.answered = true;
   }
 
   listen(events: RoomEvents): void {
-    for (const push of this.early.splice(0)) push();
-    if (this.over) throw mdbaseError("unavailable", "The room ended during the join.", "room_ended");
+    if (this.events) throw mdbaseError("invalid_request", "This room already has a listener.");
     this.events = events;
+    this.drain();
   }
 
   /** The client has a new session with the replica, which knows nothing of
@@ -150,23 +153,31 @@ class LiveRoom implements RoomHandle {
   async rejoin(session: Session): Promise<void> {
     const room = this.room;
     if (this.over || !room) return;
-    if (!servesRooms(session.hello)) return this.end(false);
     this.answered = false;
-    let joined: RoomJoinResult;
-    try {
-      joined = roomJoinResult.dec(await session.request("room_join", this.params()));
-    } catch {
-      // The replica no longer gives this session the room.
-      return this.end(false);
+    // The answer follows any buffered pushes from the old connection and
+    // precedes pushes received while the new connection answers the join.
+    const replyAt = this.early.length;
+    let joined: RoomJoinResult | undefined;
+    if (servesRooms(session.hello)) {
+      try {
+        joined = roomJoinResult.dec(await session.request("room_join", this.params()));
+      } catch {
+        // The replica no longer gives this session the room.
+      }
     }
     if (this.over) return;
-    if (joined.head.seq !== this.at.position || joined.head.revision !== this.at.revision) {
-      this.reset({ record: this.record, seq: joined.head.seq, revision: joined.head.revision, body: joined.head.body, reset: true });
-    }
-    if (!this.over) this.roster(joined.members.map(member), joined.link, joined.writer, toHex(joined.member));
-    // Frames sent while this session was away never reached it.
-    if (!this.over) room.resync();
-    this.caughtUp();
+    this.early.splice(replyAt, 0, () => {
+      if (this.over) return;
+      if (!joined) return this.end(session.closed);
+      if (joined.head.seq !== this.at.position || joined.head.revision !== this.at.revision) {
+        this.reset({ record: this.record, seq: joined.head.seq, revision: joined.head.revision, body: joined.head.body, reset: true });
+      }
+      if (!this.over) this.roster(joined.members.map(member), joined.link, joined.writer, toHex(joined.member));
+      // Frames sent while this session was away never reached it.
+      if (!this.over) room.resync();
+    });
+    this.answered = true;
+    this.drain();
   }
 
   /** A push for this record. `apply` runs once the room exists. */
@@ -180,7 +191,7 @@ class LiveRoom implements RoomHandle {
         this.end();
       }
     };
-    if (this.answered) run();
+    if (this.answered && this.events) run();
     else this.early.push(run);
   }
 
@@ -224,11 +235,14 @@ class LiveRoom implements RoomHandle {
     const unsaved = this.shut();
     if (joined) this.leave();
     else this.out();
-    this.events?.ended(unsaved);
+    // A local checkpoint can fail before the editor starts listening.
+    if (this.events) this.events.ended(unsaved);
+    else this.early.push(() => this.events!.ended(unsaved));
   }
 
   private shut(): RoomUnsaved | null {
     this.over = true;
+    this.early.length = 0;
     const shown = this.room?.text?.toString();
     const unsaved = this.room?.close() ?? null;
     const flight = this.flight;
@@ -298,18 +312,10 @@ class Rooms {
     });
   }
 
-  join(record: Uuid, events: RoomEvents): Promise<RoomHandle> {
+  async join(record: Uuid): Promise<RoomHandle> {
     const previous = this.last.get(record);
     const room = new LiveRoom(this, this.client, record);
     this.last.set(record, room);
-    const joined = this.enter(room, previous, events);
-    // A push already queued for this turn must reach the awaiting editor
-    // after it receives the handle. It uses the same buffer as the join.
-    void joined.then(() => queueMicrotask(() => room.caughtUp()), () => {});
-    return joined;
-  }
-
-  private async enter(room: LiveRoom, previous: LiveRoom | undefined, events: RoomEvents): Promise<RoomHandle> {
     await previous?.gone;
     let session: Session;
     try {
@@ -329,7 +335,6 @@ class Rooms {
       else room.leave();
       throw error;
     }
-    room.listen(events);
     return room;
   }
 
@@ -356,7 +361,9 @@ class Rooms {
     on("room_frame", roomFramePush, (_live, push, room) => room.receive(push.frame, member({ id: push.from, writer: push.writer })));
     on("room_members", roomMembersPush, (live, push) => live.roster(push.members.map(member), push.link, push.writer));
     on("room_entry", roomEntryPush, (live, push) => live.entry(push));
-    on("room_end", roomEndPush, (live) => live.end(false));
+    // A buffered end from a replaced connection can arrive at the listener
+    // after the client has already rejoined. Leave that membership too.
+    on("room_end", roomEndPush, (live) => live.end(session.closed));
   }
 }
 
@@ -366,13 +373,14 @@ const clients = new WeakMap<MdbaseClient, Rooms>();
  * Join the record by UUID. Keep one handle per client and record. A second
  * join waits for the first handle to close or end, even when a record session
  * owns it. Waiting callers join in order, after the preceding leave.
- * Rejects if the replica lacks `room-v1`, refuses the record, or ends the
- * room during the join. Events start after the caller receives the handle.
+ * The join requires `room-v1` and rejects on refusal or connection failure.
+ * Take the handle, decide how to bind its initial text, and call `listen`
+ * at once. Until then, incoming changes wait and the handle is stale.
  */
-export function joinRoom(client: MdbaseClient, record: Uuid, events: RoomEvents): Promise<RoomHandle> {
+export function joinRoom(client: MdbaseClient, record: Uuid): Promise<RoomHandle> {
   let rooms = clients.get(client);
   if (!rooms) clients.set(client, (rooms = new Rooms(client)));
-  return rooms.join(record, events);
+  return rooms.join(record);
 }
 
 /** Pass to `records.open(ref, { room: liveRooms })` to edit in a record session. */

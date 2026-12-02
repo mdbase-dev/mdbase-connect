@@ -300,7 +300,7 @@ const ALIASES: Readonly<Record<string, ProblemCode>> = Object.assign(Object.crea
   // status of a real refusal (it arrives as 1005).
   relay_closed: "unavailable", pipe_closed: "unavailable",
   // A replica that does not serve the method yet (presence on the hosted replica).
-  not_implemented: "unavailable", room_ended: "unavailable",
+  not_implemented: "unavailable",
   authorization_unavailable: "unavailable", grant_lease_expired: "unavailable",
   grant_inactive: "forbidden", external_source_forbidden: "forbidden", connector_busy: "rate_limited",
   application_connection_people_unavailable: "people_access", people_unavailable: "people_access",

@@ -386,20 +386,7 @@ export class RecordSessionImpl {
         this.joining = true;
         const life = this.life;
         const asked = this.base.revision;
-        let room: RoomHandle | null = null;
-        rooms
-            .join(this.client, this.id, {
-                changed: () => {
-                    if (this.room === room) this.roomChanged();
-                },
-                ended: (unsaved) => {
-                    if (!room || this.room !== room) return;
-                    this.room = null;
-                    this.adopt(unsaved);
-                    this.publish();
-                    this.schedule();
-                },
-            })
+        rooms.join(this.client, this.id)
             .then(
                 (joined) => {
                     this.joining = false;
@@ -409,13 +396,25 @@ export class RecordSessionImpl {
                         joined.close();
                         return this.publish();
                     }
-                    this.room = room = joined;
-                    this.roomChanged();
+                    this.room = joined;
+                    joined.listen({
+                        changed: () => {
+                            if (this.room === joined) this.roomChanged();
+                        },
+                        ended: (unsaved) => {
+                            if (this.room !== joined) return;
+                            this.room = null;
+                            this.adopt(unsaved);
+                            this.publish();
+                            this.schedule();
+                        },
+                    });
+                    if (this.room === joined) this.roomChanged();
                 },
-                (error: unknown) => {
+                () => {
+                    // Refused: the record is edited without a room, as before.
                     this.joining = false;
-                    // An ended join can already have a successor at this revision.
-                    if (!(isMdbaseError(error, "unavailable") && error.reason === "room_ended")) this.declined = asked;
+                    this.declined = asked;
                     this.publish();
                 },
             );

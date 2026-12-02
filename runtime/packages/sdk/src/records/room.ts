@@ -59,6 +59,9 @@ export interface RoomFlight {
 
 /** The part of a joined room used by the record session. */
 export interface RoomHandle extends RecordRoom {
+    /** Start receiving changes. Call once, as soon as you take the handle.
+     * Applies buffered pushes in order and may call `ended` before returning. */
+    listen(events: RoomEvents): void;
     /** Whether the log holds everything this membership has to save. A
      * viewer has nothing to save. */
     readonly saved: boolean;
@@ -71,7 +74,7 @@ export interface RoomHandle extends RecordRoom {
     close(): RoomUnsaved | null;
 }
 
-/** Notifications after the join resolves. Read the handle for the initial state. */
+/** Room notifications delivered from the first call to `listen` onwards. */
 export interface RoomEvents {
     /** `status`, `text`, `writer` or `saved` changed. */
     changed(): void;
@@ -91,5 +94,5 @@ export interface RoomProvider {
     /** The `hello` feature a replica has when it serves these rooms. */
     readonly feature: typeof ROOM_FEATURE;
     /** @internal Join the record's room. Rejects when the replica refuses. */
-    join(client: MdbaseClient, record: Uuid, events: RoomEvents): Promise<RoomHandle>;
+    join(client: MdbaseClient, record: Uuid): Promise<RoomHandle>;
 }

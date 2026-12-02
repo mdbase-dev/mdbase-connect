@@ -5748,6 +5748,7 @@ RoomFlight@records/room.ts
 RoomHandle@records/room.ts
   close: () => RoomUnsaved | null
   flush: () => Promise<void>
+  listen: (events: RoomEvents) => void
   readonly saved: boolean
   readonly status: RecordRoomStatus
   readonly text: unknown
@@ -5755,6 +5756,7 @@ RoomHandle@records/room.ts
 RoomHandle@room/live.ts
   close: () => RoomUnsaved | null
   flush: () => Promise<void>
+  listen: (events: RoomEvents) => void
   readonly saved: boolean
   readonly status: RecordRoomStatus
   readonly text: Y.Text | null
@@ -5762,7 +5764,7 @@ RoomHandle@room/live.ts
 
 RoomProvider@records/room.ts
   readonly feature: 'room-v1'
-  join: (client: MdbaseClient, record: Uuid, events: RoomEvents) => Promise<RoomHandle>
+  join: (client: MdbaseClient, record: Uuid) => Promise<RoomHandle>
 
 RoomUnsaved@records/room.ts
   base: string
@@ -6714,7 +6716,7 @@ isValid@cbor.ts
   : (bytes: Uint8Array) => boolean
 
 joinRoom@room/live.ts
-  : (client: MdbaseClient, record: Uuid, events: RoomEvents) => Promise<RoomHandle>
+  : (client: MdbaseClient, record: Uuid) => Promise<RoomHandle>
 
 keyId@account-key.ts
   : (secret: Uint8Array) => Uint8Array

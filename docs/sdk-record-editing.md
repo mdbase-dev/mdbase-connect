@@ -255,14 +255,15 @@ unsaved text, the buffer's owner still saves it through the file.
 ```ts
 import { joinRoom } from "@mdbase-dev/sdk/room";
 
-const room = await joinRoom(db, record.id, {
-  changed: refreshBinding,
-  ended: () => setEditorBinding(null), // the file editor keeps its buffer
-});
+const room = await joinRoom(db, record.id);
 function refreshBinding() {
   setEditorBinding(room.status === "live" && room.writer ? room.text : null);
 }
 refreshBinding();
+room.listen({
+  changed: refreshBinding,
+  ended: () => setEditorBinding(null), // the file editor keeps its buffer
+});
 // When the editor leaves, detach its Yjs binding and keep the file save path.
 setEditorBinding(null);
 room.close();
@@ -277,8 +278,11 @@ leave sent. The handle rejoins when the connection returns.
 Check `writer` before binding an editable view. During `joining`, show the
 file text read-only. During `moving`, show the previous text read-only and
 bind to the new Yjs text when it becomes live. Read the initial state from
-the returned handle. A room that ends during the join rejects with
-`unavailable` and reason `room_ended`.
+the returned handle, then call `listen` at once. Until then the handle's
+text does not follow incoming changes. A caller that never listens holds a
+stale room. `listen` applies buffered frames and entries in order and calls
+`ended` if the room has already ended. Call it once per handle. If you decide
+to leave instead, you can call `close()` immediately.
 
 For a writer, `saved` means the log holds what the room shows. Await
 `flush()` when you need that confirmation. Both `close()` and an unsolicited
