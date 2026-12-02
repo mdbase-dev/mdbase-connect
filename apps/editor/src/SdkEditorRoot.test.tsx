@@ -264,6 +264,7 @@ it.each([
 it("stops a new-note command after a settled create without a write record", async () => {
   const { gateway, client, replica } = await opened();
   const create = client.create.bind(client);
+  const submit = vi.spyOn(client, "submit");
   const attempts = vi.spyOn(gateway, "create");
   vi.spyOn(client, "create").mockImplementationOnce(async (...args) => {
     const captured = await create(...args);
@@ -277,6 +278,16 @@ it("stops a new-note command after a settled create without a write record", asy
   expect(attempts).toHaveBeenCalledOnce();
   expect(gateway.pendingNoteMutations()).toEqual([]);
   expect(replica.allRecords.map(record => record.path).sort()).toEqual(["Untitled.md", "one.md"]);
+  fireEvent.click(screen.getByRole("button", { name: "Retry save" }));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Retry save" })).toBeNull());
+  await screen.findByRole("button", { name: "Untitled.md" });
+  expect(attempts).toHaveBeenCalledTimes(2);
+  expect(attempts.mock.calls[1]).toEqual(attempts.mock.calls[0]);
+  const creates = submit.mock.calls.filter(([ops]) => ops[0].kind === "create");
+  expect(creates).toHaveLength(2);
+  expect(creates[1][1]?.mutationId).toBe(creates[0][1]?.mutationId);
+  expect(submit.mock.calls.flatMap(([ops]) => ops.map(op => op.kind))).not.toContain("rename");
+  expect(replica.allRecords.filter(r => r.body === "First words")).toMatchObject([{ id: attempts.mock.calls[0][0].id, path: "Untitled.md" }]);
 });
 
 it("keeps the new editor and its later typing when opening the created record needs a retry", async () => {

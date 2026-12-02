@@ -299,7 +299,9 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   /** A new note's create: in flight, or refused and waiting for a retry. */
   const newNoteWrites = useRef(new Map<string, {
     status: "saving" | "importing" | "failed";
-    landed?: { note: NoteDocument; sent: NewNote; input: ReturnType<typeof newNoteInput> };
+    sent: NewNote;
+    input: ReturnType<typeof newNoteInput>;
+    landed?: NoteDocument;
   }>());
   const openNew = newNotes.notes.find((note) => note.id === newNotes.open);
   /** The saved note in the editor; a new note has no record yet. */
@@ -1587,37 +1589,35 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     const find = () => newNoteState.current.notes.find((note) => note.id === id);
     const initial = find();
     if (!initial) return;
-    let sent = initial;
-    const form = newNoteForm(sent.type, typeDescriptorsRef.current);
-    if (!newNoteStarted(sent) || newNoteBlocker(sent, form)) return;
+    const form = newNoteForm(initial.type, typeDescriptorsRef.current);
+    if (!newNoteStarted(initial) || newNoteBlocker(initial, form)) return;
     const token = mutationScope.current.token();
     const occupied = new Set(getTakenPaths());
-    let input = newNoteInput(sent, form, occupied);
-    const write = newNoteWrites.current.get(id) ?? { status: "saving" as const };
+    // A retry replays the submitted create, even after the watch has indexed its path.
+    const write = previousWrite ?? { status: "saving" as const, sent: initial, input: newNoteInput(initial, form, occupied) };
     write.status = "saving";
     newNoteWrites.current.set(id, write);
     setSessionTick((value) => value + 1);
     const finish = async () => {
       for (let attempt = 1; !write.landed; attempt += 1) {
         try {
-          const note = await gateway.create(input);
-          write.landed = { note, sent, input };
+          write.landed = await gateway.create(write.input);
           break;
         } catch (error) {
           if (!mutationScope.current.owns(token)) return;
           if (attempt >= 5 || !(error instanceof OccupiedCreatePath)) throw error;
           // Only a definite path refusal permits trying another name.
-          const holder = await gateway.read(input.path).catch(() => undefined);
+          const holder = await gateway.read(write.input.path).catch(() => undefined);
           if (!mutationScope.current.owns(token)) return;
-          if (!holder) throw error;
+          if (!holder || holder.id === id) throw error;
           updateNoteSummary(holder);
-          occupied.add(input.path.toLocaleLowerCase());
-          sent = find() ?? sent;
-          input = newNoteInput(sent, form, occupied);
+          occupied.add(write.input.path.toLocaleLowerCase());
+          write.sent = find() ?? write.sent;
+          write.input = newNoteInput(write.sent, form, occupied);
         }
       }
       if (!mutationScope.current.owns(token)) return;
-      let { note: created, sent: submitted, input: original } = write.landed;
+      let { landed: created, sent: submitted, input: original } = write;
       indexController.create(summaryFromDocument(created));
       setArrivingNotePath(created.path);
       while (newNoteState.current.open !== id) {
@@ -1633,7 +1633,9 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
         if (!mutationScope.current.owns(token)) return;
         submitted = latest;
         original = next;
-        write.landed = { note: created, sent: submitted, input: original };
+        write.landed = created;
+        write.sent = submitted;
+        write.input = original;
       }
       const openCreated = async (draft?: ImportedNoteDraft) => {
         try { return await createSession(created.path, id, draft); }
@@ -1692,7 +1694,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
       if (!mutationScope.current.owns(token)) return;
       write.status = "failed";
       reportError({ code: "save_failed" });
-      setNotice(write.landed ? gatewayError(error) : t`Couldn’t create “${input.path}”. ${gatewayError(error)}`);
+      setNotice(write.landed ? gatewayError(error) : t`Couldn’t create “${write.input.path}”. ${gatewayError(error)}`);
     } finally {
       if (newNoteWrites.current.get(id) === write && write.status !== "failed") newNoteWrites.current.delete(id);
       setSessionTick((value) => value + 1);
@@ -1744,7 +1746,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     void mutationScope.current.register(token, gateway.create(input)).then((created) => {
       if (mutationScope.current.isCurrent(token)) indexController.create(summaryFromDocument(created));
     }).catch((error: unknown) => {
-      if (mutationScope.current.isCurrent(token)) setNotice(t`Couldn’t create “${input.path}”. ${gatewayError(error)}`);
+      if (mutationScope.current.isCurrent(token)) setNotice(t`Couldn’t create “${write.input.path}”. ${gatewayError(error)}`);
     }).finally(() => {
       if (mutationScope.current.isCurrent(token)) linkCreations.current.delete(input.path);
     });
@@ -2435,7 +2437,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   const openNewWrite = openNew && newNoteWrites.current.get(openNew.id)?.status;
   /** What the editor pane shows: the open new note, or the active saved note. */
   const editing = openNew && openNewForm
-    ? { key: newNoteEditorKey(openNew), path: newNotePath(openNew, openNewForm, getTakenPaths()), title: openNew.title, body: openNew.body }
+    ? { key: newNoteEditorKey(openNew), path: newNoteWrites.current.get(openNew.id)?.input.path ?? newNotePath(openNew, openNewForm, getTakenPaths()), title: openNew.title, body: openNew.body }
     : renderedSession && document && draft ? { key: renderedSession.editorSessionKey, path: document.path, title: draft.title, body: draft.body } : undefined;
   /** A tab is named for its note; a pane's active one for whatever the pane shows instead, a file or a new note. */
   const tabLabel = (pane: Pane, tab: NoteTab): string => {
