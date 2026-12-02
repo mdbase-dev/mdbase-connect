@@ -220,9 +220,16 @@ function ConnectWorkspace({ onFeedbackContext }: { onFeedbackContext(view: Conne
   useOverviewRefresh(refresh, refreshAfterMutation, view);
 
   useEffect(() => {
-    const update = () => setView(viewFromPath());
+    const update = () => {
+      setView(viewFromPath());
+      setInvitationToken(invitationTokenFromHash());
+    };
     window.addEventListener("popstate", update);
-    return () => window.removeEventListener("popstate", update);
+    window.addEventListener("hashchange", update);
+    return () => {
+      window.removeEventListener("popstate", update);
+      window.removeEventListener("hashchange", update);
+    };
   }, []);
 
   const performRequest = useCallback<PerformOperation>(async function run(id, action, inlineErrors = false, optimistic, receipt) {
@@ -293,7 +300,7 @@ function ConnectWorkspace({ onFeedbackContext }: { onFeedbackContext(view: Conne
       const result = await management.acceptCollectionInvitation(invitationToken, options);
       collectionId = result.membership.collection_id;
     });
-    if (!accepted) return;
+    if (!accepted || invitationTokenFromHash() !== invitationToken) return;
     clearInvitationHash();
     setInvitationToken(null);
     if (collectionId) navigate("overview", collectionId);
