@@ -294,7 +294,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   const [newNotes, setNewNotes] = useState(newNoteState.current);
   /** A new note's create: in flight, or refused and waiting for a retry. */
   const newNoteWrites = useRef(new Map<string, {
-    status: "saving" | "failed";
+    status: "saving" | "importing" | "failed";
     landed?: { note: NoteDocument; sent: NewNote; input: ReturnType<typeof newNoteInput> };
   }>());
   const openNew = newNotes.notes.find((note) => note.id === newNotes.open);
@@ -607,14 +607,14 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   const onSessionChange = useRef(sessionChanged);
   onSessionChange.current = sessionChanged;
   const opening = useRef(new Map<string, Promise<NoteSession>>());
-  const createSession = useCallback((path: string, id = notesByPath(indexController.getSnapshot().notes).get(path)?.id) => {
+  const createSession = useCallback((path: string, id = notesByPath(indexController.getSnapshot().notes).get(path)?.id, importDraft?: import("./model").ImportedNoteDraft) => {
     const existing = id ? noteSessions.current.byId(id) : noteSessions.current.get(path);
     if (existing) return Promise.resolve(existing);
     const key = id ?? path;
     const pending = opening.current.get(key);
     if (pending) return pending;
     const epoch = collectionEpoch.current;
-    const opened = gateway.openNote(path, id).then(lease => {
+    const opened = gateway.openNote(path, id, importDraft).then(lease => {
       if (epoch !== collectionEpoch.current) { lease.release(); throw new StaleCollectionOperationError(); }
       const shared = noteSessions.current.byId(lease.session.getSnapshot().record.id);
       if (shared) { lease.release(); return shared; }
@@ -1487,6 +1487,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   }, [phase, description, noteLoading]);
 
   function editNewNote(id: string, change: Partial<NewNote>) {
+    if (newNoteWrites.current.get(id)?.status === "importing") return;
     const state = newNoteState.current;
     const note = state.notes.find((candidate) => candidate.id === id);
     const next = note && changedNewNote(note, change);
@@ -1518,7 +1519,8 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
    * keeps taking edits; they follow the create as an ordinary save.
    */
   async function writeNewNote(id: string) {
-    if (mutationScope.current.isFrozen || !canCreateNotes || newNoteWrites.current.get(id)?.status === "saving") return;
+    const previousWrite = newNoteWrites.current.get(id);
+    if (mutationScope.current.isFrozen || !canCreateNotes || (previousWrite && previousWrite.status !== "failed")) return;
     const find = () => newNoteState.current.notes.find((note) => note.id === id);
     let sent = find();
     if (!sent) return;
@@ -1568,15 +1570,34 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
         original = next;
         write.landed = { note: created, sent: submitted, input: original };
       }
-      const session = await createSession(created.path);
+      let session = await createSession(created.path, id);
       if (!mutationScope.current.isCurrent(token)) return;
       const latest = find();
       if (latest && latest !== submitted) {
         const next = newNoteInput(latest, form, occupied);
-        session.setBody(createdBody(next));
-        const patch = frontmatterPatch(original.properties, next.properties);
-        if (Object.keys(patch).length) session.patchFrontmatter(patch);
-        session.reproject();
+        const body = createdBody(next);
+        const fields = frontmatterPatch(original.properties, next.properties);
+        if (session.snapshot.body === createdBody(original) && session.snapshot.record.body === createdBody(original) && !session.needsReview && !session.snapshot.recovery) {
+          session.setBody(body);
+          if (Object.keys(fields).length) session.patchFrontmatter(fields);
+          session.reproject();
+        } else {
+          // Only a fresh SDK lease can import a draft. Keep the editor's copy
+          // until the checkpoint contains precisely the writing we handed over.
+          const keepForCopy = () => new Error(t`The note changed elsewhere. Copy your text before reopening it.`);
+          if (!session.snapshot.checkpoint || session.dirty || session.needsReview || session.snapshot.recovery) throw keepForCopy();
+          write.status = "importing";
+          setSessionTick(value => value + 1);
+          noteSessions.current.delete(session.document.path);
+          session = await createSession(created.path, id, {
+            body, fields, baseBody: createdBody(original), baseRevision: created.revision, baseFrontmatter: created.frontmatter
+          });
+          if (!mutationScope.current.isCurrent(token)) return;
+          const { checkpoint, frontmatter } = session.snapshot;
+          if (!checkpoint?.stored || !checkpoint.needsReview || checkpoint.problem || checkpoint.baseRevision !== created.revision
+            || session.snapshot.body !== body || Object.entries(fields).some(([key, value]) =>
+              JSON.stringify(frontmatter[key]) !== JSON.stringify(value))) throw keepForCopy();
+        }
       }
       const { notes, open } = newNoteState.current;
       publishNewNotes({ notes: notes.filter((note) => note.id !== id), ...(open && open !== id ? { open } : {}) });
@@ -1585,7 +1606,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
       documentGeneration.current += 1;
       setPropertiesError(undefined);
       activateSession(session);
-      recordNoteNavigation(created.path);
+      recordNoteNavigation(session.document.path);
       // A title given while the create was on its way names the file once the title is left.
       if (globalThis.document.activeElement?.id !== paneIds(latestWorkspace.current.focused).title) nameUntitledNote();
     } catch (error) {
@@ -1594,7 +1615,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
       reportError({ code: "save_failed" });
       setNotice(t`Couldn’t create “${input.path}”. ${gatewayError(error)}`);
     } finally {
-      if (newNoteWrites.current.get(id) === write && write.status === "saving") newNoteWrites.current.delete(id);
+      if (newNoteWrites.current.get(id) === write && write.status !== "failed") newNoteWrites.current.delete(id);
       setSessionTick((value) => value + 1);
     }
   }
@@ -2412,7 +2433,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     const backgroundFailure = backgroundPath === undefined ? undefined : backgroundFailures[backgroundPath];
     const loading = focused ? noteLoading : Boolean(backgroundPath && !session && backgroundFailure === undefined);
     const deletedElsewhere = !isNew && Boolean(session?.deletedElsewhere);
-    const readOnly = focused ? (openNew ? mutationsFrozen || !canCreateNotes : noteReadOnly) : mutationsFrozen || !canEditNotes || Boolean(session?.needsReview || session?.restoring) || deletedElsewhere;
+    const readOnly = focused ? (openNew ? mutationsFrozen || !canCreateNotes || openNewWrite === "importing" : noteReadOnly) : mutationsFrozen || !canEditNotes || Boolean(session?.needsReview || session?.restoring) || deletedElsewhere;
     const leadingActions = index === 0 ? editorLeadingActions : undefined;
     /** An edit reaches the note this pane shows, even one that arrives before the pane has the focus. */
     const editPane = (change: Partial<Pick<Draft, "title" | "body">>) => {
@@ -2475,7 +2496,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
               ...(mobileLayout ? [menuCommand("quick-open", <Search aria-hidden="true" />, () => { palette.current?.show("notes"); })] : []),
               menuCommand("focus", <ListBullets aria-hidden="true" />, toggleFocus, false, focusMode ? t`Exit focus mode` : undefined),
               menuCommand("shortcuts", <Keyboard aria-hidden="true" />, () => setShortcutsOpen(true)),
-              discardNewNoteItem(isNew.id, openNewWrite === "saving")
+              discardNewNoteItem(isNew.id, !!openNewWrite && openNewWrite !== "failed")
               ] : [
               ...(mobileLayout ? [
                 menuCommand("properties", <Info aria-hidden="true" />, () => showInspector("properties")),
@@ -2542,7 +2563,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
             titleProperties={isNew && openNewForm && openNewForm.required.length > 0 ? <section aria-label={t`Required properties`}>
               <StructuredPropertiesEditor value={isNew.properties} contract={{ properties: openNewForm.properties, required: openNewForm.required }}
                 propertyNames={openNewForm.required} links={{ ...linking, targets: around.linkTargets, properties: recordLinkProperties(isNew.type ? [isNew.type] : [], typeDescriptors) }} initializeRequired allowAdd={false} allowCustom={false} emptyMessage=""
-                readOnly={mutationsFrozen}
+                readOnly={readOnly}
                 onChange={(properties) => editNewNote(isNew.id, { properties })}
                 onValidityChange={(propertiesValid) => editNewNote(isNew.id, { propertiesValid })} />
             </section> : undefined}

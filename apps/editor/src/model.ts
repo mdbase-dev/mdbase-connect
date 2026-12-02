@@ -67,6 +67,8 @@ export type CollectionAuthorizationTarget =
   | "selected"
   | { collectionId: string };
 
+export type ImportedNoteDraft = NonNullable<import("@mdbase-dev/sdk").RecordCheckpointOptions["importDraft"]>;
+
 export interface CreateNoteInput {
   /** Client-generated record ID (a UUID) for this one creation. Reuse it whenever
    * the creation is retried, even with edited input, until it is confirmed: it
@@ -275,7 +277,7 @@ export interface CollectionGateway {
   duplicate(document: NoteDocument, id: string): Promise<NoteDocument>;
   restore(document: DeletedNote): Promise<NoteDocument>;
   /** Revision-checked write of only the changed parts, against `base`. */
-  openNote(path: string, id?: string): Promise<import("@mdbase-dev/sdk").RecordLease>;
+  openNote(path: string, id?: string, draft?: ImportedNoteDraft): Promise<import("@mdbase-dev/sdk").RecordLease>;
   update(base: NoteDocument, change: import("./connect-types").MdbaseRecordChange): Promise<NoteDocument>;
   updateProperties(path: string, patch: JsonObject, revision: string): Promise<NoteDocument>;
   updateDocuments(changes: DocumentReplacement[]): Promise<NoteDocument[]>;

@@ -384,3 +384,61 @@ it("reuses and releases the reviewed note's lease when its renamed row is select
   view.unmount();
   expect(release).toHaveBeenCalledOnce();
 });
+
+async function typingDuringCreateOpen(isPrivate = false) {
+  const f = await readyFixture({}, replica => replica.seed({ path: "existing.md", body: "Existing" }));
+  if (isPrivate) {
+    const snapshot = f.mdbase.getSnapshot();
+    f.controls.publishSnapshot({ ...snapshot, collections: snapshot.collections.map(entry => ({ ...entry, kind: "private" })) });
+  }
+  const gateway = new NativeEditorGateway(f.mdbase, f.connection);
+  onTestFinished(() => gateway.dispose());
+  let leave!: Parameters<EditorCollectionSwitcher>[0];
+  render(<App gateway={gateway} collectionSwitcher={callback => { leave = callback; return null; }} />);
+  await screen.findByDisplayValue("Existing");
+  let proceed!: () => void;
+  const gate = new Promise<void>(resolve => { proceed = resolve; });
+  const original = gateway.openNote.bind(gateway);
+  const opening = vi.spyOn(gateway, "openNote").mockImplementationOnce(async (...args) => {
+    await gate;
+    return original(...args);
+  });
+  fireEvent.click(screen.getByRole("button", { name: "New note" }));
+  const body = screen.getByRole("textbox", { name: "Note body" });
+  fireEvent.change(body, { target: { value: "First" } });
+  await waitFor(() => expect(opening).toHaveBeenCalledOnce());
+  const created = f.replica.allRecords.find(record => record.path === "Untitled.md")!;
+  expect(opening.mock.calls[0][1]).toBe(created.id);
+  fireEvent.change(body, { target: { value: "Second typing" } });
+  return { ...f, created, proceed, leave: () => leave("switch") };
+}
+
+it("reviews buffered typing against the created body when a peer edited it first", async () => {
+  const { replica, created, proceed } = await typingDuringCreateOpen();
+  act(() => replica.editElsewhere(created.id, { body: "Peer text" }));
+  await act(async () => proceed());
+  const review = await screen.findByRole("status", { name: "Unsaved draft found" });
+  expect(review).toHaveTextContent("Second typing");
+  expect(review).toHaveTextContent("Peer text");
+  expect(replica.allRecords.find(record => record.id === created.id)?.body).toBe("Peer text");
+});
+
+it("keeps a private create buffer available to copy after a concurrent edit", async () => {
+  const { replica, created, proceed } = await typingDuringCreateOpen(true);
+  act(() => replica.editElsewhere(created.id, { body: "Peer text" }));
+  await act(async () => proceed());
+  await screen.findByText(/Copy your text before reopening it/);
+  expect(screen.getByRole("textbox", { name: "Note body" })).toHaveValue("Second typing");
+  expect(replica.allRecords.find(record => record.id === created.id)?.body).toBe("Peer text");
+});
+
+it("applies buffered typing to the created ID after another record takes its path", async () => {
+  const { replica, created, proceed } = await typingDuringCreateOpen();
+  act(() => {
+    replica.renameElsewhere("Untitled.md", "Moved.md");
+    replica.seed({ path: "Untitled.md", body: "A different record" });
+  });
+  await act(async () => proceed());
+  await waitFor(() => expect(replica.allRecords.find(record => record.id === created.id)?.body).toBe("Second typing"));
+  expect(replica.allRecords.find(record => record.path === "Untitled.md")?.body).toBe("A different record");
+});
