@@ -12,7 +12,7 @@ import { ROOM_FEATURE, type RecordRoom, type RecordRoomStatus, type RoomEvents, 
 import { WriteRefusal, type Session } from "../session.js";
 import { diffEdits, revisionOf, uuidv7 } from "../values.js";
 import { roomEndPush, roomEntryPush, roomFramePush, roomJoinResult, roomMembersPush, type Op, type RoomEntryPush, type RoomJoinResult, type Uuid } from "../wire.js";
-import { Room, type RoomCheckpoint, type RoomEntry, type RoomMember } from "./room.js";
+import { Room, sameBytes, type RoomCheckpoint, type RoomEntry, type RoomMember } from "./room.js";
 
 /** IDs order as byte strings, a prefix first. So does their hex. */
 const member = (m: { id: Uint8Array; writer: boolean }): RoomMember => ({ id: toHex(m.id), writer: m.writer });
@@ -26,7 +26,9 @@ class LiveRoom implements RoomHandle {
   private self: RoomMember = { id: "", writer: false };
   /** The record's confirmed position, as the replica last told this room. */
   private at = { position: 0, revision: "" };
-  private flight: RoomFlight | null = null;
+  /** The last checkpoint sent, until the log is known not to have it or its
+   * entry has arrived: `data` is the room data that entry carries. */
+  private flight: (RoomFlight & { data: Uint8Array }) | null = null;
   private over = false;
   /** Settles when the replica has answered the last checkpoint submitted. */
   private sent: Promise<void> = Promise.resolve();
@@ -166,10 +168,8 @@ class LiveRoom implements RoomHandle {
     if (push.body !== undefined) entry.body = push.body;
     if (push.data !== undefined) entry.room = push.data;
     this.room!.entry(entry);
-    // A checkpoint names the revision before it. Once that has changed, the
-    // log has decided the checkpoint and the room's shadow shows which way.
-    // An entry that leaves the revision alone, such as a rename, decides none.
-    if (push.revision !== this.at.revision) this.flight = null;
+    // The checkpoint's own entry: the room's shadow shows it now.
+    if (this.flight && push.data && sameBytes(push.data, this.flight.data)) this.flight = null;
     this.at = { position: push.seq, revision: push.revision };
   }
 
@@ -234,7 +234,8 @@ class LiveRoom implements RoomHandle {
       return false;
     };
     const outcome = submitted.then(
-      (write) => write.confirmed.then(() => true, refused),
+      // A receipt that turns `unknown` says nothing either way.
+      (write) => write.confirmed.then(() => true, (error: unknown) => (write.state === "rejected" ? refused(error) : Promise.reject(error))),
       (error: unknown) => {
         // Only a refusal proves the replica did not take it. Any other
         // failure leaves that open, and so does this.
@@ -243,11 +244,11 @@ class LiveRoom implements RoomHandle {
       },
     );
     outcome.catch(() => {});
-    const flight: RoomFlight = { mutation, body: checkpoint.body, outcome };
+    const flight = { mutation, body: checkpoint.body, outcome, data: checkpoint.data };
     this.flight = flight;
-    // A checkpoint that landed stays in `flight` until its entry arrives, and
-    // one whose outcome nobody knows until the record's revision changes:
-    // whoever takes the room's text meanwhile needs to know about it.
+    // A checkpoint that landed, or whose outcome nobody knows, stays in
+    // `flight` until its entry arrives: whoever takes the room's text
+    // meanwhile needs to know about it.
     if (await outcome) return "confirmed";
     if (this.flight === flight) this.flight = null;
     // The record had changed first, here or in the log.

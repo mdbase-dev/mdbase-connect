@@ -112,7 +112,7 @@ interface Documents {
 const NO_UPDATE = new Uint8Array([0, 0]);
 
 const nonce = (): number => crypto.getRandomValues(new Uint32Array(1))[0]!;
-const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((v, i) => v === b[i]);
+export const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((v, i) => v === b[i]);
 
 export class Room {
   private self: RoomMember;
@@ -142,11 +142,10 @@ export class Room {
   private idle: Timer | undefined;
   private deadline: Timer | undefined;
   private inFlight = false;
-  /** A checkpoint settled against this revision and the entry that changes
-   * it has not arrived. */
+  /** A checkpoint settled against this position and its entry has not arrived. */
   private awaitingEntry = false;
-  /** A checkpoint is on its way to the log, or is there and its entry has
-   * not arrived: the log may hold text the shadow does not show yet. */
+  /** A checkpoint is on its way to the log, or is there and no entry has
+   * arrived since: the log may hold text the shadow does not show yet. */
   private landing = false;
   private waiters: { resolve: () => void; reject: (error: unknown) => void }[] = [];
 
@@ -196,10 +195,8 @@ export class Room {
   entry(entry: RoomEntry): void {
     if (this.state === "closed") return;
     if (entry.position <= this.head.position) throw mdbaseError("invalid_request", "room entries arrive in log order");
-    // A checkpoint names a revision. An entry that leaves it alone, such as
-    // a rename, decides none.
-    if (entry.revision !== this.head.revision) this.awaitingEntry = this.landing = false;
     this.head = { position: entry.position, revision: entry.revision };
+    this.awaitingEntry = this.landing = false;
     const docs = this.docs;
     if (!docs) {
       if (entry.body !== undefined) this.body = entry.body;
@@ -681,7 +678,7 @@ export class Room {
     const body = textOf(docs.live).toString();
     if (base === body) return this.review();
     this.inFlight = this.landing = true;
-    const revision = this.head.revision;
+    const at = this.head.position;
     const settle = (after: () => void): void => {
       this.inFlight = this.landing = false;
       if (this.docs === docs) after();
@@ -689,12 +686,12 @@ export class Room {
       else this.review();
       this.note();
     };
-    this.port.checkpoint({ base, body, ifRevision: revision, data: encodeData(docs.anchor, this.unsaved(docs)) }).then(
+    this.port.checkpoint({ base, body, ifRevision: this.head.revision, data: encodeData(docs.anchor, this.unsaved(docs)) }).then(
       (outcome) =>
         settle(() => {
-          // Confirmed or refused, an entry changes the revision. Wait for it
-          // unless it is already here.
-          this.awaitingEntry = this.head.revision === revision;
+          // Confirmed or refused, a newer entry exists. Wait for it unless it
+          // is already here.
+          this.awaitingEntry = this.head.position === at;
           this.landing = this.awaitingEntry && outcome === "confirmed";
           this.review();
         }),

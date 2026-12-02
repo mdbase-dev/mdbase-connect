@@ -174,7 +174,7 @@ function mergeBody(base: string, theirs: string, mine: string): string {
     const startsLine = (t: string): boolean => t.startsWith("\n") || t.startsWith("\r\n");
     // Both ended the base's last line: once is enough.
     if (base && !base.endsWith("\n") && startsLine(first)) second = second.replace(/^\r?\n/, "");
-    const style = /\r?\n/.exec(base + first + second)?.[0] ?? "\n";
+    const style = [base, first, second].map((t) => /\r?\n/.exec(t)?.[0]).find((end) => end) ?? "\n";
     return theirs + (!first.endsWith("\n") && !startsLine(second) ? style : "") + second;
   }
   const b = lines(base), t = changedLines(b, lines(theirs)), m = changedLines(b, lines(mine));

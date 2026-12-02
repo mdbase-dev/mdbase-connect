@@ -3,7 +3,9 @@
 // MemoryReplica, with the fixture of record-room.test.ts.
 import "fake-indexeddb/auto";
 import { expect, it, vi } from "vitest";
+import { Write } from "../src/client.js";
 import { uuid } from "../src/codec.js";
+import { mdbaseError } from "../src/errors.js";
 import { memoryWriteLedgerStore } from "../src/index.js";
 import { DEADLINE_MS } from "../src/request-deadline.js";
 import { liveRooms } from "../src/room/index.js";
@@ -624,4 +626,258 @@ it("retains the undo when an accepted checkpoint's submit reply times out", asyn
     const b = await delayed.c.records.open(f.record.id, { room: liveRooms });
     leases.push(b);
     expect(await b.session.flush()).toMatchObject({ ok: true, record: { body: BODY } });
+});
+
+it("saves when a peer has already applied exactly the newly edited field", async () => {
+    const f = await fixture();
+    const c = await f.client();
+    const a = await c.records.open(f.record.id);
+    leases.push(a);
+    const wait = c.awaitReceipt.bind(c);
+    const sampled = gate(), deliver = gate();
+    vi.spyOn(c, "awaitReceipt").mockImplementationOnce(async (...args) => {
+        const receipt = await wait(...args);
+        sampled.resolve();
+        await deliver.promise;
+        return receipt;
+    });
+    a.session.patchFrontmatter({ title: "New title" });
+    const result = a.session.flush();
+    await sampled.promise;
+    a.session.patchFrontmatter({ status: "done" });
+    f.replica.editElsewhere(f.record.id, { frontmatter: { status: "done" } });
+    deliver.resolve();
+    const settled = await result;
+    expect(settled, JSON.stringify(settled)).toMatchObject({ ok: true });
+    expect(snap(a)).toMatchObject({ state: "saved", dirty: false });
+});
+
+async function recovering() {
+    const f = await fixture();
+    const c = await f.client();
+    const w = await c.update(f.record.id, { body: "Recovered" });
+    await w.confirmed;
+    const wait = c.awaitReceipt.bind(c);
+    const sampled = gate(), deliver = gate();
+    vi.spyOn(c, "awaitReceipt").mockImplementationOnce(async (...args) => {
+        const receipt = await wait(...args);
+        sampled.resolve();
+        await deliver.promise;
+        return receipt;
+    });
+    const a = await c.records.open(f.record.id, { recovery: {
+        mutationId: w.mutationId, recordId: f.record.id, baseRevision: null,
+    } });
+    leases.push(a);
+    await sampled.promise;
+    return { a, f, deliver };
+}
+
+it("does not acknowledge an unsaved edit to another caller when a queued flush is cancelled", async () => {
+    const { a, f, deliver } = await recovering();
+    a.session.setBody("Next edit");
+    const controller = new AbortController();
+    const cancelled = a.session.flush({ signal: controller.signal });
+    const save = a.session.flush();
+    const observed = cancelled.catch(() => {});
+    controller.abort();
+    deliver.resolve();
+    await observed;
+    const result = await save;
+    if (result.ok) {
+        expect(result.record.body).toBe("Next edit");
+        expect(f.stored().body).toBe("Next edit");
+    } else {
+        expect(snap(a).dirty).toBe(true);
+    }
+});
+
+it("returns the cancellation result when a no-room flush times out behind background recovery", async () => {
+    const { a, deliver } = await recovering();
+    const result = a.session.flush({ timeoutMs: 10 });
+    const assertion = expect(result).resolves.toMatchObject({ ok: false, problem: { code: "cancelled" } });
+    const timer = setTimeout(deliver.resolve, 30);
+    try {
+        await assertion;
+    } finally {
+        clearTimeout(timer);
+        deliver.resolve();
+    }
+});
+
+it("keeps a never-dispatched named intent out of the ledger when the client closes", async () => {
+    const f = await fixture();
+    const ledger = memoryWriteLedgerStore();
+    const c = await f.client({ ledger });
+    const write = c.update(f.record.id, { body: "Unsent" }, { intent: "named edit" });
+    c.close();
+    await expect(write).rejects.toThrow();
+    const next = await f.client({ ledger });
+    await vi.waitFor(() => expect(next.ledger.getSnapshot().restored).toBe(true));
+    expect(f.stored().body).toBe(BODY);
+    expect(next.ledger.getSnapshot()).toMatchObject({ pending: [], rejected: [], saveState: "saved" });
+});
+
+it("checkpoints the handed-back undo across a client reload", async () => {
+    const f = await fixture();
+    const c = await f.client();
+    const checkpoint = { scope: crypto.randomUUID() };
+    const a = await f.open(c, { checkpoint });
+    f.replica.stallConfirmations();
+    text(a).insert(0, "Temporary. ");
+    await vi.waitFor(() => expect(f.stored().body).toBe("Temporary. " + BODY), { timeout: 2000 });
+    text(a).delete(0, "Temporary. ".length);
+    a.release();
+    f.replica.confirmAll();
+    await vi.waitFor(() => expect(c.ledger.getSnapshot().pending).toHaveLength(0));
+    c.close();
+    const again = await (await f.client()).records.open(f.record.id, { room: liveRooms, checkpoint });
+    leases.push(again);
+    expect(snap(again)).toMatchObject({ body: BODY, checkpoint: { needsReview: true } });
+    await again.session.reviewDraft("mine");
+    expect(snap(again).body).toBe(BODY);
+});
+
+it("keeps an undo handed back while a frontmatter-only write is settling", async () => {
+    const f = await fixture();
+    const c = await f.client();
+    const a = await f.open(c);
+    const read = c.awaitReceipt.bind(c);
+    const waiting = gate(), settle = gate();
+    vi.spyOn(c, "awaitReceipt").mockImplementationOnce(async (...args) => {
+        const receipt = await read(...args);
+        waiting.resolve();
+        await settle.promise;
+        return receipt;
+    });
+    a.session.patchFrontmatter({ title: "New title" });
+    const save = a.session.flush();
+    await waiting.promise;
+    f.replica.stallConfirmations();
+    text(a).insert(0, "Temporary. ");
+    await vi.waitFor(() => expect(f.stored().body).toBe("Temporary. " + BODY), { timeout: 2000 });
+    text(a).delete(0, "Temporary. ".length);
+    f.replica.editElsewhere(f.record.id, {}, { snapshot: true });
+    await vi.waitFor(() => expect(snap(a).room).toBeNull());
+    expect(snap(a).body).toBe(BODY);
+    f.replica.confirmAll();
+    f.replica.stallConfirmations(false);
+    settle.resolve();
+    expect(await save).toMatchObject({ ok: true, record: { body: BODY } });
+});
+
+it("recovers a pending merged body from its stored draft when reopening without a room", async () => {
+    const f = await fixture();
+    const checkpoint = { scope: crypto.randomUUID() };
+    const c = await f.client();
+    const a = await f.open(c, { checkpoint });
+    text(a).insert(0, "Local. ");
+    f.replica.editElsewhere(f.record.id, { body: BODY + "Peer\n" }, { snapshot: true });
+    await vi.waitFor(() => expect(snap(a).room).toBeNull());
+    f.replica.stallConfirmations();
+    const expected = { ok: true, saved: "on_device", record: { body: "Local. " + BODY + "Peer\n" } };
+    expect(await a.session.flush({ timeoutMs: 200 })).toMatchObject(expected);
+    await a.session.keepDraft();
+    a.release();
+    c.close();
+    const again = await (await f.client()).records.open(f.record.id, { checkpoint, timeoutMs: 200 });
+    leases.push(again);
+    const result = await again.session.flush();
+    expect(result, JSON.stringify(result)).toMatchObject(expected);
+});
+
+it.each(["submit reply", "receipt lookup"] as const)("keeps an undo when the %s reports an unknown outcome", async fault => {
+    const f = await fixture();
+    const c = await f.client();
+    const session = await c.ready();
+    const onPush = session.onPush.bind(session);
+    // The old room closes before it receives its checkpoint entry.
+    vi.spyOn(session, "onPush").mockImplementation((kind, cb) => onPush(kind, kind === "room_entry" ? () => {} : cb));
+    const a = await f.open(c);
+    const submit = c.submit.bind(c);
+    let mutation = "", answer!: () => void;
+    const hold = new Promise<void>(resolve => { answer = resolve; });
+    vi.spyOn(c, "submit").mockImplementationOnce(async (...args) => {
+        const w = await submit(...args);
+        await w.confirmed;
+        mutation = w.mutationId;
+        await hold;
+        if (fault === "receipt lookup") throw mdbaseError("outcome_unknown", "submit reply lost");
+        return new Write({ mutation, state: "unknown" });
+    });
+    const receipt = c.receipt.bind(c);
+    vi.spyOn(c, "receipt").mockImplementation((id, opts) => id === mutation
+        ? Promise.resolve({ mutation, state: "unknown" }) : receipt(id, opts));
+    text(a).insert(0, "Temporary. ");
+    await vi.waitFor(() => expect(mutation).not.toBe(""), { timeout: 2000 });
+    text(a).delete(0, "Temporary. ".length);
+    a.release();
+    answer();
+    const again = await c.records.open(f.record.id, { room: liveRooms });
+    leases.push(again);
+    const result = await again.session.flush();
+    if (result.ok) expect(result.record.body).toBe(BODY);
+    else expect(snap(again).body).toBe(BODY);
+});
+
+it("stays saved when the checkpoint and its reversal both precede the submit reply", async () => {
+    const f = await fixture();
+    const c = await f.client();
+    const a = await f.open(c);
+    const submit = c.submit.bind(c);
+    const deliver = gate(), returned = gate();
+    vi.spyOn(c, "submit").mockImplementationOnce(async (...args) => {
+        const write = await submit(...args);
+        await deliver.promise;
+        returned.resolve();
+        return write;
+    });
+    text(a).insert(0, "Temporary. ");
+    await saved(a, "Temporary. " + BODY);
+    f.replica.editElsewhere(f.record.id, { body: BODY });
+    await shows(a, BODY);
+    deliver.resolve();
+    await returned.promise;
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(f.stored().body).toBe(BODY);
+    expect(snap(a)).toMatchObject({ state: "saved", dirty: false });
+});
+
+it("keeps an undo when the record returns to the checkpoint revision before dispatch", async () => {
+    const f = await fixture();
+    const ledger = memoryWriteLedgerStore();
+    const put = ledger.put.bind(ledger);
+    const waiting = gate(), dispatch = gate();
+    vi.spyOn(ledger, "put").mockImplementationOnce(async entry => {
+        waiting.resolve();
+        await dispatch.promise;
+        return put(entry);
+    });
+    const c = await f.client({ ledger });
+    const a = await f.open(c);
+    text(a).insert(0, "Undone. ");
+    await waiting.promise;
+    text(a).delete(0, "Undone. ".length);
+    f.replica.editElsewhere(f.record.id, { frontmatter: { status: "review" } });
+    await vi.waitFor(() => expect(snap(a).record.frontmatter.status).toBe("review"));
+    f.replica.editElsewhere(f.record.id, { frontmatter: { status: "draft" } });
+    await vi.waitFor(() => expect(snap(a).record.frontmatter.status).toBe("draft"));
+    expect(text(a).toString()).toBe(BODY);
+    a.release();
+    dispatch.resolve();
+    await vi.waitFor(() => expect(f.stored()).toMatchObject({ body: "Undone. " + BODY, pending: false }));
+    const again = await c.records.open(f.record.id, { room: liveRooms });
+    leases.push(again);
+    expect(await again.session.flush()).toMatchObject({ ok: true, record: { body: BODY } });
+});
+
+it("chooses the separator from the first terminator within a single merge input", async () => {
+    const f = await fixture();
+    const c = await f.client();
+    const base = "note\r";
+    f.replica.editElsewhere(f.record.id, { body: base + "\npeer" });
+    await (await c.update(f.record.id, {
+        body: base + "mine", bodyBase: revisionOf(base), bodyBaseText: base,
+    })).confirmed;
+    expect(f.stored().body).toBe(base + "\npeer\nmine");
 });

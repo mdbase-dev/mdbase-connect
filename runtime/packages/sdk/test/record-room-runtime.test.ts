@@ -185,6 +185,24 @@ describe("record rooms on the Wasm runtime", () => {
         await saved(a, `After the move. ${BODY}`);
     });
 
+    it("knows its own save from a peer's by the entry, so a release after both writes nothing more", async () => {
+        const f = await fixture();
+        const a = await f.join(f.a);
+        const b = await f.join(f.b);
+        const submit = vi.spyOn(f.a, "submit");
+        text(a).insert(0, "Mine. ");
+        expect(await a.session.flush()).toMatchObject({ ok: true });
+        await saved(b, `Mine. ${BODY}`);
+        text(b).insert(text(b).length, "Theirs.\n");
+        expect(await b.session.flush()).toMatchObject({ ok: true });
+        const body = `Mine. ${BODY}Theirs.\n`;
+        await saved(a, body);
+        a.release();
+        const again = await f.join(f.a);
+        expect(await again.session.flush()).toMatchObject({ ok: true, record: { body } });
+        expect(submit).toHaveBeenCalledTimes(1);
+    });
+
     it("puts two lines appended without a terminator on lines of their own", async () => {
         const f = await fixture();
         await (await f.b.update(await f.stored(), { body: `${BODY}Peer` })).confirmed;

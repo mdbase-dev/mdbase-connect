@@ -428,10 +428,13 @@ owns the ordinary write of handed-back text: an `update` with `body`,
 the conflict handling the session already has when the merge is refused. A
 checkpoint that was on its way when the room closed decides what that text is
 merged against: the checkpoint's body when it landed or is still pending on
-the device, the shadow when it was refused. When the replica's answer for the
-checkpoint was lost, the session asks for its receipt before it chooses. A
-room does not count as saved while a checkpoint is on its way or its entry has
-not arrived, so text taken back in that time is saved again. Text written on top of a body
+the device, the shadow when it was refused. The room knows a checkpoint has
+landed by its own entry, which carries the room data it sent. When the
+replica's answer for the checkpoint was lost, the session asks for its receipt
+before it chooses, and when the replica cannot say either, the record does: it
+has the checkpoint's body or it does not. A room does not count as saved while
+a checkpoint is on its way or no entry has arrived since it was confirmed, so
+text taken back in that time is saved again. Text written on top of a body
 write that is still pending also names the revision that write leaves, as an
 offline save does today: if the log refuses the pending write, a merge alone
 would remove its text from the later one, so the two are refused together and

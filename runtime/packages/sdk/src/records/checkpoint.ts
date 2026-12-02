@@ -17,7 +17,8 @@ export interface StoredDraft {
     base: DraftBase;
     body: string;
     patch: PackedPatch;
-    capture: { ref: RecordRecoveryRef; body: string; patch: PackedPatch } | null;
+    /** `loose`: the write named no revision of the whole record. */
+    capture: { ref: RecordRecoveryRef; body: string; patch: PackedPatch; loose?: true } | null;
 }
 
 // Retain exact native field types, including integral floats, large integers and unsets.

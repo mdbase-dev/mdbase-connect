@@ -2002,8 +2002,6 @@ export class MdbaseClient {
 
   /** Submit operations as one mutation: they apply together or not at all. */
   async submit(ops: Op[], o: WriteOptions = {}): Promise<Write> {
-    // Before the ledger takes the intent: a write that cannot be sent is not one to recover.
-    if (this.closing) throw new WriteRefusal(mdbaseError("unavailable", "client closed"));
     if (this.hello.version.minor >= 3 && this.hello.grant.role === "viewer") throw new WriteRefusal(mdbaseError("forbidden", "You have view access, so changes can't be saved.", "read_only"));
     if (o.source === "external" && !this.hello.features.includes(SUBMIT_EXTERNAL_SOURCE)) {
       if (this.hello.grant.grant !== undefined) {
@@ -2012,6 +2010,8 @@ export class MdbaseClient {
       throw new WriteRefusal(mdbaseError("upgrade_required", "This collection's replica does not support external-source submits.", "external_source_unsupported"));
     }
     if (o.intent !== undefined && o.mutationId === undefined) o = { ...o, mutationId: (await intentIds(this.collectionId, o.intent))[0] };
+    // Before the ledger takes the intent: a write that cannot be sent is not one to recover.
+    if (this.closing) throw new WriteRefusal(mdbaseError("unavailable", "client closed"));
     const mutationId = o.mutationId ?? uuidv7();
     const p: SubmitParams = { ops, mutationId };
     if (o.conflictMode) p.conflictMode = o.conflictMode;
