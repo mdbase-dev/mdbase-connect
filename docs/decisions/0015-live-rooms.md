@@ -434,9 +434,7 @@ replica's answer for the checkpoint was lost, the session asks for its receipt
 before it chooses, and when the replica cannot say either, the record does: it
 has the checkpoint's body or it does not. A room does not count as saved while
 a checkpoint is on its way or its entry has not arrived, and sends no other
-checkpoint meanwhile, so text taken back in that time is saved again. With
-draft checkpoints on, text that differs from a checkpoint still on its way is
-stored as a draft against that checkpoint's body. Text written on top of a body
+checkpoint meanwhile, so text taken back in that time is saved again. Text written on top of a body
 write that is still pending also names the revision that write leaves, as an
 offline save does today: if the log refuses the pending write, a merge alone
 would remove its text from the later one, so the two are refused together and
@@ -526,7 +524,10 @@ own sync extension. Remote cursors are drawn from presence.
   frontmatter and text a room handed back. The intent is that they keep the
   room's text as text with the revision it was made against, and on reopen the
   person chooses, so that the room needs no storage of its own and no Yjs
-  state is persisted.
+  state is persisted. Until then, text taken back while a checkpoint of it is
+  on its way is kept only if the page lives until that checkpoint settles.
+  Storing it as a draft against the checkpoint's body was tried and removed:
+  when the checkpoint is refused, keeping that draft undoes a peer's text.
 
 ## 11. Evidence
 

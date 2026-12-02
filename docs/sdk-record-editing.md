@@ -183,7 +183,9 @@ Known limits, from the ADR: text typed while the log is unreachable is only in
 memory after the first pending checkpoint until `flush` or release hands it
 back; a merged hand-back can repeat text appended at the end of the note when
 a peer saved the same text meanwhile; and draft checkpoints (below) do not
-cover text typed in a room, only the session's own draft.
+cover text typed in a room, only the session's own draft. So text taken back
+while a save of it is on its way stays taken back only if the page lives until
+that save settles: closed before, the note reopens with the saved text.
 
 ## Recovering unsent edits on this device
 

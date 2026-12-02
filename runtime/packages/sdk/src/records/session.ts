@@ -145,17 +145,13 @@ export class RecordSessionImpl {
         return { body: this.handed?.base ?? this.base.body!, revision: this.base.revision, frontmatter: this.base.frontmatter };
     }
     private storedDraft(): StoredDraft | null {
-        // A checkpoint still on its way may put its body in the log: text
-        // that differs from it is a draft against that body.
-        const flight = this.handed?.flight;
-        const landing = flight && flight.body !== this.body ? flight.body : undefined;
-        if (!this.drafted && !this.captured && !this.needsReview && landing === undefined) return null;
+        if (!this.drafted && !this.captured && !this.needsReview) return null;
         const capture = this.captured;
         const ref = capture?.recovery;
-        const base = { ...(this.draftBase ?? this.currentBase()), ...(landing === undefined ? {} : { body: landing }) };
+        const base = this.draftBase ?? this.currentBase();
         // In a room `body` follows the record: it is not this session's edit.
         // A draft still to be reviewed is, whatever the record has become.
-        return { version: 1, base, body: this.needsReview || this.bodyDrafted || landing !== undefined || base.body === null ? this.body : base.body, patch: packPatch(this.patch),
+        return { version: 1, base, body: this.needsReview || this.bodyDrafted || base.body === null ? this.body : base.body, patch: packPatch(this.patch),
             capture: capture && ref ? { ref: { mutationId: ref.mutationId, recordId: ref.recordId, baseRevision: ref.baseRevision },
                 body: capture.body, patch: packPatch(capture.patch), ...(capture.loose ? { loose: true as const } : {}) } : null };
     }
@@ -1161,10 +1157,11 @@ export class RecordSessionImpl {
         const acknowledgedOwnRevision =
             linkedRecord?.revision !== undefined &&
             current.revision === linkedRecord.revision;
+        // Whatever the write carried: typing since it was captured was typed
+        // over the body the record had then.
         const bodyChanged =
             !kept &&
             !sameBody &&
-            whole &&
             !captured.merged &&
             !this.handed &&
             !acknowledgedOwnRevision &&

@@ -923,26 +923,6 @@ it("retains a field edit when the other window's matching pending write is refus
     expect(snap(a).frontmatter.status).toBe("done");
 });
 
-it("keeps a handed-back undo if the editor closes before its checkpoint confirms", async () => {
-    const f = await fixture();
-    const c = await f.client();
-    const checkpoint = { scope: crypto.randomUUID() };
-    const a = await f.open(c, { checkpoint });
-    f.replica.stallConfirmations();
-    text(a).insert(0, "Temporary. ");
-    await vi.waitFor(() => expect(f.stored().body).toBe("Temporary. " + BODY), { timeout: 2000 });
-    text(a).delete(0, "Temporary. ".length);
-    a.release();
-    c.close();
-    f.replica.confirmAll();
-    f.replica.stallConfirmations(false);
-
-    const b = await (await f.client()).records.open(f.record.id, { checkpoint });
-    leases.push(b);
-    if (snap(b).checkpoint?.needsReview) await b.session.reviewDraft("mine");
-    expect(await b.session.flush()).toMatchObject({ ok: true, record: { body: BODY } });
-});
-
 it("saves the text in the editor after an undo and a peer rename", async () => {
     const f = await fixture();
     const a = await f.open(await f.client());
@@ -1036,4 +1016,56 @@ it("accepts a fresh save after the previous queued save has returned cancelled",
         clearTimeout(release);
         resume();
     }
+});
+
+it("preserves a peer's body edit while a reopened editor settles its metadata save", async () => {
+    const f = await fixture();
+    const c = await f.client();
+    const a = await f.open(c);
+    f.replica.stallConfirmations();
+    a.session.patchFrontmatter({ title: "New title" });
+    const first = a.session.flush();
+    await vi.waitFor(() => expect(f.stored().frontmatter.get("title")).toBe("New title"));
+    a.release();
+    await first;
+
+    const b = await c.records.open(f.record.id, { autosave: false, room: liveRooms });
+    leases.push(b);
+    expect(snap(b).room).toBeNull();
+    b.session.setBody("My new line\n" + BODY);
+    f.replica.stallConfirmations(false);
+    f.replica.confirmAll();
+    f.replica.editElsewhere(f.record.id, { body: BODY + "Peer's new line\n" });
+
+    const result = await b.session.flush();
+    // Both a merge and an explicit conflict preserve the confirmed peer line.
+    expect(f.stored().body, result.ok ? "flush reported success" : result.problem.code).toContain("Peer's new line\n");
+});
+
+it.each([false, true])("keeps the peer body after a closed editor undid a refused checkpoint (title draft: %s)", async (titleDraft) => {
+    const f = await fixture();
+    const c = await f.client();
+    const checkpoint = { scope: crypto.randomUUID() };
+    const a = await f.open(c, { checkpoint });
+    if (titleDraft) a.session.patchFrontmatter({ title: "My title" });
+    f.replica.stallConfirmations();
+    text(a).insert(0, "Temporary. ");
+    await vi.waitFor(() => expect(f.stored().body).toBe("Temporary. " + BODY), { timeout: 2000 });
+    const [pending] = await c.pendingWrites();
+    text(a).delete(0, "Temporary. ".length);
+    a.release();
+    c.close();
+
+    f.replica.reject(pending!.receipt.mutation);
+    const peerBody = BODY + "Peer's line\n";
+    f.replica.editElsewhere(f.record.id, { body: peerBody });
+    f.replica.stallConfirmations(false);
+    const b = await (await f.client()).records.open(f.record.id, { checkpoint });
+    leases.push(b);
+    const review = snap(b).checkpoint?.needsReview;
+    expect.soft(review).toBe(titleDraft);
+    if (review) await b.session.reviewDraft("mine");
+    expect(await b.session.flush()).toMatchObject({ ok: true, record: {
+        body: peerBody, frontmatter: { title: titleDraft ? "My title" : "Shared" },
+    } });
 });
