@@ -63,6 +63,22 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
     expect(await f.gateway.checkDirectAccess()).toBeNull();
   });
 
+  it("reads delivery and connection notices from the open collection's SDK snapshot", async () => {
+    const { mdbase, connection } = await readyFixture();
+    const ready = mdbase.getSnapshot();
+    if (ready.phase.kind !== "ready" || !ready.sync) throw new Error("Expected an open collection");
+    const offline = { ...ready.sync, connection: "offline", state: "saved_on_device", pending: 1 } as const;
+    let snapshot = { ...ready, sync: offline } as typeof ready;
+    const gateway = new NativeEditorGateway({ ...mdbase, getSnapshot: () => snapshot }, connection);
+    gateways.push(gateway);
+
+    expect(gateway.syncState()).toBe("offline");
+    snapshot = { ...ready, sync: { ...offline, pendingFor: "long" } };
+    expect(gateway.syncState()).toBe("sync_delayed");
+    snapshot = ready;
+    expect(gateway.syncState()).toBe("synced");
+  });
+
   it("marks a Private collection so the editor keeps its text out of plain browser storage", async () => {
     const f = await fixture();
     const before = f.gateway.sessionSnapshot();

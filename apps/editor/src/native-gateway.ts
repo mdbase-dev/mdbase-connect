@@ -1,3 +1,4 @@
+import { connectionNotice } from "@mdbase-dev/ui/connection-notice";
 import { EditorGatewayError } from "./gateway";
 import { t } from "@lingui/core/macro";
 import { isAlias, isMap, isScalar, parseDocument } from "yaml";
@@ -198,19 +199,20 @@ export class NativeEditorGateway implements CollectionGateway {
     return this.summary();
   }
 
-  /** The SDK's own sync state: its write ledger keeps changes on this device
-   * while the collection can't be reached; the application's sync summary (or,
-   * for a Private collection, the client's link) reports being offline. The
-   * app's unsynced collection (work before connecting) never syncs: a local
-   * confirmation is final, and it is saved only in this browser. */
   syncState(): EditorSyncState {
     if (!this.current()) return "synced";
-    const phase = this.application.getSnapshot?.().phase;
+    const snapshot = this.application.getSnapshot?.();
+    const phase = snapshot?.phase;
     if (phase?.kind === "unsynced" && phase.collectionId === this.connection.id) return "unsynced";
-    const { saveState } = this.client.ledger.getSnapshot();
-    if (saveState === "rejected" || saveState === "saved_on_device") return saveState;
-    const sync = phase?.kind === "ready" && phase.collectionId === this.connection.id ? this.application.getSnapshot?.().sync : null;
-    return sync?.connection === "offline" || sync?.health === "unreachable" || this.client.status.connection === "offline" || this.client.link !== "open" ? "offline" : "synced";
+    if (phase?.kind === "ready" && phase.collectionId === this.connection.id && snapshot?.sync)
+      return connectionNotice(snapshot.sync) ?? "synced";
+
+    // A separately opened Private client has no application sync snapshot.
+    const writes = this.client.ledger.getSnapshot();
+    if (writes.rejected.some(write => write.problem?.code === "outcome_unknown")) return "outcome_unknown";
+    if (writes.saveState === "rejected") return "sync_delayed";
+    if (this.client.status.connection === "offline" || this.client.link !== "open") return "offline";
+    return writes.saveState === "saved_on_device" ? "saved_on_device" : "synced";
   }
 
   onSyncState(listener: () => void): () => void {
