@@ -2016,6 +2016,7 @@ msgstr "{label}을(를) 복사하지 못했습니다."
 msgid "Couldn’t copy the path. Clipboard access is unavailable."
 msgstr "경로를 복사하지 못했습니다. 클립보드에 접근할 수 없습니다."
 
+#. placeholder {0}: input.path
 #. placeholder {0}: linked.path
 #. placeholder {0}: write.input.path
 #. placeholder {1}: gatewayError(error)

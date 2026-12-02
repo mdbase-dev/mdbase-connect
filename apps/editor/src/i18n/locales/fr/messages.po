@@ -2016,6 +2016,7 @@ msgstr "Impossible de copier {label}."
 msgid "Couldn’t copy the path. Clipboard access is unavailable."
 msgstr "Impossible de copier le chemin. L’accès au presse-papiers n’est pas disponible."
 
+#. placeholder {0}: input.path
 #. placeholder {0}: linked.path
 #. placeholder {0}: write.input.path
 #. placeholder {1}: gatewayError(error)

@@ -2016,6 +2016,7 @@ msgstr "{label}をコピーできませんでした。"
 msgid "Couldn’t copy the path. Clipboard access is unavailable."
 msgstr "パスをコピーできませんでした。クリップボードを利用できません。"
 
+#. placeholder {0}: input.path
 #. placeholder {0}: linked.path
 #. placeholder {0}: write.input.path
 #. placeholder {1}: gatewayError(error)
