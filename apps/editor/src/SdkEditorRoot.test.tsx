@@ -365,3 +365,22 @@ it("keeps rename paused during review of a pending device checkpoint", async () 
   await act(async () => { fireEvent.submit(path.closest("form")!); });
   expect(preflight).not.toHaveBeenCalled();
 });
+
+it("reuses and releases the reviewed note's lease when its renamed row is selected", async () => {
+  const { gateway, replica } = await openStoredDraft();
+  const original = gateway.openNote.bind(gateway);
+  const release = vi.fn();
+  const opening = vi.spyOn(gateway, "openNote").mockImplementation(async (...args) => {
+    const lease = await original(...args);
+    return { ...lease, release: () => { release(); lease.release(); } };
+  });
+  const view = render(<App gateway={gateway} />);
+  await screen.findByRole("status", { name: "Unsaved draft found" });
+  act(() => replica.renameElsewhere("one.md", "moved.md"));
+  fireEvent.click(await screen.findByRole("option", { name: /moved/i }));
+  await screen.findByRole("button", { name: "moved.md" });
+  expect(screen.getByRole("status", { name: "Unsaved draft found" })).toBeVisible();
+  expect(opening).toHaveBeenCalledOnce();
+  view.unmount();
+  expect(release).toHaveBeenCalledOnce();
+});

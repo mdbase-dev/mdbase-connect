@@ -74,7 +74,7 @@ describe("note sessions", () => {
   it("projects a remote edit and follows a rename under the same identity", async () => {
     const { note, replica } = await opened();
     const store = new NoteSessionStore();
-    store.set("one.md", note);
+    store.set(note);
     store.activate(note);
     replica.editElsewhere(note.snapshot.record.id, { body: "# Latest\n\nPeer edit" });
     await vi.waitFor(() => expect(note.document.body).toContain("Peer edit"));
@@ -82,7 +82,6 @@ describe("note sessions", () => {
     expect(note.draft).toMatchObject({ title: "Latest", body: "Peer edit" });
     replica.renameElsewhere("one.md", "two.md");
     await vi.waitFor(() => expect(note.document.path).toBe("two.md"));
-    store.rekey("one.md", note);
     expect(store.get("two.md")).toBe(store.active);
     expect(store.has("one.md")).toBe(false);
     store.clear();
@@ -104,8 +103,8 @@ describe("note sessions", () => {
     replica.seed({ path: "two.md", body: "Other" });
     const other = new NoteSession(await gateway.openNote("two.md"), () => []);
     const store = new NoteSessionStore();
-    store.set("one.md", note);
-    store.set("two.md", other);
+    store.set(note);
+    store.set(other);
     store.activate(note);
     store.releaseHidden(["two.md"]);
     other.setBody("Background text");

@@ -131,7 +131,7 @@ function assertNoteSummary(record: QueryRecord<NoteFrontmatter>): asserts record
  * effective frontmatter also follow type definitions, and the modified time is a file fact.
  * The Editor reads no other file fact from notes. */
 function sameSource(shown: NoteSummary, record: QueryRecord<NoteFrontmatter>): boolean {
-  return shown.revision !== undefined && shown.revision === record.revision
+  return shown.id === record.id && shown.revision !== undefined && shown.revision === record.revision
     && shown.file.mtime === record.file.mtime
     && JSON.stringify(shown.types) === JSON.stringify(record.types)
     && JSON.stringify(shown.effectiveFrontmatter) === JSON.stringify(record.effectiveFrontmatter);

@@ -592,13 +592,13 @@ export class NativeEditorGateway implements CollectionGateway {
     }
   }
 
-  async openNote(path: string) {
+  async openNote(path: string, id?: string) {
     this.check();
     const server = connectServerUrl();
     const isPrivate = this.isPrivate();
     const legacy = isPrivate ? undefined : legacyNoteDraft(server, this.connection.id, path);
     const importDraft = legacy?.draft && !legacy.matches(await this.read(path)) ? legacy.draft : undefined;
-    const lease = await this.client.records.open({ path }, {
+    const lease = await this.client.records.open(id ?? { path }, {
       autosave: { idleMs: 650 }, requireLive: true, timeoutMs: NOTE_SESSION_TIMEOUT_MS,
       signal: this.scopeLifetime.signal,
       ...(isPrivate ? {} : { checkpoint: { scope: `mdbase-editor:${server}`, importDraft } })

@@ -561,12 +561,11 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
 
   const sessionChanged = (session: NoteSession, previous: RecordSessionSnapshot) => {
     const snapshot = session.snapshot;
-    const from = previous.record.path;
-    const path = snapshot.record.path;
-    if (noteSessions.current.get(from) !== session) return;
+    const from = (previous.checkpoint?.needsReview && previous.remote || previous.record).path;
+    const path = session.document.path;
+    if (noteSessions.current.byId(snapshot.record.id) !== session) return;
     const active = noteSessions.current.active === session;
     if (from !== path) {
-      noteSessions.current.rekey(from, session);
       setRecentPaths(current => rememberRecentPath(forgetRecentPath(current, from), path));
       changeWorkspace(current => renameInWorkspace(current, from, path));
       remapPin(from, path);
@@ -608,27 +607,30 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   const onSessionChange = useRef(sessionChanged);
   onSessionChange.current = sessionChanged;
   const opening = useRef(new Map<string, Promise<NoteSession>>());
-  const createSession = useCallback((path: string) => {
-    const existing = noteSessions.current.get(path);
+  const createSession = useCallback((path: string, id = notesByPath(indexController.getSnapshot().notes).get(path)?.id) => {
+    const existing = id ? noteSessions.current.byId(id) : noteSessions.current.get(path);
     if (existing) return Promise.resolve(existing);
-    const pending = opening.current.get(path);
+    const key = id ?? path;
+    const pending = opening.current.get(key);
     if (pending) return pending;
     const epoch = collectionEpoch.current;
-    const opened = gateway.openNote(path).then(lease => {
+    const opened = gateway.openNote(path, id).then(lease => {
       if (epoch !== collectionEpoch.current) { lease.release(); throw new StaleCollectionOperationError(); }
+      const shared = noteSessions.current.byId(lease.session.getSnapshot().record.id);
+      if (shared) { lease.release(); return shared; }
       const session = new NoteSession(lease, () => typeDescriptorsRef.current);
       let previous = session.snapshot;
-      noteSessions.current.set(session.document.path, session);
+      noteSessions.current.set(session);
       session.subscribe(() => {
         const before = previous;
         previous = session.snapshot;
         onSessionChange.current(session, before);
       });
       return session;
-    }).finally(() => { if (opening.current.get(path) === opened) opening.current.delete(path); });
-    opening.current.set(path, opened);
+    }).finally(() => { if (opening.current.get(key) === opened) opening.current.delete(key); });
+    opening.current.set(key, opened);
     return opened;
-  }, [gateway]);
+  }, [gateway, indexController]);
 
   const activateSession = useCallback((session: NoteSession) => {
     const previous = noteSessions.current.active;
@@ -682,7 +684,8 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     const navigation = navigationGeneration.current;
     const current = () => epoch === collectionEpoch.current
       && generation === documentGeneration.current && navigation === navigationGeneration.current;
-    const cached = noteSessions.current.get(path);
+    const id = notesByPath(indexController.getSnapshot().notes).get(path)?.id;
+    const cached = id ? noteSessions.current.byId(id) : noteSessions.current.get(path);
     if (cached?.deleted) return false;
     closeNewNote();
     setSelectedCollectionFile(undefined);

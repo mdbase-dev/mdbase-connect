@@ -333,6 +333,7 @@ export class NativeNoteObservation implements NoteObservation {
 
 function noteRecord(record: RecordView): Note {
   return {
+    id: record.id,
     path: record.path,
     revision: record.revision,
     types: [...record.types],

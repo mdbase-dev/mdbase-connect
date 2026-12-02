@@ -126,6 +126,7 @@ export interface DataContractViewIdentity {
 }
 
 export interface QueryRecord<Frontmatter extends JsonObject = JsonObject> {
+  id?: string;
   path: string;
   revision?: string;
   frontmatter?: Frontmatter;
@@ -138,6 +139,7 @@ export interface QueryRecord<Frontmatter extends JsonObject = JsonObject> {
 }
 
 export interface RecordDocument<Frontmatter extends JsonObject = JsonObject> {
+  id?: string;
   path: string;
   revision: string;
   types: string[];

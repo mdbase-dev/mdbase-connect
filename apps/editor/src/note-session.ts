@@ -44,7 +44,8 @@ export class NoteSession {
   }
 
   get snapshot() { return this.lease.session.getSnapshot(); }
-  get document() { return noteDocument(this.snapshot.record, this.snapshot.state === "saved_on_device"); }
+  get record() { return this.snapshot.remote ?? this.snapshot.record; }
+  get document() { return noteDocument(this.needsReview ? this.record : this.snapshot.record, this.snapshot.state === "saved_on_device"); }
   get remoteDocument() { return this.snapshot.remote && noteDocument(this.snapshot.remote); }
   get pendingRequestId() { return this.snapshot.state === "recovery" ? this.snapshot.recovery?.mutationId : undefined; }
   get dirty() { return this.snapshot.dirty; }
@@ -130,15 +131,17 @@ export class NoteSessionStore {
   active?: NoteSession;
 
   get(path: string): NoteSession | undefined {
-    return this.sessions.get(path);
+    for (const session of this.sessions.values()) if (session.document.path === path) return session;
   }
 
   has(path: string): boolean {
-    return this.sessions.has(path);
+    return !!this.get(path);
   }
 
-  set(path: string, session: NoteSession): void {
-    this.sessions.set(path, session);
+  byId(id: string) { return this.sessions.get(id); }
+
+  set(session: NoteSession): void {
+    this.sessions.set(session.snapshot.record.id, session);
   }
 
   activate(session: NoteSession): void {
@@ -149,16 +152,17 @@ export class NoteSessionStore {
     if (!session || this.active === session) this.active = undefined;
   }
 
-  rekey(from: string, session: NoteSession): void {
-    if (this.sessions.get(from) === session) this.sessions.delete(from);
-    this.sessions.set(session.document.path, session);
+  delete(path: string): boolean {
+    const session = this.get(path);
+    if (!session) return false;
+    this.remove(session);
+    return true;
   }
 
-  delete(path: string): boolean {
-    const session = this.sessions.get(path);
-    if (session && this.active === session) this.active = undefined;
-    session?.release();
-    return this.sessions.delete(path);
+  private remove(session: NoteSession) {
+    this.deactivate(session);
+    this.sessions.delete(session.snapshot.record.id);
+    session.release();
   }
 
   values(): IterableIterator<NoteSession> {
@@ -166,10 +170,10 @@ export class NoteSessionStore {
   }
 
   releaseHidden(shown: readonly string[]) {
-    for (const [path, session] of this.sessions) {
-      if (session === this.active || shown.includes(path) || session.activity || session.deleted || session.mutationController) continue;
+    for (const session of this.sessions.values()) {
+      if (session === this.active || shown.includes(session.document.path) || session.activity || session.deleted || session.mutationController) continue;
       if (session.dirty || session.needsReview || session.snapshot.recovery || session.snapshot.state === "saved_on_device") continue;
-      this.delete(path);
+      this.remove(session);
     }
   }
 

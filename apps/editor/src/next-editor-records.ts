@@ -292,7 +292,7 @@ export class NextEditorRecords {
 
 export function noteDocument(record: RecordView, pendingReceipt = false): NoteDocument {
   return { ...(pendingReceipt || record.state.state === "pending" ? { pendingSync: true as const } : {}),
-      path: record.path, revision: record.revision, types: [...record.types],
+      id: record.id, path: record.path, revision: record.revision, types: [...record.types],
       frontmatter: record.frontmatter, effectiveFrontmatter: record.effective ?? record.frontmatter,
       body: record.body, document: record.document,
       file: { path: record.path, ...(record.mtime === undefined ? {} : { mtime: new Date(record.mtime).toISOString() }) } };
