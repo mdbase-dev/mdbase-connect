@@ -43,3 +43,12 @@ it("purges every legacy path for just the private server and collection", () => 
   purgePrivateDrafts("s", "private");
   expect(Object.keys(localStorage).sort()).toEqual(keys.slice(2).sort());
 });
+
+it("imports unconfirmed writing even after seven days", async () => {
+  const { gateway, key } = await setup();
+  localStorage.setItem(key, JSON.stringify({ ...draft, awaitingSync: true, savedAt: Date.now() - 8 * 86400000 }));
+  const lease = await gateway.openNote("one.md");
+  expect(lease.session.getSnapshot()).toMatchObject({ body: "Recovered", checkpoint: { stored: true, needsReview: true } });
+  expect(localStorage.getItem(key)).toBeNull();
+  lease.release();
+});

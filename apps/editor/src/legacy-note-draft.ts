@@ -27,7 +27,7 @@ export function legacyNoteDraft(server: string, collection: string, path: string
   let old;
   try { old = JSON.parse(raw); } catch { /* Malformed or expired entries retire after a successful open. */ }
   if (old && typeof old.body === "string" && typeof old.baseBody === "string"
-      && object(old.patch) && object(old.baseFrontmatter) && Number.isFinite(old.savedAt) && Date.now() - old.savedAt <= retentionMs) {
+      && object(old.patch) && object(old.baseFrontmatter) && Number.isFinite(old.savedAt) && (old.awaitingSync === true || Date.now() - old.savedAt <= retentionMs)) {
     // V1 encoded absence as null. A new key with null was explicitly set.
     const fields = Object.fromEntries(Object.entries(old.patch as JsonObject)
       .map(([k, v]) => [k, v === null && Object.hasOwn(old.baseFrontmatter, k) ? undefined : v]));
