@@ -228,7 +228,7 @@ export class NoteSessionStore {
   }
 
   releaseIfUnused(session: NoteSession, shown: readonly string[]) {
-    if (shown.includes(session.path) || session.windowWriting || session.activity || session.deleted ||
+    if (shown.includes(session.path) || session.needsReview || session.windowWriting || session.activity || session.deleted ||
         session.mutationController || session.saveDue) return false;
     this.delete(session);
     return true;

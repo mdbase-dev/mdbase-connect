@@ -12,3 +12,4 @@
 - Undo restores a deleted note with its draft available for review. Renames, folder moves and Undo check the original note and path and can proceed after an edit to the text, and selecting a new note at a reused path opens that note.
 - Note commands check record identity when a path is reused. Switching large notes releases the previous note before opening the next.
 - If another writer takes the proposed filename, New note tries the next available name. A lost create reply stops the attempt. Choosing Retry keeps the original filename.
+- After you leave a recovered note, its unanswered review continues to protect it from moves and deletion.

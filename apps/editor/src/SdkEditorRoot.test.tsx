@@ -1639,3 +1639,59 @@ it("keeps newer Source text when Advanced is acknowledged first", async () => {
   expect(f.replica.allRecords[0].frontmatter.get("topic")).toBe("Field edit");
   expect(src.value).toContain(" more");
 });
+
+async function dropNote(path: string, folder: RegExp) {
+  const type = "application/x-mdbase-note-paths";
+  const data = new Map<string, string>();
+  const dataTransfer = {
+    types: [type],
+    setData: (key: string, value: string) => data.set(key, value),
+    getData: (key: string) => data.get(key) ?? ""
+  };
+  fireEvent.dragStart(await screen.findByRole("option", { name: /other/i }), { dataTransfer });
+  expect(JSON.parse(dataTransfer.getData(type))).toEqual([path]);
+  fireEvent.drop(screen.getByRole("button", { name: folder }), { dataTransfer });
+}
+
+it.each(["Move to", "Delete", "folder move", "drag", "Undo"])("an unanswered review protects a hidden record from %s", async action => {
+  const f = await opened();
+  const original = action === "Undo" ? "other.md" : "dest/other.md";
+  const note = f.replica.seed({ path: original, body: "Other" });
+  if (action === "Undo") {
+    act(() => f.replica.seed({ path: "dest/anchor.md", body: "Anchor" }));
+    await dropNote(original, /^Show notes in dest,/i);
+    await screen.findByRole("button", { name: "Undo" });
+  }
+  const peer = await anotherEditor(f);
+  const lease = await peer.openNote("dest/other.md", note.id);
+  lease.session.setBody("Only in checkpoint");
+  await lease.session.keepDraft();
+  lease.release();
+  peer.dispose();
+
+  fireEvent.click(await screen.findByRole("option", { name: /other/i }));
+  await screen.findByRole("status", { name: "Unsaved draft found" });
+  fireEvent.click(screen.getByRole("option", { name: /one/i }));
+  await screen.findByDisplayValue("Original");
+  if (action === "folder move") {
+    fireEvent.keyDown(screen.getByRole("button", { name: /^Show notes in dest,/i }), { key: "F2" });
+    const dialog = await screen.findByRole("dialog");
+    change(within(dialog).getByRole("textbox", { name: "Folder name" }), "moved");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Review changes" }));
+  } else if (action === "drag") {
+    await dropNote("dest/other.md", /^All notes,/i);
+  } else if (action === "Undo") {
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+  } else {
+    fireEvent.contextMenu(screen.getByRole("option", { name: /other/i }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: new RegExp(action) }));
+    if (action === "Move to") {
+      const dialog = await screen.findByRole("dialog", { name: "Move note" });
+      fireEvent.click(within(dialog).getByRole("combobox", { name: "Destination folder" }));
+      fireEvent.click(await screen.findByRole("option", { name: /collection root/i }));
+      fireEvent.click(within(dialog).getByRole("button", { name: "Move" }));
+    }
+  }
+  await screen.findByText(/Recover .*edits (in this note )?before (changing it|moving this note)/);
+  expect(f.replica.allRecords.find(r => r.id === note.id)).toMatchObject({ path: "dest/other.md", body: "Other" });
+});
