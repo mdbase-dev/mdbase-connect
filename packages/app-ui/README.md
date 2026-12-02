@@ -490,7 +490,7 @@ import { roomBinding, showRoomPeers, showRoomText } from "@mdbase-dev/ui/room";
 const room = new Compartment();
 const view = new EditorView({ doc: text.toString(), extensions: [history(), room.of(roomBinding(text))] });
 
-// The room took another document, or the editor moves to another note:
+// The room took another document:
 view.dispatch({ ...showRoomText(view.state, next), effects: room.reconfigure(roomBinding(next)) });
 ```
 
@@ -498,8 +498,15 @@ view.dispatch({ ...showRoomText(view.state, next), effects: room.reconfigure(roo
   brings is shown as it arrives. Those changes are not in the editor's undo
   history, so `history()` undoes only what was typed here.
 - The editor must show the text when it is bound: create its document from the
-  text or dispatch `showRoomText` with the reconfiguration. Make the editor
-  read-only yourself while the room is not `live` or the person may not write.
+  text or dispatch `showRoomText` with the reconfiguration. `showRoomText`
+  replaces only what differs and leaves the undo history in place, which suits
+  a note whose room took another document. An editor that moves to another
+  note must empty its history too, or undo reaches into the note it left.
+  Make the editor read-only yourself while the room is not `live` or the
+  person may not write.
+- Changes from the text pass the editor's change filters by, since the text
+  already holds them. Dispatch nothing to the editor from inside a Yjs
+  transaction of your own on the room's document.
 - The text and the document need not be the whole of each other. `editorFrom`
   says where the room's text begins in the document, for a buffer that starts
   with the frontmatter. `textFrom` says where the editor's part begins in the

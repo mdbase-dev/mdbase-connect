@@ -11,7 +11,7 @@
  * Changes that come from the text are not in the editor's undo history, so the
  * editor's own `history()` undoes only what was typed here.
  */
-import { Annotation, StateEffect, Transaction, type ChangeSpec, type EditorState, type Extension, type Text, type TransactionSpec } from "@codemirror/state";
+import { Annotation, StateEffect, Text, Transaction, type ChangeSpec, type EditorState, type Extension, type TransactionSpec } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from "@codemirror/view";
 import * as Y from "yjs";
 
@@ -74,12 +74,15 @@ export function roomBinding(text: Y.Text, options: RoomBindingOptions = {}): Ext
 }
 
 /** The change that makes the editor show `text`, for binding an editor that
- * shows something else: another note, or the document the room has left. */
+ * shows something else: the document the room has left, or another note. It
+ * is one replacement of what differs, so the undo history still applies to a
+ * note whose room took another document. For another note, empty the history
+ * as well. */
 export function showRoomText(state: EditorState, text: Y.Text, range: RoomRange = {}): TransactionSpec {
   const content = text.toString();
   const from = range.editorFrom?.(state.doc) ?? 0;
   const edit = replacement(state.doc.sliceString(from), plain(content.slice(range.textFrom?.(content) ?? 0)));
-  return { changes: edit ? { from: from + edit.from, to: from + edit.to, insert: edit.insert } : [], annotations: notTyped };
+  return { changes: edit ? { from: from + edit.from, to: from + edit.to, insert: lines(edit.insert) } : [], annotations: notTyped, filter: false };
 }
 
 interface Edit {
@@ -122,30 +125,36 @@ class Binding {
     if (transaction.origin === this) return;
     const changes: ChangeSpec[] = [];
     let exact = !this.returns;
+    let first: number | null = null;
     let at = 0;
     for (const op of event.delta) {
       if (op.retain !== undefined) {
         at += op.retain;
         continue;
       }
-      if (at < this.textFrom || (typeof op.insert === "string" && op.insert.includes("\r"))) exact = false;
+      first ??= at;
+      if (first < this.textFrom || (typeof op.insert === "string" && op.insert.includes("\r"))) exact = false;
       if (!exact) break;
       const from = this.editorFrom + at - this.textFrom;
       if (op.delete !== undefined) {
         changes.push({ from, to: from + op.delete });
         at += op.delete;
-      } else changes.push({ from, insert: op.insert as string });
+      } else changes.push({ from, insert: lines(op.insert as string) });
     }
+    if (first === null) return;
     if (!exact) {
       // Before the editor's part, or in a text with carriage returns: read the part again.
       const content = this.text.toString();
-      if (at < this.textFrom) this.textFrom = this.options.textFrom?.(content) ?? 0;
+      if (first < this.textFrom) this.textFrom = this.options.textFrom?.(content) ?? 0;
       this.returns = content.includes("\r");
       const edit = replacement(this.view.state.doc.sliceString(this.editorFrom), plain(content.slice(this.textFrom)));
       changes.length = 0;
-      if (edit) changes.push({ from: this.editorFrom + edit.from, to: this.editorFrom + edit.to, insert: edit.insert });
+      if (edit) changes.push({ from: this.editorFrom + edit.from, to: this.editorFrom + edit.to, insert: lines(edit.insert) });
     }
-    if (changes.length) this.view.dispatch({ changes, annotations: notTyped });
+    // Also when nothing shows: the same characters can be other ones, and the
+    // cursors are held by the characters. The text has changed already, so no
+    // filter of the editor's gets a say.
+    this.view.dispatch({ changes, annotations: notTyped, filter: false });
   };
 
   update(update: ViewUpdate): void {
@@ -160,8 +169,9 @@ class Binding {
         peers = true;
       }
     }
-    if (peers || update.docChanged) this.decorations = this.draw(update.state);
-    if (this.options.onSelection && (update.selectionSet || update.docChanged)) this.publish(update.state);
+    const moved = update.docChanged || update.transactions.some((transaction) => transaction.annotation(fromRoom));
+    if (peers || moved) this.decorations = this.draw(update.state);
+    if (this.options.onSelection && (update.selectionSet || moved)) this.publish(update.state);
   }
 
   /** The editor changed: make the same change to the text. */
@@ -170,7 +180,8 @@ class Binding {
     transaction.changes.iterChangedRanges((from) => {
       if (from < this.editorFrom) within = false;
     });
-    const before = this.returns || !within ? this.text.toString().slice(this.textFrom) : null;
+    const content = this.returns || !within ? this.text.toString() : null;
+    const before = content === null ? null : content.slice(this.textFrom);
     const edits: Edit[] = [];
     if (within) {
       transaction.changes.iterChanges((from, to, _from, _to, inserted) => {
@@ -192,8 +203,15 @@ class Binding {
         const edit = edits[i]!;
         const from = this.textFrom + inText(breaks, edit.from);
         const to = this.textFrom + inText(breaks, edit.to);
+        const insert = lineBreak === "\n" ? edit.insert : edit.insert.replaceAll("\n", lineBreak);
         if (to > from) this.text.delete(from, to - from);
-        if (edit.insert) this.text.insert(from, lineBreak === "\n" ? edit.insert : edit.insert.replaceAll("\n", lineBreak));
+        if (insert) this.text.insert(from, insert);
+        // A carriage return that was a line break of its own must not become
+        // half of one with the line feed now after it.
+        if (content?.charCodeAt(from - 1) === 13 && (insert ? insert.charCodeAt(0) : content.charCodeAt(to)) === 10) {
+          this.text.delete(from - 1, 1);
+          this.text.insert(from - 1, "\n");
+        }
       }
     }, this);
   }
@@ -267,6 +285,8 @@ function absolute(text: Y.Text, position: unknown): number | null {
 
 /** The text as the editor holds it: every line break one line feed. */
 const plain = (text: string): string => (text.includes("\r") ? text.replace(/\r\n?/g, "\n") : text);
+/** Such a text for the editor, whatever line separator it is configured to read. */
+const lines = (text: string): Text => Text.of(text.split("\n"));
 
 /** Where each two-character line break of `text` is in the editor. */
 function lineBreaks(text: string): number[] {

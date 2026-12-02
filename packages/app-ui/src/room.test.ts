@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { history, redo, undo } from "@codemirror/commands";
-import { Compartment, EditorState, type Text } from "@codemirror/state";
+import { Compartment, EditorState, type Extension, type Text } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
@@ -21,11 +21,11 @@ function room(content: string): [Y.Text, Y.Text] {
   return [a.getText("body"), b.getText("body")];
 }
 
-function editor(text: Y.Text, options: RoomBindingOptions = {}, before = ""): EditorView {
+function editor(text: Y.Text, options: RoomBindingOptions = {}, before = "", extra: Extension = []): EditorView {
   const content = text.toString();
   return new EditorView({
     doc: before + content.slice(options.textFrom?.(content) ?? 0),
-    extensions: [history(), roomBinding(text, options)],
+    extensions: [history(), roomBinding(text, options), extra],
     parent: document.body,
   });
 }
@@ -87,6 +87,40 @@ describe("an editor bound to a room's text", () => {
     expect(undo(a)).toBe(false);
     expect(redo(a)).toBe(true);
     expect(theirs.toString()).toBe("theirs\none mine\n");
+  });
+
+  it("shows what others type where the editor's own filter lets nothing be typed", () => {
+    const [mine, theirs] = room("abc");
+    const view = editor(mine, {}, "", EditorState.changeFilter.of(() => [0, 2]));
+    theirs.insert(1, "X");
+    expect(shown(view)).toBe("aXbc");
+  });
+
+  it("carries several changes of one transaction, each way and across both starts", () => {
+    const [mine, theirs] = room("H|ab\ncd");
+    const view = editor(mine, { textFrom: (text) => text.indexOf("|") + 1, editorFrom: (doc) => doc.toString().indexOf(":") + 1 }, "E:");
+    const same = () => expect(shown(view).split(":")[1]).toBe(theirs.toString().split("|")[1]!.replace(/\r\n?/g, "\n"));
+    view.dispatch({ changes: [{ from: 2, insert: "0" }, { from: 4, to: 5, insert: "1" }] });
+    expect(theirs.toString()).toBe("H|0ab1cd");
+    theirs.doc!.transact(() => {
+      theirs.delete(2, 1);
+      theirs.insert(2, "x");
+      theirs.insert(theirs.length, "!");
+    });
+    expect(shown(view)).toBe("E:xab1cd!");
+    view.dispatch({ changes: { from: 0, to: 3, insert: "Editor:z" } });
+    same();
+    theirs.doc!.transact(() => {
+      theirs.delete(0, 3);
+      theirs.insert(0, "Title|Z");
+    });
+    same();
+    theirs.insert(theirs.length, "\r\n");
+    same();
+    theirs.insert(theirs.length - 1, "X");
+    same();
+    view.dispatch({ changes: [{ from: 7, insert: "a" }, { from: view.state.doc.length, insert: "b" }] });
+    same();
   });
 
   it("refuses an editor that shows something else", () => {
@@ -192,6 +226,36 @@ describe("a text with carriage returns", () => {
     expect(theirs.toString()).toBe("one\r\n2\r\ntwo\r\nand three\r\nend");
   });
 
+  it("keeps a lone carriage return a line break when the next line is joined to a line feed", () => {
+    const [mine, theirs] = room("a\rb\nc");
+    const view = editor(mine);
+    remove(view, 2, 3);
+    expect(shown(view)).toBe("a\n\nc");
+    expect(theirs.toString()).toBe("a\n\nc");
+  });
+
+  it("keeps where the editor's part begins through a change that comes to nothing", () => {
+    const [mine, theirs] = room("# H\nA\rB");
+    const view = editor(mine, { textFrom: (text) => /^# .*\n\n?/.exec(text)![0].length });
+    type(view, 0, "\n");
+    theirs.doc!.transact(() => {
+      theirs.insert(theirs.length, "x");
+      theirs.delete(theirs.length - 1, 1);
+    });
+    type(view, shown(view).length, "!");
+    expect(shown(view)).toBe("\nA\nB!");
+    expect(theirs.toString()).toBe("# H\n\nA\rB!");
+  });
+
+  it("is shown line by line in an editor that reads only its own line separator", () => {
+    const [mine, theirs] = room("a\r\nb");
+    const view = editor(mine, {}, "", EditorState.lineSeparator.of("\r\n"));
+    theirs.insert(theirs.length, "\r\nc");
+    expect(view.state.doc.lines).toBe(3);
+    const [next] = room("x\r\ny\r\nz\r\n");
+    expect(view.state.update(showRoomText(view.state, next)).state.doc.lines).toBe(4);
+  });
+
   it("types line feeds where the text has both", () => {
     const [mine, theirs] = room("one\r\ntwo\n");
     const view = editor(mine);
@@ -222,6 +286,25 @@ describe("the others' cursors", () => {
     expect(beforeCaret(a)).toBe("zero\none\ntwo");
     a.dispatch({ effects: showRoomPeers.of([]) });
     expect(carets(a)).toEqual([]);
+  });
+
+  it("follow text that was replaced by the same text", () => {
+    const [mine, theirs] = room("ab\r\n");
+    let published: RoomSelection | null = null;
+    const view = editor(mine, { onSelection: (selection) => (published = selection) });
+    view.dispatch({ selection: { anchor: 1 } });
+    const before = published!;
+    view.dispatch({ effects: showRoomPeers.of([{ key: "b", name: "Bea", color: "#06c", selection: before }]) });
+    theirs.doc!.transact(() => {
+      theirs.delete(0, 2);
+      theirs.insert(0, "ab");
+    });
+    // The peer's caret was between characters that are gone: it is where they were.
+    expect(beforeCaret(view)).toBe("");
+    // This editor's cursor did not move, so it is published again, between the new ones.
+    expect(published).not.toEqual(before);
+    view.dispatch({ effects: showRoomPeers.of([{ key: "b", name: "Bea", color: "#06c", selection: published }]) });
+    expect(beforeCaret(view)).toBe("a");
   });
 
   it("are placed through the ranges and line breaks of both editors", () => {
