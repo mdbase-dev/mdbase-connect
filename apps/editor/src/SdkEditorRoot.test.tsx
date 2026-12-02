@@ -647,9 +647,9 @@ async function opened() {
   const f = await readyFixture({}, r => r.seed({ path: "one.md", body: "Original", frontmatter: { topic: "Old" } }));
   const gateway = new NativeEditorGateway(f.mdbase, f.connection);
   onTestFinished(() => gateway.dispose());
-  const view = render(<App gateway={gateway} />);
+  render(<App gateway={gateway} />);
   const body = await screen.findByDisplayValue("Original");
-  return { ...f, gateway, view, body, id: f.replica.allRecords[0].id };
+  return { ...f, gateway, body, id: f.replica.allRecords[0].id };
 }
 
 it("offers the original ID's stored draft after Delete and Undo", async () => {
@@ -764,8 +764,8 @@ it("keeps the only copy of an over-budget paste when signing out", async () => {
   await screen.findByText("This note is too large or too many notes are open.");
   expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(false);
   fireEvent.click(view.container.querySelector<HTMLButtonElement>(".collection-rail .mdbase-collections-trigger")!);
-  fireEvent.click(await screen.findByRole("button", { name: "Sign out" }));
-  await act(async () => {});
+  const signOut = await screen.findByRole("button", { name: "Sign out" });
+  await act(async () => { fireEvent.click(signOut); });
   expect(f.calls("signOut")).toHaveLength(0);
   expect((body as HTMLTextAreaElement).value === pasted).toBe(true);
 });
@@ -789,8 +789,8 @@ it("never undoes a rename on a replacement record at the destination path", asyn
 
 it("copies the visible refused paste if the peer deletes the note", async () => {
   const { replica, id, body } = await opened();
-  const copy = vi.fn(async (_text: string) => {});
-  vi.spyOn(navigator, "clipboard", "get").mockReturnValue({ writeText: copy } as unknown as Clipboard);
+  userEvent.setup();
+  const copy = vi.spyOn(navigator.clipboard, "writeText");
   const pasted = "z".repeat(4 * 1024 * 1024 + 1024);
   fireEvent.change(body, { target: { value: pasted } });
   await screen.findByText("This note is too large or too many notes are open.");
