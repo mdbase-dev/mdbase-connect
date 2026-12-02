@@ -50,7 +50,9 @@ A definite refusal that proves the write was not applied clears the capture and
 its retained recovery identity, while keeping the unsaved body and frontmatter
 patch dirty. A revision conflict enters `conflict` with current native `remote`
 readback for explicit `resolve`, when the change underneath touches what the
-draft changes (below); `not_found` enters `deleted`; validation and
+draft changes (below); `not_found` enters `deleted`, and leaves it when the
+record is restored under its ID: the draft is a draft of it again, or a
+conflict when it came back changed; validation and
 permission refusals enter `error`. Correct the draft or restore access, then
 deliberately flush again. Release/reopen on the same client retains the draft
 without restoring a nonexistent mutation. A transport failure, timeout,

@@ -851,6 +851,12 @@ export class RecordSessionImpl {
                     }
                     this.reconcilePending(current, receipts);
                     this.charge(this.body, this.patch, this.base, current);
+                    // Read again: a record that was deleted is back under its
+                    // ID. Its draft is a draft again, of the record as it is.
+                    if (this.state === "deleted") {
+                        this.state = "unsaved";
+                        this.why = null;
+                    }
                     if (!this.drafted && !this.handed?.flight) {
                         this.base = copy(current);
                         this.body = current.body!;
