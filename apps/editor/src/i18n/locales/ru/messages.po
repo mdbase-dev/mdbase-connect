@@ -6741,7 +6741,7 @@ msgstr "Загрузить файлы (с запросом доступа)…"
 msgid "Upload files…"
 msgstr "Загрузить файлы…"
 
-#. placeholder {0}: files[0]!.name
+#. placeholder {0}: uploadedFiles[0]!.path
 #: src/AttachmentUpload.tsx
 msgid "Uploaded “{0}”."
 msgstr "Файл «{0}» загружен."
