@@ -811,8 +811,10 @@ const Collections = memo(function Collections({ error, data, rows, busy, perform
     if (!cloud || !canCreate || busy.has("create-collection") || !validateName()) return;
     let original: CollectionCreationIntent;
     try {
-      original = readCollectionCreation(data.user.id) ?? {accountId:data.user.id, requestId:crypto.randomUUID(), displayName:name.trim(), timezone:browserCollectionTimezone()};
-      keepCollectionCreation(original);
+      // Another tab can finish the request and clear or replace the saved intent.
+      // Replaying the open dialog's request also confirms an already-published collection.
+      original = intent ?? readCollectionCreation(data.user.id) ?? {accountId:data.user.id, requestId:crypto.randomUUID(), displayName:name.trim(), timezone:browserCollectionTimezone()};
+      if (!intent) keepCollectionCreation(original);
       setIntent(original); setName(original.displayName); setCreationError(null);
     } catch {
       setCreationError(t(i18n)({ message: "This browser could not keep your creation request. No request was sent." })); return;
@@ -831,7 +833,7 @@ const Collections = memo(function Collections({ error, data, rows, busy, perform
         } else {
           // The generic unknown-outcome guidance tells users to refresh before
           // retrying. Here the saved request makes retry safe even after a timeout.
-          setCreationError(error instanceof ManagementApiError && error.code === "outcome_unknown" ? null : errorMessage(error));
+          setCreationError(error instanceof ManagementApiError && (error.code === "outcome_unknown" || error.status === 503) ? null : errorMessage(error));
         }
         throw error;
       }
@@ -864,7 +866,7 @@ const Collections = memo(function Collections({ error, data, rows, busy, perform
         <p className="connect-field-error" role={creationError ? "alert" : undefined} id="collection-create-error">{creationError}</p>
         {!canCreate && <p><Trans>Creating collections is unavailable on this server.</Trans></p>}
         {busy.has("create-collection") ? <p role="status"><Trans>Creating your collection. This can take a moment.</Trans></p>
-          : intent && !creationConfirmed && <p role="status"><Trans>We couldn't confirm whether the collection was created. Retrying won't create a second copy.</Trans></p>}
+          : intent && !creationConfirmed && <p role="status"><Trans>Your collection may already exist. Retry to finish setting up the same collection.</Trans></p>}
         <footer className="mdbase-dialog-actions"><button className="mdbase-button is-tertiary" type="button" disabled={busy.has("create-collection")} onClick={() => setCreating(false)}><Trans>Cancel</Trans></button><button className="mdbase-button is-primary" data-autofocus={intent !== null || undefined} disabled={!canCreate || busy.has("create-collection")}>{busy.has("create-collection") ? t(i18n)({ message: "Creating…", context: "Connect interface" }) : intent ? t(i18n)({ message: "Retry creation", context: "Connect interface" }) : t(i18n)({ message: "Create", context: "Connect interface" })}</button></footer>
       </form>}
       {location === "native" && <div className="connect-edit-form"><p><Trans>Choose or create a folder in the desktop app. Collection files stay on this computer.</Trans></p><DesktopLink href="mdbase-connect://open"><Trans>Open desktop app</Trans></DesktopLink></div>}
