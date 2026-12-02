@@ -27,7 +27,7 @@ local runtime tests do not compile Rust. Always pull a fresh conformance binary.
 
 The test harness creates an isolated local-only Wrangler config with no custom
 build, local R2/DO/Analytics bindings and unique state under `.wrangler/`. It runs
-20 conformance cases plus cross-actor WebSocket routing and HTTPS nonce replay
+the common log conformance suite plus cross-actor WebSocket routing and HTTPS nonce replay
 across a runtime restart. Ports default to 18787/19229; override with
 `LOGSVC_TEST_PORT` / `LOGSVC_TEST_INSPECTOR_PORT`. Diagnostics remain on failure.
 It never contacts a deployed Worker or uses Cloudflare credentials. Its test-only

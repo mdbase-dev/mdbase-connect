@@ -34,14 +34,15 @@ mod registry_backup;
 mod restore_aux;
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::rc::Rc;
 
 use js_sys::{Function, Reflect, Uint8Array};
 use mdbn_log_service::auth::{
-    NonceCache, Principal, VerifiedToken, collection_from_params, http_nonce, http_nonce_fresh,
-    verify_http_verified_token, verify_issuer_token_with_budget,
+    NonceCache, Principal, VerifiedToken, collection_from_params, http_nonce,
+    http_nonce_expires_at, parse_fresh_http_nonce, verify_http_verified_token,
+    verify_issuer_token_with_budget,
 };
 use mdbn_log_service::backend::{Archive, Backend, Mode, ObjectStore, Txn, Write};
 use mdbn_log_service::backend::{Verified, VerifiedCopy};
@@ -361,12 +362,11 @@ impl DoBackend {
                 vec![blob(&cutoff), int(now)],
             )
             .map_err(ls_err)?;
-        let issued = u64::from_be_bytes(nonce[..8].try_into().unwrap()) as i64;
         let cursor = self
             .sql
             .exec_raw(
                 "INSERT OR IGNORE INTO used_http_nonces (nonce, expires_at) VALUES (?, ?)",
-                vec![blob(nonce), int(issued + ttl)],
+                vec![blob(nonce), int(http_nonce_expires_at(nonce))],
             )
             .map_err(ls_err)?;
         // The insert has no result rows to drain. A primary-key conflict writes zero rows.
@@ -1212,7 +1212,7 @@ struct Attachment {
     #[serde(default)]
     exp: Option<i64>,
     /// Opened with a browser `n` nonce: pushes and ephemeral streams only
-    /// ([`PUSH_ONLY_METHODS`]). Browser log requests go over signed HTTPS.
+    /// (see [`Session::push_only`]). Browser log requests go over signed HTTPS.
     #[serde(default)]
     push_only: bool,
     /// The streams this socket has joined, as concatenated hex IDs
@@ -1221,17 +1221,6 @@ struct Attachment {
     #[serde(default)]
     streams: String,
 }
-
-/// What a browser socket may call. Stream membership belongs to a connection,
-/// so the stream methods cannot go over HTTPS like the rest.
-const PUSH_ONLY_METHODS: [&str; 6] = [
-    "hello",
-    "subscribe",
-    "unsubscribe",
-    "stream_join",
-    "stream_leave",
-    "stream_send",
-];
 
 fn streams_to(streams: &[B16]) -> String {
     streams.iter().map(|s| s.to_hex()).collect()
@@ -1291,7 +1280,6 @@ struct Host {
     sessions: RefCell<BTreeMap<u64, (Session, Option<u64>)>>,
     /// Hello token expiry per socket (from attachments across hibernation).
     expiry: RefCell<BTreeMap<u64, i64>>,
-    push_only: RefCell<BTreeSet<u64>>,
     /// Bytes pushed per socket in its current window (backpressure).
     budget: RefCell<push_budget::PushBudget>,
     state: State,
@@ -1323,9 +1311,7 @@ impl Host {
                 if let Some(exp) = a.exp {
                     self.expiry.borrow_mut().insert(a.id, exp);
                 }
-                if a.push_only {
-                    self.push_only.borrow_mut().insert(a.id);
-                }
+                s.push_only = a.push_only;
                 let dev = match p {
                     Some(Principal::Device { id, .. }) => Some(id),
                     _ => None,
@@ -1372,7 +1358,6 @@ impl Host {
             self.deliver(pushes);
         }
         self.expiry.borrow_mut().remove(&id);
-        self.push_only.borrow_mut().remove(&id);
         self.budget.borrow_mut().forget(id);
         let ws = self.sockets.borrow_mut().remove(&id);
         if let Some(ws) = ws {
@@ -1694,7 +1679,6 @@ impl LogActor {
                 self.host.deliver(pushes);
             }
             self.host.expiry.borrow_mut().remove(&att.id);
-            self.host.push_only.borrow_mut().remove(&att.id);
             self.host.sockets.borrow_mut().remove(&att.id);
         }
     }
@@ -1713,7 +1697,7 @@ impl LogActor {
             nonce: hex(&s.nonce),
             sub,
             exp: self.host.expiry.borrow().get(&s.id).copied(),
-            push_only: self.host.push_only.borrow().contains(&s.id),
+            push_only: s.push_only,
             streams,
         });
     }
@@ -1770,7 +1754,6 @@ impl LogActor {
                 sockets: RefCell::new(BTreeMap::new()),
                 sessions: RefCell::new(BTreeMap::new()),
                 expiry: RefCell::new(BTreeMap::new()),
-                push_only: RefCell::new(BTreeSet::new()),
                 budget: RefCell::new(push_budget::PushBudget::default()),
                 state,
             },
@@ -1869,15 +1852,12 @@ impl LogActor {
             let push_only = n.is_some();
             let nonce: [u8; 32] = match n {
                 Some(n) => {
-                    let Some(n) = unhex(&n).and_then(|v| <[u8; 32]>::try_from(v).ok()) else {
+                    let now = now_ms();
+                    let Some(n) = parse_fresh_http_nonce(&self.svc.config.url_secret, &n, now)
+                        .filter(|n| self.svc.backend.consume_http_nonce(n, now).is_ok())
+                    else {
                         return Response::error("unauthenticated", 401);
                     };
-                    let now = now_ms();
-                    if !http_nonce_fresh(&self.svc.config.url_secret, &n, now)
-                        || self.svc.backend.consume_http_nonce(&n, now).is_err()
-                    {
-                        return Response::error("unauthenticated", 401);
-                    }
                     n
                 }
                 None => random_bytes(),
@@ -1886,10 +1866,8 @@ impl LogActor {
             // ≤ 2^53: attachments round-trip through JS numbers.
             let id = u64::from_le_bytes(random_bytes()) & ((1 << 52) - 1);
             self.host.state.accept_web_socket(&pair.server);
-            let s = Session::new(id, nonce);
-            if push_only {
-                self.host.push_only.borrow_mut().insert(id);
-            }
+            let mut s = Session::new(id, nonce);
+            s.push_only = push_only;
             self.save_attachment(&pair.server, &s, None);
             self.host.sockets.borrow_mut().insert(id, pair.server);
             self.host.sessions.borrow_mut().insert(id, (s, None));
@@ -2152,6 +2130,7 @@ impl LogActor {
                         .unwrap_or([0; 32]),
                 );
                 s.principal = principal_from(&att.principal);
+                s.push_only = att.push_only;
                 (s, att.sub)
             });
         let now = now_ms();
@@ -2184,24 +2163,7 @@ impl LogActor {
         } else {
             None
         };
-        let push_only = att.push_only || self.host.push_only.borrow().contains(&att.id);
         let resp = match &decoded {
-            Ok(LsFrame::Request(r))
-                if push_only && !PUSH_ONLY_METHODS.contains(&r.method.as_str()) =>
-            {
-                Some(
-                    LsFrame::Response(LsResponse {
-                        id: r.id,
-                        result: None,
-                        error: Some(
-                            ServiceError::reason(mdbn_log_service::Code::Forbidden, "push_only")
-                                .to_wire(),
-                        ),
-                    })
-                    .to_bytes()
-                    .unwrap_or_default(),
-                )
-            }
             Ok(LsFrame::Request(r)) => {
                 session::handle_request(
                     &self.svc,

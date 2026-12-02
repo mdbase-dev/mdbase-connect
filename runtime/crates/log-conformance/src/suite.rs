@@ -2335,6 +2335,13 @@ type CaseFn = for<'a> fn(
 >;
 
 macro_rules! case {
+    ($f:ident, browser) => {
+        (
+            stringify!($f),
+            false,
+            (|t| Box::pin(crate::push::$f(t, "https://app.test"))) as CaseFn,
+        )
+    };
     ($f:ident, $hooks:expr) => {
         (stringify!($f), $hooks, (|t| Box::pin($f(t))) as CaseFn)
     };
@@ -2351,6 +2358,10 @@ pub fn cases() -> Vec<(&'static str, bool, CaseFn)> {
         case!(lost_tail_detected, true),
         case!(revocation_races_append, false),
         case!(subscribe_push, false),
+        case!(push_browser_session, browser),
+        case!(push_browser_streams, browser),
+        case!(push_credential_revocation, browser),
+        case!(push_expired_session, browser),
         case!(read_paging_and_kinds, false),
         case!(read_byte_budget, false),
         case!(auth_and_kinds, false),

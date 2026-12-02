@@ -1,10 +1,11 @@
-//! Browser push transport (Durable Object host): the single-use `n` nonce, any
+//! Browser push transport: the single-use `n` nonce, any
 //! `Origin` without authority, platform ping/pong, and the server closing a socket whose
 //! access ended. Adversarial: revoked sockets are closed by the server, writes
 //! from a revoked device are refused, and a stale reconnect fails closed.
 //!
-//! Run by `logsvc-bench --url … push --origin <browser origin>`; the Postgres
-//! gateway keeps the closed-push-only behaviour and is not a target here.
+//! All gateways exercise browser sessions, streams, credential revocation and
+//! expiry. The Durable Object suite also checks hibernation and the server's
+//! 4403 socket close on collection revocation (native sends a closed push).
 
 use std::time::Duration;
 
@@ -72,7 +73,7 @@ async fn next_kind(c: &Client, kinds: &[&str], wait: Duration) -> Option<LsPush>
 
 /// `n` nonce: hello right after open, live pushes, ping answered, and the same
 /// nonce refused a second time; a foreign `Origin` opens but gets nothing pre-hello.
-async fn push_browser_session(t: &Target, origin: &str) -> Result<(), String> {
+pub(crate) async fn push_browser_session(t: &Target, origin: &str) -> Result<(), String> {
     let fx = Fx::new(t).await?;
     let opts = browser(t, origin);
     let b = Client::connect_with(&t.ws, &fx.c, Cred::Device(&fx.b), &fx.cp, &opts)
@@ -105,24 +106,22 @@ async fn push_browser_session(t: &Target, origin: &str) -> Result<(), String> {
         started.elapsed().as_millis(),
         p.kind
     );
-    // The nonce was consumed by the first upgrade.
-    let replay = ConnectOpts {
-        nonce: Some(mdbn_wire::render::hex(&b.hello_nonce)),
-        origin: Some(origin.to_string()),
-        ..ConnectOpts::default()
-    };
-    ensure!(
-        Client::open(&t.ws, &fx.c, &replay).await.is_err(),
-        "a used nonce opened a second socket"
-    );
-    let forged = ConnectOpts {
-        nonce: Some("11".repeat(32)),
-        ..ConnectOpts::default()
-    };
-    ensure!(
-        Client::open(&t.ws, &fx.c, &forged).await.is_err(),
-        "a forged nonce opened a socket"
-    );
+    for (why, nonce) in [
+        ("consumed", mdbn_wire::render::hex(&b.hello_nonce)),
+        ("unissued", "11".repeat(32)),
+        ("malformed", "zz".repeat(32)),
+        ("empty", String::new()),
+    ] {
+        let opts = ConnectOpts {
+            nonce: Some(nonce),
+            origin: Some(origin.to_string()),
+            ..ConnectOpts::default()
+        };
+        ensure!(
+            matches!(Client::open(&t.ws, &fx.c, &opts).await, Err(e) if e.code == Code::Unauthenticated),
+            "expected HTTP 401 at upgrade for a {why} nonce"
+        );
+    }
     // `Origin` is not authority: any origin may open a socket with a fresh
     // nonce, and nothing is served before a signed `hello`.
     let evil = browser(t, "https://evil.test");
@@ -151,7 +150,7 @@ async fn push_browser_session(t: &Target, origin: &str) -> Result<(), String> {
 /// belongs to a connection, so the stream methods are the one kind of request a
 /// push socket takes. A socket that closes leaves its streams, and the others
 /// are told, without anyone polling.
-async fn push_browser_streams(t: &Target, origin: &str) -> Result<(), String> {
+pub(crate) async fn push_browser_streams(t: &Target, origin: &str) -> Result<(), String> {
     let fx = Fx::new(t).await?;
     let opts = browser(t, origin);
     let a = Client::connect_with(&t.ws, &fx.c, Cred::Device(&fx.a), &fx.cp, &opts)
@@ -300,7 +299,7 @@ async fn push_policy_revocation(t: &Target, origin: &str) -> Result<(), String> 
 
 /// Device credentials revoked (sign-out of a lost device): a stale socket's next
 /// request is refused, and a reconnect fails closed at `hello`.
-async fn push_credential_revocation(t: &Target, origin: &str) -> Result<(), String> {
+pub(crate) async fn push_credential_revocation(t: &Target, origin: &str) -> Result<(), String> {
     let fx = Fx::new(t).await?;
     let opts = browser(t, origin);
     let b = Client::connect_with(&t.ws, &fx.c, Cred::Device(&fx.b), &fx.cp, &opts)
@@ -326,7 +325,7 @@ async fn push_credential_revocation(t: &Target, origin: &str) -> Result<(), Stri
 
 /// A session whose token expired gets no more pushes: the server closes it with
 /// the expired code on the next push, and the client reconnects with a new token.
-async fn push_expired_session(t: &Target, origin: &str) -> Result<(), String> {
+pub(crate) async fn push_expired_session(t: &Target, origin: &str) -> Result<(), String> {
     let fx = Fx::new(t).await?;
     let opts = ConnectOpts {
         exp: Some(now_ms() + 3_000),
