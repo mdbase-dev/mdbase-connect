@@ -71,10 +71,11 @@ export class NoteSession {
   }
   async flush() {
     do {
-      const result = await this.sync();
+      if (this.needsReview) throw new Error(t`Recover the unsaved edits in this note before changing it.`);
+      await this.sync();
       // A pending checkpoint still owns its capture. Repeated flushes would
       // wait for the same receipt forever and expose the old base revision.
-      if (result.saved === "on_device" && this.dirty) throw new Error(t`Check whether this change went through before trying again.`);
+      if (this.snapshot.recovery || this.snapshot.state === "saved_on_device" || this.needsReview) throw new Error(t`Check whether this change went through before trying again.`);
     } while (this.dirty);
   }
 

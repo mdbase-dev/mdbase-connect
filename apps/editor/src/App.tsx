@@ -1292,7 +1292,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
 
   async function flushCollectionWork() {
     await Promise.all([...noteSessions.current.values()]
-      .filter((session) => !session.deleted && !session.deletedElsewhere)
+      .filter((session) => !session.deleted && !session.deletedElsewhere && !(session.needsReview && session.snapshot.checkpoint?.stored && !session.snapshot.checkpoint.problem))
       .map((session) => session.flush()));
     await mutationScope.current.drain();
   }

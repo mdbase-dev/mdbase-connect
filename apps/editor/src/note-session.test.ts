@@ -148,6 +148,19 @@ describe("note sessions", () => {
     note.release();
   });
 
+  it("refuses a dependent operation after typing back to the old body with a write outstanding", async () => {
+    const { note, replica, client } = await opened("Original");
+    replica.setOnline(false);
+    vi.spyOn(client, "awaitReceipt").mockImplementation(async mutation => ({ mutation, state: "pending" }));
+    note.setBody("Pending");
+    await expect(note.save()).resolves.toMatchObject({ ok: true, saved: "on_device" });
+    note.setBody("Original");
+    expect(note.dirty).toBe(false);
+    expect(note.snapshot.recovery?.mutationId).toBeTruthy();
+    await expect(note.flush()).rejects.toThrow();
+    note.release();
+  });
+
   it("reports a refused write with its actionable field diagnostic", async () => {
     const { note, replica } = await opened();
     replica.failNextWrite({ code: "invalid_record", recovery: "fix_request",

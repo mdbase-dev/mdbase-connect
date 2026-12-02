@@ -1,3 +1,4 @@
+import type { EditorCollectionSwitcher } from "./editor-collections";
 import { NativeEditorGateway } from "./native-gateway";
 import { App } from "./App";
 // @vitest-environment-options {"url": "https://editor.mdbase.dev/"}
@@ -320,4 +321,47 @@ describe("createEditorMdbase", () => {
     expect(worker).not.toHaveBeenCalled();
     expect(channel).not.toHaveBeenCalled();
   });
+});
+
+async function openStoredDraft(pending = false) {
+  const fixture = await readyFixture({}, replica => replica.seed({ path: "one.md", body: "Original" }));
+  const other = await fixture.replica.client();
+  onTestFinished(() => other.close());
+  const prior = new NativeEditorGateway(fixture.mdbase, { ...fixture.connection, records: other });
+  const lease = await prior.openNote("one.md");
+  lease.session.setBody("On device");
+  if (pending) {
+    fixture.replica.setOnline(false);
+    for (const client of [other, fixture.client]) {
+      vi.spyOn(client, "awaitReceipt").mockImplementation(async mutation => ({ mutation, state: "pending" }));
+    }
+    expect((await lease.session.flush()).ok).toBe(true);
+  }
+  await lease.session.keepDraft();
+  prior.dispose();
+  const gateway = new NativeEditorGateway(fixture.mdbase, fixture.connection);
+  onTestFinished(() => gateway.dispose());
+  return { ...fixture, gateway };
+}
+
+it("allows leaving a collection with a stored draft awaiting review", async () => {
+  const { gateway, replica } = await openStoredDraft();
+  let leave!: Parameters<EditorCollectionSwitcher>[0];
+  const view = render(<App gateway={gateway} collectionSwitcher={callback => { leave = callback; return null; }} />);
+  await screen.findByRole("status", { name: "Unsaved draft found" });
+  await act(async () => { expect(await leave("switch")).toBe(true); });
+  view.unmount();
+  expect(replica.allRecords[0].body).toBe("Original");
+});
+
+it("keeps rename paused during review of a pending device checkpoint", async () => {
+  const { gateway } = await openStoredDraft(true);
+  const preflight = vi.spyOn(gateway, "preflightRename");
+  render(<App gateway={gateway} />);
+  await screen.findByRole("status", { name: "Unsaved draft found" });
+  fireEvent.click(screen.getByRole("button", { name: "one.md" }));
+  const path = await screen.findByRole("textbox", { name: "Markdown path" });
+  fireEvent.change(path, { target: { value: "two.md" } });
+  await act(async () => { fireEvent.submit(path.closest("form")!); });
+  expect(preflight).not.toHaveBeenCalled();
 });
