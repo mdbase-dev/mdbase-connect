@@ -185,3 +185,17 @@ describe("MemoryReplica read faults", () => {
     set.close();
   });
 });
+
+it("refuses a rename from a stale path and accepts one from the current path", async () => {
+  const replica = new MemoryReplica({ confirmDelayMs: 0 });
+  const { id } = replica.seed({ path: "old.md" });
+  const c = await client(replica);
+  const before = await c.get(id);
+  replica.renameElsewhere(id, "peer.md");
+  await expect(c.rename(before, "mine.md").then(write => write.confirmed))
+    .rejects.toMatchObject({ code: "conflict", reason: "renamed", details: { path: "peer.md" } });
+  const current = await c.get(id);
+  expect(current.path).toBe("peer.md");
+  await (await c.rename(current, "mine.md")).confirmed;
+  expect((await c.get(id)).path).toBe("mine.md");
+});

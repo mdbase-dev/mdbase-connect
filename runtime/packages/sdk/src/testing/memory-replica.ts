@@ -1660,6 +1660,11 @@ export class MemoryReplica {
         case "rename": {
           const r0 = cur(op.id);
           if (!r0) throw mdbaseError("not_found", "no such record");
+          if (r0.path !== op.from) {
+            throw mdbaseError("conflict", `the record is at \`${r0.path}\`, not \`${op.from}\``, {
+              reason: "renamed", details: { path: r0.path },
+            });
+          }
           if ([...this.records.values()].some((r) => r.path === op.to && r.id !== op.id)) {
             throw mdbaseError("conflict", `path ${op.to} is taken`, "path_taken");
           }
