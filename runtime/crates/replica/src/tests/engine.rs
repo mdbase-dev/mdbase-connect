@@ -3886,6 +3886,73 @@ fn install_rejects_unsafe_rows() {
     assert!(why.contains("row path"), "refused for its row path: {why}");
 }
 
+#[test]
+fn list_files_pages_a_filtered_inventory_in_path_order() {
+    use crate::api::ListFiles;
+    use mdbn_wire::attachment::FileContent;
+    use mdbn_wire::intent::{BlobRef, MediaClass};
+    use mdbn_wire::unindexed_markdown::FileKindV1;
+
+    let svc = FakeLogService::new();
+    let mut a = node(&svc, 1, MemStore::new());
+    settle(&mut [&mut a]);
+    let expected: Vec<_> = (0..1200)
+        .map(|n| format!("attachments/t8-attachment-{n:04}.bin"))
+        .collect();
+    let content = FileContent::Blob(BlobRef {
+        plain_hash: B32([7; 32]),
+        size: 1,
+        blob_id: B32([8; 32]),
+        id_epoch: 1,
+        part_size: 8 << 20,
+    });
+    let mut tx = crate::store::Tx::default();
+    for (n, path) in expected
+        .iter()
+        .map(String::as_str)
+        .chain(["attachments/0010.png", "elsewhere/0000.bin"])
+        .enumerate()
+    {
+        let id = B16((2000 - n as u128).to_be_bytes());
+        tx.files_put.push(super::apply_void_inventory::file_row(
+            id,
+            path,
+            FileKindV1::Ordinary,
+            content.clone(),
+        ));
+    }
+    crate::Store::commit(a.r.store_mut(), tx).unwrap();
+    for (limit, sizes) in [(500, [500, 500, 200]), (600, [600, 600, 0])] {
+        let mut request = ListFiles {
+            limit: Some(limit),
+            folder: Some("attachments/".into()),
+            media: Some(vec![MediaClass::Other]),
+            cursor: None,
+        };
+        let mut paths = Vec::new();
+        for size in sizes {
+            let page = a.r.list_files(a.s, request.clone()).unwrap();
+            assert_eq!(page.files.len(), size);
+            assert_eq!(page.complete, size < limit as usize);
+            assert_eq!(page.cursor.is_some(), !page.complete);
+            if paths.is_empty() {
+                let changed_filter = ListFiles {
+                    folder: None,
+                    cursor: page.cursor.clone(),
+                    ..request.clone()
+                };
+                assert_eq!(
+                    a.r.list_files(a.s, changed_filter).unwrap_err().code(),
+                    Some(ErrorCode::InvalidRequest)
+                );
+            }
+            request.cursor = page.cursor;
+            paths.extend(page.files.into_iter().map(|f| f.path));
+        }
+        assert_eq!(paths, expected);
+    }
+}
+
 /// A grant scoped to folders sees and touches only files inside them.
 #[test]
 fn folder_scoped_grant_sees_only_its_files() {

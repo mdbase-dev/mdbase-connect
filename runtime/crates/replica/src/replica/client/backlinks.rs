@@ -127,7 +127,12 @@ impl<S: Store> Replica<S> {
         } else {
             None
         };
-        let cursor = self.finish_backlinks_page(session, position, after)?;
+        let cursor = self.finish_local_path_page(
+            session,
+            super::super::query_cursor::PathList::Backlinks,
+            position,
+            after,
+        )?;
         Ok(BacklinksResult {
             backlinks,
             cursor,

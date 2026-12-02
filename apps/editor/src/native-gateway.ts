@@ -69,6 +69,7 @@ const RECEIPT_TIMEOUT_MS = 30_000;
 /** The replica holds a history read for up to 5 minutes while it indexes the log on first use. */
 const HISTORY_TIMEOUT_MS = 330_000;
 /** Referring records per backlinks page; record views carry no body. */
+const FILE_PAGE_SIZE = 500;
 const BACKLINKS_PAGE = 500;
 /** The replica caps a query page at 1,000 rows and may return a smaller page to fit its byte budget. */
 const SEARCH_PAGE = 1_000;
@@ -450,21 +451,26 @@ export class NativeEditorGateway implements CollectionGateway {
     const ids = new Set<string>();
     const cursors = new Set<string>();
     let cursor: string | undefined;
-    do {
-      const page = await this.connection.files.listPage({ limit: 500, signal: current, ...(cursor ? { cursor } : {}) });
+    for (;;) {
+      const page = await this.connection.files.listPage({ limit: FILE_PAGE_SIZE, signal: current, ...(cursor ? { cursor } : {}) });
       this.check();
       for (const file of page.files) {
         if (ids.has(file.id)) throw new Error(t`The collection listed a file twice.`);
         ids.add(file.id);
         files.push(collectionFile(file));
       }
+      if (page.complete) {
+        if (page.files.length === FILE_PAGE_SIZE && !page.cursor) {
+          console.warn("The runtime returned a full final file page. The file inventory may be incomplete.");
+        }
+        break;
+      }
       cursor = page.cursor;
-      if (cursor) {
-        if (cursors.has(cursor)) throw new Error(t`The collection repeated a file page.`);
-        cursors.add(cursor);
-        onProgress?.({ files: [...files], complete: false });
-      } else if (!page.complete) throw new Error(t`The collection did not return every file.`);
-    } while (cursor);
+      if (!cursor) throw new Error(t`The collection did not return every file.`);
+      if (cursors.has(cursor)) throw new Error(t`The collection repeated a file page.`);
+      cursors.add(cursor);
+      onProgress?.({ files: [...files], complete: false });
+    }
     onProgress?.({ files: [...files], complete: true });
     return files;
   }

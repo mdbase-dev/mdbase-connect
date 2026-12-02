@@ -1381,43 +1381,66 @@ impl<S: Store> ClientApi for Replica<S> {
 
     fn list_files(&mut self, session: SessionId, params: ListFiles) -> ApiResult<FileList> {
         self.require(session, crate::policy::capability::READ)?;
-        let mut files = Vec::new();
+        if params.limit == Some(0) {
+            return Err(ErrorCode::InvalidRequest.err("file page limit must be positive"));
+        }
+        let folder = params
+            .folder
+            .as_ref()
+            .map(|f| format!("{}/", mdbn_core::paths::path_key(f.trim_end_matches('/'))));
+        let position = self.begin_files_page(session, folder.as_deref(), &params)?;
+        let limit = params.limit.map(|n| n as usize);
+        // The store scans in ID order. Retain only the earliest matching paths
+        // after the cursor, even if the collection is much larger than a page.
+        let mut files = std::collections::BTreeMap::new();
         let mut after = None;
         loop {
             let page = self
                 .store
                 .files(Page { after, limit: 1024 })
                 .map_err(store_err)?;
-            let Some(l) = page.last() else {
-                break;
-            };
-            after = Some(l.id);
+            let Some(last) = page.last() else { break };
+            after = Some(last.id);
             for f in page {
-                if !self.file_visible(session, &f.path) {
-                    continue;
-                }
-                if let Some(folder) = &params.folder {
-                    let fk = mdbn_core::paths::path_key(folder.trim_end_matches('/'));
-                    if !f.path_key.starts_with(&format!("{fk}/")) {
-                        continue;
-                    }
-                }
-                if let Some(m) = &params.media
-                    && !m.contains(&f.media)
+                if position.after.as_ref().is_some_and(|path| f.path <= *path)
+                    || folder
+                        .as_ref()
+                        .is_some_and(|prefix| !f.path_key.starts_with(prefix))
+                    || params
+                        .media
+                        .as_ref()
+                        .is_some_and(|media| !media.contains(&f.media))
+                    || !self.file_visible(session, &f.path)
                 {
                     continue;
                 }
-                files.push(self.file_view(&f));
+                if Some(files.len()) == limit {
+                    if files
+                        .last_key_value()
+                        .is_some_and(|(last, _)| f.path >= *last)
+                    {
+                        continue;
+                    }
+                    files.pop_last();
+                }
+                files.insert(f.path.clone(), f);
             }
         }
-        files.sort_by(|a, b| a.path.cmp(&b.path));
-        if let Some(l) = params.limit {
-            files.truncate(l as usize);
-        }
+        let next = if Some(files.len()) == limit {
+            files.last_key_value().map(|(path, _)| path.clone())
+        } else {
+            None
+        };
+        let cursor = self.finish_local_path_page(
+            session,
+            super::query_cursor::PathList::Files,
+            position,
+            next,
+        )?;
         Ok(FileList {
-            files,
-            cursor: None,
-            complete: true,
+            files: files.into_values().map(|f| self.file_view(&f)).collect(),
+            complete: cursor.is_none(),
+            cursor,
         })
     }
 
