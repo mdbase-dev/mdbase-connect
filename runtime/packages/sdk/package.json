@@ -61,6 +61,10 @@
     "./describe": {
       "types": "./dist/describe-error.d.ts",
       "import": "./dist/describe-error.js"
+    },
+    "./room": {
+      "types": "./dist/room/index.d.ts",
+      "import": "./dist/room/index.js"
     }
   },
   "files": [
@@ -95,6 +99,14 @@
     "vitest": "3.2.7",
     "y-codemirror.next": "0.3.6",
     "yjs": "13.6.33"
+  },
+  "peerDependencies": {
+    "yjs": "^13.6.0"
+  },
+  "peerDependenciesMeta": {
+    "yjs": {
+      "optional": true
+    }
   },
   "bundleDependencies": [
     "@mdbase-dev/connect-protocol"

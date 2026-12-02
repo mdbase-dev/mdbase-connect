@@ -97,6 +97,96 @@ never a lock or write authority, and a peer shown as editing does not make a
 save conflict less possible.
 This mapping does not qualify Writer's native UI/runtime integration.
 
+## Editing the body with other people
+
+Open the record with a live room and the people who have it open see each
+other's typing as it happens (ADR 0015). Yjs is a peer dependency of this entry
+point only: install `yjs` next to the SDK, and nothing else in the SDK loads it.
+
+```ts
+import { liveRooms, roomText } from "@mdbase-dev/sdk/room";
+
+const lease = await db.records.open(ref, { room: liveRooms });
+lease.session.subscribe(() => {
+  const { room, body } = lease.session.getSnapshot();
+  const text = roomText(lease.session.getSnapshot()); // a Y.Text, or null
+  if (text) bind(editor, text);          // room.status is "live"
+  else showReadOnly(editor, room ? "joining" : body);
+});
+```
+
+`snapshot.room` is null while the session edits the record as it does without a
+room. Otherwise its `status` says what to show:
+
+| `room.status` | Show |
+| --- | --- |
+| `joining` | the record's `body`, read-only, until the room's text arrives |
+| `live` | the editor bound to `roomText(snapshot)` |
+| `moving` | the current text, read-only: the room is changing to another text, and `roomText` returns another object afterwards |
+
+While the session is in a room:
+
+- The body is written only through the room's text. `setBody` and
+  `resolve({body})` throw `invalid_request` with reason `record_room`.
+  `snapshot.body` is the record's saved body, not what the editor shows.
+- The room saves by itself about 650 ms after typing stops, and at least every
+  30 s while it continues. `state` is `unsaved` and `dirty` is true until the
+  log holds everything the text shows, whoever typed it. `autosave` governs
+  only this session's own draft: frontmatter, and a body the room handed back.
+- `patchFrontmatter` works as before and is saved by `flush` or `autosave`.
+  The write names the fields it changes, not the record's revision, because
+  the revision moves with every save in the room. It conflicts only when one of
+  those fields was changed by someone else.
+- `flush` first has the room save, then writes the session's own draft. It
+  resolves when the log holds what the text showed at that moment; a peer who
+  keeps typing can delay it. A flush for text typed while another flush is
+  running runs after that one, and answers `cancelled` if its own
+  `timeoutMs` passes while it waits.
+- `lease.release()` on the last lease sends one more save of unsaved text
+  through the room and leaves it. Text typed in a room is already with the
+  other people in it, who save it too, so release does not hold it back the
+  way it holds back a draft made with `setBody`. Await `flush` first when the
+  app needs to know the text is saved.
+- `requireLive` applies to the session's own writes. A room's save names the
+  revision it was made against, so it never restores a record deleted
+  elsewhere.
+
+The session joins when it has nothing of its own to save and the replica
+serves rooms (`room-v1`), and joins again by itself after each of the cases
+below. It needs no code beyond rendering `snapshot.room`:
+
+- **The replica serves no rooms, or refuses this one** (the hosted replica, a
+  body over 1 MiB, more than 16 records with rooms on one replica or 16
+  sessions in one room). The record is edited as it is without a room. The
+  session asks again when the record changes, the lease is reopened or the
+  client reconnects.
+- **The session opened with a draft of its own** (a retained or recovered
+  draft, a pending write). It joins once that is saved.
+- **The room cannot save its text.** The room ends when the replica skipped
+  entries it had not saved against, when a save is too large for one
+  checkpoint, when the session may no longer write the record, when `flush`
+  runs out of time (the log is unreachable), and when the last lease is
+  released and its last save does not land. The text becomes the session's
+  ordinary draft: `snapshot.room` is null, `snapshot.body` is the text, and
+  `setBody` works. It is saved as an edit of the body it was typed against,
+  merged by lines with what the record has become, so other people's saves are
+  kept. A merge the replica refuses (both changed the same lines) puts the
+  session in `conflict`, to be settled with `resolve` as any other. A draft
+  left by a released lease is kept for the next `records.open`, as any unsaved
+  draft is.
+- **A flush runs out of time before the replica has answered for the room's
+  last save.** `flush` returns `unavailable` with reason
+  `room_checkpoint_unsettled` and the text stays the session's draft: until
+  the replica answers, nothing says whether that save will land. Flush again.
+
+Known limits, from the ADR: text typed while the log is unreachable is only in
+memory after the first pending checkpoint until `flush` or release hands it
+back; a merged hand-back can repeat text appended at the end of the note when
+a peer saved the same text meanwhile; and draft checkpoints (below) do not
+cover text typed in a room, only the session's own draft. So text taken back
+while a save of it is on its way stays taken back only if the page lives until
+that save settles: closed before, the note reopens with the saved text.
+
 ## Recovering unsent edits on this device
 
 Pass `checkpoint: {scope}` to `records.open` to keep a local draft in IndexedDB. Use a stable scope for the application and signed-in account or local workspace. The SDK also keys by the native account when available, collection and record UUID. A host with a shorter storage lifetime can pass a `RecordCheckpointStore` whose `replace` compares and writes atomically. Keep its lifetime consistent across opens.

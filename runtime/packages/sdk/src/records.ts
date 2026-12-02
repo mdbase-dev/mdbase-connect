@@ -30,6 +30,7 @@ export type {
     RecordFlushResult,
     Records,
 } from "./records/types.js";
+export type { RecordRoom, RecordRoomStatus, RoomProvider } from "./records/room.js";
 type Slot = {
     checkpoint: RecordOpenOptions["checkpoint"];
     session: RecordSessionImpl;
@@ -48,7 +49,11 @@ export class RecordsApi implements Records {
     private watch: ChangesWatch | null = null;
     private offWatch: (() => void) | null = null;
     private offStatus: (() => void) | null = null;
-    constructor(private readonly client: MdbaseClient) {}
+    constructor(private readonly client: MdbaseClient) {
+        client.onSession(() => {
+            for (const slot of this.slots.values()) if (slot.leases > 0) slot.session.reconnected();
+        });
+    }
     open(
         ref: RecordRef,
         options: RecordOpenOptions = {},
@@ -128,7 +133,15 @@ export class RecordsApi implements Records {
             options.autosave ? options.autosave.idleMs : false,
             options.timeoutMs ?? 30_000,
             options.requireLive ?? false,
+            options.room !== undefined,
         ]);
+        // A session kept for a draft that has since been saved holds nothing.
+        for (const [key, kept] of this.slots) {
+            if (kept.leases === 0 && !kept.session.retained) {
+                this.bytes -= kept.bytes;
+                this.slots.delete(key);
+            }
+        }
         let slot = this.slots.get(current.id);
         if (slot && slot.leases > 0 && slot.policy !== policy)
             throw mdbaseError(

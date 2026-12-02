@@ -6,10 +6,12 @@ import { build } from "esbuild";
 // not return to either entry. yaml parses seed-upgrade baselines synchronously
 // during manifest validation, so only the root entry (which validates the app's
 // declaration) carries it; the thin client must not.
+// Yjs is an optional peer that only `@mdbase-dev/sdk/room` imports: an app that
+// asks for no live room must not need it installed.
 const entries = [
-  { name: "thin-client", entry: "src/thin-client.ts", forbidden: ["ajv", "ajv-formats", "yaml"] },
-  { name: "direct", entry: "src/direct.ts", forbidden: ["ajv", "ajv-formats", "yaml"] },
-  { name: "sdk", entry: "src/index.ts", forbidden: ["ajv", "ajv-formats"] },
+  { name: "thin-client", entry: "src/thin-client.ts", forbidden: ["ajv", "ajv-formats", "yaml", "yjs"] },
+  { name: "direct", entry: "src/direct.ts", forbidden: ["ajv", "ajv-formats", "yaml", "yjs"] },
+  { name: "sdk", entry: "src/index.ts", forbidden: ["ajv", "ajv-formats", "yjs"] },
 ];
 
 let failed = false;

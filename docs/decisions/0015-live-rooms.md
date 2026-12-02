@@ -1,11 +1,11 @@
 # ADR 0015: Live rooms
 
-- Status: proposed (second draft). Steps 1 to 4 of the build order exist: the
-  SDK room module, tested against an in-memory log and stream, the contracts,
-  the log service's envelope check, and the replica serving rooms. No app joins
-  a room and the module is not built into the package.
+- Status: proposed (second draft). Steps 1 to 5 of the build order exist: the
+  SDK room module, the contracts, the log service's envelope check, the replica
+  serving rooms, and room mode in the SDK's record session behind the
+  `@mdbase-dev/sdk/room` entry point. No app joins a room yet.
 - Date: 2026-12-01, revised 2026-12-02 after building the module, writing the
-  contracts and building the replica's part
+  contracts, building the replica's part and building the SDK's
 
 The contracts are now the authority for everything they cover:
 `runtime/docs/contracts/room-profile.md` for what participants agree on (§2 to
@@ -402,7 +402,7 @@ local view. The room saves again after that write's entry.
 - *A checkpoint can be too large for an entry.* The edits, `data` and the
   record's document after them share one entry of at most 1 MiB sealed, and
   one that does not fit is rejected with `too_large`. The room must not save
-  it again unchanged; step 5 has to turn that into text handed back (§10).
+  it again unchanged; the SDK ends the room and hands its text back (§10).
 - *`reset` also covers what a replica could not deliver.* A replica whose
   apply is recovering answers no session and empties its push queue, so it
   holds its rooms and resets them when it serves again. A device that wakes
@@ -418,10 +418,40 @@ record. It is given the pushes above as three inputs (`entry`, `receive`,
 knows nothing of keys, policy or the replica client, so the same module runs
 against `MemoryReplica` and a real replica once each serves the methods.
 
-`MdbaseRecordSession` (what the Editor already uses for autosave) gains a room
-mode that replaces its autosave timer with §6 and owns the ordinary write of
-handed-back text, with the conflict handling it already has. Yjs ships behind
-a separate SDK entry point so apps that never edit bodies do not load it.
+The SDK's record session (`records.open`) has a room mode, asked for with
+`records.open(ref, { room: liveRooms })`. It joins the record's room whenever
+it has no draft of its own, and in a room it replaces the autosave of the body
+with §6 and keeps writing frontmatter itself. Those writes name the fields
+they change and not the record's revision, which every checkpoint moves. It
+owns the ordinary write of handed-back text: an `update` with `body`,
+`body_base` and `body_base_text` and no `if_revision`, merged by lines, with
+the conflict handling the session already has when the merge is refused. A
+checkpoint that was on its way when the room closed decides what that text is
+merged against: the checkpoint's body when it landed or is still pending on
+the device, the shadow when it was refused. The room knows a checkpoint has
+landed by its own entry, which carries the room data it sent. When the
+replica's answer for the checkpoint was lost, the session asks for its receipt
+before it chooses, and when the replica cannot say either, the record does: it
+has the checkpoint's body or it does not. A room does not count as saved while
+a checkpoint is on its way or its entry has not arrived, and sends no other
+checkpoint meanwhile, so text taken back in that time is saved again. Text written on top of a body
+write that is still pending also names the revision that write leaves, as an
+offline save does today: if the log refuses the pending write, a merge alone
+would remove its text from the later one, so the two are refused together and
+the session asks. Releasing the last lease sends one more checkpoint of
+unsaved text before leaving, so that text keeps its identity for the peers who
+hold it, and the leave follows the replica's answer to it, because a replica
+takes a checkpoint only from a member. `flush` has the room save and,
+when the room cannot within its time, takes the text back and writes it that
+way. Yjs is an optional peer dependency that only the
+`@mdbase-dev/sdk/room` entry point imports, so apps that ask for no room do
+not load it. `docs/sdk-record-editing.md` is the guide.
+
+The Editor does not use `records.open`. It has its own
+`MdbaseRecordSession` class (`apps/editor/src/record-session.ts`), which an
+earlier draft of this section took for the SDK's. Step 7 has to move the
+Editor to `records.open` or give that class the same room mode; the first
+removes a second implementation of the same rules.
 
 **The editor binding** belongs in `@mdbase-dev/ui`, which already has a
 CodeMirror entry and takes CodeMirror and the SDK as peers, so the SDK stays
@@ -463,23 +493,41 @@ own sync extension. Remote cursors are drawn from presence.
   question 8.
 - **A checkpoint over the entry limit.** A checkpoint's entry holds its edits,
   its `data` and the whole document, in at most 1 MiB sealed. One that does not
-  fit is rejected with `too_large` every time, so a note that long cannot be
-  saved through a room. The room module does not handle that receipt yet
-  (§9).
+  fit is rejected with `too_large` every time, so a save that large cannot go
+  through a room. The room ends for that session and its text is handed back
+  to be written as an ordinary edit, which has no `data`; the session then
+  joins again.
 - **Closing.** The module's `close` hands back what is not saved, and `flush`
-  resolves when the log has it. The write without `if_revision` described in
-  the first item is the record session's to make and is not built.
+  resolves when the log has it. A session that closes sends a last checkpoint
+  first. When that does not land, the record session makes the write without
+  `if_revision` described in the first item, from the draft it retains for the
+  next time the record is opened. If a peer that held the same text saves in
+  between, the text can be saved twice, as in the first item.
+- **Losing the right to write.** A session that may no longer write the record
+  cannot save what it typed. The room ends for it and the text stays its
+  draft, which the replica refuses until the person may write again.
+- **Frontmatter beside a room.** A frontmatter write and a checkpoint are two
+  mutations of one record, so one delays the other: a checkpoint is refused
+  while the session's replica has the frontmatter write pending, and saves
+  again once its entry arrives.
+- **Memory.** A session's retained-data budget does not count the room's two
+  documents. A room's body is at most 1 MiB and a replica serves at most 16
+  records with rooms.
 - **A reset among people editing together.** Text handed back after a reset
   has lost its Yjs identity. After a long absence nobody else still holds it
   unsaved. After the log lost its tail they do: the participants were typing
   together a moment before, each holds the others' unsaved text, and what was
   typed in the last seconds before the loss can be saved twice.
 - **A crashed tab** loses what it typed since its last delivered update or
-  checkpoint, unless the app opted the record into the SDK's draft checkpoints
-  (ADR 0014). Those keep the draft as text with the revision it was made
-  against, and on reopen the person chooses. Keeping the draft is then an
-  ordinary edit typed into the live document, so the room needs no storage of
-  its own and no Yjs state is persisted.
+  checkpoint. The SDK's draft checkpoints (ADR 0014) do not cover text typed
+  in a room yet (open question 2): they keep the session's own draft, which is
+  frontmatter and text a room handed back. The intent is that they keep the
+  room's text as text with the revision it was made against, and on reopen the
+  person chooses, so that the room needs no storage of its own and no Yjs
+  state is persisted. Until then, text taken back while a checkpoint of it is
+  on its way is kept only if the page lives until that checkpoint settles.
+  Storing it as a draft against the checkpoint's body was tried and removed:
+  when the checkpoint is refused, keeping that draft undoes a peer's text.
 
 ## 11. Evidence
 
@@ -584,14 +632,17 @@ range binding and anything in Obsidian.
 
 ## Open questions
 
-1. **Typing during a join.** The draft makes the editor read-only until state
-   arrives. If that proves noticeable, keystrokes made against the confirmed
-   body can be applied to the document once it arrives, as an ordinary edit.
+1. **Typing during a join.** The editor is read-only until state arrives: the
+   record session refuses `setBody` from the moment it asks for the room. If
+   that proves noticeable, keystrokes made against the confirmed body can be
+   applied to the document once it arrives, as an ordinary edit.
 2. **Draft checkpoints in a room.** ADR 0014 advances a draft's base only on an
    acknowledged save by this session. In a room another member may save this
-   session's text. The room module has to tell the draft checkpoint that the
-   text is saved when the shadow comes to contain it, or a reload offers a
-   draft that is already in the record.
+   session's text. As built, the draft checkpoint holds only the session's
+   own draft (frontmatter, and text a room handed back), so text typed in a
+   room is not on the device until a checkpoint is. Storing it needs the room
+   to tell the draft checkpoint when the shadow comes to contain it, or a
+   reload offers a draft that is already in the record.
 3. **Message size.** State transfer is framed at 12 KiB and paced at one frame
    per 50 ms, so a 1 MiB note takes several seconds to join. Whether the
    64 KiB profile limit is worth negotiating depends on measured join times.
@@ -652,7 +703,7 @@ elsewhere:
 1. **The room module in the SDK**, with the simulation's scenarios as its
    tests and a real CodeMirror binding. **Done** (§11). It runs against an
    in-memory log and stream behind the module's port, not `MemoryReplica`.
-   The module is left out of the package build until a replica serves rooms.
+   It is built into the package from step 5.
 2. **Contracts.** **Done** (§9).
 3. **Log service**: accept `sig` on ephemeral messages. **Done** in the code
    (the envelope shape rule in `mdbn-wire`, checked by the log conformance
@@ -662,9 +713,10 @@ elsewhere:
    room messages are signed and verified; `room-entry` comes from the apply
    path, after the durability barrier; `reset`; `submit` key 11; relay between
    local sessions. The hosted replica serves neither.
-5. **SDK**: room mode in `MdbaseRecordSession`, `MemoryReplica` serving the
-   room methods, the Yjs entry point.
+5. **SDK**: room mode in the record session, `MemoryReplica` serving the
+   room methods, the Yjs entry point. **Done** (§9).
 6. **UI package**: the CodeMirror range binding in `@mdbase-dev/ui`.
-7. **Editor**: adopt room mode, show remote cursors from presence.
+7. **Editor**: adopt room mode, which means editing through `records.open`
+   (§9), and show remote cursors from presence.
 8. **Obsidian** (above): the stream link, the replica side of the fence, the
    file-layer rule, then the plugin.
