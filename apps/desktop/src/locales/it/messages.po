@@ -253,6 +253,10 @@ msgstr "Aggiungi la prima raccolta"
 msgid "Advanced"
 msgstr "Avanzate"
 
+#: src/renderer/legacy-folder-recovery.tsx
+msgid "After reconnecting your folders, open Computers in the Portal and remove the old computer."
+msgstr "Dopo aver ricollegato le cartelle, apri Computer nel portale e rimuovi il vecchio computer."
+
 #: src/renderer/device-requests.tsx
 msgid "Allow"
 msgstr "Consenti"
@@ -742,6 +746,7 @@ msgstr "Scarta modifiche locali"
 msgid "Discard local changes to {0}? They haven't been synced. Copy the file first if you want to keep them."
 msgstr "Scartare le modifiche locali a {0}? Non sono state sincronizzate. Copia prima il file se vuoi conservarle."
 
+#: src/renderer/legacy-folder-recovery.tsx
 #: src/renderer/main.tsx
 msgid "Dismiss"
 msgstr "Ignora"
@@ -1426,6 +1431,18 @@ msgctxt "Connect interface"
 msgid "Recent activity"
 msgstr "Attività recente"
 
+#: src/renderer/legacy-folder-recovery.tsx
+msgid "Reconnect"
+msgstr "Ricollega"
+
+#: src/main/main.ts
+msgid "Reconnect {folder} as a local collection? This removes its old collection ID from mdbase.yaml. Your notes and attachments stay where they are."
+msgstr "Ricollegare {folder} come raccolta locale? Il vecchio ID della raccolta verrà rimosso da mdbase.yaml. Le note e gli allegati rimarranno al loro posto."
+
+#: src/renderer/legacy-folder-recovery.tsx
+msgid "Reconnect local folders"
+msgstr "Ricollega le cartelle locali"
+
 #: src/renderer/main.tsx
 msgid "Releases are checked against signed provenance before installation."
 msgstr "Prima dell'installazione, le versioni vengono verificate rispetto alla provenienza firmata."
@@ -1865,6 +1882,10 @@ msgstr "Questo computer ha effettuato l'accesso"
 #: src/renderer/daemon-view.mts
 msgid "This computer signed out"
 msgstr "Questo computer si è disconnesso"
+
+#: src/renderer/legacy-folder-recovery.tsx
+msgid "This computer used an older version of Connect. Sign in again to reconnect your local folders."
+msgstr "Questo computer utilizzava una versione precedente di Connect. Accedi di nuovo per ricollegare le cartelle locali."
 
 #: src/renderer/main.tsx
 msgid "This computer's account, app approval and background behavior."

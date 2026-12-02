@@ -1,3 +1,10 @@
+interface LegacyFolder {
+  id: string;
+  path: string;
+}
+type LegacyRecovery = { phase: "none" | "sign_in" | "waiting" } |
+  { phase: "folders"; folders: LegacyFolder[]; epoch: number };
+
 /** The daemon's `status` (control protocol v1), as the renderer uses it. */
 interface DaemonStatus {
   readiness?: { schema_version: number; ready: boolean; binary_version: string; safe_reason?: string | null };
@@ -158,6 +165,8 @@ interface Window {
     checkForUpdates(): Promise<DesktopUpdateStatus>;
     installUpdate(): Promise<DesktopUpdateStatus>;
     setEarlyAccess(enabled: boolean): Promise<DesktopUpdateStatus>;
+    legacyFolders(): Promise<LegacyRecovery>;
+    reconnectFolder(folder: LegacyFolder, epoch: number): Promise<boolean>;
     addCollection(): Promise<DaemonCollection | null>;
     chooseCreateFolder(): Promise<string | null>;
     createCollection(input: { parent: string; name: string }): Promise<DaemonCollection>;

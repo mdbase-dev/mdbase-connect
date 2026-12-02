@@ -47,6 +47,7 @@ mod enable_sync;
 mod folder;
 mod grants;
 mod holds;
+mod legacy_folders;
 mod lifecycle;
 mod rejoin;
 mod relay_host;

@@ -220,7 +220,7 @@ async function chooseFolder(title = t(i18n)({ message: "Choose a collection fold
 
 // The folder's mdbase.yaml names an mdbase Connect identity that no Connect on this
 // computer manages (a copied folder, or one removed from Connect).
-async function confirmLegacyIdentityRemoval(): Promise<boolean> {
+async function confirmLegacyIdentityRemoval(folder?: string): Promise<boolean> {
   const options: Electron.MessageBoxOptions = {
     type: "question",
     buttons: [
@@ -230,7 +230,7 @@ async function confirmLegacyIdentityRemoval(): Promise<boolean> {
     defaultId: 1,
     cancelId: 1,
     message: t(i18n)({ message: "This folder has an old mdbase Connect identity", context: "Desktop application" }),
-    detail: t(i18n)({
+    detail: folder ? t(i18n)`Reconnect ${folder} as a local collection? This removes its old collection ID from mdbase.yaml. Your notes and attachments stay where they are.` : t(i18n)({
       message: "Its mdbase.yaml has an x-mdbase-connect entry that no mdbase Connect on this computer manages, for example because the folder was copied or removed from Connect. Adding the folder removes that entry and leaves the rest of the file unchanged.",
       context: "Desktop application"
     })
@@ -276,6 +276,26 @@ function registerIpc(): void {
   ipcMain.handle("connect:updates:install", async (event) => {
     trustedIpc(event);
     return bootGate.install(() => updater.install());
+  });
+  ipcMain.handle("connect:legacy-folders", async (event) => {
+    trustedIpc(event);
+    try {
+      return await requestReadyAgent("collection.legacy_folders");
+    } catch (error) {
+      // A held-back daemon can predate folder recovery.
+      if (error instanceof DaemonControlError && error.reason === "unknown_method") return { phase: "none" };
+      throw error;
+    }
+  });
+  ipcMain.handle("connect:reconnect-folder", async (event, input: unknown, epoch: unknown) => {
+    trustedIpc(event);
+    const folder = asObject(input, "Invalid folder.");
+    if (typeof folder.path !== "string" || !folder.path || typeof folder.id !== "string" || !Number.isSafeInteger(epoch)) {
+      throw new Error("Invalid folder.");
+    }
+    if (!await confirmLegacyIdentityRemoval(folder.path)) return false;
+    await requestReadyAgent("collection.recover_legacy_folder", { folder: { path: folder.path, id: folder.id }, epoch }, 60_000);
+    return true;
   });
   ipcMain.handle("connect:collections:add", async (event) => {
     trustedIpc(event);
