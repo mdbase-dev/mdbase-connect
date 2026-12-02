@@ -53,10 +53,8 @@ describe("note sessions", () => {
     note.release();
   });
 
-  // A confirmed local receipt can omit inline records. With checkpoints the
-  // packed SDK pauses even a live session when more typing arrived in flight.
-  it.fails("continues typing after its own confirmed write without an inline revision", async () => {
-    const { note, client } = await opened("Base");
+  it("continues typing after its own confirmed write without an inline revision", async () => {
+    const { note, client, gateway } = await opened("Base");
     const receipt = client.awaitReceipt.bind(client);
     vi.spyOn(client, "awaitReceipt").mockImplementationOnce(async (...args) => {
       const { records: _inline, ...confirmed } = await receipt(...args);
@@ -68,6 +66,8 @@ describe("note sessions", () => {
       await note.save();
       expect(note.snapshot.body).toBe("Later typing");
       expect(note.needsReview).toBe(false);
+      await note.flush();
+      expect((await gateway.read("one.md")).body).toBe("Later typing");
     } finally { note.release(); }
   });
 
