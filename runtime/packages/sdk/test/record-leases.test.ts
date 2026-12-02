@@ -177,6 +177,93 @@ describe("shared native record leases", () => {
         expect(update).toHaveBeenCalledTimes(1);
         lease.release();
     });
+    it("keeps writing a draft of the body when someone changes a field", async () => {
+        const f = await fixture();
+        const lease = await f.client.records.open(f.record.id, { autosave: false });
+        const session = lease.session;
+        session.setBody("Mine\n");
+        f.replica.editElsewhere(f.record.id, { frontmatter: { title: "Original", status: "theirs" } });
+        await vi.waitFor(() => expect(session.getSnapshot().record.frontmatter).toMatchObject({ status: "theirs" }));
+        expect(session.getSnapshot()).toMatchObject({ state: "unsaved", body: "Mine\n", remote: null });
+        expect(await session.flush()).toMatchObject({ ok: true });
+        const saved = await f.client.get(f.record.id, { include: { body: true } });
+        expect(saved.body).toBe("Mine\n");
+        expect(saved.frontmatter).toEqual({ title: "Original", status: "theirs" });
+        lease.release();
+    });
+    it("asks when someone changes the part of the record a draft changes", async () => {
+        const f = await fixture();
+        const lease = await f.client.records.open(f.record.id, { autosave: false });
+        const session = lease.session;
+        session.patchFrontmatter({ title: "Mine" });
+        f.replica.editElsewhere(f.record.id, { frontmatter: { title: "Theirs" } });
+        await vi.waitFor(() => expect(session.getSnapshot()).toMatchObject({ state: "conflict", remote: { frontmatter: { title: "Theirs" } } }));
+        session.resolve({ keep: "theirs" });
+        // A draft of a field is made against the record as it was: it asks
+        // about another field, and about the body.
+        session.patchFrontmatter({ title: "Mine" });
+        f.replica.editElsewhere(f.record.id, { frontmatter: { title: "Theirs", status: "theirs" } });
+        await vi.waitFor(() => expect(session.getSnapshot()).toMatchObject({ state: "conflict", remote: { frontmatter: { status: "theirs" } } }));
+        session.resolve({ keep: "theirs" });
+        session.patchFrontmatter({ title: "Mine" });
+        f.replica.editElsewhere(f.record.id, { body: "Their text\n" });
+        await vi.waitFor(() => expect(session.getSnapshot()).toMatchObject({ state: "conflict", remote: { body: "Their text\n" }, frontmatter: { title: "Mine" } }));
+        session.resolve({ keep: "theirs" });
+        session.setBody("Mine\n");
+        f.replica.editElsewhere(f.record.id, { body: "Theirs\n" });
+        await vi.waitFor(() => expect(session.getSnapshot()).toMatchObject({ state: "conflict", body: "Mine\n", remote: { body: "Theirs\n" } }));
+        lease.release();
+    });
+    it.each(["response", "receipt"])("writes again, once, when another part of the record changes as the write is made (%s)", async at => {
+        const f = await fixture(at === "receipt");
+        const lease = await f.client.records.open(f.record.id, { autosave: false });
+        const update = vi.spyOn(f.client, "update");
+        const elsewhere = () => f.replica.editElsewhere(f.record.id, { frontmatter: { title: "Original", status: "theirs" } });
+        if (at === "response") {
+            // The record moves between the session's read and its write.
+            const read = vi.spyOn(f.client, "get");
+            read.mockImplementationOnce(async (...args) => {
+                const current = await f.client.get(...args);
+                elsewhere();
+                return current;
+            });
+        } else {
+            vi.spyOn(f.client, "awaitReceipt").mockImplementationOnce(async mutation => {
+                f.replica.reject(mutation);
+                elsewhere();
+                return f.client.receipt(mutation);
+            });
+            vi.spyOn(f.client, "awaitReceipt").mockImplementationOnce(async mutation => {
+                f.replica.confirmAll();
+                return f.client.receipt(mutation);
+            });
+        }
+        lease.session.setBody("Mine\n");
+        expect(await lease.session.flush()).toMatchObject({ ok: true });
+        expect(update).toHaveBeenCalledTimes(2);
+        const saved = await f.client.get(f.record.id, { include: { body: true } });
+        expect(saved.body).toBe("Mine\n");
+        expect(saved.frontmatter).toEqual({ title: "Original", status: "theirs" });
+        // A change to the body itself is still asked about.
+        lease.session.setBody("Mine again\n");
+        if (at === "response") {
+            vi.spyOn(f.client, "get").mockImplementationOnce(async (...args) => {
+                const current = await f.client.get(...args);
+                f.replica.editElsewhere(f.record.id, { body: "Theirs\n" });
+                return current;
+            });
+        } else {
+            vi.spyOn(f.client, "awaitReceipt").mockImplementationOnce(async mutation => {
+                f.replica.reject(mutation);
+                f.replica.editElsewhere(f.record.id, { body: "Theirs\n" });
+                return f.client.receipt(mutation);
+            });
+        }
+        expect(await lease.session.flush()).toMatchObject({ ok: false, problem: { code: "conflict" } });
+        expect(lease.session.getSnapshot()).toMatchObject({ state: "conflict", body: "Mine again\n", remote: { body: "Theirs\n" } });
+        expect(update).toHaveBeenCalledTimes(3);
+        lease.release();
+    });
     it.each([false, true])("restores refused fields and unsets without reverting peer edits (reopen %s)", async reopen => {
         const f = await fixture(true);
         let client = f.client;
