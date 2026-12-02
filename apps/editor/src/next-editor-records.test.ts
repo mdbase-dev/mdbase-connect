@@ -243,17 +243,20 @@ describe("NextEditorRecords (SDK stand-in, not LAB)", () => {
     expect(get).toHaveBeenCalledTimes(1);
   });
 
-  it("retains a confirmed create when readback fails so recovery cannot create a duplicate", async () => {
+  it("settles a confirmed create even if its exact source cannot be read", async () => {
     const f = await fixture();
+    const submit = f.client.create.bind(f.client);
+    vi.spyOn(f.client, "create").mockImplementation(async (...args) => {
+      const write = await submit(...args);
+      await write.confirmed; // A metadata-only receipt still names the revision to read.
+      return write;
+    });
     const original = f.client.get.bind(f.client);
     const get = vi.spyOn(f.client, "get").mockRejectedValueOnce(new MdbaseError({ code: "unavailable", recovery: "retry", message: "Read unavailable" })).mockImplementation(original);
-    const create = vi.spyOn(f.client, "create");
+    const create = f.client.create;
     await expect(f.adapter.create({ title: "One", body: "Body", path: "notes/one.md", properties: {} })).rejects.toMatchObject({ code: "unavailable" });
-    const [mutation] = f.adapter.pendingMutations();
-    expect(mutation.operation).toBe("create");
-    const recovered = await f.adapter.recover(mutation.mutationId);
-    expect(recovered?.path).toBe("notes/one.md");
-    expect(get).toHaveBeenCalledTimes(2);
+    expect(f.adapter.pendingMutations()).toEqual([]);
+    expect(get).toHaveBeenCalledTimes(1);
     expect(create).toHaveBeenCalledTimes(1);
     expect(f.replica.allRecords.filter(record => record.path === "notes/one.md")).toHaveLength(1);
   });
@@ -298,27 +301,20 @@ describe("NextEditorRecords (SDK stand-in, not LAB)", () => {
     expect(f.adapter.pendingMutations()).toEqual([]);
   });
 
-  it("retains a confirmed mutation while current readback has unresolved protection", async () => {
-    const f = await fixture(true);
+  it("settles a captured mutation without a record witness and allows the next independent write", async () => {
+    const f = await fixture();
     const base = await f.adapter.read(f.record.path);
-    const originalGet = f.client.get.bind(f.client);
-    const get = vi.spyOn(f.client, "get").mockImplementation(async (ref, options) => {
-      const record = await originalGet(ref, options);
-      // Controlled protected read response; MemoryReplica does not merge holds.
-      return get.mock.calls.length === 1 ? record : { ...record, state: { ...record.state, unresolved: 1 } };
+    const update = f.client.update.bind(f.client);
+    vi.spyOn(f.client, "update").mockImplementationOnce(async (...args) => {
+      await update(...args);
+      throw new MdbaseError({ code: "unavailable", recovery: "retry", message: "Submit reply lost" });
     });
-    const originalReceipt = f.client.awaitReceipt.bind(f.client);
-    const receipt = vi.spyOn(f.client, "awaitReceipt").mockImplementation(async (mutation, options) => {
-      f.replica.confirmAll();
-      return originalReceipt(mutation, options);
-    });
-    await expect(f.adapter.updateProperties(base, { title: "Changed" }, base.revision)).rejects.toMatchObject({ code: "outcome_unknown", reason: "unqualified_readback" });
-    const [mutation] = f.adapter.pendingMutations();
-    expect((await f.client.receipt(mutation.mutationId)).state).toBe("confirmed");
-    get.mockRestore();
-    receipt.mockRestore();
-    expect((await f.adapter.recover(mutation.mutationId))?.frontmatter.title).toBe("Changed");
+    vi.spyOn(f.client, "awaitReceipt").mockImplementationOnce(async mutation => ({ mutation, state: "confirmed" }));
+    await expect(f.adapter.updateProperties(base, { title: "Changed" }, base.revision)).rejects.toMatchObject({ code: "outcome_unknown" });
     expect(f.adapter.pendingMutations()).toEqual([]);
+    const shown = await f.adapter.read(base.path);
+    expect(shown.frontmatter.title).toBe("Changed");
+    await expect(f.adapter.updateProperties(shown, { status: "done" }, shown.revision)).resolves.toMatchObject({ frontmatter: { status: "done" } });
   });
 
   it("treats a captured write as saved after an ambiguous internal SDK response error", async () => {
