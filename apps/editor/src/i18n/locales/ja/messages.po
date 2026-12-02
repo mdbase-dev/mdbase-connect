@@ -7017,3 +7017,7 @@ msgstr "タイトル"
 #: src/App.tsx
 msgid "Your unsaved changes to this type definition won’t be kept."
 msgstr "この型定義への未保存の変更は保持されません。"
+
+#: src/App.tsx
+msgid "The change was applied, but syncing the note failed. {0}"
+msgstr "変更は適用されましたが、ノートを同期できませんでした。{0}"

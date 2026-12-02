@@ -7017,3 +7017,7 @@ msgstr "Seu título"
 #: src/App.tsx
 msgid "Your unsaved changes to this type definition won’t be kept."
 msgstr "Suas alterações não salvas nesta definição de tipo não serão preservadas."
+
+#: src/App.tsx
+msgid "The change was applied, but syncing the note failed. {0}"
+msgstr "A alteração foi aplicada, mas não foi possível sincronizar a nota. {0}"

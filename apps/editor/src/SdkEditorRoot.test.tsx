@@ -1,3 +1,4 @@
+import { NoteSession } from "./note-session";
 import type { EditorCollectionSwitcher } from "./editor-collections";
 import { NativeEditorGateway } from "./native-gateway";
 import { App } from "./App";
@@ -479,4 +480,25 @@ it("writes Source against the revision checked before another note command delay
   await act(async () => unblock());
   await waitFor(() => expect(replace).toHaveBeenCalledWith("one.md", "Source text from earlier", initial.revision));
   expect(f.replica.allRecords[0].body).toBe("Body typed later");
+});
+
+it("keeps Undo for a completed rename when syncing the open note fails", async () => {
+  const f = await readyFixture({}, replica => replica.seed({ path: "one.md", body: "Original" }));
+  const gateway = new NativeEditorGateway(f.mdbase, f.connection);
+  onTestFinished(() => gateway.dispose());
+  const rename = gateway.rename.bind(gateway);
+  vi.spyOn(gateway, "rename").mockImplementationOnce(async (...args) => {
+    const renamed = await rename(...args);
+    vi.spyOn(NoteSession.prototype, "sync").mockRejectedValueOnce(new Error("Interrupted read"));
+    return renamed;
+  });
+  render(<App gateway={gateway} />);
+  fireEvent.click(await screen.findByRole("button", { name: "one.md" }));
+  const path = await screen.findByRole("textbox", { name: "Markdown path" });
+  fireEvent.change(path, { target: { value: "two.md" } });
+  fireEvent.submit(path.closest("form")!);
+  await screen.findByText("The change was applied, but syncing the note failed. Interrupted read");
+  expect(f.replica.allRecords[0].path).toBe("two.md");
+  fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+  await waitFor(() => expect(f.replica.allRecords[0].path).toBe("one.md"));
 });

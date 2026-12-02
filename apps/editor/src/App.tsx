@@ -324,6 +324,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   const [saveState, setSaveState] = useState<SaveState>("saved");
   const [mutationsFrozen, setMutationsFrozen] = useState(false);
   const { canCreateNotes, canEditNotes, canRenameNotes, canDeleteNotes, canManageTypes, canInstallTypes, canAttachFiles } = editorPermissions(connectionSummary);
+  const [syncIssue, setSyncIssue] = useState<string>();
   const [notice, setNoticeState] = useState<{ message: string; tone: ToastTone } | undefined>();
   const [inspector, setInspector] = useState<InspectorKind>();
   const [mentionsOpen, setMentionsOpen] = useState(false);
@@ -670,9 +671,19 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     }
   }, [createSession, phase, unreadBackground]);
 
+  async function syncAfterWrite(session: NoteSession | undefined) {
+    if (!session) return;
+    const token = mutationScope.current.token();
+    try { await session.sync(); }
+    catch (error) {
+      if (mutationScope.current.owns(token)) setSyncIssue(t`The change was applied, but syncing the note failed. ${gatewayError(error)}`);
+    }
+    if (!mutationScope.current.owns(token)) throw new StaleCollectionOperationError();
+  }
+
   const refreshChangedNote = useCallback(async (path: string) => {
     const session = noteSessions.current.get(path);
-    if (session) { await session.sync(); return; }
+    if (session) { await syncAfterWrite(session); return; }
     const epoch = collectionEpoch.current;
     const next = await gateway.read(path);
     if (epoch === collectionEpoch.current) updateNoteSummary(next);
@@ -1244,7 +1255,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     gateway, mutationScope, noteSessions, indexController, allNotes, files: fileInventory.files,
     noteOrder,
     typeDescriptors, document, pathDraft, canCreateNotes, canEditNotes, canRenameNotes, canDeleteNotes,
-    runNoteOperation, touchSession, updateNoteSummary,
+    runNoteOperation, syncAfterWrite, touchSession, updateNoteSummary,
     openNote, navigateToNote, changeWorkspace, remapPin, setPin, pinnedPaths, onRestore: setArrivingNotePath,
     clearSelection: () => { setSelection(undefined); setBulkPropertyKind(undefined); },
     focusNoteList,
@@ -1350,6 +1361,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     setSelectedTypeName(undefined);
     resetTypeLifecycle();
     setSaveState("saved");
+    setSyncIssue(undefined);
     setNotice(undefined);
     setSearch("");
     setNoteFilter(undefined);
@@ -1802,7 +1814,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
             }
           }));
           if (!mutationScope.current.isCurrent(token)) throw new StaleCollectionOperationError();
-          if (session) await session.sync();
+          if (session) await syncAfterWrite(session);
           else {
             updateNoteSummary(renamed, move.from);
             setRecentPaths(current => rememberRecentPath(forgetRecentPath(current, move.from), renamed.path));
@@ -2209,6 +2221,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   }, [hasOpenNote]);
   const dismissToast = useCallback((id: string) => {
     if (id === "notice") setNoticeState(undefined);
+    else if (id === "note-sync") setSyncIssue(undefined);
     else if (id === "note-open") setNoteOpenFailure(undefined);
     else if (id === recoveryToastId) setRecoveryAction(undefined);
   }, [recoveryToastId]);
@@ -2349,6 +2362,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   const peekNote = peekPath === undefined ? undefined : notesByPath(allNotes).get(peekPath);
   const peekTitle = peekNote ? noteTitle(peekNote, typeDescriptors) : undefined;
   activeToasts.push(...pendingNoteToasts(pendingNoteMutations, activePendingRename?.requestId, recoveryBusy, recoverPendingNote));
+  if (syncIssue) activeToasts.push({ id: "note-sync", message: syncIssue, tone: "error" });
   if (noteOpenFailure && document) activeToasts.push({
     id: "note-open", message: noteOpenFailure.message, tone: "error", sticky: true,
     action: { label: t`Retry note`, onAction: () => navigateToNote(noteOpenFailure.path, noteOpenFailure.options) }

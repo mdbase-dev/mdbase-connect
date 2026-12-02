@@ -7017,3 +7017,7 @@ msgstr "제목"
 #: src/App.tsx
 msgid "Your unsaved changes to this type definition won’t be kept."
 msgstr "이 유형 정의의 저장되지 않은 변경사항은 유지되지 않습니다."
+
+#: src/App.tsx
+msgid "The change was applied, but syncing the note failed. {0}"
+msgstr "변경 사항을 적용했지만 노트를 동기화하지 못했습니다. {0}"

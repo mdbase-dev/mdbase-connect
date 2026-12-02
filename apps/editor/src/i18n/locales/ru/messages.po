@@ -7017,3 +7017,7 @@ msgstr "Ваш заголовок"
 #: src/App.tsx
 msgid "Your unsaved changes to this type definition won’t be kept."
 msgstr "Ваши несохранённые изменения этого определения типа не сохранятся."
+
+#: src/App.tsx
+msgid "The change was applied, but syncing the note failed. {0}"
+msgstr "Изменение применено, но синхронизировать заметку не удалось. {0}"

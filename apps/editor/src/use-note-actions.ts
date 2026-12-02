@@ -31,6 +31,7 @@ interface Options {
   canRenameNotes: boolean;
   canDeleteNotes: boolean;
   runNoteOperation<Value>(session: NoteSession | undefined, activity: NoteActivity, operation: (token: CollectionScopeToken) => Promise<Value>): Promise<Value>;
+  syncAfterWrite(session: NoteSession | undefined): Promise<void>;
   touchSession(session: NoteSession): void;
   updateNoteSummary(document: NoteDocument, previousPath?: string): void;
   openNote(path: string): Promise<boolean>;
@@ -79,7 +80,7 @@ function batchMessage<Value>(verb: BatchVerb, result: BatchResult<Value>): strin
  * This owns transient action/Undo state, not record documents, navigation or a second write pipeline. */
 export function useNoteActions({ gateway, mutationScope, noteSessions, indexController, allNotes, noteOrder, files,
   typeDescriptors, document, pathDraft, canCreateNotes, canEditNotes, canRenameNotes, canDeleteNotes,
-  runNoteOperation, touchSession, updateNoteSummary,
+  runNoteOperation, syncAfterWrite, touchSession, updateNoteSummary,
   openNote, navigateToNote, changeWorkspace, remapPin, setPin, pinnedPaths, onRestore, clearSelection, focusNoteList,
   setDocument, setDraft, setPathDraft, setEditingPath, setRenamePlan, setRecentPaths,
   setNotice }: Options) {
@@ -201,7 +202,7 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
       const updated = await runNoteOperation(session, "properties", () => gateway.updateDocument(path,
         replaceDocumentFrontmatter(before.document ?? composeRecordSource(before.frontmatter, before.body ?? ""), next), before.revision));
       if (!mutationScope.current.isCurrent(token)) throw new StaleCollectionOperationError();
-      await session?.sync();
+      await syncAfterWrite(session);
       return { kind: "properties", document: before, revision: updated.revision };
     }, (result) => completePropertyBatch("Updated", result));
   }
@@ -343,7 +344,7 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
       ));
       if (!mutationScope.current.isCurrent(token)) return;
       setPendingRenameRecovery(undefined);
-      await session.sync();
+      await syncAfterWrite(session);
       session.error = undefined;
       if (reportUndo) setRecoveryAction({ kind: "rename", from, to: renamed.path });
       touchSession(session);
@@ -440,7 +441,7 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
         base.revision
       ));
       if (!mutationScope.current.isCurrent(token)) return false;
-      await session.sync();
+      await syncAfterWrite(session);
       session.error = undefined;
       touchSession(session);
       return updated;
@@ -479,7 +480,7 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
           base.revision
         ));
         if (!mutationScope.current.isCurrent(token)) return false;
-        await session.sync();
+        await syncAfterWrite(session);
       } finally {
         session.restoring = false;
       }
@@ -598,7 +599,7 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
             await runNoteOperation(session, "properties", () => gateway.updateDocument(path,
               replaceDocumentFrontmatter(note.document ?? composeRecordSource(note.frontmatter, note.body ?? ""), change.document.frontmatter), change.revision));
             if (!mutationScope.current.isCurrent(token)) throw new StaleCollectionOperationError();
-            await session?.sync();
+            await syncAfterWrite(session);
           }
           return path;
         });
@@ -637,7 +638,7 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
           const { session, note } = await actionDocument(move.to);
           if (session) {
             await runNoteOperation(session, "renaming", () => gateway.rename(move.to, move.from, note.revision, true));
-            await session.sync();
+            await syncAfterWrite(session);
           } else await renameClosed(note, move.from);
           return move;
         });
