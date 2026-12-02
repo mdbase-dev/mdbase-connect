@@ -1975,8 +1975,9 @@ describe("ConnectApp", () => {
     expect(screen.queryByRole("heading", { name: "People & sharing" })).not.toBeInTheDocument();
   });
 
-  it("accepts a fragment-bound collection invitation without retaining the token", async () => {
-    history.replaceState(null, "", "/?collection=collection#delete_token=keep&collection-invitation=cinv_private-token");
+  it.each(["initial load", "already on Home"])("accepts a fragment-bound collection invitation on %s without retaining the token", async route => {
+    const fragment = "#delete_token=keep&collection-invitation=cinv_private-token";
+    history.replaceState(null, "", route === "initial load" ? `/${fragment}` : "/");
     const originalFetch = vi.mocked(fetch).getMockImplementation()!;
     vi.mocked(fetch).mockImplementation(async (input, init) => {
       const path = new URL(String(input)).pathname;
@@ -1997,6 +1998,11 @@ describe("ConnectApp", () => {
     const user = userEvent.setup();
     render(<ConnectApp />);
 
+    if (route === "already on Home") {
+      await screen.findByRole("heading", { name: "Home" });
+      expect(screen.queryByRole("button", { name: "Accept" })).not.toBeInTheDocument();
+      act(() => { location.hash = fragment; });
+    }
     expect(await screen.findByText("A collection was shared with you")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Accept" }));
     await waitFor(() => expect(location.hash).toBe("#delete_token=keep"));
