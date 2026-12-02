@@ -39,10 +39,11 @@ Submission is serialized per UUID/client. A mutation ID is exposed through the
 snapshot **before** submission. After an ambiguous submit or readback failure,
 the session looks up that mutation's receipt. A pending or unknown receipt
 keeps its original identity. If the replica answers that it has no receipt
-for a captured draft, the edits return to their ordinary draft state. A draft
-typed in this session can be saved under a fresh mutation ID. A draft restored
-from a checkpoint waits for Restore or Discard. Edits made during capture stay
-with the draft. A unique pending operation from this client's native pending
+for a captured draft, the session that dispatched the update can send its exact
+operation again under the original ID. With a checkpoint it first claims the
+current generation. A reopened or imported draft waits for Restore or Discard.
+Restore saves any remaining edits under a new ID. Edits typed after dispatch
+stay with the draft. A unique pending operation from this client's native pending
 API can recover an editor session; foreign or
 ambiguous pending ownership refuses. For leases opened without a draft checkpoint, retain the
 snapshot's `RecordRecoveryRef` (`mutationId`, `recordId`, `baseRevision`) in the
