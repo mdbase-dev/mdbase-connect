@@ -184,7 +184,22 @@ export class RecordSessionImpl {
                 body: capture.body, patch: packPatch(capture.patch), ...(capture.loose ? { loose: true as const } : {}) } : null };
     }
     keepDraft = async (): Promise<void> => {
-        if (!this.choosing) await this.checkpoint?.write(this.storedDraft());
+        if (this.choosing || !this.checkpoint) return;
+        try {
+            await this.checkpoint.write(this.storedDraft());
+        } catch (error) {
+            if (!this.needsReview && this.checkpoint.displaced) {
+                this.needsReview = true;
+                this.leaveRoom();
+                this.draftBase ??= this.currentBase();
+                this.remote = null;
+                this.state = "conflict";
+                this.publish();
+                // A failed flush reads the record on its refusal path.
+                if (!this.running) await this.refresh();
+            }
+            throw error;
+        }
     };
     private reviewRequired() {
         return refusal("conflict", "Choose which draft to keep before editing.", "record_draft_review");
@@ -209,7 +224,7 @@ export class RecordSessionImpl {
             const patch = keep === "mine" ? this.patch : new Map<string, CborValue | undefined>();
             const base = { body: remote.body!, revision: remote.revision, frontmatter: remote.frontmatter };
             const dirty = body !== remote.body || patch.size > 0;
-            await this.checkpoint!.write(dirty ? { version: 1, base, body, patch: packPatch(patch), capture: null } : null, true);
+            await this.checkpoint!.write(dirty ? { version: 1, base, body, patch: packPatch(patch), capture: null } : null, keep);
             this.needsReview = false;
             this.handed = null;
             this.base = remote;
@@ -972,6 +987,11 @@ export class RecordSessionImpl {
                     continue;
                 }
                 const { current, receipts } = await this.readWithReceipts(signal);
+                // A checkpoint write can lose its generation during this read.
+                if (this.needsReview) {
+                    this.remote = current;
+                    throw this.reviewRequired();
+                }
                 this.reconcilePending(current, receipts);
                 if (isProtected(current)) {
                     this.charge(this.body, this.patch, this.base, current);

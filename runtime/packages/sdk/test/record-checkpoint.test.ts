@@ -77,17 +77,94 @@ describe("device-local record draft", () => {
         expect(c.session.getSnapshot().body).toBe("Original");
     });
 
-    it("refuses an older window's write after another window discarded the draft", async () => {
+    it.each(["mine", "theirs"] as const)("reviews an older window's write after another window discarded the draft (%s)", async choice => {
         const f = fixture();
-        const a = await (await f.open()).records.open(f.record.id, { checkpoint: f.checkpoint });
+        const client = await f.open();
+        const update = vi.spyOn(client, "update");
+        const a = await client.records.open(f.record.id, { checkpoint: f.checkpoint });
         a.session.setBody("Earlier draft");
         await a.session.keepDraft();
         const b = await (await f.open()).records.open(f.record.id, { checkpoint: f.checkpoint });
         await b.session.reviewDraft("theirs");
+        f.replica.editElsewhere(f.record.id, { frontmatter: { title: "Peer title" } });
         a.session.setBody("Later typing in the older window");
         await expect(a.session.keepDraft()).rejects.toThrow();
-        const c = await (await f.open()).records.open(f.record.id, { checkpoint: f.checkpoint });
+        expect(a.session.getSnapshot()).toMatchObject({ state: "conflict", body: "Later typing in the older window",
+            remote: { frontmatter: { title: "Peer title" } }, checkpoint: { stored: false, needsReview: true } });
+        expect(() => a.session.setBody("Overwrite")).toThrow();
+        expect(await a.session.flush()).toMatchObject({ ok: false });
+        const openAgain = async () => (await f.open()).records.open(f.record.id, { checkpoint: f.checkpoint });
+        const c = await openAgain();
         expect(c.session.getSnapshot()).toMatchObject({ body: "Original", checkpoint: { stored: false, needsReview: false } });
+        expect(update).not.toHaveBeenCalled();
+        await a.session.reviewDraft(choice);
+        const mine = choice === "mine";
+        const body = mine ? "Later typing in the older window" : "Original";
+        expect((await openAgain()).session.getSnapshot()).toMatchObject({ body, checkpoint: { stored: mine, needsReview: mine } });
+        expect(await a.session.flush()).toMatchObject({ ok: true });
+        expect(update).toHaveBeenCalledTimes(mine ? 1 : 0);
+        expect(await client.get(f.record.id, { include: { body: true } })).toMatchObject({ body, frontmatter: { title: "Peer title" } });
+    });
+
+    it.each(["mine", "theirs"] as const)("requires a choice before replacing a newer window's stored edits (%s)", async choice => {
+        const f = fixture();
+        const client = await f.open();
+        const update = vi.spyOn(client, "update");
+        const a = await client.records.open(f.record.id, { checkpoint: f.checkpoint });
+        a.session.setBody("First");
+        await a.session.keepDraft();
+        const other = await f.open();
+        const b = await other.records.open(f.record.id, { checkpoint: f.checkpoint });
+        expect(b.session.getSnapshot()).toMatchObject({ body: "First", checkpoint: { needsReview: true } });
+        await b.session.reviewDraft("mine");
+        b.session.setBody("Second window's work");
+        await b.session.keepDraft();
+        a.session.setBody("First window's work");
+        expect(await a.session.flush()).toMatchObject({ ok: false });
+        expect(a.session.getSnapshot()).toMatchObject({ remote: { body: "Original" }, recovery: null,
+            checkpoint: { needsReview: true, stored: false } });
+        const openAgain = async () => (await f.open()).records.open(f.record.id, { checkpoint: f.checkpoint });
+        expect((await openAgain()).session.getSnapshot().body).toBe("Second window's work");
+        expect(update).not.toHaveBeenCalled();
+        b.session.setBody("Still typing");
+        await b.session.keepDraft();
+        if (choice === "mine") {
+            await expect(a.session.reviewDraft("mine")).rejects.toThrow();
+            expect((await openAgain()).session.getSnapshot().body).toBe("Still typing");
+        }
+        await a.session.reviewDraft(choice);
+        const mine = choice === "mine";
+        const body = mine ? "First window's work" : "Original";
+        expect(a.session.getSnapshot()).toMatchObject({ body, checkpoint: { needsReview: false, problem: null, stored: mine } });
+        expect((await openAgain()).session.getSnapshot().body).toBe(mine ? body : "Still typing");
+        expect(b.session.getSnapshot().body).toBe("Still typing");
+        expect(await a.session.flush()).toMatchObject({ ok: true });
+        expect(update).toHaveBeenCalledTimes(mine ? 1 : 0);
+        expect((await client.get(f.record.id, { include: { body: true } })).body).toBe(body);
+    });
+
+    it("keeps review actionable when an unchanged flush is reading during a generation conflict", async () => {
+        const f = fixture();
+        const client = await f.open();
+        const a = await client.records.open(f.record.id, { checkpoint: f.checkpoint });
+        a.session.setBody("Earlier draft");
+        await a.session.keepDraft();
+        const b = await (await f.open()).records.open(f.record.id, { checkpoint: f.checkpoint });
+        await b.session.reviewDraft("theirs");
+        a.session.setBody("Original");
+        const get = client.get.bind(client);
+        let resume!: () => void;
+        const reading = new Promise<void>(resolve => { resume = resolve; });
+        vi.spyOn(client, "get").mockImplementationOnce(async (...args) => {
+            await reading;
+            return get(...args);
+        });
+        const flushing = a.session.flush();
+        await expect(a.session.keepDraft()).rejects.toThrow();
+        resume();
+        expect(await flushing).toMatchObject({ ok: false });
+        expect(a.session.getSnapshot()).toMatchObject({ state: "conflict", remote: { body: "Original" }, checkpoint: { needsReview: true } });
+        await a.session.reviewDraft("theirs");
     });
 
     it.each(["inline", "lookup"])("does not report a draft stored when the write that moves its base fails (%s receipt)", async mode => {
