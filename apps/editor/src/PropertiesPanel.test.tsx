@@ -338,14 +338,14 @@ describe("typed note properties", () => {
     expect(editor).toHaveValue(normalized);
     fireEvent.change(editor, { target: { value: `${normalized}More.\n` } });
     fireEvent.blur(editor);
-    await waitFor(() => expect(onSaveDocument).toHaveBeenCalledWith(`${normalized}More.\n`, sourceNote.document));
+    await waitFor(() => expect(onSaveDocument).toHaveBeenCalledWith(`${normalized}More.\n`, sourceNote.revision));
     expect(onClose).not.toHaveBeenCalled();
     expect(screen.getByRole("complementary", { name: "Note properties" })).toBeInTheDocument();
 
     onSaveDocument.mockClear();
     fireEvent.change(editor, { target: { value: `${normalized}More again.\n` } });
     await user.click(screen.getByRole("button", { name: "Save source" }));
-    await waitFor(() => expect(onSaveDocument).toHaveBeenCalledWith(`${normalized}More again.\n`, `${normalized}More.\n`));
+    await waitFor(() => expect(onSaveDocument).toHaveBeenCalledWith(`${normalized}More again.\n`, "revision-6"));
     expect(onClose).toHaveBeenCalledOnce();
   });
 
@@ -395,7 +395,7 @@ describe("typed note properties", () => {
     const nextDocument = oldDocument.replace("custom: old", "custom: from-source");
     fireEvent.change(sourceEditor, { target: { value: nextDocument } });
     fireEvent.blur(sourceEditor);
-    await waitFor(() => expect(onSaveDocument).toHaveBeenCalledWith(nextDocument, oldDocument));
+    await waitFor(() => expect(onSaveDocument).toHaveBeenCalledWith(nextDocument, noteWithFieldEdit.revision));
     const fieldSaveCount = onSave.mock.calls.length;
     await new Promise((resolve) => window.setTimeout(resolve, 650));
     expect(onSave).toHaveBeenCalledTimes(fieldSaveCount);

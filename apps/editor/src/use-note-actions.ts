@@ -418,7 +418,7 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
     }
   }
 
-  async function saveRecordSource(path: string, source: string, previousSource: string): Promise<NoteDocument | false> {
+  async function saveRecordSource(path: string, source: string, revision: string): Promise<NoteDocument | false> {
     if (mutationScope.current.isFrozen || !canEditNotes) return false;
     const token = mutationScope.current.token();
     const session = noteSessions.current.get(path);
@@ -428,8 +428,7 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
       await session.flush();
       if (!mutationScope.current.isCurrent(token)) return false;
       const base = session.document;
-      const currentSource = base.document ?? composeRecordSource(base.frontmatter, base.body ?? "");
-      if (currentSource !== previousSource) {
+      if (base.revision !== revision) {
         const message = t`This note finished saving after Source was opened. Your source draft is preserved; close and reopen the panel to start from the latest record.`;
         if (noteSessions.current.active === session) setPropertiesError(message);
         else setNotice(t`Couldn’t update source for “${session.draft.title || session.document.path}”. ${message}`);
@@ -438,7 +437,7 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
       const updated = await runNoteOperation(session, "properties", () => gateway.updateDocument(
         base.path,
         source,
-        base.revision
+        revision
       ));
       if (!mutationScope.current.isCurrent(token)) return false;
       await syncAfterWrite(session);

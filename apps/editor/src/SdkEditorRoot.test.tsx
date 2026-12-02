@@ -1,4 +1,4 @@
-import { noteWriter } from "./workspace-chunks";
+import { noteProperties, noteWriter } from "./workspace-chunks";
 import { NoteSession } from "./note-session";
 import type { EditorCollectionSwitcher } from "./editor-collections";
 import { NativeEditorGateway } from "./native-gateway";
@@ -668,4 +668,25 @@ it("offers the original ID's stored draft after Delete and Undo", async () => {
   const review = await screen.findByRole("status", { name: "Unsaved draft found" });
   expect(review).toHaveTextContent("Text in the other window");
   expect(await gateway.read("one.md")).toMatchObject({ id, body: "Original" });
+});
+
+async function sourceEditor() {
+  await noteProperties.preload();
+  fireEvent.click(screen.getByRole("button", { name: "Note properties" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Property options" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Edit as source" }));
+  return screen.findByRole("textbox", { name: "Complete record source" }) as Promise<HTMLTextAreaElement>;
+}
+
+it("keeps the peer body when Source was already dirty before the peer edit arrived", async () => {
+  const { replica, id, body, gateway } = await opened();
+  const source = await sourceEditor();
+  fireEvent.change(source, { target: { value: source.value.replace("Old", "Mine") } });
+  act(() => replica.editElsewhere(id, { body: "Peer writing" }));
+  await waitFor(() => expect(body).toHaveValue("Peer writing"));
+  expect(source.value).toContain("Original");
+  fireEvent.click(screen.getByRole("button", { name: "Save source" }));
+  await screen.findByText("Source could not be saved. Your edits are still here.");
+  expect(source.value).toContain("Mine");
+  expect((await gateway.read("one.md")).body).toBe("Peer writing");
 });

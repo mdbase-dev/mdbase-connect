@@ -2838,7 +2838,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
           onClose={() => setInspector(undefined)}
           onDiscardInvalid={() => setNotice(t`Invalid property edits were discarded.`, "info")}
           onSave={saveProperties}
-          onSaveDocument={(source, previousSource) => saveRecordSource(document.path, source, previousSource)}
+          onSaveDocument={(source, revision) => saveRecordSource(document.path, source, revision)}
         />}
       </Suspense> : noteLoading ? <InspectorPanelLoading label={inspectorLabel(inspector)} /> : null}</InspectorFrame>}
     </>}

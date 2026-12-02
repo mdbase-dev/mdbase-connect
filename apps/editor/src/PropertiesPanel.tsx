@@ -37,7 +37,7 @@ interface PropertiesPanelProps {
   onClose: () => void;
   onDiscardInvalid?: () => void;
   onSave: (path: string, value: JsonObject) => Promise<void>;
-  onSaveDocument?: (document: string, previousDocument: string) => Promise<NoteDocument | false> | NoteDocument | false;
+  onSaveDocument?: (document: string, revision: string) => Promise<NoteDocument | false> | NoteDocument | false;
 }
 
 export function PropertiesPanel({
@@ -84,7 +84,7 @@ export function PropertiesPanel({
   const [raw, setRaw] = useState(() => JSON.stringify(initial, null, 2));
   const [source, setSource] = useState(initialDocument);
   const [persistedDocument, setPersistedDocument] = useState(initialDocument);
-  const sourceBaseline = useRef(initialDocument);
+  const sourceBaseline = useRef({ document: initialDocument, revision: note.revision });
   const latestSource = useRef(source);
   const sourceSaveCallback = useRef(onSaveDocument);
   const readOnlyRef = useRef(readOnly);
@@ -137,16 +137,13 @@ export function PropertiesPanel({
     });
   }, [initial]);
   useEffect(() => {
-    const previous = sourceBaseline.current;
-    sourceBaseline.current = initialDocument;
+    if (latestSource.current !== sourceBaseline.current.document) return;
+    sourceBaseline.current = { document: initialDocument, revision: note.revision };
+    latestSource.current = initialDocument;
+    lastSourceSubmitted.current = initialDocument;
+    setSource(initialDocument);
     setPersistedDocument(initialDocument);
-    setSource((current) => {
-      if (current !== previous) return current;
-      latestSource.current = initialDocument;
-      lastSourceSubmitted.current = initialDocument;
-      return initialDocument;
-    });
-  }, [initialDocument]);
+  }, [initialDocument, note.revision]);
   useEffect(() => {
     if (readOnly || !changed || fieldsInvalid) {
       if (!changed) {
@@ -183,9 +180,9 @@ export function PropertiesPanel({
   useEffect(() => () => {
     const latest = latestSource.current;
     const baseline = sourceBaseline.current;
-    if (readOnlyRef.current || latest === baseline || latest === lastSourceSubmitted.current || sourceSavePromise.current) return;
+    if (readOnlyRef.current || latest === baseline.document || latest === lastSourceSubmitted.current || sourceSavePromise.current) return;
     lastSourceSubmitted.current = latest;
-    void Promise.resolve(sourceSaveCallback.current?.(latest, baseline)).catch(() => undefined);
+    void Promise.resolve(sourceSaveCallback.current?.(latest, baseline.revision)).catch(() => undefined);
   }, [note.path]);
 
   function change(next: JsonObject) {
@@ -254,7 +251,7 @@ export function PropertiesPanel({
     setSaving(true);
     setSourceSaveError(undefined);
     const pending: Promise<NoteDocument | false> = onSaveDocument
-      ? Promise.resolve(onSaveDocument(next, baseline))
+      ? Promise.resolve(onSaveDocument(next, baseline.revision))
         .catch(() => false as const)
       : Promise.resolve(false as const);
     sourceSavePromise.current = pending;
@@ -263,7 +260,7 @@ export function PropertiesPanel({
     setSaving(false);
     if (!saved) {
       setSourceSaveError(t`Source could not be saved. Your edits are still here.`);
-      lastSourceSubmitted.current = baseline;
+      lastSourceSubmitted.current = baseline.document;
       return;
     }
     acceptPersistedDocument(saved, next);
@@ -275,7 +272,7 @@ export function PropertiesPanel({
     const persistedFrontmatter = saved.frontmatter ?? parseRecordSource(persistedSource).frontmatter;
     saveGeneration.current += 1;
     fieldsBaseline.current = persistedFrontmatter;
-    sourceBaseline.current = persistedSource;
+    sourceBaseline.current = { document: persistedSource, revision: saved.revision };
     latestDraft.current = persistedFrontmatter;
     latestSource.current = persistedSource;
     lastSubmitted.current = JSON.stringify(persistedFrontmatter);
