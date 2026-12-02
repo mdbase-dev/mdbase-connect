@@ -160,6 +160,14 @@ describe("note sessions", () => {
     note.release();
   });
 
+  it("explains the SDK editing limit when a readable record is too large to open", async () => {
+    const { gateway, replica, note } = await opened();
+    replica.seed({ path: "large.md", body: "x".repeat(4 * 1024 * 1024) });
+    await expect(gateway.openNote("large.md")).rejects.toSatisfy(error =>
+      error.reason === "record_session_budget" && gatewayError(error) === "This note is too large or too many notes are open.");
+    note.release();
+  });
+
   it("reports a refused write with its actionable field diagnostic", async () => {
     const { note, replica } = await opened();
     replica.failNextWrite({ code: "invalid_record", recovery: "fix_request",

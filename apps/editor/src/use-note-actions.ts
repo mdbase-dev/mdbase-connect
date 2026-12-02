@@ -563,7 +563,8 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
         return { ...snapshot, recordId, restoreIntent: crypto.randomUUID() };
       });
       if (!mutationScope.current.owns(token)) return;
-      noteSessions.current.delete(path);
+      const removed = session ?? (note.id ? noteSessions.current.byId(note.id) : noteSessions.current.get(path));
+      if (removed) noteSessions.current.delete(removed);
       removal?.commit();
       setRecentPaths((current) => forgetRecentPath(current, path));
       if (pendingRecovery) setRecoveryAction((current) => current !== pendingRecovery ? current : { kind: "delete", document: deletedDocument });

@@ -39,6 +39,7 @@ import type {
   FileReadRequest,
   FileUploadRequest,
   Backlink,
+  ImportedNoteDraft,
   LinkTarget,
   MutationOperationOptions,
   DeletedNote,
@@ -592,7 +593,7 @@ export class NativeEditorGateway implements CollectionGateway {
     }
   }
 
-  async openNote(path: string, id?: string, draft?: import("./model").ImportedNoteDraft) {
+  async openNote(path: string, id?: string, draft?: ImportedNoteDraft) {
     this.check();
     const server = connectServerUrl();
     const isPrivate = this.isPrivate();

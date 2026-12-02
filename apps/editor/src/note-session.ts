@@ -1,8 +1,9 @@
-import { isMdbaseError, MdbaseError, type PlainValue, type RecordLease, type RecordSession } from "@mdbase-dev/sdk";
+import { isMdbaseError, MdbaseError, type RecordSessionSnapshot, type PlainValue, type RecordLease, type RecordSession } from "@mdbase-dev/sdk";
 import { t } from "@lingui/core/macro";
 import type { CollectionTypeDescriptor, JsonObject } from "./connect-types";
 import type { CollectionGateway, NoteDocument, TitleSource } from "./model";
 import { noteDocument } from "./next-editor-records";
+import { EditorGatewayError } from "./gateway";
 import { newNoteEditorKey } from "./new-note";
 import { editableNote, persistedBody, titlePatch } from "./note";
 
@@ -13,6 +14,11 @@ export interface Draft {
   title: string;
   body: string;
   source: TitleSource;
+}
+
+/** During review the SDK keeps the original base and updates its remote record. */
+export function displayedRecord(snapshot: RecordSessionSnapshot) {
+  return snapshot.checkpoint?.needsReview && snapshot.remote ? snapshot.remote : snapshot.record;
 }
 
 /**
@@ -45,12 +51,16 @@ export class NoteSession {
   }
 
   get snapshot() { return this.lease.session.getSnapshot(); }
-  get record() { return this.snapshot.remote ?? this.snapshot.record; }
-  get document() { return noteDocument(this.needsReview ? this.record : this.snapshot.record, this.snapshot.state === "saved_on_device"); }
+  get path() { return displayedRecord(this.snapshot).path; }
+  get document() { return noteDocument(displayedRecord(this.snapshot), this.snapshot.state === "saved_on_device"); }
   get remoteDocument() { return this.snapshot.remote && noteDocument(this.snapshot.remote); }
   get pendingRequestId() { return this.snapshot.state === "recovery" ? this.snapshot.recovery?.mutationId : undefined; }
   get dirty() { return !!this.refusedEdit || this.snapshot.dirty; }
   get needsReview() { return !!this.snapshot.checkpoint?.needsReview; }
+  get storedForReview() {
+    const checkpoint = this.snapshot.checkpoint;
+    return !this.refusedEdit && checkpoint?.needsReview && checkpoint.stored && !checkpoint.problem;
+  }
   get deletedElsewhere() { return this.snapshot.state === "deleted"; }
 
   get saveState(): SaveState {
@@ -93,7 +103,7 @@ export class NoteSession {
     this.draft = draft;
     const body = persistedBody(draft.title, draft.body, draft.source);
     if (this.refusedEdit && this.snapshot.body !== this.refusedEdit.baseBody && this.snapshot.body !== body) {
-      this.refusedEdit.error = new MdbaseError({ code: "conflict", recovery: "refresh", message: t`The note changed elsewhere. Copy your text before reopening it.` });
+      this.refusedEdit.error = new EditorGatewayError({ code: "conflict", recovery: "refresh", message: t`The note changed elsewhere. Copy your text before reopening it.` });
       return;
     }
     try {
@@ -148,7 +158,7 @@ export class NoteSessionStore {
   active?: NoteSession;
 
   get(path: string): NoteSession | undefined {
-    for (const session of this.sessions.values()) if (session.document.path === path) return session;
+    for (const session of this.sessions.values()) if (session.path === path) return session;
   }
 
   has(path: string): boolean {
@@ -169,14 +179,7 @@ export class NoteSessionStore {
     if (!session || this.active === session) this.active = undefined;
   }
 
-  delete(path: string): boolean {
-    const session = this.get(path);
-    if (!session) return false;
-    this.remove(session);
-    return true;
-  }
-
-  private remove(session: NoteSession) {
+  delete(session: NoteSession) {
     this.deactivate(session);
     this.sessions.delete(session.snapshot.record.id);
     session.release();
@@ -188,9 +191,9 @@ export class NoteSessionStore {
 
   releaseHidden(shown: readonly string[]) {
     for (const session of this.sessions.values()) {
-      if (session === this.active || shown.includes(session.document.path) || session.activity || session.deleted || session.mutationController) continue;
+      if (session === this.active || shown.includes(session.path) || session.activity || session.deleted || session.mutationController) continue;
       if (session.dirty || session.needsReview || session.snapshot.recovery || session.snapshot.state === "saved_on_device") continue;
-      this.remove(session);
+      this.delete(session);
     }
   }
 

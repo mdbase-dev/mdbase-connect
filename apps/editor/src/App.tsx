@@ -28,7 +28,7 @@ import {
   SquareSplitVerticalIcon as SplitVertical
 } from "./icons";
 import { type CollectionDescription, type CollectionTypeDescriptor } from "./connect-types";
-import { MdbaseError, type RecordSessionSnapshot } from "@mdbase-dev/sdk";
+import { MdbaseError, type JsonObject, type RecordSessionSnapshot } from "@mdbase-dev/sdk";
 import {
   startTransition,
   useCallback,
@@ -93,6 +93,7 @@ import type {
   CollectionFile,
   CollectionSessionSnapshot,
   ConnectionSummary,
+  ImportedNoteDraft,
   NoteDocument
 } from "./model";
 import {
@@ -110,6 +111,7 @@ import {
 } from "./note";
 import { pendingNoteRequestId, pendingNoteToasts, recoverPendingNoteOperation, type RenamePlan } from "./pending-note-mutation";
 import {
+  displayedRecord,
   NoteSession,
   NoteSessionStore,
   type Draft,
@@ -562,8 +564,8 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
 
   const sessionChanged = (session: NoteSession, previous: RecordSessionSnapshot) => {
     const snapshot = session.snapshot;
-    const from = (previous.checkpoint?.needsReview && previous.remote || previous.record).path;
-    const path = session.document.path;
+    const from = displayedRecord(previous).path;
+    const path = session.path;
     if (noteSessions.current.byId(snapshot.record.id) !== session) return;
     const active = noteSessions.current.active === session;
     if (from !== path) {
@@ -581,7 +583,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
         }
       }
     }
-    if (from !== path || previous.record.revision !== snapshot.record.revision ||
+    if (from !== path || displayedRecord(previous).revision !== displayedRecord(snapshot).revision ||
         previous.record.state.state !== snapshot.record.state.state ||
         (previous.state === "saved_on_device") !== (snapshot.state === "saved_on_device")) {
       updateNoteSummary(session.document, from !== path ? from : undefined);
@@ -608,7 +610,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   const onSessionChange = useRef(sessionChanged);
   onSessionChange.current = sessionChanged;
   const opening = useRef(new Map<string, Promise<NoteSession>>());
-  const createSession = useCallback((path: string, id = notesByPath(indexController.getSnapshot().notes).get(path)?.id, importDraft?: import("./model").ImportedNoteDraft) => {
+  const createSession = useCallback((path: string, id = notesByPath(indexController.getSnapshot().notes).get(path)?.id, importDraft?: ImportedNoteDraft) => {
     const existing = id ? noteSessions.current.byId(id) : noteSessions.current.get(path);
     if (existing) return Promise.resolve(existing);
     const key = id ?? path;
@@ -1308,9 +1310,8 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     // A create owns its open and the transfer of later typing. Its lease may
     // only enter the store while the collection is draining.
     await mutationScope.current.drain();
-    if ([...newNoteWrites.current.values()].some(write => write.status === "failed")) throw new Error(t`Not saved yet`);
     await Promise.all([...noteSessions.current.values()]
-      .filter((session) => !session.deleted && !session.deletedElsewhere && !(!session.refusedEdit && session.needsReview && session.snapshot.checkpoint?.stored && !session.snapshot.checkpoint.problem))
+      .filter((session) => !session.deleted && !session.deletedElsewhere && !session.storedForReview)
       .map((session) => session.flush()));
     await mutationScope.current.drain();
   }
@@ -1392,7 +1393,10 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
       setNotice(t`Saving…`, "info");
       return false;
     }
-    const unsavedNewNote = newNoteState.current.notes.some((note) => newNoteStarted(note) && (!newNoteWrites.current.has(note.id) || newNoteWrites.current.get(note.id)?.status === "failed"));
+    const unsavedNewNote = newNoteState.current.notes.some(note => {
+      const write = newNoteWrites.current.get(note.id);
+      return newNoteStarted(note) && (!write || write.status === "failed");
+    });
     if (!typeDraftDirty() && !unsavedNewNote) return drain ? drainBeforeLeave() : true;
     const copy = intent === "add"
       ? { title: t`Connect another collection?`, body: t`Unsaved type or creation changes will be discarded when the new collection opens. Note and property changes will finish saving first.`, confirmLabel: t`Continue` }
@@ -1591,7 +1595,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
         original = next;
         write.landed = { note: created, sent: submitted, input: original };
       }
-      const openCreated = async (draft?: import("./model").ImportedNoteDraft) => {
+      const openCreated = async (draft?: ImportedNoteDraft) => {
         try { return await createSession(created.path, id, draft); }
         catch (error) {
           throw new Error(t`“${created.path}” was created, but could not be opened. ${gatewayError(error)}`);
@@ -1603,8 +1607,9 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
       if (latest && latest !== submitted) {
         const next = newNoteInput(latest, form, occupied);
         const body = createdBody(next);
+        const baseBody = createdBody(original);
         const fields = frontmatterPatch(original.properties, next.properties);
-        if (session.snapshot.body === createdBody(original) && session.snapshot.record.body === createdBody(original) && !session.needsReview && !session.snapshot.recovery) {
+        if (session.snapshot.record.body === baseBody && !session.dirty && !session.needsReview && !session.snapshot.recovery) {
           session.setBody(body);
           if (Object.keys(fields).length) session.patchFrontmatter(fields);
           session.reproject();
@@ -1615,9 +1620,9 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
           if (!session.snapshot.checkpoint || session.dirty || session.needsReview || session.snapshot.recovery) throw keepForCopy();
           write.status = "importing";
           setSessionTick(value => value + 1);
-          noteSessions.current.delete(session.document.path);
+          noteSessions.current.delete(session);
           session = await openCreated({
-            body, fields, baseBody: createdBody(original), baseRevision: created.revision, baseFrontmatter: created.frontmatter as import("@mdbase-dev/sdk").JsonObject
+            body, fields, baseBody, baseRevision: created.revision, baseFrontmatter: created.frontmatter as JsonObject
           });
           if (!mutationScope.current.owns(token)) return;
           const { checkpoint, frontmatter } = session.snapshot;
