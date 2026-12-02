@@ -107,6 +107,61 @@ fn body_replacement_keeps_frontmatter_bytes() {
 }
 
 #[test]
+fn body_after_closing_delimiter_round_trips() {
+    let eof = "---\ntitle: peer\n---";
+    for (source, body, expected) in [
+        (eof, "Mine\n", "---\ntitle: peer\n---\nMine\n"),
+        (
+            "---\r\ntitle: peer\r\n---",
+            "Mine\n",
+            "---\r\ntitle: peer\r\n---\r\nMine\n",
+        ),
+        (
+            "\u{feff}---\ntitle: peer\n---",
+            "Mine\n",
+            "\u{feff}---\ntitle: peer\n---\nMine\n",
+        ),
+        ("---\n---", "Mine\n", "---\n---\nMine\n"),
+        (eof, "", eof),
+        (eof, "\nMine\n", "---\ntitle: peer\n---\n\nMine\n"),
+        (
+            "---\ntitle: peer\n---\n",
+            "\nMine\n",
+            "---\ntitle: peer\n---\n\nMine\n",
+        ),
+    ] {
+        let (doc, _) = Document::parse_at_bounded("note.md", source).unwrap();
+        let out = write(&doc, &[], Some(body)).unwrap();
+        assert_eq!(out, expected);
+        let (after, _) = Document::parse_at_bounded("note.md", &out).unwrap();
+        assert!(after.has_frontmatter());
+        assert!(after.problem().is_none());
+        assert_eq!(after.frontmatter(), doc.frontmatter());
+        assert_eq!(after.body(), body);
+    }
+}
+
+#[test]
+fn field_and_body_write_preserves_the_closing_delimiter() {
+    let body = "\nMine\n";
+    for source in ["---\ntitle: peer\n---", "old body"] {
+        let out = write(
+            &md(source),
+            &[set("title", Value::string("new"))],
+            Some(body),
+        )
+        .unwrap();
+        assert_eq!(out, "---\ntitle: new\n---\n\nMine\n");
+        let after = md(&out);
+        let expected = [("title".to_owned(), Value::string("new"))]
+            .into_iter()
+            .collect::<Map>();
+        assert_eq!(after.frontmatter(), &expected);
+        assert_eq!(after.body(), body);
+    }
+}
+
+#[test]
 fn a_document_without_frontmatter_gains_a_block() {
     let out = apply("just body\n", &[set("a", Value::int(1))]);
     assert_eq!(out, "---\na: 1\n---\njust body\n");
@@ -251,10 +306,13 @@ fn render_new_documents() {
     .collect();
     let out = render_new(
         &m,
-        "Body\n",
+        "\nBody\n",
         RecordFormat::Markdown,
         mdbn_core::doc::LineEnding::Lf,
     )
     .unwrap();
-    assert_eq!(out, "---\ntitle: T\ntags: [a]\n---\nBody\n");
+    assert_eq!(out, "---\ntitle: T\ntags: [a]\n---\n\nBody\n");
+    let after = md(&out);
+    assert_eq!(after.frontmatter(), &m);
+    assert_eq!(after.body(), "\nBody\n");
 }
