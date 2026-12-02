@@ -267,22 +267,19 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
   }
 
   /** Renames the open note to the path typed in the top bar, or to `path`. */
-  async function requestRename(path = pathDraft, reportUndo = true) {
+  async function requestRename(path = pathDraft, titleSession?: NoteSession) {
     if (mutationScope.current.isFrozen || !canRenameNotes) return;
     const token = mutationScope.current.token();
-    const session = editingPath?.id ? noteSessions.current.byId(editingPath.id) : noteSessions.current.active;
+    const session = titleSession ?? (editingPath?.id ? noteSessions.current.byId(editingPath.id) : noteSessions.current.active);
     if (!session) return;
     const nextPath = safeRenamePath(path);
     if (!nextPath || !nextPath.toLocaleLowerCase().endsWith(".md")) {
       setNotice(t`Use a collection-relative path ending in .md.`);
       return;
     }
-    const shown = editingPath ?? session.document;
-    if (nextPath === shown.path) {
-      setEditingPath(undefined);
-      return;
-    }
-    setEditingPath(undefined);
+    const shown = titleSession ? session.document : editingPath ?? session.document;
+    if (!titleSession) setEditingPath(undefined);
+    if (nextPath === shown.path) return;
     const requestKey = `${shown.id}\n${shown.path}\n${nextPath}`;
     if (renameRequest.current === requestKey) return;
     renameRequest.current = requestKey;
@@ -290,7 +287,7 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
       const from = shown.path;
       const preflight = await runNoteOperation(session, "moving", () => gateway.preflightRename(shown, nextPath));
       if (!mutationScope.current.isCurrent(token)) return;
-      if (noteSessions.current.active !== session) {
+      if (!titleSession && noteSessions.current.active !== session) {
         renameRequest.current = undefined;
         return;
       }
@@ -305,7 +302,7 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
         setRenamePlan(plan);
         return;
       }
-      await performRename(plan, true, undefined, reportUndo);
+      await performRename(plan, true, undefined, !titleSession);
     } catch (error) {
       if (!mutationScope.current.isCurrent(token)) return;
       const message = gatewayError(error);

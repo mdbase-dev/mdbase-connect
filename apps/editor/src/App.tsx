@@ -597,6 +597,8 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
       session.replaced += 1;
       if (active) setDraft(session.draft);
     }
+    session.observeTitleWrite(previous);
+    if (session.filenameFromTitle?.committed && session.filenameFromTitle.confirmed) nameUntitledNote(session);
     if (!session.needsReview && snapshot.state === "conflict" && snapshot.remote && previous.state !== "conflict") {
       session.error = t`“${session.draft.title || path}” changed elsewhere. Your edits are still here.`;
       if (active) setNotice(session.error);
@@ -1661,6 +1663,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
           session.setBody(body);
           if (Object.keys(fields).length) session.patchFrontmatter(fields);
           session.reproject();
+          if (latest.title !== submitted.title) session.rememberFilenameTitle();
         } else {
           // Only a fresh SDK lease can import a draft. Keep the editor's copy
           // until the checkpoint contains precisely the writing we handed over.
@@ -1703,11 +1706,14 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   }
 
   /** A note still on its placeholder file name takes its name from the first title it is given. */
-  function nameUntitledNote() {
-    const session = noteSessions.current.active;
-    if (!session || session.deleted || mutationScope.current.isFrozen || !canRenameNotes) return;
-    const path = titledPath(session.document.path, session.draft.title, getTakenPaths());
-    if (path) void requestRename(path, false);
+  function nameUntitledNote(session = noteSessions.current.active) {
+    const intent = session?.filenameFromTitle;
+    if (!session || !intent || session.deleted || mutationScope.current.isFrozen || !canRenameNotes) return;
+    intent.committed = true;
+    if (!intent.confirmed) return;
+    session.filenameFromTitle = undefined;
+    const path = titledPath(intent.from, intent.title, getTakenPaths());
+    if (path) void requestRename(path, session);
   }
 
   function copyFacet(value: string, label: string) {

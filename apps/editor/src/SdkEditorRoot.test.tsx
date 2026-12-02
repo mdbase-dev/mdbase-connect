@@ -1696,6 +1696,69 @@ it.each(["Move to", "Delete", "folder move", "drag", "Undo"])("an unanswered rev
   expect(f.replica.allRecords.find(r => r.id === note.id)).toMatchObject({ path: "dest/other.md", body: "Other" });
 });
 
+it.each(["definite refusal", "lost reply", "unknown then confirmed", "lost reply after leaving"])("derives the filename only after the title update is taken (%s)", async failure => {
+  await noteWriter.preload();
+  const f = await readyFixture({}, replica => {
+    replica.seed({ path: "Untitled.md", body: "Original" });
+    if (failure === "lost reply after leaving") replica.seed({ path: "z.md", body: "Next" });
+  });
+  const gateway = new NativeEditorGateway(f.mdbase, f.connection);
+  onTestFinished(() => gateway.dispose());
+  render(<App gateway={gateway} />);
+  await screen.findByDisplayValue("Original");
+  const title = screen.getByRole("textbox", { name: "Note title" });
+  const submit = f.client.submit.bind(f.client);
+  const receipt = f.client.awaitReceipt.bind(f.client);
+  const writes: string[] = [];
+  let lost: string | undefined;
+  vi.spyOn(f.client, "submit").mockImplementation(async (ops, opts) => {
+    if (!opts?.dryRun) writes.push(ops[0].kind);
+    if (ops[0].kind !== "update") return submit(ops, opts);
+    if (failure === "definite refusal") {
+      f.replica.failNextWrite({ code: "invalid_record", message: "Title refused", recovery: "fix_request" });
+      return submit(ops, opts);
+    }
+    const write = await submit(ops, opts);
+    lost = write.mutationId;
+    throw new MdbaseError({ code: "unavailable", message: "Lost update reply", recovery: "retry" }, { mutationId: lost });
+  });
+  const confirmed = gate();
+  let stillUnknown = failure === "unknown then confirmed";
+  const lookup = vi.spyOn(f.client, "awaitReceipt").mockImplementation(async (id, opts) => {
+    if (id !== lost) return receipt(id, opts);
+    if (stillUnknown) return { mutation: id, state: "unknown" };
+    await confirmed.held;
+    return { mutation: id, state: "confirmed" };
+  });
+  title.focus();
+  change(title, "My heading");
+  act(() => title.blur());
+  await waitFor(() => expect(writes).toContain("update"));
+  try {
+    expect(writes).toEqual(["update"]);
+    expect(f.replica.allRecords[0].path).toBe("Untitled.md");
+    if (failure === "definite refusal") {
+      expect(f.replica.allRecords[0].body).toBe("Original");
+      await screen.findByRole("button", { name: "Retry save" });
+      expect(writes).toEqual(["update"]);
+      return;
+    }
+    await waitFor(() => expect(lookup).toHaveBeenCalledWith(lost, expect.anything()));
+    if (stillUnknown) {
+      expect(f.replica.allRecords[0].path).toBe("Untitled.md");
+      expect(writes).toEqual(["update"]);
+      stillUnknown = false;
+      act(() => f.replica.editElsewhere(f.replica.allRecords[0].id, { frontmatter: { topic: "A watch notification" } }));
+    }
+    if (failure === "lost reply after leaving") {
+      fireEvent.click(screen.getByRole("option", { name: "z" }));
+      await screen.findByDisplayValue("Next");
+    }
+  } finally { await act(async () => confirmed.resume()); }
+  await waitFor(() => expect(f.replica.allRecords[0].path).toBe("My heading.md"));
+  expect(writes).toEqual(["update", "rename"]);
+});
+
 it("explains a rejected field handoff when edit access becomes view access", async () => {
   const f = await opened();
   fireEvent.click(screen.getByRole("button", { name: "Note properties" }));
@@ -1773,4 +1836,60 @@ it("leaves a just-checkpointed edit according to the switch intent during an in-
   } finally { await act(async () => first.resume()); }
   expect(await leave).toBe(true);
   expect(f.replica.allRecords[0].body).toBe("Second");
+});
+
+it("the receipt of an earlier body write cannot name the file for a later title", async () => {
+  const f = await readyFixture({}, replica => replica.seed({ path: "Untitled.md", body: "Original" }));
+  const gateway = new NativeEditorGateway(f.mdbase, f.connection);
+  onTestFinished(() => gateway.dispose());
+  render(<App gateway={gateway} />);
+  const body = await screen.findByDisplayValue("Original");
+  const firstSave = gate();
+  const titleSave = gate();
+  const submit = f.client.submit.bind(f.client);
+  const writes: string[] = [];
+  vi.spyOn(f.client, "submit").mockImplementation(async (ops, opts) => {
+    if (!opts?.dryRun) writes.push(ops[0].kind);
+    if (ops[0].kind === "update") {
+      if (writes.length === 1) await firstSave.held;
+      else {
+        await titleSave.held;
+        f.replica.failNextWrite({ code: "invalid_record", message: "Title refused", recovery: "fix_request" });
+      }
+    }
+    return submit(ops, opts);
+  });
+  change(body, "First write");
+  try {
+    await waitFor(() => expect(writes).toEqual(["update"]));
+    const title = screen.getByRole("textbox", { name: "Note title" });
+    title.focus();
+    change(title, "My heading");
+    act(() => title.blur());
+    await act(async () => firstSave.resume());
+    await waitFor(() => expect(writes).toEqual(["update", "update"]));
+    expect(f.replica.allRecords[0]).toMatchObject({ path: "Untitled.md", body: "First write" });
+  } finally { firstSave.resume(); await act(async () => titleSave.resume()); }
+  await screen.findByRole("button", { name: "Retry save" });
+  expect(writes).toEqual(["update", "update"]);
+  expect(f.replica.allRecords[0]).toMatchObject({ path: "Untitled.md", body: "First write" });
+});
+
+it("does not name an Untitled file from an unrelated save after a title edit was undone", async () => {
+  const f = await readyFixture({}, replica => replica.seed({ path: "Untitled.md", body: "# Existing title\n\nOriginal" }));
+  const gateway = new NativeEditorGateway(f.mdbase, f.connection);
+  onTestFinished(() => gateway.dispose());
+  render(<App gateway={gateway} />);
+  const body = await screen.findByDisplayValue("Original");
+  const title = screen.getByRole("textbox", { name: "Note title" });
+  const submit = vi.spyOn(f.client, "submit");
+  change(body, "New paragraph");
+  title.focus();
+  change(title, "Temporary title");
+  change(title, "Existing title");
+  act(() => title.blur());
+  await waitFor(() => expect(f.replica.allRecords[0].body).toContain("New paragraph"));
+  await waitFor(() => expect(screen.getByRole("main", { name: "Note editor" })).toHaveAttribute("data-save-state", "saved"));
+  expect(f.replica.allRecords[0].path).toBe("Untitled.md");
+  expect(submit.mock.calls.flatMap(([ops]) => ops.map(op => op.kind))).toEqual(["update"]);
 });
