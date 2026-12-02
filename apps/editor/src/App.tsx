@@ -2573,9 +2573,9 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
               <pre>{JSON.stringify(session.snapshot.frontmatter, null, 2)}</pre>
               {session.remoteDocument && <><strong><Trans>Latest version</Trans></strong><pre>{session.remoteDocument.body}</pre><pre>{JSON.stringify(session.remoteDocument.frontmatter, null, 2)}</pre></>}
             </details>
-            <div className="conflict-actions"><button disabled={!canEditNotes || mutationsFrozen || pendingNoteMutations.length > 0}
+            <div className="conflict-actions"><button disabled={!canEditNotes || mutationsFrozen || pendingNoteMutations.length > 0 || !!session.snapshot.recovery}
               onClick={() => void session.reviewDraft("mine").catch(error => setNotice(gatewayError(error)))}><Trans>Restore unsaved edits</Trans></button>
-            <button onClick={() => void session.reviewDraft("theirs").catch(error => setNotice(gatewayError(error)))}><Trans>Discard recovered edits</Trans></button></div>
+            <button disabled={!!session.snapshot.recovery} onClick={() => void session.reviewDraft("theirs").catch(error => setNotice(gatewayError(error)))}><Trans>Discard recovered edits</Trans></button></div>
           </section>}
           {deletedElsewhere && session && <section className="conflict-resolver" role="status" aria-label={t`Note deleted elsewhere`}>
             <strong><Trans>This note was deleted in another app or on another device.</Trans></strong>

@@ -5,6 +5,7 @@ import { App } from "./App";
 import { connectServerUrl } from "./connect-endpoint";
 // @vitest-environment-options {"url": "https://editor.mdbase.dev/"}
 import { act, fireEvent, render, screen, waitFor, within } from "./test/locale";
+import userEvent from "@testing-library/user-event";
 import { StrictMode, useEffect, type ReactNode } from "react";
 import { isMdbaseError, type Mdbase } from "@mdbase-dev/sdk";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -356,7 +357,7 @@ it("autosaves without a local backup when IndexedDB is blocked and keeps the leg
   expect(localStorage.getItem(key)).toBeNull();
 });
 
-async function openStoredDraft(pending = false) {
+async function openStoredDraft(pending = false, laterTyping?: string) {
   const fixture = await readyFixture({}, replica => replica.seed({ path: "one.md", body: "Original" }));
   const other = await fixture.replica.client();
   onTestFinished(() => other.close());
@@ -369,6 +370,7 @@ async function openStoredDraft(pending = false) {
       vi.spyOn(client, "awaitReceipt").mockImplementation(async mutation => ({ mutation, state: "pending" }));
     }
     expect((await lease.session.flush()).ok).toBe(true);
+    if (laterTyping !== undefined) lease.session.setBody(laterTyping);
   }
   await lease.session.keepDraft();
   prior.dispose();
@@ -397,6 +399,41 @@ it("keeps rename paused during review of a pending device checkpoint", async () 
   fireEvent.change(path, { target: { value: "two.md" } });
   await act(async () => { fireEvent.submit(path.closest("form")!); });
   expect(preflight).not.toHaveBeenCalled();
+});
+
+it.each([undefined, "Edits after saving"])("settles the original pending save in the open editor (later typing: %s)", async later => {
+  const { gateway, replica, client } = await openStoredDraft(true, later);
+  const update = vi.spyOn(client, "update");
+  render(<App gateway={gateway} />);
+  const body = await screen.findByDisplayValue(later ?? "On device");
+  expect(body).toHaveAttribute("readonly");
+  const pending = await screen.findByRole("status", { name: "Unsaved draft found" });
+  expect(within(pending).getByRole("button", { name: "Restore unsaved edits" })).toBeDisabled();
+  expect(within(pending).getByRole("button", { name: "Discard recovered edits" })).toBeDisabled();
+
+  vi.mocked(client.awaitReceipt).mockRestore();
+  const receipt = client.awaitReceipt.bind(client);
+  vi.spyOn(client, "awaitReceipt").mockImplementation(async (...args) => {
+    const { records: _inline, ...status } = await receipt(...args);
+    return status;
+  });
+  act(() => replica.setOnline(true));
+  if (later) {
+    const review = screen.getByRole("status", { name: "Unsaved draft found" });
+    const restore = within(review).getByRole("button", { name: "Restore unsaved edits" });
+    await waitFor(() => expect(restore).toBeEnabled());
+    expect(review).toHaveTextContent(later);
+    expect(review).toHaveTextContent("On device");
+    const user = userEvent.setup();
+    await user.click(within(review).getByText("Review recovered text"));
+    await user.click(restore);
+  }
+  await waitFor(() => expect(body).not.toHaveAttribute("readonly"));
+  expect(screen.queryByRole("status", { name: "Unsaved draft found" })).toBeNull();
+  expect(update).not.toHaveBeenCalled();
+  fireEvent.change(body, { target: { value: "Can continue writing" } });
+  await waitFor(() => expect(replica.allRecords[0].body).toBe("Can continue writing"));
+  expect(update).toHaveBeenCalledOnce();
 });
 
 it("reuses and releases the reviewed note's lease when its renamed row is selected", async () => {
