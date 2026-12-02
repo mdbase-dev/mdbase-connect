@@ -722,7 +722,13 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
         recordNoteNavigation(path, options.historyIndex);
         return true;
       }
-      // Keep the active session (and its editor) until the next read succeeds.
+      const previous = noteSessions.current.active;
+      const background = latestWorkspace.current.panes.flatMap((pane, index) =>
+        index !== latestWorkspace.current.focused ? tabNote(paneTab(pane)) ?? [] : []);
+      if (previous && noteSessions.current.releaseIfUnused(previous, background)) {
+        setDocument(undefined);
+        setDraft(undefined);
+      }
       // Startup may fetch early, but title/body projection needs the type metadata.
       setPendingNotePath(path);
       setNoteLoading(true);
