@@ -1268,6 +1268,19 @@ it("keeps a replacement out of a delayed forward rename", async () => {
   expect(replica.allRecords.find(r => r.id === replacement)?.path).toBe("one.md");
 });
 
+it.each(["switch", "sign_out"] as const)("leaves a just-checkpointed edit according to the %s intent", async intent => {
+  const { body, session, view, gateway, replica, leave } = await opened();
+  change(body, "My checkpointed paragraph");
+  await act(() => session.keepDraft());
+  expect(session.getSnapshot()).toMatchObject({ state: "unsaved", checkpoint: { stored: true } });
+  expect(replica.allRecords[0].body).toBe("Original");
+  await act(async () => { expect(await leave(intent)).toBe(true); });
+  view.unmount();
+  gateway.dispose();
+  await pause(750);
+  expect(replica.allRecords[0].body).toBe(intent === "switch" ? "My checkpointed paragraph" : "Original");
+});
+
 it.each([false, true])("finishes a checkpointed autosave after leaving the note (restart %s)", async restart => {
   const f = await opened(true);
   fireEvent.change(f.body, { target: { value: "Queued for autosave" } });

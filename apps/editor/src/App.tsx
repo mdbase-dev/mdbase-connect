@@ -1332,14 +1332,15 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     }
   }
 
-  async function flushCollectionWork() {
+  async function flushCollectionWork(finishScheduled = true) {
     // A create owns its open and the transfer of later typing. Its lease may
     // only enter the store while the collection is draining.
     await mutationScope.current.drain();
     await Promise.all([...noteSessions.current.values()].map(async session => {
-      if (!session.windowWriting) return;
+      if (!(finishScheduled && session.saveDue) && !session.windowWriting) return;
       if (session.propertyEdits.dirty) throw new Error(t`Recover the unsaved edits in this note before changing it.`);
-      const result = await session.save();
+      let result;
+      do { result = await session.save(); } while (finishScheduled && result.ok && session.saveDue);
       if (session.windowWriting) {
         if (!result.ok) throw new MdbaseError(result.problem);
         throw new Error(t`Unsaved edits cannot be backed up in this browser. Keep this tab open until saving finishes.`);
@@ -1437,7 +1438,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
       const write = newNoteWrites.current.get(note.id);
       return newNoteStarted(note) && (!write || write.status === "failed");
     });
-    if (!typeDraftDirty() && !unsavedNewNote) return drain ? drainBeforeLeave() : true;
+    if (!typeDraftDirty() && !unsavedNewNote) return drain ? drainBeforeLeave(intent) : true;
     const copy = intent === "add"
       ? { title: t`Connect another collection?`, body: t`Unsaved type or creation changes will be discarded when the new collection opens. Note and property changes will finish saving first.`, confirmLabel: t`Continue` }
       : intent === "sign_out"
@@ -1449,16 +1450,16 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
       title: copy.title,
       body: <p>{copy.body}</p>,
       confirmLabel: copy.confirmLabel,
-      onConfirm: () => { resolve(drain ? drainBeforeLeave() : true); },
+      onConfirm: () => { resolve(drain ? drainBeforeLeave(intent) : true); },
       onDismiss: () => resolve(false)
     }));
   }
 
-  async function drainBeforeLeave(): Promise<boolean> {
+  async function drainBeforeLeave(intent: LeaveIntent): Promise<boolean> {
     mutationScope.current.freeze();
     setMutationsFrozen(true);
     try {
-      await flushCollectionWork();
+      await flushCollectionWork(intent !== "sign_out");
       return true;
     } catch (error) {
       setNotice(gatewayError(error));

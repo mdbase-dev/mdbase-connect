@@ -57,6 +57,9 @@ export class NoteSession {
   get pendingRequestId() { return this.snapshot.state === "recovery" ? this.snapshot.recovery?.mutationId : undefined; }
   get dirty() { return this.snapshot.dirty; }
   get needsReview() { return !!this.snapshot.checkpoint?.needsReview; }
+  get saveDue() {
+    return !this.needsReview && (this.snapshot.state === "unsaved" || this.snapshot.state === "saving");
+  }
   get windowWriting() {
     const { checkpoint, dirty, recovery } = this.snapshot;
     return this.propertyEdits.dirty ||
@@ -226,7 +229,7 @@ export class NoteSessionStore {
 
   releaseIfUnused(session: NoteSession, shown: readonly string[]) {
     if (shown.includes(session.path) || session.windowWriting || session.activity || session.deleted ||
-        session.mutationController || session.snapshot.state === "unsaved" || session.snapshot.state === "saving") return false;
+        session.mutationController || session.saveDue) return false;
     this.delete(session);
     return true;
   }
