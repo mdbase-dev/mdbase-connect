@@ -199,7 +199,9 @@ export class NativeNoteObservation implements NoteObservation {
       return { ok: true };
     } catch (error) {
       if (this.closed || signal.aborted || isMdbaseError(error, "cancelled")) return cancelled();
-      const problem = nativeProblem(error);
+      const problem = nativeProblem(isMdbaseError(error, "invalid_request") && error.reason === "cursor_stale"
+        ? new EditorGatewayError({ ...error.toProblem(), message: t`The collection changed while its notes were loading. Reload to try again.` }, { cause: error })
+        : error);
       // A failed body upgrade leaves the last complete metadata inventory
       // usable. The hydration caller still receives the failure for retry.
       if (optionalHydration && this.snapshot.state === "loading") this.publish({ state: "ready" }, "reload");
