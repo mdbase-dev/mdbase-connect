@@ -452,15 +452,12 @@ test("keeps the writing measure while placing editor scrollbars at the pane edge
   expect(wrapped.scrollWidth).toBeLessThanOrEqual(wrapped.clientWidth + 1);
   expect(wrapped.scrollHeight).toBeGreaterThan(wrapped.clientHeight);
 
-  await page.evaluate(() => {
-    localStorage.setItem("mdbase-editor:preferences", JSON.stringify({
-      vim: false,
-      lineWrapping: false,
-      quietMarkdown: true,
-      fontSize: 17
-    }));
-  });
-  await reloadLocalCollection(page);
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const wrap = page.getByRole("switch", { name: "Wrap long lines" });
+  await expect(wrap).toBeChecked();
+  await wrap.click();
+  await expect(wrap).not.toBeChecked();
+  await page.getByRole("button", { name: /^All notes, / }).click();
   await expect(title).toBeVisible();
   await body.fill(longLine);
 
