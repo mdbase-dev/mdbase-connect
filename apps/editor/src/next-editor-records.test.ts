@@ -64,6 +64,38 @@ describe("NextEditorRecords (SDK stand-in, not LAB)", () => {
     expect(replace).toHaveBeenCalledWith(expect.objectContaining({ id: f.record.id }), source, expect.objectContaining({ ifRevision: base.revision }));
   });
 
+  it("submits bulk property replacements together and reads back every original record", async () => {
+    const f = await fixture();
+    const other = f.replica.seed({ path: "notes/other.md", body: "Second" });
+    const bases = await Promise.all([f.record, other].map(record => f.adapter.read(record.path)));
+    const submit = vi.spyOn(f.client, "submit");
+    const changes = bases.map(note => ({ path: note.path, revision: note.revision,
+      document: "---\nstatus: done\n---\n" + note.body }));
+    const updated = await f.adapter.updateDocuments(changes);
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(submit.mock.calls[0][0]).toEqual(bases.map((note, i) => ({
+      kind: "document", id: [f.record.id, other.id][i], ifRevision: note.revision,
+      base: { path: note.path, doc: note.document }, new: { path: note.path, doc: changes[i].document },
+    })));
+    expect(updated.map(note => [note.path, note.frontmatter.status])).toEqual(bases.map(note => [note.path, "done"]));
+  });
+
+  it("recovers the whole receipt when one bulk readback is interrupted, without a second submit", async () => {
+    const f = await fixture();
+    const other = f.replica.seed({ path: "notes/other.md", body: "Second" });
+    const bases = await Promise.all([f.record, other].map(record => f.adapter.read(record.path)));
+    const submit = vi.spyOn(f.client, "submit");
+    const reads = vi.spyOn(f.client, "readMany").mockRejectedValueOnce(new Error("Interrupted readback"));
+    await expect(f.adapter.updateDocuments(bases.map(note => ({ path: note.path, revision: note.revision,
+      document: "---\ntitle: Edited\n---\n" + note.body })))).rejects.toThrow("Interrupted readback");
+    const [pending] = f.adapter.pendingMutations();
+    expect(pending.recordIds).toEqual([f.record.id, other.id]);
+    await f.adapter.recover(pending.mutationId);
+    expect(reads).toHaveBeenLastCalledWith(pending.recordIds, expect.anything());
+    expect(f.adapter.pendingMutations()).toEqual([]);
+    expect(submit).toHaveBeenCalledTimes(1);
+  });
+
   it("rejects an unobserved revision instead of reading a fresh base for a stale edit", async () => {
     const f = await fixture();
     const update = vi.spyOn(f.client, "update");
