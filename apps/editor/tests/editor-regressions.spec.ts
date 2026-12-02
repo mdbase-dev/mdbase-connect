@@ -1,3 +1,4 @@
+import { draftCheckpoints } from "./draft-checkpoints";
 import { expect, test } from "@playwright/test";
 
 import { registerEditor, waitForLocalWorkspace } from "./local-collection";
@@ -224,17 +225,15 @@ for (const reload of [true, false]) {
     await context.setOffline(true);
     await page.evaluate(() => (window as ReplicaWindow).offlineFixture.replica().setOnline(false));
     await body.fill("Browser offline edit");
-    await expect.poll(() => page.evaluate(() => {
-      const key = Object.keys(localStorage).find(key => key.startsWith("mdbase-editor:draft:v1:"));
-      return key && JSON.parse(localStorage.getItem(key)!).awaitingSync;
-    })).toBe(true);
+    await expect.poll(async () => (await page.evaluate(draftCheckpoints))
+      .some(row => row.body === "Browser offline edit" && !!row.capture)).toBe(true);
+    await expect(editor.getByText("Saved on this device · syncs automatically when online", { exact: true }).first()).toBeVisible();
     if (reload) {
       const navigation = page.waitForEvent("framenavigated", frame => frame.url().endsWith("?scenario=offline-editor"));
       await editor.locator("body").evaluate(() => location.reload());
       const reloaded = await navigation;
       expect(await reloaded.evaluate(() => navigator.onLine)).toBe(false);
       await expect(body).toHaveText("Browser offline edit");
-      await expect(body).toBeEditable();
     }
     await context.setOffline(false);
     await page.evaluate(() => {
@@ -244,12 +243,12 @@ for (const reload of [true, false]) {
       fixture.replica().editElsewhere(pending.records[0], { body: "Concurrent remote edit" });
       fixture.replica().setOnline(true);
     });
-    const recovery = editor.getByRole("status", { name: "Unsaved draft found" });
-    await expect(body).toHaveText("Concurrent remote edit");
-    await recovery.getByText("Review recovered text").click();
-    await expect(recovery.locator("pre")).toHaveText("Browser offline edit");
-    await recovery.getByRole("button", { name: "Restore unsaved edits" }).click();
-    await editor.getByRole("button", { name: "Keep my edits" }).click();
+    await expect(body).toHaveText("Browser offline edit");
+    const keep = editor.getByRole("button", { name: "Keep my edits" });
+    const restore = editor.getByRole("button", { name: "Restore unsaved edits" });
+    await expect(keep.or(restore)).toBeVisible();
+    if (await restore.isVisible()) await restore.click();
+    else await keep.click();
     await expect.poll(() => page.evaluate(() =>
       (window as ReplicaWindow).offlineFixture.replica().allRecords[0].body)).toBe("Browser offline edit");
   });

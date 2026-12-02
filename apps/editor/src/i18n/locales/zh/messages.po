@@ -36,7 +36,7 @@ msgstr " 移动操作可能仍在执行；重试前请先恢复待处理的操�
 msgid ", {0} of {1} required"
 msgstr "，已匹配 {1} 个必填字段中的 {0} 个"
 
-#. placeholder {0}: session.draft.title || session.document.path
+#. placeholder {0}: session.draft.title || path
 #: src/App.tsx
 msgid "“{0}” changed elsewhere. Your edits are still here."
 msgstr "“{0}”已在其他地方更改。你的编辑仍然保留。"
@@ -1416,6 +1416,8 @@ msgid "Check the server address with the person who gave you the code. Pairing l
 msgstr "请与提供配对码的人核对服务器地址。配对后，此编辑器可以在连接期间读取和编辑笔记。"
 
 #: src/gateway.ts
+#: src/note-session.ts
+#: src/pending-note-mutation.ts
 msgid "Check whether this change went through before trying again."
 msgstr "请先检查此更改是否已生效，再重试。"
 
@@ -2012,12 +2014,6 @@ msgstr "无法复制路径。剪贴板访问不可用。"
 msgid "Couldn’t create “{0}”. {1}"
 msgstr "无法创建“{0}”。{1}"
 
-#. placeholder {0}: session.draft.title || path
-#. placeholder {1}: session.error
-#: src/use-note-actions.ts
-msgid "Couldn’t delete “{0}”. {1}"
-msgstr "无法删除“{0}”。{1}"
-
 #. placeholder {0}: gatewayError(error)
 #: src/use-note-actions.ts
 msgid "Couldn’t delete “{path}”. {0}"
@@ -2061,12 +2057,6 @@ msgstr "无法打开文件选择器。"
 msgid "Couldn’t preview {filename}"
 msgstr "无法预览 {filename}"
 
-#. placeholder {0}: session.document.path
-#. placeholder {1}: gatewayError(error)
-#: src/App.tsx
-msgid "Couldn’t reload rewritten links in “{0}”. {1}"
-msgstr "无法重新加载“{0}”中改写后的链接。{1}"
-
 #. placeholder {0}: session.draft.title || session.document.path
 #: src/use-note-actions.ts
 msgid "Couldn’t rename “{0}”. {message}"
@@ -2082,7 +2072,7 @@ msgstr "无法请求附件权限。请重试。"
 msgid "Couldn’t restore “{0}”. {1}"
 msgstr "无法恢复“{0}”。{1}"
 
-#. placeholder {0}: session.draft.title || session.document.path
+#. placeholder {0}: session.draft.title || path
 #: src/App.tsx
 msgid "Couldn’t save “{0}”. {message}"
 msgstr "无法保存“{0}”。{message}"
@@ -2485,10 +2475,6 @@ msgctxt "settings view"
 msgid "Editing"
 msgstr "编辑"
 
-#: src/App.tsx
-msgid "Editing is paused until you restore or discard these edits. They stay in this browser for up to seven days, or until saved or discarded. Restoring does not overwrite a newer version without review."
-msgstr "编辑已暂停，直到你恢复或放弃这些编辑。这些编辑会在此浏览器中保留最多七天，或直到保存或放弃。恢复时不会未经审阅就覆盖较新的版本。"
-
 #: src/native-gateway.ts
 msgid "Editor adds the files you choose to this collection."
 msgstr "编辑器会将您选择的文件添加到此集合。"
@@ -2600,10 +2586,6 @@ msgstr "预计更改数量上限"
 #: src/PropertiesPanel.tsx
 msgid "Exact Markdown source, including YAML frontmatter and body."
 msgstr "完整的 Markdown 源码，包含 YAML 前置元数据和正文。"
-
-#: src/record-session.ts
-msgid "Exact recovery of the interrupted write is unavailable. No new write was attempted."
-msgstr "无法恢复原先中断的写入操作。未尝试新的写入。"
 
 #: src/TypeBrowser.tsx
 msgid "Existing note contents and fields stay unchanged."
@@ -3997,10 +3979,6 @@ msgid "note link"
 msgstr "笔记链接"
 
 #: src/App.tsx
-msgid "Note moved elsewhere"
-msgstr "笔记已在别处移动"
-
-#: src/App.tsx
 msgid "note path"
 msgstr "笔记路径"
 
@@ -4211,10 +4189,6 @@ msgstr "打开文件"
 #: src/QuickOpen.tsx
 msgid "Open in new tab"
 msgstr "在新标签页中打开"
-
-#: src/App.tsx
-msgid "Open moved note"
-msgstr "打开移动后的笔记"
 
 #: src/ConnectionScreens.tsx
 msgid "open notes"
@@ -6020,14 +5994,6 @@ msgstr "声明你账户的人员记录无效。"
 msgid "The record's display name belongs to this collection and is not synchronised with your account."
 msgstr "此记录的显示名称属于此集合，不会与你的账户同步。"
 
-#: src/App.tsx
-msgid "The recovery copy could not be removed from this browser."
-msgstr "无法从此浏览器中移除恢复副本。"
-
-#: src/use-note-actions.ts
-msgid "The renamed note is no longer available to restore."
-msgstr "重命名后的笔记已不可用，无法恢复。"
-
 #: src/next-editor-records.ts
 msgid "The saved note changed its record identity."
 msgstr "已保存笔记的记录标识发生了变化。"
@@ -6353,7 +6319,6 @@ msgstr "此笔记更改尚未确认。请先检查中断的操作，再重试。
 msgid "This note changed after it was opened. Reload before saving."
 msgstr "此笔记在打开后发生了更改。请在保存前重新加载。"
 
-#: src/App.tsx
 #: src/ConflictResolver.tsx
 msgid "This note changed elsewhere"
 msgstr "此笔记已在其他位置更改"
@@ -6375,11 +6340,6 @@ msgstr "重命名检查开始前，此笔记已被移动。"
 msgid "This note moved before the rename could begin."
 msgstr "重命名开始前，此笔记已被移动。"
 
-#. placeholder {0}: session.movedTo
-#: src/App.tsx
-msgid "This note moved to {0}."
-msgstr "此笔记已移至 {0}。"
-
 #: src/App.tsx
 msgid "This note was deleted in another app or on another device."
 msgstr "此笔记已在其他应用或其他设备上删除。"
@@ -6400,10 +6360,6 @@ msgstr "此包与集合定义冲突。"
 msgid "This property is not declared by the note’s type."
 msgstr "笔记的类型未声明此属性。"
 
-#: src/record-session.ts
-msgid "This record changed elsewhere. Local changes are kept until the conflict is resolved."
-msgstr "此记录已在别处更改。本地更改将保留至冲突解决。"
-
 #: src/YourPersonPanel.tsx
 msgid "This record is already a person record. Reload these settings."
 msgstr "此记录已是人员记录。请重新加载这些设置。"
@@ -6411,10 +6367,6 @@ msgstr "此记录已是人员记录。请重新加载这些设置。"
 #: src/YourPersonPanel.tsx
 msgid "This record is already linked to another account. Linking it to yours means you will both see its assignments as your own. Only continue if this record really represents you."
 msgstr "此记录已关联到其他账户。将其关联到你的账户后，你们都会将分配给此记录的事项视为分配给自己。请仅在此记录确实代表你时继续。"
-
-#: src/record-session.ts
-msgid "This record no longer exists. Local changes are kept."
-msgstr "此记录已不存在。本地更改已保留。"
 
 #. placeholder {0}: formatList(conversionImpact)
 #. placeholder {0}: formatList(impact)

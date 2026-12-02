@@ -19,7 +19,7 @@ import {
   types
 } from "./note";
 import { fieldReferencePatch } from "./field-reference";
-import { frontmatterPatch } from "./draft-recovery";
+import { frontmatterPatch } from "./note";
 import type { NoteDocument, NoteSummary } from "./model";
 
 describe("note editing", () => {
@@ -139,10 +139,10 @@ describe("collection helpers", () => {
     ]);
   });
 
-  it("creates null removals for persisted property patches", () => {
+  it("keeps removals distinct from null in SDK field patches", () => {
     expect(frontmatterPatch({ keep: 1, remove: true }, { keep: 2, add: "yes" })).toEqual({
       keep: 2,
-      remove: null,
+      remove: undefined,
       add: "yes"
     });
   });

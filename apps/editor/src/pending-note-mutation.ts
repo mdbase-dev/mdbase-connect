@@ -27,7 +27,10 @@ export function pendingNoteRequestId(error: unknown): string | undefined {
     ? error.problem.details.request_id : undefined;
 }
 
-function pendingMessage(operation: PendingMutationSummary): string {
+type PendingNote = PendingMutationSummary | { requestId: string };
+
+function pendingMessage(operation: PendingNote): string {
+  if (!("createdAt" in operation)) return t`Check whether this change went through before trying again.`;
   const date = new Date(operation.createdAt).toLocaleString(i18n.locale);
   switch (operation.operation) {
     case "create": return t`Your new note from ${date} isn’t confirmed yet. Check again to finish saving it.`;
@@ -37,7 +40,7 @@ function pendingMessage(operation: PendingMutationSummary): string {
   }
 }
 
-export function pendingNoteToasts(pending: readonly PendingMutationSummary[], renameId: string | undefined, busy: boolean, recover: (id: string) => Promise<void>): ToastItem[] {
+export function pendingNoteToasts(pending: readonly PendingNote[], renameId: string | undefined, busy: boolean, recover: (id: string) => Promise<void>): ToastItem[] {
   return pending.filter((operation) => operation.requestId !== renameId).map((operation) => ({
     id: `pending-${operation.requestId}`,
     message: pendingMessage(operation),

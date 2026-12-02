@@ -1,13 +1,10 @@
-import { isMdbaseError } from "@mdbase-dev/sdk";
+import { MdbaseError, type RecordLease, type RecordSession } from "@mdbase-dev/sdk";
 import { t } from "@lingui/core/macro";
-import { MdbaseConnectError, type CollectionTypeDescriptor, type ConnectOutcome, type JsonObject } from "./connect-types";
-import { MdbaseRecordSession } from "./record-session";
-import { connectFailure, connectProblem, connectSuccess } from "./connect-types";
-import { type MdbaseRecordSessionAdapter } from "./record-session";
+import type { CollectionTypeDescriptor, JsonObject } from "./connect-types";
 import type { CollectionGateway, NoteDocument, TitleSource } from "./model";
-import { gatewayError } from "./gateway";
+import { noteDocument } from "./next-editor-records";
+import { newNoteEditorKey } from "./new-note";
 import { editableNote, persistedBody, titlePatch } from "./note";
-import type { RecoveryDraft } from "./draft-recovery";
 
 export type SaveState = "saved" | "waiting" | "saving" | "conflict" | "recovery" | "error";
 export type NoteActivity = "saving" | "properties" | "renaming" | "moving" | "deleting" | "validating";
@@ -18,10 +15,6 @@ export interface Draft {
   source: TitleSource;
 }
 
-export const AUTOSAVE_IDLE_MS = 650;
-
-let editorSessionSequence = 0;
-
 /**
  * The editor's view of one open note. The SDK record session owns the write
  * queue, revision checks, conflicts and recovery; the note session projects
@@ -29,64 +22,72 @@ let editorSessionSequence = 0;
  */
 export class NoteSession {
   readonly editorSessionKey: string;
-  readonly record: MdbaseRecordSession<NoteDocument>;
   draft: Draft;
   activity?: NoteActivity;
   activityDetail?: string;
   mutationController?: AbortController;
   mutationCancellable?: boolean;
   error?: string;
-  recoveryDraft?: RecoveryDraft;
-  recoveryError?: string;
   /** Staged tombstone: set when deletion starts, cleared if it fails. */
   deleted?: boolean;
   /** An earlier version is being written over the note; the editor takes no typing meanwhile. */
   restoring?: boolean;
-  /** Current destination of an externally moved note whose old text is still open. */
-  movedTo?: string;
   /** How many times the record session replaced the text itself; an editor showing the note takes each in whole. */
   replaced = 0;
 
   constructor(
-    document: NoteDocument,
-    private readonly types: () => CollectionTypeDescriptor[],
-    adapter: MdbaseRecordSessionAdapter<NoteDocument>,
-    /** A new note keeps the editor it was written in; every other session gets its own. */
-    editorSessionKey = `note-editor-${++editorSessionSequence}`
+    private readonly lease: RecordLease,
+    private readonly types: () => CollectionTypeDescriptor[]
   ) {
-    this.editorSessionKey = editorSessionKey;
-    this.record = new MdbaseRecordSession(document, adapter, { autosave: { idleMs: AUTOSAVE_IDLE_MS } });
-    this.draft = editableNote(document, types());
+    this.editorSessionKey = newNoteEditorKey(this.snapshot.record);
+    this.draft = this.project();
   }
 
-  get document(): NoteDocument {
-    return this.record.snapshot.record;
-  }
-
-  get remoteDocument(): NoteDocument | undefined {
-    return this.record.snapshot.remote ?? undefined;
-  }
-
-  get pendingRequestId(): string | undefined {
-    return this.record.snapshot.pendingRequestId;
-  }
-
-  /** Deleted by another app or device; the session keeps the last text it had. */
-  get deletedElsewhere(): boolean {
-    return this.record.snapshot.state === "deleted";
-  }
+  get snapshot() { return this.lease.session.getSnapshot(); }
+  get document() { return noteDocument(this.snapshot.record, this.snapshot.state === "saved_on_device"); }
+  get remoteDocument() { return this.snapshot.remote && noteDocument(this.snapshot.remote); }
+  get pendingRequestId() { return this.snapshot.state === "recovery" ? this.snapshot.recovery?.mutationId : undefined; }
+  get dirty() { return this.snapshot.dirty; }
+  get needsReview() { return !!this.snapshot.checkpoint?.needsReview; }
+  get deletedElsewhere() { return this.snapshot.state === "deleted"; }
 
   get saveState(): SaveState {
-    const { state } = this.record.snapshot;
-    return state === "unsaved" ? "waiting" : state === "deleted" ? "saved" : state;
+    const { state } = this.snapshot;
+    if (this.needsReview || state === "deleted" || state === "saved_on_device") return "saved";
+    return state === "unsaved" ? "waiting" : state;
+  }
+
+  subscribe(listener: () => void) { return this.lease.session.subscribe(listener); }
+  setBody(body: string) { this.lease.session.setBody(body); }
+  patchFrontmatter(patch: Parameters<RecordSession["patchFrontmatter"]>[0]) { this.lease.session.patchFrontmatter(patch); }
+  resolve(keep: "mine" | "theirs") { this.lease.session.resolve({ keep }); }
+  reviewDraft(keep: "mine" | "theirs") { return this.lease.session.reviewDraft(keep); }
+  release() { this.lease.release(); }
+  save() { return this.lease.session.flush(); }
+  async sync() {
+    const result = await this.save();
+    if (!result.ok) throw new MdbaseError(result.problem);
+    return result;
+  }
+  async flush() {
+    do {
+      const result = await this.sync();
+      // A pending checkpoint still owns its capture. Repeated flushes would
+      // wait for the same receipt forever and expose the old base revision.
+      if (result.saved === "on_device" && this.dirty) throw new Error(t`Check whether this change went through before trying again.`);
+    } while (this.dirty);
+  }
+
+  private project() {
+    return editableNote({ ...this.document, body: this.snapshot.body, frontmatter: this.snapshot.frontmatter }, this.types());
   }
 
   edit(draft: Draft): void {
     this.draft = draft;
-    this.record.setBody(persistedBody(draft.title, draft.body, draft.source));
-    const { frontmatter } = this.record.snapshot;
+    this.setBody(persistedBody(draft.title, draft.body, draft.source));
+    const { frontmatter } = this.snapshot;
     const patch = titlePatch(draft.title, draft.source, frontmatter);
-    if (!matchesTitlePatch(frontmatter, patch)) this.record.patchFrontmatter(patch);
+    if (!matchesTitlePatch(frontmatter, patch)) this.patchFrontmatter(patch as Record<string, import("@mdbase-dev/sdk").PlainValue>);
   }
 
   /**
@@ -95,14 +96,13 @@ export class NoteSession {
    */
   reproject(): boolean {
     if (this.projects(this.draft)) return false;
-    const snapshot = this.record.snapshot;
-    this.draft = editableNote({ ...snapshot.record, body: snapshot.body, frontmatter: snapshot.frontmatter }, this.types());
+    this.draft = this.project();
     return true;
   }
 
   /** Whether the draft's Markdown and title field match the record session's text. */
   private projects(draft: Draft): boolean {
-    const snapshot = this.record.snapshot;
+    const snapshot = this.snapshot;
     if (persistedBody(draft.title, draft.body, draft.source) !== snapshot.body) return false;
     return matchesTitlePatch(snapshot.frontmatter, titlePatch(draft.title, draft.source, snapshot.frontmatter));
   }
@@ -112,56 +112,12 @@ function matchesTitlePatch(frontmatter: JsonObject, patch: JsonObject): boolean 
   return Object.entries(patch).every(([key, value]) => frontmatter[key] === value || JSON.stringify(frontmatter[key]) === JSON.stringify(value));
 }
 
-/** Note records through the collection gateway. `guard` wraps each write or recovery. */
-export function noteRecordAdapter(
-  gateway: Pick<CollectionGateway, "update" | "read" | "recoverNoteMutation" | "pendingNoteMutations">,
-  guard: <Result>(operation: () => Promise<Result>) => Promise<Result> = (operation) => operation()
-): MdbaseRecordSessionAdapter<NoteDocument> {
-  return {
-    revision: (note) => note.revision,
-    pendingSync: (note) => Boolean(note.pendingSync),
-    body: (note) => note.body ?? "",
-    frontmatter: (note) => note.frontmatter,
-    write: (base, change) => outcome(() => guard(() => gateway.update(base, change))),
-    read: (base) => outcome(() => gateway.read(base.path)),
-    recover: (requestId) => outcome(() => guard(() => recoveredNote(gateway, requestId))),
-    isPending: (requestId) => gateway.pendingNoteMutations().some((pending) => pending.requestId === requestId)
-  };
-}
-
 /** Note sessions and renames only own update/rename operations, which always
  * produce a document; a delete identity here is an invariant failure. */
 export async function recoveredNote(gateway: Pick<CollectionGateway, "recoverNoteMutation">, requestId: string): Promise<NoteDocument> {
   const recovered = await gateway.recoverNoteMutation(requestId);
   if (!recovered) throw new Error(t`The interrupted operation removed this note. No new write was attempted.`);
   return recovered;
-}
-
-/** The gateway reports failures as errors; the session expects them as outcomes. */
-async function outcome(operation: () => Promise<NoteDocument>): Promise<ConnectOutcome<NoteDocument>> {
-  try {
-    return connectSuccess(await operation());
-  } catch (error) {
-    if (error instanceof MdbaseConnectError) return connectFailure(error.problem);
-    if (isMdbaseError(error, "not_found")) return connectFailure(connectProblem("file_not_found", gatewayError(error)));
-    if (isMdbaseError(error, "outcome_unknown") && error.mutationId) {
-      return connectFailure(connectProblem("operation_outcome_unknown", gatewayError(error), {
-        operationOutcome: "unknown", details: { request_id: error.mutationId }
-      }));
-    }
-    if (error instanceof Error) return connectFailure(connectProblem("operation_failed", gatewayError(error)));
-    throw error;
-  }
-}
-
-/** Throw a failed session outcome for the editor's error-based command flows. */
-export function requireSaved<Value>(result: ConnectOutcome<Value>): Value {
-  if (!result.ok) throw new MdbaseConnectError(result.problem);
-  return result.value;
-}
-
-export function sessionDirty(session: NoteSession): boolean {
-  return session.record.snapshot.dirty;
 }
 
 /** Owns note-session identity and path changes independently of React renders. */
@@ -189,16 +145,15 @@ export class NoteSessionStore {
     if (!session || this.active === session) this.active = undefined;
   }
 
-  move(from: string, document: NoteDocument, session: NoteSession): void {
-    session.movedTo = undefined;
-    session.record.acceptMoved(document);
+  rekey(from: string, session: NoteSession): void {
     if (this.sessions.get(from) === session) this.sessions.delete(from);
-    this.sessions.set(document.path, session);
+    this.sessions.set(session.document.path, session);
   }
 
   delete(path: string): boolean {
     const session = this.sessions.get(path);
     if (session && this.active === session) this.active = undefined;
+    session?.release();
     return this.sessions.delete(path);
   }
 
@@ -207,7 +162,7 @@ export class NoteSessionStore {
   }
 
   clear(): void {
-    for (const session of this.sessions.values()) session.record.dispose();
+    for (const session of this.sessions.values()) session.release();
     this.active = undefined;
     this.sessions.clear();
   }

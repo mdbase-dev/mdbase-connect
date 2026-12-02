@@ -217,20 +217,21 @@ describe("SdkEditorRoot behind the shared collection gate", () => {
   });
 });
 
-it("offers the destination and keeps local text when another app renames an open note", async () => {
+it("follows an external rename with the same editable draft", async () => {
   const from = "notes/plan.md";
   const to = "notes/final.md";
   const h = await readyFixture({}, replica => replica.seed({ path: from, body: "# Plan\n\nOriginal\n" }));
   render(<SdkEditorRoot sdk={h.mdbase} />);
   const body = await screen.findByRole("textbox", { name: "Note body" }, { timeout: 10_000 });
   fireEvent.change(body, { target: { value: "Keep this draft" } });
+  history.replaceState(history.state, "", "#note=" + encodeURIComponent(from));
   h.replica.renameElsewhere(from, to);
-  const notice = await screen.findByRole("status", { name: "Note moved elsewhere" });
-  expect(notice).toHaveTextContent(to);
+  await waitFor(() => expect(decodeURIComponent(location.href)).toContain(to));
+  expect(await screen.findByRole("button", { name: to })).toBeVisible();
   expect(body).toHaveValue("Keep this draft");
-  expect(body).toHaveAttribute("readonly");
-  fireEvent.click(within(notice).getByRole("button", { name: "Open moved note" }));
-  expect(await screen.findByDisplayValue("Original")).toBeVisible();
+  expect(body).not.toHaveAttribute("readonly");
+  await waitFor(() => expect(h.replica.allRecords.find(record => record.path === to)?.body).toContain("Keep this draft"));
+
 });
 
 describe("a note deleted in another app", () => {

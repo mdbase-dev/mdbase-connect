@@ -36,7 +36,7 @@ msgstr " 移動がまだ適用中の可能性があります。再試行する�
 msgid ", {0} of {1} required"
 msgstr "、必須項目 {1} 件中 {0} 件"
 
-#. placeholder {0}: session.draft.title || session.document.path
+#. placeholder {0}: session.draft.title || path
 #: src/App.tsx
 msgid "“{0}” changed elsewhere. Your edits are still here."
 msgstr "「{0}」は別の場所で変更されました。あなたの編集は保持されています。"
@@ -1416,6 +1416,8 @@ msgid "Check the server address with the person who gave you the code. Pairing l
 msgstr "コードを渡した人とサーバーのアドレスを確認してください。ペアリングすると、このエディターは接続中にノートを読み書きできます。"
 
 #: src/gateway.ts
+#: src/note-session.ts
+#: src/pending-note-mutation.ts
 msgid "Check whether this change went through before trying again."
 msgstr "もう一度試す前に、変更が反映されたか確認してください。"
 
@@ -2012,12 +2014,6 @@ msgstr "パスをコピーできませんでした。クリップボードを利
 msgid "Couldn’t create “{0}”. {1}"
 msgstr "「{0}」を作成できませんでした。{1}"
 
-#. placeholder {0}: session.draft.title || path
-#. placeholder {1}: session.error
-#: src/use-note-actions.ts
-msgid "Couldn’t delete “{0}”. {1}"
-msgstr "「{0}」を削除できませんでした。{1}"
-
 #. placeholder {0}: gatewayError(error)
 #: src/use-note-actions.ts
 msgid "Couldn’t delete “{path}”. {0}"
@@ -2061,12 +2057,6 @@ msgstr "ファイル選択画面を開けませんでした。"
 msgid "Couldn’t preview {filename}"
 msgstr "{filename}をプレビューできませんでした"
 
-#. placeholder {0}: session.document.path
-#. placeholder {1}: gatewayError(error)
-#: src/App.tsx
-msgid "Couldn’t reload rewritten links in “{0}”. {1}"
-msgstr "「{0}」で書き換えられたリンクを再読み込みできませんでした。{1}"
-
 #. placeholder {0}: session.draft.title || session.document.path
 #: src/use-note-actions.ts
 msgid "Couldn’t rename “{0}”. {message}"
@@ -2082,7 +2072,7 @@ msgstr "添付の許可をリクエストできませんでした。もう一度
 msgid "Couldn’t restore “{0}”. {1}"
 msgstr "「{0}」を復元できませんでした。{1}"
 
-#. placeholder {0}: session.draft.title || session.document.path
+#. placeholder {0}: session.draft.title || path
 #: src/App.tsx
 msgid "Couldn’t save “{0}”. {message}"
 msgstr "「{0}」を保存できませんでした。{message}"
@@ -2485,10 +2475,6 @@ msgctxt "settings view"
 msgid "Editing"
 msgstr "編集中"
 
-#: src/App.tsx
-msgid "Editing is paused until you restore or discard these edits. They stay in this browser for up to seven days, or until saved or discarded. Restoring does not overwrite a newer version without review."
-msgstr "これらの編集を復元または破棄するまで、編集は一時停止します。保存または破棄するまで、最長7日間このブラウザーに保持されます。復元しても、確認なしに新しいバージョンを上書きすることはありません。"
-
 #: src/native-gateway.ts
 msgid "Editor adds the files you choose to this collection."
 msgstr "エディターは選択したファイルをこのコレクションに追加します。"
@@ -2600,10 +2586,6 @@ msgstr "変更行数の推定上限"
 #: src/PropertiesPanel.tsx
 msgid "Exact Markdown source, including YAML frontmatter and body."
 msgstr "YAML フロントマターと本文を含む、正確な Markdown ソースです。"
-
-#: src/record-session.ts
-msgid "Exact recovery of the interrupted write is unavailable. No new write was attempted."
-msgstr "中断された書き込みを元の操作として復旧できません。新たな書き込みは行っていません。"
 
 #: src/TypeBrowser.tsx
 msgid "Existing note contents and fields stay unchanged."
@@ -3997,10 +3979,6 @@ msgid "note link"
 msgstr "ノートへのリンク"
 
 #: src/App.tsx
-msgid "Note moved elsewhere"
-msgstr "別の場所で移動されたノート"
-
-#: src/App.tsx
 msgid "note path"
 msgstr "ノートのパス"
 
@@ -4211,10 +4189,6 @@ msgstr "ファイルを開く"
 #: src/QuickOpen.tsx
 msgid "Open in new tab"
 msgstr "新しいタブで開く"
-
-#: src/App.tsx
-msgid "Open moved note"
-msgstr "移動先のノートを開く"
 
 #: src/ConnectionScreens.tsx
 msgid "open notes"
@@ -6020,14 +5994,6 @@ msgstr "あなたのアカウントを主張する人物レコードが有効で
 msgid "The record's display name belongs to this collection and is not synchronised with your account."
 msgstr "レコードの表示名はこのコレクションに属し、アカウントとは同期されません。"
 
-#: src/App.tsx
-msgid "The recovery copy could not be removed from this browser."
-msgstr "このブラウザーから復元用のコピーを削除できませんでした。"
-
-#: src/use-note-actions.ts
-msgid "The renamed note is no longer available to restore."
-msgstr "名前を変更したノートを復元できなくなりました。"
-
 #: src/next-editor-records.ts
 msgid "The saved note changed its record identity."
 msgstr "保存済みノートのレコード識別子が変わりました。"
@@ -6353,7 +6319,6 @@ msgstr "このノートの変更は未確認です。再試行前に中断され
 msgid "This note changed after it was opened. Reload before saving."
 msgstr "このノートは開いた後に変更されました。保存前に再読み込みしてください。"
 
-#: src/App.tsx
 #: src/ConflictResolver.tsx
 msgid "This note changed elsewhere"
 msgstr "このノートは別の場所で変更されました"
@@ -6375,11 +6340,6 @@ msgstr "名前変更の確認を始める前に、このノートが移動され
 msgid "This note moved before the rename could begin."
 msgstr "名前変更を始める前に、このノートが移動されました。"
 
-#. placeholder {0}: session.movedTo
-#: src/App.tsx
-msgid "This note moved to {0}."
-msgstr "このノートは {0} に移動されました。"
-
 #: src/App.tsx
 msgid "This note was deleted in another app or on another device."
 msgstr "このノートは別のアプリまたは別のデバイスで削除されました。"
@@ -6400,10 +6360,6 @@ msgstr "このパックはコレクションの定義と競合します。"
 msgid "This property is not declared by the note’s type."
 msgstr "このプロパティはノートの型で宣言されていません。"
 
-#: src/record-session.ts
-msgid "This record changed elsewhere. Local changes are kept until the conflict is resolved."
-msgstr "このレコードは別の場所で変更されました。競合が解消されるまでローカルの変更は保持されます。"
-
 #: src/YourPersonPanel.tsx
 msgid "This record is already a person record. Reload these settings."
 msgstr "このレコードはすでに人物レコードです。この設定を再読み込みしてください。"
@@ -6411,10 +6367,6 @@ msgstr "このレコードはすでに人物レコードです。この設定を
 #: src/YourPersonPanel.tsx
 msgid "This record is already linked to another account. Linking it to yours means you will both see its assignments as your own. Only continue if this record really represents you."
 msgstr "このレコードはすでに別のアカウントにリンクされています。自分のアカウントにリンクすると、両者に割り当てられた情報がそれぞれ自分のものとして表示されます。このレコードが本当に自分を表す場合のみ続行してください。"
-
-#: src/record-session.ts
-msgid "This record no longer exists. Local changes are kept."
-msgstr "このレコードは存在しません。ローカルの変更は保持されています。"
 
 #. placeholder {0}: formatList(conversionImpact)
 #. placeholder {0}: formatList(impact)

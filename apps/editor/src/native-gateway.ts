@@ -134,7 +134,7 @@ export class NativeEditorGateway implements CollectionGateway {
       };
     }
     if (connection.id !== this.client.collection) throw new Error(t`The editor requires its original SDK collection client.`);
-    if (this.summary().private) purgePrivateDrafts(connectServerUrl(), connection.id);
+    if (this.isPrivate()) purgePrivateDrafts(connectServerUrl(), connection.id);
     this.records = new NextEditorRecords(this.client, () => this.current());
     let membership = this.membershipRole();
     this.membershipDowngrade = membership === "viewer";
@@ -595,7 +595,7 @@ export class NativeEditorGateway implements CollectionGateway {
   async openNote(path: string) {
     this.check();
     const server = connectServerUrl();
-    const isPrivate = this.summary().private;
+    const isPrivate = this.isPrivate();
     const legacy = isPrivate ? undefined : legacyNoteDraft(server, this.connection.id, path);
     const importDraft = legacy?.draft && !legacy.matches(await this.read(path)) ? legacy.draft : undefined;
     const lease = await this.client.records.open({ path }, {
@@ -760,9 +760,8 @@ export class NativeEditorGateway implements CollectionGateway {
 
   private summary(): ConnectionSummary {
     const missing = this.missingCapabilities();
-    const entry = this.entry();
     return { collectionId: this.connection.id, role: this.role(), displayName: this.connection.displayName, operations: this.operations(), fileActions: this.fileActions(),
-      ...(entry?.kind === "private" || entry?.mode === "private" ? { private: true as const } : {}),
+      ...(this.isPrivate() ? { private: true as const } : {}),
       ...(missing.length ? { missingCapabilities: missing } : {}) };
   }
 
@@ -795,6 +794,11 @@ export class NativeEditorGateway implements CollectionGateway {
 
   private membershipRole() {
     return this.entry()?.role;
+  }
+
+  private isPrivate() {
+    const entry = this.entry();
+    return entry?.kind === "private" || entry?.mode === "private";
   }
 
   private entry() {

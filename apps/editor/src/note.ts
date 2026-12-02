@@ -385,3 +385,10 @@ export function noteWordCount(body: string): number {
   const words = prose.match(/[\p{L}\p{N}]+(?:['’\u2010\u2011\u2012\u2013\u2014-][\p{L}\p{N}]+)*/gu);
   return words ? words.length : 0;
 }
+
+/** Top-level SDK field changes. Missing keys unset a field, null is a value. */
+export function frontmatterPatch(base: JsonObject, current: JsonObject) {
+  return Object.fromEntries([...new Set([...Object.keys(base), ...Object.keys(current)])]
+    .filter(key => JSON.stringify(base[key]) !== JSON.stringify(current[key]))
+    .map(key => [key, current[key] as import("@mdbase-dev/sdk").PlainValue | undefined]));
+}

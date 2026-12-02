@@ -27,8 +27,8 @@ import {
   SquareSplitHorizontalIcon as SplitHorizontal,
   SquareSplitVerticalIcon as SplitVertical
 } from "./icons";
-import { MdbaseConnectError, type CollectionDescription, type CollectionTypeDescriptor } from "./connect-types";
-import { type MdbaseRecordSessionSnapshot } from "./record-session";
+import { type CollectionDescription, type CollectionTypeDescriptor } from "./connect-types";
+import { MdbaseError, type RecordSessionSnapshot } from "@mdbase-dev/sdk";
 import {
   startTransition,
   useCallback,
@@ -63,8 +63,7 @@ import { ConnectScreen } from "./ConnectionScreens";
 import type { LeaveIntent } from "@mdbase-dev/ui/collections";
 import type { EditorCollectionSwitcher } from "./editor-collections";
 import { ConflictResolver } from "./ConflictResolver";
-import { frontmatterPatch, recoveryDraftMatchesRecord, type RecoveryDraft, useDraftRecovery } from "./draft-recovery";
-import { connectServerUrl } from "./connect-endpoint";
+import { frontmatterPatch } from "./note";
 import { ConfirmDialog } from "@mdbase-dev/ui/confirm-dialog";
 import { CommandPalette, shortcutLabel, type Command } from "@mdbase-dev/ui/command-palette";
 import { Toaster, type ToastItem } from "@mdbase-dev/ui/toast";
@@ -113,9 +112,6 @@ import { pendingNoteRequestId, pendingNoteToasts, recoverPendingNoteOperation, t
 import {
   NoteSession,
   NoteSessionStore,
-  noteRecordAdapter,
-  requireSaved,
-  sessionDirty,
   type Draft,
   type NoteActivity,
   type SaveState
@@ -359,10 +355,8 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   const typeDescriptorsRef = useRef<CollectionTypeDescriptor[]>(emptyTypeDescriptors);
   const workspaceCollectionId = useRef<string | undefined>(undefined);
   const noteSessions = useRef(new NoteSessionStore());
-  const noteReadOnly = mutationsFrozen || !canEditNotes || Boolean(noteSessions.current.active?.recoveryDraft) || Boolean(noteSessions.current.active?.deletedElsewhere)
+  const noteReadOnly = mutationsFrozen || !canEditNotes || Boolean(noteSessions.current.active?.needsReview) || Boolean(noteSessions.current.active?.deletedElsewhere)
     || Boolean(noteSessions.current.active?.restoring);
-  const privateCollection = connectionSummary?.private === true;
-  const draftRecovery = useDraftRecovery(connectServerUrl, privateCollection ? connectionSummary.collectionId : undefined);
   const linkCreations = useRef(new Set<string>());
   /** The record being filled in beside the link that will point at it. */
   const [quickCreate, setQuickCreate] = useState<{ note: NewNote; creation: LinkCreation }>();
@@ -561,108 +555,83 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     setSessionTick((value) => value + 1);
   }, []);
 
-  /** Writes are bound to the collection that opened the session and refused once it changes. */
-  const sessionRecords = useCallback((token: CollectionScopeToken) => noteRecordAdapter(gateway, async (operation) => {
-    const current = mutationScope.current.token();
-    if (current.epoch !== token.epoch || current.collectionId !== token.collectionId) throw new StaleCollectionOperationError();
-    return mutationScope.current.register(token, operation());
-  }), [gateway]);
-
-  const sessionChanged = useCallback((session: NoteSession, previous: MdbaseRecordSessionSnapshot<NoteDocument>) => {
-    if (noteSessions.current.get(session.document.path) !== session) return;
-    const snapshot = session.record.snapshot;
+  const sessionChanged = (session: NoteSession, previous: RecordSessionSnapshot) => {
+    const snapshot = session.snapshot;
+    const from = previous.record.path;
+    const path = snapshot.record.path;
+    if (noteSessions.current.get(from) !== session) return;
     const active = noteSessions.current.active === session;
-    if (snapshot.record !== previous.record) {
-      updateNoteSummary(snapshot.record);
-      if (active) setDocument(snapshot.record);
+    if (from !== path) {
+      noteSessions.current.rekey(from, session);
+      setRecentPaths(current => rememberRecentPath(forgetRecentPath(current, from), path));
+      changeWorkspace(current => renameInWorkspace(current, from, path));
+      remapPin(from, path);
+      if (active) {
+        setPathDraft(path);
+        const url = new URL(location.href);
+        const fragment = new URLSearchParams(url.hash.slice(1));
+        if (fragment.get("note") === from) {
+          fragment.set("note", path);
+          url.hash = fragment.toString();
+          history.replaceState(history.state, "", url);
+        }
+      }
+    }
+    if (from !== path || previous.record.revision !== snapshot.record.revision ||
+        previous.record.state.state !== snapshot.record.state.state ||
+        (previous.state === "saved_on_device") !== (snapshot.state === "saved_on_device")) {
+      updateNoteSummary(session.document, from !== path ? from : undefined);
+      if (active) setDocument(session.document);
     }
     if (session.reproject()) {
       session.replaced += 1;
-      if (active) {
-        setDraft(session.draft);
-        setPathDraft(snapshot.record.path);
-      }
+      if (active) setDraft(session.draft);
     }
-    if (snapshot.remote && snapshot.remote !== previous.remote) {
-      session.error = t`“${session.draft.title || session.document.path}” changed elsewhere. Your edits are still here.`;
+    if (!session.needsReview && snapshot.state === "conflict" && snapshot.remote && previous.state !== "conflict") {
+      session.error = t`“${session.draft.title || path}” changed elsewhere. Your edits are still here.`;
       if (active) setNotice(session.error);
-    } else if (snapshot.problem && snapshot.problem !== previous.problem) {
+    } else if (snapshot.problem && snapshot.problem.message !== previous.problem?.message && !session.needsReview) {
       reportError({ code: "save_failed" });
-      const message = gatewayError(new MdbaseConnectError(snapshot.problem));
+      const message = gatewayError(new MdbaseError(snapshot.problem));
       session.error = message;
       if (active) setNotice(undefined);
-      else setNotice(t`Couldn’t save “${session.draft.title || session.document.path}”. ${message}`);
+      else setNotice(t`Couldn’t save “${session.draft.title || path}”. ${message}`);
     } else if (snapshot.state === "saved" && previous.state !== "saved") {
       session.error = undefined;
     }
     touchSession(session);
-  }, [touchSession, updateNoteSummary, reportError]);
-
-  const createSession = useCallback((next: NoteDocument, editorSessionKey?: string) => {
-    const session = new NoteSession(next, () => typeDescriptorsRef.current, sessionRecords(mutationScope.current.token()), editorSessionKey);
-    noteSessions.current.set(next.path, session);
-    let previous = session.record.snapshot;
-    const collection = mutationScope.current.token().collectionId!;
-    // A replica can roll its pending projection back. Keep the last edit until
-    // a confirmed record contains it, including when this session opens offline.
-    let checkpoint: RecoveryDraft | undefined;
-    try { checkpoint = draftRecovery?.read(collection, next.path, next); }
-    catch { session.recoveryError = recoveryUnavailable(); }
-    if (checkpoint && !recoveryDraftMatchesRecord(checkpoint, next)) session.recoveryDraft = checkpoint;
-    if (!draftRecovery && !privateCollection) session.recoveryError = recoveryUnavailable();
-    const checkpointed = (ok: boolean) => {
-      const error = ok ? undefined : recoveryUnavailable();
-      if (session.recoveryError === error) return;
-      session.recoveryError = error;
-      touchSession(session);
-    };
-    const keep = (draft: Omit<RecoveryDraft, "savedAt">) => {
-      checkpoint = { ...draft, savedAt: Date.now() };
-      draftRecovery?.write(collection, session.document.path, draft, checkpointed);
-    };
-    if (next.pendingSync && !checkpoint) {
-      keep({ body: next.body ?? "", patch: {}, baseBody: next.body ?? "", baseFrontmatter: next.frontmatter, awaitingSync: true });
-    }
-    session.record.subscribe(() => {
-      const current = session.record.snapshot;
-      try {
-        if (previous.record.path !== current.record.path) draftRecovery?.remove(collection, previous.record.path, current.record);
-        if (session.recoveryDraft) {
-          if (current.state === "saved" && !current.record.pendingSync && recoveryDraftMatchesRecord(session.recoveryDraft, current.record)) {
-            session.recoveryDraft = undefined;
-          }
-        } else if (current.dirty) {
-          const original = previous.record.pendingSync || current.remote ? checkpoint : undefined;
-          const baseBody = original?.baseBody ?? current.record.body ?? "";
-          const baseFrontmatter = original?.baseFrontmatter ?? current.record.frontmatter;
-          keep({ body: current.body, baseBody, patch: frontmatterPatch(baseFrontmatter, current.frontmatter), baseFrontmatter,
-            ...(current.record.pendingSync || original?.awaitingSync ? { awaitingSync: true } : {}) });
-        } else if (checkpoint && (previous.record.pendingSync || current.record.pendingSync)
-          && !recoveryDraftMatchesRecord(checkpoint, current.record)) {
-          session.recoveryDraft = checkpoint;
-        } else if (current.record.pendingSync && checkpoint && !checkpoint.awaitingSync) {
-          keep({ ...checkpoint, awaitingSync: true });
-          draftRecovery?.flush();
-        }
-        if (!current.dirty && !current.record.pendingSync && !session.recoveryDraft) {
-          draftRecovery?.remove(collection, current.record.path, current.record);
-          checkpoint = undefined;
-          if (draftRecovery) session.recoveryError = undefined;
-        }
-      } catch { session.recoveryError = recoveryUnavailable(); }
-      sessionChanged(session, previous);
-      previous = current;
-    });
-    return session;
-  }, [draftRecovery, privateCollection, sessionChanged, sessionRecords, touchSession]);
+  };
+  const onSessionChange = useRef(sessionChanged);
+  onSessionChange.current = sessionChanged;
+  const opening = useRef(new Map<string, Promise<NoteSession>>());
+  const createSession = useCallback((path: string) => {
+    const existing = noteSessions.current.get(path);
+    if (existing) return Promise.resolve(existing);
+    const pending = opening.current.get(path);
+    if (pending) return pending;
+    const epoch = collectionEpoch.current;
+    const opened = gateway.openNote(path).then(lease => {
+      if (epoch !== collectionEpoch.current) { lease.release(); throw new StaleCollectionOperationError(); }
+      const session = new NoteSession(lease, () => typeDescriptorsRef.current);
+      let previous = session.snapshot;
+      noteSessions.current.set(session.document.path, session);
+      session.subscribe(() => {
+        const before = previous;
+        previous = session.snapshot;
+        onSessionChange.current(session, before);
+      });
+      return session;
+    }).finally(() => { if (opening.current.get(path) === opened) opening.current.delete(path); });
+    opening.current.set(path, opened);
+    return opened;
+  }, [gateway]);
 
   const activateSession = useCallback((session: NoteSession) => {
     const previous = noteSessions.current.active;
-    if (previous !== session) draftRecovery?.flush();
     // The old editor remains usable during a read. Save any edits made after
     // navigation started before adopting the newly loaded session.
-    if (previous && previous !== session && sessionDirty(previous)) {
-      void previous.record.save();
+    if (previous && previous !== session && previous.dirty && !previous.needsReview && !previous.snapshot.recovery && !previous.deletedElsewhere) {
+      void previous.save();
     }
     noteSessions.current.activate(session);
     setDocument(session.document);
@@ -676,11 +645,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     setEditingPath(false);
     setNotice(session.saveState === "error" && !session.remoteDocument ? undefined : session.error);
     setRecentPaths((current) => rememberRecentPath(current, session.document.path));
-  }, [closeNewNote, draftRecovery]);
-
-  const adoptDocument = useCallback((next: NoteDocument) => {
-    activateSession(createSession(next));
-  }, [activateSession, createSession]);
+  }, [closeNewNote]);
 
   // A pane without the focus reads its note itself; it becomes the editor's when the pane takes the focus.
   // A note that is no longer in such a pane when its read arrives is left unread.
@@ -693,9 +658,8 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     for (const path of unreadBackground.split("\n")) {
       if (backgroundReads.current.has(path)) continue;
       backgroundReads.current.add(path);
-      gateway.read(path).then((next) => {
-        if (!wanted() || !backgroundNotes(latestWorkspace.current).includes(path)) return;
-        if (!noteSessions.current.has(next.path)) createSession(next);
+      createSession(path).then(() => {
+        if (!wanted()) return;
         setSessionTick((value) => value + 1);
       }, (error: unknown) => {
         if (wanted()) setBackgroundFailures((current) => ({ ...current, [path]: t`Couldn’t open “${path}”. ${gatewayError(error)}` }));
@@ -703,37 +667,25 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     }
   }, [createSession, gateway, latestWorkspace, phase, unreadBackground]);
 
-  const refreshCachedNote = useCallback(async (path: string, revision?: string) => {
-    const session = noteSessions.current.get(path);
-    if (!session || session.deleted || (!session.document.pendingSync && revision !== undefined && session.document.revision === revision)) return;
-    // Read behind this note's own writes; the session classifies the result.
-    requireSaved(await session.record.refresh());
-  }, []);
-
-  const noteRemoved = useCallback((path: string, movedTo?: string) => {
+  // Keep the editor being shown during navigation, background panes and unsettled writes.
+  useEffect(() => {
+    const shown = backgroundNotes(latestWorkspace.current);
     for (const session of noteSessions.current.values()) {
-      // Follow subsequent moves of the destination while the old draft is open.
-      if (session.deleted || (session.movedTo ?? session.document.path) !== path) continue;
-      session.movedTo = movedTo;
-      session.record.markDeleted();
+      if (session !== noteSessions.current.active && session.document.path !== pendingNotePath && !shown.includes(session.document.path) &&
+          !session.dirty && !session.activity && !session.needsReview && !session.snapshot.recovery &&
+          session.snapshot.state !== "saved_on_device" && !session.deleted && !session.mutationController) {
+        noteSessions.current.delete(session.document.path);
+      }
     }
-  }, []);
+  });
 
   const refreshChangedNote = useCallback(async (path: string) => {
+    const session = noteSessions.current.get(path);
+    if (session) { await session.sync(); return; }
     const epoch = collectionEpoch.current;
-    if (noteSessions.current.has(path)) {
-      await refreshCachedNote(path);
-      return;
-    }
-
     const next = await gateway.read(path);
-    if (epoch !== collectionEpoch.current) return;
-    if (noteSessions.current.has(path)) {
-      await refreshCachedNote(path);
-      return;
-    }
-    updateNoteSummary(next);
-  }, [gateway, refreshCachedNote, updateNoteSummary]);
+    if (epoch === collectionEpoch.current) updateNoteSummary(next);
+  }, [gateway, updateNoteSummary]);
 
   const openNote = useCallback(async (path: string, options: NoteNavigationOptions = {}, descriptionReady?: Promise<CollectionDescription | undefined>): Promise<boolean> => {
     const epoch = collectionEpoch.current;
@@ -767,10 +719,11 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
       // Startup may fetch early, but title/body projection needs the type metadata.
       setPendingNotePath(path);
       setNoteLoading(true);
-      const [next] = await Promise.all([gateway.read(path), descriptionReady]);
-      if (!current()) return false;
-      adoptDocument(next);
-      recordNoteNavigation(next.path, options.historyIndex);
+      const [session] = await Promise.all([createSession(path), descriptionReady]);
+      if (!current()) { setSessionTick(value => value + 1); return false; }
+      session.reproject();
+      activateSession(session);
+      recordNoteNavigation(session.document.path, options.historyIndex);
       return true;
     } catch (error) {
       if (current()) {
@@ -786,7 +739,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     }
   }, [
     activateSession,
-    adoptDocument,
+    createSession,
     closeNewNote,
     gateway,
     mobileLayout,
@@ -877,17 +830,14 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   }, [connectionSummary?.collectionId, gateway, phase]);
 
   useCollectionWatch({ phase, index: indexController, files: fileController, assets: fileAssetStore,
-    refreshCachedNote, noteRemoved, refreshDescription, setConnectionState, setConnectionIssue, setNotice });
+    refreshDescription, setConnectionState, setConnectionIssue, setNotice });
 
-  const flushSession = useCallback(
-    async (session: NoteSession) => { requireSaved(await session.record.flush()); },
-    []
-  );
+
 
   const saveCurrentInBackground = useCallback(() => {
     const session = noteSessions.current.active;
-    if (!session || !sessionDirty(session)) return;
-    void session.record.save();
+    if (!session || !session.dirty || session.needsReview || session.snapshot.recovery || session.deletedElsewhere) return;
+    void session.save();
   }, []);
 
   /** An edit in the editor: to the open new note, or to the active note's session. Routed when it happens, not when it rendered. */
@@ -908,7 +858,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
 
   /** An edit to a saved note, from whichever pane shows it. */
   function changeSessionDraft(session: NoteSession, change: (current: Draft) => Draft) {
-    if (mutationScope.current.isFrozen || !canEditNotes || session.recoveryDraft || session.deleted) return;
+    if (mutationScope.current.isFrozen || !canEditNotes || session.needsReview || session.deleted) return;
     const next = change(session.draft);
     session.edit(next);
     if (!session.remoteDocument) session.error = undefined;
@@ -922,18 +872,18 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   function useRemoteVersion() {
     const session = noteSessions.current.active;
     if (!session?.remoteDocument) return;
-    session.record.resolve({ keep: "theirs" });
+    session.resolve("theirs");
     setNotice(t`Loaded the latest version.`, "success");
   }
 
   function keepLocalVersion() {
     const session = noteSessions.current.active;
     if (!session?.remoteDocument) return;
-    session.record.resolve({ keep: "mine" });
+    session.resolve("mine");
     session.error = undefined;
     setNotice(undefined);
     touchSession(session);
-    void session.record.save();
+    void session.save();
   }
 
   function navigateToNote(path: string, options: NoteNavigationOptions = {}) {
@@ -993,7 +943,6 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     cancelNoteNavigation();
     saveCurrentInBackground();
     closeNewNote();
-    draftRecovery?.flush();
     noteSessions.current.deactivate();
     setDocument(undefined);
     setDraft(undefined);
@@ -1112,7 +1061,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
 
   useEffect(() => {
     const beforeUnload = (event: BeforeUnloadEvent) => {
-      if ([...noteSessions.current.values()].some((session) => !session.deleted && sessionDirty(session))
+      if ([...noteSessions.current.values()].some((session) => !session.deleted && session.dirty)
           || newNoteState.current.notes.some(newNoteStarted)
           || typeCreating
           || Boolean(typeDocument && typeSource !== typeDocument.document)) {
@@ -1236,14 +1185,18 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     saveThemePreference(next);
   }
 
+  const outsideWrites = useRef(new WeakMap<NoteSession, Promise<unknown>>());
   const runNoteOperation = useCallback(async <Result,>(
-    session: NoteSession,
+    session: NoteSession | undefined,
     activity: NoteActivity,
     operation: (token: CollectionScopeToken) => Promise<Result>
   ): Promise<Result> => {
     if (mutationScope.current.isFrozen) throw new Error(t`Collection mutations are temporarily disabled.`);
     const token = mutationScope.current.token();
-    return mutationScope.current.register(token, session.record.run(async () => {
+    if (!session) return mutationScope.current.register(token, operation(token));
+    const previous = outsideWrites.current.get(session);
+    const run = async () => {
+      if (!mutationScope.current.isCurrent(token)) throw new StaleCollectionOperationError();
       session.activity = activity;
       session.activityDetail = undefined;
       touchSession(session);
@@ -1254,6 +1207,11 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
         session.activityDetail = undefined;
         if (mutationScope.current.isCurrent(token)) touchSession(session);
       }
+    };
+    const work = previous ? previous.then(run, run) : run();
+    outsideWrites.current.set(session, work);
+    return mutationScope.current.register(token, work.finally(() => {
+      if (outsideWrites.current.get(session) === work) outsideWrites.current.delete(session);
     }));
   }, [touchSession]);
 
@@ -1265,7 +1223,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     gateway, mutationScope, noteSessions, indexController, allNotes, files: fileInventory.files,
     noteOrder,
     typeDescriptors, document, pathDraft, canCreateNotes, canEditNotes, canRenameNotes, canDeleteNotes,
-    createSession, flushSession, runNoteOperation, touchSession, updateNoteSummary, refreshCachedNote,
+    runNoteOperation, touchSession, updateNoteSummary,
     openNote, navigateToNote, changeWorkspace, remapPin, setPin, pinnedPaths, onRestore: setArrivingNotePath,
     clearSelection: () => { setSelection(undefined); setBulkPropertyKind(undefined); },
     focusNoteList,
@@ -1317,7 +1275,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   async function flushCollectionWork() {
     await Promise.all([...noteSessions.current.values()]
       .filter((session) => !session.deleted && !session.deletedElsewhere)
-      .map((session) => flushSession(session)));
+      .map((session) => session.flush()));
     await mutationScope.current.drain();
   }
 
@@ -1331,8 +1289,8 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     searchIndexCache.current.clear();
     navigationGeneration.current += 1;
     documentGeneration.current += 1;
-    draftRecovery?.flush();
     noteSessions.current.clear();
+    opening.current.clear();
     changeWorkspace(() => emptyWorkspace());
     linkCreations.current.clear();
     linkCreationIds.current.clear();
@@ -1568,16 +1526,16 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
         }
       }
       if (!mutationScope.current.isCurrent(token)) return;
-      newNoteWrites.current.delete(id);
       indexController.create(summaryFromDocument(created));
       setArrivingNotePath(created.path);
-      const session = createSession(created, newNoteEditorKey(sent));
+      const session = await createSession(created.path);
+      if (!mutationScope.current.isCurrent(token)) return;
       const latest = find();
       if (latest && latest !== sent) {
         const next = newNoteInput(latest, form, occupied);
-        session.record.setBody(createdBody(next));
+        session.setBody(createdBody(next));
         const patch = frontmatterPatch(input.properties, next.properties);
-        if (Object.keys(patch).length) session.record.patchFrontmatter(patch);
+        if (Object.keys(patch).length) session.patchFrontmatter(patch);
         session.reproject();
       }
       const { notes, open } = newNoteState.current;
@@ -1692,7 +1650,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
       body: "",
       path: linked.path,
       properties: {}
-    })).then((created) => {
+    })).then(async (created) => {
       if (linkCreationIds.current.get(linked.path) === id) linkCreationIds.current.delete(linked.path);
       if (!mutationScope.current.isCurrent(token)) return;
       indexController.create(summaryFromDocument(created));
@@ -1702,8 +1660,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
       documentGeneration.current += 1;
       setPropertiesError(undefined);
       setMobilePane("editor");
-      adoptDocument(created);
-      recordNoteNavigation(created.path);
+      await openNote(created.path);
     }).catch(async (error) => {
       if (!mutationScope.current.isCurrent(token)) return;
       if (navigation !== navigationGeneration.current) {
@@ -1730,15 +1687,12 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
       let referenceCount = 0;
       const warnings = new Set<string>();
       for (const move of moves) {
-        let session = noteSessions.current.get(move.from);
-        if (!session) {
-          const note = await gateway.read(move.from);
-          if (!mutationScope.current.isCurrent(token)) throw new StaleCollectionOperationError();
-          session = noteSessions.current.get(move.from) ?? createSession(note);
-        }
-        if (session.recoveryDraft) throw new Error(t`Recover the unsaved edits in “${move.from}” before moving this folder.`);
-        await flushSession(session);
-        const preview = await runNoteOperation(session, "validating", () => gateway.preflightRename(move.from, move.to, session.document.revision));
+        const session = noteSessions.current.get(move.from);
+        if (session?.needsReview) throw new Error(t`Recover the unsaved edits in “${move.from}” before moving this folder.`);
+        await session?.flush();
+        const note = session?.document ?? await gateway.read(move.from);
+        if (!mutationScope.current.isCurrent(token)) throw new StaleCollectionOperationError();
+        const preview = await runNoteOperation(session, "validating", () => gateway.preflightRename(move.from, move.to, note.revision));
         if (!mutationScope.current.isCurrent(token)) throw new StaleCollectionOperationError();
         referenceCount += preview.operation.referencesAffected?.length ?? preview.affectedPaths.length;
         preview.warnings.forEach((warning) => warnings.add(warning));
@@ -1764,30 +1718,25 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
         if (!mutationScope.current.isCurrent(token)) throw new StaleCollectionOperationError();
         onProgress({ completed: index, total: plan.moves.length, path: move.from });
         try {
-          let session = noteSessions.current.get(move.from);
-          if (!session) session = createSession(await gateway.read(move.from));
-          if (session.recoveryDraft) throw new Error(t`Recover unsaved edits before moving this note.`);
-          await flushSession(session);
-          // Earlier renames may have rewritten this note’s links and revision.
-          await refreshCachedNote(move.from);
-          if (session.document.path !== move.from) throw new Error(t`This note already moved elsewhere.`);
-          const renamed = await runNoteOperation(session, "renaming", () => gateway.rename(move.from, move.to, session!.document.revision, true, {
+          const session = noteSessions.current.get(move.from);
+          if (session?.needsReview) throw new Error(t`Recover unsaved edits before moving this note.`);
+          await session?.flush();
+          const note = session?.document ?? await gateway.read(move.from);
+          if (note.path !== move.from) throw new Error(t`This note already moved elsewhere.`);
+          const renamed = await runNoteOperation(session, "renaming", () => gateway.rename(move.from, move.to, note.revision, true, {
             onProgress: (progress) => {
               if (mutationScope.current.isCurrent(token)) onProgress({ completed: index, total: plan.moves.length, path: move.from,
                 detail: progress.completedUnits === undefined ? undefined : t`${progress.completedUnits} changes applied` });
             }
           }));
           if (!mutationScope.current.isCurrent(token)) throw new StaleCollectionOperationError();
-          noteSessions.current.move(move.from, renamed, session);
-
-          updateNoteSummary(renamed, move.from);
-          if (noteSessions.current.active === session) {
-            setDocument(renamed); setPathDraft(renamed.path);
+          if (session) await session.sync();
+          else {
+            updateNoteSummary(renamed, move.from);
+            setRecentPaths(current => rememberRecentPath(forgetRecentPath(current, move.from), renamed.path));
+            changeWorkspace(current => renameInWorkspace(current, move.from, renamed.path));
+            remapPin(move.from, renamed.path);
           }
-          setRecentPaths((current) => rememberRecentPath(forgetRecentPath(current, move.from), renamed.path));
-          changeWorkspace((current) => renameInWorkspace(current, move.from, renamed.path));
-          remapPin(move.from, renamed.path);
-          touchSession(session);
           result.moved += 1;
         } catch (error) {
           if (!mutationScope.current.isCurrent(token)) throw error;
@@ -1801,12 +1750,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
         }
         onProgress({ completed: index + 1, total: plan.moves.length, path: move.from });
       }
-      // Bring rewritten references into both the index and open note sessions.
       const warnings: string[] = [];
-      await Promise.all([...noteSessions.current.values()].filter((session) => !session.deleted).map(async (session) => {
-        try { await refreshCachedNote(session.document.path); }
-        catch (error) { warnings.push(t`Couldn’t reload rewritten links in “${session.document.path}”. ${gatewayError(error)}`); }
-      }));
       try { await loadIndex(); } catch (error) { warnings.push(t`Folder changes were applied, but refreshing the index failed. ${gatewayError(error)}`); }
       if (warnings.length) result.warnings = warnings;
       if (!mutationScope.current.isCurrent(token)) throw new StaleCollectionOperationError();
@@ -1868,7 +1812,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
 
   const recoverPendingNote = (requestId: string) => recoverPendingNoteOperation(requestId, {
     busy: recoveryBusy, scope: mutationScope.current, sessions: noteSessions.current, gateway,
-    save: async (session) => { requireSaved(await session.record.save()); }, rename: pendingRenameRecovery,
+    save: async session => { await session.sync(); }, rename: pendingRenameRecovery,
     resumeRename: async (...args) => { await performRename(...args); }, refresh: refreshChangedNote, reload: loadIndex,
     setBusy: setRecoveryBusy, onError: (message) => setNotice(message)
   });
@@ -2257,7 +2201,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   const collectionTrack = Math.min(preferredCollectionTrack, collectionResizeMax);
   const listTrack = Math.min(preferredListTrack, listResizeMax);
   const activeRemoteDocument = noteSessions.current.active?.remoteDocument;
-  const activeRemoteDraft = activeRemoteDocument ? editableNote(activeRemoteDocument, typeDescriptors) : undefined;
+  const activeRemoteDraft = activeRemoteDocument && !noteSessions.current.active?.needsReview ? editableNote(activeRemoteDocument, typeDescriptors) : undefined;
   const activePendingRename = pendingRenameRecovery?.plan.session === noteSessions.current.active ? pendingRenameRecovery : undefined;
   const multipleSelected = surface === "notes" && listSelection.paths.length > 1;
   const newNoteTypes = [
@@ -2328,7 +2272,8 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     return commands = quickOpenCommands;
   };
   paletteCommands.current = getPaletteCommands;
-  const pendingNoteMutations = gateway.pendingNoteMutations();
+  const pendingNoteMutations = [...gateway.pendingNoteMutations(), ...Array.from(noteSessions.current.values())
+    .flatMap(session => session.pendingRequestId ? [{ requestId: session.pendingRequestId }] : [])];
   const peekNote = peekPath === undefined ? undefined : notesByPath(allNotes).get(peekPath);
   const peekTitle = peekNote ? noteTitle(peekNote, typeDescriptors) : undefined;
   activeToasts.push(...pendingNoteToasts(pendingNoteMutations, activePendingRename?.requestId, recoveryBusy, recoverPendingNote));
@@ -2381,7 +2326,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     : <span className="note-unsaved" role="status">{newNoteBlocker(openNew, openNewForm) ?? t`Not saved yet`}</span>
     : <><CollectionSaveWarning /><SaveIndicator
     identity={noteSessions.current.active?.editorSessionKey ?? document?.path}
-    onRetry={canEditNotes ? () => { void noteSessions.current.active?.record.save(); } : undefined}
+    onRetry={canEditNotes ? () => { void noteSessions.current.active?.save(); } : undefined}
     state={pendingNoteMutations.length > 0 ? "recovery" : saveState}
     savedOnDevice={document?.pendingSync === true}
     activity={noteSessions.current.active?.activity}
@@ -2427,7 +2372,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     const backgroundFailure = backgroundPath === undefined ? undefined : backgroundFailures[backgroundPath];
     const loading = focused ? noteLoading : Boolean(backgroundPath && !session && backgroundFailure === undefined);
     const deletedElsewhere = !isNew && Boolean(session?.deletedElsewhere);
-    const readOnly = focused ? (openNew ? mutationsFrozen || !canCreateNotes : noteReadOnly) : mutationsFrozen || !canEditNotes || Boolean(session?.recoveryDraft) || deletedElsewhere;
+    const readOnly = focused ? (openNew ? mutationsFrozen || !canCreateNotes : noteReadOnly) : mutationsFrozen || !canEditNotes || Boolean(session?.needsReview) || deletedElsewhere;
     const leadingActions = index === 0 ? editorLeadingActions : undefined;
     /** An edit reaches the note this pane shows, even one that arrives before the pane has the focus. */
     const editPane = (change: Partial<Pick<Draft, "title" | "body">>) => {
@@ -2517,44 +2462,21 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
             <CircleAlert aria-hidden="true" />
             <span>{session.error}</span>
           </div>}
-          {focused && !isNew && noteSessions.current.active?.recoveryError && <p role="alert">{noteSessions.current.active.recoveryError}</p>}
-          {focused && !isNew && noteSessions.current.active?.recoveryDraft && <section className="conflict-resolver draft-recovery" role="status" aria-label={t`Unsaved draft found`}>
-            <strong>{noteSessions.current.active.recoveryDraft.awaitingSync
-              ? <Trans>This note changed elsewhere</Trans> : <Trans>Unsaved edits from an earlier session are available.</Trans>}</strong>
-            {!noteSessions.current.active.recoveryDraft.awaitingSync && <p><Trans>Editing is paused until you restore or discard these edits. They stay in this browser for up to seven days, or until saved or discarded. Restoring does not overwrite a newer version without review.</Trans></p>}
-            <details><summary><Trans>Review recovered text</Trans></summary><pre>{noteSessions.current.active.recoveryDraft.body}</pre>
-              {Object.keys(noteSessions.current.active.recoveryDraft.patch).length > 0 && <pre>{JSON.stringify(noteSessions.current.active.recoveryDraft.patch, null, 2)}</pre>}
+          {focused && !isNew && session?.snapshot.checkpoint?.problem && <p role="alert">{recoveryUnavailable()}</p>}
+          {focused && !isNew && session?.needsReview && <section className="conflict-resolver draft-recovery" role="status" aria-label={t`Unsaved draft found`}>
+            <strong><Trans>Unsaved edits from an earlier session are available.</Trans></strong>
+            <details><summary><Trans>Review recovered text</Trans></summary><pre>{session.snapshot.body}</pre>
+              <pre>{JSON.stringify(session.snapshot.frontmatter, null, 2)}</pre>
+              {session.remoteDocument && <><pre>{session.remoteDocument.body}</pre><pre>{JSON.stringify(session.remoteDocument.frontmatter, null, 2)}</pre></>}
             </details>
-            <div className="conflict-actions"><button disabled={!canEditNotes || mutationsFrozen || pendingNoteMutations.length > 0} onClick={() => {
-              const session = noteSessions.current.active!;
-              const recovered = session.recoveryDraft!;
-              session.recoveryDraft = undefined;
-              session.record.restore(recovered);
-              if (!sessionDirty(session)) {
-                try { draftRecovery?.remove(mutationScope.current.token().collectionId!, session.document.path, session.document); }
-                catch { setNotice(t`The recovery copy could not be removed from this browser.`); }
-              }
-              session.record.autosave();
-              touchSession(session);
-            }}><Trans>Restore unsaved edits</Trans></button>
-            <button onClick={() => {
-              const session = noteSessions.current.active!;
-              try {
-                draftRecovery?.remove(mutationScope.current.token().collectionId!, session.document.path);
-                session.recoveryDraft = undefined;
-                touchSession(session);
-              } catch { setNotice(t`The recovery copy could not be removed from this browser.`); }
-            }}><Trans>Discard recovered edits</Trans></button></div>
+            <div className="conflict-actions"><button disabled={!canEditNotes || mutationsFrozen || pendingNoteMutations.length > 0}
+              onClick={() => void session.reviewDraft("mine").catch(error => setNotice(gatewayError(error)))}><Trans>Restore unsaved edits</Trans></button>
+            <button onClick={() => void session.reviewDraft("theirs").catch(error => setNotice(gatewayError(error)))}><Trans>Discard recovered edits</Trans></button></div>
           </section>}
-          {deletedElsewhere && session && <section className="conflict-resolver" role="status" aria-label={session.movedTo ? t`Note moved elsewhere` : t`Note deleted elsewhere`}>
-            {session.movedTo ? <>
-              <strong><Trans>This note moved to {session.movedTo}.</Trans></strong>
-              <button onClick={() => openNoteBeside(session.movedTo!)}><Trans>Open moved note</Trans></button>
-            </> : <>
-              <strong><Trans>This note was deleted in another app or on another device.</Trans></strong>
-              <p><Trans>It is no longer in the collection. Its last text is shown here so you can copy it.</Trans></p>
-            </>}
-            <button onClick={() => void navigator.clipboard.writeText(session.record.snapshot.body)
+          {deletedElsewhere && session && <section className="conflict-resolver" role="status" aria-label={t`Note deleted elsewhere`}>
+            <strong><Trans>This note was deleted in another app or on another device.</Trans></strong>
+            <p><Trans>It is no longer in the collection. Its last text is shown here so you can copy it.</Trans></p>
+            <button onClick={() => void navigator.clipboard.writeText(session.snapshot.body)
               .then(() => setNotice(t`Copied the note’s text.`, "success"), () => setNotice(t`The note’s text could not be copied. Select it in the editor instead.`))}><Trans>Copy text</Trans></button>
           </section>}
           {focused && <AttachmentTransfer controller={attachments} />}

@@ -56,6 +56,10 @@ export function useCollectionTransition(input: TransitionInput) {
       acceptedSnapshot.current = { gateway: owner.gateway, snapshot };
       if (snapshot.status === "ready" && missingCoreCapabilities(snapshot.connection).length === 0) {
         owner.setPhase("loading");
+        // The new scope owns the workspace now. Its first interactive render
+        // may precede the background index finishing.
+        owner.scope.unfreeze();
+        owner.setFrozen(false);
         await owner.start();
       } else owner.setPhase("disconnected");
     })().finally(() => {

@@ -1,4 +1,4 @@
-import { NoteSession, noteRecordAdapter } from "./note-session";
+import { NoteSession } from "./note-session";
 import { pendingNoteRequestId } from "./pending-note-mutation";
 import { isMdbaseError, MdbaseError } from "@mdbase-dev/sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -284,30 +284,29 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
 
   it("keeps a native save attached to its original unknown receipt", async () => {
     const f = await fixture({}, seedNotes);
-    const note = await f.gateway.read("notes/plan.md");
-    const session = new NoteSession(note, () => [], noteRecordAdapter(f.gateway));
+    const session = new NoteSession(await f.gateway.openNote("notes/plan.md"), () => []);
     const receipt = vi.spyOn(f.client, "awaitReceipt").mockImplementationOnce(async mutation => ({ mutation, state: "unknown" }));
     try {
       session.edit({ ...session.draft, body: "A pending edit" });
-      expect((await session.record.save()).ok).toBe(false);
-      const [mutation] = f.gateway.pendingNoteMutations();
+      expect((await session.save()).ok).toBe(false);
+      const mutation = session.pendingRequestId;
       expect(mutation).toBeDefined();
-      expect(session.pendingRequestId).toBe(mutation!.requestId);
-      expect((await session.record.save()).ok).toBe(true);
-      expect(receipt.mock.calls.map(([id]) => id)).toEqual([mutation!.requestId, mutation!.requestId]);
+      expect(f.gateway.pendingNoteMutations()).toHaveLength(0);
+      expect((await session.save()).ok).toBe(true);
+      expect(receipt.mock.calls.map(([id]) => id)).toEqual([mutation, mutation]);
       expect(session.pendingRequestId).toBeUndefined();
-    } finally { session.record.dispose(); }
+    } finally { session.release(); }
   });
 
   it("recognizes a native not-found on reread without a watch notification", async () => {
     const f = await fixture({}, seedNotes);
     const base = await f.gateway.read("notes/plan.md");
-    const session = new NoteSession(base, () => [], noteRecordAdapter(f.gateway));
+    const session = new NoteSession(await f.gateway.openNote(base.path), () => []);
     try {
       f.replica.deleteElsewhere(base.path);
-      expect((await session.record.refresh()).ok).toBe(false);
+      await expect(session.sync()).rejects.toBeDefined();
       expect(session.deletedElsewhere).toBe(true);
-    } finally { session.record.dispose(); }
+    } finally { session.release(); }
   });
 
   it("identifies an unconfirmed native rename for exact recovery", async () => {

@@ -6,7 +6,7 @@ import type { CollectionIndexController } from "./collection-index-controller";
 import { StaleCollectionOperationError, type CollectionMutationScope, type CollectionScopeToken } from "./collection-mutation-scope";
 import { gatewayError } from "./gateway";
 import type { CollectionGateway, CollectionFile, DeletedNote, NoteDocument, NoteSummary } from "./model";
-import { noteTitle, safeRenamePath, summaryFromDocument } from "./note";
+import { frontmatterPatch, noteTitle, safeRenamePath, summaryFromDocument } from "./note";
 import { recoveredNote, type NoteSession, type NoteSessionStore, type Draft, type NoteActivity } from "./note-session";
 import { updateMutationActivity } from "./note-mutation-presentation";
 import { pendingNoteRequestId, type RenamePlan, type PendingRenameRecovery } from "./pending-note-mutation";
@@ -30,12 +30,9 @@ interface Options {
   canEditNotes: boolean;
   canRenameNotes: boolean;
   canDeleteNotes: boolean;
-  createSession(document: NoteDocument): NoteSession;
-  flushSession(session: NoteSession): Promise<void>;
-  runNoteOperation<Value>(session: NoteSession, activity: NoteActivity, operation: (token: CollectionScopeToken) => Promise<Value>): Promise<Value>;
+  runNoteOperation<Value>(session: NoteSession | undefined, activity: NoteActivity, operation: (token: CollectionScopeToken) => Promise<Value>): Promise<Value>;
   touchSession(session: NoteSession): void;
   updateNoteSummary(document: NoteDocument, previousPath?: string): void;
-  refreshCachedNote(path: string): Promise<void>;
   openNote(path: string): Promise<boolean>;
   navigateToNote(path: string): void;
   changeWorkspace(change: (current: Workspace) => Workspace): void;
@@ -82,7 +79,7 @@ function batchMessage<Value>(verb: BatchVerb, result: BatchResult<Value>): strin
  * This owns transient action/Undo state, not record documents, navigation or a second write pipeline. */
 export function useNoteActions({ gateway, mutationScope, noteSessions, indexController, allNotes, noteOrder, files,
   typeDescriptors, document, pathDraft, canCreateNotes, canEditNotes, canRenameNotes, canDeleteNotes,
-  createSession, flushSession, runNoteOperation, touchSession, updateNoteSummary, refreshCachedNote,
+  runNoteOperation, touchSession, updateNoteSummary,
   openNote, navigateToNote, changeWorkspace, remapPin, setPin, pinnedPaths, onRestore, clearSelection, focusNoteList,
   setDocument, setDraft, setPathDraft, setEditingPath, setRenamePlan, setRecentPaths,
   setNotice }: Options) {
@@ -98,15 +95,23 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
   const deleteRequests = useRef(new Set<string>());
   const duplicateAttempt = useRef<{ key: string; id: string }>(undefined);
 
-  async function actionSession(path: string): Promise<NoteSession> {
+  async function actionDocument(path: string) {
     const token = mutationScope.current.token();
-    const cached = noteSessions.current.get(path);
-    if (cached?.recoveryDraft) throw new Error(t`Recover the unsaved edits in this note before changing it.`);
-    if (cached && !cached.deleted) return cached;
-    const next = await mutationScope.current.register(token, gateway.read(path));
+    const session = noteSessions.current.get(path);
+    if (session?.needsReview) throw new Error(t`Recover the unsaved edits in this note before changing it.`);
+    await session?.flush();
+    const note = session?.document ?? await gateway.read(path);
     if (!mutationScope.current.isCurrent(token)) throw new StaleCollectionOperationError();
-    updateNoteSummary(next);
-    return createSession(next);
+    return { session, note };
+  }
+
+  async function writeBody(session: NoteSession | undefined, note: NoteDocument, body: string) {
+    if (session) {
+      session.setBody(body);
+      await session.flush();
+    } else {
+      await gateway.update(note, { body });
+    }
   }
 
   async function renameNote(path: string) {
@@ -119,19 +124,17 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
     if (!canCreateNotes || mutationScope.current.isFrozen) return;
     const token = mutationScope.current.token();
     try {
-      const session = await actionSession(path);
-      await flushSession(session);
+      const { note } = await actionDocument(path);
       if (!mutationScope.current.isCurrent(token)) return;
       const stem = path.replace(/\.md$/i, "");
       const occupied = new Set([...allNotes.map((note) => note.path), ...files.map((file) => file.path)]);
       let nextPath = `${stem} copy.md`;
       for (let suffix = 2; occupied.has(nextPath); suffix += 1) nextPath = `${stem} copy ${suffix}.md`;
-      const key = JSON.stringify([path, session.document.revision]);
+      const key = JSON.stringify([path, note.revision]);
       if (duplicateAttempt.current?.key !== key) duplicateAttempt.current = { key, id: crypto.randomUUID() };
-      const duplicated = await mutationScope.current.register(token, gateway.duplicate({ ...session.document, path: nextPath }, duplicateAttempt.current.id));
+      const duplicated = await mutationScope.current.register(token, gateway.duplicate({ ...note, path: nextPath }, duplicateAttempt.current.id));
       if (duplicateAttempt.current?.key === key) duplicateAttempt.current = undefined;
       if (!mutationScope.current.isCurrent(token)) return;
-      createSession(duplicated);
       indexController.create(summaryFromDocument(duplicated));
       navigateToNote(duplicated.path);
       setNotice(t`Duplicated note.`, "success");
@@ -145,19 +148,15 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
     mentionRequest.current = true;
     setLinkingMention(true);
     try {
-      const session = await actionSession(mention.note.path);
-      await flushSession(session);
+      const { session, note } = await actionDocument(mention.note.path);
       const linked = await runNoteOperation(session, "saving", async () => {
-        const before = session.document.body ?? "";
+        const before = note.body ?? "";
         const next = linkMention(mention, target, before);
-        const updated = await gateway.update(session.document, { body: next.body });
-        if (!mutationScope.current.isCurrent(token)) throw new StaleCollectionOperationError();
-        session.record.accept(updated);
+        await writeBody(session, note, next.body);
         return { before, after: next.body };
       });
       if (!mutationScope.current.isCurrent(token)) return;
       setRecoveryAction({ kind: "mention", path: mention.note.path, ...linked });
-      touchSession(session);
     } catch (error) { if (mutationScope.current.isCurrent(token)) setNotice(t`Couldn’t link that mention. ${gatewayError(error)}`); }
     finally { mentionRequest.current = false; if (mutationScope.current.isCurrent(token)) setLinkingMention(false); }
   }
@@ -190,33 +189,26 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
 
   async function applyBulkProperties(paths: string[], change: BulkPropertyChange) {
     if (!canEditNotes) return;
-    await withBatchState<BatchUndo>(token => runPropertyBatch(paths, async (path, replace) => {
+    await executeBatch<BatchUndo>(paths, async (path) => {
+      const { session, note } = await actionDocument(path);
+      const before = note;
+      if (change.kind === "property" && !bulkFields([before], typeDescriptors).some((field) => field.name === change.field && field.shared)) throw new Error(t`This property is not declared by the note’s type.`);
+      const next = bulkFrontmatter(before, change);
+      if (JSON.stringify(next) === JSON.stringify(before.frontmatter)) return;
+      const token = mutationScope.current.token();
+      const updated = await runNoteOperation(session, "properties", () => gateway.updateDocument(path,
+        replaceDocumentFrontmatter(before.document ?? composeRecordSource(before.frontmatter, before.body ?? ""), next), before.revision));
       if (!mutationScope.current.isCurrent(token)) throw new StaleCollectionOperationError();
-      const session = await actionSession(path);
-      await flushSession(session);
-      return runNoteOperation(session, "properties", async () => {
-        const before = structuredClone(session.document);
-        if (change.kind === "property" && !bulkFields([before], typeDescriptors).some((field) => field.name === change.field && field.shared)) throw new Error(t`This property is not declared by the note’s type.`);
-        const next = bulkFrontmatter(before, change);
-        if (JSON.stringify(next) === JSON.stringify(before.frontmatter)) return;
-        const updated = await replace({ path, revision: before.revision,
-          document: replaceDocumentFrontmatter(before.document ?? composeRecordSource(before.frontmatter, before.body ?? ""), next) });
-        if (!mutationScope.current.isCurrent(token)) throw new StaleCollectionOperationError();
-        session.record.accept(updated); session.error = undefined; touchSession(session);
-        return { kind: "properties", document: before, revision: updated.revision };
-      });
-    }, changes => {
-      if (!mutationScope.current.isCurrent(token)) throw new StaleCollectionOperationError();
-      return gateway.updateDocuments(changes);
-    }, () => gateway.pendingNoteMutations().length > 0), result => completePropertyBatch("Updated", result));
+      await session?.sync();
+      return { kind: "properties", document: before, revision: updated.revision };
+    }, (result) => completePropertyBatch("Updated", result));
   }
 
   async function deleteSelectedNotes(paths: string[]) {
     if (!canDeleteNotes) return;
     await executeBatch<BatchUndo>(paths, async (path) => {
-      const session = await actionSession(path);
-      await flushSession(session);
-      const deleted = await deleteNote(session, false);
+      const { session, note } = await actionDocument(path);
+      const deleted = await deleteNote(note, session, false);
       return deleted ? { kind: "delete", document: deleted } : undefined;
     }, (result) => { completePropertyBatch("Deleted", result); clearSelection(); });
   }
@@ -229,12 +221,11 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
     await executeBatch(paths, async (path) => {
       const to = [destination, path.split("/").at(-1)!].filter(Boolean).join("/");
       if (to === path) return;
-      const session = await actionSession(path);
-      await flushSession(session);
-      // An earlier move can rewrite this note's links and advance its revision.
-      await refreshCachedNote(path);
-      const preflight = await runNoteOperation(session, "validating", () => gateway.preflightRename(path, to, session.document.revision));
-      const renamed = await performRename({ session, from: path, to, affectedPaths: preflight.affectedPaths, warnings: preflight.warnings }, true, undefined, false);
+      const { session, note } = await actionDocument(path);
+      const preflight = await runNoteOperation(session, "validating", () => gateway.preflightRename(path, to, note.revision));
+      const renamed = session
+        ? await performRename({ session, from: path, to, affectedPaths: preflight.affectedPaths, warnings: preflight.warnings }, true, undefined, false)
+        : await renameClosed(note, to);
       if (!renamed) throw new Error(t`The move did not complete.`);
       references += preflight.affectedPaths.length;
       return { from: path, to: renamed.path };
@@ -245,6 +236,17 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
       else setNotice(message, result.failed.length ? "error" : "info");
       clearSelection();
     });
+  }
+
+  async function renameClosed(note: NoteDocument, to: string) {
+    const token = mutationScope.current.token();
+    const renamed = await mutationScope.current.register(token, gateway.rename(note.path, to, note.revision, true));
+    if (!mutationScope.current.isCurrent(token)) throw new StaleCollectionOperationError();
+    updateNoteSummary(renamed, note.path);
+    setRecentPaths(current => rememberRecentPath(forgetRecentPath(current, note.path), renamed.path));
+    changeWorkspace(current => renameInWorkspace(current, note.path, renamed.path));
+    remapPin(note.path, renamed.path);
+    return renamed;
   }
 
   /** Renames the open note to the path typed in the top bar, or to `path`. */
@@ -268,7 +270,7 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
     renameRequest.current = requestKey;
     try {
       const from = session.document.path;
-      await flushSession(session);
+      await session.flush();
       if (session.document.path !== from) {
         throw new Error(t`This note moved before the rename check could begin.`);
       }
@@ -318,7 +320,7 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
     touchSession(session);
     try {
       if (!requestId) {
-        await flushSession(session);
+        await session.flush();
         if (session.document.path !== from) throw new Error(t`This note moved before the rename could begin.`);
       }
       const renamed = await runNoteOperation(session, updateRefs ? "renaming" : "moving", (token) => requestId
@@ -337,17 +339,9 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
       ));
       if (!mutationScope.current.isCurrent(token)) return;
       setPendingRenameRecovery(undefined);
-      noteSessions.current.move(from, renamed, session);
+      await session.sync();
       session.error = undefined;
-      updateNoteSummary(renamed, from);
-      if (noteSessions.current.active === session) {
-        setDocument(renamed);
-        setPathDraft(renamed.path);
-      }
-      setRecentPaths((current) => rememberRecentPath(forgetRecentPath(current, from), renamed.path));
-      changeWorkspace((current) => renameInWorkspace(current, from, renamed.path));
       if (reportUndo) setRecoveryAction({ kind: "rename", from, to: renamed.path });
-      remapPin(from, renamed.path);
       touchSession(session);
       return renamed;
     } catch (error) {
@@ -394,15 +388,12 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
     if (!session) return;
     setPropertiesError(undefined);
     try {
-      await flushSession(session);
-      const source = session.document.document ?? composeRecordSource(session.document.frontmatter, session.document.body ?? "");
-      const updated = await runNoteOperation(session, "properties", () => gateway.updateDocument(
-        session.document.path,
-        replaceDocumentFrontmatter(source, next),
-        session.document.revision
-      ));
+      await session.flush();
+      await runNoteOperation(session, "properties", async () => {
+        session.patchFrontmatter(frontmatterPatch(session.document.frontmatter, next));
+        await session.flush();
+      });
       if (!mutationScope.current.isCurrent(token)) return;
-      session.record.accept(updated);
       session.error = undefined;
       touchSession(session);
     } catch (error) {
@@ -425,7 +416,7 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
     if (!session || session.deleted) return false;
     if (noteSessions.current.active === session) setPropertiesError(undefined);
     try {
-      await flushSession(session);
+      await session.flush();
       if (!mutationScope.current.isCurrent(token)) return false;
       const currentSource = session.document.document ?? composeRecordSource(session.document.frontmatter, session.document.body ?? "");
       if (currentSource !== previousSource) {
@@ -440,7 +431,7 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
         session.document.revision
       ));
       if (!mutationScope.current.isCurrent(token)) return false;
-      session.record.accept(updated);
+      await session.sync();
       session.error = undefined;
       touchSession(session);
       return updated;
@@ -465,20 +456,20 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
     const session = noteSessions.current.get(path);
     if (!session || session.deleted) return false;
     try {
-      await flushSession(session);
+      await session.flush();
       if (!mutationScope.current.isCurrent(token)) return false;
       // Typing during the write would stay as a draft over the restored text and
       // autosave over it, so the note takes none until the restore lands.
       session.restoring = true;
       touchSession(session);
       try {
-        const updated = await runNoteOperation(session, "saving", () => gateway.updateDocument(
+        await runNoteOperation(session, "saving", () => gateway.updateDocument(
           session.document.path,
           source,
           session.document.revision
         ));
         if (!mutationScope.current.isCurrent(token)) return false;
-        session.record.accept(updated);
+        await session.sync();
       } finally {
         session.restoring = false;
       }
@@ -500,7 +491,7 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
     if (!session) return;
     setNotice(undefined);
     try {
-      await flushSession(session);
+      await session.flush();
       const diagnostics = await runNoteOperation(
         session,
         "validating",
@@ -523,23 +514,22 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
     const token = mutationScope.current.token();
     deleteRequests.current.add(path);
     try {
-      const session = await actionSession(path);
-      await flushSession(session);
-      if (mutationScope.current.isCurrent(token)) await deleteNote(session);
+      const { session, note } = await actionDocument(path);
+      if (mutationScope.current.isCurrent(token)) await deleteNote(note, session);
     } catch (error) { if (mutationScope.current.isCurrent(token)) setNotice(t`Couldn’t delete “${path}”. ${gatewayError(error)}`); }
     finally { deleteRequests.current.delete(path); }
   }
 
-  async function deleteNote(session: NoteSession, reportUndo = true) {
+  async function deleteNote(note: NoteDocument, session: NoteSession | undefined, reportUndo = true) {
     if (mutationScope.current.isFrozen) return;
     const token = mutationScope.current.token();
-    const path = session.document.path;
+    const path = note.path;
     const position = noteOrder.indexOf(path);
     const next = position < 0 ? undefined : noteOrder[position + 1] ?? noteOrder[position - 1];
-    session.deleted = true;
+    if (session) session.deleted = true;
     const removal = indexController.stageRemoval(path);
     changeWorkspace((current) => forgetInWorkspace(current, path));
-    if (noteSessions.current.active === session) {
+    if (session && noteSessions.current.active === session) {
       noteSessions.current.deactivate(session);
       setDocument(undefined);
       setDraft(undefined);
@@ -548,20 +538,19 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
     }
       // Acknowledge the delete at once: confirmation can take seconds, and the
       // note has already left the list. Undo becomes available once confirmed.
-      const pendingRecovery: RecoveryAction | undefined = reportUndo ? { kind: "delete", document: session.document, pending: true } : undefined;
+      const pendingRecovery: RecoveryAction | undefined = reportUndo ? { kind: "delete", document: note, pending: true } : undefined;
       if (pendingRecovery) setRecoveryAction(pendingRecovery);
       try {
         const deletedDocument = await runNoteOperation(session, "deleting", async (token) => {
-          const snapshot = structuredClone(session.document);
-          const recordId = await gateway.delete(session.document.path, session.document.revision, {
+          const snapshot = structuredClone(note);
+          const recordId = await gateway.delete(note.path, note.revision, {
             onProgress: (progress) => {
-              if (mutationScope.current.isCurrent(token)) updateMutationActivity(session, progress, touchSession);
+              if (session && mutationScope.current.isCurrent(token)) updateMutationActivity(session, progress, touchSession);
             }
           });
           return { ...snapshot, recordId, restoreIntent: crypto.randomUUID() };
         });
         if (!mutationScope.current.owns(token)) return;
-        session.record.markDeleted();
         noteSessions.current.delete(path);
         removal?.commit();
         setRecentPaths((current) => forgetRecentPath(current, path));
@@ -570,11 +559,10 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
       } catch (error) {
         if (pendingRecovery) setRecoveryAction((current) => current === pendingRecovery ? undefined : current);
         if (!mutationScope.current.owns(token)) return;
-        session.deleted = false;
+        if (session) session.deleted = false;
         removal?.rollback();
-        session.error = gatewayError(error);
-        setNotice(t`Couldn’t delete “${session.draft.title || path}”. ${session.error}`);
-        touchSession(session);
+        if (session) { session.error = gatewayError(error); touchSession(session); }
+        setNotice(t`Couldn’t delete “${path}”. ${gatewayError(error)}`);
         throw error;
       }
   }
@@ -593,14 +581,13 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
           if (change.kind === "delete") {
             const restored = await mutationScope.current.register(token, gateway.restore(change.document));
             if (!mutationScope.current.isCurrent(token)) throw new StaleCollectionOperationError();
-            createSession(restored); indexController.create(summaryFromDocument(restored)); onRestore(restored.path);
+            indexController.create(summaryFromDocument(restored)); onRestore(restored.path);
           } else {
-            const session = await actionSession(path);
-            await flushSession(session);
-            const restored = await runNoteOperation(session, "properties", () => gateway.updateDocument(path,
-              replaceDocumentFrontmatter(session.document.document ?? composeRecordSource(session.document.frontmatter, session.document.body ?? ""), change.document.frontmatter), change.revision));
+            const { session, note } = await actionDocument(path);
+            await runNoteOperation(session, "properties", () => gateway.updateDocument(path,
+              replaceDocumentFrontmatter(note.document ?? composeRecordSource(note.frontmatter, note.body ?? ""), change.document.frontmatter), change.revision));
             if (!mutationScope.current.isCurrent(token)) throw new StaleCollectionOperationError();
-            session.record.accept(restored); session.error = undefined; touchSession(session);
+            await session?.sync();
           }
           return path;
         });
@@ -617,21 +604,16 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
       if (action.kind === "pin") {
         setPin(action.path, action.pinned);
       } else if (action.kind === "mention") {
-        const session = await actionSession(action.path);
-        await flushSession(session);
+        const { session, note } = await actionDocument(action.path);
         await runNoteOperation(session, "saving", async () => {
-          if (session.document.body !== action.after) throw new Error(t`That note changed after linking. Undo would overwrite its newer text.`);
-          const restored = await gateway.update(session.document, { body: action.before });
-          if (!mutationScope.current.isCurrent(token)) throw new StaleCollectionOperationError();
-          session.record.accept(restored);
+          if (note.body !== action.after) throw new Error(t`That note changed after linking. Undo would overwrite its newer text.`);
+          await writeBody(session, note, action.before);
         });
         if (!mutationScope.current.isCurrent(token)) return;
-        touchSession(session);
         setNotice(t`Restored unlinked mention.`, "success");
       } else if (action.kind === "delete") {
         const restored = await mutationScope.current.register(token, gateway.restore(action.document));
         if (!mutationScope.current.isCurrent(token)) return;
-        createSession(restored);
         indexController.create(summaryFromDocument(restored));
         clearSelection();
         if (await openNote(restored.path)) { onRestore(restored.path); focusNoteList(); }
@@ -641,29 +623,11 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
         const moves = action.kind === "move" ? [...action.paths] : [action];
         const result = await runNoteBatch([...moves].reverse().map((move) => move.to), async (path) => {
           const move = moves.find((move) => move.to === path)!;
-          const session = noteSessions.current.get(move.to);
-          if (!session || session.deleted) throw new Error(t`The renamed note is no longer available to restore.`);
-          await flushSession(session);
-          await refreshCachedNote(move.to);
-          if (!mutationScope.current.isCurrent(token)) return;
-          const restored = await runNoteOperation(session, "renaming", () => gateway.rename(
-            move.to,
-            move.from,
-            session.document.revision,
-            true
-          ));
-          if (!mutationScope.current.isCurrent(token)) throw new StaleCollectionOperationError();
-          noteSessions.current.move(move.to, restored, session);
-          session.error = undefined;
-          updateNoteSummary(restored, move.to);
-          if (noteSessions.current.active === session) {
-            setDocument(restored);
-            setPathDraft(restored.path);
-          }
-          setRecentPaths((current) => rememberRecentPath(forgetRecentPath(current, move.to), restored.path));
-          changeWorkspace((current) => renameInWorkspace(current, move.to, restored.path));
-          remapPin(move.to, restored.path);
-          touchSession(session);
+          const { session, note } = await actionDocument(move.to);
+          if (session) {
+            await runNoteOperation(session, "renaming", () => gateway.rename(move.to, move.from, note.revision, true));
+            await session.sync();
+          } else await renameClosed(note, move.from);
           return move;
         });
         if (!mutationScope.current.isCurrent(token)) return;

@@ -36,7 +36,7 @@ msgstr " Lo spostamento potrebbe essere ancora in corso; recupera l'operazione i
 msgid ", {0} of {1} required"
 msgstr ", {0} su {1} obbligatori"
 
-#. placeholder {0}: session.draft.title || session.document.path
+#. placeholder {0}: session.draft.title || path
 #: src/App.tsx
 msgid "“{0}” changed elsewhere. Your edits are still here."
 msgstr "«{0}» è stata modificata altrove. Le modifiche sono ancora qui."
@@ -1416,6 +1416,8 @@ msgid "Check the server address with the person who gave you the code. Pairing l
 msgstr "Verifica l’indirizzo del server con chi ti ha dato il codice. Dopo l’abbinamento, questo editor può leggere e modificare le note mentre è connesso."
 
 #: src/gateway.ts
+#: src/note-session.ts
+#: src/pending-note-mutation.ts
 msgid "Check whether this change went through before trying again."
 msgstr "Verifica se la modifica è stata applicata prima di riprovare."
 
@@ -2012,12 +2014,6 @@ msgstr "Impossibile copiare il percorso. L'accesso agli appunti non è disponibi
 msgid "Couldn’t create “{0}”. {1}"
 msgstr "Impossibile creare \"{0}\". {1}"
 
-#. placeholder {0}: session.draft.title || path
-#. placeholder {1}: session.error
-#: src/use-note-actions.ts
-msgid "Couldn’t delete “{0}”. {1}"
-msgstr "Impossibile eliminare \"{0}\". {1}"
-
 #. placeholder {0}: gatewayError(error)
 #: src/use-note-actions.ts
 msgid "Couldn’t delete “{path}”. {0}"
@@ -2061,12 +2057,6 @@ msgstr "Impossibile aprire la finestra di selezione dei file."
 msgid "Couldn’t preview {filename}"
 msgstr "Impossibile visualizzare l'anteprima di {filename}"
 
-#. placeholder {0}: session.document.path
-#. placeholder {1}: gatewayError(error)
-#: src/App.tsx
-msgid "Couldn’t reload rewritten links in “{0}”. {1}"
-msgstr "Impossibile ricaricare i collegamenti riscritti in \"{0}\". {1}"
-
 #. placeholder {0}: session.draft.title || session.document.path
 #: src/use-note-actions.ts
 msgid "Couldn’t rename “{0}”. {message}"
@@ -2082,7 +2072,7 @@ msgstr "Impossibile richiedere l’accesso agli allegati. Riprova."
 msgid "Couldn’t restore “{0}”. {1}"
 msgstr "Impossibile ripristinare “{0}”. {1}"
 
-#. placeholder {0}: session.draft.title || session.document.path
+#. placeholder {0}: session.draft.title || path
 #: src/App.tsx
 msgid "Couldn’t save “{0}”. {message}"
 msgstr "Impossibile salvare \"{0}\". {message}"
@@ -2485,10 +2475,6 @@ msgctxt "settings view"
 msgid "Editing"
 msgstr "Modifica"
 
-#: src/App.tsx
-msgid "Editing is paused until you restore or discard these edits. They stay in this browser for up to seven days, or until saved or discarded. Restoring does not overwrite a newer version without review."
-msgstr "La modifica è sospesa finché queste modifiche non vengono ripristinate o scartate. Rimangono in questo browser per un massimo di sette giorni, o fino al salvataggio o allo scarto. Il ripristino non sovrascrive una versione più recente senza revisione."
-
 #: src/native-gateway.ts
 msgid "Editor adds the files you choose to this collection."
 msgstr "L’editor aggiunge a questa raccolta i file che scegli."
@@ -2600,10 +2586,6 @@ msgstr "Numero massimo stimato di modifiche"
 #: src/PropertiesPanel.tsx
 msgid "Exact Markdown source, including YAML frontmatter and body."
 msgstr "Sorgente Markdown esatta, compresi il frontmatter YAML e il corpo."
-
-#: src/record-session.ts
-msgid "Exact recovery of the interrupted write is unavailable. No new write was attempted."
-msgstr "Non è possibile recuperare la scrittura interrotta originale. Non è stata tentata una nuova scrittura."
 
 #: src/TypeBrowser.tsx
 msgid "Existing note contents and fields stay unchanged."
@@ -3997,10 +3979,6 @@ msgid "note link"
 msgstr "collegamento della nota"
 
 #: src/App.tsx
-msgid "Note moved elsewhere"
-msgstr "Nota spostata altrove"
-
-#: src/App.tsx
 msgid "note path"
 msgstr "percorso della nota"
 
@@ -4211,10 +4189,6 @@ msgstr "aprire file"
 #: src/QuickOpen.tsx
 msgid "Open in new tab"
 msgstr "Apri in una nuova scheda"
-
-#: src/App.tsx
-msgid "Open moved note"
-msgstr "Apri la nota spostata"
 
 #: src/ConnectionScreens.tsx
 msgid "open notes"
@@ -6020,14 +5994,6 @@ msgstr "Il record persona che rivendica il tuo account non è valido."
 msgid "The record's display name belongs to this collection and is not synchronised with your account."
 msgstr "Il nome visualizzato del record appartiene a questa raccolta e non viene sincronizzato con l'account."
 
-#: src/App.tsx
-msgid "The recovery copy could not be removed from this browser."
-msgstr "Impossibile rimuovere la copia di ripristino da questo browser."
-
-#: src/use-note-actions.ts
-msgid "The renamed note is no longer available to restore."
-msgstr "La nota rinominata non è più disponibile per il ripristino."
-
 #: src/next-editor-records.ts
 msgid "The saved note changed its record identity."
 msgstr "La nota salvata ha cambiato l'identità del record."
@@ -6353,7 +6319,6 @@ msgstr "Questa modifica della nota non è confermata. Controllare l'operazione i
 msgid "This note changed after it was opened. Reload before saving."
 msgstr "Questa nota è cambiata dopo essere stata aperta. Ricarica prima di salvare."
 
-#: src/App.tsx
 #: src/ConflictResolver.tsx
 msgid "This note changed elsewhere"
 msgstr "Questa nota è cambiata altrove"
@@ -6375,11 +6340,6 @@ msgstr "Questa nota è stata spostata prima che potesse iniziare il controllo di
 msgid "This note moved before the rename could begin."
 msgstr "Questa nota è stata spostata prima che la ridenominazione potesse iniziare."
 
-#. placeholder {0}: session.movedTo
-#: src/App.tsx
-msgid "This note moved to {0}."
-msgstr "Questa nota è stata spostata in {0}."
-
 #: src/App.tsx
 msgid "This note was deleted in another app or on another device."
 msgstr "Questa nota è stata eliminata in un’altra app o su un altro dispositivo."
@@ -6400,10 +6360,6 @@ msgstr "Questo pacchetto è in conflitto con le definizioni della raccolta."
 msgid "This property is not declared by the note’s type."
 msgstr "Questa proprietà non è dichiarata dal tipo della nota."
 
-#: src/record-session.ts
-msgid "This record changed elsewhere. Local changes are kept until the conflict is resolved."
-msgstr "Questo record è stato modificato altrove. Le modifiche locali vengono conservate fino alla risoluzione del conflitto."
-
 #: src/YourPersonPanel.tsx
 msgid "This record is already a person record. Reload these settings."
 msgstr "Questo record è già un record di persona. Ricarica queste impostazioni."
@@ -6411,10 +6367,6 @@ msgstr "Questo record è già un record di persona. Ricarica queste impostazioni
 #: src/YourPersonPanel.tsx
 msgid "This record is already linked to another account. Linking it to yours means you will both see its assignments as your own. Only continue if this record really represents you."
 msgstr "Questo record è già collegato a un altro account. Collegandolo anche a questo account, entrambi gli utenti vedranno le relative assegnazioni come proprie. Continua solo se il record rappresenta davvero il titolare di questo account."
-
-#: src/record-session.ts
-msgid "This record no longer exists. Local changes are kept."
-msgstr "Questo record non esiste più. Le modifiche locali sono conservate."
 
 #. placeholder {0}: formatList(conversionImpact)
 #. placeholder {0}: formatList(impact)

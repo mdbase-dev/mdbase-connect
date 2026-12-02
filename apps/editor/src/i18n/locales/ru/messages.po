@@ -36,7 +36,7 @@ msgstr " Перемещение может ещё выполняться; вос
 msgid ", {0} of {1} required"
 msgstr ", обязательных: {0} из {1}"
 
-#. placeholder {0}: session.draft.title || session.document.path
+#. placeholder {0}: session.draft.title || path
 #: src/App.tsx
 msgid "“{0}” changed elsewhere. Your edits are still here."
 msgstr "«{0}» изменено в другом месте. Ваши правки сохранены здесь."
@@ -1416,6 +1416,8 @@ msgid "Check the server address with the person who gave you the code. Pairing l
 msgstr "Сверьте адрес сервера с человеком, который дал вам код. После сопряжения редактор сможет читать и изменять заметки, пока есть соединение."
 
 #: src/gateway.ts
+#: src/note-session.ts
+#: src/pending-note-mutation.ts
 msgid "Check whether this change went through before trying again."
 msgstr "Перед повторной попыткой проверьте, применилось ли изменение."
 
@@ -2012,12 +2014,6 @@ msgstr "Не удалось скопировать путь: буфер обме
 msgid "Couldn’t create “{0}”. {1}"
 msgstr "Не удалось создать «{0}». {1}"
 
-#. placeholder {0}: session.draft.title || path
-#. placeholder {1}: session.error
-#: src/use-note-actions.ts
-msgid "Couldn’t delete “{0}”. {1}"
-msgstr "Не удалось удалить «{0}». {1}"
-
 #. placeholder {0}: gatewayError(error)
 #: src/use-note-actions.ts
 msgid "Couldn’t delete “{path}”. {0}"
@@ -2061,12 +2057,6 @@ msgstr "Не удалось открыть окно выбора файлов."
 msgid "Couldn’t preview {filename}"
 msgstr "Не удалось показать предпросмотр {filename}"
 
-#. placeholder {0}: session.document.path
-#. placeholder {1}: gatewayError(error)
-#: src/App.tsx
-msgid "Couldn’t reload rewritten links in “{0}”. {1}"
-msgstr "Не удалось перезагрузить обновлённые ссылки в «{0}». {1}"
-
 #. placeholder {0}: session.draft.title || session.document.path
 #: src/use-note-actions.ts
 msgid "Couldn’t rename “{0}”. {message}"
@@ -2082,7 +2072,7 @@ msgstr "Не удалось запросить доступ к вложения�
 msgid "Couldn’t restore “{0}”. {1}"
 msgstr "Не удалось восстановить «{0}». {1}"
 
-#. placeholder {0}: session.draft.title || session.document.path
+#. placeholder {0}: session.draft.title || path
 #: src/App.tsx
 msgid "Couldn’t save “{0}”. {message}"
 msgstr "Не удалось сохранить «{0}». {message}"
@@ -2485,10 +2475,6 @@ msgctxt "settings view"
 msgid "Editing"
 msgstr "Редактирование"
 
-#: src/App.tsx
-msgid "Editing is paused until you restore or discard these edits. They stay in this browser for up to seven days, or until saved or discarded. Restoring does not overwrite a newer version without review."
-msgstr "Редактирование приостановлено до восстановления или удаления этих правок. Они хранятся в этом браузере до семи дней либо до сохранения или удаления. Восстановление не перезапишет новую версию без проверки."
-
 #: src/native-gateway.ts
 msgid "Editor adds the files you choose to this collection."
 msgstr "Редактор добавит выбранные вами файлы в эту коллекцию."
@@ -2600,10 +2586,6 @@ msgstr "Оценка максимального числа изменений"
 #: src/PropertiesPanel.tsx
 msgid "Exact Markdown source, including YAML frontmatter and body."
 msgstr "Точный исходный текст Markdown, включая метаданные YAML и основной текст."
-
-#: src/record-session.ts
-msgid "Exact recovery of the interrupted write is unavailable. No new write was attempted."
-msgstr "Не удалось восстановить исходную прерванную операцию записи. Новая запись не выполнялась."
 
 #: src/TypeBrowser.tsx
 msgid "Existing note contents and fields stay unchanged."
@@ -3997,10 +3979,6 @@ msgid "note link"
 msgstr "ссылка на заметку"
 
 #: src/App.tsx
-msgid "Note moved elsewhere"
-msgstr "Заметка перемещена в другом месте"
-
-#: src/App.tsx
 msgid "note path"
 msgstr "путь к заметке"
 
@@ -4211,10 +4189,6 @@ msgstr "открывать файлы"
 #: src/QuickOpen.tsx
 msgid "Open in new tab"
 msgstr "Открыть в новой вкладке"
-
-#: src/App.tsx
-msgid "Open moved note"
-msgstr "Открыть перемещённую заметку"
 
 #: src/ConnectionScreens.tsx
 msgid "open notes"
@@ -6020,14 +5994,6 @@ msgstr "Запись о человеке, претендующая на вашу
 msgid "The record's display name belongs to this collection and is not synchronised with your account."
 msgstr "Отображаемое имя записи относится к этой коллекции и не синхронизируется с вашей учётной записью."
 
-#: src/App.tsx
-msgid "The recovery copy could not be removed from this browser."
-msgstr "Не удалось удалить копию для восстановления из этого браузера."
-
-#: src/use-note-actions.ts
-msgid "The renamed note is no longer available to restore."
-msgstr "Переименованную заметку больше нельзя восстановить."
-
 #: src/next-editor-records.ts
 msgid "The saved note changed its record identity."
 msgstr "У сохранённой заметки изменился идентификатор записи."
@@ -6353,7 +6319,6 @@ msgstr "Изменение заметки не подтверждено. Про�
 msgid "This note changed after it was opened. Reload before saving."
 msgstr "Заметка изменилась после открытия. Перезагрузите её перед сохранением."
 
-#: src/App.tsx
 #: src/ConflictResolver.tsx
 msgid "This note changed elsewhere"
 msgstr "Эта заметка изменена в другом месте"
@@ -6375,11 +6340,6 @@ msgstr "Заметку переместили до начала проверки
 msgid "This note moved before the rename could begin."
 msgstr "Заметку переместили до начала переименования."
 
-#. placeholder {0}: session.movedTo
-#: src/App.tsx
-msgid "This note moved to {0}."
-msgstr "Заметка перемещена в {0}."
-
 #: src/App.tsx
 msgid "This note was deleted in another app or on another device."
 msgstr "Эта заметка была удалена в другом приложении или на другом устройстве."
@@ -6400,10 +6360,6 @@ msgstr "Этот пакет конфликтует с определениями
 msgid "This property is not declared by the note’s type."
 msgstr "Это свойство не объявлено типом заметки."
 
-#: src/record-session.ts
-msgid "This record changed elsewhere. Local changes are kept until the conflict is resolved."
-msgstr "Эта запись изменена в другом месте. Локальные изменения сохранятся до разрешения конфликта."
-
 #: src/YourPersonPanel.tsx
 msgid "This record is already a person record. Reload these settings."
 msgstr "Эта запись уже является записью о пользователе. Перезагрузите настройки."
@@ -6411,10 +6367,6 @@ msgstr "Эта запись уже является записью о польз
 #: src/YourPersonPanel.tsx
 msgid "This record is already linked to another account. Linking it to yours means you will both see its assignments as your own. Only continue if this record really represents you."
 msgstr "Эта запись уже связана с другой учётной записью. Если связать её с вашей, вы оба будете видеть её назначения как собственные. Продолжайте, только если запись действительно представляет вас."
-
-#: src/record-session.ts
-msgid "This record no longer exists. Local changes are kept."
-msgstr "Эта запись больше не существует. Локальные изменения сохранены."
 
 #. placeholder {0}: formatList(conversionImpact)
 #. placeholder {0}: formatList(impact)
