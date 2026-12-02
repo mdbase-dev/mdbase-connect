@@ -600,7 +600,7 @@ it("writes Source against the revision checked before another note command delay
   await waitFor(() => expect(f.replica.allRecords[0]?.body).toBe("Body typed later"));
   expect(replace).not.toHaveBeenCalled();
   await act(async () => unblock());
-  await waitFor(() => expect(replace).toHaveBeenCalledWith("one.md", "Source text from earlier", initial.revision));
+  await waitFor(() => expect(replace).toHaveBeenCalledWith(expect.objectContaining({ id: initial.id, path: initial.path }), "Source text from earlier", initial.revision));
   expect(f.replica.allRecords[0].body).toBe("Body typed later");
 });
 
@@ -642,14 +642,18 @@ it("keeps an over-budget paste visible and warns before unloading until a shorte
   await waitFor(() => expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(true));
 });
 
-async function opened() {
+async function opened(second = false) {
   await noteWriter.preload();
-  const f = await readyFixture({}, r => r.seed({ path: "one.md", body: "Original", frontmatter: { topic: "Old" } }));
+  const f = await readyFixture({}, r => {
+    r.seed({ path: "one.md", body: "Original", frontmatter: { topic: "Old" } });
+    if (second) r.seed({ path: "two.md", body: "Other" });
+  });
   const gateway = new NativeEditorGateway(f.mdbase, f.connection);
   onTestFinished(() => gateway.dispose());
-  render(<App gateway={gateway} />);
+  let leave!: Parameters<EditorCollectionSwitcher>[0];
+  render(<App gateway={gateway} collectionSwitcher={callback => { leave = callback; return null; }} />);
   const body = await screen.findByDisplayValue("Original");
-  return { ...f, gateway, body, id: f.replica.allRecords[0].id };
+  return { ...f, gateway, body, leave, id: f.replica.allRecords[0].id };
 }
 
 it("offers the original ID's stored draft after Delete and Undo", async () => {
@@ -819,4 +823,208 @@ it("handles the refused conflict choice when the replica holds the record", asyn
   expect(await screen.findByText("Resolve this note's protected edit before changing it.")).toBeVisible();
   expect(body).toHaveValue("My draft");
   expect(replica.allRecords.find(record => record.id === id)?.body).toBe("Original");
+});
+
+function delayedSource(gateway: NativeEditorGateway) {
+  let resume!: () => void;
+  const gate = new Promise<void>(resolve => { resume = resolve; });
+  const original = gateway.updateDocument.bind(gateway);
+  const write = vi.spyOn(gateway, "updateDocument").mockImplementationOnce(async (...args) => {
+    await gate;
+    return original(...args);
+  });
+  return { resume, write };
+}
+
+
+it("keeps a same-content replacement out of an in-flight Source save", async () => {
+  const { replica, id, gateway } = await opened();
+  const source = await sourceEditor();
+  const { resume, write } = delayedSource(gateway);
+  fireEvent.change(source, { target: { value: source.value.replace("Original", "For first record") } });
+  fireEvent.blur(source);
+  await waitFor(() => expect(write).toHaveBeenCalledOnce());
+  act(() => {
+    replica.renameElsewhere(id, "moved.md");
+    replica.seed({ path: "one.md", body: "Original", frontmatter: { topic: "Old" } });
+  });
+  await act(async () => resume());
+  await act(async () => { await write.mock.results[0].value.catch(() => undefined); });
+  expect(replica.allRecords.find(r => r.path === "one.md")?.body).toBe("Original");
+});
+
+it("retains Source typing when switching notes before its first write finishes", async () => {
+  const { gateway, replica } = await opened(true);
+  const source = await sourceEditor();
+  const first = source.value + " first";
+  const { resume, write } = delayedSource(gateway);
+  fireEvent.change(source, { target: { value: first } });
+  fireEvent.blur(source);
+  await waitFor(() => expect(write).toHaveBeenCalledOnce());
+  fireEvent.change(source, { target: { value: first + " later" } });
+  fireEvent.blur(source);
+  fireEvent.click(screen.getByRole("option", { name: /two/i }));
+  await screen.findByDisplayValue("Other");
+  await act(async () => resume());
+  await waitFor(() => expect(replica.allRecords.find(r => r.path === "one.md")?.body).toContain("first"));
+  fireEvent.click(screen.getByRole("option", { name: /one/i }));
+  await waitFor(() => expect(screen.getByRole("textbox", { name: "Note body" })).toHaveValue("Original first later"), {timeout: 1800});
+});
+
+it("preserves a concurrent edit to the same property until I choose", async () => {
+  const { replica, id } = await opened();
+  fireEvent.click(screen.getByRole("button", { name: "Note properties" }));
+  fireEvent.click(await screen.findByRole("tab", { name: "Advanced" }));
+  const raw = await screen.findByRole("textbox", { name: "Raw frontmatter JSON" });
+  fireEvent.change(raw, { target: { value: '{"topic":"Mine"}' } });
+  act(() => replica.editElsewhere(id, { frontmatter: {topic:"Peer"} }));
+  await act(async () => { await new Promise(r => setTimeout(r, 1100)); });
+  expect(replica.allRecords.find(r => r.id === id)?.frontmatter.get("topic")).toBe("Peer");
+});
+
+it("can leave after an offline edit is safely queued on device", async () => {
+  const f = await opened();
+  f.replica.setOnline(false);
+  vi.spyOn(f.client, "awaitReceipt").mockImplementation(async mutation => ({ mutation, state: "pending" }));
+  fireEvent.change(f.body, { target: { value: "Offline change" } });
+  await waitFor(() => expect(f.replica.allRecords[0].body).toBe("Offline change"));
+  let allowed: boolean | undefined;
+  await act(async () => { allowed = await f.leave("switch"); });
+  expect(allowed).toBe(true);
+});
+
+it("keeps Advanced edits made during a Source save", async () => {
+  const { gateway, replica } = await opened();
+  const source = await sourceEditor();
+  const { resume, write } = delayedSource(gateway);
+  fireEvent.change(source, { target: { value: source.value + " first" } });
+  fireEvent.blur(source);
+  await waitFor(() => expect(write).toHaveBeenCalledOnce());
+  fireEvent.click(screen.getByRole("tab", { name: "Advanced" }));
+  const raw = await screen.findByRole("textbox", { name: "Raw frontmatter JSON" });
+  fireEvent.change(raw, { target: { value: '{"topic":"Second"}' } });
+  await act(async () => resume());
+  await waitFor(() => expect(replica.allRecords[0].body).toContain("first"));
+  await act(async () => { await new Promise(r => setTimeout(r, 850)); });
+  expect(replica.allRecords[0].frontmatter.get("topic")).toBe("Second");
+});
+
+it("warns before reloading with a dirty Source buffer", async () => {
+  await opened();
+  const source = await sourceEditor();
+  fireEvent.change(source, { target: { value: source.value + " only here" } });
+  expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(false);
+});
+
+it("keeps a peer's frontmatter title when shortening a refused body paste", async () => {
+  await noteWriter.preload();
+  const f = await readyFixture({}, r => r.seed({ path: "one.md", types:["book"], body: "Original", frontmatter: { name: "Old title" } }));
+  const gateway = new NativeEditorGateway(f.mdbase, f.connection);
+  onTestFinished(() => gateway.dispose());
+  const description = await gateway.describe();
+  vi.spyOn(gateway, "describe").mockResolvedValue({ ...description, types: [{
+    name: "book", extensions: {}, collection: { display: { name_field: "name" } },
+    schema: { type: "object", properties: { name: { type: "string" } } }
+  }] });
+  render(<App gateway={gateway} />);
+  const body = await screen.findByDisplayValue("Original");
+  expect(screen.getByRole("textbox", { name: "Note title" })).toHaveValue("Old title");
+  fireEvent.change(body, { target: { value: "x".repeat(4*1024*1024 + 48) } });
+  act(() => f.replica.editElsewhere(f.replica.allRecords[0].id, { frontmatter: { name: "Peer title" } }));
+  await act(async () => { await new Promise(r => setTimeout(r, 165)); });
+  fireEvent.change(body, { target: { value: "Shortened" } });
+  await waitFor(() => expect(f.replica.allRecords[0].body).toBe("Shortened"));
+  expect((await gateway.read("one.md")).frontmatter.name).toBe("Peer title");
+});
+
+it("allows sign-out with a clean held note", async () => {
+  const {replica, id, leave} = await opened();
+  act(() => replica.hold(id));
+  await act(async () => { await new Promise(r => setTimeout(r, 100)); });
+  let allowed: boolean | undefined;
+  await act(async () => { allowed = await leave("sign_out"); });
+  expect(allowed).toBe(true);
+});
+
+it("keeps a replacement out of an in-flight delete", async () => {
+  const { replica, id, gateway } = await opened();
+  let resume!: () => void;
+  const gate = new Promise<void>(resolve => { resume = resolve; });
+  const original = gateway.delete.bind(gateway);
+  const del = vi.spyOn(gateway, "delete").mockImplementationOnce(async (...args) => { await gate; return original(...args); });
+  fireEvent.click(screen.getByRole("button", { name: "More note actions" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: /Delete/ }));
+  await waitFor(() => expect(del).toHaveBeenCalledOnce());
+  let replacement = "";
+  act(() => {
+    replica.renameElsewhere(id, "moved.md");
+    replacement = replica.seed({ path: "one.md", body: "Original", frontmatter: {topic:"Old"} }).id;
+  });
+  await act(async () => resume());
+  await act(async () => { await del.mock.results[0].value.catch(() => undefined); });
+  expect(replica.allRecords.find(r => r.id === replacement)?.path).toBe("one.md");
+});
+
+it("switches between two existing 800 KiB notes that each open alone", async () => {
+  await noteWriter.preload();
+  const bytes = "An example line\n".repeat(51200);
+  const f = await readyFixture({}, r => {
+    r.seed({ path:"one.md", body:bytes });
+    r.seed({ path:"two.md", body:"Next\n" + bytes });
+  });
+  const gateway = new NativeEditorGateway(f.mdbase, f.connection);
+  onTestFinished(() => gateway.dispose());
+  render(<App gateway={gateway} />);
+  const current = () => (screen.queryByRole("textbox", { name:"Note body" }) as HTMLTextAreaElement | null)?.value;
+  await waitFor(() => expect(current()?.length).toBe(bytes.length));
+  fireEvent.click(screen.getByRole("option", {name:/two/i}));
+  await waitFor(() => expect(current()?.startsWith("Next\n")).toBe(true), {timeout:1500});
+});
+
+it("retains the refused paste when a peer deletes the note and I sign out", async () => {
+  const f = await opened();
+  const mine = "x".repeat(4*1024*1024 + 24);
+  fireEvent.change(f.body, {target:{value:mine}});
+  act(() => f.replica.deleteElsewhere(f.id));
+  await screen.findByRole("status", {name:"Note deleted elsewhere"});
+  await act(async () => { await new Promise(r => setTimeout(r, 400)); });
+  let allowed: boolean | undefined;
+  await act(async () => { allowed = await f.leave("sign_out"); });
+  expect((f.body as HTMLTextAreaElement).value === mine).toBe(true);
+  expect(allowed).toBe(false);
+});
+
+it("retains a peer field added while Advanced JSON was temporarily invalid", async () => {
+  const {replica,id,gateway} = await opened();
+  fireEvent.click(screen.getByRole("button", { name:"Note properties" }));
+  fireEvent.click(await screen.findByRole("tab",{name:"Advanced"}));
+  const raw = await screen.findByRole("textbox",{name:"Raw frontmatter JSON"});
+  fireEvent.change(raw,{target:{value:'{"topic":"Local"'}});
+  act(() => replica.editElsewhere(id,{frontmatter:{author:"Peer"}}));
+  await act(async () => { await new Promise(r => setTimeout(r,150)); });
+  expect(raw).toHaveValue('{"topic":"Local"');
+  fireEvent.change(raw,{target:{value:(raw as HTMLTextAreaElement).value + "}"} });
+  await waitFor(async () => expect((await gateway.read("one.md")).frontmatter.topic).toBe("Local"));
+  expect((await gateway.read("one.md")).frontmatter.author).toBe("Peer");
+});
+
+it("keeps a replacement out of a delayed forward rename", async () => {
+  const { replica, id, gateway } = await opened();
+  let resume!: () => void;
+  const gate = new Promise<void>(resolve => { resume = resolve; });
+  const original = gateway.rename.bind(gateway);
+  const rename = vi.spyOn(gateway, "rename").mockImplementationOnce(async (...args) => { await gate; return original(...args); });
+  fireEvent.click(screen.getByRole("button",{name:"one.md"}));
+  const path = await screen.findByRole("textbox",{name:"Markdown path"});
+  fireEvent.change(path,{target:{value:"two.md"}});
+  fireEvent.submit(path.closest("form")!);
+  await waitFor(() => expect(rename).toHaveBeenCalledOnce());
+  let replacement = "";
+  act(() => {
+    replica.renameElsewhere(id,"moved.md");
+    replacement = replica.seed({path:"one.md",body:"Original",frontmatter:{topic:"Old"}}).id;
+  });
+  await act(async () => resume());
+  await act(async () => {await rename.mock.results[0].value.catch(() => undefined);});
+  expect(replica.allRecords.find(r => r.id === replacement)?.path).toBe("one.md");
 });
