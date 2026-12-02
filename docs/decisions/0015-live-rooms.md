@@ -1,9 +1,10 @@
 # ADR 0015: Live rooms
 
-- Status: proposed (second draft). Steps 1 to 5 of the build order exist: the
+- Status: proposed (second draft). Steps 1 to 6 of the build order exist: the
   SDK room module, the contracts, the log service's envelope check, the replica
-  serving rooms, and room mode in the SDK's record session behind the
-  `@mdbase-dev/sdk/room` entry point. No app joins a room yet.
+  serving rooms, room mode in the SDK's record session behind the
+  `@mdbase-dev/sdk/room` entry point, and the editor binding in
+  `@mdbase-dev/ui/room`. No app joins a room yet.
 - Date: 2026-12-01, revised 2026-12-02 after building the module, writing the
   contracts, building the replica's part and building the SDK's
 
@@ -453,12 +454,32 @@ earlier draft of this section took for the SDK's. Step 7 has to move the
 Editor to `records.open` or give that class the same room mode; the first
 removes a second implementation of the same rules.
 
-**The editor binding** belongs in `@mdbase-dev/ui`, which already has a
-CodeMirror entry and takes CodeMirror and the SDK as peers, so the SDK stays
-free of any editor. The binding must bind the room's text to a **range** of
-the editor's document, not the whole of it: Obsidian's buffer holds the
-frontmatter too. `y-codemirror.next` binds a whole document, so this is our
-own sync extension. Remote cursors are drawn from presence.
+**The editor binding** is `roomBinding` in `@mdbase-dev/ui/room`, so the SDK
+stays free of any editor. It needs only the room's Yjs text, not the SDK.
+`y-codemirror.next` binds a whole document, so this is our own sync extension:
+
+- *Ranges.* The room's text can be a part of the editor's document, from a
+  position to the end: Obsidian's buffer holds the frontmatter too. And the
+  document can be a part of the text: the Editor shows a note's heading in a
+  title field, so its document begins after it. Each start is read when the
+  editor is bound and again after a change that reaches before it. A change
+  at or after a start is mapped to its exact place on the other side; one
+  that crosses a start makes the binding read both parts again and carry the
+  difference over.
+- *Undo is the editor's own history.* Changes that come from the text are
+  dispatched as remote changes outside the history, as `@codemirror/collab`
+  does, so undo takes back only what was typed here, and vim mode and
+  Obsidian keep the history they have. `y-codemirror.next` needs Yjs's undo
+  manager in place of it; that was the plan in the first draft of this
+  section and is not needed.
+- *Line breaks.* CodeMirror counts every line break as one character, and a
+  room's text holds the note's own, so a text with `\r\n` is mapped position
+  by position. In such a text a change from others is carried over as one
+  replacement, which can leave a cursor beside an identical neighbouring
+  line a line off.
+- *Cursors* are drawn from presence: the binding gives the app this
+  editor's selection as Yjs relative positions in a plain value
+  (`replica-client-api.md` §11) and draws the values the app hands back.
 
 **Contracts.** Made with this revision:
 
@@ -594,7 +615,7 @@ unanswered asks announces its document (§5).
 editor performance on a large note; signatures; role changes during a
 session; everything in a real replica (`room-entry`, the reset, a checkpoint's
 rejection); a real stream's timing against the constants in §3 and §6; the
-range binding and anything in Obsidian.
+binding under a real room and anything in Obsidian.
 
 ## Alternatives considered
 
@@ -715,7 +736,11 @@ elsewhere:
    local sessions. The hosted replica serves neither.
 5. **SDK**: room mode in the record session, `MemoryReplica` serving the
    room methods, the Yjs entry point. **Done** (§9).
-6. **UI package**: the CodeMirror range binding in `@mdbase-dev/ui`.
+6. **UI package**: the CodeMirror range binding, `@mdbase-dev/ui/room`.
+   **Done** (§9). Its tests run two editors on two copies of a Yjs text. The
+   room module's editor scenarios (§11) pass with it in place of
+   `y-codemirror.next` when run by hand; nothing runs the two together in CI
+   until step 7.
 7. **Editor**: adopt room mode, which means editing through `records.open`
    (§9), and show remote cursors from presence.
 8. **Obsidian** (above): the stream link, the replica side of the fence, the

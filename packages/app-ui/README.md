@@ -476,6 +476,44 @@ const extensions = [
 - `isRevealed(state, from, to)` and `livePreviewReveal` let an app's own
   decorations (embeds, for example) follow the same reveal.
 
+## Live rooms
+
+`roomBinding(text)` from `@mdbase-dev/ui/room` binds a CodeMirror 6 editor to
+the text of a live room, which `roomText(snapshot)` from `@mdbase-dev/sdk/room`
+gives for a record opened with `records.open(ref, { room: liveRooms })`. The
+entry imports `yjs`, an optional peer dependency.
+
+```ts
+import { history } from "@codemirror/commands";
+import { roomBinding, showRoomPeers, showRoomText } from "@mdbase-dev/ui/room";
+
+const room = new Compartment();
+const view = new EditorView({ doc: text.toString(), extensions: [history(), room.of(roomBinding(text))] });
+
+// The room took another document, or the editor moves to another note:
+view.dispatch({ ...showRoomText(view.state, next), effects: room.reconfigure(roomBinding(next)) });
+```
+
+- What is typed goes into the text, and what the others type and what the log
+  brings is shown as it arrives. Those changes are not in the editor's undo
+  history, so `history()` undoes only what was typed here.
+- The editor must show the text when it is bound: create its document from the
+  text or dispatch `showRoomText` with the reconfiguration. Make the editor
+  read-only yourself while the room is not `live` or the person may not write.
+- The text and the document need not be the whole of each other. `editorFrom`
+  says where the room's text begins in the document, for a buffer that starts
+  with the frontmatter. `textFrom` says where the editor's part begins in the
+  text, for an editor that leaves out the heading it shows as a title. Each is
+  read when the editor is bound and again after a change that reaches before
+  it; a change at or after it never moves it.
+- A text with `\r\n` line breaks is edited at the same places, and a text
+  whose every line ends that way keeps doing so.
+- `onSelection` is called with the editor's selection as a plain value, to
+  publish in the record's presence. Give the others' values back with the
+  `showRoomPeers` effect, each with a name and a colour the app chooses, and
+  their cursors are drawn where they are. The carets are hidden from assistive
+  technology: say who is here in the app's own interface.
+
 ## Collections
 
 Import `@mdbase-dev/ui/collections` and `@mdbase-dev/ui/collections.css`.

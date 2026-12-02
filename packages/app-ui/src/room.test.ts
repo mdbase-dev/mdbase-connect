@@ -1,0 +1,250 @@
+// @vitest-environment jsdom
+import { history, redo, undo } from "@codemirror/commands";
+import { Compartment, EditorState, type Text } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
+import { afterEach, describe, expect, it } from "vitest";
+import * as Y from "yjs";
+import { roomBinding, showRoomPeers, showRoomText, type RoomBindingOptions, type RoomRange, type RoomSelection } from "./room.js";
+
+// jsdom has no layout. CodeMirror measures text when a frame runs.
+Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
+
+afterEach(() => document.body.replaceChildren());
+
+/** Two people's copies of one room text, exchanging every change at once. */
+function room(content: string): [Y.Text, Y.Text] {
+  const [a, b] = [new Y.Doc(), new Y.Doc()];
+  a.getText("body").insert(0, content);
+  Y.applyUpdate(b, Y.encodeStateAsUpdate(a));
+  a.on("update", (update: Uint8Array, origin: unknown) => origin !== "peer" && Y.applyUpdate(b, update, "peer"));
+  b.on("update", (update: Uint8Array, origin: unknown) => origin !== "peer" && Y.applyUpdate(a, update, "peer"));
+  return [a.getText("body"), b.getText("body")];
+}
+
+function editor(text: Y.Text, options: RoomBindingOptions = {}, before = ""): EditorView {
+  const content = text.toString();
+  return new EditorView({
+    doc: before + content.slice(options.textFrom?.(content) ?? 0),
+    extensions: [history(), roomBinding(text, options)],
+    parent: document.body,
+  });
+}
+
+const shown = (view: EditorView): string => view.state.doc.toString();
+const type = (view: EditorView, at: number, insert: string): void =>
+  view.dispatch({ changes: { from: at, insert }, selection: { anchor: at + insert.length }, userEvent: "input.type" });
+const remove = (view: EditorView, from: number, to: number): void => view.dispatch({ changes: { from, to }, userEvent: "delete" });
+/** The text before the cursor. */
+const before = (view: EditorView): string => shown(view).slice(0, view.state.selection.main.head);
+
+/** A buffer of the whole file: the room's text follows the frontmatter. */
+const afterFrontmatter: RoomRange = {
+  editorFrom: (doc: Text) => {
+    const end = /^---\n[\s\S]*?\n---\n/.exec(doc.toString());
+    return end ? end[0].length : 0;
+  },
+};
+/** An editor that shows the heading in a field of its own. */
+const afterHeading: RoomRange = { textFrom: (text) => /^# .*\n\n?/.exec(text)?.[0].length ?? 0 };
+
+describe("an editor bound to a room's text", () => {
+  it("puts typing into the text and shows what the text takes from others", () => {
+    const [mine, theirs] = room("one\n");
+    const [a, b] = [editor(mine), editor(theirs)];
+    type(a, 4, "two\n");
+    type(b, 0, "zero\n");
+    expect(mine.toString()).toBe("zero\none\ntwo\n");
+    expect(shown(a)).toBe("zero\none\ntwo\n");
+    expect(shown(b)).toBe(shown(a));
+    remove(b, 0, 5);
+    expect(shown(a)).toBe("one\ntwo\n");
+  });
+
+  it("keeps the cursor on its text, also beside a line someone adds", () => {
+    const [mine, theirs] = room("one\n\nthree\n");
+    const a = editor(mine);
+    a.dispatch({ selection: { anchor: 4 } });
+    // An empty line added above the empty line the cursor is on.
+    theirs.insert(3, "\n");
+    expect(before(a)).toBe("one\n\n");
+    theirs.doc!.transact(() => {
+      theirs.insert(0, "zero\n");
+      theirs.delete(theirs.length - 6, 6);
+    });
+    expect(shown(a)).toBe("zero\none\n\n\n");
+    expect(before(a)).toBe("zero\none\n\n");
+  });
+
+  it("undoes only what was typed here", () => {
+    const [mine, theirs] = room("one\n");
+    const a = editor(mine);
+    type(a, 3, " mine");
+    theirs.insert(0, "theirs\n");
+    expect(shown(a)).toBe("theirs\none mine\n");
+    expect(undo(a)).toBe(true);
+    expect(shown(a)).toBe("theirs\none\n");
+    expect(theirs.toString()).toBe("theirs\none\n");
+    expect(undo(a)).toBe(false);
+    expect(redo(a)).toBe(true);
+    expect(theirs.toString()).toBe("theirs\none mine\n");
+  });
+
+  it("refuses an editor that shows something else", () => {
+    const [mine] = room("one\n");
+    const errors: unknown[] = [];
+    new EditorView({ doc: "two\n", extensions: [EditorView.exceptionSink.of((error) => errors.push(error)), roomBinding(mine)], parent: document.body });
+    expect(String(errors[0])).toContain("does not show the room's text");
+  });
+
+  it("moves an editor to another text", () => {
+    const [first] = room("one\n");
+    const [second, peer] = room("one\ntwo\n");
+    const binding = new Compartment();
+    const view = new EditorView({ doc: "one\n", extensions: [history(), binding.of(roomBinding(first))], parent: document.body });
+    type(view, 4, "mine\n");
+    view.dispatch({ ...showRoomText(view.state, second), effects: binding.reconfigure(roomBinding(second)) });
+    expect(shown(view)).toBe("one\ntwo\n");
+    expect(first.toString()).toBe("one\nmine\n");
+    type(view, 0, "zero\n");
+    expect(peer.toString()).toBe("zero\none\ntwo\n");
+    expect(first.toString()).toBe("one\nmine\n");
+  });
+});
+
+describe("a room's text after the frontmatter of a whole file", () => {
+  const file = "---\ntitle: A\n---\n";
+
+  it("leaves the frontmatter out of the text", () => {
+    const [mine, theirs] = room("one\n");
+    const view = editor(mine, afterFrontmatter, file);
+    type(view, file.length + 4, "two\n");
+    expect(theirs.toString()).toBe("one\ntwo\n");
+    theirs.insert(0, "zero\n");
+    expect(shown(view)).toBe(`${file}zero\none\ntwo\n`);
+    // A longer frontmatter moves the body, and the text does not change.
+    type(view, 4, "tags: [x]\n");
+    expect(theirs.toString()).toBe("zero\none\ntwo\n");
+    type(view, shown(view).length, "three\n");
+    theirs.insert(0, "first\n");
+    expect(shown(view)).toBe("---\ntags: [x]\ntitle: A\n---\nfirst\nzero\none\ntwo\nthree\n");
+    expect(theirs.toString()).toBe("first\nzero\none\ntwo\nthree\n");
+  });
+
+  it("takes what is left of the body when a change crosses into the frontmatter", () => {
+    const [mine, theirs] = room("one\ntwo\n");
+    const view = editor(mine, afterFrontmatter, file);
+    // From inside the last frontmatter line to the middle of the body's first line.
+    view.dispatch({ changes: { from: file.length - 4, to: file.length + 2, insert: "---\nO" } });
+    expect(shown(view)).toBe("---\ntitle: A\n---\nOe\ntwo\n");
+    expect(theirs.toString()).toBe("Oe\ntwo\n");
+  });
+});
+
+describe("an editor that leaves out the beginning of the text", () => {
+  it("shows and edits only what follows", () => {
+    const [mine, theirs] = room("# Title\n\none\n");
+    const view = editor(mine, afterHeading);
+    expect(shown(view)).toBe("one\n");
+    type(view, 0, "zero\n");
+    expect(theirs.toString()).toBe("# Title\n\nzero\none\n");
+    theirs.insert(theirs.length, "two\n");
+    expect(shown(view)).toBe("zero\none\ntwo\n");
+  });
+
+  it("follows the beginning when someone changes it", () => {
+    const [mine, theirs] = room("# Title\n\none\n");
+    const view = editor(mine, afterHeading);
+    theirs.insert(7, " of the note");
+    expect(shown(view)).toBe("one\n");
+    type(view, 4, "two\n");
+    expect(theirs.toString()).toBe("# Title of the note\n\none\ntwo\n");
+    // The heading goes: its line is part of what the editor shows.
+    theirs.delete(0, 2);
+    expect(shown(view)).toBe("Title of the note\n\none\ntwo\n");
+    type(view, 0, "x");
+    expect(theirs.toString()).toBe("xTitle of the note\n\none\ntwo\n");
+  });
+
+  it("keeps a line typed at its own beginning", () => {
+    const [mine, theirs] = room("# Title\none\n");
+    const view = editor(mine, afterHeading);
+    type(view, 0, "\n");
+    expect(shown(view)).toBe("\none\n");
+    expect(theirs.toString()).toBe("# Title\n\none\n");
+  });
+});
+
+describe("a text with carriage returns", () => {
+  it("is edited at the same places", () => {
+    const [mine, theirs] = room("one\r\ntwo\r\nthree\r\n");
+    const view = editor(mine);
+    expect(shown(view)).toBe("one\ntwo\nthree\n");
+    type(view, 8, "and ");
+    expect(theirs.toString()).toBe("one\r\ntwo\r\nand three\r\n");
+    // Joining two lines takes both characters of the break.
+    remove(view, 3, 4);
+    expect(theirs.toString()).toBe("onetwo\r\nand three\r\n");
+    type(view, 3, "\n");
+    expect(theirs.toString()).toBe("one\r\ntwo\r\nand three\r\n");
+    theirs.insert(5, "2\r\n");
+    expect(shown(view)).toBe("one\n2\ntwo\nand three\n");
+    type(view, shown(view).length, "end");
+    expect(theirs.toString()).toBe("one\r\n2\r\ntwo\r\nand three\r\nend");
+  });
+
+  it("types line feeds where the text has both", () => {
+    const [mine, theirs] = room("one\r\ntwo\n");
+    const view = editor(mine);
+    type(view, 8, "three\n");
+    expect(theirs.toString()).toBe("one\r\ntwo\nthree\n");
+  });
+});
+
+describe("the others' cursors", () => {
+  const carets = (view: EditorView): string[] => [...view.dom.querySelectorAll(".cm-roomCaretName")].map((caret) => caret.textContent ?? "");
+  /** The text before a peer's caret. */
+  const beforeCaret = (view: EditorView): string => {
+    const caret = view.dom.querySelector(".cm-roomCaret")!;
+    return shown(view).slice(0, view.posAtDOM(caret));
+  };
+
+  it("are drawn where the others are and stay on their text", () => {
+    const [mine, theirs] = room("one\ntwo\n");
+    let published: RoomSelection | null = null;
+    const b = editor(theirs, { onSelection: (selection) => (published = selection) });
+    const a = editor(mine);
+    b.dispatch({ selection: { anchor: 4, head: 7 } });
+    a.dispatch({ effects: showRoomPeers.of([{ key: "b", name: "Bea", color: "#06c", selection: JSON.parse(JSON.stringify(published)) }]) });
+    expect(carets(a)).toEqual(["Bea"]);
+    expect(beforeCaret(a)).toBe("one\ntwo");
+    expect(a.dom.querySelector(".cm-roomSelection")?.textContent).toBe("two");
+    type(a, 0, "zero\n");
+    expect(beforeCaret(a)).toBe("zero\none\ntwo");
+    a.dispatch({ effects: showRoomPeers.of([]) });
+    expect(carets(a)).toEqual([]);
+  });
+
+  it("are placed through the ranges and line breaks of both editors", () => {
+    const [mine, theirs] = room("# Title\r\n\r\none\r\ntwo\r\n");
+    const heading: RoomRange = { textFrom: (text) => /^# .*\r\n\r\n/.exec(text)?.[0].length ?? 0 };
+    let published: RoomSelection | null = null;
+    const b = editor(theirs, { ...heading, onSelection: (selection) => (published = selection) });
+    const a = editor(mine, afterFrontmatter, "---\na: 1\n---\n");
+    b.dispatch({ selection: { anchor: 7 } });
+    a.dispatch({ effects: showRoomPeers.of([{ key: "b", name: "Bea", color: "#06c", selection: published }]) });
+    expect(beforeCaret(a)).toBe("---\na: 1\n---\n# Title\n\none\ntwo");
+  });
+
+  it("publish nothing for a cursor outside the room's text, and draw nothing for a value that is no selection", () => {
+    const [mine] = room("one\n");
+    const published: (RoomSelection | null)[] = [];
+    const view = editor(mine, { ...afterFrontmatter, onSelection: (selection) => published.push(selection) }, "---\na: 1\n---\n");
+    view.dispatch({ selection: { anchor: 13 } });
+    view.dispatch({ selection: { anchor: 2 } });
+    expect(published.map((selection) => selection === null)).toEqual([false, true]);
+    for (const selection of [null, 7, "x", {}, { anchor: {}, head: {} }, { anchor: { item: { client: 1, clock: 99 } }, head: { tname: "other" } }]) {
+      view.dispatch({ effects: showRoomPeers.of([{ key: "b", name: "Bea", color: "#06c", selection }]) });
+      expect(carets(view)).toEqual([]);
+    }
+  });
+});
