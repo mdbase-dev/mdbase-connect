@@ -2585,7 +2585,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
           {deletedElsewhere && session && <section className="conflict-resolver" role="status" aria-label={t`Note deleted elsewhere`}>
             <strong><Trans>This note was deleted in another app or on another device.</Trans></strong>
             <p><Trans>It is no longer in the collection. Its last text is shown here so you can copy it.</Trans></p>
-            <button onClick={() => void navigator.clipboard.writeText(session.snapshot.body)
+            <button onClick={() => void navigator.clipboard.writeText(shown.body)
               .then(() => setNotice(t`Copied the note’s text.`, "success"), () => setNotice(t`The note’s text could not be copied. Select it in the editor instead.`))}><Trans>Copy text</Trans></button>
           </section>}
           {focused && <AttachmentTransfer controller={attachments} />}

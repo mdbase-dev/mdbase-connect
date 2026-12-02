@@ -786,3 +786,16 @@ it("never undoes a rename on a replacement record at the destination path", asyn
   expect((await gateway.read("three.md")).id).toBe(id);
   expect(replica.allRecords.find(note => note.id === other.id)?.path).toBe("two.md");
 });
+
+it("copies the visible refused paste if the peer deletes the note", async () => {
+  const { replica, id, body } = await opened();
+  const copy = vi.fn(async (_text: string) => {});
+  vi.spyOn(navigator, "clipboard", "get").mockReturnValue({ writeText: copy } as unknown as Clipboard);
+  const pasted = "z".repeat(4 * 1024 * 1024 + 1024);
+  fireEvent.change(body, { target: { value: pasted } });
+  await screen.findByText("This note is too large or too many notes are open.");
+  act(() => replica.deleteElsewhere(id));
+  fireEvent.click(await screen.findByRole("button", { name: "Copy text" }));
+  expect((body as HTMLTextAreaElement).value === pasted).toBe(true);
+  expect(copy.mock.calls[0]?.[0] === pasted).toBe(true);
+});
