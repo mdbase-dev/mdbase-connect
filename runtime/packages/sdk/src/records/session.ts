@@ -1251,6 +1251,10 @@ export class RecordSessionImpl {
                 this.needsReview = false;
                 this.state = this.restState;
             } else {
+                // The acknowledged save moves the base body. What was done to
+                // the text after it, an undo among them, is the draft to keep.
+                if (!captured.loose && this.body !== captured.body && this.draftBase)
+                    this.draftBase = { ...this.draftBase, body: captured.body };
                 this.remote = current;
                 this.state = "conflict";
             }

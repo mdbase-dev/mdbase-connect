@@ -431,6 +431,32 @@ describe("device-local record draft", () => {
         },
     );
 
+    it("keeps an undo made after a save that was confirmed once the note was closed", async () => {
+        const f = fixture();
+        f.replica.setOnline(false);
+        const first = await f.open();
+        vi.spyOn(first, "awaitReceipt").mockImplementation(async mutation => ({ mutation, state: "pending" }));
+        const a = await first.records.open(f.record.id, { checkpoint: f.checkpoint });
+        a.session.setBody("First");
+        expect(await a.session.flush()).toMatchObject({ ok: true, saved: "on_device" });
+        a.session.setBody("Original");
+        await a.session.keepDraft();
+        a.release();
+        first.close();
+        f.replica.confirmAll();
+        f.replica.setOnline(true);
+
+        const second = await f.open();
+        const b = await second.records.open(f.record.id, { checkpoint: f.checkpoint });
+        expect(await b.session.flush()).toMatchObject({ ok: false });
+        expect(b.session.getSnapshot()).toMatchObject({ recovery: null, body: "Original",
+            remote: { body: "First" }, checkpoint: { needsReview: true, baseBody: "First" } });
+        await b.session.reviewDraft("mine");
+        expect(await b.session.flush()).toMatchObject({ ok: true });
+        expect(b.session.getSnapshot().body).toBe("Original");
+        expect((await second.get(f.record.id, { include: { body: true } })).body).toBe("Original");
+    });
+
     it("reads the peer copy when a recovered pending save is rejected during refresh", async () => {
         const f = fixture();
         f.replica.setOnline(false);
