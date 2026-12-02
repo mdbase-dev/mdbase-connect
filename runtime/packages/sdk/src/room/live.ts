@@ -9,7 +9,7 @@ import type { MdbaseClient } from "../client.js";
 import { uuid as uuidCodec } from "../codec.js";
 import { isMdbaseError, mdbaseError } from "../errors.js";
 import { ROOM_FEATURE, type RecordRoom, type RecordRoomStatus, type RoomEvents, type RoomFlight, type RoomHandle, type RoomProvider, type RoomUnsaved } from "../records/room.js";
-import type { Session } from "../session.js";
+import { WriteRefusal, type Session } from "../session.js";
 import { diffEdits, revisionOf, uuidv7 } from "../values.js";
 import { roomEndPush, roomEntryPush, roomFramePush, roomJoinResult, roomMembersPush, type Op, type RoomEntryPush, type RoomJoinResult, type Uuid } from "../wire.js";
 import { Room, type RoomCheckpoint, type RoomEntry, type RoomMember } from "./room.js";
@@ -19,8 +19,10 @@ const member = (m: { id: Uint8Array; writer: boolean }): RoomMember => ({ id: to
 
 class LiveRoom implements RoomHandle {
   private room: Room | null = null;
-  /** Pushes that arrived before the join was answered. */
+  /** Pushes that arrived while a join was being answered. They are later
+   * than its answer. */
   private early: (() => void)[] = [];
+  private answered = false;
   private self: RoomMember = { id: "", writer: false };
   /** The record's confirmed position, as the replica last told this room. */
   private at = { position: 0, revision: "" };
@@ -78,7 +80,7 @@ class LiveRoom implements RoomHandle {
 
   /** The replica takes a checkpoint only from a member, so the leave follows
    * the last one sent. */
-  private leave(): void {
+  leave(): void {
     void this.sent.then(() => {
       void this.client.call("room_leave", this.params()).catch(() => {});
       this.out();
@@ -86,9 +88,14 @@ class LiveRoom implements RoomHandle {
   }
 
   /** The replica does not have this session in the room. */
-  out(): void {
+  private out(): void {
     this.rooms.forget(this);
     this.settle();
+  }
+
+  private caughtUp(): void {
+    this.answered = true;
+    for (const push of this.early.splice(0)) push();
   }
 
   /** Join on `session` and start the room from what the replica answers. */
@@ -112,7 +119,7 @@ class LiveRoom implements RoomHandle {
     };
     this.room.subscribe(changed);
     this.room.subscribeSaved(changed);
-    for (const push of this.early.splice(0)) push();
+    this.caughtUp();
   }
 
   /** The client has a new session with the replica, which knows nothing of
@@ -120,6 +127,7 @@ class LiveRoom implements RoomHandle {
   async rejoin(session: Session): Promise<void> {
     const room = this.room;
     if (this.over || !room) return;
+    this.answered = false;
     let joined: RoomJoinResult;
     try {
       joined = roomJoinResult.dec(await session.request("room_join", this.params()));
@@ -128,14 +136,13 @@ class LiveRoom implements RoomHandle {
       return this.end(false);
     }
     if (this.over) return;
-    this.self = member({ id: joined.member, writer: joined.writer });
     if (joined.head.seq !== this.at.position || joined.head.revision !== this.at.revision) {
       this.reset({ record: this.record, seq: joined.head.seq, revision: joined.head.revision, body: joined.head.body, reset: true });
-      if (this.over) return;
     }
-    room.roster(joined.members.map(member), joined.link, this.self);
+    if (!this.over) this.roster(joined.members.map(member), joined.link, joined.writer, toHex(joined.member));
     // Frames sent while this session was away never reached it.
-    room.resync();
+    if (!this.over) room.resync();
+    this.caughtUp();
   }
 
   /** A push for this record. `apply` runs once the room exists. */
@@ -149,7 +156,7 @@ class LiveRoom implements RoomHandle {
         this.end();
       }
     };
-    if (this.room) run();
+    if (this.answered) run();
     else this.early.push(run);
   }
 
@@ -159,10 +166,11 @@ class LiveRoom implements RoomHandle {
     if (push.body !== undefined) entry.body = push.body;
     if (push.data !== undefined) entry.room = push.data;
     this.room!.entry(entry);
+    // A checkpoint names the revision before it. Once that has changed, the
+    // log has decided the checkpoint and the room's shadow shows which way.
+    // An entry that leaves the revision alone, such as a rename, decides none.
+    if (push.revision !== this.at.revision) this.flight = null;
     this.at = { position: push.seq, revision: push.revision };
-    // A checkpoint names the revision before this entry, so the log has
-    // decided it and the room's shadow shows which way.
-    this.flight = null;
   }
 
   /** The replica's confirmed record moved without its entries. A room with
@@ -173,13 +181,15 @@ class LiveRoom implements RoomHandle {
     if (!this.room!.saved) return this.end();
     this.room!.reset({ position: push.seq, revision: push.revision, body: push.body });
     this.at = { position: push.seq, revision: push.revision };
+    this.flight = null;
   }
 
-  roster(members: RoomMember[], link: boolean, writer: boolean): void {
+  /** `id` is this session's member ID when the replica gave it another. */
+  roster(members: RoomMember[], link: boolean, writer: boolean, id = this.self.id): void {
     // A session that may no longer write cannot save what it typed. Its
     // owner keeps the text.
     if (this.self.writer && !writer && !this.room!.saved) return this.end();
-    this.self = { id: this.self.id, writer };
+    this.self = { id, writer };
     this.room!.roster(members, link, this.self);
   }
 
@@ -200,8 +210,9 @@ class LiveRoom implements RoomHandle {
     const flight = this.flight;
     if (!flight) return unsaved;
     if (unsaved) return { ...unsaved, flight };
-    // The text is what the log holds, and the checkpoint would change that:
-    // something typed was taken back while it was on its way.
+    // The room counts a checkpoint whose outcome nobody knows as not sent.
+    // If it did land it changes the text shown here: something typed was
+    // taken back since.
     return shown !== undefined && shown !== flight.body ? { base: shown, body: shown, flight } : null;
   }
 
@@ -214,34 +225,36 @@ class LiveRoom implements RoomHandle {
       bodyBase: revisionOf(checkpoint.base),
       ifRevision: checkpoint.ifRevision,
     };
-    let captured = false;
     const submitted = this.client.submit([op], { mutationId: mutation, room: checkpoint.data });
     this.sent = submitted.then(() => {}, () => {});
-    const outcome = (async (): Promise<"confirmed" | "refused"> => {
-      try {
-        const write = await submitted;
-        captured = true;
-        await write.confirmed;
-        return "confirmed";
-      } catch (error) {
-        // The record had changed first, here or in the log.
-        if (isMdbaseError(error, "conflict") && error.reason === "revision") return "refused";
+    // Why the log does not have it, when that is known.
+    let refusal: unknown;
+    const refused = (error: unknown): false => {
+      refusal = error;
+      return false;
+    };
+    const outcome = submitted.then(
+      (write) => write.confirmed.then(() => true, refused),
+      (error: unknown) => {
+        // Only a refusal proves the replica did not take it. Any other
+        // failure leaves that open, and so does this.
+        if (error instanceof WriteRefusal) return refused(error);
         throw error;
-      }
-    })();
+      },
+    );
     outcome.catch(() => {});
-    const flight: RoomFlight = { mutation, body: checkpoint.body, outcome, get captured() { return captured; } };
+    const flight: RoomFlight = { mutation, body: checkpoint.body, outcome };
     this.flight = flight;
-    try {
-      return await outcome;
-    } catch (error) {
-      if (this.flight === flight) this.flight = null;
-      // Its entry cannot hold it, and saving it again would fail the same way.
-      if (isMdbaseError(error, "too_large")) this.end();
-      throw error;
-    } finally {
-      if (this.flight === flight) this.flight = null;
-    }
+    // A checkpoint that landed stays in `flight` until its entry arrives, and
+    // one whose outcome nobody knows until the record's revision changes:
+    // whoever takes the room's text meanwhile needs to know about it.
+    if (await outcome) return "confirmed";
+    if (this.flight === flight) this.flight = null;
+    // The record had changed first, here or in the log.
+    if (isMdbaseError(refusal, "conflict") && refusal.reason === "revision") return "refused";
+    // Its entry cannot hold it, and saving it again would fail the same way.
+    if (isMdbaseError(refusal, "too_large")) this.end();
+    throw refusal;
   }
 }
 
@@ -270,7 +283,8 @@ class Rooms {
     try {
       await room.join(session);
     } catch (error) {
-      room.out();
+      // The replica may have joined the session and its answer been lost.
+      room.leave();
       throw error;
     }
     return room;

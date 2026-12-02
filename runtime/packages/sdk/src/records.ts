@@ -135,6 +135,13 @@ export class RecordsApi implements Records {
             options.requireLive ?? false,
             options.room !== undefined,
         ]);
+        // A session kept for a draft that has since been saved holds nothing.
+        for (const [key, kept] of this.slots) {
+            if (kept.leases === 0 && !kept.session.retained) {
+                this.bytes -= kept.bytes;
+                this.slots.delete(key);
+            }
+        }
         let slot = this.slots.get(current.id);
         if (slot && slot.leases > 0 && slot.policy !== policy)
             throw mdbaseError(
@@ -146,13 +153,6 @@ export class RecordsApi implements Records {
             slot.checkpoint?.store !== options.checkpoint?.store))
             throw mdbaseError("invalid_request", "Record checkpoint scope differs from its retained lease.", "record_lease_policy");
         if (!slot) {
-            // A session kept for a draft that has since been saved holds nothing.
-            for (const [key, kept] of this.slots) {
-                if (kept.leases === 0 && !kept.session.retained) {
-                    this.bytes -= kept.bytes;
-                    this.slots.delete(key);
-                }
-            }
             if (this.slots.size >= 64)
                 throw mdbaseError(
                     "invalid_request",

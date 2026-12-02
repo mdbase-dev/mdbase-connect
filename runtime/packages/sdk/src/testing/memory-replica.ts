@@ -20,7 +20,7 @@ import { hash as hashCodec, hashFromBytes, list, uuid as uuidCodec } from "../co
 import { ERROR_CODES, ErrorCode, isMdbaseError, mdbaseError, MdbaseError } from "../errors.js";
 import { connect, type ClientOptions, type MdbaseClient } from "../client.js";
 import { Connector, FramePort, portPair } from "../transport/port.js";
-import { diffEdits, revisionOf, toPlain, toValue, uuidv7, type PlainValue } from "../values.js";
+import { revisionOf, toPlain, toValue, uuidv7, type PlainValue } from "../values.js";
 import * as w from "../wire.js";
 import { accountKeyStatus, type AccountKeyStatus } from "../private.js";
 import { contractRecordWire, contractWritePlan } from "../contract-records.js";
@@ -168,7 +168,15 @@ function changedLines(base: string[], side: string[]): { start: number; end: num
 function mergeBody(base: string, theirs: string, mine: string): string {
   if (theirs === mine || mine === base) return theirs;
   if (theirs === base) return mine;
-  if (theirs.startsWith(base) && mine.startsWith(base)) return theirs + mine.slice(base.length);
+  if (theirs.startsWith(base) && mine.startsWith(base)) {
+    const first = theirs.slice(base.length);
+    let second = mine.slice(base.length);
+    const startsLine = (t: string): boolean => t.startsWith("\n") || t.startsWith("\r\n");
+    // Both ended the base's last line: once is enough.
+    if (base && !base.endsWith("\n") && startsLine(first)) second = second.replace(/^\r?\n/, "");
+    const style = /\r?\n/.exec(base + first + second)?.[0] ?? "\n";
+    return theirs + (!first.endsWith("\n") && !startsLine(second) ? style : "") + second;
+  }
   const b = lines(base), t = changedLines(b, lines(theirs)), m = changedLines(b, lines(mine));
   const [first, second] = t.start <= m.start ? [t, m] : [m, t];
   if (first.end >= second.start) throw mdbaseError("conflict", "both sides changed the same part of the body", "body");

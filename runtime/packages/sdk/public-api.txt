@@ -5737,9 +5737,8 @@ RoomEvents@records/room.ts
 
 RoomFlight@records/room.ts
   body: string
-  readonly captured: boolean
   mutation: string
-  outcome: Promise<'refused' | 'confirmed'>
+  outcome: Promise<boolean>
 
 RoomHandle@records/room.ts
   close: () => RoomUnsaved | null

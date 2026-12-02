@@ -36,21 +36,20 @@ export interface RoomUnsaved {
     base: string;
     /** The body as the room showed it. */
     body: string;
-    /** A checkpoint that was on its way when the room closed. Until it
-     * settles nobody knows whether the log has the body it carried. */
+    /** A checkpoint the room's shadow did not show the outcome of when the
+     * room closed: the log may have the body it carried. */
     flight?: RoomFlight;
 }
 
-/** A room checkpoint that has been submitted and has not settled. */
+/** A room checkpoint that has been submitted, and that the room's shadow
+ * does not show the outcome of. */
 export interface RoomFlight {
     mutation: Uuid;
     /** The body the checkpoint leaves when it lands. */
     body: string;
-    /** Whether the replica has taken the checkpoint: it has a receipt. */
-    readonly captured: boolean;
-    /** `confirmed` when it landed, `refused` when the record had changed
-     * first. Rejects when it failed for another reason. */
-    outcome: Promise<"confirmed" | "refused">;
+    /** Whether the log took it. Rejects when the replica's answer was lost:
+     * its receipt for `mutation` says, if it has one. */
+    outcome: Promise<boolean>;
 }
 
 /** @internal A joined room, as the record session drives it. */
