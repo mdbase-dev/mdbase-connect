@@ -860,7 +860,9 @@ in what Obsidian saves.
 - **Who holds a fence.** A session of the app that hosts the replica on this
   machine, which is what the plugin's link is, on a replica that keeps files.
   One session holds a path: a report naming a path another session holds is
-  refused whole. The claim ends with the session.
+  refused whole. The claim ends with the session. Only a record's file is
+  held. A report may name other files a view shows, a type's definition
+  among them; they are not claimed and are written as before.
 - **A write of a held path goes to the buffer**, as `fence_apply` against the
   document the replica last showed, one at a time for a path. After
   `applied` the replica waits for the file. After `buffer_changed` it merges
