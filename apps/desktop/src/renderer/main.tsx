@@ -25,6 +25,7 @@ import { updateActions } from "../main/update-actions";
 import { consumePairingCompleted } from "./onboarding-state.mjs";
 import { pollWhileVisible, singleFlight } from "./visible-poll.mjs";
 import { retainCollections, retainSnapshot } from "./snapshot.mjs";
+import { LegacyFolderRecovery } from "./legacy-folder-recovery";
 import { SignInPanel } from "./sign-in-panel";
 import {
   MobileProductBar,
@@ -286,6 +287,8 @@ function App() {
             {notice && <div className="mdbase-message is-success">{notice}</div>}
           </div>
 
+          {status && (route === "overview" || route === "collections") &&
+            <LegacyFolderRecovery signedIn={status.signed_in} busy={busy} onAct={act} />}
           {cloud !== null && !cloud.configured && <div hidden={route === "activity"}>
             <SignInPanel cloud={cloud} reason={signInReason} onPairing={onPairing} />
           </div>}

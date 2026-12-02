@@ -253,6 +253,10 @@ msgstr "Ajouter votre première collection"
 msgid "Advanced"
 msgstr "Avancé"
 
+#: src/renderer/legacy-folder-recovery.tsx
+msgid "After reconnecting your folders, open Computers in the Portal and remove the old computer."
+msgstr "Après avoir reconnecté vos dossiers, ouvrez la page Ordinateurs du portail et retirez l’ancien ordinateur."
+
 #: src/renderer/device-requests.tsx
 msgid "Allow"
 msgstr "Autoriser"
@@ -742,6 +746,7 @@ msgstr "Ignorer les modifications locales"
 msgid "Discard local changes to {0}? They haven't been synced. Copy the file first if you want to keep them."
 msgstr "Ignorer les modifications locales de {0} ? Elles n’ont pas été synchronisées. Copiez d’abord le fichier si vous voulez les conserver."
 
+#: src/renderer/legacy-folder-recovery.tsx
 #: src/renderer/main.tsx
 msgid "Dismiss"
 msgstr "Ignorer"
@@ -1426,6 +1431,18 @@ msgctxt "Connect interface"
 msgid "Recent activity"
 msgstr "Activité récente"
 
+#: src/renderer/legacy-folder-recovery.tsx
+msgid "Reconnect"
+msgstr "Reconnecter"
+
+#: src/main/main.ts
+msgid "Reconnect {folder} as a local collection? This removes its old collection ID from mdbase.yaml. Your notes and attachments stay where they are."
+msgstr "Reconnecter {folder} en tant que collection locale ? Son ancien identifiant de collection sera supprimé de mdbase.yaml. Vos notes et pièces jointes resteront à leur emplacement."
+
+#: src/renderer/legacy-folder-recovery.tsx
+msgid "Reconnect local folders"
+msgstr "Reconnecter les dossiers locaux"
+
 #: src/renderer/main.tsx
 msgid "Releases are checked against signed provenance before installation."
 msgstr "La provenance signée des versions est vérifiée avant l’installation."
@@ -1865,6 +1882,10 @@ msgstr "Cet ordinateur s’est connecté"
 #: src/renderer/daemon-view.mts
 msgid "This computer signed out"
 msgstr "Cet ordinateur s’est déconnecté"
+
+#: src/renderer/legacy-folder-recovery.tsx
+msgid "This computer used an older version of Connect. Sign in again to reconnect your local folders."
+msgstr "Cet ordinateur utilisait une ancienne version de Connect. Connectez-vous à nouveau pour reconnecter vos dossiers locaux."
 
 #: src/renderer/main.tsx
 msgid "This computer's account, app approval and background behavior."

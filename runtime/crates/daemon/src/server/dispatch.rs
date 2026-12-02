@@ -106,6 +106,17 @@ impl Daemon {
             // `serve_control` stops the daemon once this reply is queued.
             Method::SHUTDOWN => Ok(json!({})),
             Method::COLLECTION_LIST => to_value(&self.collection_statuses().await),
+            Method::LEGACY_FOLDERS => {
+                self.legacy_folders(crate::paths::legacy_connector_dir(&self.profile).as_deref())
+                    .await
+            }
+            Method::RECOVER_LEGACY_FOLDER => {
+                self.recover_legacy_folder(
+                    crate::paths::legacy_connector_dir(&self.profile).as_deref(),
+                    params(req)?,
+                )
+                .await
+            }
             Method::COLLECTION_ADD => self.add(params(req)?).await,
             Method::COLLECTION_REMOVE => {
                 let p: CollectionRef = params(req)?;

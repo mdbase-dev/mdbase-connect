@@ -253,6 +253,10 @@ msgstr "Erste Sammlung hinzufügen"
 msgid "Advanced"
 msgstr "Erweitert"
 
+#: src/renderer/legacy-folder-recovery.tsx
+msgid "After reconnecting your folders, open Computers in the Portal and remove the old computer."
+msgstr "Öffne nach dem erneuten Verbinden deiner Ordner im Portal die Seite „Computer“ und entferne den alten Computer."
+
 #: src/renderer/device-requests.tsx
 msgid "Allow"
 msgstr "Erlauben"
@@ -742,6 +746,7 @@ msgstr "Lokale Änderungen verwerfen"
 msgid "Discard local changes to {0}? They haven't been synced. Copy the file first if you want to keep them."
 msgstr "Lokale Änderungen an {0} verwerfen? Sie wurden nicht synchronisiert. Kopieren Sie die Datei zuerst, wenn Sie sie behalten möchten."
 
+#: src/renderer/legacy-folder-recovery.tsx
 #: src/renderer/main.tsx
 msgid "Dismiss"
 msgstr "Schließen"
@@ -1426,6 +1431,18 @@ msgctxt "Connect interface"
 msgid "Recent activity"
 msgstr "Letzte Aktivitäten"
 
+#: src/renderer/legacy-folder-recovery.tsx
+msgid "Reconnect"
+msgstr "Erneut verbinden"
+
+#: src/main/main.ts
+msgid "Reconnect {folder} as a local collection? This removes its old collection ID from mdbase.yaml. Your notes and attachments stay where they are."
+msgstr "{folder} erneut als lokale Sammlung verbinden? Dadurch wird die alte Sammlungs-ID aus mdbase.yaml entfernt. Deine Notizen und Anhänge bleiben an ihrem Speicherort."
+
+#: src/renderer/legacy-folder-recovery.tsx
+msgid "Reconnect local folders"
+msgstr "Lokale Ordner erneut verbinden"
+
 #: src/renderer/main.tsx
 msgid "Releases are checked against signed provenance before installation."
 msgstr "Vor der Installation wird die signierte Herkunft von Versionen überprüft."
@@ -1865,6 +1882,10 @@ msgstr "Dieser Computer wurde angemeldet"
 #: src/renderer/daemon-view.mts
 msgid "This computer signed out"
 msgstr "Dieser Computer wurde abgemeldet"
+
+#: src/renderer/legacy-folder-recovery.tsx
+msgid "This computer used an older version of Connect. Sign in again to reconnect your local folders."
+msgstr "Auf diesem Computer wurde eine ältere Version von Connect verwendet. Melde dich erneut an, um deine lokalen Ordner wieder zu verbinden."
 
 #: src/renderer/main.tsx
 msgid "This computer's account, app approval and background behavior."
