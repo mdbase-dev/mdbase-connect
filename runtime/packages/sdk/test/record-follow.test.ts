@@ -71,8 +71,9 @@ describe("a stored draft that followed a change", () => {
         vi.spyOn(c, "awaitReceipt").mockImplementationOnce(async (...args) => {
             const receipt = await awaitReceipt(...args);
             const b = await (await f.client()).records.open(f.record.id, { checkpoint });
-            await vi.waitFor(() => expect(snap(b).recovery).toBeNull());
-            await b.session.reviewDraft("theirs");
+            await vi.waitFor(() => expect(snap(b)).toMatchObject({
+                recovery: null, checkpoint: { needsReview: false, stored: false },
+            }));
             return receipt;
         });
         a.session.setBody("Mine");

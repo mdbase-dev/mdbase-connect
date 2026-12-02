@@ -29,6 +29,10 @@ export function unpackPatch(patch: PackedPatch): Map<string, CborValue | undefin
     return new Map(patch.map(([k, v]) => [k, v === null ? undefined : decode(fromHex(v))]));
 }
 
+/** A mutation a receipt can be looked up by. Any other leaves a capture that never settles. */
+export function mutationId(value: unknown): value is string {
+    return typeof value === "string" && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
+}
 function stale() {
     return mdbaseError("conflict", "The stored draft changed in another editor.");
 }
@@ -47,8 +51,8 @@ function openDatabase(): Promise<IDBDatabase> {
             db.onclose = invalidate;
             resolve(db);
         };
-        request.onerror = () => { database = undefined; reject(request.error); };
-    });
+        request.onerror = () => reject(request.error);
+    }).catch(error => { database = undefined; throw error; });
 }
 
 export const browserDraftStore: RecordCheckpointStore = {
@@ -90,6 +94,8 @@ export const browserDraftStore: RecordCheckpointStore = {
 export class DraftCheckpoint {
     private tail: Promise<void> = Promise.resolve();
     private revision: string | null;
+    /** Another window owns the observed revision. Only a review choice may replace it. */
+    displaced = false;
     private contentHash: string | null;
     private version = 0;
     private storedVersion: number;
@@ -98,7 +104,7 @@ export class DraftCheckpoint {
     private events?: AbortController;
     problem: Problem | null = null;
 
-    private constructor(
+    constructor(
         private readonly store: RecordCheckpointStore,
         private readonly key: string,
         private initial: RecordCheckpointEntry | null,
@@ -109,11 +115,18 @@ export class DraftCheckpoint {
         this.contentHash = initial ? revisionOf(initial.value) : null;
         this.storedVersion = initial ? this.version : -1;
     }
-    static async open(store: RecordCheckpointStore, key: string, keepDraft: () => Promise<void>, publish: () => void) {
-        return new DraftCheckpoint(store, key, await store.read(key), keepDraft, publish);
-    }
     get stored(): boolean {
         return this.storedVersion === this.version;
+    }
+    /** Another editor's draft is stored: one this session never read. */
+    get competing(): boolean {
+        return this.displaced && this.revision !== null;
+    }
+    /** Stop writing. What is stored stays as it is. */
+    detach(): void {
+        clearTimeout(this.timer);
+        this.timer = undefined;
+        this.events?.abort();
     }
     read(recordId: string): StoredDraft | null {
         const entry = this.initial;
@@ -122,7 +135,7 @@ export class DraftCheckpoint {
         if (entry.value.length * 2 > MAX_BYTES) throw mdbaseError("invalid_request", "The stored draft exceeds the record session budget.");
         const draft: StoredDraft = JSON.parse(entry.value);
         if (draft.version !== 1 || typeof draft.body !== "string" || (draft.base?.body !== null && typeof draft.base?.body !== "string") ||
-            (draft.capture && draft.capture.ref.recordId !== recordId)) {
+            (draft.capture && (draft.capture.ref.recordId !== recordId || !mutationId(draft.capture.ref.mutationId)))) {
             throw mdbaseError("invalid_request", "The stored record draft cannot be read.");
         }
         return draft;
@@ -153,27 +166,43 @@ export class DraftCheckpoint {
             if (version !== this.version) this.flushBackground();
         });
     };
-    async write(draft: StoredDraft | null, checkCurrent = false): Promise<void> {
+    async write(draft: StoredDraft | null, choice?: "mine" | "theirs"): Promise<void> {
         clearTimeout(this.timer);
         this.timer = undefined;
         const version = this.version;
         const payload = draft === null ? null : JSON.stringify(draft);
         const pending = this.tail.then(async () => {
+            // A draft the other editor stored was never shown here. A choice made
+            // before this write learnt of it is not a choice to replace it.
+            if (this.displaced && (!choice || (choice === "mine" && this.revision !== null))) throw stale();
             if (payload !== null && payload.length * 2 > MAX_BYTES)
                 throw mdbaseError("invalid_request", "The draft exceeds the record checkpoint budget.");
             const hash = payload === null ? null : revisionOf(payload);
-            if (checkCurrent || hash !== this.contentHash) {
+            if (this.displaced && choice === "theirs") {
+                // Discard this window's draft. The other window still owns its copy.
+                this.revision = null;
+                this.contentHash = null;
+            } else if (choice || hash !== this.contentHash) {
                 const next = payload === null ? null : { revision: crypto.randomUUID(), value: payload };
                 try {
                     await this.store.replace(this.key, this.revision, next);
                 } catch (error) {
                     // What is stored is no longer the draft as it stands, typed again or not.
                     this.storedVersion = -1;
+                    // Host stores need only reject a mismatch. Check the generation
+                    // to distinguish that refusal from a storage failure.
+                    const held = await this.store.read(this.key).catch(() => undefined);
+                    if (held !== undefined && (held?.revision ?? null) !== this.revision) {
+                        this.revision = held?.revision ?? null;
+                        this.displaced = true;
+                        throw stale();
+                    }
                     throw error;
                 }
                 this.revision = next?.revision ?? null;
                 this.contentHash = hash;
             }
+            this.displaced = false;
             this.storedVersion = draft ? version : -1;
             this.problem = null;
         });

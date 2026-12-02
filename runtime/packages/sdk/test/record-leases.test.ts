@@ -1121,3 +1121,29 @@ describe("offline record lease schedules", () => {
         for (const lease of leases) lease.release();
     });
 });
+
+describe("a record restored under its ID while a draft of it is open", () => {
+    it.each(["as it was", "with another body"] as const)("makes the draft a draft again when the record is back %s", async how => {
+        const f = await fixture();
+        const saved = await f.client.get(f.record.id, { include: { body: true, document: true } });
+        const lease = await f.client.records.open(f.record.id);
+        lease.session.setBody("My draft\n");
+        f.replica.deleteElsewhere(f.record.id);
+        await vi.waitFor(() => expect(lease.session.getSnapshot()).toMatchObject({ state: "deleted", problem: { code: "not_found" } }));
+        expect(await lease.session.flush()).toMatchObject({ ok: false });
+
+        const doc = how === "as it was" ? saved.document! : saved.document!.replace("Original body", "Restored body");
+        const restore = await f.client.submit([{ kind: "document", id: f.record.id,
+            base: { path: saved.path, doc }, new: { path: saved.path, doc }, ifRevision: saved.revision }]);
+        expect((await f.client.awaitReceipt(restore.mutationId)).state).toBe("confirmed");
+        if (how === "as it was") {
+            await vi.waitFor(() => expect(lease.session.getSnapshot()).toMatchObject({ state: "unsaved", body: "My draft\n", problem: null }));
+            expect(await lease.session.flush()).toMatchObject({ ok: true });
+            expect((await f.client.get(f.record.id, { include: { body: true } })).body).toBe("My draft\n");
+        } else {
+            await vi.waitFor(() => expect(lease.session.getSnapshot()).toMatchObject({
+                state: "conflict", body: "My draft\n", remote: { body: "Restored body\n" } }));
+        }
+        lease.release();
+    });
+});

@@ -17,9 +17,10 @@ import {
     textBytes,
     timeout,
 } from "./witness.js";
-import { browserDraftStore, DraftCheckpoint, packPatch, unpackPatch, type DraftBase, type StoredDraft } from "./checkpoint.js";
+import { browserDraftStore, DraftCheckpoint, mutationId, packPatch, unpackPatch, type DraftBase, type StoredDraft } from "./checkpoint.js";
 import type { RoomFlight, RoomHandle, RoomProvider, RoomUnsaved } from "./room.js";
 import type {
+    RecordCheckpointEntry,
     RecordCheckpointOptions,
     RecordFlushOptions,
     RecordFlushResult,
@@ -124,6 +125,7 @@ export class RecordSessionImpl {
         this.publish();
     }
     private checkpoint?: DraftCheckpoint;
+    private checkpointProblem?: Problem;
     private draftBase?: DraftBase;
     private needsReview = false;
     private choosing = false;
@@ -131,13 +133,24 @@ export class RecordSessionImpl {
         if (!options.scope.trim())
             throw mdbaseError("invalid_request", "Record drafts require an application storage scope.");
         const key = JSON.stringify([options.scope, this.client.hello.grant.account ?? null, this.client.collection, this.id]);
-        this.checkpoint = await DraftCheckpoint.open(options.store ?? browserDraftStore, key, this.keepDraft, () => this.publish());
+        const store = options.store ?? browserDraftStore;
+        let entry: RecordCheckpointEntry | null;
+        try {
+            entry = await store.read(key);
+        } catch (error) {
+            this.checkpointProblem = problem(error);
+            this.publish();
+            return;
+        }
+        this.checkpoint = new DraftCheckpoint(store, key, entry, this.keepDraft, () => this.publish());
         let draft = this.checkpoint.read(this.id);
         const imported = options.importDraft;
         if (!draft && imported) {
             const patch = packPatch(new Map(Object.entries(imported.fields ?? {}).map(([k, v]) => [k, v === undefined ? undefined : toValue(v)])));
             if (imported.recovery && imported.recovery.recordId !== this.id)
                 throw mdbaseError("invalid_request", "Imported draft names a different record.");
+            if (imported.recovery && !mutationId(imported.recovery.mutationId))
+                throw mdbaseError("invalid_request", "Imported draft names no mutation.");
             draft = { version: 1, body: imported.body, patch,
                 base: { body: imported.baseBody, revision: imported.baseRevision ?? null, frontmatter: imported.baseFrontmatter ?? {} },
                 capture: imported.recovery ? { ref: imported.recovery, body: imported.body, patch } : null };
@@ -151,7 +164,8 @@ export class RecordSessionImpl {
             this.remote = copy(this.base);
             if (draft.capture) {
                 const { ref, body, patch, loose } = draft.capture;
-                this.captured = { bound: false, body, patch: unpackPatch(patch), recovery: { ...ref, write: null, receipt: null }, ...(loose ? { loose } : {}) };
+                // The checkpoint binds this mutation to the record in its storage key.
+                this.captured = { bound: true, body, patch: unpackPatch(patch), recovery: { ...ref, write: null, receipt: null }, ...(loose ? { loose } : {}) };
             }
             this.state = this.captured ? "recovery" : "conflict";
         }
@@ -172,7 +186,22 @@ export class RecordSessionImpl {
                 body: capture.body, patch: packPatch(capture.patch), ...(capture.loose ? { loose: true as const } : {}) } : null };
     }
     keepDraft = async (): Promise<void> => {
-        if (!this.choosing) await this.checkpoint?.write(this.storedDraft());
+        if (this.choosing || !this.checkpoint) return;
+        try {
+            await this.checkpoint.write(this.storedDraft());
+        } catch (error) {
+            if (!this.needsReview && this.checkpoint.displaced) {
+                this.needsReview = true;
+                this.leaveRoom();
+                this.draftBase ??= this.currentBase();
+                this.remote = null;
+                this.state = "conflict";
+                this.publish();
+                // A failed flush reads the record on its refusal path.
+                if (!this.running) await this.refresh();
+            }
+            throw error;
+        }
     };
     private reviewRequired() {
         return refusal("conflict", "Choose which draft to keep before editing.", "record_draft_review");
@@ -180,6 +209,13 @@ export class RecordSessionImpl {
     reviewDraft = async (keep: "mine" | "theirs"): Promise<void> => {
         this.ensure();
         if (!this.needsReview || this.choosing) throw this.reviewRequired();
+        // A flush whose write is settled is only finishing: the snapshot
+        // already shows the draft for review, so the choice waits for it.
+        if (this.running && !this.captured) {
+            await this.running.catch(() => {});
+            this.ensure();
+            if (!this.needsReview || this.choosing) throw this.reviewRequired();
+        }
         if (this.running || this.captured)
             throw refusal("outcome_unknown", "Settle the original mutation before choosing.", "record_recovery_required");
         const remote = this.remote;
@@ -197,11 +233,22 @@ export class RecordSessionImpl {
             const patch = keep === "mine" ? this.patch : new Map<string, CborValue | undefined>();
             const base = { body: remote.body!, revision: remote.revision, frontmatter: remote.frontmatter };
             const dirty = body !== remote.body || patch.size > 0;
-            await this.checkpoint!.write(dirty ? { version: 1, base, body, patch: packPatch(patch), capture: null } : null, true);
+            let stored = true;
+            if (keep === "mine" && this.checkpoint!.competing) {
+                // The other editor's draft was never shown here, so it is not
+                // this choice's to replace. These edits carry on unstored, as
+                // when the store could not be read, and are saved as usual.
+                this.checkpointProblem = this.checkpoint!.problem!;
+                this.checkpoint!.detach();
+                this.checkpoint = undefined;
+                stored = false;
+            } else {
+                await this.checkpoint!.write(dirty ? { version: 1, base, body, patch: packPatch(patch), capture: null } : null, keep);
+            }
             this.needsReview = false;
             this.handed = null;
             this.base = remote;
-            this.draftBase = dirty ? base : undefined;
+            this.draftBase = dirty && stored ? base : undefined;
             this.body = body;
             this.patch = patch;
             this.remote = null;
@@ -639,10 +686,10 @@ export class RecordSessionImpl {
             else fm.set(k, toPlain(v));
         }
         this.snapshot = Object.freeze({
-            ...(this.checkpoint ? { checkpoint: { needsReview: this.needsReview, stored: this.checkpoint.stored,
+            ...(this.checkpoint || this.checkpointProblem ? { checkpoint: { needsReview: this.needsReview, stored: this.checkpoint?.stored ?? false,
                 baseFrontmatter: structuredClone(this.draftBase?.frontmatter ?? this.base.frontmatter),
                 baseBody: this.draftBase ? this.draftBase.body : this.base.body!, baseRevision: this.draftBase ? this.draftBase.revision : this.base.revision,
-                problem: this.checkpoint.problem } } : {}),
+                problem: this.checkpoint?.problem ?? this.checkpointProblem ?? null } } : {}),
             state: this.state,
             body: this.body,
             frontmatter: structuredClone(Object.fromEntries(fm)),
@@ -804,6 +851,12 @@ export class RecordSessionImpl {
                     }
                     this.reconcilePending(current, receipts);
                     this.charge(this.body, this.patch, this.base, current);
+                    // Read again: a record that was deleted is back under its
+                    // ID. Its draft is a draft again, of the record as it is.
+                    if (this.state === "deleted") {
+                        this.state = "unsaved";
+                        this.why = null;
+                    }
                     if (!this.drafted && !this.handed?.flight) {
                         this.base = copy(current);
                         this.body = current.body!;
@@ -948,6 +1001,9 @@ export class RecordSessionImpl {
                     if (pending) return { ok: true, record: pending, saved: "on_device" };
                     continue;
                 }
+                // A draft write that failed is made again, so that a flush does
+                // not end with something stored that the session no longer holds.
+                if (this.checkpoint?.problem && !this.checkpoint.displaced) await this.keepDraft();
                 if (this.needsReview && submit) throw this.reviewRequired();
                 if (!submit) return this.rested(this.base);
                 if (this.room && !this.room.saved && !flushed) {
@@ -960,6 +1016,11 @@ export class RecordSessionImpl {
                     continue;
                 }
                 const { current, receipts } = await this.readWithReceipts(signal);
+                // A checkpoint write can lose its generation during this read.
+                if (this.needsReview) {
+                    this.remote = current;
+                    throw this.reviewRequired();
+                }
                 this.reconcilePending(current, receipts);
                 if (isProtected(current)) {
                     this.charge(this.body, this.patch, this.base, current);
@@ -1194,6 +1255,40 @@ export class RecordSessionImpl {
                       "record_session_conflict",
                   );
         }
+        /** Whether the write carried the field as the draft still has it. */
+        const sent = (key: string): boolean => {
+            if (!captured.patch.has(key)) return false;
+            const value = captured.patch.get(key), latest = this.patch.get(key);
+            return value === undefined ? latest === undefined : latest !== undefined && equal(value, latest);
+        };
+        if (this.needsReview && receipt.state === "confirmed") {
+            // The receipt settles the capture: it is never submitted again.
+            // The acknowledged save moves the base body, before a read can
+            // fail: what was done to the text after it, an undo among them,
+            // is the draft to keep.
+            this.captured = null;
+            this.remote = null;
+            if (!captured.loose && this.body !== captured.body && this.draftBase)
+                this.draftBase = { ...this.draftBase, body: captured.body };
+            const current = await this.read(signal);
+            // The draft is in the record when it reads the body and the save
+            // carried every field: the receipt is the witness of a value's
+            // type, which the plain form the record shows is not.
+            if (confirmed(current) && current.body === this.body &&
+                [...this.patch.keys()].every((key) => sent(key) && matches(current, key, this.patch.get(key)))) {
+                this.base = current;
+                this.patch.clear();
+                this.draftBase = undefined;
+                this.needsReview = false;
+                this.state = this.restState;
+            } else {
+                this.remote = current;
+                this.state = "conflict";
+            }
+            this.why = null;
+            this.publish();
+            return;
+        }
         const current = await this.read(signal);
         // Still pending after the wait: the write is kept on this device and the
         // ledger settles it. Not a failure, and nothing is resubmitted.
@@ -1225,12 +1320,6 @@ export class RecordSessionImpl {
             this.publish();
             return current;
         }
-        /** Whether the write carried the field as the draft still has it. */
-        const sent = (key: string): boolean => {
-            if (!captured.patch.has(key)) return false;
-            const value = captured.patch.get(key), latest = this.patch.get(key);
-            return value === undefined ? latest === undefined : latest !== undefined && equal(value, latest);
-        };
         // Native receipt lookups can omit inline records. A live, bound write can
         // finish if readback has its body and every field still in the submitted patch.
         const fieldsNeedReview = (): boolean => this.patch.size > 0 && (
@@ -1244,10 +1333,14 @@ export class RecordSessionImpl {
         // its mutation names no revision, and a field may have changed since.
         const typedNeedsReview = (): boolean => this.body !== captured.body &&
             (!!this.room || !!this.handed || captured.merged || current.body !== captured.body);
-        if (this.checkpoint && (this.needsReview || (whole && current.revision !== linkedRecord?.revision &&
-            (typedNeedsReview() || fieldsNeedReview())))) {
+        if (this.checkpoint && whole && current.revision !== linkedRecord?.revision &&
+            (typedNeedsReview() || fieldsNeedReview())) {
             this.charge(this.body, this.patch, this.base, current, receipt, null);
             this.needsReview = true;
+            // As for a draft read back from the device: the acknowledged save
+            // moves the base body, so an undo made after it is the draft.
+            if (!captured.merged && this.body !== captured.body)
+                this.draftBase = { ...(this.draftBase ?? this.currentBase()), body: captured.body };
             this.remote = copy(current);
             this.captured = null;
             this.state = "conflict";
