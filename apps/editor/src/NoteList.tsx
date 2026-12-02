@@ -424,7 +424,12 @@ function browserCountLabel(noteCount: number, fileCount: number, resultCount: nu
     return fileCount ? t`${notes} · ${files}` : notes;
   }
   if (ranked) return t`${resultCount.toLocaleString(displayLocale())} found · relevance`;
-  return noteAndFileCount(noteCount, fileCount, noteSortSummary(sort));
+  const summary = noteSortSummary(sort);
+  if (searching) {
+    const found = t`${resultCount.toLocaleString(displayLocale())} found`;
+    return summary ? `${found} · ${summary}` : found;
+  }
+  return noteAndFileCount(noteCount, fileCount, summary);
 }
 
 function fileFolder(file: CollectionFile): string {

@@ -1111,7 +1111,7 @@ test("sorts notes and clears the active scope from view options", async ({ page 
   await expect(page.locator(".list-header p")).toHaveText("5 notes · 0 files · Title: A–Z");
 
   await page.getByRole("combobox", { name: "Search notes and files" }).fill("quiet interface");
-  await expect(page.locator(".list-header p")).toHaveText("1 found · relevance");
+  await expect(page.locator(".list-header p")).toHaveText("1 found · Title: A–Z");
   await page.getByRole("button", { name: "Clear search" }).click();
 
   await page.getByRole("group", { name: "Folders" }).getByRole("button", { name: /^Show notes in Notes,/ }).click();
