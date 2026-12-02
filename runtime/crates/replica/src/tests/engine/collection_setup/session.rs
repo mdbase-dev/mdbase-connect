@@ -216,6 +216,7 @@ fn blocked_components_are_reviewable_without_empty_install_success() {
             wait: None,
             validation: None,
             source: None,
+            room: None,
         },
     )
     .unwrap();

@@ -191,6 +191,7 @@ fn run_physical_startup_and_publication(refuse_flush: bool) {
                 wait: None,
                 validation: None,
                 source: None,
+                room: None,
             },
         )
         .unwrap();

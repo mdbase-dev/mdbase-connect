@@ -958,6 +958,317 @@ pub async fn run_presence(log: &str, dir: &Path, idle: Duration) {
     rh.stop().await;
 }
 
+/// A host session that asked for rooms, with its outbound frames.
+async fn room_host(
+    rt: &Runtime,
+) -> (
+    mdbn_replica::api::SessionId,
+    tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>,
+) {
+    use mdbn_wire::client::{ClientFrame, ClientRequest, HelloParams, HelloResult};
+    let hello = ClientFrame::Request(ClientRequest {
+        id: 0,
+        method: "hello".into(),
+        params: HelloParams {
+            versions: vec![mdbn_wire::common::Version { major: 1, minor: 0 }],
+            client_name: "sync-pair-room".into(),
+            client_version: "0".into(),
+            features: Some(vec!["room-v1".into()]),
+            timezone: None,
+        }
+        .to_cbor(),
+    })
+    .to_bytes()
+    .unwrap();
+    let (session, response, out) = rt
+        .hello(mdbn_replica::api::SessionAuth::Host, hello)
+        .await
+        .unwrap();
+    let answer = ClientFrame::from_bytes(&response).unwrap();
+    let ClientFrame::Response(r) = &answer else {
+        panic!("host hello answered {answer:?}")
+    };
+    let granted = HelloResult::from_cbor(r.result.as_ref().expect("hello refused")).unwrap();
+    assert!(
+        granted.features.iter().any(|f| f == "room-v1"),
+        "the desktop replica serves rooms: {:?}",
+        granted.features
+    );
+    (session.expect("session"), out)
+}
+
+fn room_call(
+    rt: &Runtime,
+    session: mdbn_replica::api::SessionId,
+    id: u64,
+    method: &str,
+    params: Cbor,
+) {
+    use mdbn_wire::client::{ClientFrame, ClientRequest};
+    let frame = ClientFrame::Request(ClientRequest {
+        id,
+        method: method.into(),
+        params,
+    });
+    assert!(rt.frame(session, frame.to_bytes().unwrap()), "runtime gone");
+}
+
+/// Read `out` until `pick` takes a frame. A refused request fails at once.
+async fn room_until<T>(
+    out: &mut tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>,
+    within: Duration,
+    what: &str,
+    mut pick: impl FnMut(&mdbn_wire::client::ClientFrame) -> Option<T>,
+) -> T {
+    use mdbn_wire::client::ClientFrame;
+    let started = Instant::now();
+    loop {
+        let left = within
+            .checked_sub(started.elapsed())
+            .unwrap_or_else(|| panic!("{what}: nothing in {within:?}"));
+        let Ok(frame) = tokio::time::timeout(left, out.recv()).await else {
+            panic!("{what}: nothing in {within:?}");
+        };
+        let frame = ClientFrame::from_bytes(&frame.expect("session closed")).unwrap();
+        if let ClientFrame::Response(r) = &frame {
+            assert!(r.problem.is_none(), "{what}: refused: {:?}", r.problem);
+        }
+        if let Some(found) = pick(&frame) {
+            return found;
+        }
+    }
+}
+
+/// The result of request `id`.
+fn room_result(id: u64) -> impl FnMut(&mdbn_wire::client::ClientFrame) -> Option<Cbor> {
+    move |frame| match frame {
+        mdbn_wire::client::ClientFrame::Response(r) if r.id == id => {
+            Some(r.result.clone().unwrap_or(Cbor::Null))
+        }
+        _ => None,
+    }
+}
+
+/// The fields of the next `kind` push for `record`.
+fn room_push(
+    kind: &'static str,
+    record: Uuid,
+) -> impl FnMut(&mdbn_wire::client::ClientFrame) -> Option<Vec<(Cbor, Cbor)>> {
+    move |frame| match frame {
+        mdbn_wire::client::ClientFrame::Push(push) if push.kind == kind => {
+            let Cbor::Map(fields) = &push.payload else {
+                panic!("{kind} push is not a map")
+            };
+            (room_field(fields, 0) == Some(&record.to_cbor())).then(|| fields.clone())
+        }
+        _ => None,
+    }
+}
+
+fn room_field(fields: &[(Cbor, Cbor)], key: u64) -> Option<&Cbor> {
+    fields
+        .iter()
+        .find(|(k, _)| *k == Cbor::Uint(key))
+        .map(|(_, v)| v)
+}
+
+/// A live room between two desktops (`replica-client-api.md` §15) through the
+/// log service: both are given the same confirmed record, each is told the
+/// other is there, a frame crosses signed by one device and verified by the
+/// other, and a checkpoint reaches both sessions with its data and both
+/// folders with its text.
+pub async fn run_rooms(log: &str, dir: &Path) {
+    use mdbn_wire::client::{
+        Receipt, ReceiptState, RoomJoinResult, RoomMember, SubmitParams, WaitFor,
+    };
+    use mdbn_wire::common::{Bytes, Text};
+    use mdbn_wire::hash::sha256;
+    use mdbn_wire::intent::{BodyEdit, Create, Op, Update};
+
+    let CloudCopy {
+        ra, rb, rh, pa, pb, ..
+    } = cloud_copy(log, dir).await;
+    let wait = Duration::from_secs(20);
+    let (sa, mut out_a) = room_host(&ra).await;
+    let (sb, mut out_b) = room_host(&rb).await;
+    let submit = |ops: Vec<Op>, room: Option<Vec<u8>>| {
+        SubmitParams {
+            ops,
+            mutation_id: None,
+            conflict_mode: None,
+            timezone: None,
+            allow_partial: None,
+            mutation_ids: None,
+            dry_run: None,
+            include: None,
+            wait: Some(WaitFor::Confirmed),
+            validation: None,
+            source: None,
+            room: room.map(Bytes),
+        }
+        .to_cbor()
+    };
+    let confirmed = |result: Cbor| {
+        let receipt = Vec::<Receipt>::from_cbor(&result).unwrap().remove(0);
+        assert_eq!(
+            receipt.state,
+            ReceiptState::Confirmed,
+            "{:?}",
+            receipt.problem
+        );
+        receipt.seq.expect("a confirmed receipt has a position")
+    };
+
+    let record = B16(random());
+    room_call(
+        &ra,
+        sa,
+        1,
+        "submit",
+        submit(
+            vec![Op::Create(Create {
+                id: record,
+                path: Some("room.md".into()),
+                type_name: None,
+                frontmatter: None,
+                body: None,
+                document: Some(Text::Inline("Hello\n".into())),
+            })],
+            None,
+        ),
+    );
+    let created = confirmed(room_until(&mut out_a, wait, "A's note", room_result(1)).await);
+    converge(&pb.join("room.md"), "Hello\n", Duration::from_secs(60)).await;
+
+    let join = Cbor::Map(vec![(Cbor::Uint(0), record.to_cbor())]);
+    room_call(&ra, sa, 2, "room_join", join.clone());
+    room_call(&rb, sb, 2, "room_join", join);
+    let joined_a = room_until(&mut out_a, wait, "A joins", room_result(2)).await;
+    let joined_b = room_until(&mut out_b, wait, "B joins", room_result(2)).await;
+    let joined_a = RoomJoinResult::from_cbor(&joined_a).unwrap();
+    let joined_b = RoomJoinResult::from_cbor(&joined_b).unwrap();
+    assert_eq!(joined_a.head, joined_b.head, "one confirmed record");
+    assert_eq!(joined_a.head.seq, created);
+    assert_eq!(joined_a.head.body, "Hello\n");
+    assert!(joined_a.writer && joined_b.writer);
+
+    // Each is told the other device is there, as a writer, on a joined stream.
+    let mut devices = Vec::new();
+    for (out, own, what) in [
+        (&mut out_a, &joined_a, "A sees B"),
+        (&mut out_b, &joined_b, "B sees A"),
+    ] {
+        let mut members = room_push("room_members", record);
+        let other = room_until(out, wait, what, |frame| {
+            let fields = members(frame)?;
+            let list = Vec::<RoomMember>::from_cbor(room_field(&fields, 1)?).unwrap();
+            let linked = room_field(&fields, 2) == Some(&Cbor::Bool(true));
+            (linked && list.len() == 1).then(|| list[0].clone())
+        })
+        .await;
+        assert_eq!(other.id.0.len(), 16, "{what}: a device");
+        assert!(other.writer, "{what}");
+        assert_ne!(other.id.0[..], own.member.0[..16], "{what}: not itself");
+        devices.push(other.id.0);
+    }
+    let (b_device, a_device) = (devices.remove(0), devices.remove(0));
+    assert_eq!(a_device[..], joined_a.member.0[..16]);
+    assert_eq!(b_device[..], joined_b.member.0[..16]);
+    println!("PASS: two desktops join one room from the same confirmed record");
+
+    // A frame: sealed and signed by A's device, verified by B's replica.
+    room_call(
+        &ra,
+        sa,
+        3,
+        "room_send",
+        Cbor::Map(vec![
+            (Cbor::Uint(0), record.to_cbor()),
+            (Cbor::Uint(1), Cbor::Bytes(b"typing".to_vec())),
+        ]),
+    );
+    let frame = room_until(
+        &mut out_b,
+        wait,
+        "A's frame",
+        room_push("room_frame", record),
+    )
+    .await;
+    assert_eq!(room_field(&frame, 1), Some(&Cbor::Bytes(a_device.clone())));
+    assert_eq!(room_field(&frame, 2), Some(&Cbor::Bool(true)));
+    assert_eq!(
+        room_field(&frame, 3),
+        Some(&Cbor::Bytes(b"typing".to_vec()))
+    );
+    println!("PASS: a room frame crossed, signed by its device");
+
+    // B checkpoints the room: both sessions get the entry with its data.
+    let data = vec![0xa3, 0x00, 0x01, 0x01, 0x18, 0x29, 0x02, 0x42, 0x00, 0x00];
+    room_call(
+        &rb,
+        sb,
+        4,
+        "submit",
+        submit(
+            vec![Op::Update(Update {
+                id: record,
+                patch: None,
+                unset: None,
+                add: None,
+                remove: None,
+                body: None,
+                body_edits: Some(vec![BodyEdit {
+                    start: 0,
+                    end: 0,
+                    insert: "Oh. ".into(),
+                }]),
+                body_base: Some(sha256(b"Hello\n")),
+                body_base_text: None,
+                base: None,
+                if_revision: Some(joined_b.head.revision),
+                update_refs: None,
+            })],
+            Some(data.clone()),
+        ),
+    );
+    let mut saved = None;
+    for (out, what) in [
+        (&mut out_b, "B's own entry"),
+        (&mut out_a, "B's entry at A"),
+    ] {
+        let entry = room_until(out, wait, what, room_push("room_entry", record)).await;
+        let Some(Cbor::Uint(seq)) = room_field(&entry, 1) else {
+            panic!("{what}: no position")
+        };
+        assert!(*seq > created, "{what}");
+        assert_eq!(
+            room_field(&entry, 3),
+            Some(&Cbor::Text("Oh. Hello\n".into())),
+            "{what}"
+        );
+        assert_eq!(
+            room_field(&entry, 4),
+            Some(&Cbor::Bytes(data.clone())),
+            "{what}"
+        );
+        assert_eq!(room_field(&entry, 5), None, "{what}: not a reset");
+        assert_eq!(*saved.get_or_insert(*seq), *seq, "one entry, one position");
+    }
+    assert_eq!(
+        Some(confirmed(
+            room_until(&mut out_b, wait, "the checkpoint's receipt", room_result(4)).await
+        )),
+        saved
+    );
+    converge(&pa.join("room.md"), "Oh. Hello\n", Duration::from_secs(60)).await;
+    converge(&pb.join("room.md"), "Oh. Hello\n", Duration::from_secs(60)).await;
+    println!("PASS: a room checkpoint reached both sessions and both folders");
+
+    ra.stop().await;
+    rb.stop().await;
+    rh.stop().await;
+}
+
 /// Presence between a desktop and the real SDK app runtime (run by `node` from
 /// `packages/sdk/scripts/app-presence-native-pair.mjs` with the app-runtime
 /// `wasm`), whose stream calls travel on the log's push socket: each sees the

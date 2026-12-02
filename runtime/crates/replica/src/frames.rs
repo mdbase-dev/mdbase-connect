@@ -336,6 +336,56 @@ fn push_payload(p: &Push) -> Cbor {
         Push::Holds(h) => h.to_cbor(),
         Push::Conflicts(c) => conflicts_cbor(c.clone()),
         Push::Presence { record, peers } => smap(vec![(0, record.to_cbor()), (1, peers.to_cbor())]),
+        Push::RoomFrame {
+            record,
+            from,
+            writer,
+            frame,
+        } => smap(vec![
+            (0, record.to_cbor()),
+            (1, Cbor::Bytes(from.clone())),
+            (2, Cbor::Bool(*writer)),
+            (3, Cbor::Bytes(frame.clone())),
+        ]),
+        Push::RoomMembers {
+            record,
+            members,
+            link,
+            writer,
+        } => smap(vec![
+            (0, record.to_cbor()),
+            (1, members.to_cbor()),
+            (2, Cbor::Bool(*link)),
+            (3, Cbor::Bool(*writer)),
+        ]),
+        Push::RoomEntry {
+            record,
+            seq,
+            revision,
+            body,
+            data,
+            reset,
+        } => {
+            let mut entries = vec![
+                (0, record.to_cbor()),
+                (1, Cbor::Uint(*seq)),
+                (2, revision.to_cbor()),
+            ];
+            if let Some(body) = body {
+                entries.push((3, Cbor::Text(body.clone())));
+            }
+            if let Some(data) = data {
+                entries.push((4, Cbor::Bytes(data.clone())));
+            }
+            if *reset {
+                entries.push((5, Cbor::Bool(true)));
+            }
+            smap(entries)
+        }
+        Push::RoomEnd { record, reason } => smap(vec![
+            (0, record.to_cbor()),
+            (1, Cbor::Text((*reason).to_string())),
+        ]),
         Push::FileChunk(c) => c.to_cbor(),
         Push::TransferProgress(t) => t.to_cbor(),
         Push::FenceApply { apply, .. } => smap(vec![
@@ -1329,6 +1379,15 @@ fn dispatch(api: &mut dyn ClientApi, s: SessionId, method: &str, params: &Cbor) 
         "presence_leave" => unit(api.presence_leave(s, dec(req(m?, 0)?)?)),
         "subscribe_presence" => unit(api.subscribe_presence(s, dec(req(m?, 0)?)?)),
         "unsubscribe_presence" => unit(api.unsubscribe_presence(s, dec(req(m?, 0)?)?)),
+        "room_join" => Ok(api.room_join(s, dec(req(m?, 0)?)?)?.to_cbor()),
+        "room_send" => {
+            let m = m?;
+            let Cbor::Bytes(frame) = req(m, 1)? else {
+                return Err(bad("frame must be a byte string"));
+            };
+            unit(api.room_send(s, dec(req(m, 0)?)?, frame.clone()))
+        }
+        "room_leave" => unit(api.room_leave(s, dec(req(m?, 0)?)?)),
         "fence_report" => {
             let m = m?;
             let list = match req(m, 0)? {

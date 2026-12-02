@@ -964,7 +964,7 @@ Any participant who may write the record may issue one. The submit path sets
 - **Why.** `data` carries the text with the identity it was typed with, and
   every participant applies it to the document the room shares. A checkpoint
   merged by lines would put into the log a body its `data` does not describe.
-- **A mutation with `room`** must be exactly one `update` with a body edit and
+- **A mutation with `room`** must be exactly one `update` with `body_edits` and
   `if_revision`. Submit rejects any other shape with `invalid_request`, and
   `data` over the limit with `too_large`.
 - **`room` never changes planning.** Replicas store and forward `data` and do

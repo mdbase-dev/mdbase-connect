@@ -45,7 +45,7 @@ use std::fmt;
 use mdbn_wire::client::{
     Change, FileChunk, FileView, HelloParams, HelloResult, Hold, Include, Issue, Materialization,
     OpenUploadParams, OpenUploadResult, Peer, Problem, QueryResult, QueryUpdate, Receipt, Recovery,
-    SubmitParams, SyncStatus, TransferProgress, UploadChunkParams,
+    RoomJoinResult, RoomMember, SubmitParams, SyncStatus, TransferProgress, UploadChunkParams,
 };
 use mdbn_wire::common::{Hash, Uuid, Value};
 use mdbn_wire::intent::MediaClass;
@@ -749,6 +749,50 @@ pub enum Push {
         /// Peers.
         peers: Vec<Peer>,
     },
+    /// A room frame from another member (`room-frame`, §15).
+    RoomFrame {
+        /// Record.
+        record: Uuid,
+        /// The sender's member ID.
+        from: Vec<u8>,
+        /// Whether the sender may write the record.
+        writer: bool,
+        /// The frame.
+        frame: Vec<u8>,
+    },
+    /// Who else is in a room, and what this session may do (`room-members`).
+    RoomMembers {
+        /// Record.
+        record: Uuid,
+        /// The other members reachable now.
+        members: Vec<RoomMember>,
+        /// Whether the room's stream is joined.
+        link: bool,
+        /// Whether this session may write the record.
+        writer: bool,
+    },
+    /// The log changed a record that has a room (`room-entry`).
+    RoomEntry {
+        /// Record.
+        record: Uuid,
+        /// The entry's position, or the record's with `reset`.
+        seq: u64,
+        /// The record's revision after it.
+        revision: Hash,
+        /// The body, when it changed.
+        body: Option<String>,
+        /// The entry's room checkpoint `data`.
+        data: Option<Vec<u8>>,
+        /// The confirmed record changed without the entries between.
+        reset: bool,
+    },
+    /// The session is no longer in a room (`room-end`).
+    RoomEnd {
+        /// Record.
+        record: Uuid,
+        /// `removed` or `forbidden`.
+        reason: &'static str,
+    },
     /// Download bytes (`file-chunk`).
     FileChunk(FileChunk),
     /// Transfer progress (`transfer-progress`).
@@ -791,6 +835,10 @@ impl Push {
             Push::Holds(_) => "holds",
             Push::Conflicts(_) => "conflicts",
             Push::Presence { .. } => "presence",
+            Push::RoomFrame { .. } => "room_frame",
+            Push::RoomMembers { .. } => "room_members",
+            Push::RoomEntry { .. } => "room_entry",
+            Push::RoomEnd { .. } => "room_end",
             Push::FileChunk(_) => "file_chunk",
             Push::TransferProgress(_) => "transfer_progress",
             Push::FileStreamFailed { .. } => "file_stream_failed",
@@ -817,7 +865,7 @@ pub trait ClientApi {
         auth: SessionAuth,
         params: HelloParams,
     ) -> ApiResult<(SessionId, HelloResult)>;
-    /// Close a session: drops its subscriptions, presence and streams.
+    /// Close a session: drops its subscriptions, presence, rooms and streams.
     fn close(&mut self, session: SessionId);
 
     /// Authorize a wire method before any frame dispatch or bookkeeping.
@@ -1130,6 +1178,15 @@ pub trait ClientApi {
     fn subscribe_presence(&mut self, session: SessionId, record: Uuid) -> ApiResult<()>;
     /// Stop those pushes.
     fn unsubscribe_presence(&mut self, session: SessionId, record: Uuid) -> ApiResult<()>;
+
+    // ---- rooms (§15) ----
+
+    /// Join a record's room; joining again returns its current state.
+    fn room_join(&mut self, session: SessionId, record: Uuid) -> ApiResult<RoomJoinResult>;
+    /// Send a frame (≤ 12 KiB) to the room's other members.
+    fn room_send(&mut self, session: SessionId, record: Uuid, frame: Vec<u8>) -> ApiResult<()>;
+    /// Leave a record's room.
+    fn room_leave(&mut self, session: SessionId, record: Uuid) -> ApiResult<()>;
 
     // ---- editor fence (§14; sessions that asked for "fence") ----
 

@@ -72,9 +72,10 @@ describe("SDK ↔ pinned native runtime methods", () => {
         "new_type_file", "open_upload", "pending_devices", "pending_grants", "plan_type_pack_v1",
         "presence_join", "presence_leave", "presence_update", "recovery_key_create",
         "recovery_key_import", "recovery_key_status", "reject_device", "report_witnesses",
-        "resolve_hold", "resolve_links", "set_materialization", "subscribe", "subscribe_conflicts",
-        "subscribe_holds", "subscribe_presence", "subscribe_status", "unsubscribe",
-        "unsubscribe_presence", "upload_chunk"],
+        "resolve_hold", "resolve_links", "room_join", "room_leave", "room_send",
+        "set_materialization", "subscribe", "subscribe_conflicts", "subscribe_holds",
+        "subscribe_presence", "subscribe_status", "unsubscribe", "unsubscribe_presence",
+        "upload_chunk"],
     } satisfies Partial<Record<ReturnType<typeof requestClass>, string[]>>;
     const expected = new Set([...manifest.methods, ...requested().keys()]);
     expect(Object.values(methods).flat().sort()).toEqual([...expected].sort());

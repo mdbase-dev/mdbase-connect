@@ -1050,6 +1050,13 @@ impl<S: Store> Replica<S> {
                 );
             }
             self.close_revoked_sessions();
+            // The replay is over: rooms follow the log again from where it is.
+            if let Err(e) = self.room_reconcile() {
+                self.incident(
+                    IncidentKind::Integrity,
+                    Some(Value::Text(format!("store: {e}"))),
+                );
+            }
             // Resurrected rows plan (in resurrection mode) from the next pump.
             return;
         }

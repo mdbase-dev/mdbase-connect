@@ -133,6 +133,7 @@ fn submit(a: &mut Node, writes: Vec<TypePackWrite>) -> mdbn_wire::client::Receip
             wait: None,
             validation: None,
             source: None,
+            room: None,
         },
     )
     .unwrap()

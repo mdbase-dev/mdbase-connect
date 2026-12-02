@@ -347,6 +347,7 @@ async fn main() {
             wait: Some(WaitFor::Confirmed),
             validation: None,
             source: None,
+            room: None,
         };
         assert!(rt.frame(session, req(id, "submit", p.to_cbor())));
         let r = tokio::time::timeout(Duration::from_secs(300), async {

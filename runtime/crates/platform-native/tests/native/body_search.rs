@@ -340,6 +340,7 @@ fn local_edits_and_deletes_keep_body_searches_exact() {
                     wait: None,
                     validation: None,
                     source: None,
+                    room: None,
                 },
             )
             .unwrap();

@@ -1109,6 +1109,7 @@ fn create(n: &mut Node, id: u8, path: &str, doc: &str) -> mdbn_wire::client::Rec
             wait: None,
             validation: None,
             source: None,
+            room: None,
         },
     )
     .unwrap()
@@ -1534,6 +1535,7 @@ fn host_writes_recheck_current_role_and_leave_no_viewer_pending() {
         wait: None,
         validation: None,
         source: None,
+        room: None,
     };
     let error = a.r.submit(a.s, request.clone()).unwrap_err();
     assert_eq!(error.problem().reason.as_deref(), Some("read_only"));
@@ -2923,6 +2925,7 @@ fn local_only_grants_come_from_the_host() {
                 wait: None,
                 validation: None,
                 source: None,
+                room: None,
             },
         )
     };
@@ -3883,6 +3886,7 @@ fn read_only_volume_refuses_writes_emits_incident_and_ingests_without_retrying()
                 wait: None,
                 validation: None,
                 source: None,
+                room: None,
             },
         )
         .unwrap_err();
@@ -3970,6 +3974,7 @@ fn read_only_volume_refuses_writes_emits_incident_and_ingests_without_retrying()
                 wait: None,
                 validation: None,
                 source: None,
+                room: None,
             },
         )
         .unwrap_err();
@@ -4064,6 +4069,7 @@ fn synced_read_only_volume_applies_remote_entries_and_refuses_local_writes() {
                 wait: None,
                 validation: None,
                 source: None,
+                room: None,
             },
         )
         .unwrap_err();
@@ -4491,6 +4497,7 @@ fn an_app_write_too_large_to_append_keeps_its_files() {
                 wait: None,
                 validation: None,
                 source: None,
+                room: None,
             },
         )
         .unwrap()
@@ -4748,6 +4755,7 @@ fn app_document_at(
             wait: None,
             validation: level,
             source: None,
+            room: None,
         },
     )
     .unwrap()
@@ -4973,6 +4981,7 @@ fn an_app_resource_write_over_a_refused_resource_edit_keeps_the_users_file() {
             wait: None,
             validation: None,
             source: None,
+            room: None,
         },
     )
     .unwrap();
@@ -5037,6 +5046,7 @@ fn local_web_session_and_file_backed_external_submit_invariants() {
                 wait: None,
                 validation: None,
                 source: Some(Source::External),
+                room: None,
             },
         )
         .unwrap_err();
@@ -5076,6 +5086,7 @@ fn local_web_session_and_file_backed_external_submit_invariants() {
                 wait: None,
                 validation: None,
                 source: Some(Source::External),
+                room: None,
             },
         )
         .unwrap();
@@ -5108,6 +5119,7 @@ fn local_web_session_and_file_backed_external_submit_invariants() {
                 wait: None,
                 validation: None,
                 source: Some(Source::External),
+                room: None,
             },
         )
         .unwrap();

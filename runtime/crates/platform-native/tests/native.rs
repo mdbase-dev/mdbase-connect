@@ -1524,6 +1524,7 @@ mod tentative {
                     wait: None,
                     validation: None,
                     source: None,
+                    room: None,
                 },
             )
             .unwrap()
@@ -1663,6 +1664,7 @@ mod tentative {
                     wait: None,
                     validation: None,
                     source: None,
+                    room: None,
                 },
             )
             .unwrap()

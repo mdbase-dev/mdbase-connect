@@ -280,6 +280,8 @@ impl<S: Store> Replica<S> {
         }
         self.close_sessions_with_problems(revoked_sessions);
         self.close_revoked_sessions();
+        // A control item may have changed what a session or a device may do.
+        self.room_notify_all();
         if self.head.seq >= self.head_known {
             self.head_known = self.head.seq;
             self.flush_query_index();
@@ -2088,6 +2090,7 @@ impl<S: Store> Replica<S> {
                 other => other,
             })?;
         let deferred_projection = query_context.is_some() && tx.query_index.is_none();
+        let room_changes = self.room_changes(&tx, &payload.mutation)?;
         if self.local_only() {
             let temporary_blob = if let Some(owner) = local_web_owner {
                 self.stage_local_web_publish(owner, &payload.mutation.id, &mut tx)?
@@ -2120,6 +2123,8 @@ impl<S: Store> Replica<S> {
             // failed. No follow-up indexing/hold writes or queued output now.
             return Ok(Outcome::Applied);
         }
+        // Queued like every push of this window: delivered after its barrier.
+        self.room_applied(p, room_changes);
         self.query_context = query_context;
         if let Some(rest) = refused {
             self.refused_applied(rest);

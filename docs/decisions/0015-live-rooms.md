@@ -1,11 +1,11 @@
 # ADR 0015: Live rooms
 
-- Status: proposed (second draft). Steps 1 to 3 of the build order exist: the
+- Status: proposed (second draft). Steps 1 to 4 of the build order exist: the
   SDK room module, tested against an in-memory log and stream, the contracts,
-  and the log service's envelope check. No replica serves rooms and the module
-  is not built into the package.
-- Date: 2026-12-01, revised 2026-12-02 after building the module and writing
-  the contracts
+  the log service's envelope check, and the replica serving rooms. No app joins
+  a room and the module is not built into the package.
+- Date: 2026-12-01, revised 2026-12-02 after building the module, writing the
+  contracts and building the replica's part
 
 The contracts are now the authority for everything they cover:
 `runtime/docs/contracts/room-profile.md` for what participants agree on (§2 to
@@ -25,8 +25,9 @@ applies on its own: **the log defines the room**. The reasons are under
 "Alternatives considered". The design was run as a randomised simulation
 before this was written, and the simulation now runs the SDK module itself
 (§11). Building the module changed the design in several places; those are
-marked **Found in the build**. Sections marked **Unproven** depend on behaviour
-nothing has shown yet.
+marked **Found in the build**, and what the replica's part changed is under
+**Found in the replica build** (§9). Sections marked **Unproven** depend on
+behaviour nothing has shown yet.
 
 ## Context
 
@@ -372,6 +373,37 @@ A checkpoint is refused at submit when the session's replica has another
 pending write to the record, because submit compares `if_revision` with the
 local view. The room saves again after that write's entry.
 
+**Found in the replica build.** The contract says each of these.
+
+- *A rename is an entry of the room.* The contracts first said an entry that
+  leaves the record's bytes alone is not pushed. But a rename moves the
+  record's confirmed position, and a session that joins after it is given that
+  position. A session that was already there would be at an earlier one with
+  the same text, the joiner's `sync` would name a position no document had
+  reached, nobody would answer, and the room would split in two. So
+  `room-entry` is pushed for every entry that writes the record, without `body`
+  when the body did not change, and a session's position is always the
+  record's confirmed position.
+- *A room is told nothing while a lost tail is replayed*, and is given the
+  record once, with `reset`, when the replay is over. The entries replayed are
+  not new to the room and their order against what it was told before means
+  nothing to it.
+- *Read access is checked at each delivery*, not only when policy changes: a
+  granted session can lose it without a policy entry, for example when the
+  device's key stops being trusted. Such a session gets `room-end` with
+  `forbidden` and no frame or entry after it.
+- *A checkpoint needs the session to be in the room*, and it is `body_edits`,
+  never a replacement body. A record whose create is not confirmed has no
+  room.
+- *The stream is paced by bytes as well as frames*, under the service's limits
+  for one sender, so that the service drops nothing a replica sends. Frames
+  waiting for a stream are dropped when the replica leaves it or is alone on
+  it.
+- *A checkpoint can be too large for an entry.* The edits and `data` share one
+  entry of at most 1 MiB sealed, and one that does not fit is rejected with
+  `too_large`. The room must not save it again unchanged; step 5 has to turn
+  that into text handed back (§10).
+
 **SDK.** The room module (`runtime/packages/sdk/src/room`) is a `Room` per open
 record. It is given the pushes above as three inputs (`entry`, `receive`,
 `roster`) and one more for a reset, and a port for the two calls it makes
@@ -424,6 +456,9 @@ own sync extension. Remote cursors are drawn from presence.
   typed after it is only in memory until the link returns. Today's autosave
   queues every save as a pending mutation that survives a reload. See open
   question 8.
+- **A checkpoint over the entry limit.** A checkpoint whose edits and `data`
+  do not fit one entry (1 MiB sealed) is rejected with `too_large` every time.
+  The room module does not handle that receipt yet (§9).
 - **Closing.** The module's `close` hands back what is not saved, and `flush`
   resolves when the log has it. The write without `if_revision` described in
   the first item is the record session's to make and is not built.
@@ -615,11 +650,11 @@ elsewhere:
 3. **Log service**: accept `sig` on ephemeral messages. **Done** in the code
    (the envelope shape rule in `mdbn-wire`, checked by the log conformance
    suite). It must be released to production before step 4 ships.
-4. **Replica**: `room-v1`. The stream plumbing in the presence module (link,
-   join, refusal, backoff, rekey, seal and open) is factored out for a second
-   purpose; signing and verifying room messages; `room-entry` from the apply
+4. **Replica**: `room-v1`. **Done** (§9). The stream plumbing of presence
+   (link, join, refusal, backoff, rekey, seal and open) is shared with rooms;
+   room messages are signed and verified; `room-entry` comes from the apply
    path, after the durability barrier; `reset`; `submit` key 11; relay between
-   local sessions.
+   local sessions. The hosted replica serves neither.
 5. **SDK**: room mode in `MdbaseRecordSession`, `MemoryReplica` serving the
    room methods, the Yjs entry point.
 6. **UI package**: the CodeMirror range binding in `@mdbase-dev/ui`.

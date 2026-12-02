@@ -43,6 +43,7 @@ fn create(i: u64) -> Vec<u8> {
         wait: None,
         validation: None,
         source: None,
+        room: None,
     };
     request(i + 1, "submit", p.to_cbor())
 }

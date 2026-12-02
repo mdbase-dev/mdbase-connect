@@ -734,7 +734,7 @@ accepted as a residual risk (`open-questions.md` Q17).
 
 ## 9. Ephemeral messages
 
-Ephemeral stream messages (presence, future room updates) use the envelope with kind
+Ephemeral stream messages (presence, room messages) use the envelope with kind
 `ephemeral`:
 - sealed under the current epoch key;
 - AAD binding the stream ID;

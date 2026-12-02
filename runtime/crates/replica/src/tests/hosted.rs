@@ -533,6 +533,7 @@ fn create(id: u8, path: &str, mutation: Option<Uuid>) -> SubmitParams {
         wait: None,
         validation: None,
         source: None,
+        room: None,
     }
 }
 
@@ -2835,6 +2836,7 @@ fn hosted_replicas_refuse_external_source_submit() {
                 wait: None,
                 validation: None,
                 source: Some(mdbn_wire::intent::Source::External),
+                room: None,
             },
         )
         .unwrap_err();
@@ -2868,4 +2870,27 @@ fn hosted_replica_does_not_serve_presence_yet() {
         let e = refused.unwrap_err();
         assert_eq!(e.problem().reason.as_deref(), Some("not_implemented"));
     }
+}
+
+/// Nor rooms (`replica-client-api.md` §15), for the same reason.
+#[test]
+fn hosted_replica_does_not_serve_rooms_yet() {
+    let svc = world();
+    let mut h = open(&svc, MemStore::new());
+    h.pump();
+    let mut ask = hello();
+    ask.features = Some(vec!["room-v1".into()]);
+    let (s, granted) = h.r.hello(grant_auth(G1), ask).unwrap();
+    assert!(granted.features.is_empty());
+    let record = B16([7; 16]);
+    let reasons = [
+        h.r.room_join(s, record).map(|_| ()),
+        h.r.room_send(s, record, vec![1]),
+        h.r.room_leave(s, record),
+    ]
+    .map(|refused| refused.unwrap_err().problem().reason.clone());
+    assert_eq!(
+        reasons,
+        [(); 3].map(|()| Some("not_implemented".to_string()))
+    );
 }

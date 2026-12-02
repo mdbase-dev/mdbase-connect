@@ -170,10 +170,18 @@ pub(crate) enum Inflight {
     History,
     /// A record version's entry or blob part (`history.rs`).
     HistoryVersion,
-    /// A presence stream join: (record, stream) (`presence.rs`).
-    PresenceJoin(Uuid, mdbn_wire::common::B16),
-    /// A presence message: (record, stream).
-    PresenceSend(Uuid, mdbn_wire::common::B16),
+    /// An ephemeral stream join: (purpose, record, stream) (`stream.rs`).
+    StreamJoin(
+        crate::crypto::keys::StreamPurpose,
+        Uuid,
+        mdbn_wire::common::B16,
+    ),
+    /// An ephemeral stream message: (purpose, record, stream).
+    StreamSend(
+        crate::crypto::keys::StreamPurpose,
+        Uuid,
+        mdbn_wire::common::B16,
+    ),
     Other,
 }
 
@@ -1768,6 +1776,7 @@ impl<S: Store> Replica<S> {
         self.unindexed_reverse_upload_step();
         self.maybe_build();
         self.presence_step();
+        self.room_step();
         self.flush_status();
     }
 
@@ -1840,6 +1849,7 @@ impl<S: Store> Replica<S> {
             self.attachment_read_deadline(),
             self.declared_setup_rpc_job.as_ref().map(|job| job.deadline),
             self.presence_next_wakeup(),
+            self.room_next_wakeup(),
         ]
         .into_iter()
         .flatten()
@@ -1901,10 +1911,7 @@ impl<S: Store> Replica<S> {
         // A failed call, or a head fetch answered with anything but `subscribed`.
         // A refused stream call says nothing about the log.
         let failed = (reply.is_err()
-            && !matches!(
-                kind,
-                Inflight::PresenceJoin(..) | Inflight::PresenceSend(..)
-            ))
+            && !matches!(kind, Inflight::StreamJoin(..) | Inflight::StreamSend(..)))
             || (kind == Inflight::Subscribe
                 && !matches!(reply, Ok(LogResponse::Subscribed { .. })));
         if kind == Inflight::Subscribe
@@ -1992,10 +1999,12 @@ impl<S: Store> Replica<S> {
             }
             Inflight::History => self.on_history_reply(id, reply),
             Inflight::HistoryVersion => self.on_history_version_reply(id, reply),
-            Inflight::PresenceJoin(record, stream) => {
-                self.on_presence_joined(record, stream, reply)
+            Inflight::StreamJoin(purpose, record, stream) => {
+                self.on_stream_joined(purpose, record, stream, reply)
             }
-            Inflight::PresenceSend(record, stream) => self.on_presence_sent(record, stream, reply),
+            Inflight::StreamSend(purpose, record, stream) => {
+                self.on_stream_sent(purpose, record, stream, reply)
+            }
             Inflight::Other => {}
         }
         if failed {

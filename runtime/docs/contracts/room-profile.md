@@ -1,8 +1,8 @@
 # Contract: room profile `markdown-body-yjs-v13`
 
 **Status:** implemented by the SDK room module (`packages/sdk/src/room`) and its
-tests. No replica serves rooms yet (`replica-client-api.md` §15), so nothing
-produces or consumes these bytes outside tests.
+tests. The replica serves rooms (`replica-client-api.md` §15), but no app joins
+one yet, so nothing produces or consumes these bytes outside tests.
 
 A room lets the app sessions that have one record open see each other's typing
 in its body (ADR 0015). This document is what those sessions must agree on. It

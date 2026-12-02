@@ -1847,10 +1847,12 @@ and accepts the room's checkpoints. It never reads a frame or a checkpoint's
 `data`. What those hold, and what a session does with them, is
 `room-profile.md`.
 
-A producer that implements this section admits the hello marker `room-v1`. **No
-producer admits it yet.** The hosted replica will not at first, for the reason
-it does not serve presence (§11): it has no connection for a stream membership
-to belong to.
+A producer that implements this section admits the hello marker `room-v1`. The
+replica does, in the daemon and in the browser. The hosted replica does not
+yet, for the reason it does not serve presence (§11): it has no connection for
+a stream membership to belong to. Its room methods fail with `unavailable`,
+reason `not_implemented`. A local web session is not offered the marker
+and its `room_join` is `forbidden`, reason `local_web_scope`.
 
 Rooms use the ephemeral per-record streams of the log service
 (`log-service-api.md` §8, purpose 2).
@@ -1866,7 +1868,7 @@ Rooms use the ephemeral per-record streams of the log service
 | `room-frame {0: uuid record, 1: bstr from, 2: bool writer, 3: bstr frame}` | a frame from another member, and whether its sender may write the record |
 | `room-members {0: uuid record, 1: [* room-member], 2: bool link, 3: bool writer}` | who else is reachable, whether the stream is, and whether this session may write the record; on every change |
 | `room-entry {0: uuid record, 1: seq, 2: hash, ? 3: tstr body, ? 4: bstr data, ? 5: bool reset}` | the log changed the record |
-| `room-end {0: uuid record, 1: tstr reason}` | the session is no longer joined: `removed` (the record is gone or can no longer hold a room) or `forbidden` |
+| `room-end {0: uuid record, 1: tstr reason}` | the session is no longer joined: `removed` (the record was deleted, is no longer an indexed record, or its body passed 1 MiB) or `forbidden` (the session may no longer read) |
 
 ```cddl
 ; ---- rooms (replica-client-api.md §15) ----
@@ -1893,21 +1895,35 @@ room-msg = {
 }
 ```
 
-`room_join`, `room_send` and `room_leave` require `collection.read`: a viewer
-takes part and is shown the room. A record whose body is over 1 MiB, or that is
-not an indexed record, is refused with `too_large`. One replica serves at most
-16 records with rooms at a time and at most 16 joined sessions per record; past
-either, `room_join` fails with `rate_limited`.
+`room_join` and `room_send` require `collection.read`: a viewer takes part and
+is shown the room. A record whose body is over 1 MiB, or that is not an indexed
+record, is refused with `too_large`. One replica serves at most 16 records with
+rooms at a time and at most 16 joined sessions per record; past either,
+`room_join` fails with `rate_limited`, reason `room_records` or
+`room_sessions`. `room_send` before `room_join` is `invalid_request`.
+
+A session that can no longer read is put out of the room: it is pushed
+`room-end` with `forbidden` and nothing after it. The replica checks this
+before each thing it delivers to the room, as it does for each update of a live
+query (§4).
 
 **The confirmed record, entry by entry.** A room is built from confirmed state
 only, never from the local view (§3).
 
-- `room-head` is the record as confirmed at the replica's applied position.
+- `room-head` is the record as confirmed at the replica's applied position. A
+  record with no confirmed version, such as one whose create is still pending,
+  has no room: `room_join` is `not_found`.
 - From then on the replica pushes one `room-entry` for every confirmed entry
-  that changes the record's bytes, in log order, none merged with another and
-  none left out. It carries the entry's position and the revision the entry
-  left. `body` is present when the entry changed the body, and `data` when the
-  entry's mutation carries `room` with `data`.
+  that writes the record, in log order, none merged with another and none left
+  out. It carries the entry's position and the revision the entry left, which
+  are the record's `confirmed_seq` and revision after it (§3). `body` is
+  present when the entry changed the body. `data` is present when the entry's
+  mutation is one `update` of this record and carries `room` with `data`.
+- An entry that writes the record without changing its bytes is pushed too,
+  without `body`. A rename alone is one. A session's position is therefore
+  always the record's `confirmed_seq`, which is also what a session that joins
+  later is given in `room-head`. An entry that does not write the record is
+  not pushed.
 - A push is sent only once the entry is durably applied, like every other push.
 - `reset`: the replica's confirmed record changed without the entries between.
   It installed a snapshot or a base (`snapshot.md`), or the log lost its tail
@@ -1915,8 +1931,9 @@ only, never from the local view (§3).
   revision and body, the position may be lower than the last one pushed, and
   later entries continue from it. A replica that comes out of such a change
   with the record at the position and revision it last pushed sends nothing.
-- Entries that do not change the record's bytes are not pushed. A rename alone
-  is not.
+- While a replica replays a log that lost its tail it pushes nothing for the
+  room, and pushes one `reset` when the replay is over if the record moved.
+  `room_join` in that time is `unavailable`, reason `resyncing`.
 
 **Members.** A member is another session on this replica that has joined the
 record, or another device on the record's room stream. One device is one
@@ -1946,9 +1963,15 @@ signed by the device (`sealed-envelope.md` §9).
   when both `room-msg.writer` is true and the signing device may write under
   the receiver's confirmed policy.
 - Delivery is at most once and in order per sender. A replica sends at most 25
-  frames per second on one stream and queues up to 64 for it. A frame that does
-  not fit fails `room_send` with `rate_limited` and is not sent. The profile
-  repairs a lost frame like any other loss.
+  frames and 256 KiB per second on one stream, which is within what the log
+  service allows one sender (`log-service-api.md` §8.2), and queues up to 64
+  frames for it. A
+  frame that does not fit fails `room_send` with `rate_limited`, reason
+  `room_frames`, and reaches nobody, the replica's other sessions included.
+- The queue is dropped when the replica leaves the stream (the link went, or a
+  rekey moved the room) and when no other member is left on it. A frame the
+  service refuses is dropped too. The profile repairs a lost frame like any
+  other loss.
 - A replica that is the only member of the stream sends nothing on it.
 
 **The stream.** Joining, refusal, backoff, the link coming and going, and
@@ -1959,12 +1982,18 @@ then back; sessions keep their documents across it.
 
 **Checkpoints.** A session saves the room's text with `submit` key 11 (§5):
 
-- the request is exactly one `update` op for the record, with a body edit and
-  `if_revision`, without `allow_partial` and with `source` `api`; anything else
-  is `invalid_request`, reason `room_checkpoint`;
+- the request is exactly one `update` op for a record whose room the session
+  has joined, with `body_edits` and `if_revision`, without `allow_partial` and
+  with `source` `api`; anything else is `invalid_request`, reason
+  `room_checkpoint`;
 - capture sets the mutation's `room` to the record's room stream ID, the
   SHA-256 of the bytes, and the bytes as `data` (`intent.md` §7);
-- `data` over 1 MiB is `too_large`.
+- `data` over 1 MiB is `too_large`;
+- it is a write like any other: a session that may not edit is `forbidden`.
+
+`data` and the edits travel in one entry, and an entry is at most 1 MiB sealed
+(`log-service-api.md` §4). A checkpoint that does not fit gets a `rejected`
+receipt with `too_large`; saving it again unchanged cannot succeed.
 
 The receipt tells the room what happened. `rejected` with `conflict`, reason
 `revision`, means the record had changed first: the room applies the newer

@@ -73,6 +73,15 @@ impl<S: Store> Replica<S> {
         Ok(())
     }
 
+    /// As for presence: a room needs the stream the hosted replica lacks
+    /// (`replica-client-api.md` §15).
+    fn room_served(&self) -> ApiResult<()> {
+        if self.is_hosted() {
+            return not_yet("rooms");
+        }
+        Ok(())
+    }
+
     /// Terminal apply faults require disposal of this instance and its sealer.
     /// Recover/reload durable storage, supply a fresh sealer, then `Replica::open`;
     /// reusing a failed logical cache or toggling a flag is NOT recovery.
@@ -598,6 +607,7 @@ impl<S: Store> Replica<S> {
             self.submitted_by.retain(|_, s| *s != id);
             self.drop_session_live(id);
             self.presence_drop_session(id);
+            self.room_drop_session(id);
         }
     }
 
@@ -1008,6 +1018,7 @@ impl<S: Store> ClientApi for Replica<S> {
                         } else {
                             GRANTABLE_FEATURES.contains(&f.as_str())
                                 || (f == super::presence::FEATURE && !self.is_hosted())
+                                || (f == super::room::FEATURE && !self.is_hosted())
                                 || (mtime_order_supported
                                     && f == CONTRACT_QUERY_ORDER_MTIME_FEATURE)
                                 || (external_source_supported
@@ -1034,6 +1045,7 @@ impl<S: Store> ClientApi for Replica<S> {
         self.submitted_by.retain(|_, s| *s != session);
         self.drop_session_live(session);
         self.presence_drop_session(session);
+        self.room_drop_session(session);
         self.cancel_stale_approvals();
     }
 
@@ -1542,6 +1554,25 @@ impl<S: Store> ClientApi for Replica<S> {
     fn unsubscribe_presence(&mut self, session: SessionId, record: Uuid) -> ApiResult<()> {
         self.presence_served()?;
         self.presence_unsubscribe_now(session, record)
+    }
+
+    fn room_join(
+        &mut self,
+        session: SessionId,
+        record: Uuid,
+    ) -> ApiResult<mdbn_wire::client::RoomJoinResult> {
+        self.room_served()?;
+        self.room_join_now(session, record)
+    }
+
+    fn room_send(&mut self, session: SessionId, record: Uuid, frame: Vec<u8>) -> ApiResult<()> {
+        self.room_served()?;
+        self.room_send_now(session, record, frame)
+    }
+
+    fn room_leave(&mut self, session: SessionId, record: Uuid) -> ApiResult<()> {
+        self.room_served()?;
+        self.room_leave_now(session, record)
     }
 
     fn fence_report(&mut self, _session: SessionId, _editors: Vec<FenceEditor>) -> ApiResult<()> {

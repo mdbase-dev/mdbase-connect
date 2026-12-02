@@ -226,6 +226,7 @@ impl<S: Store> Replica<S> {
         if matches!(s.auth, crate::api::SessionAuth::Host) {
             self.require(session, crate::policy::capability::EDIT)?;
         }
+        let room = self.room_checkpoint(session, &p)?;
         // Capabilities per operation, against the grant in the confirmed policy
         // (`policy.md` §7.2). The writer re-checks at head and replicas at replay (V6).
         if !matches!(s.auth, crate::api::SessionAuth::Host) {
@@ -349,6 +350,7 @@ impl<S: Store> Replica<S> {
                 &include,
                 level,
                 None,
+                room.clone(),
             ) {
                 Ok(receipt) => out.push(receipt),
                 Err(error)
@@ -411,6 +413,7 @@ impl<S: Store> Replica<S> {
         include: &Include,
         level: Level,
         local_blob: Option<(Hash, Vec<u8>)>,
+        room: Option<mdbn_wire::intent::RoomCheckpoint>,
     ) -> ApiResult<Receipt> {
         let local_owner = self.session(session)?.auth.local_web_owner();
         if let Some(id) = id {
@@ -455,7 +458,7 @@ impl<S: Store> Replica<S> {
             } else {
                 level
             }),
-            room: None,
+            room,
         };
         let planned = {
             let cm = convert::mutation(&m, &convert::inline_only)

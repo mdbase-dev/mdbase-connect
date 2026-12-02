@@ -20,13 +20,15 @@
         {"_type": "BodyEdit", "start": 6, "end": 6, "insert": "typed in a room\n"}
       ],
       "body_base": "h'38732073f309589131fec63f417896537e63d27fc29fcf7c60d5f47379f0887a'",
-      "body_base_text": "Notes\n"
+      "body_base_text": "Notes\n",
+      "if_revision": "h'd1e0bf3037ac348384b2cfbf6dbbb5fb384f13e53c5b57e33cfa212b2cc504aa'"
     }
   ],
   "validated_at": "Error",
   "room": {
     "_type": "RoomCheckpoint",
     "stream": "h'5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a'",
-    "state": "h'7777777777777777777777777777777777777777777777777777777777777777'"
+    "state": "h'8970a1726d12a17f3e279c6e24ab065155cdf4feaaec8d4db950bc24bb109ffa'",
+    "data": "h'a3000101182902420000'"
   }
 }
