@@ -5,7 +5,7 @@ import type { CollectionTypeDescriptor, JsonObject } from "./connect-types";
 import type { CollectionGateway, NoteDocument, TitleSource } from "./model";
 import { noteDocument } from "./next-editor-records";
 import { newNoteEditorKey } from "./new-note";
-import { editableNote, persistedBody, sameFieldValue, titlePatch, untitledPath } from "./note";
+import { editableNote, persistedBody, sameFieldValue, titlePatch } from "./note";
 
 export type SaveState = "saved" | "waiting" | "saving" | "conflict" | "recovery" | "error";
 export type NoteActivity = "saving" | "properties" | "renaming" | "moving" | "deleting" | "validating";
@@ -30,8 +30,6 @@ export class NoteSession {
   readonly propertyEdits = new PropertyEdits();
   readonly editorSessionKey: string;
   draft: Draft;
-  /** The title update and the original placeholder path its receipt may rename. */
-  filenameFromTitle?: { from: string; title: string; mutation?: string; confirmed?: boolean; committed?: boolean };
   activity?: NoteActivity;
   activityDetail?: string;
   mutationController?: AbortController;
@@ -135,36 +133,6 @@ export class NoteSession {
     return editableNote({ ...this.document, body: this.snapshot.body, frontmatter: this.snapshot.frontmatter }, this.types());
   }
 
-  rememberFilenameTitle() {
-    this.filenameFromTitle = this.dirty && this.draft.title && untitledPath(this.path)
-      ? { from: this.path, title: this.draft.title } : undefined;
-  }
-
-  observeTitleWrite(previous: RecordSessionSnapshot) {
-    const intent = this.filenameFromTitle;
-    if (!intent) return;
-    const { recovery, lastReceipt, state } = this.snapshot;
-    if (this.path !== intent.from || this.draft.title !== intent.title || this.needsReview ||
-        state === "error" || state === "conflict" || state === "deleted") {
-      this.filenameFromTitle = undefined;
-      return;
-    }
-    // A title typed while another save is running belongs to the next capture.
-    if (!intent.mutation && state === "saving" && recovery && recovery.mutationId !== previous.recovery?.mutationId) {
-      // This is the base the SDK captured for submission. A body-only change
-      // after the title edit was undone cannot supply the filename's receipt.
-      if (editableNote(this.document, this.types()).title === intent.title.trim()) {
-        this.filenameFromTitle = undefined;
-        return;
-      }
-      intent.mutation = recovery.mutationId;
-    }
-    if (lastReceipt && lastReceipt.mutation === intent.mutation) {
-      if (lastReceipt.state === "rejected" || lastReceipt.status === "conflicted") this.filenameFromTitle = undefined;
-      else if (lastReceipt.state === "confirmed") intent.confirmed = true;
-    }
-  }
-
   edit(draft: Draft): void {
     const titleChanged = draft.title !== this.draft.title;
     const body = persistedBody(draft.title, draft.body, draft.source);
@@ -180,7 +148,6 @@ export class NoteSession {
       this.reproject();
       throw error;
     }
-    if (titleChanged) this.rememberFilenameTitle();
   }
 
   /**
@@ -262,7 +229,7 @@ export class NoteSessionStore {
 
   releaseIfUnused(session: NoteSession, shown: readonly string[]) {
     if (shown.includes(session.path) || session.needsReview || session.windowWriting || session.activity || session.deleted ||
-        session.mutationController || session.saveDue || session.filenameFromTitle?.committed) return false;
+        session.mutationController || session.saveDue) return false;
     this.delete(session);
     return true;
   }

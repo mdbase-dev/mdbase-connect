@@ -13,5 +13,5 @@
 - Note commands check record identity when a path is reused. Switching large notes releases the previous note before opening the next.
 - If another writer takes the proposed filename, New note tries the next available name. A lost create reply stops the attempt. Choosing Retry keeps the original filename.
 - After you leave a recovered note, its unanswered review continues to protect it from moves and deletion.
-- An Untitled note takes its filename from the first title once that title’s save is confirmed. A refused title leaves the filename alone.
+- An Untitled note takes its filename from the first title when saving that title succeeds. A refused or unconfirmed save leaves the filename alone.
 - If you lose edit access while typing a property, the panel keeps the text available to copy and explains the access change.

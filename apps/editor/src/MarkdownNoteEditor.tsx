@@ -60,7 +60,7 @@ interface MarkdownNoteEditorProps {
   titlePlaceholder?: string;
   focusTitle?: string;
   titleProperties?: ReactNode;
-  onTitleCommit?: () => void;
+  onTitleCommit?: (changed: boolean) => void;
   /** The note's open comment threads, shown on the passages they are about. */
   commentAnchors?: readonly CommentAnchor[];
   activeComment?: string | null;
@@ -155,8 +155,17 @@ export function MarkdownNoteEditor({ editorKey, titleId = "note-title", draft, p
   commentAnchors, activeComment, commentReveal, onCommentAnchor, commentCard, passage, onPassageHandled }: MarkdownNoteEditorProps) {
   useLingui();
   const titleCaret = useRef<TitleCaret | undefined>(undefined);
+  // A title can autosave before blur. Only committing a net edit may name the file.
+  const titleEdit = useRef<{ key: string; before: string }>(undefined);
   const header = <NoteHeader title={draft.title} titleId={titleId} readOnly={readOnly} provenance={provenance} titlePlaceholder={titlePlaceholder} focusTitle={focusTitle} caret={titleCaret} editorKey={editorKey}
-    properties={titleProperties} onTitleChange={onTitleChange} onTitleCommit={onTitleCommit} onTitleVisibilityChange={onTitleVisibilityChange} />;
+    properties={titleProperties} onTitleChange={value => {
+      if (titleEdit.current?.key !== editorKey) titleEdit.current = { key: editorKey, before: draft.title };
+      onTitleChange(value);
+    }} onTitleCommit={() => {
+      const edit = titleEdit.current;
+      titleEdit.current = undefined;
+      onTitleCommit?.(edit?.key === editorKey && edit.before.trim() !== draft.title.trim());
+    }} onTitleVisibilityChange={onTitleVisibilityChange} />;
   return <article className="writing-surface" style={{ "--editor-font-size": `${preferences.fontSize}px` } as CSSProperties}>
     <Suspense fallback={<div className="note-loading"><div className="note-header">{header}</div><div className="body-editor code-editor-loading" role="status" aria-label={t`Loading note editor`} aria-busy="true"><span className="sr-only"><Trans>Preparing editor…</Trans></span><SkeletonLines count={5} /></div></div>}>
       <noteWriter.Component key={editorKey} value={draft.body} onChange={onBodyChange} label={t`Note body`} language="markdown" readOnly={readOnly}

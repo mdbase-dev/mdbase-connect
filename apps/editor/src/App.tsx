@@ -597,8 +597,6 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
       session.replaced += 1;
       if (active) setDraft(session.draft);
     }
-    session.observeTitleWrite(previous);
-    if (session.filenameFromTitle?.committed && session.filenameFromTitle.confirmed) nameUntitledNote(session);
     if (!session.needsReview && snapshot.state === "conflict" && snapshot.remote && previous.state !== "conflict") {
       session.error = t`“${session.draft.title || path}” changed elsewhere. Your edits are still here.`;
       if (active) setNotice(session.error);
@@ -1663,7 +1661,6 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
           session.setBody(body);
           if (Object.keys(fields).length) session.patchFrontmatter(fields);
           session.reproject();
-          if (latest.title !== submitted.title) session.rememberFilenameTitle();
         } else {
           // Only a fresh SDK lease can import a draft. Keep the editor's copy
           // until the checkpoint contains precisely the writing we handed over.
@@ -1690,7 +1687,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
       activateSession(session);
       recordNoteNavigation(session.document.path);
       // A title given while the create was on its way names the file once the title is left.
-      if (globalThis.document.activeElement?.id !== paneIds(latestWorkspace.current.focused).title) nameUntitledNote();
+      if (latest && latest.title !== submitted.title && globalThis.document.activeElement?.id !== paneIds(latestWorkspace.current.focused).title) void nameUntitledNote(session);
     };
     try {
       await mutationScope.current.register(token, finish());
@@ -1706,14 +1703,19 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   }
 
   /** A note still on its placeholder file name takes its name from the first title it is given. */
-  function nameUntitledNote(session = noteSessions.current.active) {
-    const intent = session?.filenameFromTitle;
-    if (!session || !intent || session.deleted || mutationScope.current.isFrozen || !canRenameNotes) return;
-    intent.committed = true;
-    if (!intent.confirmed) return;
-    session.filenameFromTitle = undefined;
-    const path = titledPath(intent.from, intent.title, getTakenPaths());
-    if (path) void requestRename(path, session);
+  async function nameUntitledNote(session: NoteSession) {
+    if (session.deleted || session.needsReview || mutationScope.current.isFrozen || !canRenameNotes) return;
+    const from = session.path, title = session.draft.title;
+    const path = titledPath(from, title, getTakenPaths());
+    if (!path) return;
+    const token = mutationScope.current.token();
+    try {
+      const saved = await runNoteOperation(session, "saving", () => session.save());
+      if (saved.ok && !saved.saved && mutationScope.current.isCurrent(token) && session.path === from && session.draft.title === title)
+        await requestRename(path, session);
+    } catch (error) {
+      if (mutationScope.current.isCurrent(token)) setNotice(gatewayError(error));
+    }
   }
 
   function copyFacet(value: string, label: string) {
@@ -2656,7 +2658,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
                 onChange={(properties) => editNewNote(isNew.id, { properties })}
                 onValidityChange={(propertiesValid) => editNewNote(isNew.id, { propertiesValid })} />
             </section> : undefined}
-            onTitleCommit={isNew ? () => void writeNewNote(isNew.id) : focused ? nameUntitledNote : undefined}
+            onTitleCommit={isNew ? () => void writeNewNote(isNew.id) : focused && session ? changed => { if (changed) void nameUntitledNote(session); } : undefined}
             remoteApplyToken={session?.replaced} autoFocus={focused && editorAutoFocus}
             currentPath={shown.path} linkTargets={around.linkTargets} recentPaths={recentPaths} getLinkSuggestions={getLinkOptions} linkTypes={linkTypeNames} onCreateLinked={linking.onCreate}
             embeddedFiles={around.embeddedFiles} embeddedNotes={around.embeddedNotes} files={fileInventory.files} notes={allNotes}
