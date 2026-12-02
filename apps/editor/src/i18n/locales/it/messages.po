@@ -6912,6 +6912,7 @@ msgstr "Non è disponibile l'autorizzazione per caricare {name}."
 
 #: src/App.tsx
 #: src/native-gateway.ts
+#: src/use-note-actions.ts
 msgid "You have view access, so changes can't be saved."
 msgstr "Hai accesso in sola lettura, quindi le modifiche non possono essere salvate."
 

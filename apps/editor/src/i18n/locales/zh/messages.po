@@ -6912,6 +6912,7 @@ msgstr "你没有上传 {name} 的权限。"
 
 #: src/App.tsx
 #: src/native-gateway.ts
+#: src/use-note-actions.ts
 msgid "You have view access, so changes can't be saved."
 msgstr "您只有查看权限，无法保存更改。"
 

@@ -6912,6 +6912,7 @@ msgstr "No tienes permiso para subir {name}."
 
 #: src/App.tsx
 #: src/native-gateway.ts
+#: src/use-note-actions.ts
 msgid "You have view access, so changes can't be saved."
 msgstr "Tienes acceso de solo lectura, por lo que no se pueden guardar los cambios."
 

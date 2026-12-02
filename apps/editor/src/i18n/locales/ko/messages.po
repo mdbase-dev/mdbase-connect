@@ -6912,6 +6912,7 @@ msgstr "{name}을(를) 업로드할 권한이 없습니다."
 
 #: src/App.tsx
 #: src/native-gateway.ts
+#: src/use-note-actions.ts
 msgid "You have view access, so changes can't be saved."
 msgstr "보기 권한만 있어 변경 사항을 저장할 수 없습니다."
 

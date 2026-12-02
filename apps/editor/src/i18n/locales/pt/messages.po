@@ -6912,6 +6912,7 @@ msgstr "Você não tem permissão para enviar {name}."
 
 #: src/App.tsx
 #: src/native-gateway.ts
+#: src/use-note-actions.ts
 msgid "You have view access, so changes can't be saved."
 msgstr "Você tem acesso somente para leitura, por isso as alterações não podem ser salvas."
 

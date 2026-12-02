@@ -6912,6 +6912,7 @@ msgstr "You don’t have permission to upload {name}."
 
 #: src/App.tsx
 #: src/native-gateway.ts
+#: src/use-note-actions.ts
 msgid "You have view access, so changes can't be saved."
 msgstr "You have view access, so changes can't be saved."
 

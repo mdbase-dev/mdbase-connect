@@ -6912,6 +6912,7 @@ msgstr "{name}をアップロードする権限がありません。"
 
 #: src/App.tsx
 #: src/native-gateway.ts
+#: src/use-note-actions.ts
 msgid "You have view access, so changes can't be saved."
 msgstr "閲覧権限のみのため、変更を保存できません。"
 

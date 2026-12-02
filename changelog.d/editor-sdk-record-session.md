@@ -13,3 +13,4 @@
 - Note commands check record identity when a path is reused. Switching large notes releases the previous note before opening the next.
 - If another writer takes the proposed filename, New note tries the next available name. A lost create reply stops the attempt. Choosing Retry keeps the original filename.
 - After you leave a recovered note, its unanswered review continues to protect it from moves and deletion.
+- If you lose edit access while typing a property, the panel keeps the text available to copy and explains the access change.

@@ -385,7 +385,8 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
   }
 
   function saveProperties(session: NoteSession, patch: FieldPatch, against: JsonObject) {
-    if (noteSessions.current.byId(session.snapshot.record.id) !== session || mutationScope.current.isFrozen || !canEditNotes) throw new StaleCollectionOperationError();
+    if (noteSessions.current.byId(session.snapshot.record.id) !== session || mutationScope.current.isFrozen) throw new StaleCollectionOperationError();
+    if (!canEditNotes) throw new Error(t`You have view access, so changes can't be saved.`);
     const conflict = session.handoffFields(patch, against);
     if (conflict) return conflict;
     void session.save();

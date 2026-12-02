@@ -6912,6 +6912,7 @@ msgstr "Sie haben keine Berechtigung, {name} hochzuladen."
 
 #: src/App.tsx
 #: src/native-gateway.ts
+#: src/use-note-actions.ts
 msgid "You have view access, so changes can't be saved."
 msgstr "Sie haben nur Lesezugriff. Änderungen können nicht gespeichert werden."
 

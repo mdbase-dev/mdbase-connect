@@ -1695,3 +1695,18 @@ it.each(["Move to", "Delete", "folder move", "drag", "Undo"])("an unanswered rev
   await screen.findByText(/Recover .*edits (in this note )?before (changing it|moving this note)/);
   expect(f.replica.allRecords.find(r => r.id === note.id)).toMatchObject({ path: "dest/other.md", body: "Other" });
 });
+
+it("explains a rejected field handoff when edit access becomes view access", async () => {
+  const f = await opened();
+  fireEvent.click(screen.getByRole("button", { name: "Note properties" }));
+  const field = await screen.findByRole("textbox", { name: "topic" });
+  field.focus();
+  change(field, "Held when access changed");
+  const snapshot = f.mdbase.getSnapshot();
+  act(() => f.controls.publishSnapshot({ ...snapshot, collections: snapshot.collections.map(entry => ({ ...entry, role: "viewer" })) }));
+  const raw = await screen.findByRole("textbox", { name: "Raw frontmatter JSON" });
+  expect(raw).toHaveAttribute("readonly");
+  expect(JSON.parse((raw as HTMLTextAreaElement).value).topic).toBe("Held when access changed");
+  expect(within(screen.getByRole("complementary", { name: "Note properties" })).getByRole("alert")).toHaveTextContent("You have view access, so changes can't be saved.");
+  expect(f.replica.allRecords[0].frontmatter.get("topic")).toBe("Old");
+});
