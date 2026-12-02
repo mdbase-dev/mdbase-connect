@@ -1768,10 +1768,10 @@ largeCollectionTest("keeps dense collection counts and footer controls inside th
   const [statusBox, railBox] = await Promise.all([statusLabel.boundingBox(), rail.boundingBox()]);
   if (!statusBox || !railBox) throw new Error("Collection footer status is not visible.");
   await expect(statusLabel).toHaveText("Saved only in this browser");
+  expect(statusBox.x + statusBox.width).toBeLessThanOrEqual(railBox.x + railBox.width);
+  expect(await statusLabel.evaluate(label => label.scrollWidth <= label.clientWidth)).toBe(true);
   await page.keyboard.press("?");
   await expect(page.getByRole("dialog", { name: "Shortcuts" })).toBeVisible();
-  largeCollectionTest.fail(true, "Refs #2346: signed-out status overflows the minimum rail");
-  expect(statusBox.x + statusBox.width).toBeLessThanOrEqual(railBox.x + railBox.width);
 });
 
 test("uses the native caret in Vim insert mode", async ({ page }) => {

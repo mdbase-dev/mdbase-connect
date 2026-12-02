@@ -2,7 +2,7 @@
 // stream between the open sessions, and checkpoints that land when the test
 // says so. Run it under fake timers.
 import { vi } from "vitest";
-import { Room, type RoomCheckpoint, type RoomMember, type RoomUnsaved } from "../src/room/index.js";
+import { Room, type RoomCheckpoint, type RoomMember, type RoomUnsaved } from "../src/room/room.js";
 
 export interface LogEntry {
   revision: string;

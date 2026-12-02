@@ -1684,7 +1684,10 @@ impl<S: Store> Replica<S> {
                 retry_after_ms,
                 ..
             }) => {
-                let delay = retry_after_ms.unwrap_or(self.tuning.retry_ms);
+                const MAX_READ_RETRY_HINT_MS: u64 = 5 * 60_000;
+                let delay = retry_after_ms.map_or(self.tuning.retry_ms, |hint| {
+                    hint.min(MAX_READ_RETRY_HINT_MS)
+                });
                 self.read_retry_at = Some(self.now().saturating_add_unsigned(delay));
             }
             Err(LogError::Offline) => self.connection = Connection::Offline,

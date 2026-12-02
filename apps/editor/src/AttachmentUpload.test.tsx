@@ -190,7 +190,18 @@ describe("shared attachment pipeline", () => {
     expect(upload.mock.calls.map(([path]) => path)).toEqual(["Attachments/page.html", "Resources/page.html"]);
     expect(result.current.insertion).toBeUndefined();
     expect(inventory.getSnapshot().files.map((file) => file.path)).toEqual(["Attachments/page.html", "Resources/page.html"]);
-    expect(setNotice).toHaveBeenLastCalledWith("Uploaded “page.html”.", "success");
+    expect(setNotice).toHaveBeenLastCalledWith("Uploaded “Resources/page.html”.", "success");
+  });
+
+  it("names the committed path after a duplicate upload in the selected folder", async () => {
+    const { result, inventory, setNotice } = await harness();
+    const file = new File(["scan"], "scan.pdf", { type: "application/pdf" });
+    await act(async () => {
+      await result.current.uploadFiles([file], "Resources");
+      await result.current.uploadFiles([file], "Resources");
+    });
+    expect(inventory.getSnapshot().files.map(item => item.path)).toEqual(["Resources/scan (2).pdf", "Resources/scan.pdf"]);
+    expect(setNotice).toHaveBeenLastCalledWith("Uploaded “Resources/scan (2).pdf”.", "success");
   });
 
   it("reports an interrupted collection upload and drains without starting the remaining files", async () => {

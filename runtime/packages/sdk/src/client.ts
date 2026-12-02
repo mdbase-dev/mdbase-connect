@@ -33,6 +33,7 @@ import { contractQueryResult, type ContractQueryOptions, type ContractQueryResul
 import { LiveListener, LiveQueryState, LiveResult } from "./live.js";
 import { RecordSet, type RecordSetOptions } from "./record-set.js";
 import { PRESENCE_FEATURE, PresenceApi } from "./presence.js";
+import { ROOM_FEATURE } from "./records/room.js";
 import { rememberWitness, witnessesFor } from "./witness.js";
 import { API_VERSIONS, isReplicaResponseProblem, problemCodec, schemaToError, Session, withMutation, WriteRefusal } from "./session.js";
 import type { Connector } from "./transport/port.js";
@@ -292,6 +293,9 @@ export interface UpdateInput {
   body?: string;
   bodyEdits?: BodyEdit[];
   bodyBase?: string;
+  /** The body `bodyBase` names, for a merge against a body the record has
+   * since moved on from. Without it the replica needs to have kept that body. */
+  bodyBaseText?: string;
   /** Opt-in whole-document CAS. */
   ifRevision?: string;
   /**
@@ -358,6 +362,9 @@ export interface WriteOptions {
    * advertise `submit-external-source-v1` (`upgrade_required`).
    */
   source?: MutationSource;
+  /** Makes the one `update` op a room checkpoint carrying these bytes
+   * (`replica-client-api.md` §15). The room module sends it. */
+  room?: Uint8Array;
   signal?: AbortSignal;
 }
 
@@ -761,7 +768,7 @@ export class MdbaseClient {
       versions: API_VERSIONS,
       clientName: opts.app.name,
       clientVersion: opts.app.version,
-      features: [...new Set([...(opts.features ?? []), PRESENCE_FEATURE, "declared-collection-setup-v1", "file-stream-failure-v1", VALIDATE_PAGE, BASES_DISCOVERY_UNREADABLE, BASES_ROW_PROPERTIES, CONTRACT_QUERY_ORDER, CONTRACT_QUERY_ORDER_MTIME, SUBMIT_EXTERNAL_SOURCE])],
+      features: [...new Set([...(opts.features ?? []), PRESENCE_FEATURE, ROOM_FEATURE, "declared-collection-setup-v1", "file-stream-failure-v1", VALIDATE_PAGE, BASES_DISCOVERY_UNREADABLE, BASES_ROW_PROPERTIES, CONTRACT_QUERY_ORDER, CONTRACT_QUERY_ORDER_MTIME, SUBMIT_EXTERNAL_SOURCE])],
       ...(tz ? { timezone: tz } : {}),
     };
   }
@@ -2003,6 +2010,8 @@ export class MdbaseClient {
       throw new WriteRefusal(mdbaseError("upgrade_required", "This collection's replica does not support external-source submits.", "external_source_unsupported"));
     }
     if (o.intent !== undefined && o.mutationId === undefined) o = { ...o, mutationId: (await intentIds(this.collectionId, o.intent))[0] };
+    // Before the ledger takes the intent: a write that cannot be sent is not one to recover.
+    if (this.closing) throw new WriteRefusal(mdbaseError("unavailable", "client closed"));
     const mutationId = o.mutationId ?? uuidv7();
     const p: SubmitParams = { ops, mutationId };
     if (o.conflictMode) p.conflictMode = o.conflictMode;
@@ -2012,6 +2021,7 @@ export class MdbaseClient {
     if (o.wait) p.wait = o.wait;
     if (o.validation) p.validation = o.validation;
     if (o.source) p.source = o.source;
+    if (o.room) p.room = o.room;
     let receipt: Receipt;
     try {
       const receipts = await withRequestDeadline(DEADLINE_MS.write, o.signal, async signal => {
@@ -2100,11 +2110,12 @@ export class MdbaseClient {
     const plan = await this.contractPlan(contract, target, c.patch ? toFmMap(c.patch) : undefined, c.unset, o.signal, c.promote);
     // The body is the record's own, not a contract field: it rides the same op.
     const seen = typeof target === "object" && "frontmatter" in target ? target : plan.id!;
-    const body = this.updateOp(seen, { body: c.body, bodyEdits: c.bodyEdits, bodyBase: c.bodyBase });
+    const body = this.updateOp(seen, { body: c.body, bodyEdits: c.bodyEdits, bodyBase: c.bodyBase, bodyBaseText: c.bodyBaseText });
     const op: Op & { kind: "update" } = { kind: "update", id: plan.id! };
     if (body.body !== undefined) op.body = body.body;
     if (body.bodyEdits) op.bodyEdits = body.bodyEdits;
     if (body.bodyBase !== undefined) op.bodyBase = body.bodyBase;
+    if (body.bodyBaseText !== undefined) op.bodyBaseText = body.bodyBaseText;
     if (plan.patch.size) op.patch = plan.patch;
     if (plan.unset.length) op.unset = plan.unset;
     if (plan.base.length) op.base = plan.base;
@@ -2144,6 +2155,7 @@ export class MdbaseClient {
         if (c.bodyBase) op.bodyBase = c.bodyBase;
       }
     }
+    if (c.bodyBaseText !== undefined && op.bodyBase !== undefined) op.bodyBaseText = c.bodyBaseText;
     if (seen) {
       const base: BaseField[] = [];
       const touched = [...(op.patch?.keys() ?? []), ...(op.unset ?? [])];
