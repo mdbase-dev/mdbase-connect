@@ -54,6 +54,19 @@ describe("ConnectApp", () => {
     await waitFor(() => expect(alert).not.toBeInTheDocument());
   });
 
+  it("describes the Editor role for a native Cloud copy invitation", async () => {
+    history.replaceState(null, "", "/access?collection=native");
+    overview.collection_sharing_available = true;
+    overview.native_collections = [{ id: "native", display_name: "Cloud notes", sync: "cloud_copy", computer_ids: [],
+      access: { relationship: "owner", role: "owner", can_manage_members: true } }];
+    const user = userEvent.setup();
+    render(<ConnectApp />);
+    await user.click(await screen.findByRole("button", { name: "Invite person" }));
+    await chooseOption(user, screen.getByRole("combobox", { name: "Role" }), "editor");
+    expect(screen.getByText("Can edit notes and manage types")).toBeInTheDocument();
+    expect(screen.queryByText(/rename this collection/i)).not.toBeInTheDocument();
+  });
+
   it.each(["owner", "member"] as const)("offers portal collection deletion only to the native collection owner: %s", async relationship => {
     history.replaceState(null, "", "/?collection=native");
     overview.native_collections = [{ id: "native", display_name: "Cloud notes", sync: "cloud_copy", computer_ids: [],
@@ -1899,6 +1912,7 @@ describe("ConnectApp", () => {
     await user.click(screen.getByRole("button", { name: "Invite person" }));
     await user.type(screen.getByLabelText("Email address"), "new@example.com");
     await chooseOption(user, screen.getByRole("combobox", { name: "Role" }), "editor");
+    expect(screen.getByText(/rename this collection/i)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Create invitation" }));
 
     const link = await screen.findByLabelText("Collection invitation link");

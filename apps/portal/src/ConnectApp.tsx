@@ -558,7 +558,7 @@ function CollectionSharingPanel({ error, collection, busy, perform, sharingAvail
   sharingAvailable: boolean;
   seatLimit: "upgrade" | "full" | null;
   navigate(view: ConnectView, collectionId?: string): void;
-  collection: { id: string; display_name: string | null };
+  collection: HostedCollection | NativeCollection;
   busy: BusyOperations;
   error?: string;
   perform: PerformOperation;
@@ -628,7 +628,7 @@ function CollectionSharingPanel({ error, collection, busy, perform, sharingAvail
 }
 
 function CollectionInvitationForm({ collection, memberCount, sharingAvailable, busy, perform, load, children }: {
-  collection: { id: string; display_name: string | null };
+  collection: HostedCollection | NativeCollection;
   memberCount?: number;
   sharingAvailable: boolean;
   busy: BusyOperations;
@@ -680,6 +680,12 @@ function CollectionInvitationForm({ collection, memberCount, sharingAvailable, b
     }
   }
 
+  const roleDescription = role === "viewer"
+    ? t(i18n)({ message: "Can read this collection and connect read-only apps or folders." })
+    : "sync" in collection
+      ? t(i18n)({ message: "Can edit notes and manage types" })
+      : t(i18n)({ message: "Can edit notes, manage types, rename this collection, and connect apps." });
+
   return <>
     <SectionTitle
       title={t(i18n)({ message: "People & sharing", context: "Connect interface" })}
@@ -691,7 +697,7 @@ function CollectionInvitationForm({ collection, memberCount, sharingAvailable, b
       <label><span><Trans>Invite using</Trans></span><Select aria-label={t(i18n)({ message: "Invite using", context: "Connect interface" })} value={targetMode} options={[{ value: "email", label: t(i18n)`Verified email` }, { value: "invitee_code", label: t(i18n)`Sharing code` }]} onChange={(next) => { setTargetMode(next); setTarget(""); }} /></label>
       <label><span>{targetMode === "email" ? t(i18n)({ message: "Email address", context: "Connect interface" }) : t(i18n)({ message: "Sharing code", context: "Connect interface" })}</span><input className="mdbase-field" autoFocus type={targetMode === "email" ? "email" : "text"} maxLength={targetMode === "email" ? 320 : 32} value={target} onChange={(event) => setTarget(event.target.value)} placeholder={targetMode === "email" ? t(i18n)({ message: "person@example.com", context: "Connect interface" }) : "ABCD-EFGH"} /></label>
       <label><span><Trans>Role</Trans></span><Select aria-label={t(i18n)({ message: "Role", context: "Connect interface" })} value={role} options={memberRoles} onChange={setRole} /></label>
-      <p>{role === "viewer" ? t(i18n)({ message: "Can read this collection and connect read-only apps or folders." }) : t(i18n)({ message: "Can edit notes, manage types, rename this collection, and connect apps." })}</p>
+      <p>{roleDescription}</p>
       <div><button className="mdbase-button is-tertiary" type="button" onClick={() => { setInviting(false); trigger.current?.focus(); }}><Trans>Cancel</Trans></button><button className="connect-primary-action mdbase-button is-primary" disabled={!target.trim() || busy.has(`sharing-invite-${collection.id}`)}>{busy.has(`sharing-invite-${collection.id}`) ? t(i18n)({ message: "Creating…", context: "Connect interface" }) : t(i18n)({ message: "Create invitation", context: "Connect interface" })}</button></div>
     </form>}
     {shareLink && <div className="connect-sharing-link" role="status"><div><strong><Trans>Invitation ready</Trans></strong><small><Trans>Send this private link to the invited person. Email invitations require an already registered, verified account. If they have just signed up, create a new invitation.</Trans></small></div><input className="mdbase-field" aria-label={t(i18n)({ message: "Collection invitation link" })} readOnly value={shareLink} onFocus={(event) => event.currentTarget.select()} /><button className="mdbase-button is-tertiary" onClick={() => void copyLink()}>{copied ? t(i18n)({ message: "Copied", context: "Connect interface" }) : t(i18n)({ message: "Copy link", context: "Connect interface" })}</button></div>}
