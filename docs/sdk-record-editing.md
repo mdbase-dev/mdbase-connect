@@ -64,9 +64,25 @@ Active leases share the UUID's draft/session and must agree on requireLive/autos
 policy. Releasing/aborting one lease unsubscribes it without closing the client
 or evicting another lease. Last release stops autosave/observation and aborts
 late delivery, retaining unsaved/recovering data for reopen on the same client.
-Client close suspends all leases. Retention is bounded to 64 sessions and 8 MiB
-of serialized retained-data accounting; budget refusal never evicts drafts.
-This accounting is not a measured peak-heap claim.
+Client close suspends all leases. Each client can retain up to 64 record sessions
+and 96 MiB of accounted data across them, including drafts kept after release.
+Equal text shared between a session's draft and its record, capture or receipt
+counts once at two bytes per UTF-16 code unit.
+The document's body counts once when it is also supplied separately. Two
+different bodies each count in full, even if only one character differs. Record
+metadata, field changes, pending edits and receipts also use this allowance. An operation that would exceed either bound returns
+`record_session_budget` and leaves existing drafts available. These figures
+describe session accounting. Peak heap usage can differ.
+
+Synced replicas admit new writes of up to 1 MiB of complete UTF-8 source,
+including frontmatter. Local-only replicas bypass that write limit. A session
+accepts documents and bodies up to 8,388,608 UTF-16 code units each. Optional
+device checkpoints store the original base, current draft and any captured save
+as version 1 JSON. A 1.5 MiB ASCII body with few escapes typically accounts for
+about 6 MiB in the edited checkpoint and 9 MiB during a save, at two bytes per
+JSON code unit. The serialized checkpoint limit is 296 MiB per record, allowing
+for all three versions at the text ceiling and JSON escaping. The device store
+can have its own quota.
 
 A draft of the body follows changes to the frontmatter. While a session holds
 a draft that edits only the body, a change someone else makes to the record's

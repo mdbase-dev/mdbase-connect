@@ -9,7 +9,7 @@ import {afterEach, expect, it, vi} from "vitest";
 import {WasmRuntime} from "../src/runtime/wasm.js";
 import {connect, inProcessConnector} from "../src/thin-client.js";
 import {uuidv7} from "../src/values.js";
-import {include, MAX_BYTES} from "../src/records/witness.js";
+import {include} from "../src/records/witness.js";
 import {mdbaseError} from "../src/errors.js";
 import {RecordSessionImpl} from "../src/records/session.js";
 import {browserDraftStore} from "../src/records/checkpoint.js";
@@ -135,10 +135,32 @@ it("keeps a displayed conflict pending across a transient read error", async () 
     expect({ok: result.ok, body: f.stored().body}).toEqual({ok: false, body: BODY});
 });
 
+it.each([1, 8])("reviews and saves a checkpointed %i MiB draft on the local runtime", async (mib) => {
+    const {c, peer, make} = await real();
+    const version = (first: string) => first + "x".repeat(mib * 1024 * 1024 - 2) + "\n";
+    const write = await c.create({path: "large.md", document: version("a")});
+    await write.confirmed;
+    const checkpoint = {scope: crypto.randomUUID()};
+    const draft = await c.records.open(write.recordId, {checkpoint});
+    expect(draft.session.getSnapshot().record.document?.length).toBe(mib * 1024 * 1024);
+    draft.session.setBody(version("b"));
+    await draft.session.keepDraft();
+    draft.release();
+    await (await peer.update(write.recordId, {body: version("c")})).confirmed;
+    const reopened = await (await make()).records.open(write.recordId, {checkpoint});
+    const seen = reopened.session.getSnapshot();
+    expect(seen.checkpoint?.needsReview).toBe(true);
+    expect(seen.body === version("b") && seen.remote?.body === version("c")).toBe(true);
+    await reopened.session.reviewDraft("mine");
+    expect((await reopened.session.flush()).ok).toBe(true);
+    expect((await peer.get(write.recordId, {include})).document === version("b")).toBe(true);
+    reopened.release();
+}, 30_000);
+
 it("charges a refreshed remote before installing it into a recovered checkpoint", async () => {
     const f = await fixture(), c = await f.client();
     const s = new RecordSessionImpl(c, await c.get(f.record.id, {include}), bytes => {
-        if (bytes > MAX_BYTES) throw mdbaseError("invalid_request", "over budget", "record_session_budget");
+        if (bytes > 1024 * 1024) throw mdbaseError("invalid_request", "over budget", "record_session_budget");
     });
     await s.openCheckpoint({scope: crypto.randomUUID(), importDraft: {body: "Mine", baseBody: BODY}});
     s.resume({});

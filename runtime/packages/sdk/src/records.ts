@@ -5,7 +5,6 @@ import { RecordSessionImpl } from "./records/session.js";
 import {
     complete,
     include,
-    MAX_BYTES,
     problem,
     timeout,
 } from "./records/witness.js";
@@ -31,6 +30,7 @@ export type {
     Records,
 } from "./records/types.js";
 export type { RecordRoom, RecordRoomStatus, RoomProvider } from "./records/room.js";
+const MAX_RETAINED_MIB = 96;
 type Slot = {
     checkpoint: RecordOpenOptions["checkpoint"];
     session: RecordSessionImpl;
@@ -173,10 +173,10 @@ export class RecordsApi implements Records {
                     current,
                     (bytes) => {
                         const total = this.bytes - owned.bytes + bytes;
-                        if (total > MAX_BYTES)
+                        if (total > MAX_RETAINED_MIB * 1024 * 1024)
                             throw mdbaseError(
                                 "invalid_request",
-                                "record session retained data exceeds 8MiB",
+                                `record session retained data exceeds ${MAX_RETAINED_MIB} MiB`,
                                 "record_session_budget",
                             );
                         this.bytes = total;

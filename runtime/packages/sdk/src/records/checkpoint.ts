@@ -2,9 +2,14 @@ import { decode, encode, fromHex, toHex, type CborValue } from "../cbor.js";
 import { mdbaseError } from "../errors.js";
 import type { JsonObject } from "../plain.js";
 import { revisionOf } from "../values.js";
-import { MAX_BYTES, problem } from "./witness.js";
+import { MAX_TEXT_UNITS, problem } from "./witness.js";
 import type { Problem } from "../wire.js";
 import type { RecordCheckpointEntry, RecordCheckpointStore, RecordRecoveryRef } from "./types.js";
+
+// The v1 JSON stores the base, draft and captured edit. One UTF-16 code
+// unit can take six JSON characters (also six hex digits for a three-byte
+// UTF-8 field encoded by packPatch). Keep the existing envelope allowance.
+const MAX_CHECKPOINT_BYTES = 8 * 1024 * 1024 + 3 * MAX_TEXT_UNITS * 6 * 2;
 
 export interface DraftBase {
     body: string | null;
@@ -111,6 +116,8 @@ export class DraftCheckpoint {
         private readonly keepDraft: () => Promise<void>,
         private readonly publish: () => void,
     ) {
+        if (initial && initial.value.length * 2 > MAX_CHECKPOINT_BYTES)
+            throw mdbaseError("invalid_request", "The stored draft exceeds the record checkpoint budget.", "record_session_budget");
         this.revision = initial?.revision ?? null;
         this.contentHash = initial ? revisionOf(initial.value) : null;
         this.storedVersion = initial ? this.version : -1;
@@ -132,7 +139,6 @@ export class DraftCheckpoint {
         const entry = this.initial;
         this.initial = null;
         if (!entry) return null;
-        if (entry.value.length * 2 > MAX_BYTES) throw mdbaseError("invalid_request", "The stored draft exceeds the record session budget.");
         const draft: StoredDraft = JSON.parse(entry.value);
         if (draft.version !== 1 || typeof draft.body !== "string" || (draft.base?.body !== null && typeof draft.base?.body !== "string") ||
             (draft.capture && (draft.capture.ref.recordId !== recordId || !mutationId(draft.capture.ref.mutationId)))) {
@@ -175,8 +181,8 @@ export class DraftCheckpoint {
             // A draft the other editor stored was never shown here. A choice made
             // before this write learnt of it is not a choice to replace it.
             if (this.displaced && (!choice || (choice === "mine" && this.revision !== null))) throw stale();
-            if (payload !== null && payload.length * 2 > MAX_BYTES)
-                throw mdbaseError("invalid_request", "The draft exceeds the record checkpoint budget.");
+            if (payload !== null && payload.length * 2 > MAX_CHECKPOINT_BYTES)
+                throw mdbaseError("invalid_request", "The draft exceeds the record checkpoint budget.", "record_session_budget");
             const hash = payload === null ? null : revisionOf(payload);
             if (this.displaced && choice === "theirs") {
                 // Discard this window's draft. The other window still owns its copy.

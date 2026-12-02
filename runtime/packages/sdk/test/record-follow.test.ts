@@ -7,7 +7,7 @@ import { mdbaseError } from "../src/errors.js";
 import { browserDraftStore } from "../src/records/checkpoint.js";
 import type { RoomEvents, RoomProvider } from "../src/records/room.js";
 import { RecordSessionImpl } from "../src/records/session.js";
-import { MAX_BYTES, include } from "../src/records/witness.js";
+import { include } from "../src/records/witness.js";
 import { BODY, fixture, shows, snap, text } from "./record-room.fixture.js";
 
 describe("a draft and a change to the body it edits", () => {
@@ -107,7 +107,7 @@ describe("a draft typed during a save, and a record too large to follow", () => 
         a.session.setBody("Mine");
         const get = c.get.bind(c);
         vi.spyOn(c, "get").mockImplementationOnce(async (...args) => {
-            f.replica.editElsewhere(f.record.id, { frontmatter: { title: "x".repeat(1_450_000) } });
+            f.replica.editElsewhere(f.record.id, { frontmatter: { title: "x".repeat(8 * 1024 * 1024) } });
             return get(...args);
         });
         // Twice: the session is left as it was, and can say so again.
@@ -384,7 +384,7 @@ describe("a room that ends or grows under a draft of fields", () => {
         const f = await fixture();
         const c = await f.client();
         const s = new RecordSessionImpl(c, await c.get(f.record.id, {include}), bytes => {
-            if (bytes > MAX_BYTES) throw mdbaseError("invalid_request", "over budget", "record_session_budget");
+            if (bytes > 1024 * 1024) throw mdbaseError("invalid_request", "over budget", "record_session_budget");
         });
         s.resume({room: roomHarness().room});
         try {
@@ -402,10 +402,25 @@ describe("a room that ends or grows under a draft of fields", () => {
 });
 
 describe("a draft that follows, stored and budgeted", () => {
+    it("charges every occurrence of a repeated field inside one array", async () => {
+        const f = await fixture(), c = await f.client();
+        const s = new RecordSessionImpl(c, await c.get(f.record.id, {include}), bytes => {
+            if (bytes > 16 * 1024) throw mdbaseError("invalid_request", "over budget", "record_session_budget");
+        });
+        s.resume({});
+        s.setBody("Keep this");
+        try {
+            expect(() => s.patchFrontmatter({ labels: Array(32).fill("x".repeat(512)) }))
+                .toThrowError(expect.objectContaining({reason: "record_session_budget"}));
+            expect(s.getSnapshot().body).toBe("Keep this");
+            expect(s.getSnapshot().frontmatter.labels).toBeUndefined();
+        } finally { s.suspend(); }
+    });
+
     it("returns a budget problem when post-confirmation checkpoint review cannot retain the peer", async () => {
         const f = await fixture(), c = await f.client();
         const s = new RecordSessionImpl(c, await c.get(f.record.id, {include}), bytes => {
-            if (bytes > MAX_BYTES) throw mdbaseError("invalid_request", "over budget", "record_session_budget");
+            if (bytes > 1024 * 1024) throw mdbaseError("invalid_request", "over budget", "record_session_budget");
         });
         await s.openCheckpoint({scope: crypto.randomUUID()});
         s.resume({});

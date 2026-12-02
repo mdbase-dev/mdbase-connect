@@ -1,4 +1,5 @@
 // Real SDK over MemoryReplica: protocol/lease grammar, not native/LAB qualification.
+import "fake-indexeddb/auto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MdbaseError, mdbaseError, type MdbaseClient, type RecordLease } from "../src/index.js";
 import { connect } from "../src/thin-client.js";
@@ -964,6 +965,71 @@ describe("shared native record leases", () => {
         const again = await f.client.records.open(f.record.id);
         expect(again.session.getSnapshot().body).toBe("keep me");
         again.release();
+    });
+    it.each([1, 8])("saves and reviews competing sources at %i × 1,048,576 code units", async (mib) => {
+        const { client, replica } = await fixture();
+        // MemoryReplica writes this exact header. Use one-byte source at the
+        // synced limit, and multibyte text at the local session's code-unit limit.
+        const header = '---\ntitle: "Test"\n---\n';
+        const common = (mib === 1 ? "\n" : "é").repeat(mib * 1024 * 1024 - header.length - 1);
+        const row = replica.seed({ path: "notes/boundary.md", frontmatter: { title: "Test" }, body: common + "a" });
+        const lease = await client.records.open(row.id, { checkpoint: { scope: crypto.randomUUID() } });
+        const session = lease.session;
+        expect(session.getSnapshot().record.document?.length).toBe(mib * 1024 * 1024);
+        session.setBody(common + "b");
+        expect((await session.flush()).ok).toBe(true);
+        expect((await client.get(row.id, { include: { body: true } })).body === common + "b").toBe(true);
+        session.setBody(common + "c");
+        replica.editElsewhere(row.id, { body: common + "d" });
+        expect(await session.flush()).toMatchObject({ ok: false, problem: { code: "conflict" } });
+        const conflict = session.getSnapshot();
+        expect(conflict.body === common + "c").toBe(true);
+        expect(conflict.remote?.body === common + "d").toBe(true);
+        session.resolve({ keep: "mine" });
+        expect((await session.flush()).ok).toBe(true);
+        expect((await client.get(row.id, { include: { body: true } })).body === common + "c").toBe(true);
+        lease.release();
+    }, 60_000);
+    it("refuses a new reservation at 96 MiB and preserves every released draft", async () => {
+        const { client, replica } = await fixture();
+        const common = "x".repeat(8 * 1024 * 1024 - 1);
+        const rows = Array.from({ length: 3 }, (_, i) =>
+            replica.seed({ path: `notes/large-${i}.md`, body: common + "a" }));
+        for (const row of rows.slice(0, 2)) {
+            const lease = await client.records.open(row.id);
+            lease.session.setBody(common + "b");
+            lease.release();
+        }
+        const last = await client.records.open(rows[2]!.id);
+        last.session.setBody("small draft");
+        // Three pairs of distinct 16 MiB strings, plus the record metadata.
+        expect(() => last.session.setBody(common + "b")).toThrowError(expect.objectContaining({ reason: "record_session_budget" }));
+        last.release();
+        const extra = replica.seed({ path: "notes/extra.md", body: common + "c" });
+        await expect(client.records.open(extra.id)).rejects.toMatchObject({ reason: "record_session_budget" });
+        for (const row of rows) {
+            const lease = await client.records.open(row.id);
+            expect(lease.session.getSnapshot().body === (row === rows[2] ? "small draft" : common + "b")).toBe(true);
+            lease.session.setBody(row.body);
+            lease.release();
+        }
+        (await client.records.open(extra.id)).release();
+    }, 60_000);
+    it("refuses a stored checkpoint above the v1 limit without replacing it", async () => {
+        const { client, record } = await fixture();
+        const entry = { revision: crypto.randomUUID(), value: "x".repeat(296 * 1024 * 1024 / 2 + 1) };
+        const store = { read: async () => entry, replace: vi.fn(async () => {}) };
+        await expect(client.records.open(record.id, { checkpoint: { scope: "large-stored", store } }))
+            .rejects.toMatchObject({ reason: "record_session_budget" });
+        expect(store.replace).not.toHaveBeenCalled();
+    });
+    it("refuses an oversized imported body before replacing the stored checkpoint", async () => {
+        const { client, record } = await fixture();
+        const store = { read: async () => null, replace: vi.fn(async () => {}) };
+        await expect(client.records.open(record.id, { checkpoint: {
+            scope: "large-import", store, importDraft: { baseBody: null, body: "x".repeat(8 * 1024 * 1024 + 1) },
+        } })).rejects.toMatchObject({ reason: "record_session_budget" });
+        expect(store.replace).not.toHaveBeenCalled();
     });
     it("bounds draft retention without evicting original work", async () => {
         const f = await fixture(),
