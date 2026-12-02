@@ -443,7 +443,6 @@ impl<S: Store> Replica<S> {
             if let Some(e) = view.error() {
                 return Err(e);
             }
-            let planned = super::check_paths(planned);
             let planned = match planned {
                 Ok(p) => p,
                 Err(rej) => {

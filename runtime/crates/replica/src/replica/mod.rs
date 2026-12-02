@@ -1594,52 +1594,6 @@ pub(crate) fn unencodable_result(e: &convert::ConvertError) -> mdbn_wire::client
         .problem(format!("this replica cannot record the result: {e}"))
 }
 
-/// The first written path in planned effects that fails namespace safety.
-pub(crate) fn unsafe_effect_path(effects: &[mdbn_core::plan::Effect]) -> Option<String> {
-    use mdbn_core::plan::Effect as E;
-    effects.iter().find_map(|e| match e {
-        E::PutRecord { path, .. }
-        | E::PutFile { path, .. }
-        | E::PutAttachmentFile { path, .. }
-        | E::PutUnindexedMarkdown { path, .. }
-        | E::ReindexUnindexedMarkdown { path, .. }
-        | E::ReindexOrdinaryFile { path, .. }
-        | E::PutResource { path, .. }
-            if mdbn_core::paths::check_path(path).is_err() =>
-        {
-            Some(path.clone())
-        }
-        _ => None,
-    })
-}
-
-/// Reject a plan that writes an unsafe path, at submit, at head and at ingest.
-#[allow(clippy::result_large_err)]
-pub(crate) fn check_paths(
-    planned: Result<mdbn_core::plan::Planned, mdbn_core::plan::Rejection>,
-) -> Result<mdbn_core::plan::Planned, mdbn_core::plan::Rejection> {
-    let p = planned?;
-    match unsafe_effect_path(&p.effects) {
-        Some(path) => Err(unsafe_path_rejection(&path)),
-        None => Ok(p),
-    }
-}
-
-/// The `invalid_request` rejection for an unsafe path.
-pub(crate) fn unsafe_path_rejection(path: &str) -> mdbn_core::plan::Rejection {
-    mdbn_core::plan::Rejection::new(
-        mdbn_core::plan::RejectCode::InvalidRequest,
-        Some("unsafe_path"),
-        format!(
-            "{path:?} is not a portable collection path ({})",
-            mdbn_core::paths::check_path(path)
-                .err()
-                .map(|v| v.reason())
-                .unwrap_or("")
-        ),
-    )
-}
-
 pub(crate) fn i64_meta(v: i64) -> Option<Vec<u8>> {
     Some(v.to_be_bytes().to_vec())
 }
