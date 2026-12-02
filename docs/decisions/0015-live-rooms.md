@@ -399,10 +399,15 @@ local view. The room saves again after that write's entry.
   for one sender, so that the service drops nothing a replica sends. Frames
   waiting for a stream are dropped when the replica leaves it or is alone on
   it.
-- *A checkpoint can be too large for an entry.* The edits and `data` share one
-  entry of at most 1 MiB sealed, and one that does not fit is rejected with
-  `too_large`. The room must not save it again unchanged; step 5 has to turn
-  that into text handed back (§10).
+- *A checkpoint can be too large for an entry.* The edits, `data` and the
+  record's document after them share one entry of at most 1 MiB sealed, and
+  one that does not fit is rejected with `too_large`. The room must not save
+  it again unchanged; step 5 has to turn that into text handed back (§10).
+- *`reset` also covers what a replica could not deliver.* A replica whose
+  apply is recovering answers no session and empties its push queue, so it
+  holds its rooms and resets them when it serves again. A device that wakes
+  far behind would otherwise queue the note's body once per entry it missed,
+  so past 8 MiB for a room it drops those pushes and resets the room instead.
 
 **SDK.** The room module (`runtime/packages/sdk/src/room`) is a `Room` per open
 record. It is given the pushes above as three inputs (`entry`, `receive`,
@@ -456,9 +461,11 @@ own sync extension. Remote cursors are drawn from presence.
   typed after it is only in memory until the link returns. Today's autosave
   queues every save as a pending mutation that survives a reload. See open
   question 8.
-- **A checkpoint over the entry limit.** A checkpoint whose edits and `data`
-  do not fit one entry (1 MiB sealed) is rejected with `too_large` every time.
-  The room module does not handle that receipt yet (§9).
+- **A checkpoint over the entry limit.** A checkpoint's entry holds its edits,
+  its `data` and the whole document, in at most 1 MiB sealed. One that does not
+  fit is rejected with `too_large` every time, so a note that long cannot be
+  saved through a room. The room module does not handle that receipt yet
+  (§9).
 - **Closing.** The module's `close` hands back what is not saved, and `flush`
   resolves when the log has it. The write without `if_revision` described in
   the first item is the record session's to make and is not built.

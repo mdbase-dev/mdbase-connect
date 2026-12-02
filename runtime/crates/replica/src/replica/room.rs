@@ -44,10 +44,17 @@ const MAX_QUEUE: usize = 64;
 const FRAME_INTERVAL_MS: i64 = 40;
 /// The log service's byte rate for one sender on one stream.
 const STREAM_BYTES_PER_SECOND: i64 = 256 * 1024;
+/// Bytes of entries that may wait for one room's sessions between two drains
+/// of the push queue. A replica that catches up on more than that gives the
+/// room the record once instead (`reset`).
+const MAX_BACKLOG_BYTES: usize = 8 << 20;
 
 #[derive(Debug, Default)]
 pub(crate) struct Rooms {
     records: BTreeMap<Uuid, Room>,
+    /// Some room's sessions were not told everything: [`Replica::room_flush`]
+    /// gives them the room again.
+    stale: bool,
 }
 
 #[derive(Debug)]
@@ -55,7 +62,12 @@ struct Room {
     local: BTreeMap<SessionId, Local>,
     channel: Channel,
     /// The confirmed position and revision the sessions were last told.
-    told: (u64, Hash),
+    /// `None` when they were not told every entry: they are owed the record,
+    /// with `reset`.
+    told: Option<(u64, Hash)>,
+    /// Bytes of entries pushed to the sessions since the push queue was last
+    /// drained.
+    backlog: usize,
     /// Frames waiting for the stream, each with its sender's `writer`.
     queue: VecDeque<(bool, Vec<u8>)>,
 }
@@ -63,8 +75,8 @@ struct Room {
 #[derive(Debug)]
 struct Local {
     pseudonym: B16,
-    /// What the session was last told about the room.
-    shown: View,
+    /// What the session was last told about the room, if that reached it.
+    shown: Option<View>,
 }
 
 /// What one session is told about a room besides the log.
@@ -141,8 +153,55 @@ impl<S: Store> Replica<S> {
         }
     }
 
+    /// Whether a room can be told anything now. A replica that is not serving
+    /// (its apply is recovering, or failed) answers no session and empties
+    /// its push queue undelivered, so every session is then owed its room
+    /// again.
+    fn room_open(&mut self) -> bool {
+        if self.check_apply_health().is_ok() {
+            return true;
+        }
+        self.room_hold();
+        false
+    }
+
+    /// What the sessions were told may not have reached them.
+    pub(super) fn room_hold(&mut self) {
+        if self.rooms.records.is_empty() {
+            return;
+        }
+        self.rooms.stale = true;
+        for room in self.rooms.records.values_mut() {
+            room.told = None;
+            for local in room.local.values_mut() {
+                local.shown = None;
+            }
+        }
+    }
+
+    /// The push queue is about to be drained by a replica that is serving:
+    /// rooms that were held, or fell too far behind to be told entry by
+    /// entry, are given the record and their members again.
+    pub(super) fn room_flush(&mut self) {
+        for room in self.rooms.records.values_mut() {
+            room.backlog = 0;
+        }
+        // A lost-tail replay tells its rooms itself, when it is over.
+        if !self.rooms.stale || self.rolling_back() {
+            return;
+        }
+        self.rooms.stale = false;
+        self.room_reconcile();
+    }
+
     /// Tell each session of `record`'s room what changed for it, if anything.
     fn room_notify(&mut self, record: Uuid) {
+        if self.room_eject(record) {
+            self.room_show(record);
+        }
+    }
+
+    fn room_show(&mut self, record: Uuid) {
         let Some(room) = self.rooms.records.get(&record) else {
             return;
         };
@@ -150,7 +209,7 @@ impl<S: Store> Replica<S> {
             .local
             .iter()
             .map(|(session, local)| (*session, self.room_view(room, *session), &local.shown))
-            .filter(|(_, view, shown)| view != *shown)
+            .filter(|(_, view, shown)| shown.as_ref() != Some(view))
             .map(|(session, view, _)| (session, view))
             .collect();
         let Some(room) = self.rooms.records.get_mut(&record) else {
@@ -167,17 +226,21 @@ impl<S: Store> Replica<S> {
                 },
             ));
             if let Some(local) = room.local.get_mut(&session) {
-                local.shown = view;
+                local.shown = Some(view);
             }
         }
     }
 
-    /// A session that may no longer read is out of the room: it is told so,
-    /// and nothing after it. Called before anything is delivered to the
-    /// room, as live queries check each update they deliver.
-    fn room_eject(&mut self, record: Uuid) {
+    /// Before anything is delivered to `record`'s room: a session that may
+    /// no longer read is out of it, told so and nothing after, as live
+    /// queries check each update they deliver. False when nothing may be
+    /// delivered at all ([`Replica::room_open`]).
+    fn room_eject(&mut self, record: Uuid) -> bool {
+        if !self.room_open() {
+            return false;
+        }
         let Some(room) = self.rooms.records.get(&record) else {
-            return;
+            return true;
         };
         let forbidden: Vec<SessionId> = room
             .local
@@ -189,10 +252,10 @@ impl<S: Store> Replica<S> {
             })
             .collect();
         if forbidden.is_empty() {
-            return;
+            return true;
         }
         let Some(room) = self.rooms.records.get_mut(&record) else {
-            return;
+            return true;
         };
         for session in forbidden {
             room.local.remove(&session);
@@ -205,15 +268,15 @@ impl<S: Store> Replica<S> {
             ));
         }
         // Those who stay see them go.
-        self.room_notify(record);
+        self.room_show(record);
         self.room_step();
+        true
     }
 
     /// Policy or a grant may have changed what a session or a device may do.
     pub(super) fn room_notify_all(&mut self) {
         let records: Vec<Uuid> = self.rooms.records.keys().copied().collect();
         for record in records {
-            self.room_eject(record);
             self.room_notify(record);
         }
     }
@@ -283,18 +346,15 @@ impl<S: Store> Replica<S> {
             let room = self.rooms.records.entry(record).or_insert_with(|| Room {
                 local: BTreeMap::new(),
                 channel: Channel::default(),
-                told,
+                told: Some(told),
+                backlog: 0,
                 queue: VecDeque::new(),
             });
             room.local.insert(
                 session,
                 Local {
                     pseudonym: B16(pseudonym),
-                    shown: View {
-                        members: Vec::new(),
-                        link: false,
-                        writer: false,
-                    },
+                    shown: None,
                 },
             );
         }
@@ -318,7 +378,7 @@ impl<S: Store> Replica<S> {
             .get_mut(&record)
             .and_then(|r| r.local.get_mut(&session))
         {
-            local.shown = view.clone();
+            local.shown = Some(view.clone());
         }
         // The others see the newcomer.
         self.room_notify(record);
@@ -610,7 +670,9 @@ impl<S: Store> Replica<S> {
         // The sending replica says what its session may do; this one says
         // what the device may.
         let writer = msg.writer && self.policy.device_can_write(&from);
-        self.room_eject(record);
+        if !self.room_eject(record) {
+            return; // lost, as any frame may be
+        }
         let Some(room) = self.rooms.records.get_mut(&record) else {
             return;
         };
@@ -692,10 +754,13 @@ impl<S: Store> Replica<S> {
         if self.rolling_back() {
             return Ok(out);
         }
-        for record in self.rooms.records.keys() {
+        for (record, room) in &self.rooms.records {
             if tx.records_del.contains(record) {
                 out.push((*record, RoomChange::Removed));
                 continue;
+            }
+            if room.told.is_none() {
+                continue; // owed the record, not this entry (`room_flush`)
             }
             let Some(row) = tx.records_put.iter().find(|r| r.id == *record) else {
                 continue;
@@ -731,45 +796,77 @@ impl<S: Store> Replica<S> {
 
     /// The entry at `seq` is committed: tell the rooms what it did.
     pub(super) fn room_applied(&mut self, seq: u64, changes: Vec<(Uuid, RoomChange)>) {
+        if changes.is_empty() || !self.room_open() {
+            return;
+        }
         for (record, change) in changes {
-            match change {
-                RoomChange::Removed => {
-                    self.room_end(record);
-                    self.room_step();
-                }
-                RoomChange::Entry {
-                    revision,
-                    body,
-                    data,
-                } => {
-                    self.room_eject(record);
-                    let Some(room) = self.rooms.records.get_mut(&record) else {
-                        continue;
-                    };
-                    room.told = (seq, revision);
-                    for session in room.local.keys() {
-                        self.pushes.push((
-                            *session,
-                            Push::RoomEntry {
-                                record,
-                                seq,
-                                revision,
-                                body: body.clone(),
-                                data: data.clone(),
-                                reset: false,
-                            },
-                        ));
-                    }
-                }
+            let RoomChange::Entry {
+                revision,
+                body,
+                data,
+            } = change
+            else {
+                self.room_end(record);
+                self.room_step();
+                continue;
+            };
+            self.room_eject(record);
+            let Some(room) = self.rooms.records.get_mut(&record) else {
+                continue;
+            };
+            if room.told.is_none() {
+                continue;
+            }
+            let bytes = body.as_ref().map_or(0, String::len) + data.as_ref().map_or(0, Vec::len);
+            let cost = bytes.saturating_mul(room.local.len());
+            if room.backlog > 0 && room.backlog.saturating_add(cost) > MAX_BACKLOG_BYTES {
+                // Catching up on more than a session should be handed entry
+                // by entry: what is queued for it goes, and the record is
+                // given once when the queue is next drained.
+                room.told = None;
+                self.rooms.stale = true;
+                self.pushes.retain(
+                    |(_, push)| !matches!(push, Push::RoomEntry { record: r, .. } if *r == record),
+                );
+                continue;
+            }
+            room.backlog = room.backlog.saturating_add(cost);
+            room.told = Some((seq, revision));
+            for session in room.local.keys() {
+                self.pushes.push((
+                    *session,
+                    Push::RoomEntry {
+                        record,
+                        seq,
+                        revision,
+                        body: body.clone(),
+                        data: data.clone(),
+                        reset: false,
+                    },
+                ));
             }
         }
     }
 
-    /// Confirmed state changed without the entries between: a snapshot or a
-    /// base was installed, or a lost tail was replayed. A room whose record
-    /// is no longer where its sessions were told gets the record's new
-    /// position, revision and body, marked `reset`.
-    pub(super) fn room_reconcile(&mut self) -> Result<(), StoreError> {
+    /// Confirmed state changed without the entries between (a snapshot or a
+    /// base was installed, a lost tail was replayed), or the sessions were
+    /// not told every entry. A room whose record is not where its sessions
+    /// were last told gets the record's position, revision and body, marked
+    /// `reset`. Its members are told again too: an installed policy can
+    /// change who may write.
+    pub(super) fn room_reconcile(&mut self) {
+        if !self.room_open() {
+            return;
+        }
+        if let Err(e) = self.room_reconcile_now() {
+            self.incident(
+                mdbn_wire::client::IncidentKind::Integrity,
+                Some(mdbn_wire::common::Value::Text(format!("store: {e}"))),
+            );
+        }
+    }
+
+    fn room_reconcile_now(&mut self) -> Result<(), StoreError> {
         let records: Vec<Uuid> = self.rooms.records.keys().copied().collect();
         for record in records {
             let row = self.store.record(&record)?;
@@ -782,14 +879,14 @@ impl<S: Store> Replica<S> {
                 self.room_end(record);
                 continue;
             }
-            self.room_eject(record);
+            self.room_notify(record);
             let Some(room) = self.rooms.records.get_mut(&record) else {
                 continue;
             };
-            if room.told == (row.modified_seq, row.revision) {
+            if room.told == Some((row.modified_seq, row.revision)) {
                 continue;
             }
-            room.told = (row.modified_seq, row.revision);
+            room.told = Some((row.modified_seq, row.revision));
             for session in room.local.keys() {
                 self.pushes.push((
                     *session,

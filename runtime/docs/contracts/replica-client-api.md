@@ -1934,6 +1934,12 @@ only, never from the local view (§3).
 - While a replica replays a log that lost its tail it pushes nothing for the
   room, and pushes one `reset` when the replay is over if the record moved.
   `room_join` in that time is `unavailable`, reason `resyncing`.
+- `reset` is also how a replica tells a session what it could not tell entry
+  by entry. A replica that answers `unavailable` to every request while its
+  apply recovers delivers nothing to a room and keeps its sessions in it; when
+  it serves again it pushes each session `room-members` and one `reset`. A replica that catches up on more than 8 MiB of a room's entries
+  before its host delivers them drops those and pushes one `reset` instead, so
+  a device that wakes far behind is not handed the body once per entry.
 
 **Members.** A member is another session on this replica that has joined the
 record, or another device on the record's room stream. One device is one
@@ -1976,7 +1982,10 @@ signed by the device (`sealed-envelope.md` §9).
 
 **The stream.** Joining, refusal, backoff, the link coming and going, and
 rejoining under a new stream ID after a rekey are as for presence (§11), with
-the same rules for events that overtake a join's answer. `link` is true while
+the same rules for events that overtake a join's answer. For both, a replica
+counts at most 64 other devices on a stream, the service's own limit
+(`log-service-api.md` §8.2), and waits at most five minutes before it asks
+again, whatever delay the service names. `link` is true while
 the stream is joined. After a rekey the members push shows the link gone and
 then back; sessions keep their documents across it.
 
@@ -1991,9 +2000,10 @@ then back; sessions keep their documents across it.
 - `data` over 1 MiB is `too_large`;
 - it is a write like any other: a session that may not edit is `forbidden`.
 
-`data` and the edits travel in one entry, and an entry is at most 1 MiB sealed
-(`log-service-api.md` §4). A checkpoint that does not fit gets a `rejected`
-receipt with `too_large`; saving it again unchanged cannot succeed.
+A checkpoint's entry carries the edits, `data` and the record's document after
+it, and an entry is at most 1 MiB sealed (`log-service-api.md` §4). A
+checkpoint that does not fit gets a `rejected` receipt with `too_large`;
+saving it again unchanged cannot succeed.
 
 The receipt tells the room what happened. `rejected` with `conflict`, reason
 `revision`, means the record had changed first: the room applies the newer

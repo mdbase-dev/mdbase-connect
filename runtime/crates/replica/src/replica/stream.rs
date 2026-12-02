@@ -24,6 +24,9 @@ const RETRY_MS: i64 = 5_000;
 const MAX_RETRY_MS: i64 = 5 * 60_000;
 /// The log service's limit on one stream message.
 const MAX_MESSAGE_BYTES: usize = 16 * 1024;
+/// The log service's limit on the sessions in one stream: a service that
+/// names more devices than that is not believed past it.
+const MAX_MEMBERS: usize = 64;
 
 #[derive(Debug, Default)]
 pub(crate) struct Streams {
@@ -188,7 +191,7 @@ impl Channel {
                 self.join_failures = 0;
                 self.members.clear();
                 for device in devices {
-                    if device != own {
+                    if device != own && has_room(&self.members, device) {
                         *self.members.entry(*device).or_default() += 1;
                     }
                 }
@@ -198,7 +201,7 @@ impl Channel {
                 for (device, change) in std::mem::take(&mut self.early) {
                     let connections = i64::from(self.members.remove(&device).unwrap_or(0)) + change;
                     match u32::try_from(connections) {
-                        Ok(connections) if connections > 0 => {
+                        Ok(connections) if connections > 0 && has_room(&self.members, &device) => {
                             self.members.insert(device, connections);
                         }
                         _ => gone.push(device),
@@ -237,6 +240,9 @@ impl Channel {
         match self.state {
             State::Joined(id, _) if id == stream => {}
             State::Joining(id, _) if id == stream => {
+                if !has_room(&self.early, &device) {
+                    return Membership::Unchanged;
+                }
                 // The join is not answered yet: keep it for the answer.
                 *self.early.entry(device).or_default() += match event {
                     StreamEventKind::Joined => 1,
@@ -248,6 +254,9 @@ impl Channel {
         }
         match event {
             StreamEventKind::Joined => {
+                if !has_room(&self.members, &device) {
+                    return Membership::Unchanged;
+                }
                 *self.members.entry(device).or_default() += 1;
                 Membership::Came
             }
@@ -269,7 +278,10 @@ impl Channel {
     /// A device heard from is in the stream, whatever the events said.
     /// Returns whether this joined channel had not counted it.
     pub(super) fn count_in(&mut self, device: Uuid) -> bool {
-        if self.joined().is_none() || self.members.contains_key(&device) {
+        if self.joined().is_none()
+            || self.members.contains_key(&device)
+            || !has_room(&self.members, &device)
+        {
             return false;
         }
         self.members.insert(device, 1);
@@ -296,16 +308,25 @@ impl Channel {
     }
 }
 
+/// Whether `counted` may count `device`: it does already, or it is under the
+/// service's limit for one stream.
+fn has_room<V>(counted: &BTreeMap<Uuid, V>, device: &Uuid) -> bool {
+    counted.contains_key(device) || counted.len() < MAX_MEMBERS
+}
+
 /// How long to wait before repeating a stream call that failed, or `None`
 /// when repeating it cannot help: the answer was about the caller or the
-/// request, not about load or the connection.
+/// request, not about load or the connection. The service's own figure is
+/// taken up to [`MAX_RETRY_MS`].
 fn retry_ms(reply: &LogReply) -> Option<i64> {
     match reply {
         Err(LogError::Service {
             code: LogErrorCode::RateLimited | LogErrorCode::Unavailable,
             retry_after_ms,
             ..
-        }) => Some(retry_after_ms.map_or(RETRY_MS, |ms| i64::try_from(ms).unwrap_or(MAX_RETRY_MS))),
+        }) => Some(retry_after_ms.map_or(RETRY_MS, |ms| {
+            i64::try_from(ms).map_or(MAX_RETRY_MS, |ms| ms.min(MAX_RETRY_MS))
+        })),
         Err(LogError::Service { .. }) => None,
         // No answer, or an answer of the wrong shape.
         _ => Some(RETRY_MS),
@@ -332,9 +353,16 @@ impl<S: Store> Replica<S> {
         self.room_step();
     }
 
-    /// Whether stream calls can be made at all now.
+    /// Whether stream calls can be made at all now: there is a link, the
+    /// replica is applying the log, and it holds the key streams are named
+    /// and sealed under. Until then nothing is due, so nothing asks the host
+    /// to wake the replica for a stream.
     pub(super) fn streams_reachable(&self) -> bool {
-        self.streams.link && !self.local_only() && self.apply_fault.is_none()
+        self.streams.link
+            && !self.local_only()
+            && self.apply_fault.is_none()
+            && !self.is_apply_recovering()
+            && self.sealer.current_epoch().is_some()
     }
 
     /// Ask to join `record`'s stream for `purpose` under the current epoch,

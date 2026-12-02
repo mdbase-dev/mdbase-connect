@@ -1596,10 +1596,12 @@ impl<S: Store> ClientApi for Replica<S> {
             self.close_revoked_sessions();
         }
         if self.apply_fault.is_some() || self.is_apply_recovering() {
+            self.room_hold();
             self.pushes.retain(|(_, p)| matches!(p, Push::Closed(_)));
         } else {
             self.flush_status();
             self.flush_live_reset();
+            self.room_flush();
         }
         let file = self.client_file_push();
         let mut pushes = std::mem::take(&mut self.pushes);

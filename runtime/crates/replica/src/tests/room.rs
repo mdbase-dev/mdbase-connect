@@ -1330,3 +1330,188 @@ fn a_session_that_may_no_longer_read_is_out_of_the_room() {
     let e = a.r.room_send(app, NOTE, vec![1]).unwrap_err();
     assert_eq!(e.code(), Some(ErrorCode::Unavailable));
 }
+
+/// A replica whose apply is recovering answers no session and empties its
+/// push queue undelivered. Its rooms are not ended for that; when it serves
+/// again each session is given the room and the record once.
+#[test]
+fn a_replica_that_stops_serving_gives_its_rooms_again_afterwards() {
+    let (_svc, mut a, mut b) = both_joined();
+    let update = |n: &mut Node, body: &str| {
+        submit(
+            n,
+            vec![Op::Update(Update {
+                body: Some(Text::Inline(body.into())),
+                ..update()
+            })],
+        );
+    };
+
+    // An entry is applied and queued for the room, and then apply blocks on
+    // the next position before the host has drained the queue.
+    update(&mut b, "One\n");
+    settle(&mut [&mut a, &mut b]);
+    a.r.apply_blocked = Some(a.r.head().seq + 2);
+    assert!(a.r.room_join(a.s, NOTE).is_err(), "not serving");
+    assert_eq!(a.r.take_pushes(), vec![], "the queue is dropped");
+
+    // A frame, and an entry applied below the blocked position, put nobody
+    // out of the room and tell it nothing.
+    b.r.room_send(b.s, NOTE, b"typing".to_vec()).unwrap();
+    update(&mut b, "Mid\n");
+    step(&mut a, &mut b);
+    assert_eq!(row(&a, NOTE).doc, row(&b, NOTE).doc, "applied");
+    assert!(a.r.room_join(a.s, NOTE).is_err(), "still not serving");
+    assert_eq!(a.r.take_pushes(), vec![]);
+    assert_eq!(a.r.room_next_wakeup(), None, "and no stream work is due");
+    rooms(&mut b);
+
+    // The blocked position arrives and applies.
+    update(&mut b, "Two\n");
+    settle(&mut [&mut a, &mut b]);
+    assert!(a.r.room_join(a.s, NOTE).is_ok(), "serving again");
+    let stored = row(&a, NOTE);
+    assert_eq!(
+        mine(&mut a),
+        vec![
+            Push::RoomMembers {
+                record: NOTE,
+                members: vec![member(B, true)],
+                link: true,
+                writer: true,
+            },
+            Push::RoomEntry {
+                record: NOTE,
+                seq: stored.modified_seq,
+                revision: stored.revision,
+                body: Some("Two\n".into()),
+                data: None,
+                reset: true,
+            },
+        ],
+        "one reset for the entries it was not told"
+    );
+
+    // And the room goes on, entry by entry.
+    update(&mut b, "Three\n");
+    a.r.room_send(a.s, NOTE, b"back".to_vec()).unwrap();
+    step(&mut a, &mut b);
+    assert_eq!(
+        entries(&mine(&mut a)),
+        vec![entry(&a, Some("Three\n"), None)]
+    );
+    assert_eq!(frames(&mine(&mut b)).len(), 1);
+}
+
+/// A device that wakes far behind applies many entries before its host
+/// drains the push queue. A room is not handed a body per entry without
+/// bound: past 8 MiB it is given the record once.
+#[test]
+fn a_room_that_falls_far_behind_is_given_the_record_once() {
+    let (_svc, mut a, mut b) = both_joined();
+    // An entry holds its document twice over and may be 1 MiB.
+    let body = |i: usize| format!("{i}\n{}\n", "x".repeat(300 * 1024));
+    for i in 0..40 {
+        let receipt = submit(
+            &mut b,
+            vec![Op::Update(Update {
+                body: Some(Text::Inline(body(i))),
+                ..update()
+            })],
+        );
+        assert_eq!(
+            receipt.state,
+            ReceiptState::Pending,
+            "{:?}",
+            receipt.problem
+        );
+        settle(&mut [&mut b]);
+    }
+    rooms(&mut b);
+    assert_eq!(row(&b, NOTE).doc.len(), DOC.len() - 6 + body(39).len());
+    settle(&mut [&mut a, &mut b]);
+    let stored = row(&a, NOTE);
+    assert_eq!(stored.revision, row(&b, NOTE).revision, "A caught up");
+    assert_eq!(
+        entries(&mine(&mut a)),
+        vec![Push::RoomEntry {
+            record: NOTE,
+            seq: stored.modified_seq,
+            revision: stored.revision,
+            body: Some(body(39)),
+            data: None,
+            reset: true,
+        }]
+    );
+
+    // A few entries between two drains are still told one by one.
+    for i in 40..43 {
+        submit(
+            &mut b,
+            vec![Op::Update(Update {
+                body: Some(Text::Inline(body(i))),
+                ..update()
+            })],
+        );
+        settle(&mut [&mut a, &mut b]);
+    }
+    let told = entries(&mine(&mut a));
+    assert_eq!(told.len(), 3);
+    assert!(
+        told.iter()
+            .all(|p| matches!(p, Push::RoomEntry { reset: false, .. }))
+    );
+    assert_eq!(told[2], entry(&a, Some(&body(42)), None));
+}
+
+/// The service says who is on a stream. It is believed up to its own limit
+/// of 64, and its retry delay up to five minutes.
+#[test]
+fn what_the_service_says_about_a_stream_is_bounded() {
+    use crate::log::{LogErrorCode, LogPush};
+    use mdbn_wire::log_service::StreamEventKind;
+    let (svc, mut a, _b) = pair();
+    a.r.room_join(a.s, NOTE).unwrap();
+    settle(&mut [&mut a]);
+    let stream = a.r.room_stream_for_test(NOTE).expect("joined");
+    rooms(&mut a);
+    let event = |a: &mut Node, i: u16, event: StreamEventKind| {
+        let mut device = [0xee; 16];
+        device[..2].copy_from_slice(&i.to_be_bytes());
+        a.r.on_log_push(LogPush::StreamEvent {
+            collection: COL,
+            stream,
+            device: B16(device),
+            event,
+        });
+    };
+    for i in 0..200 {
+        event(&mut a, i, StreamEventKind::Joined);
+    }
+    let listed = |a: &mut Node| {
+        mine(a).into_iter().rev().find_map(|p| match p {
+            Push::RoomMembers { members, .. } => Some(members.len()),
+            _ => None,
+        })
+    };
+    assert_eq!(listed(&mut a), Some(64));
+    for i in 64..200 {
+        event(&mut a, i, StreamEventKind::Left);
+    }
+    assert_eq!(listed(&mut a), None, "the ones not counted do not leave");
+    for i in 0..64 {
+        event(&mut a, i, StreamEventKind::Left);
+    }
+    assert_eq!(listed(&mut a), Some(0));
+
+    a.r.room_leave(a.s, NOTE).unwrap();
+    settle(&mut [&mut a]);
+    svc.refuse_stream_joins(Some((LogErrorCode::RateLimited, Some(24 * 3_600_000))));
+    a.r.room_join(a.s, NOTE).unwrap();
+    settle(&mut [&mut a]);
+    assert_eq!(
+        a.r.room_next_wakeup(),
+        Some(a.clock.get() as i64 + 5 * 60_000),
+        "asked again within five minutes whatever the service says"
+    );
+}
