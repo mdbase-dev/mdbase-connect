@@ -18,16 +18,21 @@ import * as Y from "yjs";
 /** The part of the editor's document and the part of the room's text that are
  * the same text. Each runs from the position given here to the end.
  *
- * A position is read when the editor is bound and again after a change that
- * reaches before it. A change at or after it never moves it. */
+ * A position is read when the editor is bound. */
 export interface RoomRange {
   /** Where the room's text begins in the editor's document, when the document
    * holds something before it: a buffer of the whole file begins with the
-   * frontmatter. Default 0. */
+   * frontmatter. Default 0.
+   *
+   * Read again after every change made in the editor, because a change
+   * anywhere can move it: text typed at the top of a file becomes its
+   * frontmatter when the closing line is typed. What then lies before the
+   * position is no longer the room's text, and is taken out of it. */
   editorFrom?: (doc: Text) => number;
   /** Where the editor's part begins in the room's text, when the editor leaves
    * the beginning out: one that shows the title in a field of its own leaves
-   * out the heading. Default 0. */
+   * out the heading. Default 0. Read again after a change to the text that
+   * reaches before it; a change at or after it never moves it. */
   textFrom?: (text: string) => number;
 }
 
@@ -176,7 +181,8 @@ class Binding {
 
   /** The editor changed: make the same change to the text. */
   private typed(transaction: Transaction): void {
-    let within = true;
+    const start = this.options.editorFrom?.(transaction.newDoc) ?? 0;
+    let within = start === this.editorFrom;
     transaction.changes.iterChangedRanges((from) => {
       if (from < this.editorFrom) within = false;
     });
@@ -188,8 +194,8 @@ class Binding {
         edits.push({ from: from - this.editorFrom, to: to - this.editorFrom, insert: inserted.toString() });
       });
     } else {
-      // Reached before the room's text: find where it begins now, and take what follows.
-      this.editorFrom = this.options.editorFrom?.(transaction.newDoc) ?? 0;
+      // Reached before the room's text, or moved where it begins: take what follows.
+      this.editorFrom = start;
       const edit = replacement(plain(before!), transaction.newDoc.sliceString(this.editorFrom));
       if (edit) edits.push(edit);
     }
