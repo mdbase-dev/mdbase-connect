@@ -725,8 +725,13 @@ What is there, and what is missing:
 
 - **The stream.** Both ways already give the replica a stream transport: the
   daemon has its own, and the application host has the SDK's. No new host
-  interface is needed. What is missing is a test at the plugin's boundary
-  that presence and a room reach a peer through each.
+  interface is needed. Both are tested with the SDK the plugin uses, in this
+  repository, where a daemon and a log service can be run: two SDK clients
+  connected as the plugin connects, over one daemon's localhost link, see
+  each other's presence and share a room; and the SDK's application host
+  shares presence and a room with a daemon on another device through the
+  log service's browser socket. Neither runs the plugin's own code, which
+  adds its connect options on one side and its hidden page on the other.
 - **The editor fence.** The contract (`replica-client-api.md` §14) and its
   frames exist. The replica does not serve it: `fence_report` and
   `fence_result` answer `unavailable`, `fence` is not offered in the
@@ -829,8 +834,10 @@ bytes the fence expects reach the disk while someone types.
 7. **Editor**: adopt room mode, which means editing through `records.open`
    (§9), and show remote cursors from presence.
 8. **Obsidian** (above), as five changes:
-   1. Plugin: a test that presence and a room reach a peer through each of
-      its two ways of syncing.
+   1. A test that presence and a room reach a peer through each of the
+      plugin's two ways of syncing. **Done**, in this repository (above).
+      The native log gateway did not serve browser sockets, so the SDK's
+      application host had never been run against it; it does now.
    2. Replica and daemon: serve the fence of §14.
    3. Replica: the file rule for a record with a local room, with the crash
       case as its test.
