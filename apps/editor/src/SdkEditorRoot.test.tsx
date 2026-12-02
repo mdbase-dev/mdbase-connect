@@ -332,7 +332,7 @@ const noDraftBackup = "Unsaved edits cannot be backed up in this browser. Keep t
 
 async function anotherEditor(f: Awaited<ReturnType<typeof readyFixture>>) {
   const client = await f.replica.client();
-  const gateway = new NativeEditorGateway(f.mdbase, { ...f.connection, records: client });
+  const gateway = new NativeEditorGateway(f.mdbase, { ...f.connection, records: client, files: client.files });
   onTestFinished(() => { gateway.dispose(); return client.close(); });
   return gateway;
 }
@@ -658,10 +658,10 @@ async function opened(second = false) {
   onTestFinished(() => gateway.dispose());
   const opening = vi.spyOn(gateway, "openNote");
   let leave!: Parameters<EditorCollectionSwitcher>[0];
-  render(<App gateway={gateway} collectionSwitcher={callback => { leave = callback; return null; }} />);
+  const view = render(<App gateway={gateway} collectionSwitcher={callback => { leave = callback; return null; }} />);
   const body = await screen.findByDisplayValue("Original");
   const { session } = await opening.mock.results[0].value;
-  return { ...f, gateway, session, body, leave, id: f.replica.allRecords[0].id };
+  return { ...f, view, gateway, session, body, leave, id: f.replica.allRecords[0].id };
 }
 
 it("offers the original ID's stored draft after Delete and Undo", async () => {
@@ -1048,4 +1048,24 @@ it("keeps a replacement out of a delayed forward rename", async () => {
   await act(async () => resume());
   await act(async () => { await rename.mock.results[0].value.catch(() => undefined); });
   expect(replica.allRecords.find(r => r.id === replacement)?.path).toBe("one.md");
+});
+
+it.each([false, true])("finishes a checkpointed autosave after leaving the note (restart %s)", async restart => {
+  const f = await opened(true);
+  fireEvent.change(f.body, { target: { value: "Queued for autosave" } });
+  await act(async () => f.session.keepDraft());
+  expect(f.session.getSnapshot().checkpoint?.stored).toBe(true);
+  expect(f.replica.allRecords[0].body).toBe("Original");
+  fireEvent.click(screen.getByRole("option", { name: /two/i }));
+  await screen.findByDisplayValue("Other");
+  await waitFor(() => expect(f.replica.allRecords.find(r => r.id === f.id)?.body).toBe("Queued for autosave"));
+  if (restart) {
+    f.view.unmount();
+    f.gateway.dispose();
+    await f.client.close();
+    const gateway = await anotherEditor(f);
+    render(<App gateway={gateway} />);
+    fireEvent.click(await screen.findByRole("option", { name: /one/i }));
+    await screen.findByDisplayValue("Queued for autosave");
+  }
 });

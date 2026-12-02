@@ -194,7 +194,7 @@ export class NoteSessionStore {
 
   releaseIfUnused(session: NoteSession, shown: readonly string[]) {
     if (shown.includes(session.path) || session.windowWriting || session.activity || session.deleted ||
-        session.mutationController || session.snapshot.state === "saving") return false;
+        session.mutationController || session.snapshot.state === "unsaved" || session.snapshot.state === "saving") return false;
     this.delete(session);
     return true;
   }

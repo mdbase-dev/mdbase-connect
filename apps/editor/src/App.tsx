@@ -869,12 +869,6 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   useCollectionWatch({ phase, index: indexController, files: fileController, assets: fileAssetStore,
     refreshDescription, setConnectionState, setConnectionIssue, setNotice });
 
-  const saveCurrentInBackground = useCallback(() => {
-    const session = noteSessions.current.active;
-    if (!session || !session.dirty || session.needsReview || session.snapshot.recovery || session.deletedElsewhere) return;
-    void session.save();
-  }, []);
-
   /** An edit in the editor: to the open new note, or to the active note's session. Routed when it happens, not when it rendered. */
   function editNote(change: Partial<Pick<Draft, "title" | "body">>) {
     const open = newNoteState.current.open;
@@ -941,7 +935,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
       if (options.historyIndex !== undefined) recordNoteNavigation(path, options.historyIndex);
       return;
     }
-    saveCurrentInBackground();
+
     setPendingNotePath(path);
     setNotice(undefined);
     void openNote(path, options).then((opened) => {
@@ -971,7 +965,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
 
   function navigateToFile(file: CollectionFile) {
     cancelNoteNavigation();
-    saveCurrentInBackground();
+
     closeNewNote();
     closeSidePanels();
     setSelectedCollectionFile(file);
@@ -987,7 +981,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   /** Puts away whatever the editor shows, for a tab with no note in it. */
   function showNoNote() {
     cancelNoteNavigation();
-    saveCurrentInBackground();
+
     closeNewNote();
     noteSessions.current.deactivate();
     setDocument(undefined);
@@ -1496,7 +1490,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
       cancelNoteNavigation();
       setSelectedCollectionFile(undefined);
       setNotice(undefined);
-      saveCurrentInBackground();
+
       setSurface("notes");
       closeSidePanels();
       setOutlineOpen(false);
@@ -1761,7 +1755,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     linkCreations.current.add(linked.path);
     cancelNoteNavigation();
     const navigation = navigationGeneration.current;
-    saveCurrentInBackground();
+
     setPendingNotePath(linked.path);
     setNotice(undefined);
     const token = mutationScope.current.token();
@@ -2052,7 +2046,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   function selectSurface(next: Surface) {
     setPeekPath(undefined);
     cancelNoteNavigation();
-    saveCurrentInBackground();
+
     setSurface(next);
     closeSidePanels();
     endRename();
