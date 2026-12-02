@@ -144,6 +144,45 @@ describe("device-local record draft", () => {
         expect(update).not.toHaveBeenCalled();
     });
 
+    it.each(["unchanged", "peer body", "peer field"] as const)(
+        "settles a confirmed body and field patch without inline records (%s)",
+        async (afterSave) => {
+            const f = fixture();
+            const client = await f.open();
+            const lease = await client.records.open(f.record.id, { checkpoint: f.checkpoint });
+            const lookup = client.awaitReceipt.bind(client);
+            vi.spyOn(client, "awaitReceipt").mockImplementation(async (...args) => {
+                const receipt = await lookup(...args);
+                expect(receipt.state).toBe("confirmed");
+                if (afterSave === "peer body") f.replica.editElsewhere(f.record.id, { body: "Peer comment" });
+                if (afterSave === "peer field") f.replica.editElsewhere(f.record.id, { frontmatter: { modified_at: "later" } });
+                // Native receipt lookups return status without an inline record revision.
+                const { records: _records, ...status } = receipt;
+                return status;
+            });
+            const update = vi.spyOn(client, "update");
+            lease.session.setBody("Revised comment");
+            lease.session.patchFrontmatter({ modified_at: "2026-12-02T09:52:47.383Z" });
+            const result = await lease.session.flush();
+            const current = await client.get(f.record.id, { include: { body: true } });
+            expect(update).toHaveBeenCalledOnce();
+            if (afterSave === "unchanged") {
+                expect(result.ok).toBe(true);
+                expect(current.body).toBe("Revised comment");
+                expect(lease.session.getSnapshot()).toMatchObject({
+                    state: "saved", dirty: false, remote: null, checkpoint: { needsReview: false },
+                });
+            } else {
+                expect(result.ok).toBe(false);
+                expect(lease.session.getSnapshot()).toMatchObject({
+                    state: "conflict", body: "Revised comment", remote: { revision: current.revision },
+                    checkpoint: { needsReview: true },
+                });
+            }
+            lease.release();
+        },
+    );
+
     it("keeps the original base while pending and the later typing across acknowledgement", async () => {
         const f = fixture();
         const client = await f.open();
