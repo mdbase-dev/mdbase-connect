@@ -35,7 +35,7 @@ const storedTitle = [
     "    pattern: 'tasks/{title}.md'", "    fields: [title]", "---", "",
 ].join("\n");
 
-it("reviews later typing when the peer removes its frontmatter boundary during settlement", async () => {
+it("keeps later typing as body when the peer removes the frontmatter block during settlement", async () => {
     const {c, peer} = await real();
     const w = await c.create({path: "test.md", frontmatter: {title: "old"}, body: "Original\n"});
     await w.confirmed;
@@ -52,10 +52,75 @@ it("reviews later typing when the peer removes its frontmatter boundary during s
         return r;
     });
     s.setBody("First save\n");
-    const result = await s.flush();
-    const stored = await peer.get(w.recordId, {include});
-    expect({ok: result.ok, body: stored.body, fields: stored.frontmatter, local: s.getSnapshot().body})
-        .toEqual({ok: false, body: "First save\n", fields: {}, local: later});
+    expect(await s.flush()).toMatchObject({ok: true});
+    expect(s.getSnapshot().body).toBe(later);
+    expect(await peer.get(w.recordId, {include})).toMatchObject({body: later, frontmatter: {}});
+});
+
+it("saves text typed during a save as body when it begins with two horizontal rules", async () => {
+    const {c, peer, make} = await real();
+    const w = await c.create({path: "plain.md", document: "Original\n"});
+    await w.confirmed;
+    const checkpoint = {scope: crypto.randomUUID()};
+    const a = await c.records.open(w.recordId, {checkpoint});
+    const later = "---\nSome prose\n---\nMore\n";
+    const receipt = c.awaitReceipt.bind(c);
+    vi.spyOn(c, "awaitReceipt").mockImplementationOnce(async (...args) => {
+        const {records: _records, ...status} = await receipt(...args);
+        a.session.setBody(later);
+        return status;
+    });
+    a.session.setBody("First\n");
+    expect(await a.session.flush()).toMatchObject({ok: true});
+    expect(await peer.get(w.recordId, {include})).toMatchObject({body: later, frontmatter: {}});
+    a.release();
+    const b = await (await make()).records.open(w.recordId, {checkpoint});
+    expect(b.session.getSnapshot()).toMatchObject({body: later, checkpoint: {needsReview: false}});
+    b.release();
+});
+
+it("keeps the record's fields when text is typed while a rename of a record that ends at its closing line is saved", async () => {
+    const {c, peer} = await real();
+    await (await c.resources.put("_types/task.md", storedTitle.replace("name: task", "name: task\nmatch:\n  path_glob: 'tasks/**/*.md'"))).confirmed;
+    const doc = "---\nstatus: important\n---";
+    const w = await c.create({path: "tasks/Old.md", document: doc});
+    await w.confirmed;
+    const a = await c.records.open(w.recordId, {checkpoint: {scope: crypto.randomUUID()}});
+    const receipt = c.awaitReceipt.bind(c);
+    vi.spyOn(c, "awaitReceipt").mockImplementationOnce(async (...args) => {
+        const {records: _records, ...status} = await receipt(...args);
+        expect(await peer.get(w.recordId, {include})).toMatchObject({path: "tasks/New.md", body: "", document: doc});
+        a.session.setBody("My note\n");
+        return status;
+    });
+    a.session.patchFrontmatter({title: "New"});
+    expect(await a.session.flush()).toMatchObject({ok: true});
+    expect(await peer.get(w.recordId, {include})).toMatchObject({body: "My note\n", frontmatter: {status: "important"}});
+    a.release();
+});
+
+it.each([false, true])("carries on with text typed after a save kept on the device, once it is confirmed (autosave: %s)", async autosave => {
+    const f = await fixture({confirmDelayMs: null}), c = await f.client();
+    const a = await c.records.open(f.record.id, {checkpoint: {scope: crypto.randomUUID()}, autosave: autosave ? {idleMs: 20} : false});
+    // A receipt looked up by its mutation has no inline record.
+    vi.spyOn(c, "awaitReceipt").mockImplementation(async mutation => {
+        const {records: _records, ...status} = await c.receipt(mutation);
+        return status;
+    });
+    a.session.setBody("First");
+    expect(await a.session.flush()).toMatchObject({ok: true, saved: "on_device"});
+    a.session.setBody("Later");
+    await a.session.keepDraft();
+    f.replica.confirmAll();
+    if (!autosave) {
+        await vi.waitFor(() => expect(snap(a).recovery).toBeNull());
+        expect(snap(a)).toMatchObject({state: "unsaved", body: "Later", checkpoint: {needsReview: false}});
+        expect(await a.session.flush()).toMatchObject({ok: true});
+    }
+    // The second write is the later text, and it is confirmed like the first.
+    await vi.waitFor(() => { f.replica.confirmAll(); expect(f.stored().body).toBe("Later"); });
+    await vi.waitFor(() => { f.replica.confirmAll(); expect(snap(a)).toMatchObject({dirty: false, body: "Later", checkpoint: {needsReview: false}}); });
+    a.release();
 });
 
 it("keeps a displayed conflict pending across a transient read error", async () => {

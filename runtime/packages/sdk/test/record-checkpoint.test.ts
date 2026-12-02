@@ -90,6 +90,34 @@ describe("device-local record draft", () => {
         expect(c.session.getSnapshot()).toMatchObject({ body: "Original", checkpoint: { stored: false, needsReview: false } });
     });
 
+    it.each(["inline", "lookup"])("does not report a draft stored when the write that moves its base fails (%s receipt)", async mode => {
+        const f = fixture();
+        const client = await f.open();
+        let key = "";
+        const store: RecordCheckpointStore = {
+            read: browserDraftStore.read,
+            replace: (k, expected, next) => {
+                key = k;
+                if (next && JSON.parse(next.value).base.body === "First") throw new Error("storage full");
+                return browserDraftStore.replace(k, expected, next);
+            },
+        };
+        const a = await client.records.open(f.record.id, { checkpoint: { ...f.checkpoint, store } });
+        const receipt = client.awaitReceipt.bind(client);
+        vi.spyOn(client, "awaitReceipt").mockImplementationOnce(async (...args) => {
+            const { records, ...status } = await receipt(...args);
+            a.session.setBody("Later");
+            await a.session.keepDraft();
+            return mode === "inline" ? { ...status, records } : status;
+        });
+        a.session.setBody("First");
+        await a.session.flush();
+        // The text is stored, over the base it had before the save and with the save outstanding.
+        expect(JSON.parse((await browserDraftStore.read(key))!.value)).toMatchObject({ body: "Later", base: { body: "Original" } });
+        expect(a.session.getSnapshot()).toMatchObject({ body: "Later", recovery: null,
+            checkpoint: { baseBody: "First", stored: false, problem: { message: "storage full" } } });
+    });
+
     it("keeps the previous checkpoint when its replacement cannot be queued", async () => {
         const key = crypto.randomUUID();
         const first = { revision: crypto.randomUUID(), value: "First draft" };
@@ -177,6 +205,43 @@ describe("device-local record draft", () => {
                 expect(lease.session.getSnapshot()).toMatchObject({
                     state: "conflict", body: "Revised comment", remote: { revision: current.revision },
                     checkpoint: { needsReview: true },
+                });
+            }
+            lease.release();
+        },
+    );
+
+    it.each(["unchanged", "with a field", "peer field", "peer body"] as const)(
+        "carries on with text typed while its save was confirmed without inline records (%s)",
+        async (variant) => {
+            const f = fixture();
+            const client = await f.open();
+            const lease = await client.records.open(f.record.id, { checkpoint: f.checkpoint, autosave: false });
+            const lookup = client.awaitReceipt.bind(client);
+            vi.spyOn(client, "awaitReceipt").mockImplementationOnce(async (...args) => {
+                const { records: _records, ...status } = await lookup(...args);
+                expect(status.state).toBe("confirmed");
+                if (variant === "peer field") f.replica.editElsewhere(f.record.id, { frontmatter: { status: "theirs" } });
+                if (variant === "peer body") f.replica.editElsewhere(f.record.id, { body: "Peer text" });
+                lease.session.setBody("Later typing");
+                return status;
+            });
+            lease.session.setBody("First edit");
+            if (variant === "with a field") lease.session.patchFrontmatter({ title: "Mine" });
+            const first = await lease.session.flush();
+            if (variant === "peer body") {
+                expect(first.ok).toBe(false);
+                expect(lease.session.getSnapshot()).toMatchObject({
+                    state: "conflict", body: "Later typing", remote: { body: "Peer text" }, checkpoint: { needsReview: true },
+                });
+            } else {
+                expect(first.ok).toBe(true);
+                expect(lease.session.getSnapshot()).toMatchObject({
+                    state: "saved", dirty: false, body: "Later typing", remote: null, checkpoint: { needsReview: false, stored: false },
+                });
+                expect(await client.get(f.record.id, { include: { body: true } })).toMatchObject({
+                    body: "Later typing",
+                    frontmatter: { title: variant === "with a field" ? "Mine" : "Title", ...(variant === "peer field" ? { status: "theirs" } : {}) },
                 });
             }
             lease.release();

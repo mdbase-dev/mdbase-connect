@@ -164,7 +164,13 @@ export class DraftCheckpoint {
             const hash = payload === null ? null : revisionOf(payload);
             if (checkCurrent || hash !== this.contentHash) {
                 const next = payload === null ? null : { revision: crypto.randomUUID(), value: payload };
-                await this.store.replace(this.key, this.revision, next);
+                try {
+                    await this.store.replace(this.key, this.revision, next);
+                } catch (error) {
+                    // What is stored is no longer the draft as it stands, typed again or not.
+                    this.storedVersion = -1;
+                    throw error;
+                }
                 this.revision = next?.revision ?? null;
                 this.contentHash = hash;
             }
