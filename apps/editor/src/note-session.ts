@@ -1,5 +1,5 @@
-import { PropertyEdits } from "./property-edits";
-import { MdbaseError, type RecordSessionSnapshot, type PlainValue, type RecordLease, type RecordSession } from "@mdbase-dev/sdk";
+import { PropertyEdits, type FieldPatch } from "./property-edits";
+import { MdbaseError, type RecordSessionSnapshot, type RecordView, type PlainValue, type RecordLease, type RecordSession } from "@mdbase-dev/sdk";
 import { t } from "@lingui/core/macro";
 import type { CollectionTypeDescriptor, JsonObject } from "./connect-types";
 import type { CollectionGateway, NoteDocument, TitleSource } from "./model";
@@ -73,6 +73,15 @@ export class NoteSession {
   subscribe(listener: () => void) { return this.lease.session.subscribe(listener); }
   setBody(body: string) { this.lease.session.setBody(body); }
   patchFrontmatter(patch: Parameters<RecordSession["patchFrontmatter"]>[0]) { this.lease.session.patchFrontmatter(patch); }
+  handoffFields(patch: FieldPatch, against: RecordView) {
+    // Until the SDK accepts { against }, keep overlapping held input with its owner.
+    const current = this.snapshot.record;
+    if (current.revision !== against.revision && Object.keys(patch).some(key =>
+      JSON.stringify(current.frontmatter[key]) !== JSON.stringify(against.frontmatter[key]))) {
+      throw new Error(t`This item changed elsewhere. Review the latest version before trying again.`);
+    }
+    this.patchFrontmatter(patch);
+  }
   resolve(keep: "mine" | "theirs") { this.lease.session.resolve({ keep }); }
   reviewDraft(keep: "mine" | "theirs") { return this.lease.session.reviewDraft(keep); }
   release() { this.lease.release(); }
@@ -84,14 +93,40 @@ export class NoteSession {
     if (!result.ok) throw new MdbaseError(result.problem);
     return result;
   }
-  async flush() {
-    do {
-      if (this.needsReview) throw new Error(t`Recover the unsaved edits in this note before changing it.`);
-      await this.sync();
-      // A pending checkpoint still owns its capture. Repeated flushes would
-      // wait for the same receipt forever and expose the old base revision.
-      if (this.snapshot.recovery || this.snapshot.state === "saved_on_device" || this.needsReview) throw new Error(t`Check whether this change went through before trying again.`);
-    } while (this.dirty);
+  assertShown(shown: Pick<NoteDocument, "path" | "id" | "revision">) {
+    const record = this.snapshot.record;
+    if (record.id !== shown.id || record.path !== shown.path || record.revision !== shown.revision)
+      throw new Error(t`This item changed elsewhere. Review the latest version before trying again.`);
+  }
+
+  /** A clean command uses the displayed version. Typing may advance it only by its own write. */
+  async flush(shown = this.document) {
+    this.assertShown(shown);
+    if (this.needsReview) throw new Error(t`Recover the unsaved edits in this note before changing it.`);
+    const due = () => this.dirty || !!this.snapshot.recovery || this.snapshot.state === "saving";
+    if (!due()) {
+      if (this.snapshot.state === "saved_on_device") throw new Error(t`Check whether this change went through before trying again.`);
+      return shown;
+    }
+    let submitted = this.snapshot.recovery;
+    const stop = this.subscribe(() => { submitted = this.snapshot.recovery ?? submitted; });
+    try {
+      do {
+        const result = await this.sync();
+        if (this.snapshot.recovery || result.saved || this.needsReview)
+          throw new Error(t`Check whether this change went through before trying again.`);
+        if (!due()) {
+          const settled = this.snapshot.lastReceipt;
+          const views = submitted && settled?.mutation === submitted.mutationId
+            ? submitted.write?.receipt.records ?? settled.records : undefined;
+          const receipt = views?.find(record => record.id === shown.id);
+          if (!receipt || receipt.path !== shown.path || receipt.revision !== result.record.revision)
+            throw new Error(t`This item changed elsewhere. Review the latest version before trying again.`);
+          this.assertShown(receipt);
+          return noteDocument(result.record);
+        }
+      } while (true);
+    } finally { stop(); }
   }
 
   private project() {

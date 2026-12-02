@@ -2093,11 +2093,6 @@ msgstr "その変更を元に戻せませんでした。{0}"
 
 #. placeholder {0}: session.draft.title || session.document.path
 #: src/use-note-actions.ts
-msgid "Couldn’t update properties for “{0}”. {message}"
-msgstr "「{0}」のプロパティを更新できませんでした。{message}"
-
-#. placeholder {0}: session.draft.title || session.document.path
-#: src/use-note-actions.ts
 msgid "Couldn’t update source for “{0}”. {message}"
 msgstr "「{0}」のソースを更新できませんでした。{message}"
 
@@ -3136,7 +3131,6 @@ msgid "Keep a daily Markdown journal"
 msgstr "Markdown で日々のジャーナルを記録"
 
 #: src/ConflictResolver.tsx
-#: src/PropertiesPanel.tsx
 msgid "Keep my edits"
 msgstr "自分の編集を保持"
 
@@ -4592,10 +4586,6 @@ msgid "Properties"
 msgstr "プロパティ"
 
 #: src/PropertiesPanel.tsx
-msgid "Properties could not be saved."
-msgstr "プロパティを保存できませんでした。"
-
-#: src/PropertiesPanel.tsx
 msgid "Properties format"
 msgstr "プロパティの形式"
 
@@ -4716,11 +4706,6 @@ msgstr "レコードのフロントマターは YAML マッピングにしてく
 #: src/PropertiesPanel.tsx
 msgid "Record source"
 msgstr "レコードのソース"
-
-#. placeholder {0}: move.from
-#: src/App.tsx
-msgid "Recover the unsaved edits in “{0}” before moving this folder."
-msgstr "このフォルダーを移動する前に、「{0}」の未保存の編集を復元してください。"
 
 #: src/App.tsx
 msgid "Recover unsaved edits before moving this note."
@@ -5058,7 +5043,6 @@ msgstr "エディターを開き直す"
 msgid "Retry opening note"
 msgstr "ノートをもう一度開く"
 
-#: src/PropertiesPanel.tsx
 #: src/WorkspaceChrome.tsx
 msgid "Retry save"
 msgstr "保存を再試行"
@@ -5833,10 +5817,6 @@ msgstr "契約フィールド"
 msgid "The current file does not confirm this upload. Resolve its original operation before trying again."
 msgstr "現在のファイルからは、このアップロードを確認できません。再試行前に元の操作を解決してください。"
 
-#: src/next-editor-records.ts
-msgid "The current note is protected. Keep the original operation for recovery before reporting it as saved."
-msgstr "現在のノートは保護されています。保存済みとして報告する前に、復元のため元の操作を保持してください。"
-
 #: src/TypeBrowser.tsx
 msgid "the current rules"
 msgstr "現在のルール"
@@ -5959,7 +5939,6 @@ msgstr "ノートの変更は拒否されました。"
 
 #: direct/RecordWorkspace.tsx
 #: src/App.tsx
-#: src/note-session.ts
 msgid "The note changed elsewhere. Copy your text before reopening it."
 msgstr "このノートは別の場所で変更されました。開き直す前にテキストをコピーしてください。"
 
@@ -6019,10 +5998,6 @@ msgstr "あなたのアカウントを主張する人物レコードが有効で
 #: src/YourPersonPanel.tsx
 msgid "The record's display name belongs to this collection and is not synchronised with your account."
 msgstr "レコードの表示名はこのコレクションに属し、アカウントとは同期されません。"
-
-#: src/next-editor-records.ts
-msgid "The saved note changed its record identity."
-msgstr "保存済みノートのレコード識別子が変わりました。"
 
 #: src/type-schema.ts
 msgid "The schema path does not identify an object field."
@@ -6319,7 +6294,7 @@ msgstr "これは mdbase にあるこのノートの最も古いバージョン�
 
 #: src/gateway.ts
 #: src/next-editor-records.ts
-#: src/PropertiesPanel.tsx
+#: src/note-session.ts
 #: src/use-note-actions.ts
 msgid "This item changed elsewhere. Review the latest version before trying again."
 msgstr "この項目は別の場所で変更されました。もう一度試す前に最新版を確認してください。"
@@ -6331,10 +6306,6 @@ msgstr "この項目はサイズの上限を超えています。"
 #: src/gateway.ts
 msgid "This item no longer exists."
 msgstr "この項目は存在しません。"
-
-#: src/App.tsx
-msgid "This note already moved elsewhere."
-msgstr "このノートはすでに別の場所に移動しました。"
 
 #: src/next-editor-records.ts
 msgid "This note change has a conflict. Resolve it before continuing."
@@ -6364,10 +6335,6 @@ msgstr "ノートが大きすぎるか、開いているノートが多すぎま
 #: src/use-note-actions.ts
 msgid "This note moved before the rename check could begin."
 msgstr "名前変更の確認を始める前に、このノートが移動されました。"
-
-#: src/use-note-actions.ts
-msgid "This note moved before the rename could begin."
-msgstr "名前変更を始める前に、このノートが移動されました。"
 
 #: src/App.tsx
 msgid "This note was deleted in another app or on another device."
@@ -6801,7 +6768,6 @@ msgid "Use it here instead"
 msgstr "こちらで使う"
 
 #: src/ConflictResolver.tsx
-#: src/PropertiesPanel.tsx
 msgid "Use latest"
 msgstr "最新版を使用"
 

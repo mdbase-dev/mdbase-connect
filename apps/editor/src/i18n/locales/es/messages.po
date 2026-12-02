@@ -2093,11 +2093,6 @@ msgstr "No se pudo deshacer ese cambio. {0}"
 
 #. placeholder {0}: session.draft.title || session.document.path
 #: src/use-note-actions.ts
-msgid "Couldn’t update properties for “{0}”. {message}"
-msgstr "No se pudieron actualizar las propiedades de «{0}». {message}"
-
-#. placeholder {0}: session.draft.title || session.document.path
-#: src/use-note-actions.ts
 msgid "Couldn’t update source for “{0}”. {message}"
 msgstr "No se pudo actualizar el código fuente de «{0}». {message}"
 
@@ -3136,7 +3131,6 @@ msgid "Keep a daily Markdown journal"
 msgstr "Lleva un diario cotidiano en Markdown"
 
 #: src/ConflictResolver.tsx
-#: src/PropertiesPanel.tsx
 msgid "Keep my edits"
 msgstr "Conservar mis ediciones"
 
@@ -4592,10 +4586,6 @@ msgid "Properties"
 msgstr "Propiedades"
 
 #: src/PropertiesPanel.tsx
-msgid "Properties could not be saved."
-msgstr "No se pudieron guardar las propiedades."
-
-#: src/PropertiesPanel.tsx
 msgid "Properties format"
 msgstr "Formato de las propiedades"
 
@@ -4716,11 +4706,6 @@ msgstr "El frontmatter del registro debe ser un mapeo YAML."
 #: src/PropertiesPanel.tsx
 msgid "Record source"
 msgstr "Código fuente del registro"
-
-#. placeholder {0}: move.from
-#: src/App.tsx
-msgid "Recover the unsaved edits in “{0}” before moving this folder."
-msgstr "Recupera las ediciones sin guardar de «{0}» antes de mover esta carpeta."
 
 #: src/App.tsx
 msgid "Recover unsaved edits before moving this note."
@@ -5058,7 +5043,6 @@ msgstr "Reintentar abrir el editor"
 msgid "Retry opening note"
 msgstr "Volver a intentar abrir la nota"
 
-#: src/PropertiesPanel.tsx
 #: src/WorkspaceChrome.tsx
 msgid "Retry save"
 msgstr "Reintentar guardado"
@@ -5833,10 +5817,6 @@ msgstr "El campo del contrato"
 msgid "The current file does not confirm this upload. Resolve its original operation before trying again."
 msgstr "El archivo actual no confirma esta subida. Resuelve su operación original antes de volver a intentarlo."
 
-#: src/next-editor-records.ts
-msgid "The current note is protected. Keep the original operation for recovery before reporting it as saved."
-msgstr "La nota actual está protegida. Conserva la operación original para la recuperación antes de darla por guardada."
-
 #: src/TypeBrowser.tsx
 msgid "the current rules"
 msgstr "las reglas actuales"
@@ -5959,7 +5939,6 @@ msgstr "Se rechazó el cambio de la nota."
 
 #: direct/RecordWorkspace.tsx
 #: src/App.tsx
-#: src/note-session.ts
 msgid "The note changed elsewhere. Copy your text before reopening it."
 msgstr "La nota cambió en otro lugar. Copia el texto antes de volver a abrirla."
 
@@ -6019,10 +5998,6 @@ msgstr "El registro de persona que reclama tu cuenta no es válido."
 #: src/YourPersonPanel.tsx
 msgid "The record's display name belongs to this collection and is not synchronised with your account."
 msgstr "El nombre visible del registro pertenece a esta colección y no se sincroniza con tu cuenta."
-
-#: src/next-editor-records.ts
-msgid "The saved note changed its record identity."
-msgstr "La nota guardada cambió su identidad de registro."
 
 #: src/type-schema.ts
 msgid "The schema path does not identify an object field."
@@ -6319,7 +6294,7 @@ msgstr "Esta es la versión más antigua de esta nota en mdbase."
 
 #: src/gateway.ts
 #: src/next-editor-records.ts
-#: src/PropertiesPanel.tsx
+#: src/note-session.ts
 #: src/use-note-actions.ts
 msgid "This item changed elsewhere. Review the latest version before trying again."
 msgstr "Este elemento cambió en otro lugar. Revisa la última versión antes de volver a intentarlo."
@@ -6331,10 +6306,6 @@ msgstr "Este elemento supera el límite de tamaño."
 #: src/gateway.ts
 msgid "This item no longer exists."
 msgstr "Este elemento ya no existe."
-
-#: src/App.tsx
-msgid "This note already moved elsewhere."
-msgstr "Esta nota ya se movió a otro lugar."
 
 #: src/next-editor-records.ts
 msgid "This note change has a conflict. Resolve it before continuing."
@@ -6364,10 +6335,6 @@ msgstr "Esta nota es demasiado grande o hay demasiadas notas abiertas."
 #: src/use-note-actions.ts
 msgid "This note moved before the rename check could begin."
 msgstr "Esta nota se movió antes de que pudiera empezar la comprobación del cambio de nombre."
-
-#: src/use-note-actions.ts
-msgid "This note moved before the rename could begin."
-msgstr "Esta nota se movió antes de que pudiera empezar el cambio de nombre."
 
 #: src/App.tsx
 msgid "This note was deleted in another app or on another device."
@@ -6801,7 +6768,6 @@ msgid "Use it here instead"
 msgstr "Usarlo aquí en su lugar"
 
 #: src/ConflictResolver.tsx
-#: src/PropertiesPanel.tsx
 msgid "Use latest"
 msgstr "Usar la más reciente"
 

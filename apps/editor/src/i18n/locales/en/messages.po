@@ -2093,11 +2093,6 @@ msgstr "Couldn’t undo that change. {0}"
 
 #. placeholder {0}: session.draft.title || session.document.path
 #: src/use-note-actions.ts
-msgid "Couldn’t update properties for “{0}”. {message}"
-msgstr "Couldn’t update properties for “{0}”. {message}"
-
-#. placeholder {0}: session.draft.title || session.document.path
-#: src/use-note-actions.ts
 msgid "Couldn’t update source for “{0}”. {message}"
 msgstr "Couldn’t update source for “{0}”. {message}"
 
@@ -3136,7 +3131,6 @@ msgid "Keep a daily Markdown journal"
 msgstr "Keep a daily Markdown journal"
 
 #: src/ConflictResolver.tsx
-#: src/PropertiesPanel.tsx
 msgid "Keep my edits"
 msgstr "Keep my edits"
 
@@ -4592,10 +4586,6 @@ msgid "Properties"
 msgstr "Properties"
 
 #: src/PropertiesPanel.tsx
-msgid "Properties could not be saved."
-msgstr "Properties could not be saved."
-
-#: src/PropertiesPanel.tsx
 msgid "Properties format"
 msgstr "Properties format"
 
@@ -4716,11 +4706,6 @@ msgstr "Record frontmatter must be a YAML mapping."
 #: src/PropertiesPanel.tsx
 msgid "Record source"
 msgstr "Record source"
-
-#. placeholder {0}: move.from
-#: src/App.tsx
-msgid "Recover the unsaved edits in “{0}” before moving this folder."
-msgstr "Recover the unsaved edits in “{0}” before moving this folder."
 
 #: src/App.tsx
 msgid "Recover unsaved edits before moving this note."
@@ -5058,7 +5043,6 @@ msgstr "Retry opening editor"
 msgid "Retry opening note"
 msgstr "Retry opening note"
 
-#: src/PropertiesPanel.tsx
 #: src/WorkspaceChrome.tsx
 msgid "Retry save"
 msgstr "Retry save"
@@ -5833,10 +5817,6 @@ msgstr "The contract field"
 msgid "The current file does not confirm this upload. Resolve its original operation before trying again."
 msgstr "The current file does not confirm this upload. Resolve its original operation before trying again."
 
-#: src/next-editor-records.ts
-msgid "The current note is protected. Keep the original operation for recovery before reporting it as saved."
-msgstr "The current note is protected. Keep the original operation for recovery before reporting it as saved."
-
 #: src/TypeBrowser.tsx
 msgid "the current rules"
 msgstr "the current rules"
@@ -5959,7 +5939,6 @@ msgstr "The note change was rejected."
 
 #: direct/RecordWorkspace.tsx
 #: src/App.tsx
-#: src/note-session.ts
 msgid "The note changed elsewhere. Copy your text before reopening it."
 msgstr "The note changed elsewhere. Copy your text before reopening it."
 
@@ -6019,10 +5998,6 @@ msgstr "The person record that claims your account is not valid."
 #: src/YourPersonPanel.tsx
 msgid "The record's display name belongs to this collection and is not synchronised with your account."
 msgstr "The record's display name belongs to this collection and is not synchronised with your account."
-
-#: src/next-editor-records.ts
-msgid "The saved note changed its record identity."
-msgstr "The saved note changed its record identity."
 
 #: src/type-schema.ts
 msgid "The schema path does not identify an object field."
@@ -6319,7 +6294,7 @@ msgstr "This is the earliest version mdbase has for this note."
 
 #: src/gateway.ts
 #: src/next-editor-records.ts
-#: src/PropertiesPanel.tsx
+#: src/note-session.ts
 #: src/use-note-actions.ts
 msgid "This item changed elsewhere. Review the latest version before trying again."
 msgstr "This item changed elsewhere. Review the latest version before trying again."
@@ -6331,10 +6306,6 @@ msgstr "This item exceeds the size limit."
 #: src/gateway.ts
 msgid "This item no longer exists."
 msgstr "This item no longer exists."
-
-#: src/App.tsx
-msgid "This note already moved elsewhere."
-msgstr "This note already moved elsewhere."
 
 #: src/next-editor-records.ts
 msgid "This note change has a conflict. Resolve it before continuing."
@@ -6364,10 +6335,6 @@ msgstr "This note is too large or too many notes are open."
 #: src/use-note-actions.ts
 msgid "This note moved before the rename check could begin."
 msgstr "This note moved before the rename check could begin."
-
-#: src/use-note-actions.ts
-msgid "This note moved before the rename could begin."
-msgstr "This note moved before the rename could begin."
 
 #: src/App.tsx
 msgid "This note was deleted in another app or on another device."
@@ -6801,7 +6768,6 @@ msgid "Use it here instead"
 msgstr "Use it here instead"
 
 #: src/ConflictResolver.tsx
-#: src/PropertiesPanel.tsx
 msgid "Use latest"
 msgstr "Use latest"
 

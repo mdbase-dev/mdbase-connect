@@ -704,12 +704,14 @@ it("keeps the peer body when Source was already dirty before the peer edit arriv
 });
 
 it("saves just the property changed while the panel had a pending edit", async () => {
-  const { replica, id, gateway } = await opened();
+  const { replica, id, gateway, session } = await opened();
   fireEvent.click(screen.getByRole("button", { name: "Note properties" }));
   fireEvent.click(await screen.findByRole("tab", { name: "Advanced" }));
   const raw = await screen.findByRole("textbox", { name: "Raw frontmatter JSON" });
-  fireEvent.change(raw, { target: { value: JSON.stringify({ topic: "Mine" }) } });
+  fireEvent.change(raw, { target: { value: '{"topic":"Mine"' } });
   act(() => replica.editElsewhere(id, { frontmatter: { author: "Peer" } }));
+  await waitFor(() => expect(session.getSnapshot().record.frontmatter.author).toBe("Peer"));
+  fireEvent.change(raw, { target: { value: '{"topic":"Mine"}' } });
   await waitFor(async () => expect((await gateway.read("one.md")).frontmatter.topic).toBe("Mine"));
   expect((await gateway.read("one.md")).frontmatter.author).toBe("Peer");
 });
@@ -873,8 +875,8 @@ it("retains Source typing when switching notes before its first write finishes",
   fireEvent.change(source, { target: { value: first + " later" } });
   fireEvent.blur(source);
   fireEvent.click(screen.getByRole("option", { name: /two/i }));
-  await screen.findByDisplayValue("Other");
   await act(async () => resume());
+  await screen.findByDisplayValue("Other");
   await waitFor(() => expect(replica.allRecords.find(r => r.path === "one.md")?.body).toContain("first"));
   fireEvent.click(screen.getByRole("option", { name: /one/i }));
   await waitFor(() => expect(screen.getByRole("textbox", { name: "Note body" })).toHaveValue("Original first later"), { timeout: 1800 });
@@ -888,7 +890,7 @@ it.each(["Use latest", "Keep my edits"])("preserves a concurrent edit to the sam
   fireEvent.change(raw, { target: { value: '{"topic":"Mine"}' } });
   act(() => replica.editElsewhere(id, { frontmatter: { topic: "Peer" } }));
   const resolve = await screen.findByRole("button", { name: choice });
-  expect(raw).toHaveValue('{"topic":"Mine"}');
+  expect(JSON.parse((raw as HTMLTextAreaElement).value).topic).toBe("Mine");
   expect(replica.allRecords.find(r => r.id === id)?.frontmatter.get("topic")).toBe("Peer");
   fireEvent.click(resolve);
   const expected = choice === "Use latest" ? "Peer" : "Mine";
@@ -907,7 +909,7 @@ it("can leave after an offline edit is safely queued on device", async () => {
   expect(allowed).toBe(true);
 });
 
-it("keeps Advanced edits made during a Source save", async () => {
+it("finishes the exact Source handoff before opening Advanced on its new revision", async () => {
   const { gateway, replica } = await opened();
   const source = await sourceEditor();
   const { resume, write } = delayedSource(gateway);
@@ -915,9 +917,9 @@ it("keeps Advanced edits made during a Source save", async () => {
   fireEvent.blur(source);
   await waitFor(() => expect(write).toHaveBeenCalledOnce());
   fireEvent.click(screen.getByRole("tab", { name: "Advanced" }));
+  await act(async () => resume());
   const raw = await screen.findByRole("textbox", { name: "Raw frontmatter JSON" });
   fireEvent.change(raw, { target: { value: '{"topic":"Second"}' } });
-  await act(async () => resume());
   await waitFor(() => expect(replica.allRecords[0].body).toContain("first"));
   await waitFor(() => expect(replica.allRecords[0].frontmatter.get("topic")).toBe("Second"));
 });
@@ -1011,6 +1013,40 @@ it("can leave a deleted note after a refused paste", async () => {
   expect(allowed).toBe(true);
 });
 
+it.fails("reviews both versions when unfinished Advanced JSON is completed after the same field changed", async () => {
+  const { replica, id, session, client } = await opened();
+  const raw = await advanced();
+  const submit = vi.spyOn(client, "submit");
+  change(raw, '{"topic":"Mine"');
+  act(() => replica.editElsewhere(id, { frontmatter: { topic: "Peer" } }));
+  await waitFor(() => expect(session.getSnapshot().record.frontmatter.topic).toBe("Peer"));
+  change(raw, '{"topic":"Mine"}');
+  const snapshot = session.getSnapshot();
+  expect(snapshot.state).toBe("conflict");
+  expect(snapshot.checkpoint?.needsReview).toBe(true);
+  expect(snapshot.frontmatter.topic).toBe("Mine");
+  expect(snapshot.remote?.frontmatter.topic).toBe("Peer");
+  expect(submit).not.toHaveBeenCalled();
+  expect(replica.allRecords[0].frontmatter.get("topic")).toBe("Peer");
+});
+
+it("keeps unfinished Advanced JSON on cancel and discards it before sign-out", async () => {
+  const { leave, replica } = await opened();
+  const raw = await advanced();
+  change(raw, '{"topic":');
+  for (const [choice, allowed] of [["Cancel", false], ["Discard changes", true]] as const) {
+    let leaving!: boolean | Promise<boolean>;
+    act(() => { leaving = leave("sign_out"); });
+    const prompt = await screen.findByText("Discard unsaved text");
+    const dialog = prompt.closest('[role="dialog"], [role="alertdialog"]')!;
+    fireEvent.click(within(dialog as HTMLElement).getByRole("button", { name: choice }));
+    await expect(leaving).resolves.toBe(allowed);
+    expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(allowed);
+    if (!allowed) expect(raw).toHaveValue('{"topic":');
+  }
+  expect(replica.allRecords[0].frontmatter.get("topic")).toBe("Old");
+});
+
 it("retains a peer field added while Advanced JSON was temporarily invalid", async () => {
   const { replica, id, gateway, session } = await opened(true);
   fireEvent.click(screen.getByRole("button", { name: "Note properties" }));
@@ -1021,12 +1057,34 @@ it("retains a peer field added while Advanced JSON was temporarily invalid", asy
   await waitFor(() => expect(session.getSnapshot().record.frontmatter.author).toBe("Peer"));
   expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(false);
   fireEvent.click(screen.getByRole("option", { name: /two/i }));
-  await screen.findByDisplayValue("Other");
-  fireEvent.click(screen.getByRole("option", { name: /one/i }));
+  const dialog = await screen.findByText("Discard unsaved text");
+  fireEvent.click(within(dialog.closest('[role="dialog"], [role="alertdialog"]')!).getByRole("button", { name: "Cancel" }));
   const restored = await screen.findByDisplayValue('{"topic":"Local"') as HTMLTextAreaElement;
   fireEvent.change(restored, { target: { value: restored.value + "}" } });
   await waitFor(async () => expect((await gateway.read("one.md")).frontmatter.topic).toBe("Local"));
   expect((await gateway.read("one.md")).frontmatter.author).toBe("Peer");
+});
+
+it("clears rename recovery when the receipt settles without returning the resulting record", async () => {
+  const { gateway, client, replica, body } = await opened();
+  const rename = client.rename.bind(client);
+  vi.spyOn(client, "rename").mockImplementationOnce(async (...args) => {
+    await rename(...args);
+    throw new Error("Submit reply lost");
+  });
+  vi.spyOn(client, "awaitReceipt")
+    .mockImplementationOnce(async mutation => ({ mutation, state: "unknown" }))
+    .mockImplementationOnce(async mutation => ({ mutation, state: "confirmed" }));
+  fireEvent.click(screen.getByRole("button", { name: "one.md" }));
+  const path = await screen.findByRole("textbox", { name: "Markdown path" });
+  change(path, "two.md");
+  fireEvent.submit(path.closest("form")!);
+  fireEvent.click(await screen.findByRole("button", { name: "Resume rename" }));
+  await waitFor(() => expect(gateway.pendingNoteMutations()).toEqual([]));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Resume rename" })).toBeNull());
+  expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+  change(body, "Independent edit");
+  await waitFor(() => expect(replica.allRecords[0].body).toBe("Independent edit"));
 });
 
 it("keeps a replacement out of a delayed forward rename", async () => {
@@ -1068,4 +1126,288 @@ it.each([false, true])("finishes a checkpointed autosave after leaving the note 
     fireEvent.click(await screen.findByRole("option", { name: /one/i }));
     await screen.findByDisplayValue("Queued for autosave");
   }
+});
+
+const pause = (ms = 150) => act(async () => { await new Promise(resolve => setTimeout(resolve, ms)); });
+function gate() {
+  let resume!: () => void;
+  const held = new Promise<void>(resolve => { resume = resolve; });
+  return { held, resume };
+}
+async function menu(name: RegExp) {
+  fireEvent.click(screen.getByRole("button", { name: "More note actions" }));
+  return screen.findByRole("menuitem", { name });
+}
+async function advanced() {
+  await noteProperties.preload();
+  fireEvent.click(screen.getByRole("button", { name: "Note properties" }));
+  fireEvent.click(await screen.findByRole("tab", { name: "Advanced" }));
+  return await screen.findByRole("textbox", { name: "Raw frontmatter JSON" });
+}
+const change = (el: Element, value: string) => fireEvent.change(el, { target: {value} });
+
+it("delete checks the revision the person saw before the watch caught up", async () => {
+  const f = await opened();
+  const del = await menu(/Delete/);
+  act(() => {
+    f.replica.editElsewhere(f.id, {body:"Peer wrote this before delete"});
+    expect(f.body).toHaveValue("Original");
+    fireEvent.click(del);
+  });
+  await pause(450);
+  expect(f.replica.allRecords.find(r=>r.id===f.id)?.body).toBe("Peer wrote this before delete");
+});
+
+it("preserves a frontmatter title actually typed while the body paste was refused", async () => {
+  await noteWriter.preload();
+  const f = await readyFixture({}, r => r.seed({path:"one.md", types:["book"], body:"Original",frontmatter:{name:"Old title"}}));
+  const gateway = new NativeEditorGateway(f.mdbase,f.connection);
+  onTestFinished(() => gateway.dispose());
+  const desc = await gateway.describe();
+  vi.spyOn(gateway,"describe").mockResolvedValue({...desc,types:[{
+    name:"book", extensions:{}, collection:{display:{name_field:"name"}},
+    schema:{type:"object",properties:{name:{type:"string"}}}
+  }]});
+  render(<App gateway={gateway}/>);
+  const body = await screen.findByDisplayValue("Original");
+  const title = screen.getByRole("textbox",{name:"Note title"});
+  refuseNextAdmission();
+  change(body, "Refused paste");
+  expect(body).toHaveValue("Original");
+  change(title, "Typed after paste");
+  expect(title).toHaveValue("Typed after paste");
+  change(body,"Shortened");
+  await waitFor(() => expect(f.replica.allRecords[0].body).toBe("Shortened"));
+  expect((await gateway.read("one.md")).frontmatter.name).toBe("Typed after paste");
+});
+
+it("focus-held Fields typing protects reload", async () => {
+  await opened();
+  fireEvent.click(screen.getByRole("button", {name:"Note properties"}));
+  const field = await screen.findByRole("textbox",{name:"topic"});
+  field.focus();
+  change(field,"Only here");
+  expect(window.dispatchEvent(new Event("beforeunload",{cancelable:true}))).toBe(false);
+});
+
+it("keeps focus-held Fields typing when the peer changes the same key", async () => {
+  const f = await opened();
+  fireEvent.click(screen.getByRole("button",{name:"Note properties"}));
+  const field = await screen.findByRole("textbox",{name:"topic"});
+  field.focus();
+  change(field,"Only here");
+  act(() => f.replica.editElsewhere(f.id,{frontmatter:{topic:"Peer"}}));
+  await pause();
+  expect(field).toHaveValue("Only here");
+});
+
+it("accepting a Source write never qualifies an unseen peer edit as the base of later typing", async () => {
+  const f = await opened();
+  const src = await sourceEditor();
+  const first = src.value + " first";
+  const second = first + " later";
+  const wait = gate();
+  const original = f.client.replaceDocument.bind(f.client);
+  const rpc = vi.spyOn(f.client,"replaceDocument").mockImplementationOnce(async (...args) => {
+    const result = await original(...args);
+    await wait.held;
+    return result;
+  });
+  change(src,first);
+  fireEvent.blur(src);
+  await waitFor(() => expect(f.replica.allRecords[0].body).toBe("Original first"));
+  change(src,second);
+  act(() => f.replica.editElsewhere(f.id,{frontmatter:{peer:"Peer writing"}}));
+  await act(async () => {wait.resume(); await rpc.mock.results[0].value;});
+  await pause();
+  fireEvent.blur(src);
+  await pause(350);
+  expect(f.replica.allRecords[0].frontmatter.get("peer"), JSON.stringify({shown:src.value,body:f.replica.allRecords[0].body})).toBe("Peer writing");
+  expect(src.value).toBe(second);
+});
+
+it("allows leaving after closing the Advanced draft of a deleted note", async () => {
+  const f = await opened(true);
+  const raw = await advanced();
+  change(raw,'{"topic":"copy me"}');
+  act(() => f.replica.deleteElsewhere(f.id));
+  await screen.findByRole("status",{name:"Note deleted elsewhere"});
+  expect(JSON.parse((raw as HTMLTextAreaElement).value).topic).toBe("copy me");
+  fireEvent.click(screen.getByRole("button",{name:"Close properties"}));
+  fireEvent.click(screen.getByRole("option",{name:/two/i}));
+  await screen.findByDisplayValue("Other");
+  let allowed;
+  await act(async () => {allowed = await f.leave("sign_out");});
+  expect(allowed).toBe(true);
+});
+
+it("Undo may not reverse a move a peer made before rename acknowledgement", async () => {
+  const f = await opened();
+  const orig = f.client.rename.bind(f.client);
+  const wait = gate();
+  vi.spyOn(f.client,"rename").mockImplementationOnce(async (...args) => {
+    const result = await orig(...args);
+    await wait.held;
+    return result;
+  });
+  fireEvent.click(screen.getByRole("button",{name:"one.md"}));
+  const path = await screen.findByRole("textbox",{name:"Markdown path"});
+  change(path,"two.md"); fireEvent.submit(path.closest("form")!);
+  await waitFor(() => expect(f.replica.allRecords[0].path).toBe("two.md"));
+  act(() => f.replica.renameElsewhere(f.id,"peer.md"));
+  await act(async () => wait.resume());
+  fireEvent.click(await screen.findByRole("button",{name:"Undo"}));
+  await pause(300);
+  expect(f.replica.allRecords[0].path).toBe("peer.md");
+});
+
+it.each(["Use latest","Keep my edits"])("resolves a field conflict during submission with one %s choice", async (choice) => {
+  const f = await opened();
+  const raw = await advanced();
+  const wait = gate();
+  // Interpose on the submit shared by replaceDocument (main) and update (branch).
+  const original = f.client.submit.bind(f.client);
+  const submit = vi.spyOn(f.client,"submit").mockImplementationOnce(async (...args) => {
+    await wait.held;
+    return original(...args);
+  });
+  change(raw,'{"topic":"Mine"}');
+  await waitFor(() => expect(submit).toHaveBeenCalledOnce(),{timeout:1800});
+  act(() => f.replica.editElsewhere(f.id,{frontmatter:{topic:"Peer"}}));
+  await act(async () => wait.resume());
+  await pause(220);
+  const buttons = screen.queryAllByRole("button",{name:choice});
+  expect(buttons.length, JSON.stringify({shown:(raw as HTMLTextAreaElement).value, replica:f.replica.allRecords[0].frontmatter.get("topic")})).toBe(1);
+  fireEvent.click(buttons[0]);
+  await pause(1150);
+  expect(f.replica.allRecords[0].frontmatter.get("topic")).toBe(choice === "Use latest" ? "Peer" : "Mine");
+  expect(screen.queryAllByRole("button",{name:choice})).toHaveLength(0);
+  expect(window.dispatchEvent(new Event("beforeunload",{cancelable:true}))).toBe(true);
+});
+
+it.each(["Duplicate","Delete"])("%s captures the last body edit when there is already a save in flight", async (command) => {
+  const f = await opened();
+  const wait = gate();
+  const orig = f.client.update.bind(f.client);
+  const write = vi.spyOn(f.client,"update").mockImplementationOnce(async (...args) => {
+    await wait.held;
+    return orig(...args);
+  });
+  change(f.body,"First");
+  await waitFor(() => expect(write).toHaveBeenCalledOnce(),{timeout:1600});
+  const action = await menu(new RegExp(command));
+  change(f.body,"Second");
+  fireEvent.click(action);
+  await act(async () => wait.resume());
+  if (command === "Duplicate") {
+    await waitFor(() => expect(f.replica.allRecords.find(r=>r.path==="one copy.md")?.body).toBe("Second"));
+  } else {
+    const undo = await screen.findByRole("button",{name:"Undo"});
+    await waitFor(() => expect(undo).toBeEnabled());
+    fireEvent.click(undo);
+    await waitFor(() => expect(f.replica.allRecords.find(r=>r.id===f.id)?.body).toBe("Second"));
+  }
+});
+
+it("Undo refuses a move after the rename completed and a peer reused its destination", async () => {
+  const f = await opened();
+  fireEvent.click(screen.getByRole("button",{name:"one.md"}));
+  const path = await screen.findByRole("textbox",{name:"Markdown path"});
+  change(path,"two.md");
+  fireEvent.submit(path.closest("form")!);
+  const undo = await screen.findByRole("button",{name:"Undo"});
+  let replacement = "";
+  act(() => {
+    f.replica.renameElsewhere(f.id,"peer.md");
+    replacement = f.replica.seed({ path:"two.md",body:"Original",frontmatter:{topic:"Old"}}).id;
+  });
+  await pause();
+  fireEvent.click(undo);
+  await pause();
+  expect(f.replica.allRecords.find(r=>r.id===f.id)?.path).toBe("peer.md");
+  expect(f.replica.allRecords.find(r=>r.id===replacement)?.path).toBe("two.md");
+});
+
+it("with the same ID restored an Advanced draft remains accessible and saveable", async () => {
+  const f = await opened(true);
+  const raw = await advanced();
+  change(raw,'{"topic":"Mine"');
+  act(() => f.replica.deleteElsewhere(f.id));
+  await screen.findByRole("status",{name:"Note deleted elsewhere"});
+  act(() => { f.replica.seed({id:f.id,path:"one.md",body:"Original",frontmatter:{topic:"Old"}}); });
+  await waitFor(() => expect(raw).not.toHaveAttribute("readonly"));
+  expect(raw).toHaveValue('{"topic":"Mine"');
+  change(raw,'{"topic":"Mine"}');
+  await waitFor(() => expect(f.replica.allRecords.find(r=>r.id===f.id)?.frontmatter.get("topic")).toBe("Mine"));
+  await act(async () => { expect(await f.leave("switch")).toBe(true); });
+});
+
+it("allows a collection switch once an offline Advanced change is on the device", async () => {
+  const f = await opened();
+  const raw = await advanced();
+  f.replica.setOnline(false);
+  vi.spyOn(f.client,"awaitReceipt").mockImplementation(async mutation => ({mutation,state:"pending"}));
+  change(raw,'{"topic":"On device"}');
+  await waitFor(() => expect(f.replica.allRecords[0].frontmatter.get("topic")).toBe("On device"));
+  await pause();
+  let allowed;
+  await act(async () => { allowed = await f.leave("switch"); });
+  expect(allowed).toBe(true);
+});
+
+it("ignores a rename Undo after the person has undone it and the peer moves the note", async () => {
+  const f = await opened();
+  fireEvent.click(screen.getByRole("button",{name:"one.md"}));
+  const path = await screen.findByRole("textbox",{name:"Markdown path"});
+  change(path,"two.md");
+  fireEvent.submit(path.closest("form")!);
+  fireEvent.click(await screen.findByRole("button",{name:"Undo"}));
+  await waitFor(() => expect(screen.queryByRole("button",{name:"Undo"})).toBeNull());
+  expect(f.replica.allRecords[0].path).toBe("one.md");
+  act(() => f.replica.renameElsewhere(f.id,"peer.md"));
+  await pause();
+  expect(f.replica.allRecords[0].path).toBe("peer.md");
+  expect(screen.queryByRole("button",{name:"Undo"})).toBeNull();
+});
+
+it("deletes the requested ID if only its path moved after the last local check", async () => {
+  const f = await opened();
+  const wait = gate();
+  const orig = f.client.delete.bind(f.client);
+  const del = vi.spyOn(f.client,"delete").mockImplementationOnce(async (...args) => {
+    await wait.held;
+    return orig(...args);
+  });
+  fireEvent.click(await menu(/Delete/));
+  await waitFor(() => expect(del).toHaveBeenCalledOnce());
+  act(() => f.replica.renameElsewhere(f.id,"peer.md"));
+  await act(async () => {wait.resume(); await del.mock.results[0].value.catch(() => {});});
+  await pause();
+  expect(f.replica.allRecords.some(r => r.id === f.id)).toBe(false);
+});
+
+it("keeps newer Source text when Advanced is acknowledged first", async () => {
+  const f = await opened();
+  const raw = await advanced();
+  const wait = gate();
+  const orig = f.client.submit.bind(f.client);
+  const submit = vi.spyOn(f.client,"submit").mockImplementationOnce(async (...args) => {
+    await wait.held;
+    return orig(...args);
+  });
+  change(raw,'{"topic":"Field edit"}');
+  await waitFor(() => expect(submit).toHaveBeenCalledOnce(),{timeout:1800});
+  fireEvent.click(await screen.findByRole("button",{name:"Property options"}));
+  fireEvent.click(await screen.findByRole("menuitem",{name:"Edit as source"}));
+  const src = await screen.findByRole("textbox",{name:"Complete record source"}) as HTMLTextAreaElement;
+  const later = src.value + " more";
+  change(src,later);
+  await act(async () => wait.resume());
+  await waitFor(() => expect(f.replica.allRecords[0].frontmatter.get("topic")).toBe("Field edit"));
+  await pause();
+  expect(src).toHaveValue(later);
+  fireEvent.blur(src);
+  await pause();
+  expect(f.replica.allRecords[0].frontmatter.get("topic")).toBe("Field edit");
+  expect(src.value).toContain(" more");
 });

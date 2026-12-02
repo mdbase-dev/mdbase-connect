@@ -1,12 +1,37 @@
+import { useState, type ComponentProps } from "react";
+import type { RecordView } from "@mdbase-dev/sdk";
 import { act, fireEvent, render, screen, waitFor, within } from "./test/locale";
 import userEvent from "@testing-library/user-event";
 import type { CollectionTypeDescriptor } from "./connect-types";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { NoteDocument } from "./model";
 import { PropertyEdits } from "./property-edits";
-import { PropertiesPanel } from "./PropertiesPanel";
+import { PropertiesPanel as Panel } from "./PropertiesPanel";
 import { schemaDateInputValue } from "./schema-date";
 import { chooseOption } from "./test/select";
+
+function PropertiesPanel(props: Omit<ComponentProps<typeof Panel>, "values" | "record" | "confirmDiscard" | "onSave"> & {
+  onSave: (base: NoteDocument, patch: Record<string, unknown>) => Promise<unknown>;
+}) {
+  const [staged, setStaged] = useState<{ note: NoteDocument; values: NoteDocument["frontmatter"] }>();
+  const [source, setSource] = useState<{ before: NoteDocument; after: NoteDocument }>();
+  const note = source?.before === props.note ? source.after : props.note;
+  const values = staged?.note === note ? staged.values : note.frontmatter;
+  const record = { ...note, id: "fixture", state: { state: "confirmed", confirmedSeq: 1 } } as RecordView;
+  return <Panel {...props} note={note} onSaveDocument={props.onSaveDocument && (async (text, base) => {
+    const saved = await props.onSaveDocument!(text, base);
+    if (saved) setSource({ before: props.note, after: saved });
+    return saved;
+  })} record={record} values={values} confirmDiscard={async () => true}
+    onSave={(patch) => {
+      const next = { ...values };
+      for (const [key, value] of Object.entries(patch)) {
+        if (value === undefined) delete next[key]; else next[key] = value;
+      }
+      setStaged({ note, values: next });
+      return Promise.resolve(props.onSave(note, patch)).catch(() => undefined);
+    }} />;
+}
 
 vi.mock("./CodeEditor", () => ({
   CodeEditor: ({ value, onChange, onBlur, label, readOnly }: { value: string; onChange?: (value: string) => void; onBlur?: () => void; label: string; readOnly?: boolean }) =>
@@ -20,20 +45,62 @@ vi.mock("./DeferredCodeEditor", async () => ({
 afterEach(() => vi.useRealTimers());
 
 describe("typed note properties", () => {
-  it("keeps unfinished invalid edits for the same record when the panel reopens", () => {
+  it("hands over parsed fields immediately and keeps only invalid JSON for a discard decision", async () => {
     const edits = new PropertyEdits();
     const onSave = vi.fn();
-    const type = { ...eventType, schema: { type: "object", properties: { rating: { type: "integer", maximum: 5 } } } };
-    const open = () => render(<PropertiesPanel note={{ ...eventNote, frontmatter: { rating: 3 } }}
-      types={[type]} edits={edits} onClose={vi.fn()} onSave={onSave} />);
-    const panel = open();
-    commit(screen.getByRole("textbox", { name: "rating" }), "9");
-    expect(screen.getByText("Enter 5 or less.")).toBeVisible();
-    panel.unmount();
+    const close = vi.fn();
+    render(<PropertiesPanel note={eventNote} types={[]} edits={edits} onClose={close} onSave={onSave} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Advanced" }));
+    const raw = screen.getByLabelText("Raw frontmatter JSON");
+    fireEvent.change(raw, { target: { value: JSON.stringify({ ...eventNote.frontmatter, topic: "New" }) } });
+    expect(onSave).toHaveBeenCalledExactlyOnceWith(eventNote, { topic: "New" });
+    expect(edits.dirty).toBe(false);
+    fireEvent.change(raw, { target: { value: "{" } });
     expect(edits.dirty).toBe(true);
-    open();
-    expect(JSON.parse((screen.getByLabelText("Raw frontmatter JSON") as HTMLTextAreaElement).value)).toEqual({ rating: 9 });
+    fireEvent.click(screen.getByRole("button", { name: "Close properties" }));
+    await waitFor(() => expect(close).toHaveBeenCalledOnce());
+    expect(edits.dirty).toBe(false);
+    expect(onSave).toHaveBeenCalledOnce();
+  });
+
+  it.each(["Fields", "Advanced"])("discards a schema-invalid %s value without handing it over or warning on unload", async mode => {
+    const edits = new PropertyEdits();
+    const onSave = vi.fn();
+    const close = vi.fn();
+    const type = { ...eventType, schema: { type: "object", properties: { rating: { type: "integer", maximum: 5 } } } };
+    const note = { ...eventNote, frontmatter: { rating: 3 } };
+    render(<PropertiesPanel note={note} types={[type]} edits={edits} onSave={onSave} onClose={close} />);
+    if (mode === "Fields") commit(screen.getByRole("textbox", { name: "rating" }), "9");
+    else {
+      fireEvent.click(screen.getByRole("tab", { name: "Advanced" }));
+      fireEvent.change(screen.getByRole("textbox", { name: "Raw frontmatter JSON" }), { target: { value: '{"rating":9}' } });
+    }
+    expect(screen.getByText("Fix invalid fields to continue saving")).toBeVisible();
+    expect(edits.dirty).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Close properties" }));
+    await waitFor(() => expect(close).toHaveBeenCalledOnce());
+    expect(edits.raw).toBeUndefined();
     expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it.each(["close", "navigate"])("reports the discard of a valid sibling edit held behind an invalid field on %s", async exit => {
+    const onDiscardInvalid = vi.fn();
+    const onSave = vi.fn();
+    const edits = new PropertyEdits();
+    const note = { ...eventNote, frontmatter: { rating: 49, title: "Before" } };
+    const type = { ...eventType, schema: { type: "object", properties: {
+      rating: { type: "string" }, title: { type: "string" }
+    } } };
+    const view = render(<PropertiesPanel note={note} types={[type]} edits={edits} onClose={() => {}}
+      onDiscardInvalid={onDiscardInvalid} onSave={onSave} />);
+    commit(screen.getByRole("textbox", { name: "title" }), "After");
+    expect(screen.getByText("Enter text.")).toBeVisible();
+    expect(edits.dirty).toBe(false);
+    if (exit === "close") fireEvent.click(screen.getByRole("button", { name: "Close properties" }));
+    view.unmount();
+    expect(onDiscardInvalid).toHaveBeenCalledOnce();
+    expect(onSave).not.toHaveBeenCalled();
+    expect(edits.raw).toBeUndefined();
   });
 
   it("shows values that are not what the type says and saves only once each is put right", async () => {
@@ -115,7 +182,7 @@ describe("typed note properties", () => {
     expect(screen.queryByText("Enter text.")).toBeNull();
     commit(screen.getByRole("textbox", { name: "title" }), "After");
     await act(async () => vi.advanceTimersByTime(500));
-    expect(onSave).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ path: note.path }), { rating: undefined, title: "After" });
+    expect(onSave.mock.calls.map(call => call[1])).toEqual([{ rating: undefined }, { title: "After" }]);
   });
 
   it("never saves on closing while a field is still wrong", async () => {
@@ -146,35 +213,6 @@ describe("typed note properties", () => {
     const facts = within(container.querySelector(".file-facts") as HTMLElement);
     expect(facts.getByText("Size").nextElementSibling).toHaveTextContent("0 B");
     expect(facts.getByText("Modified").nextElementSibling).not.toHaveTextContent("Unknown");
-  });
-
-  it("keeps property saves silent until slow, leaves the keyboard where it is, and retries failures", async () => {
-    vi.useFakeTimers();
-    let reject!: (error: Error) => void;
-    const onSave = vi.fn().mockImplementationOnce(() => new Promise<void>((_done, fail) => { reject = fail; })).mockResolvedValue(undefined);
-    const view = render(<PropertiesPanel note={eventNote} types={[eventType]} body="Forty two words would be a lot to write out here." onClose={() => {}} onSave={onSave} />);
-    expect(screen.getByText("Words").nextElementSibling).toHaveTextContent("11");
-    const input = moment("starts_at");
-    commit(input, "2026-07-23T09:45:00");
-    // The save starts after the field is left; the keyboard is by then in the next thing.
-    const next = screen.getByRole("button", { name: /^event_date: / });
-    next.focus();
-    await act(async () => vi.advanceTimersByTime(500));
-    expect(onSave).toHaveBeenCalledOnce();
-    expect(view.container.querySelector(".property-save-state")).toBeEmptyDOMElement();
-    act(() => vi.advanceTimersByTime(1_499));
-    expect(screen.queryByText("Saving…")).not.toBeInTheDocument();
-    act(() => vi.advanceTimersByTime(1));
-    expect(screen.getByText("Saving…")).toBeInTheDocument();
-    expect(next).toHaveFocus();
-    await act(async () => reject(new Error("Offline")));
-    expect(screen.getByRole("alert")).toHaveTextContent("Offline");
-    expect(next).toHaveFocus();
-    fireEvent.click(screen.getByRole("button", { name: "Retry save" }));
-    await act(async () => vi.advanceTimersByTime(500));
-    expect(onSave).toHaveBeenCalledTimes(2);
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    expect(view.container.querySelector(".property-save-state")).toBeEmptyDOMElement();
   });
 
   it("keeps healthy source saves silent and a failed source actionable", async () => {
@@ -246,7 +284,6 @@ describe("typed note properties", () => {
     expect(screen.getByRole("button", { name: "event_date: Jul 23, 2026" })).toBeVisible();
     commit(startsAt, "2026-07-23T09:45:00");
     await waitFor(() => expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ path: "Events/planning.md" }), {
-      event_date: "2026-07-23",
       starts_at: new Date("2026-07-23T09:45:00").toISOString()
     }), { timeout: 1_500 });
   });
@@ -274,7 +311,6 @@ describe("typed note properties", () => {
     await chooseOption(user, screen.getByRole("combobox", { name: "contacts 2 kind" }), "phone");
     await user.type(screen.getByRole("textbox", { name: "contacts 2 value" }), "+44 20 0000 0000{Enter}");
     await waitFor(() => expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ path: "People/ada.md" }), {
-      profile: { display_name: "Ada Byron" },
       contacts: [
         { kind: "email", value: "ada@example.com" },
         { kind: "phone", value: "+44 20 0000 0000" }

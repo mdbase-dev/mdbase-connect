@@ -40,6 +40,18 @@ describe("note sessions", () => {
     note.release();
   });
 
+  it("saves a held field alongside a peer's edit to another field", async () => {
+    const { note, replica, gateway } = await opened("Body", { topic: "Old" });
+    const against = note.snapshot.record;
+    replica.editElsewhere(against.id, { frontmatter: { author: "Peer" } });
+    await vi.waitFor(() => expect(note.snapshot.record.frontmatter.author).toBe("Peer"));
+    try {
+      note.handoffFields({ topic: "Mine" }, against);
+      await note.flush();
+      expect((await gateway.read("one.md")).frontmatter).toMatchObject({ topic: "Mine", author: "Peer" });
+    } finally { note.release(); }
+  });
+
   it("flushes typing that arrives after the SDK captures its first write", async () => {
     const { note, client, gateway } = await opened();
     const dispatch = client.update.bind(client);

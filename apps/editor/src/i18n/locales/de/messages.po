@@ -2093,11 +2093,6 @@ msgstr "Diese Änderung konnte nicht rückgängig gemacht werden. {0}"
 
 #. placeholder {0}: session.draft.title || session.document.path
 #: src/use-note-actions.ts
-msgid "Couldn’t update properties for “{0}”. {message}"
-msgstr "Eigenschaften für „{0}“ konnten nicht aktualisiert werden. {message}"
-
-#. placeholder {0}: session.draft.title || session.document.path
-#: src/use-note-actions.ts
 msgid "Couldn’t update source for “{0}”. {message}"
 msgstr "Quelle für „{0}“ konnte nicht aktualisiert werden. {message}"
 
@@ -3136,7 +3131,6 @@ msgid "Keep a daily Markdown journal"
 msgstr "Ein tägliches Markdown-Tagebuch führen"
 
 #: src/ConflictResolver.tsx
-#: src/PropertiesPanel.tsx
 msgid "Keep my edits"
 msgstr "Meine Änderungen behalten"
 
@@ -4592,10 +4586,6 @@ msgid "Properties"
 msgstr "Eigenschaften"
 
 #: src/PropertiesPanel.tsx
-msgid "Properties could not be saved."
-msgstr "Eigenschaften konnten nicht gespeichert werden."
-
-#: src/PropertiesPanel.tsx
 msgid "Properties format"
 msgstr "Eigenschaftenformat"
 
@@ -4716,11 +4706,6 @@ msgstr "Frontmatter des Datensatzes muss eine YAML-Zuordnung sein."
 #: src/PropertiesPanel.tsx
 msgid "Record source"
 msgstr "Datensatzquelltext"
-
-#. placeholder {0}: move.from
-#: src/App.tsx
-msgid "Recover the unsaved edits in “{0}” before moving this folder."
-msgstr "Stellen Sie die nicht gespeicherten Änderungen in „{0}“ wieder her, bevor Sie diesen Ordner verschieben."
 
 #: src/App.tsx
 msgid "Recover unsaved edits before moving this note."
@@ -5058,7 +5043,6 @@ msgstr "Editor erneut öffnen"
 msgid "Retry opening note"
 msgstr "Notiz erneut öffnen"
 
-#: src/PropertiesPanel.tsx
 #: src/WorkspaceChrome.tsx
 msgid "Retry save"
 msgstr "Speichern erneut versuchen"
@@ -5833,10 +5817,6 @@ msgstr "Das Vertragsfeld"
 msgid "The current file does not confirm this upload. Resolve its original operation before trying again."
 msgstr "Die aktuelle Datei bestätigt diesen Upload nicht. Klären Sie den ursprünglichen Vorgang, bevor Sie es erneut versuchen."
 
-#: src/next-editor-records.ts
-msgid "The current note is protected. Keep the original operation for recovery before reporting it as saved."
-msgstr "Die aktuelle Notiz ist geschützt. Bewahren Sie den ursprünglichen Vorgang zur Wiederherstellung auf, bevor Sie sie als gespeichert melden."
-
 #: src/TypeBrowser.tsx
 msgid "the current rules"
 msgstr "die aktuellen Regeln"
@@ -5959,7 +5939,6 @@ msgstr "Die Notizänderung wurde abgelehnt."
 
 #: direct/RecordWorkspace.tsx
 #: src/App.tsx
-#: src/note-session.ts
 msgid "The note changed elsewhere. Copy your text before reopening it."
 msgstr "Die Notiz wurde an anderer Stelle geändert. Kopieren Sie Ihren Text, bevor Sie sie erneut öffnen."
 
@@ -6019,10 +5998,6 @@ msgstr "Der Personeneintrag, der Ihr Konto beansprucht, ist ungültig."
 #: src/YourPersonPanel.tsx
 msgid "The record's display name belongs to this collection and is not synchronised with your account."
 msgstr "Der Anzeigename des Datensatzes gehört zu dieser Sammlung und wird nicht mit Ihrem Konto synchronisiert."
-
-#: src/next-editor-records.ts
-msgid "The saved note changed its record identity."
-msgstr "Die gespeicherte Notiz hat ihre Datensatzidentität gewechselt."
 
 #: src/type-schema.ts
 msgid "The schema path does not identify an object field."
@@ -6319,7 +6294,7 @@ msgstr "Dies ist die älteste Version dieser Notiz in mdbase."
 
 #: src/gateway.ts
 #: src/next-editor-records.ts
-#: src/PropertiesPanel.tsx
+#: src/note-session.ts
 #: src/use-note-actions.ts
 msgid "This item changed elsewhere. Review the latest version before trying again."
 msgstr "Dieses Element wurde an anderer Stelle geändert. Prüfen Sie vor einem erneuten Versuch die aktuelle Version."
@@ -6331,10 +6306,6 @@ msgstr "Dieses Element überschreitet die Größenbeschränkung."
 #: src/gateway.ts
 msgid "This item no longer exists."
 msgstr "Dieses Element existiert nicht mehr."
-
-#: src/App.tsx
-msgid "This note already moved elsewhere."
-msgstr "Diese Notiz wurde bereits an eine andere Stelle verschoben."
 
 #: src/next-editor-records.ts
 msgid "This note change has a conflict. Resolve it before continuing."
@@ -6364,10 +6335,6 @@ msgstr "Diese Notiz ist zu groß oder es sind zu viele Notizen geöffnet."
 #: src/use-note-actions.ts
 msgid "This note moved before the rename check could begin."
 msgstr "Diese Notiz wurde verschoben, bevor die Prüfung der Umbenennung beginnen konnte."
-
-#: src/use-note-actions.ts
-msgid "This note moved before the rename could begin."
-msgstr "Diese Notiz wurde verschoben, bevor die Umbenennung beginnen konnte."
 
 #: src/App.tsx
 msgid "This note was deleted in another app or on another device."
@@ -6801,7 +6768,6 @@ msgid "Use it here instead"
 msgstr "Stattdessen hier verwenden"
 
 #: src/ConflictResolver.tsx
-#: src/PropertiesPanel.tsx
 msgid "Use latest"
 msgstr "Neueste Version verwenden"
 

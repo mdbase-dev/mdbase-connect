@@ -472,7 +472,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
       return;
     }
     const onPopState = (event: PopStateEvent) => {
-      if (!isMobileHistoryState(event.state)) return;
+      if (!isMobileHistoryState(event.state) || finishPanelBefore(() => onPopState(event))) return;
       ignoreNextMobileHistoryPush.current = true;
       setSurface(event.state.surface);
       setMobilePane(event.state.pane);
@@ -638,12 +638,6 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   }, [gateway, indexController]);
 
   const activateSession = useCallback((session: NoteSession) => {
-    const previous = noteSessions.current.active;
-    // The old editor remains usable during a read. Save any edits made after
-    // navigation started before adopting the newly loaded session.
-    if (previous && previous !== session && previous.dirty && !previous.needsReview && !previous.snapshot.recovery && !previous.deletedElsewhere) {
-      void previous.save();
-    }
     noteSessions.current.activate(session);
     setDocument(session.document);
     setDraft(session.draft);
@@ -702,6 +696,10 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     const id = options.recordId ?? notesByPath(indexController.getSnapshot().notes).get(path)?.id;
     const cached = id ? noteSessions.current.byId(id) : noteSessions.current.get(path);
     if (cached?.deleted) return false;
+    const leaving = noteSessions.current.active;
+    if (leaving && leaving !== cached && leaving.propertyEdits.dirty && leaving.propertyEdits.finish) {
+      if (!await leaving.propertyEdits.finish() || !current()) return false;
+    }
     closeNewNote();
     setSelectedCollectionFile(undefined);
     setNotice(undefined);
@@ -887,7 +885,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
 
   /** An edit to a saved note, from whichever pane shows it. */
   function changeSessionDraft(session: NoteSession, change: (current: Draft) => Draft) {
-    if (mutationScope.current.isFrozen || !canEditNotes || session.needsReview || session.deleted || session.deletedElsewhere || session.restoring) return;
+    if (mutationScope.current.isFrozen || !canEditNotes || session.needsReview || session.deleted || session.deletedElsewhere || session.restoring) return false;
     const next = change(session.draft);
     try { session.edit(next); }
     catch (error) {
@@ -964,6 +962,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   }
 
   function navigateToFile(file: CollectionFile) {
+    if (finishPanelBefore(() => navigateToFile(file))) return;
     cancelNoteNavigation();
 
     closeNewNote();
@@ -980,6 +979,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
 
   /** Puts away whatever the editor shows, for a tab with no note in it. */
   function showNoNote() {
+    if (finishPanelBefore(() => showNoNote())) return;
     cancelNoteNavigation();
 
     closeNewNote();
@@ -992,6 +992,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   /** Changes the tabs or panes, and shows what the focused pane's active tab holds if that changed. A file
    * open in a pane stays there while another pane has the focus. */
   function changeTabs(change: (current: Workspace) => Workspace, passage?: NotePassage) {
+    if (finishPanelBefore(() => changeTabs(change, passage))) return;
     const previous = latestWorkspace.current;
     changeWorkspace(change);
     tabsChanged(previous, latestWorkspace.current, passage);
@@ -1210,15 +1211,31 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   };
   const focusMode = preferences.focusMode && surface === "notes" && Boolean(document || openNew) && !selectedCollectionFile;
 
+  function finishPanelBefore(proceed: () => void) {
+    const edits = noteSessions.current.active?.propertyEdits;
+    if (!edits?.dirty || !edits.finish) return false;
+    void edits.finish().then(ok => { if (ok) proceed(); });
+    return true;
+  }
+
+  function confirmDiscardPanelInput() {
+    return new Promise<boolean>(resolve => setConfirmation({
+      title: t`Discard unsaved text`, body: null, confirmLabel: t`Discard changes`,
+      initialFocus: "cancel", onConfirm: () => resolve(true), onDismiss: () => resolve(false)
+    }));
+  }
   function closeSidePanels() { setInspector(undefined); setMentionsOpen(false); }
   function endRename() { setRenamePlan(undefined); clearRenameRequest(); }
   /** Shows an inspector panel beside the note; `toggle` closes the one already showing. */
   function showInspector(kind: InspectorKind, toggle = false) {
+    if (finishPanelBefore(() => showInspector(kind, toggle))) return;
     if (focusMode) toggleFocus();
     setMentionsOpen(false);
     setInspector((current) => toggle && current === kind ? undefined : kind);
   }
-  function toggleFocus() { setPreferences((current) => ({ ...current, focusMode: !current.focusMode })); }
+  function toggleFocus() {
+    if (!finishPanelBefore(toggleFocus)) setPreferences(current => ({ ...current, focusMode: !current.focusMode }));
+  }
   function switchTheme() {
     const current = loadThemePreference();
     const next = current === "system" ? "light" : current === "light" ? "dark" : "system";
@@ -1255,7 +1272,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     }));
   }, [touchSession]);
 
-  const { recoveryMessage, togglePin, renameNote, duplicateNote, linkUnlinkedMention, applyBulkProperties, deleteSelectedNotes,
+  const { actionDocument, recoveryMessage, togglePin, renameNote, duplicateNote, linkUnlinkedMention, applyBulkProperties, deleteSelectedNotes,
     onMoveNotes, requestRename, performRename, cancelRename, saveProperties, saveRecordSource, restoreVersion,
     validateNote, requestDelete, undoRecovery, propertiesError, setPropertiesError, pendingRenameRecovery,
     bulkBusy, recoveryAction, setRecoveryAction, recoveryBusy, setRecoveryBusy, linkingMention,
@@ -1398,6 +1415,10 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
    * could not be saved are confirmed, and switching drains saves and mutations first. Adding a collection
    * resolves inside the click so its Connect window keeps the gesture. */
   function beforeCollectionLeave(intent: LeaveIntent): boolean | Promise<boolean> {
+    const panel = noteSessions.current.active?.propertyEdits;
+    if (panel?.raw?.error && panel.finish) {
+      return panel.finish().then(ok => ok && beforeCollectionLeave(intent));
+    }
     const drain = intent === "switch" || intent === "choose_another" || intent === "sign_out";
     // Leaving writes a new note like any other way out of it; a create on its way is drained with the other writes.
     for (const note of newNoteState.current.notes) void writeNewNote(note.id);
@@ -1485,6 +1506,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
 
   /** Shows a new note, or one left as a draft, in the editor. */
   function showNewNote(note: NewNote) {
+    if (finishPanelBefore(() => showNewNote(note))) return;
     if (newNoteState.current.open !== note.id) {
       closeNewNote();
       cancelNoteNavigation();
@@ -1801,21 +1823,18 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     const token = mutationScope.current.token();
     const moves = folderChangeMoves(from, to, allNotes, fileInventory.files.map((file) => file.path));
     return mutationScope.current.register(token, (async () => {
+      const planned: FolderChangePlan["moves"] = [];
       let referenceCount = 0;
       const warnings = new Set<string>();
       for (const move of moves) {
-        const session = noteSessions.current.byId(move.id);
-        if (session?.needsReview) throw new Error(t`Recover the unsaved edits in “${move.from}” before moving this folder.`);
-        await session?.flush();
-        const note = session?.document ?? await gateway.read(move.from, move.id);
-        if (!mutationScope.current.isCurrent(token)) throw new StaleCollectionOperationError();
-        if (note.id !== move.id || note.path !== move.from) throw new Error(t`The folder’s notes changed. Review the folder change again.`);
+        const { session, note } = await actionDocument(move.from, move.id);
+        planned.push({ ...move, revision: note.revision });
         const preview = await runNoteOperation(session, "validating", () => gateway.preflightRename(note, move.to, note.revision));
         if (!mutationScope.current.isCurrent(token)) throw new StaleCollectionOperationError();
         referenceCount += preview.operation.referencesAffected?.length ?? preview.affectedPaths.length;
         preview.warnings.forEach((warning) => warnings.add(warning));
       }
-      return { from, to, moves, referenceCount, warnings: [...warnings], ...token };
+      return { from, to, moves: planned, referenceCount, warnings: [...warnings], ...token };
     })());
   }
 
@@ -1828,7 +1847,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
       throw new Error(t`The note or attachment index is refreshing. Wait for it to finish, then review the folder change again.`);
     }
     const latestMoves = folderChangeMoves(plan.from, plan.to, allNotes, fileInventory.files.map((file) => file.path));
-    if (JSON.stringify(latestMoves) !== JSON.stringify(plan.moves)) throw new Error(t`The folder’s notes changed. Review the folder change again.`);
+    if (JSON.stringify(latestMoves) !== JSON.stringify(plan.moves.map(({ revision, ...move }) => move))) throw new Error(t`The folder’s notes changed. Review the folder change again.`);
     setChangingFolder(true);
     return mutationScope.current.register(token, (async () => {
       const result: FolderChangeResult = { moved: 0, failures: [] };
@@ -1838,15 +1857,16 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
         try {
           const session = noteSessions.current.byId(move.id);
           if (session?.needsReview) throw new Error(t`Recover unsaved edits before moving this note.`);
-          await session?.flush();
-          const note = session?.document ?? await gateway.read(move.from, move.id);
-          if (note.id !== move.id || note.path !== move.from) throw new Error(t`This note already moved elsewhere.`);
-          const renamed = await runNoteOperation(session, "renaming", () => gateway.rename(note, move.to, note.revision, true, {
-            onProgress: (progress) => {
-              if (mutationScope.current.isCurrent(token)) onProgress({ completed: index, total: plan.moves.length, path: move.from,
-                detail: progress.completedUnits === undefined ? undefined : t`${progress.completedUnits} changes applied` });
-            }
-          }));
+          const note = { path: move.from, id: move.id, revision: move.revision };
+          const renamed = await runNoteOperation(session, "renaming", () => {
+            session?.assertShown(note);
+            return gateway.rename(note, move.to, move.revision, true, {
+              onProgress: (progress) => {
+                if (mutationScope.current.isCurrent(token)) onProgress({ completed: index, total: plan.moves.length, path: move.from,
+                  detail: progress.completedUnits === undefined ? undefined : t`${progress.completedUnits} changes applied` });
+              }
+            });
+          });
           if (!mutationScope.current.isCurrent(token)) throw new StaleCollectionOperationError();
           if (session) await syncAfterWrite(session);
           else {
@@ -2044,6 +2064,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   }
 
   function selectSurface(next: Surface) {
+    if (finishPanelBefore(() => selectSurface(next))) return;
     setPeekPath(undefined);
     cancelNoteNavigation();
 
@@ -2638,9 +2659,9 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
             insertion={focused && !isNew && attachments.insertion?.editorKey === shown.key ? attachments.insertion : undefined} onTitleVisibilityChange={focused ? setNoteTitleVisible : noop}
             onTitleChange={(title) => editPane({ title })} onBodyChange={(body) => {
               if (isNew || !session || body.length < LARGE_NOTE_LENGTH) return editPane({ body });
-              let accepted: false | void;
-              startTransition(() => { accepted = editPane({ body }); });
-              return accepted!;
+              let accepted = true;
+              startTransition(() => { accepted = editPane({ body }) !== false; });
+              return accepted;
             }}
             valueIsCurrent={!isNew && session ? (body, token) => session.draft.body === body && session.replaced === token : undefined}
             onOpenLink={(path, options) => {
@@ -2842,7 +2863,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
           labels={{ workspace: t`Editor panes`, tabs: t`Open tabs`, resize: t`Resize panes`, closeTab: t`Close tab` }}
         />
       </main>
-      {inspectorVisible && <InspectorFrame overlay={inspectorOverlay} label={inspectorLabel(inspector)} width={inspectorTrack} onClose={() => setInspector(undefined)}>{document ? <Suspense fallback={<InspectorPanelLoading label={inspectorLabel(inspector)} />}>
+      {inspectorVisible && <InspectorFrame overlay={inspectorOverlay} label={inspectorLabel(inspector)} width={inspectorTrack} onClose={() => { if (!finishPanelBefore(() => setInspector(undefined))) setInspector(undefined); }}>{document && renderedSession ? <Suspense fallback={<InspectorPanelLoading label={inspectorLabel(inspector)} />}>
         {inspector === "comments" ? <NoteCommentsPanel key={document.path} title={draft?.title || t`Untitled`} comments={noteComments}
           onOpenRecord={navigateToNote} onOpenSettings={() => selectSurface("settings")} onClose={() => setInspector(undefined)} />
         : inspector === "history" && noteHistory ? <NoteHistoryPanel key={document.path} history={noteHistory} gateway={gateway}
@@ -2859,6 +2880,9 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
           readOnly={noteReadOnly}
           onClose={() => setInspector(undefined)}
           edits={renderedSession?.propertyEdits}
+          record={renderedSession.snapshot.record}
+          values={renderedSession.snapshot.frontmatter}
+          confirmDiscard={confirmDiscardPanelInput}
           onDiscardInvalid={() => setNotice(t`Invalid property edits were discarded.`, "info")}
           onSave={saveProperties}
           onSaveDocument={saveRecordSource}
