@@ -1429,8 +1429,13 @@ ProblemCode -> ProblemCode@describe-error.ts
 problemCodeOf -> problemCodeOf@describe-error.ts
 
 ## entry ./room
+joinRoom -> joinRoom@room/live.ts
 liveRooms -> liveRooms@room/live.ts
+RoomEvents -> RoomEvents@records/room.ts
+RoomFlight -> RoomFlight@records/room.ts
+RoomHandle -> RoomHandle@room/live.ts
 roomText -> roomText@room/live.ts
+RoomUnsaved -> RoomUnsaved@records/room.ts
 
 ## declarations
 
@@ -5743,13 +5748,23 @@ RoomFlight@records/room.ts
 RoomHandle@records/room.ts
   close: () => RoomUnsaved | null
   flush: () => Promise<void>
+  listen: (events: RoomEvents) => void
   readonly saved: boolean
   readonly status: RecordRoomStatus
   readonly text: unknown
 
+RoomHandle@room/live.ts
+  close: () => RoomUnsaved | null
+  flush: () => Promise<void>
+  listen: (events: RoomEvents) => void
+  readonly saved: boolean
+  readonly status: RecordRoomStatus
+  readonly text: Y.Text | null
+  readonly writer: boolean
+
 RoomProvider@records/room.ts
   readonly feature: 'room-v1'
-  join: (client: MdbaseClient, record: Uuid, events: RoomEvents) => Promise<RoomHandle>
+  join: (client: MdbaseClient, record: Uuid) => Promise<RoomHandle>
 
 RoomUnsaved@records/room.ts
   base: string
@@ -6699,6 +6714,9 @@ isReadyPhase@application/phase.ts
 
 isValid@cbor.ts
   : (bytes: Uint8Array) => boolean
+
+joinRoom@room/live.ts
+  : (client: MdbaseClient, record: Uuid) => Promise<RoomHandle>
 
 keyId@account-key.ts
   : (secret: Uint8Array) => Uint8Array

@@ -1,14 +1,14 @@
 /**
  * A room on a replica (`replica-client-api.md` §15): joins the record's room,
  * hands the replica's pushes to a {@link Room}, and sends the room's frames
- * and checkpoints back through the client. The record session owns it.
+ * and checkpoints back through the client.
  */
 import type * as Y from "yjs";
 import { toHex, type CborValue } from "../cbor.js";
 import type { MdbaseClient } from "../client.js";
 import { uuid as uuidCodec } from "../codec.js";
 import { isMdbaseError, mdbaseError } from "../errors.js";
-import { ROOM_FEATURE, type RecordRoom, type RecordRoomStatus, type RoomEvents, type RoomFlight, type RoomHandle, type RoomProvider, type RoomUnsaved } from "../records/room.js";
+import { ROOM_FEATURE, servesRooms, type RecordRoom, type RecordRoomStatus, type RoomEvents, type RoomFlight, type RoomHandle as SessionRoom, type RoomProvider, type RoomUnsaved } from "../records/room.js";
 import { WriteRefusal, type Session } from "../session.js";
 import { diffEdits, revisionOf, uuidv7 } from "../values.js";
 import { roomEndPush, roomEntryPush, roomFramePush, roomJoinResult, roomMembersPush, type Op, type RoomEntryPush, type RoomJoinResult, type Uuid } from "../wire.js";
@@ -17,11 +17,25 @@ import { Room, sameBytes, type RoomCheckpoint, type RoomEntry, type RoomMember }
 /** IDs order as byte strings, a prefix first. So does their hex. */
 const member = (m: { id: Uint8Array; writer: boolean }): RoomMember => ({ id: toHex(m.id), writer: m.writer });
 
+/** A record's live room. Read the handle again on each `changed()`. */
+export interface RoomHandle extends SessionRoom {
+  /** While joining, show the record body read-only. While live, a writer can
+   * bind the editor to the text. While moving, show the old text read-only
+   * until the room supplies its replacement. */
+  readonly status: RecordRoomStatus;
+  /** The shared Yjs text, or null while joining. Rebind when it changes. */
+  readonly text: Y.Text | null;
+  /** Whether the replica lets this membership write the record through the room. */
+  readonly writer: boolean;
+}
+
 class LiveRoom implements RoomHandle {
+  private events?: RoomEvents;
   private room: Room | null = null;
-  /** Pushes that arrived while a join was being answered. They are later
-   * than its answer. */
+  /** Deliveries waiting for both the join answer and the caller's listener. */
   private early: (() => void)[] = [];
+  /** The current join or rejoin has its answer. Until then its pushes wait,
+   * even if the handle already has a listener. */
   private answered = false;
   private self: RoomMember = { id: "", writer: false };
   /** The record's confirmed position, as the replica last told this room. */
@@ -41,7 +55,6 @@ class LiveRoom implements RoomHandle {
     private readonly rooms: Rooms,
     private readonly client: MdbaseClient,
     readonly record: Uuid,
-    private readonly events: RoomEvents,
   ) {
     let settle!: () => void;
     this.gone = new Promise((resolve) => (settle = resolve));
@@ -54,6 +67,10 @@ class LiveRoom implements RoomHandle {
 
   get text(): Y.Text | null {
     return this.room!.text;
+  }
+
+  get writer(): boolean {
+    return this.self.writer;
   }
 
   get saved(): boolean {
@@ -95,9 +112,10 @@ class LiveRoom implements RoomHandle {
     this.settle();
   }
 
-  private caughtUp(): void {
-    this.answered = true;
-    for (const push of this.early.splice(0)) push();
+  private drain(): void {
+    if ((this.answered || this.over) && this.events) {
+      for (const push of this.early.splice(0)) push();
+    }
   }
 
   /** Join on `session` and start the room from what the replica answers. */
@@ -115,13 +133,19 @@ class LiveRoom implements RoomHandle {
         send: (bytes) => void this.client.call("room_send", this.params(bytes)).catch(() => {}),
         checkpoint: (checkpoint) => this.checkpoint(checkpoint),
       },
-    });
+    }, apply => this.push(apply));
     const changed = (): void => {
-      if (!this.over) this.events.changed();
+      if (!this.over) this.events?.changed();
     };
     this.room.subscribe(changed);
     this.room.subscribeSaved(changed);
-    this.caughtUp();
+    this.answered = true;
+  }
+
+  listen(events: RoomEvents): void {
+    if (this.events) throw mdbaseError("invalid_request", "This room already has a listener.");
+    this.events = events;
+    this.drain();
   }
 
   /** The client has a new session with the replica, which knows nothing of
@@ -130,21 +154,30 @@ class LiveRoom implements RoomHandle {
     const room = this.room;
     if (this.over || !room) return;
     this.answered = false;
-    let joined: RoomJoinResult;
-    try {
-      joined = roomJoinResult.dec(await session.request("room_join", this.params()));
-    } catch {
-      // The replica no longer gives this session the room.
-      return this.end(false);
+    // The answer follows any buffered pushes from the old connection and
+    // precedes pushes received while the new connection answers the join.
+    const replyAt = this.early.length;
+    let joined: RoomJoinResult | undefined;
+    if (servesRooms(session.hello)) {
+      try {
+        joined = roomJoinResult.dec(await session.request("room_join", this.params()));
+      } catch {
+        // The replica no longer gives this session the room.
+      }
     }
     if (this.over) return;
-    if (joined.head.seq !== this.at.position || joined.head.revision !== this.at.revision) {
-      this.reset({ record: this.record, seq: joined.head.seq, revision: joined.head.revision, body: joined.head.body, reset: true });
-    }
-    if (!this.over) this.roster(joined.members.map(member), joined.link, joined.writer, toHex(joined.member));
-    // Frames sent while this session was away never reached it.
-    if (!this.over) room.resync();
-    this.caughtUp();
+    this.early.splice(replyAt, 0, () => {
+      if (this.over) return;
+      if (!joined) return this.end(session.closed);
+      if (joined.head.seq !== this.at.position || joined.head.revision !== this.at.revision) {
+        this.reset({ record: this.record, seq: joined.head.seq, revision: joined.head.revision, body: joined.head.body, reset: true });
+      }
+      if (!this.over) this.roster(joined.members.map(member), joined.link, joined.writer, toHex(joined.member));
+      // Frames sent while this session was away never reached it.
+      if (!this.over) room.resync();
+    });
+    this.answered = true;
+    this.drain();
   }
 
   /** A push for this record. `apply` runs once the room exists. */
@@ -158,7 +191,7 @@ class LiveRoom implements RoomHandle {
         this.end();
       }
     };
-    if (this.answered) run();
+    if (this.answered && this.events) run();
     else this.early.push(run);
   }
 
@@ -174,8 +207,8 @@ class LiveRoom implements RoomHandle {
   }
 
   /** The replica's confirmed record moved without its entries. A room with
-   * nothing to save starts again from it. One with unsaved text ends, and
-   * its owner writes that text as an ordinary edit. */
+   * nothing to save starts again from it. One with unsaved text ends and
+   * hands that text back to its owner. */
   private reset(push: RoomEntryPush): void {
     if (push.body === undefined) throw mdbaseError("internal", "a room reset came without the record's body");
     if (!this.room!.saved) return this.end();
@@ -189,8 +222,10 @@ class LiveRoom implements RoomHandle {
     // A session that may no longer write cannot save what it typed. Its
     // owner keeps the text.
     if (this.self.writer && !writer && !this.room!.saved) return this.end();
+    const changed = this.self.writer !== writer;
     this.self = { id, writer };
     this.room!.roster(members, link, this.self);
+    if (changed && !this.over) this.events?.changed();
   }
 
   /** The room is over and nobody asked for that. `joined` is whether the
@@ -200,11 +235,14 @@ class LiveRoom implements RoomHandle {
     const unsaved = this.shut();
     if (joined) this.leave();
     else this.out();
-    this.events.ended(unsaved);
+    // A local checkpoint can fail before the editor starts listening.
+    if (this.events) this.events.ended(unsaved);
+    else this.early.push(() => this.events!.ended(unsaved));
   }
 
   private shut(): RoomUnsaved | null {
     this.over = true;
+    this.early.length = 0;
     const shown = this.room?.text?.toString();
     const unsaved = this.room?.close() ?? null;
     const flight = this.flight;
@@ -262,6 +300,9 @@ class LiveRoom implements RoomHandle {
 /** The rooms one client is in. */
 class Rooms {
   private readonly open = new Map<Uuid, LiveRoom>();
+  /** The last join requested for each record. Each waits for its predecessor
+   * to leave before becoming the membership that receives pushes. */
+  private readonly last = new Map<Uuid, LiveRoom>();
   private readonly wired = new WeakSet<Session>();
 
   constructor(private readonly client: MdbaseClient) {
@@ -271,21 +312,27 @@ class Rooms {
     });
   }
 
-  async join(record: Uuid, events: RoomEvents): Promise<RoomHandle> {
-    // The replica keeps one membership per connection, so a join goes after
-    // the leave of the session that had the record before: one that closed
-    // while its own join or its last checkpoint was on its way.
-    await this.open.get(record)?.gone;
-    const session = await this.client.ready();
-    if (this.open.has(record)) throw mdbaseError("invalid_request", "this client is already in the record's room");
+  async join(record: Uuid): Promise<RoomHandle> {
+    const previous = this.last.get(record);
+    const room = new LiveRoom(this, this.client, record);
+    this.last.set(record, room);
+    await previous?.gone;
+    let session: Session;
+    try {
+      session = await this.client.ready();
+      if (!servesRooms(session.hello)) throw mdbaseError("unavailable", "This replica does not serve live rooms.", "not_implemented");
+    } catch (error) {
+      room.end(false);
+      throw error;
+    }
     this.wire(session);
-    const room = new LiveRoom(this, this.client, record, events);
-    this.open.set(record, room);
+    this.open.set(room.record, room);
     try {
       await room.join(session);
     } catch (error) {
       // The replica may have joined the session and its answer been lost.
-      room.leave();
+      if (session.closed) room.end(false);
+      else room.leave();
       throw error;
     }
     return room;
@@ -293,6 +340,7 @@ class Rooms {
 
   forget(room: LiveRoom): void {
     if (this.open.get(room.record) === room) this.open.delete(room.record);
+    if (this.last.get(room.record) === room) this.last.delete(room.record);
   }
 
   private wire(session: Session): void {
@@ -313,25 +361,30 @@ class Rooms {
     on("room_frame", roomFramePush, (_live, push, room) => room.receive(push.frame, member({ id: push.from, writer: push.writer })));
     on("room_members", roomMembersPush, (live, push) => live.roster(push.members.map(member), push.link, push.writer));
     on("room_entry", roomEntryPush, (live, push) => live.entry(push));
-    // Whatever the reason, the session reads the record again and finds it.
-    on("room_end", roomEndPush, (live) => live.end(false));
+    // A buffered end from a replaced connection can arrive at the listener
+    // after the client has already rejoined. Leave that membership too.
+    on("room_end", roomEndPush, (live) => live.end(session.closed));
   }
 }
 
 const clients = new WeakMap<MdbaseClient, Rooms>();
 
 /**
- * The live room implementation. Pass it when opening a record:
- * `records.open(ref, { room: liveRooms })`.
+ * Join the record by UUID. Keep one handle per client and record. A second
+ * join waits for the first handle to close or end, even when a record session
+ * owns it. Waiting callers join in order, after the preceding leave.
+ * The join requires `room-v1` and rejects on refusal or connection failure.
+ * Take the handle, decide how to bind its initial text, and call `listen`
+ * at once. Until then, incoming changes wait and the handle is stale.
  */
-export const liveRooms: RoomProvider = {
-  feature: ROOM_FEATURE,
-  join(client, record, events) {
-    let rooms = clients.get(client);
-    if (!rooms) clients.set(client, (rooms = new Rooms(client)));
-    return rooms.join(record, events);
-  },
-};
+export function joinRoom(client: MdbaseClient, record: Uuid): Promise<RoomHandle> {
+  let rooms = clients.get(client);
+  if (!rooms) clients.set(client, (rooms = new Rooms(client)));
+  return rooms.join(record);
+}
+
+/** Pass to `records.open(ref, { room: liveRooms })` to edit in a record session. */
+export const liveRooms: RoomProvider = { feature: ROOM_FEATURE, join: joinRoom };
 
 /** The Yjs text of a record session's room, to bind the editor to. Null when
  * the session has no room or the room is still `joining`. */

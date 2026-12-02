@@ -973,9 +973,13 @@ pin (0.7.8), with experiments on the binding and the record session.
   replica captures it there. With SDK 0.7.8 a dirty reset left the session
   `unsaved` with the text, and one `flush` wrote it. So the plugin joins the
   room itself. The room entry point (`@mdbase-dev/sdk/room`) gains
-  `joinRoom(client, record, events)`: the call the record session makes
-  today, returning the handle it drives (the Yjs text, the status, whether
-  everything is saved, `flush`, `close`). Text handed back when a room ends
+  `joinRoom(client, record)`: the call the record session makes, returning
+  the handle it drives (the Yjs text, the status, whether this member may
+  write, whether everything is saved, `flush`, `close`). Whoever takes the
+  handle calls its `listen` once, and what the replica sent meanwhile is
+  applied then, in order: a caller is never told about a room it does not
+  yet hold. A second join for the same record on one client waits for the
+  first to leave. Text handed back when a room ends
   is in the buffer already and reaches the log through the file (above), so
   the plugin drops it. Frontmatter is not the room's: Properties and the
   YAML block are saved to the file and captured from it.

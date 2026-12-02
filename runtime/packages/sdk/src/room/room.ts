@@ -150,7 +150,7 @@ export class Room {
   private landing: Uint8Array | null = null;
   private waiters: { resolve: () => void; reject: (error: unknown) => void }[] = [];
 
-  constructor(options: RoomOptions) {
+  constructor(options: RoomOptions, private readonly deliverPeerTimeout: (apply: () => void) => void = apply => apply()) {
     if (new TextEncoder().encode(options.head.body).length > MAX_ROOM_BODY) {
       throw mdbaseError("too_large", "a room holds a body of at most 1 MiB", { details: { limit: MAX_ROOM_BODY } });
     }
@@ -419,10 +419,13 @@ export class Room {
     const asking = this.asking!;
     // Members can be listed and gone. They must not hold a joiner forever.
     if (asking.asks === ASKS) {
-      this.seed();
-      // If they are there after all, the record now has two documents. Say
-      // which this one is, so that whoever holds the earlier one moves.
-      return this.resync();
+      return this.deliverPeerTimeout(() => {
+        // A peer's answer may already be buffered ahead of this timeout.
+        if (this.asking !== asking) return;
+        this.seed();
+        // If the others are there after all, say which document we hold.
+        this.resync();
+      });
     }
     asking.asks++;
     this.post({ t: "sync", nonce: asking.nonce, anchor: null, position: this.head.position });

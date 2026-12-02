@@ -4,11 +4,15 @@
  * asks for a room loads none of it.
  */
 import type { MdbaseClient } from "../client.js";
-import type { Uuid } from "../wire.js";
+import type { HelloResult, Uuid } from "../wire.js";
 
 /** The `hello` marker of a replica that serves rooms (`replica-client-api.md`
  * §15). The client asks for it on every connection. */
 export const ROOM_FEATURE = "room-v1";
+
+export function servesRooms(hello: HelloResult, feature = ROOM_FEATURE): boolean {
+    return hello.features.includes(feature);
+}
 
 /**
  * - `joining`: waiting for the room's text. Show the record's body read-only.
@@ -28,8 +32,9 @@ export interface RecordRoom {
 
 /**
  * Text a room showed that the log lacks, handed back when the room can no
- * longer save it as a checkpoint. Its owner writes `body` as an ordinary edit
- * of `base`, which the writer merges by lines.
+ * longer save it as a checkpoint. Either write `body` as an ordinary edit of
+ * `base` (as a record session does), or ensure the text reaches the log
+ * another way, such as through the file backing the editor.
  */
 export interface RoomUnsaved {
     /** The confirmed body the text was typed against. */
@@ -52,26 +57,32 @@ export interface RoomFlight {
     outcome: Promise<boolean>;
 }
 
-/** @internal A joined room, as the record session drives it. */
-export interface RoomHandle {
-    readonly status: RecordRoomStatus;
-    readonly text: unknown;
-    /** Whether the log holds everything the room's text shows. */
+/** The part of a joined room used by the record session. */
+export interface RoomHandle extends RecordRoom {
+    /** Start receiving changes. Call once, as soon as you take the handle.
+     * Applies buffered pushes in order and may call `ended` before returning. */
+    listen(events: RoomEvents): void;
+    /** Whether the log holds everything this membership has to save. A
+     * viewer has nothing to save. */
     readonly saved: boolean;
-    /** Resolves when the log holds everything the room's text shows. */
+    /** Ask the room to checkpoint now. Resolves when this membership has
+     * nothing left to save. */
     flush(): Promise<void>;
-    /** Leave the room, sending a last checkpoint of unsaved text when one can
-     * be made. Returns what its text showed that the log lacks. */
+    /** Send a final checkpoint of unsaved text when possible and leave after
+     * the replica answers it. Immediately returns what the log is still
+     * missing, including any checkpoint whose outcome is outstanding. */
     close(): RoomUnsaved | null;
 }
 
-/** @internal */
+/** Room notifications delivered from the first call to `listen` onwards. */
 export interface RoomEvents {
-    /** `status`, `text` or `saved` changed. */
+    /** `status`, `text`, `writer` or `saved` changed. */
     changed(): void;
-    /** The room is over without `close` having been called: the record is
-     * gone, the session may no longer read it, the replica skipped entries
-     * the room had not saved against, or a checkpoint cannot be written. */
+    /** The room ended on its own. The record may be gone, read access may
+     * have been revoked, or the replica may have refused a rejoin. The room
+     * also ends if it cannot follow an entry or save its text after a reset,
+     * loss of write access, or an oversized checkpoint. Keep any unsaved
+     * text in the editor until its owner has saved it. */
     ended(unsaved: RoomUnsaved | null): void;
 }
 
@@ -83,5 +94,5 @@ export interface RoomProvider {
     /** The `hello` feature a replica has when it serves these rooms. */
     readonly feature: typeof ROOM_FEATURE;
     /** @internal Join the record's room. Rejects when the replica refuses. */
-    join(client: MdbaseClient, record: Uuid, events: RoomEvents): Promise<RoomHandle>;
+    join(client: MdbaseClient, record: Uuid): Promise<RoomHandle>;
 }

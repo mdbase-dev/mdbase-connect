@@ -19,7 +19,7 @@ import {
     timeout,
 } from "./witness.js";
 import { browserDraftStore, DraftCheckpoint, packPatch, readDraft, type DraftBase, type StoredDraft } from "./checkpoint.js";
-import type { RoomFlight, RoomHandle, RoomProvider, RoomUnsaved } from "./room.js";
+import { servesRooms, type RoomFlight, type RoomHandle, type RoomProvider, type RoomUnsaved } from "./room.js";
 import type {
     RecordCheckpointEntry,
     RecordCheckpointOptions,
@@ -378,7 +378,7 @@ export class RecordSessionImpl {
         const rooms = this.rooms;
         if (!rooms || this.room || this.joining || !this.active || this.running) return;
         if (this.state !== "saved" || this.handed || this.needsReview || this.checkpoint?.problem) return;
-        if (this.declined === this.base.revision || !this.client.hello.features.includes(rooms.feature)) return;
+        if (this.declined === this.base.revision || !servesRooms(this.client.hello, rooms.feature)) return;
         if (new TextEncoder().encode(this.base.body!).length > MAX_ROOM_BODY) {
             this.declined = this.base.revision;
             return;
@@ -386,34 +386,30 @@ export class RecordSessionImpl {
         this.joining = true;
         const life = this.life;
         const asked = this.base.revision;
-        let room: RoomHandle | null = null;
-        let over = false;
-        rooms
-            .join(this.client, this.id, {
-                changed: () => {
-                    if (this.room === room) this.roomChanged();
-                },
-                ended: (unsaved) => {
-                    over = true;
-                    if (!room || this.room !== room) return;
-                    this.room = null;
-                    this.adopt(unsaved);
-                    this.publish();
-                    this.schedule();
-                },
-            })
+        rooms.join(this.client, this.id)
             .then(
                 (joined) => {
                     this.joining = false;
-                    if (over) return this.publish();
                     // The body may have a draft of its own since the session asked.
                     const open = this.state === "saved" || this.state === "saved_on_device" || this.state === "unsaved" || this.state === "saving";
                     if (life !== this.life || !this.active || !open || this.bodyDrafted || this.handed || this.needsReview) {
                         joined.close();
                         return this.publish();
                     }
-                    this.room = room = joined;
-                    this.roomChanged();
+                    this.room = joined;
+                    joined.listen({
+                        changed: () => {
+                            if (this.room === joined) this.roomChanged();
+                        },
+                        ended: (unsaved) => {
+                            if (this.room !== joined) return;
+                            this.room = null;
+                            this.adopt(unsaved);
+                            this.publish();
+                            this.schedule();
+                        },
+                    });
+                    if (this.room === joined) this.roomChanged();
                 },
                 () => {
                     // Refused: the record is edited without a room, as before.
