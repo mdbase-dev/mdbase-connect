@@ -100,7 +100,7 @@ describe("a draft typed during a save, and a record too large to follow", () => 
         expect(f.stored().frontmatter.get("rating")).toBe(9007199254740993n);
     });
 
-    it("answers a flush with its problem when the frontmatter someone saved does not fit", async () => {
+    it("follows frontmatter from a peer even when the document exceeds the open text limit", async () => {
         const f = await fixture();
         const c = await f.client();
         const a = await c.records.open(f.record.id);
@@ -110,10 +110,9 @@ describe("a draft typed during a save, and a record too large to follow", () => 
             f.replica.editElsewhere(f.record.id, { frontmatter: { title: "x".repeat(8 * 1024 * 1024) } });
             return get(...args);
         });
-        // Twice: the session is left as it was, and can say so again.
-        expect(await a.session.flush()).toMatchObject({ ok: false, problem: { reason: "record_session_budget" } });
-        expect(await a.session.flush()).toMatchObject({ ok: false });
-        expect(snap(a).body).toBe("Mine");
+        expect((await a.session.flush()).ok).toBe(true);
+        expect(snap(a).state).toBe("saved");
+        expect(f.stored().body).toBe("Mine");
     });
 });
 
@@ -380,7 +379,7 @@ describe("a room that ends or grows under a draft of fields", () => {
         expect(calls).toHaveBeenCalledTimes(1);
     });
 
-    it("a room conflict that follows a big body stays within its retention budget", async () => {
+    it("a room conflict follows a peer above the admission budget", async () => {
         const f = await fixture();
         const c = await f.client();
         const s = new RecordSessionImpl(c, await c.get(f.record.id, {include}), bytes => {
@@ -417,7 +416,67 @@ describe("a draft that follows, stored and budgeted", () => {
         } finally { s.suspend(); }
     });
 
-    it("returns a budget problem when post-confirmation checkpoint review cannot retain the peer", async () => {
+    it("publishes saved when a recovered confirmation replaces a large obsolete draft base", async () => {
+        const f = await fixture(), c = await f.client();
+        const s = new RecordSessionImpl(c, await c.get(f.record.id, {include}), bytes => {
+            if (bytes > 54 * 1024) throw mdbaseError("invalid_request", "over budget", "record_session_budget");
+        });
+        const mutation = crypto.randomUUID();
+        await s.openCheckpoint({scope: crypto.randomUUID(), importDraft: {
+            baseBody: "x".repeat(22 * 1024), body: "mine",
+            recovery: {mutationId: mutation, recordId: f.record.id, baseRevision: null},
+        }});
+        s.resume({});
+        try {
+            f.replica.editElsewhere(f.record.id, {body: "mine", frontmatter: {title: "y".repeat(8 * 1024)}});
+            vi.spyOn(c, "awaitReceipt").mockResolvedValue({mutation, state: "confirmed"});
+            expect((await s.flush()).ok).toBe(true);
+            expect(s.getSnapshot()).toMatchObject({state: "saved", body: "mine", remote: null, recovery: null,
+                checkpoint: {needsReview: false, stored: false}});
+        } finally { s.suspend(); }
+    });
+
+    it("publishes saved when the submitted Write gains a large related record during settlement", async () => {
+        const f = await fixture(), c = await f.client();
+        const s = new RecordSessionImpl(c, await c.get(f.record.id, {include}), bytes => {
+            if (bytes > 40 * 1024) throw mdbaseError("invalid_request", "over budget", "record_session_budget");
+        });
+        const extra = f.replica.seed({path: "related.md", body: "c".repeat(24 * 1024)});
+        const row = await c.get(extra.id, {include});
+        const awaitReceipt = c.awaitReceipt.bind(c);
+        vi.spyOn(c, "awaitReceipt").mockImplementationOnce(async (...args) => {
+            const receipt = await awaitReceipt(...args);
+            const write = s.getSnapshot().recovery!.write!;
+            write.update({...receipt, records: [...receipt.records ?? [], row]});
+            expect(s.retainedBytes()).toBeGreaterThan(40 * 1024);
+            return receipt;
+        });
+        s.resume({});
+        try {
+            s.setBody("mine");
+            expect((await s.flush()).ok).toBe(true);
+            expect(s.getSnapshot()).toMatchObject({state: "saved", body: "mine", recovery: null});
+            expect(f.stored().body).toBe("mine");
+        } finally { s.suspend(); }
+    });
+
+    it("takes the body, base and in-flight body from a closing room above the admission budget", async () => {
+        const f = await fixture(), c = await f.client();
+        const s = new RecordSessionImpl(c, await c.get(f.record.id, {include}), bytes => {
+            if (bytes > 1024) throw mdbaseError("invalid_request", "over budget", "record_session_budget");
+        });
+        const body = "b".repeat(1024), base = "a".repeat(2048), submitted = "c".repeat(4096);
+        const flight = {body: submitted, mutation: crypto.randomUUID(), outcome: new Promise<boolean>(() => {})};
+        s.resume({room: {feature: "room-v1", async join() {
+            return {status: "live", saved: false, text: {}, flush: async () => {}, close: () => ({body, base, flight})};
+        }}});
+        await vi.waitFor(() => expect(s.getSnapshot().room?.status).toBe("live"));
+        s.suspend();
+        expect(s.getSnapshot()).toMatchObject({state: "unsaved", room: null, body});
+        expect(s.retainedBytes()).toBeGreaterThanOrEqual((body.length + base.length + submitted.length) * 2);
+    });
+
+    it("publishes a peer above the admission budget for post-confirmation checkpoint review", async () => {
         const f = await fixture(), c = await f.client();
         const s = new RecordSessionImpl(c, await c.get(f.record.id, {include}), bytes => {
             if (bytes > 1024 * 1024) throw mdbaseError("invalid_request", "over budget", "record_session_budget");
@@ -433,7 +492,11 @@ describe("a draft that follows, stored and budgeted", () => {
         });
         s.setBody("Mine");
         try {
-            await expect(s.flush()).resolves.toMatchObject({ok: false, problem: {reason: "record_session_budget"}});
+            await expect(s.flush()).resolves.toMatchObject({ok: false, problem: {reason: "record_draft_review"}});
+            expect(s.getSnapshot()).toMatchObject({state: "conflict", body: "Later", checkpoint: {needsReview: true}});
+            expect(s.getSnapshot().remote?.body?.length).toBe(2_150_000);
+            await s.reviewDraft("theirs");
+            expect(s.getSnapshot().state).toBe("saved");
         } finally { try { s.suspend(); } catch {} }
     });
 

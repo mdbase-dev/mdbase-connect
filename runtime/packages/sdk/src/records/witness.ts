@@ -3,17 +3,13 @@ import { revisionOf } from "../values.js";
 import type { Receipt, RecordView } from "../plain.js";
 import type { Problem } from "../wire.js";
 export const include = { body: true, document: true, effective: true };
-export const MAX_TEXT_UNITS = 8 * 1024 * 1024;
+/** Source limit for a record or edit offered by a caller. Native readback
+ * still has to be a complete witness when it arrives during a session. */
+export function admitText(text: string | null | undefined): void {
+    if (text && text.length > 8 * 1024 * 1024)
+        throw mdbaseError("invalid_request", "record session text exceeds the source budget", "record_session_budget");
+}
 export function complete(record: RecordView, id?: string): void {
-    if (
-        (record.document?.length ?? 0) > MAX_TEXT_UNITS ||
-        (record.body?.length ?? 0) > MAX_TEXT_UNITS
-    )
-        throw mdbaseError(
-            "invalid_request",
-            "native record exceeds the record session source budget",
-            "record_session_budget",
-        );
     if (
         (id !== undefined && record.id !== id) ||
         typeof record.document !== "string" ||
@@ -85,12 +81,6 @@ export class RetainedBytes {
     private readonly texts = new Set<string>();
 
     text(text: string): number {
-        if (text.length > MAX_TEXT_UNITS)
-            throw mdbaseError("invalid_request", "record session text exceeds the source budget", "record_session_budget");
-        return this.distinct(text);
-    }
-
-    private distinct(text: string): number {
         if (this.texts.has(text)) return 0;
         this.texts.add(text);
         return text.length * 2;
@@ -118,7 +108,7 @@ export class RetainedBytes {
         const inProjection = new Set<string>();
         const structure = JSON.stringify(value, (_key, v: unknown) => {
             if (typeof v === "string") {
-                bytes += inProjection.has(v) ? v.length * 2 : this.distinct(v);
+                bytes += inProjection.has(v) ? v.length * 2 : this.text(v);
                 inProjection.add(v);
                 return "";
             }

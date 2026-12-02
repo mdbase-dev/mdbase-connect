@@ -6,6 +6,7 @@ import { revisionOf, toPlain, toValue, uuidv7, type PlainValue } from "../values
 import { fieldOf, type JsonValue, type Receipt, type RecordView } from "../plain.js";
 import type { Problem } from "../wire.js";
 import {
+    admitText,
     complete,
     confirmed,
     copy,
@@ -109,12 +110,15 @@ export class RecordSessionImpl {
     constructor(
         private readonly client: MdbaseClient,
         record: RecordView,
-        private readonly reserve: (bytes: number) => void,
+        private readonly admit: (bytes: number, operation: "open" | "edit") => void,
     ) {
+        admitText(record.document);
+        admitText(record.body);
         complete(record);
         this.base = copy(record);
         this.body = record.body!;
         this.state = isProtected(record) ? "conflict" : this.restState;
+        this.admit(this.retainedBytes(), "open");
         this.publish();
     }
     private checkpoint?: DraftCheckpoint;
@@ -149,6 +153,9 @@ export class RecordSessionImpl {
                 capture: imported.recovery ? { ref: imported.recovery, body: imported.body, patch } : null };
         }
         if (draft) {
+            admitText(draft.body);
+            admitText(draft.base.body);
+            admitText(draft.capture?.body);
             this.needsReview = true;
             this.draftBase = draft.base;
             this.body = draft.body;
@@ -160,6 +167,7 @@ export class RecordSessionImpl {
                 this.captured = { bound: true, body, patch: unpackPatch(patch), recovery: { ...ref, write: null, receipt: null }, ...(loose ? { loose } : {}) };
             }
             this.state = this.captured ? "recovery" : "conflict";
+            this.admit(this.retainedBytes(), "open");
         }
         this.publish();
         if (imported) await this.checkpoint.write(draft);
@@ -218,7 +226,6 @@ export class RecordSessionImpl {
         try {
             const current = await this.read(this.life.signal);
             if (remote.revision !== current.revision || !confirmed(current)) {
-                this.charge(this.body, this.patch, this.base, current);
                 this.remote = current;
                 this.publish();
                 throw this.reviewRequired();
@@ -300,7 +307,6 @@ export class RecordSessionImpl {
                     for (const key of op.unset ?? []) edits.set(key, { mutation, value: undefined });
                 }
             }
-            this.charge(this.body, this.patch, this.base, this.remote, this.lastReceipt, this.captured, edits);
             this.pendingEdits = edits;
         }
         signal?.throwIfAborted();
@@ -508,11 +514,9 @@ export class RecordSessionImpl {
     /** Take `current` as the record the draft is made against. A body this
      * session has not changed is the record's. A stored draft is against it
      * too, except where the text is a room's: that draft's base is the text
-     * the room had. A conflict already shown is shown against it. Nothing
-     * is taken when it does not fit the budget. */
+     * the room had. A conflict already shown is shown against it. */
     private rebase(current: RecordView): void {
         const body = this.room || (!this.handed && !this.bodyDrafted) ? current.body! : this.body;
-        this.charge(body, this.patch, current, this.remote && current);
         const moved = current.revision !== this.base.revision || current.path !== this.base.path;
         this.body = body;
         this.base = copy(current);
@@ -567,10 +571,7 @@ export class RecordSessionImpl {
         // The log is away and the checkpoint is on this device, so the text
         // goes on top of it, and the session watches the checkpoint like any
         // write it has pending.
-        const edits: PendingEdits = new Map(this.pendingEdits);
-        edits.set(null, { mutation: flight.mutation, value: flight.body });
-        this.charge(this.body, this.patch, this.base, this.remote, this.lastReceipt, this.captured, edits);
-        this.pendingEdits = edits;
+        this.pendingEdits.set(null, { mutation: flight.mutation, value: flight.body });
     }
     private ensure(): void {
         if (!this.active)
@@ -582,7 +583,8 @@ export class RecordSessionImpl {
         if (this.room || this.joining) throw this.inRoom();
         if (typeof body !== "string")
             throw mdbaseError("invalid_request", "record body must be text");
-        this.charge(body, this.patch);
+        admitText(body);
+        this.admit(this.retainedBytes(body), "edit");
         this.body = body;
         this.edited();
     };
@@ -614,7 +616,7 @@ export class RecordSessionImpl {
                 next.delete(key);
             else next.set(key, value);
         }
-        this.charge(this.body, next);
+        this.admit(this.retainedBytes(this.body, next), "edit");
         this.patch = next;
         this.edited();
     };
@@ -638,32 +640,34 @@ export class RecordSessionImpl {
         this.publish();
         this.schedule();
     }
-    private charge(
-        body = this.body,
-        patch = this.patch,
-        base = this.base,
-        remote = this.remote,
-        receipt = this.lastReceipt,
-        captured = this.captured,
-        pendingEdits = this.pendingEdits,
-    ): void {
+    /** Measure the current witnesses at admission time. A Write can receive a
+     * new receipt even while this session is waiting and has not published. */
+    retainedBytes(body = this.body, patch = this.patch, resolved?: RecordView): number {
         const retained = new RetainedBytes();
+        const base = resolved ?? this.base;
         let bytes = retained.record(base) + retained.text(body);
-        if (remote) bytes += retained.record(remote);
-        for (const witness of new Set([receipt, captured?.recovery.receipt, captured?.recovery.write?.receipt])) {
+        if (!resolved && this.remote) bytes += retained.record(this.remote);
+        const recovery = this.captured?.recovery;
+        for (const witness of new Set([this.lastReceipt, recovery?.receipt, recovery?.write?.receipt])) {
             if (witness) bytes += retained.receipt(witness, base.id);
         }
-        if (this.draftBase) {
-            bytes += retained.text(this.draftBase.body ?? "");
-            if (this.draftBase.frontmatter !== base.frontmatter)
-                bytes += retained.data(this.draftBase.frontmatter);
+        // Resolution replaces the old review base and any room handback with
+        // the selected record. Its body and fields are already counted above.
+        const draftBase = !resolved && this.draftBase;
+        const handed = !resolved && this.handed;
+        if (draftBase) {
+            bytes += retained.text(draftBase.body ?? "") + retained.text(draftBase.revision ?? "");
+            if (draftBase.frontmatter !== base.frontmatter) bytes += retained.data(draftBase.frontmatter);
         }
-        if (captured) bytes += retained.text(captured.body) + retained.data(captured.patch);
-        bytes += retained.data(patch) + retained.data(pendingEdits);
-        this.reserve(bytes);
+        if (handed) bytes += retained.text(handed.base) + retained.text(handed.flight?.body ?? "");
+        if (this.captured) {
+            const {body, patch, recovery} = this.captured;
+            bytes += retained.text(body) + retained.data(patch) + retained.text(recovery.mutationId)
+                + retained.text(recovery.baseRevision ?? "");
+        }
+        return bytes + retained.data(patch) + retained.data(this.pendingEdits);
     }
     private publish(): void {
-        this.charge();
         const fm = new Map<string, JsonValue>(
             Object.entries(this.base.frontmatter),
         );
@@ -784,7 +788,6 @@ export class RecordSessionImpl {
                 if (matches(current, key, value)) patch.delete(key);
             }
             const differs = body !== current.body || patch.size > 0;
-            this.charge(body, patch, current, differs ? current : null, last, this.captured, remaining);
             this.base = copy(current);
             this.remote = differs ? copy(current) : null;
             this.body = body;
@@ -795,8 +798,6 @@ export class RecordSessionImpl {
                 this.state = "conflict";
                 this.why = refusal("conflict", "a device write was refused at head", "record_session_conflict").toProblem();
             }
-        } else {
-            this.charge(this.body, this.patch, this.base, this.remote, last, this.captured, remaining);
         }
         this.pendingEdits = remaining;
         this.lastReceipt = last;
@@ -829,14 +830,12 @@ export class RecordSessionImpl {
                         continue;
                     }
                     if (this.needsReview) {
-                        this.charge(this.body, this.patch, this.base, current);
                         this.remote = copy(current);
                         this.state = "conflict";
                         this.publish();
                         continue;
                     }
                     this.reconcilePending(current, receipts);
-                    this.charge(this.body, this.patch, this.base, current);
                     // Read again: a record that was deleted is back under its
                     // ID. Its draft is a draft again, of the record as it is.
                     if (this.state === "deleted") {
@@ -1004,13 +1003,11 @@ export class RecordSessionImpl {
                 const { current, receipts } = await this.readWithReceipts(signal);
                 // A checkpoint write can lose its generation during this read.
                 if (this.needsReview) {
-                    this.charge(this.body, this.patch, this.base, current);
                     this.remote = current;
                     throw this.reviewRequired();
                 }
                 this.reconcilePending(current, receipts);
                 if (isProtected(current)) {
-                    this.charge(this.body, this.patch, this.base, current);
                     this.remote = copy(current);
                     throw refusal(
                         "conflict",
@@ -1028,7 +1025,6 @@ export class RecordSessionImpl {
                 // the write this flush made was refused.
                 if (refused && !this.drafted) throw refused;
                 if (!this.drafted) {
-                    this.charge(current.body!, this.patch, current, null);
                     this.base = copy(current);
                     this.body = current.body!;
                     this.handed = null;
@@ -1046,7 +1042,6 @@ export class RecordSessionImpl {
                     // its path holds fields, and says how the source is read.
                     ((current.revision !== this.base.revision || current.path !== this.base.path) && !this.follows(current))
                 ) {
-                    this.charge(this.body, this.patch, this.base, current);
                     this.remote = copy(current);
                     throw refusal(
                         "conflict",
@@ -1080,14 +1075,6 @@ export class RecordSessionImpl {
                 };
                 if (!whole) captured.loose = true;
                 if (handed && body !== handed.base) captured.merged = true;
-                this.charge(
-                    this.body,
-                    this.patch,
-                    this.base,
-                    this.remote,
-                    this.lastReceipt,
-                    captured,
-                );
                 this.captured = captured;
                 this.state = "saving";
                 this.why = null;
@@ -1142,12 +1129,7 @@ export class RecordSessionImpl {
                         "native write changed its original mutation identity",
                         "mutation_identity_mismatch",
                     );
-                const submitted = {
-                    ...this.captured,
-                    recovery: { ...this.captured.recovery, write, receipt: write.receipt },
-                };
-                this.charge(this.body, this.patch, this.base, this.remote, this.lastReceipt, submitted);
-                this.captured = submitted;
+                this.captured.recovery = { ...this.captured.recovery, write, receipt: write.receipt };
                 this.publish();
             }
         } catch (error) {
@@ -1168,7 +1150,6 @@ export class RecordSessionImpl {
                     if (named !== null && !again && !this.needsReview && !this.checkpoint?.problem && this.drafted &&
                         current.revision !== named && !isProtected(current) && this.follows(current))
                         return this.drive(signal, budget, submit, error);
-                    this.charge(this.body, this.patch, this.base, current);
                     this.remote = copy(current);
                 }
                 catch (readError) { why = problem(readError); }
@@ -1219,7 +1200,6 @@ export class RecordSessionImpl {
             );
         }
         if (linked) captured.bound = true;
-        this.charge(this.body, this.patch, this.base, this.remote, receipt);
         this.lastReceipt = receipt;
         captured.recovery = { ...original, receipt };
         this.publish();
@@ -1264,14 +1244,12 @@ export class RecordSessionImpl {
             // type, which the plain form the record shows is not.
             if (confirmed(current) && current.body === this.body &&
                 [...this.patch.keys()].every((key) => sent(key) && matches(current, key, this.patch.get(key)))) {
-                this.charge(this.body, new Map(), current, null);
                 this.base = current;
                 this.patch.clear();
                 this.draftBase = undefined;
                 this.needsReview = false;
                 this.state = this.restState;
             } else {
-                this.charge(this.body, this.patch, this.base, current);
                 this.remote = current;
                 this.state = "conflict";
             }
@@ -1325,7 +1303,6 @@ export class RecordSessionImpl {
             (!!this.room || !!this.handed || captured.merged || current.body !== captured.body);
         if (this.checkpoint && whole && current.revision !== linkedRecord?.revision &&
             (typedNeedsReview() || fieldsNeedReview())) {
-            this.charge(this.body, this.patch, this.base, current, receipt, null);
             this.needsReview = true;
             // As for a draft read back from the device: the acknowledged save
             // moves the base body, so an undo made after it is the draft.
@@ -1364,7 +1341,6 @@ export class RecordSessionImpl {
             !sent(key) && !matches(current, key, this.patch.get(key)) &&
             !matches(current, key, captured.patch.has(key) ? captured.patch.get(key) : this.shown(key)));
         const conflict = bodyChanged || fieldChanged;
-        this.charge(this.body, this.patch, current, conflict ? current : null, receipt, null, edits);
         this.pendingEdits = edits;
         for (const key of [...this.patch.keys()]) if (sent(key)) this.patch.delete(key);
         this.base = copy(current);
@@ -1412,7 +1388,10 @@ export class RecordSessionImpl {
             "keep" in choice && choice.keep === "theirs"
                 ? new Map<string, CborValue | undefined>()
                 : this.patch;
-        this.charge(body, patch, remote, null);
+        if ("body" in choice) {
+            admitText(body);
+            this.admit(this.retainedBytes(body, patch, remote), "edit");
+        }
         // The person chose a body: it is a draft against `remote` now.
         this.handed = null;
         this.base = copy(remote);

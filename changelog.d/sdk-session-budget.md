@@ -1,3 +1,3 @@
 ## Fixed
 
-- Record sessions can open, save and resolve competing edits on large Markdown notes. A client now shares 96 MiB across its sessions and keeps existing drafts when it runs out of space.
+- Record sessions can save large notes and finish conflict review when a peer edit or receipt takes the client over its 96 MiB admission budget. Existing drafts remain available while the client refuses new records and growing edits.

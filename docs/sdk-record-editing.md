@@ -64,25 +64,35 @@ Active leases share the UUID's draft/session and must agree on requireLive/autos
 policy. Releasing/aborting one lease unsubscribes it without closing the client
 or evicting another lease. Last release stops autosave/observation and aborts
 late delivery, retaining unsaved/recovering data for reopen on the same client.
-Client close suspends all leases. Each client can retain up to 64 record sessions
-and 96 MiB of accounted data across them, including drafts kept after release.
-Equal text shared between a session's draft and its record, capture or receipt
-counts once at two bytes per UTF-16 code unit.
-The document's body counts once when it is also supplied separately. Two
-different bodies each count in full, even if only one character differs. Record
-metadata, field changes, pending edits and receipts also use this allowance. An operation that would exceed either bound returns
-`record_session_budget` and leaves existing drafts available. These figures
-describe session accounting. Peak heap usage can differ.
+Client close suspends all leases. A client admits up to 64 record sessions and
+uses **96 MiB** as its admission budget across active and retained sessions.
+The following calls can refuse with `record_session_budget`:
+
+- `records.open` when adding a record, including a stored or imported draft.
+  Reopening a retained session adds no record and lets its owner settle the draft.
+- `setBody` when supplying a body.
+- `patchFrontmatter` when supplying field edits.
+- `resolve({body})` when supplying new text for a conflict.
+
+A refusal leaves existing drafts and stored entries intact. Peer versions,
+readbacks, receipts, save captures, review bases and text returned by a room
+all count. A session always accepts them, even when they take the client over
+96 MiB. While over budget, new records and edits that increase the total are
+refused. Edits that hold or reduce the total, choosing mine or theirs, saving,
+and releasing leases can still proceed. The size of the records and related
+receipts involved determines the additional retention.
+
+Text shared across a session's record, draft and captured versions counts once
+at two bytes per UTF-16 code unit, including a body at the end of its document.
+Two different bodies each count in full. The accounting includes metadata and
+field changes. Peak heap usage can differ.
 
 Synced replicas admit new writes of up to 1 MiB of complete UTF-8 source,
-including frontmatter. Local-only replicas bypass that write limit. A session
-accepts documents and bodies up to 8,388,608 UTF-16 code units each. Optional
-device checkpoints store the original base, current draft and any captured save
-as version 1 JSON. A 1.5 MiB ASCII body with few escapes typically accounts for
-about 6 MiB in the edited checkpoint and 9 MiB during a save, at two bytes per
-JSON code unit. The serialized checkpoint limit is 296 MiB per record, allowing
-for all three versions at the text ceiling and JSON escaping. The device store
-can have its own quota.
+including frontmatter. Local-only replicas bypass that write limit. On
+admission, documents and bodies can contain up to 8,388,608 UTF-16 code units
+each. A device checkpoint serializes the admitted state. Storage failures,
+including device quota, surface through the checkpoint problem and preserve
+the prior stored entry.
 
 A draft of the body follows changes to the frontmatter. While a session holds
 a draft that edits only the body, a change someone else makes to the record's
