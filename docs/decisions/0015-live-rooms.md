@@ -889,9 +889,10 @@ in what Obsidian saves.
   shown by its value, or by being gone; a changed body by the expected body.
   What the write did not change may hold anything. A write of a field and
   the body needs both: a save from before it can carry the new body with
-  the old field. Nothing weaker counts. A body rewritten since proves
-  nothing, and that write's wait for publication runs out
-  (`replica-client-api.md` §6).
+  the old field. Writes of one record wait in order, and a read that shows
+  a later one has shown those before it. Nothing weaker counts. A body
+  rewritten since proves nothing, and that write's wait for publication
+  runs out (`replica-client-api.md` §6).
 - **When the session is gone**, by a disconnect or because the daemon
   restarted, the replica cannot ask. A save outlives the plugin by at most
   Obsidian's 2 seconds, so an outstanding write waits 5 seconds for a
