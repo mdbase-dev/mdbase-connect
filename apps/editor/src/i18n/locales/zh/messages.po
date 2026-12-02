@@ -7,6 +7,7 @@ msgstr ""
 "X-Generator: @lingui/cli\n"
 "Language: zh\n"
 
+#: src/App.tsx
 #: src/note-session.ts
 #: src/use-note-actions.ts
 msgid "Recover the unsaved edits in this note before changing it."
@@ -3135,6 +3136,7 @@ msgid "Keep a daily Markdown journal"
 msgstr "用 Markdown 记录每日日记"
 
 #: src/ConflictResolver.tsx
+#: src/PropertiesPanel.tsx
 msgid "Keep my edits"
 msgstr "保留我的编辑"
 
@@ -3581,7 +3583,7 @@ msgstr "移动“{basename}”"
 msgid "Move {0, plural, one {# note} other {# notes}} and update {1, plural, one {# link} other {# links}}?"
 msgstr "移动 {0, plural, other {# 篇笔记}} 并更新 {1, plural, other {# 个链接}}？"
 
-#. placeholder {0}: paths.length
+#. placeholder {0}: notes.length
 #: src/MoveNoteDialog.tsx
 msgid "Move {0} notes"
 msgstr "移动 {0} 篇笔记"
@@ -5917,6 +5919,7 @@ msgid "The folder “{0}” is no longer listed. Folder filter cleared."
 msgstr "列表中已没有“{0}”文件夹。已清除文件夹筛选条件。"
 
 #: src/App.tsx
+#: src/folder-change.ts
 msgid "The folder’s notes changed. Review the folder change again."
 msgstr "文件夹中的笔记已更改。请重新检查文件夹更改。"
 
@@ -6315,6 +6318,8 @@ msgid "This is the earliest version mdbase has for this note."
 msgstr "这是 mdbase 中此笔记最早的版本。"
 
 #: src/gateway.ts
+#: src/next-editor-records.ts
+#: src/PropertiesPanel.tsx
 #: src/use-note-actions.ts
 msgid "This item changed elsewhere. Review the latest version before trying again."
 msgstr "此项已在别处更改。请查看最新版本后再重试。"
@@ -6346,10 +6351,6 @@ msgstr "此笔记在打开后发生了更改。请在保存前重新加载。"
 #: src/ConflictResolver.tsx
 msgid "This note changed elsewhere"
 msgstr "此笔记已在其他位置更改"
-
-#: src/use-note-actions.ts
-msgid "This note finished saving after Source was opened. Your source draft is preserved; close and reopen the panel to start from the latest record."
-msgstr "此笔记在打开“源码”后完成了保存。你的源码草稿已保留；请关闭并重新打开面板，以最新记录为起点。"
 
 #. placeholder {0}: reference.anchor
 #: src/code-editor-reference-diagnostics.ts
@@ -6800,6 +6801,7 @@ msgid "Use it here instead"
 msgstr "改为在此使用"
 
 #: src/ConflictResolver.tsx
+#: src/PropertiesPanel.tsx
 msgid "Use latest"
 msgstr "使用最新版本"
 

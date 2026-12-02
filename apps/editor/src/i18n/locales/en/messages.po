@@ -7,6 +7,7 @@ msgstr ""
 "X-Generator: @lingui/cli\n"
 "Language: en\n"
 
+#: src/App.tsx
 #: src/note-session.ts
 #: src/use-note-actions.ts
 msgid "Recover the unsaved edits in this note before changing it."
@@ -3135,6 +3136,7 @@ msgid "Keep a daily Markdown journal"
 msgstr "Keep a daily Markdown journal"
 
 #: src/ConflictResolver.tsx
+#: src/PropertiesPanel.tsx
 msgid "Keep my edits"
 msgstr "Keep my edits"
 
@@ -3581,7 +3583,7 @@ msgstr "Move ‘{basename}’"
 msgid "Move {0, plural, one {# note} other {# notes}} and update {1, plural, one {# link} other {# links}}?"
 msgstr "Move {0, plural, one {# note} other {# notes}} and update {1, plural, one {# link} other {# links}}?"
 
-#. placeholder {0}: paths.length
+#. placeholder {0}: notes.length
 #: src/MoveNoteDialog.tsx
 msgid "Move {0} notes"
 msgstr "Move {0} notes"
@@ -5917,6 +5919,7 @@ msgid "The folder “{0}” is no longer listed. Folder filter cleared."
 msgstr "The folder “{0}” is no longer listed. Folder filter cleared."
 
 #: src/App.tsx
+#: src/folder-change.ts
 msgid "The folder’s notes changed. Review the folder change again."
 msgstr "The folder’s notes changed. Review the folder change again."
 
@@ -6315,6 +6318,8 @@ msgid "This is the earliest version mdbase has for this note."
 msgstr "This is the earliest version mdbase has for this note."
 
 #: src/gateway.ts
+#: src/next-editor-records.ts
+#: src/PropertiesPanel.tsx
 #: src/use-note-actions.ts
 msgid "This item changed elsewhere. Review the latest version before trying again."
 msgstr "This item changed elsewhere. Review the latest version before trying again."
@@ -6346,10 +6351,6 @@ msgstr "This note changed after it was opened. Reload before saving."
 #: src/ConflictResolver.tsx
 msgid "This note changed elsewhere"
 msgstr "This note changed elsewhere"
-
-#: src/use-note-actions.ts
-msgid "This note finished saving after Source was opened. Your source draft is preserved; close and reopen the panel to start from the latest record."
-msgstr "This note finished saving after Source was opened. Your source draft is preserved; close and reopen the panel to start from the latest record."
 
 #. placeholder {0}: reference.anchor
 #: src/code-editor-reference-diagnostics.ts
@@ -6800,6 +6801,7 @@ msgid "Use it here instead"
 msgstr "Use it here instead"
 
 #: src/ConflictResolver.tsx
+#: src/PropertiesPanel.tsx
 msgid "Use latest"
 msgstr "Use latest"
 

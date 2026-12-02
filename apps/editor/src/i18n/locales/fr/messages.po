@@ -7,6 +7,7 @@ msgstr ""
 "X-Generator: @lingui/cli\n"
 "Language: fr\n"
 
+#: src/App.tsx
 #: src/note-session.ts
 #: src/use-note-actions.ts
 msgid "Recover the unsaved edits in this note before changing it."
@@ -3135,6 +3136,7 @@ msgid "Keep a daily Markdown journal"
 msgstr "Tenir un journal quotidien en Markdown"
 
 #: src/ConflictResolver.tsx
+#: src/PropertiesPanel.tsx
 msgid "Keep my edits"
 msgstr "Conserver mes modifications"
 
@@ -3581,7 +3583,7 @@ msgstr "Déplacer « {basename} »"
 msgid "Move {0, plural, one {# note} other {# notes}} and update {1, plural, one {# link} other {# links}}?"
 msgstr "Déplacer {0, plural, one {# note} other {# notes}} et mettre à jour {1, plural, one {# lien} other {# liens}} ?"
 
-#. placeholder {0}: paths.length
+#. placeholder {0}: notes.length
 #: src/MoveNoteDialog.tsx
 msgid "Move {0} notes"
 msgstr "Déplacer {0} notes"
@@ -5917,6 +5919,7 @@ msgid "The folder “{0}” is no longer listed. Folder filter cleared."
 msgstr "Le dossier « {0} » ne figure plus dans la liste. Le filtre de dossier a été effacé."
 
 #: src/App.tsx
+#: src/folder-change.ts
 msgid "The folder’s notes changed. Review the folder change again."
 msgstr "Les notes du dossier ont changé. Examinez de nouveau le changement de dossier."
 
@@ -6315,6 +6318,8 @@ msgid "This is the earliest version mdbase has for this note."
 msgstr "Il s’agit de la plus ancienne version de cette note dans mdbase."
 
 #: src/gateway.ts
+#: src/next-editor-records.ts
+#: src/PropertiesPanel.tsx
 #: src/use-note-actions.ts
 msgid "This item changed elsewhere. Review the latest version before trying again."
 msgstr "Cet élément a été modifié ailleurs. Consultez la dernière version avant de réessayer."
@@ -6346,10 +6351,6 @@ msgstr "Cette note a changé après son ouverture. Rechargez-la avant d’enregi
 #: src/ConflictResolver.tsx
 msgid "This note changed elsewhere"
 msgstr "Cette note a changé ailleurs"
-
-#: src/use-note-actions.ts
-msgid "This note finished saving after Source was opened. Your source draft is preserved; close and reopen the panel to start from the latest record."
-msgstr "Cette note a fini de s’enregistrer après l’ouverture de Source. Votre brouillon de source est conservé ; fermez puis rouvrez le panneau pour repartir du dernier document."
 
 #. placeholder {0}: reference.anchor
 #: src/code-editor-reference-diagnostics.ts
@@ -6800,6 +6801,7 @@ msgid "Use it here instead"
 msgstr "L’utiliser ici à la place"
 
 #: src/ConflictResolver.tsx
+#: src/PropertiesPanel.tsx
 msgid "Use latest"
 msgstr "Utiliser la dernière version"
 

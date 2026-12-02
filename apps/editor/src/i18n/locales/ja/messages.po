@@ -7,6 +7,7 @@ msgstr ""
 "X-Generator: @lingui/cli\n"
 "Language: ja\n"
 
+#: src/App.tsx
 #: src/note-session.ts
 #: src/use-note-actions.ts
 msgid "Recover the unsaved edits in this note before changing it."
@@ -3135,6 +3136,7 @@ msgid "Keep a daily Markdown journal"
 msgstr "Markdown で日々のジャーナルを記録"
 
 #: src/ConflictResolver.tsx
+#: src/PropertiesPanel.tsx
 msgid "Keep my edits"
 msgstr "自分の編集を保持"
 
@@ -3581,7 +3583,7 @@ msgstr "「{basename}」を移動"
 msgid "Move {0, plural, one {# note} other {# notes}} and update {1, plural, one {# link} other {# links}}?"
 msgstr "{0, plural, other {#件のノートを移動し}}、{1, plural, other {#件のリンクを更新しますか？}}"
 
-#. placeholder {0}: paths.length
+#. placeholder {0}: notes.length
 #: src/MoveNoteDialog.tsx
 msgid "Move {0} notes"
 msgstr "{0}件のノートを移動"
@@ -5917,6 +5919,7 @@ msgid "The folder “{0}” is no longer listed. Folder filter cleared."
 msgstr "フォルダー「{0}」が一覧にないため、フォルダーの絞り込みを解除しました。"
 
 #: src/App.tsx
+#: src/folder-change.ts
 msgid "The folder’s notes changed. Review the folder change again."
 msgstr "フォルダー内のノートが変更されました。フォルダーの変更を再確認してください。"
 
@@ -6315,6 +6318,8 @@ msgid "This is the earliest version mdbase has for this note."
 msgstr "これは mdbase にあるこのノートの最も古いバージョンです。"
 
 #: src/gateway.ts
+#: src/next-editor-records.ts
+#: src/PropertiesPanel.tsx
 #: src/use-note-actions.ts
 msgid "This item changed elsewhere. Review the latest version before trying again."
 msgstr "この項目は別の場所で変更されました。もう一度試す前に最新版を確認してください。"
@@ -6346,10 +6351,6 @@ msgstr "このノートは開いた後に変更されました。保存前に再
 #: src/ConflictResolver.tsx
 msgid "This note changed elsewhere"
 msgstr "このノートは別の場所で変更されました"
-
-#: src/use-note-actions.ts
-msgid "This note finished saving after Source was opened. Your source draft is preserved; close and reopen the panel to start from the latest record."
-msgstr "「ソース」を開いた後にこのノートの保存が完了しました。ソースの下書きは保持されています。最新版から作業を始めるには、パネルを閉じて開き直してください。"
 
 #. placeholder {0}: reference.anchor
 #: src/code-editor-reference-diagnostics.ts
@@ -6800,6 +6801,7 @@ msgid "Use it here instead"
 msgstr "こちらで使う"
 
 #: src/ConflictResolver.tsx
+#: src/PropertiesPanel.tsx
 msgid "Use latest"
 msgstr "最新版を使用"
 

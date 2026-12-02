@@ -7,6 +7,7 @@ msgstr ""
 "X-Generator: @lingui/cli\n"
 "Language: de\n"
 
+#: src/App.tsx
 #: src/note-session.ts
 #: src/use-note-actions.ts
 msgid "Recover the unsaved edits in this note before changing it."
@@ -3135,6 +3136,7 @@ msgid "Keep a daily Markdown journal"
 msgstr "Ein tägliches Markdown-Tagebuch führen"
 
 #: src/ConflictResolver.tsx
+#: src/PropertiesPanel.tsx
 msgid "Keep my edits"
 msgstr "Meine Änderungen behalten"
 
@@ -3581,7 +3583,7 @@ msgstr "„{basename}“ verschieben"
 msgid "Move {0, plural, one {# note} other {# notes}} and update {1, plural, one {# link} other {# links}}?"
 msgstr "{0, plural, one {# Notiz} other {# Notizen}} verschieben und {1, plural, one {# Link} other {# Links}} aktualisieren?"
 
-#. placeholder {0}: paths.length
+#. placeholder {0}: notes.length
 #: src/MoveNoteDialog.tsx
 msgid "Move {0} notes"
 msgstr "{0} Notizen verschieben"
@@ -5917,6 +5919,7 @@ msgid "The folder “{0}” is no longer listed. Folder filter cleared."
 msgstr "Der Ordner „{0}“ wird nicht mehr aufgeführt. Der Ordnerfilter wurde aufgehoben."
 
 #: src/App.tsx
+#: src/folder-change.ts
 msgid "The folder’s notes changed. Review the folder change again."
 msgstr "Die Notizen des Ordners wurden geändert. Prüfen Sie die Ordneränderung erneut."
 
@@ -6315,6 +6318,8 @@ msgid "This is the earliest version mdbase has for this note."
 msgstr "Dies ist die älteste Version dieser Notiz in mdbase."
 
 #: src/gateway.ts
+#: src/next-editor-records.ts
+#: src/PropertiesPanel.tsx
 #: src/use-note-actions.ts
 msgid "This item changed elsewhere. Review the latest version before trying again."
 msgstr "Dieses Element wurde an anderer Stelle geändert. Prüfen Sie vor einem erneuten Versuch die aktuelle Version."
@@ -6346,10 +6351,6 @@ msgstr "Diese Notiz wurde nach dem Öffnen geändert. Laden Sie sie vor dem Spei
 #: src/ConflictResolver.tsx
 msgid "This note changed elsewhere"
 msgstr "Diese Notiz wurde an anderer Stelle geändert"
-
-#: src/use-note-actions.ts
-msgid "This note finished saving after Source was opened. Your source draft is preserved; close and reopen the panel to start from the latest record."
-msgstr "Das Speichern dieser Notiz wurde abgeschlossen, nachdem der Quelltext geöffnet wurde. Ihr Quelltextentwurf bleibt erhalten; schließen und öffnen Sie den Bereich erneut, um mit dem neuesten Datensatz zu beginnen."
 
 #. placeholder {0}: reference.anchor
 #: src/code-editor-reference-diagnostics.ts
@@ -6800,6 +6801,7 @@ msgid "Use it here instead"
 msgstr "Stattdessen hier verwenden"
 
 #: src/ConflictResolver.tsx
+#: src/PropertiesPanel.tsx
 msgid "Use latest"
 msgstr "Neueste Version verwenden"
 
