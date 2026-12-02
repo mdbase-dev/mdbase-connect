@@ -780,15 +780,39 @@ pub fn select<I: IndexStorage>(
         }
     }
     // Only after the complete metadata key budget fits may keys be copied.
-    let fetched = run(index, vec![data_stmt])?;
-    let result = &fetched[0];
-    if result.columns != meta.columns || result.values.len() != page_values.len() {
+    let fetched = if page_values.is_empty() {
+        Vec::new()
+    } else if order.is_empty() && matches!(req.predicate, QueryPredicate::BodyContains(_)) {
+        // The preflight already matched and ordered these IDs. Read just their
+        // paths, checking the lengths before copying bytes across the host ABI.
+        let mut paths = Vec::new();
+        for chunk in page_values.chunks(columns * (CodecLimits::HOSTED.max_parameters / 2)) {
+            let mut params = Vec::new();
+            let mut values = Vec::new();
+            for (position, row) in chunk.chunks_exact(columns).enumerate() {
+                params.extend([row[0].clone(), row[2].clone()]);
+                values.push(format!("({position},?,?)"));
+            }
+            let values = values.join(",");
+            paths.push(Stmt::new(format!(
+                "WITH wanted(pos,id,bytes) AS (VALUES {values}) SELECT q.id,length(r.row),q.path FROM wanted CROSS JOIN st_qrecord q ON q.id=wanted.id AND length(q.path)=wanted.bytes CROSS JOIN st_rec r ON r.id=q.id ORDER BY wanted.pos"
+            ), params));
+        }
+        run(index, paths)?
+    } else {
+        run(index, vec![data_stmt])?
+    };
+    if fetched
+        .iter()
+        .any(|r| r.columns != meta.columns || r.values.len() % columns != 0)
+        || fetched.iter().map(|r| r.values.len()).sum::<usize>() != page_values.len()
+    {
         return Err(stale());
     }
     let mut rows = Vec::new();
-    for (r, m) in result
-        .values
-        .chunks_exact(columns)
+    for (r, m) in fetched
+        .iter()
+        .flat_map(|r| r.values.chunks_exact(columns))
         .zip(page_values.chunks_exact(columns))
     {
         if r[..2] != m[..2] {

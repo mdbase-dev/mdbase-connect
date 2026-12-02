@@ -1310,6 +1310,64 @@ fn explain_details(index: &RefCell<Trace>, sql: &str, params: &[SqlValue]) -> Ve
 }
 
 #[test]
+fn a_path_ordered_body_search_matches_text_once_per_page() {
+    // Insert IDs in the opposite order to the paths. The second fetch must
+    // preserve the ordering of the matched page across parameter-sized batches.
+    let mut rows = Vec::new();
+    let mut matches = Vec::new();
+    for n in 1..=125 {
+        let mut record = row(n, "priority: 1");
+        record.id = id(126 - n);
+        if n % 10 != 0 {
+            record.doc.push_str("searchable needle");
+            record.revision = revision(record.doc.as_bytes());
+            matches.push(record.id);
+        }
+        rows.push(record);
+    }
+    let (store, index, _, _, _) = open("query_index_body_page", rows, &[]);
+    let state = store.query_index_state().unwrap().unwrap();
+    let mut request = QueryIndexRequest {
+        generation: state.generation,
+        head: state.head,
+        predicate: QueryPredicate::BodyContains("needle".into()),
+        order: vec![],
+        after: None,
+        offset: 0,
+        limit: 60,
+        max_key_bytes: 1 << 20,
+        count_matches: false,
+    };
+    let captured = Rc::new(RefCell::new(Vec::new()));
+    index.borrow_mut().captured = Some(captured.clone());
+    for expected in matches.chunks(60) {
+        captured.borrow_mut().clear();
+        let page = store.query_index_page(&request).unwrap().unwrap();
+        assert_eq!(page.rows.iter().map(|r| r.id).collect::<Vec<_>>(), expected);
+        assert_eq!(page.has_more, expected.len() == 60);
+        assert_eq!(
+            captured
+                .borrow()
+                .iter()
+                .filter(|(sql, _)| sql.contains("st_qbody MATCH"))
+                .count(),
+            1
+        );
+        let path_reads = captured
+            .borrow()
+            .iter()
+            .filter(|(sql, _)| sql.contains("SELECT q.id,length(r.row),q.path"))
+            .count();
+        assert!(
+            path_reads <= 2,
+            "expected bounded batches for {} paths, got {path_reads}",
+            expected.len()
+        );
+        request.after = page.rows.last().cloned();
+    }
+}
+
+#[test]
 fn path_continuation_seeks_past_the_last_returned_note() {
     let (store, index, _, _, _) = open(
         "query_index_path_seek",
