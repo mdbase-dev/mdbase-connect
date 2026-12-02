@@ -12,11 +12,12 @@ import { useDeferredValue, useLayoutEffect, useMemo, useRef, useState, useSyncEx
 import type { CollectionTypeDescriptor, JsonObject } from "./connect-types";
 import { declaredFields } from "./field-reference";
 import { CodeEditor } from "./CodeEditor";
+import { ConflictResolver } from "./ConflictResolver";
 import { Menu, useMenuTrigger } from "@mdbase-dev/ui/menu";
 import type { RecordView } from "@mdbase-dev/sdk";
 import type { NoteDocument } from "./model";
-import { PropertyEdits, sourceOf, type FieldPatch } from "./property-edits";
-import { frontmatterPatch, noteWordCount } from "./note";
+import { PropertyEdits, sourceOf, type FieldPatch, type HeldFieldConflict } from "./property-edits";
+import { frontmatterPatch, noteWordCount, sameFieldValue } from "./note";
 import { useDelayedBusy } from "./use-delayed-busy";
 import { isEmptyValue, PropertyList, type PropertyInfo } from "@mdbase-dev/ui/properties";
 import "@mdbase-dev/ui/properties.css";
@@ -33,7 +34,6 @@ interface PropertiesPanelProps {
   body?: string;
   /** How this collection's records are found, opened and made when a property links to one. */
   linking?: RecordLinking;
-  error?: string;
   readOnly?: boolean;
   onClose: () => void;
   edits?: PropertyEdits;
@@ -41,7 +41,7 @@ interface PropertiesPanelProps {
   values: JsonObject;
   confirmDiscard: () => Promise<boolean>;
   onDiscardInvalid?: () => void;
-  onSave: (patch: FieldPatch, against: RecordView) => Promise<unknown>;
+  onSave: (patch: FieldPatch, against: RecordView) => HeldFieldConflict | void;
   onSaveDocument?: (document: string, base: NoteDocument) => Promise<NoteDocument | false> | NoteDocument | false;
 }
 
@@ -50,7 +50,6 @@ export function PropertiesPanel({
   types,
   body = note.body ?? "",
   linking,
-  error,
   readOnly = false,
   onClose,
   edits: sessionEdits,
@@ -67,14 +66,14 @@ export function PropertiesPanel({
   const invalidDiscard = useRef(onDiscardInvalid);
   invalidDiscard.current = readOnly ? undefined : onDiscardInvalid;
   useSyncExternalStore(edits.subscribe, edits.snapshot);
-  const current = note;
-  const held = edits.raw?.error || edits.raw?.schemaInvalid ? edits.raw : undefined;
-  const draft = held?.values ?? (edits.focus?.changed ? edits.focus.values : values);
+  const held = edits.held;
+  const conflict = held?.conflict;
+  const draft = held?.values ?? edits.heldFocus?.values ?? values;
   // Keep a focused editor's formatting while it still describes the session's fields.
-  const raw = held?.text ?? (edits.raw && JSON.stringify(edits.raw.values) === JSON.stringify(values)
+  const raw = held?.text ?? (edits.raw && sameFieldValue(edits.raw.values, values)
     ? edits.raw.text : JSON.stringify(draft, null, 2));
   const rawError = edits.raw?.error;
-  const source = edits.source?.text ?? sourceOf(current);
+  const source = edits.source?.text ?? sourceOf(note);
   const contract = useMemo(() => mergedSchema(note.types, types), [note.types, types, i18n.locale]);
   const linkRules = useMemo(() => recordLinkProperties(note.types, types), [note.types, types]);
   const links = useMemo(() => linking && { ...linking, properties: linkRules }, [linking, linkRules]);
@@ -129,8 +128,9 @@ export function PropertiesPanel({
       edits.raw = Object.keys(patch).length ? { against, text, values: next, baseValues, schemaInvalid } : undefined;
     } else {
       try {
-        if (Object.keys(patch).length) void onSave(patch, against);
-        edits.raw = advancedRef.current?.contains(document.activeElement) ? { against, text, values: next, baseValues: next } : undefined;
+        const conflict = Object.keys(patch).length ? onSave(patch, against) : undefined;
+        edits.raw = conflict ? { against, text, values: next, baseValues, conflict } :
+          advancedRef.current?.contains(document.activeElement) ? { against, text, values: next, baseValues: next } : undefined;
       } catch (error) {
         edits.raw = { against, text, values: next, baseValues, error: String(error) };
       }
@@ -138,13 +138,27 @@ export function PropertiesPanel({
     edits.changed();
   }
 
+  function chooseHeldFields(keepMine: boolean) {
+    if (!held || !conflict) return;
+    const base = conflict.record.frontmatter;
+    const chosen = { ...base };
+    for (const [key, value] of Object.entries(frontmatterPatch(held.baseValues, held.values))) {
+      if (!keepMine && conflict.keys.includes(key)) continue;
+      if (value === undefined) delete chosen[key]; else chosen[key] = value;
+    }
+    handoffValues(chosen, JSON.stringify(chosen, null, 2), conflict.record, base);
+  }
+
   function changeField(name: string, value: unknown) {
     const cleaned = stripUndefinedValues(value);
     const next = { ...draft };
     if (cleaned === null || (isPlainObject(cleaned) && !Object.keys(cleaned).length && !(name in draft))) delete next[name];
     else next[name] = cleaned;
-    handoffValues(next, JSON.stringify(next, null, 2), edits.raw?.against ?? edits.focus?.against ?? record,
-      edits.raw?.baseValues ?? edits.focus?.values ?? values);
+    const against = held?.against ?? edits.heldFocus?.against ?? record;
+    const base = held?.baseValues ?? edits.heldFocus?.values ?? values;
+    // An input may hand over its text and stay focused for the next entry.
+    edits.focus = undefined;
+    handoffValues(next, JSON.stringify(next, null, 2), against, base);
     if (edits.raw?.error) setMode("json");
   }
 
@@ -168,10 +182,10 @@ export function PropertiesPanel({
     setSourceSaveError(undefined);
     try {
       const saved = await edits.saveSource(onSaveDocument);
-      if (!saved) throw new Error();
+      if (!saved) throw new Error(t`Source could not be saved. Your edits are still here.`);
       return true;
-    } catch {
-      setSourceSaveError(t`Source could not be saved. Your edits are still here.`);
+    } catch (error) {
+      setSourceSaveError(error instanceof Error ? error.message : t`Source could not be saved. Your edits are still here.`);
     } finally { setSaving(false); }
   }
 
@@ -239,13 +253,13 @@ export function PropertiesPanel({
     </div>
 
     {mode === "fields" ? <div id="properties-fields-panel" ref={fieldsRef} className="property-fields" role="tabpanel" aria-labelledby="properties-fields-tab"
-      onFocusCapture={event => {
-        if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement)
-          edits.focus = { against: record, values, initialText: event.target.value, changed: false };
-      }}
       onChangeCapture={event => {
-        if (edits.focus && (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement))
-          edits.focus.changed = event.target.value !== edits.focus.initialText;
+        const input = event.target;
+        if (input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement) {
+          // Before React commits this change, defaultValue is the input's previous text.
+          edits.focus ??= { input, initialText: input.defaultValue, against: record, values };
+          if (input.value === edits.focus.initialText) edits.focus = undefined;
+        }
       }}
       onBlur={() => { edits.focus = undefined; edits.changed(); }}
       onClick={(event) => {
@@ -269,14 +283,14 @@ export function PropertiesPanel({
         <PropertyList values={automatic} declared={providedFields(declared, automatic)} records={records} onChange={undefined} />
       </section>}
     </div> : mode === "json" ? <div ref={advancedRef}
-      onBlurCapture={() => { if (!edits.raw?.error && !edits.raw?.schemaInvalid) { edits.raw = undefined; edits.changed(); } }}
+      onBlurCapture={() => { if (!edits.held) { edits.raw = undefined; edits.changed(); } }}
       id="properties-json-panel" className="raw-properties" role="tabpanel" aria-labelledby="properties-json-tab">
       <p className="raw-properties-note"><Trans>Edit the underlying property values. Other apps use these values too.</Trans></p>
       <CodeEditor value={raw} onChange={updateRaw} label={t`Raw frontmatter JSON`} language="json" lineWrapping={false} readOnly={readOnly} />
       {rawError && <p className="property-error" role="alert">{rawError}</p>}
     </div> : <div id="properties-source-panel" className="record-source" role="region" aria-label={t`Record source`}>
       <p><Trans>Exact Markdown source, including YAML frontmatter and body.</Trans></p>
-      <CodeEditor value={source} onChange={(value) => { if (!readOnly) edits.editSource(current, value); }} onBlur={() => { if (!readOnly) void saveSource(); }} label={t`Complete record source`} language="markdown" lineWrapping={false} readOnly={readOnly} />
+      <CodeEditor value={source} onChange={(value) => { if (!readOnly) edits.editSource(note, value); }} onBlur={() => { if (!readOnly) void saveSource(); }} label={t`Complete record source`} language="markdown" lineWrapping={false} readOnly={readOnly} />
     </div>}
 
     <dl className="file-facts">
@@ -286,7 +300,10 @@ export function PropertiesPanel({
     </dl>
 
     <div className="property-footer">
-      {(error || sourceSaveError) && <p className="property-error" role="alert">{error || sourceSaveError}</p>}
+      {conflict && held && <ConflictResolver fields={conflict.keys} disabled={readOnly}
+        local={{ frontmatter: held.values }} remote={{ frontmatter: conflict.record.frontmatter }}
+        onUseRemote={() => chooseHeldFields(false)} onKeepLocal={() => chooseHeldFields(true)} />}
+      {sourceSaveError && <p className="property-error" role="alert">{sourceSaveError}</p>}
       {mode === "source"
         ? <div className="source-save-actions">
           <p className="property-save-state" aria-live="polite">{slowSourceSave

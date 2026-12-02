@@ -11,27 +11,29 @@ import type { JsonObject } from "./connect-types";
 
 interface ConflictVersion {
   frontmatter: JsonObject;
-  title: string;
-  body: string;
+  title?: string;
+  body?: string;
 }
 
-export function ConflictResolver({ local, remote, onUseRemote, onKeepLocal }: {
+export function ConflictResolver({ local, remote, fields: heldFields, disabled, onUseRemote, onKeepLocal }: {
   local: ConflictVersion;
   remote: ConflictVersion;
+  fields?: readonly string[];
+  disabled?: boolean;
   onUseRemote: () => void;
   onKeepLocal: () => void;
 }) {
   useLingui();
-  const bodyDiff = useMemo(() => compareLines(local.body, remote.body), [local.body, remote.body, i18n.locale]);
-  const fields = Object.keys(frontmatterPatch(local.frontmatter, remote.frontmatter));
+  const bodyDiff = useMemo(() => local.body === remote.body ? [] : compareLines(local.body ?? "", remote.body ?? ""), [local.body, remote.body, i18n.locale]);
+  const fields = heldFields ?? Object.keys(frontmatterPatch(local.frontmatter, remote.frontmatter));
   const titleChanged = local.title !== remote.title;
   return <section className="conflict-resolver" role="alert" aria-label={t`Note changed elsewhere`}>
     <div className="conflict-summary">
       <CircleAlert aria-hidden="true" />
       <div><strong><Trans>This note changed elsewhere</Trans></strong><span><Trans>Compare your edits with the latest version before choosing which one to save.</Trans></span></div>
       <div className="conflict-actions">
-        <button onClick={onUseRemote}><Trans>Use latest</Trans></button>
-        <button className="primary-conflict-action mdbase-button is-primary" onClick={onKeepLocal}><Trans>Keep my edits</Trans></button>
+        <button disabled={disabled} onClick={onUseRemote}><Trans>Use latest</Trans></button>
+        <button disabled={disabled} className="primary-conflict-action mdbase-button is-primary" onClick={onKeepLocal}><Trans>Keep my edits</Trans></button>
       </div>
     </div>
     <details>

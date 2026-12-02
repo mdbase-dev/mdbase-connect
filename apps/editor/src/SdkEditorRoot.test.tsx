@@ -1013,7 +1013,7 @@ it("can leave a deleted note after a refused paste", async () => {
   expect(allowed).toBe(true);
 });
 
-it.fails("reviews both versions when unfinished Advanced JSON is completed after the same field changed", async () => {
+it("offers a held field and its peer value before writing the chosen value exactly once", async () => {
   const { replica, id, session, client } = await opened();
   const raw = await advanced();
   const submit = vi.spyOn(client, "submit");
@@ -1021,13 +1021,41 @@ it.fails("reviews both versions when unfinished Advanced JSON is completed after
   act(() => replica.editElsewhere(id, { frontmatter: { topic: "Peer" } }));
   await waitFor(() => expect(session.getSnapshot().record.frontmatter.topic).toBe("Peer"));
   change(raw, '{"topic":"Mine"}');
-  const snapshot = session.getSnapshot();
-  expect(snapshot.state).toBe("conflict");
-  expect(snapshot.checkpoint?.needsReview).toBe(true);
-  expect(snapshot.frontmatter.topic).toBe("Mine");
-  expect(snapshot.remote?.frontmatter.topic).toBe("Peer");
+  const question = await screen.findByRole("alert", { name: "Note changed elsewhere" });
+  fireEvent.click(within(question).getByText("Review differences"));
+  const versions = within(question).getByRole("group", { name: "topic" });
+  expect(versions).toHaveTextContent("Mine");
+  expect(versions).toHaveTextContent("Peer");
   expect(submit).not.toHaveBeenCalled();
   expect(replica.allRecords[0].frontmatter.get("topic")).toBe("Peer");
+  fireEvent.click(within(question).getByRole("button", { name: "Keep my edits" }));
+  await waitFor(() => expect(session.getSnapshot().record.frontmatter.topic).toBe("Mine"));
+  expect(submit).toHaveBeenCalledOnce();
+  expect(screen.queryByRole("alert", { name: "Note changed elsewhere" })).toBeNull();
+  expect(screen.queryByRole("status", { name: "Unsaved draft found" })).toBeNull();
+});
+
+it.each(["Keep my edits", "Use latest"])("asks once about overlapping Advanced input, then writes the %s choice", async choice => {
+  const { replica, id, session, client } = await opened();
+  const raw = await advanced();
+  const submit = vi.spyOn(client, "submit");
+  change(raw, '{"topic":"Mine", "author":"Local"');
+  act(() => replica.editElsewhere(id, { frontmatter: { topic: "Peer", status: "Read" } }));
+  await waitFor(() => expect(session.getSnapshot().record.frontmatter.topic).toBe("Peer"));
+  change(raw, '{"topic":"Mine", "author":"Local"}');
+  const question = await screen.findByRole("alert");
+  expect(question).toHaveTextContent("Mine");
+  expect(question).toHaveTextContent("Peer");
+  expect(question).not.toHaveTextContent("author");
+  expect(session.getSnapshot().checkpoint?.needsReview).toBe(false);
+  expect(submit).not.toHaveBeenCalled();
+  fireEvent.click(within(question).getByRole("button", { name: choice }));
+  const expected = choice === "Keep my edits" ? "Mine" : "Peer";
+  await waitFor(() => expect(session.getSnapshot().record.frontmatter).toMatchObject({ topic: expected, author: "Local", status: "Read" }));
+  expect(submit).toHaveBeenCalledOnce();
+  expect(screen.queryByRole("button", { name: "Keep my edits" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Restore unsaved edits" })).toBeNull();
+  expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(true);
 });
 
 it("keeps unfinished Advanced JSON on cancel and discards it before sign-out", async () => {

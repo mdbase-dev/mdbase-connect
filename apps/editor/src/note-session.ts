@@ -5,7 +5,7 @@ import type { CollectionTypeDescriptor, JsonObject } from "./connect-types";
 import type { CollectionGateway, NoteDocument, TitleSource } from "./model";
 import { noteDocument } from "./next-editor-records";
 import { newNoteEditorKey } from "./new-note";
-import { editableNote, persistedBody, titlePatch } from "./note";
+import { editableNote, persistedBody, sameFieldValue, titlePatch } from "./note";
 
 export type SaveState = "saved" | "waiting" | "saving" | "conflict" | "recovery" | "error";
 export type NoteActivity = "saving" | "properties" | "renaming" | "moving" | "deleting" | "validating";
@@ -74,11 +74,11 @@ export class NoteSession {
   setBody(body: string) { this.lease.session.setBody(body); }
   patchFrontmatter(patch: Parameters<RecordSession["patchFrontmatter"]>[0]) { this.lease.session.patchFrontmatter(patch); }
   handoffFields(patch: FieldPatch, against: RecordView) {
-    // Until the SDK accepts { against }, keep overlapping held input with its owner.
     const current = this.snapshot.record;
-    if (current.revision !== against.revision && Object.keys(patch).some(key =>
-      JSON.stringify(current.frontmatter[key]) !== JSON.stringify(against.frontmatter[key]))) {
-      throw new Error(t`This item changed elsewhere. Review the latest version before trying again.`);
+    if (current.revision !== against.revision) {
+      const keys = Object.keys(patch).filter(key =>
+        !sameFieldValue(current.frontmatter[key], against.frontmatter[key]));
+      if (keys.length) return { record: current, keys };
     }
     this.patchFrontmatter(patch);
   }

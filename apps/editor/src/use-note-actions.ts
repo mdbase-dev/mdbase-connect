@@ -90,7 +90,6 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
   setNotice }: Options) {
   const [bulkBusy, setBulkBusy] = useState(false);
   const batchRunning = useRef(false);
-  const [propertiesError, setPropertiesError] = useState<string>();
   const [pendingRenameRecovery, setPendingRenameRecovery] = useState<PendingRenameRecovery>();
   const [recoveryAction, setRecoveryAction] = useState<RecoveryAction>();
   const [recoveryBusy, setRecoveryBusy] = useState(false);
@@ -395,9 +394,9 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
   function saveProperties(patch: FieldPatch, against: RecordView) {
     const session = noteSessions.current.byId(against.id);
     if (!session || mutationScope.current.isFrozen || !canEditNotes) throw new StaleCollectionOperationError();
-    session.handoffFields(patch, against);
-    setPropertiesError(undefined);
-    return session.save();
+    const conflict = session.handoffFields(patch, against);
+    if (conflict) return conflict;
+    void session.save();
   }
 
   async function saveRecordSource(source: string, base: NoteDocument): Promise<NoteDocument | false> {
@@ -405,7 +404,6 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
     const token = mutationScope.current.token();
     const session = base.id ? noteSessions.current.byId(base.id) : undefined;
     if (!session || session.deleted) return false;
-    if (noteSessions.current.active === session) setPropertiesError(undefined);
     try {
       await session.flush();
       if (!mutationScope.current.isCurrent(token)) return false;
@@ -419,10 +417,9 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
       if (!mutationScope.current.isCurrent(token)) return false;
       const message = gatewayError(error);
       session.error = message;
-      if (noteSessions.current.active === session) setPropertiesError(message);
-      else setNotice(t`Couldn’t update source for “${session.draft.title || session.document.path}”. ${message}`);
+      if (noteSessions.current.active !== session) setNotice(t`Couldn’t update source for “${session.draft.title || session.document.path}”. ${message}`);
       touchSession(session);
-      return false;
+      throw new Error(message);
     }
   }
 
@@ -635,7 +632,6 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
   function clearRenameRequest() { renameRequest.current = undefined; }
 
   function resetNoteActions() {
-    setPropertiesError(undefined);
     setPendingRenameRecovery(undefined);
     setBulkBusy(false);
     setRecoveryAction(undefined);
@@ -672,7 +668,7 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
   }
   return { actionDocument, recoveryMessage, togglePin, renameNote, duplicateNote, linkUnlinkedMention, applyBulkProperties, deleteSelectedNotes,
     onMoveNotes, requestRename, performRename, cancelRename, saveProperties, saveRecordSource, restoreVersion,
-    validateNote, requestDelete, undoRecovery, propertiesError, setPropertiesError, pendingRenameRecovery,
+    validateNote, requestDelete, undoRecovery, pendingRenameRecovery,
     bulkBusy, recoveryAction, setRecoveryAction, recoveryBusy, setRecoveryBusy, linkingMention,
     clearRenameRequest, resetNoteActions };
 }

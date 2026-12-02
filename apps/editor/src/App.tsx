@@ -704,7 +704,6 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     setSelectedCollectionFile(undefined);
     setNotice(undefined);
     setNoteOpenFailure(undefined);
-    setPropertiesError(undefined);
     if (mobileLayout) {
       closeSidePanels();
     }
@@ -1274,7 +1273,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
 
   const { actionDocument, recoveryMessage, togglePin, renameNote, duplicateNote, linkUnlinkedMention, applyBulkProperties, deleteSelectedNotes,
     onMoveNotes, requestRename, performRename, cancelRename, saveProperties, saveRecordSource, restoreVersion,
-    validateNote, requestDelete, undoRecovery, propertiesError, setPropertiesError, pendingRenameRecovery,
+    validateNote, requestDelete, undoRecovery, pendingRenameRecovery,
     bulkBusy, recoveryAction, setRecoveryAction, recoveryBusy, setRecoveryBusy, linkingMention,
     clearRenameRequest, resetNoteActions } = useNoteActions({
     gateway, mutationScope, noteSessions, indexController, allNotes, files: fileInventory.files,
@@ -1416,7 +1415,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
    * resolves inside the click so its Connect window keeps the gesture. */
   function beforeCollectionLeave(intent: LeaveIntent): boolean | Promise<boolean> {
     const panel = noteSessions.current.active?.propertyEdits;
-    if (panel?.raw?.error && panel.finish) {
+    if (panel?.dirty && !panel.source && panel.finish) {
       return panel.finish().then(ok => ok && beforeCollectionLeave(intent));
     }
     const drain = intent === "switch" || intent === "choose_another" || intent === "sign_out";
@@ -1679,7 +1678,6 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
       if (open !== id) return;
       // The editor the note was written in carries on as the saved note's editor.
       documentGeneration.current += 1;
-      setPropertiesError(undefined);
       activateSession(session);
       recordNoteNavigation(session.document.path);
       // A title given while the create was on its way names the file once the title is left.
@@ -1797,7 +1795,6 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
       // may adopt its result. A slow create must not replace a later choice.
       if (navigation !== navigationGeneration.current) return;
       documentGeneration.current += 1;
-      setPropertiesError(undefined);
       setMobilePane("editor");
       await openNote(created.path);
     }).catch(async (error) => {
@@ -2876,7 +2873,6 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
           body={draft?.body}
           types={description.types}
           linking={{ ...linking, targets: focusedLinkTargets, currentPath: document.path }}
-          error={propertiesError}
           readOnly={noteReadOnly}
           onClose={() => setInspector(undefined)}
           edits={renderedSession?.propertyEdits}

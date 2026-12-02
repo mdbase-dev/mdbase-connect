@@ -29,7 +29,7 @@ function PropertiesPanel(props: Omit<ComponentProps<typeof Panel>, "values" | "r
         if (value === undefined) delete next[key]; else next[key] = value;
       }
       setStaged({ note, values: next });
-      return Promise.resolve(props.onSave(note, patch)).catch(() => undefined);
+      void Promise.resolve(props.onSave(note, patch)).catch(() => undefined);
     }} />;
 }
 
@@ -101,6 +101,29 @@ describe("typed note properties", () => {
     expect(onDiscardInvalid).toHaveBeenCalledOnce();
     expect(onSave).not.toHaveBeenCalled();
     expect(edits.raw).toBeUndefined();
+  });
+
+  it("releases focus-held typing each time a chip input commits without blurring", async () => {
+    const user = userEvent.setup();
+    const edits = new PropertyEdits();
+    const onSave = vi.fn();
+    const note = { ...eventNote, frontmatter: { tags: ["first"] } };
+    render(<PropertiesPanel note={note} types={[]} edits={edits} onSave={onSave} onClose={() => {}} />);
+    const input = screen.getByRole("textbox", { name: "tags" });
+    for (const tag of ["second", "third"]) {
+      await user.type(input, tag);
+      expect(edits.dirty).toBe(true);
+      await user.keyboard("{Enter}");
+      expect(screen.getByRole("button", { name: `Remove ${tag}` })).toBeVisible();
+      expect(input).toHaveFocus();
+      expect(edits.dirty).toBe(false);
+    }
+    expect(onSave).toHaveBeenLastCalledWith(note, { tags: ["first", "second", "third"] });
+    await user.type(input, "cancelled");
+    expect(edits.dirty).toBe(true);
+    await user.keyboard("{Escape}");
+    expect(input).toHaveValue("");
+    expect(edits.dirty).toBe(false);
   });
 
   it("shows values that are not what the type says and saves only once each is put right", async () => {
@@ -341,7 +364,7 @@ describe("typed note properties", () => {
   it("validates inline and keeps the edited draft open after a failed save", async () => {
     const user = userEvent.setup();
     const onSave = vi.fn().mockRejectedValue(new Error("Server rejected the record."));
-    render(<PropertiesPanel note={invalidNote} types={[schemaLedType]} error="Server rejected the record." onClose={vi.fn()} onSave={onSave} />);
+    render(<PropertiesPanel note={invalidNote} types={[schemaLedType]} onClose={vi.fn()} onSave={onSave} />);
 
     const title = screen.getByRole("textbox", { name: "title" });
     await user.clear(title);

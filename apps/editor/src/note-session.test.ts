@@ -40,6 +40,18 @@ describe("note sessions", () => {
     note.release();
   });
 
+  it("hands over a held field when its displayed values still match", async () => {
+    const { note, replica } = await opened("Body", { details: { score: 1, status: "open" } });
+    const against = note.snapshot.record;
+    replica.editElsewhere(against.id, { body: "Peer body", frontmatter: { details: { status: "open", score: JSON.parse("1.0") } } });
+    await vi.waitFor(() => expect(note.snapshot.record.body).toBe("Peer body"));
+    try {
+      expect(note.handoffFields({ details: { score: 2, status: "open" } }, against)).toBeUndefined();
+      await note.flush();
+      expect(note.snapshot.record).toMatchObject({ body: "Peer body", frontmatter: { details: { score: 2, status: "open" } } });
+    } finally { note.release(); }
+  });
+
   it("saves a held field alongside a peer's edit to another field", async () => {
     const { note, replica, gateway } = await opened("Body", { topic: "Old" });
     const against = note.snapshot.record;

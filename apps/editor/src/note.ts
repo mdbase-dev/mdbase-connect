@@ -386,9 +386,19 @@ export function noteWordCount(body: string): number {
   return words ? words.length : 0;
 }
 
+/** JSON objects compare by member, arrays by position, numbers by their displayed value. */
+export function sameFieldValue(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (left === null || right === null || typeof left !== "object" || typeof right !== "object" ||
+      Array.isArray(left) !== Array.isArray(right)) return false;
+  const entries = Object.entries(left);
+  return entries.length === Object.keys(right).length && entries.every(([key, value]) =>
+    Object.hasOwn(right, key) && sameFieldValue(value, (right as Record<string, unknown>)[key]));
+}
+
 /** Top-level SDK field changes. Missing keys unset a field, null is a value. */
 export function frontmatterPatch(base: JsonObject, current: JsonObject) {
   return Object.fromEntries([...new Set([...Object.keys(base), ...Object.keys(current)])]
-    .filter(key => JSON.stringify(base[key]) !== JSON.stringify(current[key]))
+    .filter(key => !sameFieldValue(base[key], current[key]))
     .map(key => [key, current[key] as import("@mdbase-dev/sdk").JsonValue | undefined]));
 }
