@@ -9,7 +9,7 @@ import {afterEach, expect, it, vi} from "vitest";
 import {WasmRuntime} from "../src/runtime/wasm.js";
 import {connect, inProcessConnector} from "../src/thin-client.js";
 import {uuidv7} from "../src/values.js";
-import {include, MAX_BYTES} from "../src/records/witness.js";
+import {include} from "../src/records/witness.js";
 import {mdbaseError} from "../src/errors.js";
 import {RecordSessionImpl} from "../src/records/session.js";
 import {browserDraftStore} from "../src/records/checkpoint.js";
@@ -135,18 +135,67 @@ it("keeps a displayed conflict pending across a transient read error", async () 
     expect({ok: result.ok, body: f.stored().body}).toEqual({ok: false, body: BODY});
 });
 
-it("charges a refreshed remote before installing it into a recovered checkpoint", async () => {
+it.each([1, 8])("reviews and saves a checkpointed %i MiB draft on the local runtime", async (mib) => {
+    const {c, peer, make} = await real();
+    const version = (first: string) => first + "x".repeat(mib * 1024 * 1024 - 2) + "\n";
+    const write = await c.create({path: "large.md", document: version("a")});
+    await write.confirmed;
+    const checkpoint = {scope: crypto.randomUUID()};
+    const draft = await c.records.open(write.recordId, {checkpoint});
+    expect(draft.session.getSnapshot().record.document?.length).toBe(mib * 1024 * 1024);
+    draft.session.setBody(version("b"));
+    await draft.session.keepDraft();
+    draft.release();
+    await (await peer.update(write.recordId, {body: version("c")})).confirmed;
+    const reopened = await (await make()).records.open(write.recordId, {checkpoint});
+    const seen = reopened.session.getSnapshot();
+    expect(seen.checkpoint?.needsReview).toBe(true);
+    expect(seen.body === version("b") && seen.remote?.body === version("c")).toBe(true);
+    await reopened.session.reviewDraft("mine");
+    expect((await reopened.session.flush()).ok).toBe(true);
+    expect((await peer.get(write.recordId, {include})).document === version("b")).toBe(true);
+    reopened.release();
+}, 30_000);
+
+it("confirms the first resolved save of an admitted 7.75 MiB record with repeated field values", async () => {
+    const {c, peer} = await real();
+    const labels = Array(128).fill("x".repeat(62 * 1024));
+    const document = "---\nlabels: " + JSON.stringify(labels) + "\n---\na\n";
+    const created = await c.create({path: "labels.md", document});
+    await created.confirmed;
+    const lease = await c.records.open(created.recordId, {checkpoint: {scope: crypto.randomUUID()}});
+    try {
+        lease.session.setBody("b\n");
+        expect((await lease.session.flush()).ok).toBe(true);
+        lease.session.setBody("c\n");
+        lease.session.patchFrontmatter({title: "mine"});
+        await (await peer.replaceDocument(await peer.get(created.recordId, {include}), document.replaceAll("x", "y"))).confirmed;
+        expect(await lease.session.flush()).toMatchObject({ok: false, problem: {code: "conflict"}});
+        const updates = vi.spyOn(c, "update");
+        lease.session.resolve({keep: "mine"});
+        expect((await lease.session.flush()).ok).toBe(true);
+        expect(updates).toHaveBeenCalledTimes(1);
+        expect(lease.session.getSnapshot().state).toBe("saved");
+        const saved = await peer.get(created.recordId, {include});
+        expect(saved.body).toBe("c\n");
+        expect(saved.frontmatter.title).toBe("mine");
+    } finally { lease.release(); }
+}, 60_000);
+
+it("installs a refreshed peer above the admission budget into a recovered checkpoint", async () => {
     const f = await fixture(), c = await f.client();
     const s = new RecordSessionImpl(c, await c.get(f.record.id, {include}), bytes => {
-        if (bytes > MAX_BYTES) throw mdbaseError("invalid_request", "over budget", "record_session_budget");
+        if (bytes > 1024 * 1024) throw mdbaseError("invalid_request", "over budget", "record_session_budget");
     });
     await s.openCheckpoint({scope: crypto.randomUUID(), importDraft: {body: "Mine", baseBody: BODY}});
     s.resume({});
     f.replica.editElsewhere(f.record.id, {body: "x".repeat(2_150_000)});
     try {
-        const refresh = await s.refresh().then(() => "resolved", () => "rejected");
-        const flush = await s.flush().then(() => "resolved", () => "rejected");
-        expect({refresh, flush}).toEqual({refresh: "resolved", flush: "resolved"});
+        await s.refresh();
+        expect(s.getSnapshot().remote?.body?.length).toBe(2_150_000);
+        expect(await s.flush()).toMatchObject({ok: false, problem: {reason: "record_draft_review"}});
+        await s.reviewDraft("mine");
+        expect(s.getSnapshot()).toMatchObject({state: "unsaved", body: "Mine"});
     } finally { try { s.suspend(); } catch {} }
 });
 

@@ -1,4 +1,5 @@
 // Real SDK over MemoryReplica: protocol/lease grammar, not native/LAB qualification.
+import "fake-indexeddb/auto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MdbaseError, mdbaseError, type MdbaseClient, type RecordLease } from "../src/index.js";
 import { connect } from "../src/thin-client.js";
@@ -964,6 +965,133 @@ describe("shared native record leases", () => {
         const again = await f.client.records.open(f.record.id);
         expect(again.session.getSnapshot().body).toBe("keep me");
         again.release();
+    });
+    it.each([1, 8])("saves and reviews competing sources at %i × 1,048,576 code units", async (mib) => {
+        const { client, replica } = await fixture();
+        // MemoryReplica writes this exact header. Use one-byte source at the
+        // synced limit, and multibyte text at the local session's code-unit limit.
+        const header = '---\ntitle: "Test"\n---\n';
+        const common = (mib === 1 ? "\n" : "é").repeat(mib * 1024 * 1024 - header.length - 1);
+        const row = replica.seed({ path: "notes/boundary.md", frontmatter: { title: "Test" }, body: common + "a" });
+        const lease = await client.records.open(row.id, { checkpoint: { scope: crypto.randomUUID() } });
+        const session = lease.session;
+        expect(session.getSnapshot().record.document?.length).toBe(mib * 1024 * 1024);
+        session.setBody(common + "b");
+        expect((await session.flush()).ok).toBe(true);
+        expect((await client.get(row.id, { include: { body: true } })).body === common + "b").toBe(true);
+        session.setBody(common + "c");
+        replica.editElsewhere(row.id, { body: common + "d" });
+        expect(await session.flush()).toMatchObject({ ok: false, problem: { code: "conflict" } });
+        const conflict = session.getSnapshot();
+        expect(conflict.body === common + "c").toBe(true);
+        expect(conflict.remote?.body === common + "d").toBe(true);
+        session.resolve({ keep: "mine" });
+        expect((await session.flush()).ok).toBe(true);
+        expect((await client.get(row.id, { include: { body: true } })).body === common + "c").toBe(true);
+        lease.release();
+    }, 60_000);
+    it("refuses a new reservation at 96 MiB and preserves every released draft", async () => {
+        const { client, replica } = await fixture();
+        const common = "x".repeat(8 * 1024 * 1024 - 1);
+        const rows = Array.from({ length: 3 }, (_, i) =>
+            replica.seed({ path: `notes/large-${i}.md`, body: common + "a" }));
+        for (const row of rows.slice(0, 2)) {
+            const lease = await client.records.open(row.id);
+            lease.session.setBody(common + "b");
+            lease.release();
+        }
+        const last = await client.records.open(rows[2]!.id);
+        last.session.setBody("small draft");
+        // Three pairs of distinct 16 MiB strings, plus the record metadata.
+        expect(() => last.session.setBody(common + "b")).toThrowError(expect.objectContaining({ reason: "record_session_budget" }));
+        last.release();
+        const extra = replica.seed({ path: "notes/extra.md", body: common + "c" });
+        await expect(client.records.open(extra.id)).rejects.toMatchObject({ reason: "record_session_budget" });
+        for (const row of rows) {
+            const lease = await client.records.open(row.id);
+            expect(lease.session.getSnapshot().body === (row === rows[2] ? "small draft" : common + "b")).toBe(true);
+            lease.session.setBody(row.body);
+            lease.release();
+        }
+        (await client.records.open(extra.id)).release();
+    }, 60_000);
+    it("keeps a peer above 96 MiB and admits growing edits and new records again after release", async () => {
+        const {client, replica} = await fixture();
+        const body = "x".repeat(8 * 1024 * 1024);
+        const rows = Array.from({length: 5}, (_, i) => replica.seed({path: `notes/peer-budget-${i}.md`, body}));
+        const extra = replica.seed({path: "notes/extra.md", body: "extra"});
+        const leases = await Promise.all(rows.map(row => client.records.open(row.id)));
+        const small = replica.seed({path: "notes/small.md", body: "base"});
+        const smallLease = await client.records.open(small.id);
+        const session = leases[0]!.session;
+        try {
+            smallLease.session.setBody("mine");
+            replica.editElsewhere(small.id, {body: "theirs"});
+            expect(await smallLease.session.flush()).toMatchObject({ok: false, problem: {code: "conflict"}});
+            session.setBody("original draft");
+            replica.editElsewhere(rows[0]!.id, {body: "y".repeat(body.length)});
+            expect(await session.flush()).toMatchObject({ok: false, problem: {code: "conflict"}});
+            const conflict = session.getSnapshot();
+            expect(conflict.state).toBe("conflict");
+            expect(conflict.remote?.body === "y".repeat(body.length)).toBe(true);
+            const refusal = {reason: "record_session_budget"};
+            await expect(client.records.open(extra.id)).rejects.toMatchObject(refusal);
+            const beforeEdits = session.getSnapshot();
+            expect(beforeEdits.body).toBe("original draft");
+            expect(() => session.setBody("a longer draft than before")).toThrowError(expect.objectContaining(refusal));
+            expect(() => session.patchFrontmatter({newField: "new value"})).toThrowError(expect.objectContaining(refusal));
+            expect(() => session.resolve({body: body + "!"})).toThrowError(expect.objectContaining(refusal));
+            expect(session.getSnapshot()).toBe(beforeEdits);
+            const beforeMerge = smallLease.session.getSnapshot();
+            expect(() => smallLease.session.resolve({body: "m".repeat(1024)})).toThrowError(expect.objectContaining(refusal));
+            expect(smallLease.session.getSnapshot()).toBe(beforeMerge);
+            smallLease.session.resolve({keep: "theirs"});
+            expect(smallLease.session.getSnapshot().state).toBe("saved");
+            session.setBody("shorter");
+            expect(session.getSnapshot().body).toBe("shorter");
+            leases[1]!.release();
+            (await client.records.open(extra.id)).release();
+            session.setBody("a longer draft than before");
+            session.resolve({keep: "mine"});
+            expect((await session.flush()).ok).toBe(true);
+            expect(session.getSnapshot().state).toBe("saved");
+        } finally {
+            smallLease.release();
+            for (const lease of leases) lease.release();
+        }
+    }, 60_000);
+    it("validates the import budget and restores a stored draft above it without changing storage", async () => {
+        const {client, replica, record} = await fixture();
+        const big = "a".repeat(8 * 1024 * 1024);
+        const rows = Array.from({length: 5}, (_, i) => replica.seed({path: `notes/retained-${i}.md`, body: big}));
+        const leases = await Promise.all(rows.map(row => client.records.open(row.id)));
+        const baseBody = "b".repeat(big.length), body = "c".repeat(big.length);
+        const entry = {revision: crypto.randomUUID(), value: JSON.stringify({version: 1, base: {body: baseBody, revision: null, frontmatter: {}}, body, patch: [], capture: null})};
+        const stored = {read: async () => entry, replace: vi.fn(async () => {})};
+        const empty = {read: async () => null, replace: vi.fn(async () => {})};
+        const restored = {scope: "restored", store: stored};
+        const imported = {scope: "imported", store: empty, importDraft: {baseBody, body}};
+        try {
+            await expect(client.records.open(record.id, {checkpoint: imported})).rejects.toMatchObject({reason: "record_session_budget"});
+            expect(empty.replace).not.toHaveBeenCalled();
+            const reopened = await client.records.open(record.id, {checkpoint: restored});
+            expect(reopened.session.getSnapshot().body === body).toBe(true);
+            expect(reopened.session.getSnapshot().checkpoint?.needsReview).toBe(true);
+            expect(stored.replace).not.toHaveBeenCalled();
+            expect(() => leases[0]!.session.patchFrontmatter({title: "new"})).toThrowError(expect.objectContaining({reason: "record_session_budget"}));
+            leases[1]!.release();
+            leases[2]!.release();
+            leases[0]!.session.patchFrontmatter({title: "new"});
+            reopened.release();
+        } finally { for (const lease of leases) lease.release(); }
+    }, 60_000);
+    it("refuses an oversized imported body before replacing the stored checkpoint", async () => {
+        const { client, record } = await fixture();
+        const store = { read: async () => null, replace: vi.fn(async () => {}) };
+        await expect(client.records.open(record.id, { checkpoint: {
+            scope: "large-import", store, importDraft: { baseBody: null, body: "x".repeat(8 * 1024 * 1024 + 1) },
+        } })).rejects.toMatchObject({ reason: "record_session_budget" });
+        expect(store.replace).not.toHaveBeenCalled();
     });
     it("bounds draft retention without evicting original work", async () => {
         const f = await fixture(),

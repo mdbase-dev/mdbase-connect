@@ -5,7 +5,6 @@ import { RecordSessionImpl } from "./records/session.js";
 import {
     complete,
     include,
-    MAX_BYTES,
     problem,
     timeout,
 } from "./records/witness.js";
@@ -31,11 +30,11 @@ export type {
     Records,
 } from "./records/types.js";
 export type { RecordRoom, RecordRoomStatus, RoomProvider } from "./records/room.js";
+const MAX_RETAINED_MIB = 96;
 type Slot = {
     checkpoint: RecordOpenOptions["checkpoint"];
     session: RecordSessionImpl;
     leases: number;
-    bytes: number;
     policy: string;
 };
 /** One native record session per UUID/client. Last release suspends delivery and
@@ -43,7 +42,6 @@ type Slot = {
  * Retained sessions are bounded, never evicted to make another open succeed. */
 export class RecordsApi implements Records {
     private slots = new Map<string, Slot>();
-    private bytes = 0;
     private closed = false;
     private opening: Promise<void> = Promise.resolve();
     private watch: ChangesWatch | null = null;
@@ -118,7 +116,6 @@ export class RecordsApi implements Records {
         options.signal?.throwIfAborted();
         if (this.closed)
             throw mdbaseError("unavailable", "record sessions client closed");
-        complete(current);
         // Generic get may use a path; UUID selection must not be rebound.
         const id =
             typeof ref === "string" ? ref : "id" in ref ? ref.id : undefined;
@@ -138,11 +135,11 @@ export class RecordsApi implements Records {
         // A session kept for a draft that has since been saved holds nothing.
         for (const [key, kept] of this.slots) {
             if (kept.leases === 0 && !kept.session.retained) {
-                this.bytes -= kept.bytes;
                 this.slots.delete(key);
             }
         }
         let slot = this.slots.get(current.id);
+        if (slot) complete(current);
         if (slot && slot.leases > 0 && slot.policy !== policy)
             throw mdbaseError(
                 "invalid_request",
@@ -163,7 +160,6 @@ export class RecordsApi implements Records {
                 session: null as unknown as RecordSessionImpl,
                 checkpoint: options.checkpoint ? { scope: options.checkpoint.scope, store: options.checkpoint.store } : undefined,
                 leases: 0,
-                bytes: 0,
                 policy,
             };
             const owned = slot;
@@ -171,27 +167,26 @@ export class RecordsApi implements Records {
                 slot.session = new RecordSessionImpl(
                     this.client,
                     current,
-                    (bytes) => {
-                        const total = this.bytes - owned.bytes + bytes;
-                        if (total > MAX_BYTES)
-                            throw mdbaseError(
-                                "invalid_request",
-                                "record session retained data exceeds 8MiB",
-                                "record_session_budget",
-                            );
-                        this.bytes = total;
-                        owned.bytes = bytes;
+                    (bytes, operation) => {
+                        let total = bytes;
+                        for (const slot of this.slots.values()) {
+                            if (slot !== owned) total += slot.session.retainedBytes();
+                        }
+                        if (total > MAX_RETAINED_MIB * 1024 * 1024 &&
+                            (operation === "open" || bytes > owned.session.retainedBytes()))
+                            throw mdbaseError("invalid_request", `record session admission exceeds ${MAX_RETAINED_MIB} MiB`, "record_session_budget");
                     },
                 );
-                if (options.checkpoint) await slot.session.openCheckpoint(options.checkpoint);
+                // Other sessions may be edited while the checkpoint store is read.
+                this.slots.set(current.id, slot);
+                if (options.checkpoint) await slot.session.openCheckpoint(options.checkpoint, options.signal);
                 await slot.session.restore(options.signal, options.recovery);
                 if (this.closed) throw mdbaseError("unavailable", "record sessions client closed");
                 options.signal?.throwIfAborted();
             } catch (error) {
-                this.bytes -= owned.bytes;
+                this.slots.delete(current.id);
                 throw error;
             }
-            this.slots.set(current.id, slot);
         } else {
             await slot.session.restore(options.signal, options.recovery);
             options.signal?.throwIfAborted();
@@ -239,18 +234,16 @@ export class RecordsApi implements Records {
                 return owned.session.flush(opts);
             },
         });
+        const signal = options.signal;
         const release = () => {
             if (released) return;
             released = true;
-            options.signal?.removeEventListener("abort", release);
+            signal?.removeEventListener("abort", release);
             for (const off of offs) off();
             offs.clear();
             if (--owned.leases === 0) {
                 owned.session.suspend();
-                if (!owned.session.retained) {
-                    this.bytes -= owned.bytes;
-                    this.slots.delete(current.id);
-                }
+                if (!owned.session.retained) this.slots.delete(owned.session.id);
             }
             if (![...this.slots.values()].some((s) => s.leases > 0))
                 this.stopWatch();
