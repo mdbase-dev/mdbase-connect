@@ -5,7 +5,7 @@ import { bulkFields, bulkFrontmatter, runNoteBatch, type BatchResult, type BulkP
 import type { CollectionIndexController } from "./collection-index-controller";
 import { StaleCollectionOperationError, type CollectionMutationScope, type CollectionScopeToken } from "./collection-mutation-scope";
 import { gatewayError } from "./gateway";
-import type { CollectionGateway, CollectionFile, NoteDocument, NoteSummary } from "./model";
+import type { CollectionGateway, CollectionFile, DeletedNote, NoteDocument, NoteSummary } from "./model";
 import { noteTitle, safeRenamePath, summaryFromDocument } from "./note";
 import { recoveredNote, type NoteSession, type NoteSessionStore, type Draft, type NoteActivity } from "./note-session";
 import { updateMutationActivity } from "./note-mutation-presentation";
@@ -54,13 +54,14 @@ interface Options {
   setNotice(message?: string, tone?: "info" | "success" | "error"): void;
 }
 
-type BatchUndo = { kind: "delete"; document: NoteDocument } | { kind: "properties"; document: NoteDocument; revision: string };
+type BatchUndo = { kind: "delete"; document: DeletedNote } | { kind: "properties"; document: NoteDocument; revision: string };
 
 type RecoveryAction =
   | { kind: "pin"; id: string; path: string; pinned: boolean }
   | { kind: "mention"; path: string; before: string; after: string }
   | { kind: "batch"; changes: BatchUndo[]; message: string }
-  | { kind: "delete"; document: NoteDocument; pending?: boolean }
+  | { kind: "delete"; document: NoteDocument; pending: true }
+  | { kind: "delete"; document: DeletedNote; pending?: false }
   | { kind: "rename"; from: string; to: string }
   | { kind: "move"; paths: Array<{ from: string; to: string }>; references: number; message?: string };
 
@@ -95,15 +96,7 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
   const mentionRequest = useRef(false);
   const renameRequest = useRef<string | undefined>(undefined);
   const deleteRequests = useRef(new Set<string>());
-  /** One record ID per duplicate or restore, kept until it is confirmed: a retry
-   * after a lost reply reuses it as the write's intent, so the note lands once. */
   const duplicateAttempt = useRef<{ key: string; id: string }>(undefined);
-  const restoreIds = useRef(new WeakMap<NoteDocument, string>());
-  function restoreId(deleted: NoteDocument): string {
-    let id = restoreIds.current.get(deleted);
-    if (!id) restoreIds.current.set(deleted, id = crypto.randomUUID());
-    return id;
-  }
 
   async function actionSession(path: string): Promise<NoteSession> {
     const token = mutationScope.current.token();
@@ -135,7 +128,7 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
       for (let suffix = 2; occupied.has(nextPath); suffix += 1) nextPath = `${stem} copy ${suffix}.md`;
       const key = JSON.stringify([path, session.document.revision]);
       if (duplicateAttempt.current?.key !== key) duplicateAttempt.current = { key, id: crypto.randomUUID() };
-      const duplicated = await mutationScope.current.register(token, gateway.restore({ ...session.document, path: nextPath }, duplicateAttempt.current.id));
+      const duplicated = await mutationScope.current.register(token, gateway.duplicate({ ...session.document, path: nextPath }, duplicateAttempt.current.id));
       if (duplicateAttempt.current?.key === key) duplicateAttempt.current = undefined;
       if (!mutationScope.current.isCurrent(token)) return;
       createSession(duplicated);
@@ -549,22 +542,21 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
       const pendingRecovery: RecoveryAction | undefined = reportUndo ? { kind: "delete", document: session.document, pending: true } : undefined;
       if (pendingRecovery) setRecoveryAction(pendingRecovery);
       try {
-        let deletedDocument: NoteDocument | undefined;
-        await runNoteOperation(session, "deleting", async (token) => {
-          deletedDocument = structuredClone(session.document);
-          await gateway.delete(session.document.path, session.document.revision, {
+        const deletedDocument = await runNoteOperation(session, "deleting", async (token) => {
+          const snapshot = structuredClone(session.document);
+          const recordId = await gateway.delete(session.document.path, session.document.revision, {
             onProgress: (progress) => {
               if (mutationScope.current.isCurrent(token)) updateMutationActivity(session, progress, touchSession);
             }
           });
+          return { ...snapshot, recordId, restoreIntent: crypto.randomUUID() };
         });
         if (!mutationScope.current.owns(token)) return;
         session.record.markDeleted();
         noteSessions.current.delete(path);
         removal?.commit();
         setRecentPaths((current) => forgetRecentPath(current, path));
-        const confirmed = deletedDocument;
-        if (pendingRecovery) setRecoveryAction((current) => current !== pendingRecovery ? current : confirmed ? { kind: "delete", document: confirmed } : undefined);
+        if (pendingRecovery) setRecoveryAction((current) => current !== pendingRecovery ? current : { kind: "delete", document: deletedDocument });
         return deletedDocument;
       } catch (error) {
         if (pendingRecovery) setRecoveryAction((current) => current === pendingRecovery ? undefined : current);
@@ -590,7 +582,7 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
           if (!mutationScope.current.isCurrent(token)) throw new StaleCollectionOperationError();
           const change = action.changes.find((item) => item.document.path === path)!;
           if (change.kind === "delete") {
-            const restored = await mutationScope.current.register(token, gateway.restore(change.document, restoreId(change.document)));
+            const restored = await mutationScope.current.register(token, gateway.restore(change.document));
             if (!mutationScope.current.isCurrent(token)) throw new StaleCollectionOperationError();
             createSession(restored); indexController.create(summaryFromDocument(restored)); onRestore(restored.path);
           } else {
@@ -628,7 +620,7 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
         touchSession(session);
         setNotice(t`Restored unlinked mention.`, "success");
       } else if (action.kind === "delete") {
-        const restored = await mutationScope.current.register(token, gateway.restore(action.document, restoreId(action.document)));
+        const restored = await mutationScope.current.register(token, gateway.restore(action.document));
         if (!mutationScope.current.isCurrent(token)) return;
         createSession(restored);
         indexController.create(summaryFromDocument(restored));

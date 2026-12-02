@@ -38,6 +38,7 @@ import type {
   Backlink,
   LinkTarget,
   MutationOperationOptions,
+  DeletedNote,
   NoteDocument,
   NoteHistoryReader,
   NoteObservation,
@@ -584,7 +585,8 @@ export class NativeEditorGateway implements CollectionGateway {
   }
 
   async create(input: CreateNoteInput): Promise<NoteDocument> { await this.checkWritable(); return this.records.create(input); }
-  async restore(document: NoteDocument, id?: string): Promise<NoteDocument> { await this.checkWritable(); return this.records.restore(document, id); }
+  async duplicate(document: NoteDocument, id: string): Promise<NoteDocument> { await this.checkWritable(); return this.records.duplicate(document, id); }
+  async restore(document: DeletedNote): Promise<NoteDocument> { await this.checkWritable(); return this.records.restore(document); }
   async update(base: NoteDocument, change: MdbaseRecordChange): Promise<NoteDocument> { await this.checkWritable(); return this.records.update(base, change); }
   async updateProperties(path: string, patch: JsonObject, revision: string): Promise<NoteDocument> { await this.checkWritable(); return this.records.updateProperties(path, patch, revision); }
   async updateDocument(path: string, document: string, revision: string): Promise<NoteDocument> { await this.checkWritable(); return this.records.updateDocument(path, document, revision); }
@@ -611,7 +613,7 @@ export class NativeEditorGateway implements CollectionGateway {
     return { brokenLinkPaths, operation: { path, deleted: false, dryRun: true, wouldDelete: true, brokenLinks: brokenLinkPaths.map((broken) => ({ path: broken })) } };
   }
 
-  async delete(path: string, revision: string, options: MutationOperationOptions = {}): Promise<void> {
+  async delete(path: string, revision: string, options: MutationOperationOptions = {}): Promise<string> {
     await this.checkWritable();
     return this.records.delete(path, revision, options.signal);
   }
