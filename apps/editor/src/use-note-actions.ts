@@ -1,9 +1,8 @@
 import type { FieldPatch } from "./property-edits";
-import type { RecordView } from "@mdbase-dev/sdk";
 import { t, plural } from "@lingui/core/macro";
 import { useRef, useState, type RefObject } from "react";
-import type { CollectionTypeDescriptor } from "./connect-types";
-import { bulkFields, bulkFrontmatter, runNoteBatch, runPropertyBatch, type BatchResult, type BulkPropertyChange } from "./bulk-note-actions";
+import type { CollectionTypeDescriptor, JsonObject } from "./connect-types";
+import { bulkFields, bulkFrontmatter, runNoteBatch, type BatchResult, type BulkPropertyChange } from "./bulk-note-actions";
 import type { CollectionIndexController } from "./collection-index-controller";
 import { StaleCollectionOperationError, type CollectionMutationScope, type CollectionScopeToken } from "./collection-mutation-scope";
 import { gatewayError } from "./gateway";
@@ -384,9 +383,8 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
     if (session) setPathDraft(session.document.path);
   }
 
-  function saveProperties(patch: FieldPatch, against: RecordView) {
-    const session = noteSessions.current.byId(against.id);
-    if (!session || mutationScope.current.isFrozen || !canEditNotes) throw new StaleCollectionOperationError();
+  function saveProperties(session: NoteSession, patch: FieldPatch, against: JsonObject) {
+    if (noteSessions.current.byId(session.snapshot.record.id) !== session || mutationScope.current.isFrozen || !canEditNotes) throw new StaleCollectionOperationError();
     const conflict = session.handoffFields(patch, against);
     if (conflict) return conflict;
     void session.save();

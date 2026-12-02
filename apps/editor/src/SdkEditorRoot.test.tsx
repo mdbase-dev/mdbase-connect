@@ -848,13 +848,13 @@ it.each(["body", "path"] as const)("Move to pins the chosen ID and path across a
   fireEvent.click(await menu(/Move to/));
   const dialog = await screen.findByRole("dialog", { name: "Move note" });
   fireEvent.click(within(dialog).getByRole("combobox", { name: "Destination folder" }));
-  fireEvent.click(await screen.findByRole("option", { name: "dest", exact: true }));
+  fireEvent.click(await screen.findByRole("option", { name: "dest" }));
   act(() => {
     if (change === "body") replica.editElsewhere(id, { body: "Peer edit" });
     else replica.renameElsewhere(id, "peer.md");
   });
   await waitFor(() => expect(session.getSnapshot().record).toMatchObject(change === "body" ? {body: "Peer edit"} : {path: "peer.md"}));
-  fireEvent.click(within(dialog).getByRole("button", {name: "Move", exact: true}));
+  fireEvent.click(within(dialog).getByRole("button", {name: "Move"}));
   await waitFor(() => expect(dialog).not.toBeInTheDocument());
   if (change === "path") expect(await screen.findByText(/couldn’t be changed.*changed elsewhere/i)).toBeVisible();
   expect(replica.allRecords.find(r => r.id === id)).toMatchObject(change === "body"
@@ -1087,6 +1087,36 @@ it("can leave a deleted note after a refused paste", async () => {
   await act(async () => { allowed = await f.leave("sign_out"); });
   expect(f.body).toHaveValue("Original");
   expect(allowed).toBe(true);
+});
+
+it.each([false, true])("compares a continuing Advanced edit with its projected field (peer reverts: %s)", async peerReverts => {
+  const { client, replica, session, id } = await opened();
+  const raw = await advanced();
+  const wait = gate();
+  const submit = client.submit.bind(client);
+  const writing = vi.spyOn(client, "submit").mockImplementationOnce(async (...args) => {
+    await wait.held;
+    return submit(...args);
+  });
+  change(raw, '{"topic":"First"}');
+  await waitFor(() => expect(writing).toHaveBeenCalledOnce());
+  change(raw, '{"topic":"Second"');
+  await act(async () => wait.resume());
+  await waitFor(() => expect(session.getSnapshot().record.frontmatter.topic).toBe("First"));
+  if (peerReverts) {
+    act(() => replica.editElsewhere(id, { frontmatter: { topic: "Old" } }));
+    await waitFor(() => expect(session.getSnapshot().frontmatter.topic).toBe("Old"));
+  }
+  change(raw, '{"topic":"Second"}');
+  if (peerReverts) {
+    const keep = await screen.findByRole("button", {name: "Keep my edits"});
+    expect(writing).toHaveBeenCalledOnce();
+    expect(replica.allRecords[0].frontmatter.get("topic")).toBe("Old");
+    fireEvent.click(keep);
+  }
+  expect(screen.queryByRole("button", {name: "Keep my edits"})).toBeNull();
+  await waitFor(() => expect(replica.allRecords[0].frontmatter.get("topic")).toBe("Second"));
+  expect(writing).toHaveBeenCalledTimes(2);
 });
 
 it("offers a held field and its peer value before writing the chosen value exactly once", async () => {

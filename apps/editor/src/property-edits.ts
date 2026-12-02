@@ -1,9 +1,8 @@
-import type { RecordView } from "@mdbase-dev/sdk";
 import type { NoteDocument } from "./model";
 import { frontmatterPatch } from "./note";
 import { composeRecordSource } from "./record-source";
 
-export interface HeldFieldConflict { record: RecordView; keys: string[] }
+export interface HeldFieldConflict { values: NoteDocument["frontmatter"]; keys: string[] }
 export type FieldPatch = ReturnType<typeof frontmatterPatch>;
 type SaveSource = (text: string, base: NoteDocument) => Promise<NoteDocument | false> | NoteDocument | false;
 
@@ -13,8 +12,8 @@ export function sourceOf(note: NoteDocument) {
 
 /** Only mounted panel inputs can hold writing outside the record session. */
 export class PropertyEdits {
-  focus?: { against: RecordView; values: NoteDocument["frontmatter"]; input: HTMLInputElement | HTMLTextAreaElement; initialText: string };
-  raw?: { against: RecordView; text: string; baseValues: NoteDocument["frontmatter"]; values: NoteDocument["frontmatter"]; schemaInvalid?: boolean; error?: string; conflict?: HeldFieldConflict };
+  focus?: { values: NoteDocument["frontmatter"]; input: HTMLInputElement | HTMLTextAreaElement; initialText: string };
+  raw?: { text: string; baseValues: NoteDocument["frontmatter"]; values: NoteDocument["frontmatter"]; schemaInvalid?: boolean; error?: string; conflict?: HeldFieldConflict };
   finish?: () => Promise<boolean>;
   source?: { base: NoteDocument; text: string };
   private savingSource?: Promise<NoteDocument | false>;

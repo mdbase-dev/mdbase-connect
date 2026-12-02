@@ -1,5 +1,5 @@
 import { PropertyEdits, type FieldPatch } from "./property-edits";
-import { MdbaseError, type RecordSessionSnapshot, type RecordView, type PlainValue, type RecordLease, type RecordSession } from "@mdbase-dev/sdk";
+import { MdbaseError, type RecordSessionSnapshot, type PlainValue, type RecordLease, type RecordSession } from "@mdbase-dev/sdk";
 import { t } from "@lingui/core/macro";
 import type { CollectionTypeDescriptor, JsonObject } from "./connect-types";
 import type { CollectionGateway, NoteDocument, TitleSource } from "./model";
@@ -73,13 +73,10 @@ export class NoteSession {
   subscribe(listener: () => void) { return this.lease.session.subscribe(listener); }
   setBody(body: string) { this.lease.session.setBody(body); }
   patchFrontmatter(patch: Parameters<RecordSession["patchFrontmatter"]>[0]) { this.lease.session.patchFrontmatter(patch); }
-  handoffFields(patch: FieldPatch, against: RecordView) {
-    const current = this.snapshot.record;
-    if (current.revision !== against.revision) {
-      const keys = Object.keys(patch).filter(key =>
-        !sameFieldValue(current.frontmatter[key], against.frontmatter[key]));
-      if (keys.length) return { record: current, keys };
-    }
+  handoffFields(patch: FieldPatch, against: JsonObject) {
+    const values = this.snapshot.frontmatter;
+    const keys = Object.keys(patch).filter(key => !sameFieldValue(values[key], against[key]));
+    if (keys.length) return { values, keys };
     this.patchFrontmatter(patch);
   }
   resolve(keep: "mine" | "theirs") { this.lease.session.resolve({ keep }); }

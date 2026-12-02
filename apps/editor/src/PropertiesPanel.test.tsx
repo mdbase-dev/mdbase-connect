@@ -1,5 +1,4 @@
 import { useState, type ComponentProps } from "react";
-import type { RecordView } from "@mdbase-dev/sdk";
 import { act, fireEvent, render, screen, waitFor, within } from "./test/locale";
 import userEvent from "@testing-library/user-event";
 import type { CollectionTypeDescriptor } from "./connect-types";
@@ -10,19 +9,18 @@ import { PropertiesPanel as Panel } from "./PropertiesPanel";
 import { schemaDateInputValue } from "./schema-date";
 import { chooseOption } from "./test/select";
 
-function PropertiesPanel(props: Omit<ComponentProps<typeof Panel>, "values" | "record" | "confirmDiscard" | "onSave"> & {
+function PropertiesPanel(props: Omit<ComponentProps<typeof Panel>, "values" | "confirmDiscard" | "onSave"> & {
   onSave: (base: NoteDocument, patch: Record<string, unknown>) => Promise<unknown>;
 }) {
   const [staged, setStaged] = useState<{ note: NoteDocument; values: NoteDocument["frontmatter"] }>();
   const [source, setSource] = useState<{ before: NoteDocument; after: NoteDocument }>();
   const note = source?.before === props.note ? source.after : props.note;
   const values = staged?.note === note ? staged.values : note.frontmatter;
-  const record = { ...note, id: "fixture", state: { state: "confirmed", confirmedSeq: 1 } } as RecordView;
   return <Panel {...props} note={note} onSaveDocument={props.onSaveDocument && (async (text, base) => {
     const saved = await props.onSaveDocument!(text, base);
     if (saved) setSource({ before: props.note, after: saved });
     return saved;
-  })} record={record} values={values} confirmDiscard={async () => true}
+  })} values={values} confirmDiscard={async () => true}
     onSave={(patch) => {
       const next = { ...values };
       for (const [key, value] of Object.entries(patch)) {

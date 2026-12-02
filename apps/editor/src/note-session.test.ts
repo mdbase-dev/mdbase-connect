@@ -46,7 +46,7 @@ describe("note sessions", () => {
     replica.editElsewhere(against.id, { body: "Peer body", frontmatter: { details: { status: "open", score: JSON.parse("1.0") } } });
     await vi.waitFor(() => expect(note.snapshot.record.body).toBe("Peer body"));
     try {
-      expect(note.handoffFields({ details: { score: 2, status: "open" } }, against)).toBeUndefined();
+      expect(note.handoffFields({ details: { score: 2, status: "open" } }, against.frontmatter)).toBeUndefined();
       await note.flush();
       expect(note.snapshot.record).toMatchObject({ body: "Peer body", frontmatter: { details: { score: 2, status: "open" } } });
     } finally { note.release(); }
@@ -58,7 +58,7 @@ describe("note sessions", () => {
     replica.editElsewhere(against.id, { frontmatter: { author: "Peer" } });
     await vi.waitFor(() => expect(note.snapshot.record.frontmatter.author).toBe("Peer"));
     try {
-      note.handoffFields({ topic: "Mine" }, against);
+      note.handoffFields({ topic: "Mine" }, against.frontmatter);
       await note.flush();
       expect((await gateway.read("one.md")).frontmatter).toMatchObject({ topic: "Mine", author: "Peer" });
     } finally { note.release(); }

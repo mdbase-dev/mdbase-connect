@@ -14,7 +14,6 @@ import { declaredFields } from "./field-reference";
 import { CodeEditor } from "./CodeEditor";
 import { ConflictResolver } from "./ConflictResolver";
 import { Menu, useMenuTrigger } from "@mdbase-dev/ui/menu";
-import type { RecordView } from "@mdbase-dev/sdk";
 import type { NoteDocument } from "./model";
 import { PropertyEdits, sourceOf, type FieldPatch, type HeldFieldConflict } from "./property-edits";
 import { frontmatterPatch, noteWordCount, sameFieldValue } from "./note";
@@ -37,11 +36,10 @@ interface PropertiesPanelProps {
   readOnly?: boolean;
   onClose: () => void;
   edits?: PropertyEdits;
-  record: RecordView;
   values: JsonObject;
   confirmDiscard: () => Promise<boolean>;
   onDiscardInvalid?: () => void;
-  onSave: (patch: FieldPatch, against: RecordView) => HeldFieldConflict | void;
+  onSave: (patch: FieldPatch, against: JsonObject) => HeldFieldConflict | void;
   onSaveDocument?: (document: string, base: NoteDocument) => Promise<NoteDocument | false> | NoteDocument | false;
 }
 
@@ -53,7 +51,7 @@ export function PropertiesPanel({
   readOnly = false,
   onClose,
   edits: sessionEdits,
-  record, values, confirmDiscard, onDiscardInvalid,
+  values, confirmDiscard, onDiscardInvalid,
   onSave,
   onSaveDocument
 }: PropertiesPanelProps) {
@@ -121,18 +119,18 @@ export function PropertiesPanel({
     if (!next) setListResetKey((value) => value + 1);
   }
 
-  function handoffValues(next: JsonObject, text: string, against: RecordView, baseValues: JsonObject) {
+  function handoffValues(next: JsonObject, text: string, baseValues: JsonObject) {
     const patch = frontmatterPatch(baseValues, next);
     const schemaInvalid = Object.keys(propertyValidationErrors(next, contract)).length > 0;
     if (schemaInvalid) {
-      edits.raw = Object.keys(patch).length ? { against, text, values: next, baseValues, schemaInvalid } : undefined;
+      edits.raw = Object.keys(patch).length ? { text, values: next, baseValues, schemaInvalid } : undefined;
     } else {
       try {
-        const conflict = Object.keys(patch).length ? onSave(patch, against) : undefined;
-        edits.raw = conflict ? { against, text, values: next, baseValues, conflict } :
-          advancedRef.current?.contains(document.activeElement) ? { against, text, values: next, baseValues: next } : undefined;
+        const conflict = Object.keys(patch).length ? onSave(patch, baseValues) : undefined;
+        edits.raw = conflict ? { text, values: next, baseValues, conflict } :
+          advancedRef.current?.contains(document.activeElement) ? { text, values: next, baseValues: next } : undefined;
       } catch (error) {
-        edits.raw = { against, text, values: next, baseValues, error: String(error) };
+        edits.raw = { text, values: next, baseValues, error: String(error) };
       }
     }
     edits.changed();
@@ -140,13 +138,13 @@ export function PropertiesPanel({
 
   function chooseHeldFields(keepMine: boolean) {
     if (!held || !conflict) return;
-    const base = conflict.record.frontmatter;
+    const base = conflict.values;
     const chosen = { ...base };
     for (const [key, value] of Object.entries(frontmatterPatch(held.baseValues, held.values))) {
       if (!keepMine && conflict.keys.includes(key)) continue;
       if (value === undefined) delete chosen[key]; else chosen[key] = value;
     }
-    handoffValues(chosen, JSON.stringify(chosen, null, 2), conflict.record, base);
+    handoffValues(chosen, JSON.stringify(chosen, null, 2), base);
   }
 
   function changeField(name: string, value: unknown) {
@@ -154,24 +152,22 @@ export function PropertiesPanel({
     const next = { ...draft };
     if (cleaned === null || (isPlainObject(cleaned) && !Object.keys(cleaned).length && !(name in draft))) delete next[name];
     else next[name] = cleaned;
-    const against = held?.against ?? edits.heldFocus?.against ?? record;
     const base = held?.baseValues ?? edits.heldFocus?.values ?? values;
     // An input may hand over its text and stay focused for the next entry.
     edits.focus = undefined;
-    handoffValues(next, JSON.stringify(next, null, 2), against, base);
+    handoffValues(next, JSON.stringify(next, null, 2), base);
     if (edits.raw?.error) setMode("json");
   }
 
   function updateRaw(text: string) {
     if (readOnly) return;
-    const against = held?.against ?? record;
     const baseValues = held?.baseValues ?? values;
     try {
       const parsed = JSON.parse(text) as unknown;
       if (!isPlainObject(parsed)) throw new Error(t`Frontmatter must be a JSON object.`);
-      handoffValues(parsed as JsonObject, text, against, baseValues);
+      handoffValues(parsed as JsonObject, text, baseValues);
     } catch (error) {
-      edits.raw = { against, text, baseValues, values: draft, error: error instanceof Error ? error.message : t`Invalid JSON.` };
+      edits.raw = { text, baseValues, values: draft, error: error instanceof Error ? error.message : t`Invalid JSON.` };
       edits.changed();
     }
   }
@@ -257,7 +253,7 @@ export function PropertiesPanel({
         const input = event.target;
         if (input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement) {
           // Before React commits this change, defaultValue is the input's previous text.
-          edits.focus ??= { input, initialText: input.defaultValue, against: record, values };
+          edits.focus ??= { input, initialText: input.defaultValue, values };
           if (input.value === edits.focus.initialText) edits.focus = undefined;
         }
       }}
@@ -301,7 +297,7 @@ export function PropertiesPanel({
 
     <div className="property-footer">
       {conflict && held && <ConflictResolver fields={conflict.keys} disabled={readOnly}
-        local={{ frontmatter: held.values }} remote={{ frontmatter: conflict.record.frontmatter }}
+        local={{ frontmatter: held.values }} remote={{ frontmatter: conflict.values }}
         onUseRemote={() => chooseHeldFields(false)} onKeepLocal={() => chooseHeldFields(true)} />}
       {sourceSaveError && <p className="property-error" role="alert">{sourceSaveError}</p>}
       {mode === "source"
