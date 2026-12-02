@@ -1710,3 +1710,23 @@ it("explains a rejected field handoff when edit access becomes view access", asy
   expect(within(screen.getByRole("complementary", { name: "Note properties" })).getByRole("alert")).toHaveTextContent("You have view access, so changes can't be saved.");
   expect(f.replica.allRecords[0].frontmatter.get("topic")).toBe("Old");
 });
+
+it("reports the discarded invalid form after peer deletion made it read-only", async () => {
+  const f = await readyFixture({}, replica => {
+    replica.seedType("book", { schema: { value: { type: "object", properties: { rating: { type: "integer", maximum: 5 } } } } });
+    replica.seed({ path: "next.md", body: "Next" });
+    replica.seed({ path: "one.md", body: "Original", frontmatter: { type: "book", rating: 3, topic: "Old" }, types: ["book"] });
+  });
+  const gateway = new NativeEditorGateway(f.mdbase, f.connection);
+  onTestFinished(() => gateway.dispose());
+  render(<App gateway={gateway} />);
+  fireEvent.click(await screen.findByRole("option", { name: /one/i }));
+  await screen.findByDisplayValue("Original");
+  change(await advanced(), '{"type":"book","rating":99,"topic":"Held sibling"}');
+  await screen.findByText("Fix invalid fields to continue saving");
+  act(() => f.replica.deleteElsewhere(f.replica.allRecords.find(r => r.path === "one.md")!.id));
+  await screen.findByRole("status", { name: "Note deleted elsewhere" });
+  fireEvent.click(screen.getByRole("option", { name: /next/i }));
+  await screen.findByDisplayValue("Next");
+  expect(screen.getByText("Invalid property edits were discarded.")).toBeVisible();
+});

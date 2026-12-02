@@ -61,7 +61,7 @@ export function PropertiesPanel({
   const countedBody = useDeferredValue(body);
   const wordCount = useMemo(() => noteWordCount(countedBody), [countedBody]);
   const invalidDiscard = useRef(onDiscardInvalid);
-  invalidDiscard.current = readOnly ? undefined : onDiscardInvalid;
+  invalidDiscard.current = onDiscardInvalid;
   useSyncExternalStore(edits.subscribe, edits.snapshot);
   const held = edits.held;
   const conflict = held?.conflict;
