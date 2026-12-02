@@ -7025,3 +7025,11 @@ msgstr "変更は適用されましたが、ノートを同期できませんで
 #: src/gateway.ts
 msgid "This note is too large or too many notes are open."
 msgstr "ノートが大きすぎるか、開いているノートが多すぎます。"
+
+#: src/App.tsx
+msgid "“{0}” was created, but could not be opened. {1}"
+msgstr "「{0}」は作成されましたが、開けませんでした。{1}"
+
+#: src/App.tsx
+msgid "Retry opening note"
+msgstr "ノートをもう一度開く"

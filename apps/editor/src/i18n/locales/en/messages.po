@@ -7025,3 +7025,11 @@ msgstr "The change was applied, but syncing the note failed. {0}"
 #: src/gateway.ts
 msgid "This note is too large or too many notes are open."
 msgstr "This note is too large or too many notes are open."
+
+#: src/App.tsx
+msgid "“{0}” was created, but could not be opened. {1}"
+msgstr "“{0}” was created, but could not be opened. {1}"
+
+#: src/App.tsx
+msgid "Retry opening note"
+msgstr "Retry opening note"

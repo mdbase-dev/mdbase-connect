@@ -7025,3 +7025,11 @@ msgstr "Se aplicó el cambio, pero no se pudo sincronizar la nota. {0}"
 #: src/gateway.ts
 msgid "This note is too large or too many notes are open."
 msgstr "Esta nota es demasiado grande o hay demasiadas notas abiertas."
+
+#: src/App.tsx
+msgid "“{0}” was created, but could not be opened. {1}"
+msgstr "Se creó «{0}», pero no se pudo abrir. {1}"
+
+#: src/App.tsx
+msgid "Retry opening note"
+msgstr "Volver a intentar abrir la nota"

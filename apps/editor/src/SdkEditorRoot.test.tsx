@@ -230,7 +230,8 @@ it("keeps the new editor and its later typing when opening the created record ne
   fireEvent.click(screen.getByRole("button", { name: "New note" }));
   const body = screen.getByRole("textbox", { name: "Note body" });
   fireEvent.change(body, { target: { value: "First words" } });
-  const retry = await screen.findByRole("button", { name: "Retry save" });
+  await screen.findByText("“Untitled.md” was created, but could not be opened. Interrupted read");
+  const retry = await screen.findByRole("button", { name: "Retry opening note" });
   fireEvent.change(body, { target: { value: "Later typing" } });
   fireEvent.click(retry);
   await waitFor(() => expect(h.replica.allRecords.some(record => record.body === "Later typing")).toBe(true), { timeout: 3000 });

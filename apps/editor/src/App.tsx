@@ -1526,7 +1526,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     if (!newNoteStarted(note)) { discard(); return; }
     setConfirmation({
       title: t`Discard this note?`,
-      body: <p><Trans>The unfinished note hasn’t been created.</Trans></p>,
+      body: newNoteWrites.current.get(id)?.landed ? <p><Trans>Discard unsaved text</Trans></p> : <p><Trans>The unfinished note hasn’t been created.</Trans></p>,
       confirmLabel: t`Discard note`,
       tone: "danger",
       onConfirm: discard
@@ -1591,7 +1591,13 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
         original = next;
         write.landed = { note: created, sent: submitted, input: original };
       }
-      let session = await createSession(created.path, id);
+      const openCreated = async (draft?: import("./model").ImportedNoteDraft) => {
+        try { return await createSession(created.path, id, draft); }
+        catch (error) {
+          throw new Error(t`“${created.path}” was created, but could not be opened. ${gatewayError(error)}`);
+        }
+      };
+      let session = await openCreated();
       if (!mutationScope.current.owns(token)) return;
       const latest = find();
       if (latest && latest !== submitted) {
@@ -1610,8 +1616,8 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
           write.status = "importing";
           setSessionTick(value => value + 1);
           noteSessions.current.delete(session.document.path);
-          session = await createSession(created.path, id, {
-            body, fields, baseBody: createdBody(original), baseRevision: created.revision, baseFrontmatter: created.frontmatter
+          session = await openCreated({
+            body, fields, baseBody: createdBody(original), baseRevision: created.revision, baseFrontmatter: created.frontmatter as import("@mdbase-dev/sdk").JsonObject
           });
           if (!mutationScope.current.owns(token)) return;
           const { checkpoint, frontmatter } = session.snapshot;
@@ -1637,7 +1643,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
       if (!mutationScope.current.owns(token)) return;
       write.status = "failed";
       reportError({ code: "save_failed" });
-      setNotice(t`Couldn’t create “${input.path}”. ${gatewayError(error)}`);
+      setNotice(write.landed ? gatewayError(error) : t`Couldn’t create “${input.path}”. ${gatewayError(error)}`);
     } finally {
       if (newNoteWrites.current.get(id) === write && write.status !== "failed") newNoteWrites.current.delete(id);
       setSessionTick((value) => value + 1);
@@ -2409,7 +2415,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     : <button className="path-button" disabled={!canRenameNotes || mutationsFrozen} onClick={() => setEditingPath(true)} title={t`Rename Markdown path`} aria-label={document.path}><PathLabel path={document.path} /><Pencil aria-hidden="true" /></button>);
   // A new note says why it is not in the collection yet: nothing to keep, a required field, or a create that was refused.
   const noteSaveIndicator = openNew && openNewForm ? openNewWrite
-    ? <SaveIndicator identity={editing!.key} state={openNewWrite === "failed" ? "error" : "saving"} onRetry={() => void writeNewNote(openNew.id)} />
+    ? <SaveIndicator identity={editing!.key} state={openNewWrite === "failed" ? "error" : "saving"} retryLabel={newNoteWrites.current.get(openNew.id)?.landed ? t`Retry opening note` : undefined} onRetry={() => void writeNewNote(openNew.id)} />
     : <span className="note-unsaved" role="status">{newNoteBlocker(openNew, openNewForm) ?? t`Not saved yet`}</span>
     : <><CollectionSaveWarning /><SaveIndicator
     identity={noteSessions.current.active?.editorSessionKey ?? document?.path}
