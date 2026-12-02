@@ -1,18 +1,15 @@
 import {
   CHANGE_EVENT_KINDS,
   MdbaseConnectError,
-  connectError,
   connectProblem,
   type CollectionChange as WireCollectionChange,
   type CollectionChangesPage as WireCollectionChangesPage,
   type CollectionFileDescriptor as WireFileDescriptor,
   type CollectionOperation,
   type ConnectProblem,
-  type ConnectProblemCode,
   type ContractRequirement,
   type FileChangePayload,
   type JsonObject,
-  type KnownConnectProblem,
   type MdbaseDiagnostic,
   type MutationOperationIdentifier,
   type RecordChangePayload,
@@ -32,7 +29,6 @@ import {
 export {
   MdbaseConnectError,
   PERSON_CONTRACT,
-  connectError,
   connectProblem,
   sameIdentity
 };
@@ -41,9 +37,7 @@ export type {
   AccountProfile,
   CollectionOperation,
   ConnectProblem,
-  ConnectProblemCode,
   JsonObject,
-  KnownConnectProblem,
   MdbaseDiagnostic,
   PeopleDirectory,
   PersonRecord,
