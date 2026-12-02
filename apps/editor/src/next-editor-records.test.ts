@@ -141,6 +141,16 @@ describe("NextEditorRecords (SDK stand-in, not LAB)", () => {
     expect(restored.frontmatter).toEqual(created.frontmatter);
   });
 
+  it("refuses to duplicate a replacement at the selected source path", async () => {
+    const { adapter, replica, record } = await fixture();
+    const source = await adapter.read(record.path);
+    replica.renameElsewhere(record.id, "moved.md");
+    replica.seed({ path: source.path, body: source.body, frontmatter: { title: "Plan", status: "open" } });
+    expect((await adapter.read(source.path)).revision).toBe(source.revision);
+    await expect(adapter.duplicate(source, "copy.md", crypto.randomUUID())).rejects.toMatchObject({ reason: "revision_mismatch" });
+    expect(replica.allRecords.map(note => note.path)).not.toContain("copy.md");
+  });
+
   it("a create retried with the same ID after a lost reply lands once", async () => {
     const f = await fixture();
     const original = f.client.create.bind(f.client);

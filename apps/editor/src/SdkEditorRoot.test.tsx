@@ -384,12 +384,12 @@ async function openStoredDraft(pending = false, laterTyping?: string) {
   return { ...fixture, gateway };
 }
 
-it("allows leaving a collection with a stored draft awaiting review", async () => {
+it.each(["switch", "sign_out"] as const)("allows %s with a stored draft awaiting review", async intent => {
   const { gateway, replica } = await openStoredDraft();
   let leave!: Parameters<EditorCollectionSwitcher>[0];
   const view = render(<App gateway={gateway} collectionSwitcher={callback => { leave = callback; return null; }} />);
   await screen.findByRole("status", { name: "Unsaved draft found" });
-  await act(async () => { expect(await leave("switch")).toBe(true); });
+  await act(async () => { expect(await leave(intent)).toBe(true); });
   view.unmount();
   expect(replica.allRecords[0].body).toBe("Original");
 });
@@ -650,10 +650,12 @@ async function opened(second = false) {
   });
   const gateway = new NativeEditorGateway(f.mdbase, f.connection);
   onTestFinished(() => gateway.dispose());
+  const opening = vi.spyOn(gateway, "openNote");
   let leave!: Parameters<EditorCollectionSwitcher>[0];
   render(<App gateway={gateway} collectionSwitcher={callback => { leave = callback; return null; }} />);
   const body = await screen.findByDisplayValue("Original");
-  return { ...f, gateway, body, leave, id: f.replica.allRecords[0].id };
+  const { session } = await opening.mock.results[0].value;
+  return { ...f, gateway, session, body, leave, id: f.replica.allRecords[0].id };
 }
 
 it("offers the original ID's stored draft after Delete and Undo", async () => {
@@ -836,7 +838,6 @@ function delayedSource(gateway: NativeEditorGateway) {
   return { resume, write };
 }
 
-
 it("keeps a same-content replacement out of an in-flight Source save", async () => {
   const { replica, id, gateway } = await opened();
   const source = await sourceEditor();
@@ -868,18 +869,23 @@ it("retains Source typing when switching notes before its first write finishes",
   await act(async () => resume());
   await waitFor(() => expect(replica.allRecords.find(r => r.path === "one.md")?.body).toContain("first"));
   fireEvent.click(screen.getByRole("option", { name: /one/i }));
-  await waitFor(() => expect(screen.getByRole("textbox", { name: "Note body" })).toHaveValue("Original first later"), {timeout: 1800});
+  await waitFor(() => expect(screen.getByRole("textbox", { name: "Note body" })).toHaveValue("Original first later"), { timeout: 1800 });
 });
 
-it("preserves a concurrent edit to the same property until I choose", async () => {
+it.each(["Use latest", "Keep my edits"])("preserves a concurrent edit to the same property until I choose %s", async choice => {
   const { replica, id } = await opened();
   fireEvent.click(screen.getByRole("button", { name: "Note properties" }));
   fireEvent.click(await screen.findByRole("tab", { name: "Advanced" }));
   const raw = await screen.findByRole("textbox", { name: "Raw frontmatter JSON" });
   fireEvent.change(raw, { target: { value: '{"topic":"Mine"}' } });
-  act(() => replica.editElsewhere(id, { frontmatter: {topic:"Peer"} }));
-  await act(async () => { await new Promise(r => setTimeout(r, 1100)); });
+  act(() => replica.editElsewhere(id, { frontmatter: { topic: "Peer" } }));
+  const resolve = await screen.findByRole("button", { name: choice });
+  expect(raw).toHaveValue('{"topic":"Mine"}');
   expect(replica.allRecords.find(r => r.id === id)?.frontmatter.get("topic")).toBe("Peer");
+  fireEvent.click(resolve);
+  const expected = choice === "Use latest" ? "Peer" : "Mine";
+  await waitFor(() => expect(replica.allRecords.find(r => r.id === id)?.frontmatter.get("topic")).toBe(expected));
+  await waitFor(() => expect(JSON.parse((raw as HTMLTextAreaElement).value).topic).toBe(expected));
 });
 
 it("can leave after an offline edit is safely queued on device", async () => {
@@ -905,22 +911,24 @@ it("keeps Advanced edits made during a Source save", async () => {
   fireEvent.change(raw, { target: { value: '{"topic":"Second"}' } });
   await act(async () => resume());
   await waitFor(() => expect(replica.allRecords[0].body).toContain("first"));
-  await act(async () => { await new Promise(r => setTimeout(r, 850)); });
-  expect(replica.allRecords[0].frontmatter.get("topic")).toBe("Second");
+  await waitFor(() => expect(replica.allRecords[0].frontmatter.get("topic")).toBe("Second"));
 });
 
 it("warns before reloading with a dirty Source buffer", async () => {
-  await opened();
+  const { leave } = await opened();
   const source = await sourceEditor();
   fireEvent.change(source, { target: { value: source.value + " only here" } });
+  await act(async () => { expect(await leave("switch")).toBe(false); });
   expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(false);
 });
 
 it("keeps a peer's frontmatter title when shortening a refused body paste", async () => {
   await noteWriter.preload();
-  const f = await readyFixture({}, r => r.seed({ path: "one.md", types:["book"], body: "Original", frontmatter: { name: "Old title" } }));
+  const f = await readyFixture({}, r => r.seed({ path: "one.md", types: ["book"], body: "Original", frontmatter: { name: "Old title" } }));
   const gateway = new NativeEditorGateway(f.mdbase, f.connection);
   onTestFinished(() => gateway.dispose());
+  const lease = await gateway.openNote("one.md");
+  onTestFinished(() => lease.release());
   const description = await gateway.describe();
   vi.spyOn(gateway, "describe").mockResolvedValue({ ...description, types: [{
     name: "book", extensions: {}, collection: { display: { name_field: "name" } },
@@ -929,18 +937,18 @@ it("keeps a peer's frontmatter title when shortening a refused body paste", asyn
   render(<App gateway={gateway} />);
   const body = await screen.findByDisplayValue("Original");
   expect(screen.getByRole("textbox", { name: "Note title" })).toHaveValue("Old title");
-  fireEvent.change(body, { target: { value: "x".repeat(4*1024*1024 + 48) } });
+  fireEvent.change(body, { target: { value: "x".repeat(4 * 1024 * 1024 + 48) } });
   act(() => f.replica.editElsewhere(f.replica.allRecords[0].id, { frontmatter: { name: "Peer title" } }));
-  await act(async () => { await new Promise(r => setTimeout(r, 165)); });
+  await waitFor(() => expect(lease.session.getSnapshot().record.frontmatter.name).toBe("Peer title"));
   fireEvent.change(body, { target: { value: "Shortened" } });
   await waitFor(() => expect(f.replica.allRecords[0].body).toBe("Shortened"));
   expect((await gateway.read("one.md")).frontmatter.name).toBe("Peer title");
 });
 
 it("allows sign-out with a clean held note", async () => {
-  const {replica, id, leave} = await opened();
+  const { replica, id, session, leave } = await opened();
   act(() => replica.hold(id));
-  await act(async () => { await new Promise(r => setTimeout(r, 100)); });
+  await waitFor(() => expect(session.getSnapshot().remote?.state.hold ?? session.getSnapshot().record.state.hold).toBeTruthy());
   let allowed: boolean | undefined;
   await act(async () => { allowed = await leave("sign_out"); });
   expect(allowed).toBe(true);
@@ -958,7 +966,7 @@ it("keeps a replacement out of an in-flight delete", async () => {
   let replacement = "";
   act(() => {
     replica.renameElsewhere(id, "moved.md");
-    replacement = replica.seed({ path: "one.md", body: "Original", frontmatter: {topic:"Old"} }).id;
+    replacement = replica.seed({ path: "one.md", body: "Original", frontmatter: { topic: "Old" } }).id;
   });
   await act(async () => resume());
   await act(async () => { await del.mock.results[0].value.catch(() => undefined); });
@@ -969,25 +977,24 @@ it("switches between two existing 800 KiB notes that each open alone", async () 
   await noteWriter.preload();
   const bytes = "An example line\n".repeat(51200);
   const f = await readyFixture({}, r => {
-    r.seed({ path:"one.md", body:bytes });
-    r.seed({ path:"two.md", body:"Next\n" + bytes });
+    r.seed({ path: "one.md", body: bytes });
+    r.seed({ path: "two.md", body: "Next\n" + bytes });
   });
   const gateway = new NativeEditorGateway(f.mdbase, f.connection);
   onTestFinished(() => gateway.dispose());
   render(<App gateway={gateway} />);
-  const current = () => (screen.queryByRole("textbox", { name:"Note body" }) as HTMLTextAreaElement | null)?.value;
+  const current = () => (screen.queryByRole("textbox", { name: "Note body" }) as HTMLTextAreaElement | null)?.value;
   await waitFor(() => expect(current()?.length).toBe(bytes.length));
-  fireEvent.click(screen.getByRole("option", {name:/two/i}));
-  await waitFor(() => expect(current()?.startsWith("Next\n")).toBe(true), {timeout:1500});
+  fireEvent.click(screen.getByRole("option", { name: /two/i }));
+  await waitFor(() => expect(current()?.startsWith("Next\n")).toBe(true), { timeout: 1500 });
 });
 
 it("retains the refused paste when a peer deletes the note and I sign out", async () => {
   const f = await opened();
-  const mine = "x".repeat(4*1024*1024 + 24);
-  fireEvent.change(f.body, {target:{value:mine}});
+  const mine = "x".repeat(4 * 1024 * 1024 + 24);
+  fireEvent.change(f.body, { target: { value: mine } });
   act(() => f.replica.deleteElsewhere(f.id));
-  await screen.findByRole("status", {name:"Note deleted elsewhere"});
-  await act(async () => { await new Promise(r => setTimeout(r, 400)); });
+  await screen.findByRole("status", { name: "Note deleted elsewhere" });
   let allowed: boolean | undefined;
   await act(async () => { allowed = await f.leave("sign_out"); });
   expect((f.body as HTMLTextAreaElement).value === mine).toBe(true);
@@ -995,15 +1002,19 @@ it("retains the refused paste when a peer deletes the note and I sign out", asyn
 });
 
 it("retains a peer field added while Advanced JSON was temporarily invalid", async () => {
-  const {replica,id,gateway} = await opened();
-  fireEvent.click(screen.getByRole("button", { name:"Note properties" }));
-  fireEvent.click(await screen.findByRole("tab",{name:"Advanced"}));
-  const raw = await screen.findByRole("textbox",{name:"Raw frontmatter JSON"});
-  fireEvent.change(raw,{target:{value:'{"topic":"Local"'}});
-  act(() => replica.editElsewhere(id,{frontmatter:{author:"Peer"}}));
-  await act(async () => { await new Promise(r => setTimeout(r,150)); });
-  expect(raw).toHaveValue('{"topic":"Local"');
-  fireEvent.change(raw,{target:{value:(raw as HTMLTextAreaElement).value + "}"} });
+  const { replica, id, gateway, session } = await opened(true);
+  fireEvent.click(screen.getByRole("button", { name: "Note properties" }));
+  fireEvent.click(await screen.findByRole("tab", { name: "Advanced" }));
+  const raw = await screen.findByRole("textbox", { name: "Raw frontmatter JSON" });
+  fireEvent.change(raw, { target: { value: '{"topic":"Local"' } });
+  act(() => replica.editElsewhere(id, { frontmatter: { author: "Peer" } }));
+  await waitFor(() => expect(session.getSnapshot().record.frontmatter.author).toBe("Peer"));
+  expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(false);
+  fireEvent.click(screen.getByRole("option", { name: /two/i }));
+  await screen.findByDisplayValue("Other");
+  fireEvent.click(screen.getByRole("option", { name: /one/i }));
+  const restored = await screen.findByDisplayValue('{"topic":"Local"') as HTMLTextAreaElement;
+  fireEvent.change(restored, { target: { value: restored.value + "}" } });
   await waitFor(async () => expect((await gateway.read("one.md")).frontmatter.topic).toBe("Local"));
   expect((await gateway.read("one.md")).frontmatter.author).toBe("Peer");
 });
@@ -1014,17 +1025,17 @@ it("keeps a replacement out of a delayed forward rename", async () => {
   const gate = new Promise<void>(resolve => { resume = resolve; });
   const original = gateway.rename.bind(gateway);
   const rename = vi.spyOn(gateway, "rename").mockImplementationOnce(async (...args) => { await gate; return original(...args); });
-  fireEvent.click(screen.getByRole("button",{name:"one.md"}));
-  const path = await screen.findByRole("textbox",{name:"Markdown path"});
-  fireEvent.change(path,{target:{value:"two.md"}});
+  fireEvent.click(screen.getByRole("button", { name: "one.md" }));
+  const path = await screen.findByRole("textbox", { name: "Markdown path" });
+  fireEvent.change(path, { target: { value: "two.md" } });
   fireEvent.submit(path.closest("form")!);
   await waitFor(() => expect(rename).toHaveBeenCalledOnce());
   let replacement = "";
   act(() => {
-    replica.renameElsewhere(id,"moved.md");
-    replacement = replica.seed({path:"one.md",body:"Original",frontmatter:{topic:"Old"}}).id;
+    replica.renameElsewhere(id, "moved.md");
+    replacement = replica.seed({ path: "one.md", body: "Original", frontmatter: { topic: "Old" } }).id;
   });
   await act(async () => resume());
-  await act(async () => {await rename.mock.results[0].value.catch(() => undefined);});
+  await act(async () => { await rename.mock.results[0].value.catch(() => undefined); });
   expect(replica.allRecords.find(r => r.id === replacement)?.path).toBe("one.md");
 });
