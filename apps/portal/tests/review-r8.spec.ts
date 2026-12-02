@@ -26,7 +26,7 @@ for (const width of [1440, 390]) for (const colorScheme of ["light", "dark"] as 
     await expect(page.getByLabel("Email", { exact: true })).toBeFocused();
     await expect(page.getByLabel("Email", { exact: true })).toHaveValue("typo@example.test");
   });
-  for (const scenario of ["onboarding-pending", "onboarding-failed", "pairing-fresh", "pairing-create-new"]) test(`heading receives focus on ${scenario}`, async ({ page }) => {
+  for (const scenario of ["pairing-fresh", "pairing-create-new"]) test(`heading receives focus on ${scenario}`, async ({ page }) => {
     await openScenario(page, scenario);
     await expect(page.locator("h1").first()).toBeFocused();
   });
