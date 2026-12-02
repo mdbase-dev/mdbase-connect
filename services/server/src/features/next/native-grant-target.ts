@@ -18,6 +18,8 @@ export interface NativeGrant {
   has_client_key: boolean;
   /** The mode the grant was approved for. */
   sync: "private" | "cloud_copy";
+  /** The granted application's bundle family, `bundle:<id>`; null or empty for an unbundled application. */
+  application_family: string | null;
 }
 
 export interface NativeDevice {
@@ -36,10 +38,11 @@ export async function nativeGrant(db: DatabaseQueryable, tokenHash: string, coll
   const result = await db.query<NativeGrant>(
     `SELECT COALESCE(binding.log_grant_id, g.id) AS grant_id, g.id AS authorization_grant, g.user_id,
             COALESCE(binding.active, false) AS policy_active, (k.grant_id IS NOT NULL) AS has_client_key,
-            g.next_collection_sync AS sync
+            g.next_collection_sync AS sync, app.family_identity AS application_family
      FROM access_tokens tok
      JOIN grants g ON g.id = tok.grant_id
      JOIN users u ON u.id = g.user_id
+     LEFT JOIN applications app ON app.id = g.application_id
      LEFT JOIN next_grant_client_keys k ON k.grant_id = g.id
      LEFT JOIN next_grant_bindings binding ON binding.grant_id = g.id
      WHERE tok.token_hash = $1 AND tok.expires_at > now() AND tok.revoked_at IS NULL
@@ -147,16 +150,17 @@ export async function nativeDevicesByCollection(db: DatabaseQueryable, collectio
 /**
  * Relay admission for a native grant: the connector of the requested device when
  * the grant still stands in the mode it was approved for and the device is a
- * current serving device of the grant's account. Null refuses.
+ * current serving device of the grant's account. Returns that device's
+ * connector and the granted application's bundle family; null refuses.
  */
-export async function nativeAdmission(db: DatabaseQueryable, tokenHash: string, collection: string, grant: string, device: string): Promise<string | null> {
+export async function nativeAdmission(db: DatabaseQueryable, tokenHash: string, collection: string, grant: string, device: string): Promise<{ connectorId: string; bundle: string } | null> {
   const row = await nativeGrant(db, tokenHash, collection);
   if (!row || row.grant_id !== grant || !row.has_client_key || !row.policy_active) return null;
   if (await nativeGrantStanding(db, collection, row.user_id, row.sync) !== "current") return null;
   if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(device)) return null;
   // Only the pinned device is checked, at admission and on every revalidation.
   const target = (await nativeDevices(db, collection, row.user_id, device)).find((candidate) => candidate.device_id === device);
-  return target?.connector_id ?? null;
+  return target ? { connectorId: target.connector_id, bundle: row.application_family ?? "" } : null;
 }
 
 /**

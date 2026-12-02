@@ -6,6 +6,7 @@ import {
   reportWindowDays
 } from "../instance-admin/auth-admin-compatibility.js";
 import { invitationStatus } from "../instance-admin/instance-admin-invitations.js";
+import { EGRESS_RETENTION_DAYS, egressReport } from "./egress.js";
 
 // Operator-only product usage report. Every figure is derived from control-plane
 // rows: no collection content, path, query, or per-operation record is read.
@@ -113,7 +114,8 @@ export async function usageReport(
     pairings,
     pairingChallenges,
     fileUsage,
-    entitlementGrants
+    entitlementGrants,
+    egress
   ] = await Promise.all([
     db.query<{
       id: string;
@@ -293,7 +295,8 @@ export async function usageReport(
       `SELECT user_id, profile_code FROM account_entitlement_grants
        WHERE revoked_at IS NULL AND starts_at <= now()
          AND (ends_at IS NULL OR ends_at > now())`
-    )
+    ),
+    egressReport(db, since)
   ]);
 
   // Test accounts exercise production through the real apps. None of their
@@ -658,6 +661,7 @@ export async function usageReport(
         mobile: deviceUsers("mobile")
       }
     },
+    egress,
     retention: { cohorts },
     applications: [...usage.entries()]
       .filter(([, entry]) =>
@@ -774,6 +778,7 @@ interface UsageRetentionResult {
   refresh_tokens: number;
   authorization_requests: number;
   pairing_requests: number;
+  egress_bytes: number;
 }
 
 export async function pruneUsageHistory(
@@ -805,7 +810,12 @@ export async function pruneUsageHistory(
          AND (consumed_at IS NULL OR id NOT IN (
            SELECT pairing_id FROM installation_device_pairings
          ))`
-    )
+    ),
+    // Byte counts hold no account; they are kept for the longest report window.
+    egress_bytes: (await db.query(
+      "DELETE FROM egress_bytes WHERE hour < $1",
+      [new Date(now.getTime() - EGRESS_RETENTION_DAYS * DAY_MS)]
+    )).rowCount ?? 0
   };
 }
 

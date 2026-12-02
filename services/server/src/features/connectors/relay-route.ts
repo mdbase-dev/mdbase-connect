@@ -2,10 +2,12 @@ import type { FastifyInstance } from "fastify";
 import type { DatabasePool } from "../../database-types.js";
 import type { RelayHub } from "../relay/relay.js";
 import { connectorFromRequest } from "../../platform/request-authentication.js";
+import { classifyConnectorFrame, meterWebSocket, type EgressMeter } from "../usage/egress.js";
 
 interface ConnectorRelayRouteOptions {
   db: DatabasePool;
   relay: RelayHub;
+  egress: EgressMeter;
 }
 
 export function registerConnectorRelayRoute(
@@ -13,6 +15,7 @@ export function registerConnectorRelayRoute(
   options: ConnectorRelayRouteOptions
 ): void {
   app.get("/v1/relay", { websocket: true }, async (socket, request) => {
+    meterWebSocket(socket, options.egress, classifyConnectorFrame);
     const handshake = options.relay.beginHandshake(socket);
     const connector = await connectorFromRequest(request, options.db);
     if (!connector) {

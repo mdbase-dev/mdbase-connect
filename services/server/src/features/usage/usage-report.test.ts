@@ -574,7 +574,8 @@ describe("usage retention", () => {
       access_tokens: 1,
       refresh_tokens: 1,
       authorization_requests: 1,
-      pairing_requests: 1
+      pairing_requests: 1,
+      egress_bytes: 0
     });
     expect(await pruneUsageHistory(db)).toEqual({
       protocol_usage_telemetry: 0,
@@ -582,7 +583,8 @@ describe("usage retention", () => {
       access_tokens: 0,
       refresh_tokens: 0,
       authorization_requests: 0,
-      pairing_requests: 0
+      pairing_requests: 0,
+      egress_bytes: 0
     });
     const remaining = await db.query<{ count: string | number }>(
       "SELECT count(*) AS count FROM authorization_requests WHERE grant_id = $1",

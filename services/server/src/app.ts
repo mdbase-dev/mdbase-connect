@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { resolve } from "node:path";
+import { resolve, sep } from "node:path";
 import cookie from "@fastify/cookie";
 import cors from "@fastify/cors";
 import formbody from "@fastify/formbody";
@@ -19,6 +19,7 @@ import type { Billing } from "./features/billing/billing.js";
 import { renderScheduledEmail } from "./features/email/beta-welcome-email.js";
 import { ScheduledEmailWorker } from "./features/email/scheduled-email.js";
 import { UsageRetentionWorker } from "./features/usage/usage-report.js";
+import { EgressMeter, registerHttpEgress } from "./features/usage/egress.js";
 import { OpsMetricsPushWorker, type OpsMetricsPushSetting } from "./features/usage/ops-metrics-push.js";
 import type { GitHubAuthConfig } from "./features/auth/github-auth.js";
 import type { GoogleAuthConfig } from "./features/auth/google-auth.js";
@@ -155,6 +156,11 @@ export async function buildApp(options: BuildOptions) {
     bodyLimit: 2 * 1024 * 1024,
     requestTimeout: 35_000
   });
+  const egress = new EgressMeter(
+    options.db,
+    (error) => app.log.error({ err: error }, "egress byte counts could not be saved")
+  );
+  registerHttpEgress(app, egress);
   const publicUrl = options.publicUrl ?? "http://127.0.0.1:8787";
   const accountOrigins = new Set([
     new URL(publicUrl).origin,
@@ -357,6 +363,7 @@ export async function buildApp(options: BuildOptions) {
     await notifications?.close();
     noisePipes?.close();
     await relay.close();
+    await egress.close();
   });
   notifications?.start();
   timers?.start();
@@ -533,7 +540,7 @@ export async function buildApp(options: BuildOptions) {
     const nextLog = new LogServiceClient(options.nextControlPlane.logService);
     registerNextDeviceRoutes(app, { db: options.db, log: nextLog, relay });
     registerCollectionLogTokenRoute(app, { db: options.db, log: nextLog, privateDevice: options.nextControlPlane });
-    registerNoisePipeClientRoute(app, { db: options.db, broker: relayBroker });
+    registerNoisePipeClientRoute(app, { db: options.db, broker: relayBroker, egress });
     registerNextHostedRoutes(app, { db: options.db, tokens: options.nextControlPlane.serviceTokens, log: nextLog });
     registerLabPitrRoutes(app, { db: options.db, next: options.nextControlPlane, log: nextLog,
       admission: { signer: nextPolicySigner!, audience: new URL(publicUrl).origin, identity: nextLog } });
@@ -549,7 +556,7 @@ export async function buildApp(options: BuildOptions) {
     registerNextRouteRoutes(app, { db: options.db, publicUrl, broker: relayBroker, hostedClientUrl: options.nextControlPlane.hostedClientUrl, labPitr: options.nextControlPlane.logService.labPitr });
     registerClientKeyAttachRoute(app, { db: options.db });
   }
-  registerConnectorRelayRoute(app, { db: options.db, relay });
+  registerConnectorRelayRoute(app, { db: options.db, relay, egress });
   registerApplicationRoutes(app, { db: options.db });
   registerAccountOverviewRoute(app, {
     db: options.db,
@@ -576,7 +583,19 @@ export async function buildApp(options: BuildOptions) {
   });
 
   if (options.portalDist && existsSync(options.portalDist)) {
-    await app.register(fastifyStatic, { root: resolve(options.portalDist), wildcard: false });
+    const portalRoot = resolve(options.portalDist);
+    const hashedAssets = resolve(portalRoot, "assets") + sep;
+    await app.register(fastifyStatic, {
+      root: portalRoot,
+      wildcard: false,
+      // Vite names everything under assets/ by content hash, so a changed file
+      // has a new URL. index.html and the unhashed public files keep max-age=0.
+      setHeaders: (reply, path) => {
+        if (path.startsWith(hashedAssets)) {
+          reply.header("cache-control", "public, max-age=31536000, immutable");
+        }
+      }
+    });
     app.setNotFoundHandler((request, reply) => {
       if (request.method === "GET" && request.headers.accept?.includes("text/html")) {
         // Cross-origin app popups need their original WindowProxy to remain live.
@@ -612,6 +631,7 @@ export async function buildApp(options: BuildOptions) {
 
   scheduledEmails?.start();
   usageRetention.start();
+  egress.start();
   opsMetricsPush?.start();
   objectGc?.start();
   fileQuota?.start();
