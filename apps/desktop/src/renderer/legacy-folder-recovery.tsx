@@ -1,5 +1,6 @@
 import { Trans } from "@lingui/react/macro";
 import React, { useEffect, useState } from "react";
+import { pollWhileVisible } from "./visible-poll.mjs";
 
 const explained = "legacy-upgrade-sign-in-explained";
 const dismissed = "legacy-upgrade-folders-dismissed";
@@ -14,23 +15,15 @@ export function LegacyFolderRecovery({ signedIn, busy, onAct }: {
   const [hidden, setHidden] = useState(() => !!localStorage.getItem(dismissed));
   useEffect(() => {
     let active = true;
-    let timer: ReturnType<typeof setTimeout>;
     setOffer(null);
     if (hidden) return;
-    const check = async () => {
-      try {
-        const next = await window.mdbaseConnect.legacyFolders();
-        if (!active) return;
-        setOffer(next);
-        if (next.phase === "waiting" || (next.phase === "sign_in" && signedIn)) {
-          timer = setTimeout(check, 5000);
-        }
-      } catch {
-        if (active) timer = setTimeout(check, 5000);
-      }
-    };
-    void check();
-    return () => { active = false; clearTimeout(timer); };
+    const stop = pollWhileVisible(async () => {
+      const next = await window.mdbaseConnect.legacyFolders();
+      if (!active) return;
+      setOffer(next);
+      if (next.phase !== "waiting" && !(next.phase === "sign_in" && signedIn)) stop();
+    }, 5000);
+    return () => { active = false; stop(); };
   }, [signedIn, hidden]);
 
   useEffect(() => {

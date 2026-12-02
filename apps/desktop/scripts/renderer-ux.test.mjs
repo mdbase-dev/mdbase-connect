@@ -183,8 +183,11 @@ test("a beta upgrade explains sign-in once and offers local recovery only after 
     await page.clock.runFor(5000);
     const folder = page.getByText("/local/Previous notes", { exact: true });
     assert.equal(await folder.count(), 0);
-    await page.evaluate(() => { window.fixture.enrolled = true; });
+    await page.evaluate(() => { window.fixture.setVisibility("hidden"); window.fixture.enrolled = true; });
+    const reads = await page.evaluate(() => window.fixture.counts.legacyFolders);
     await page.clock.runFor(10000);
+    assert.equal(await page.evaluate(() => window.fixture.counts.legacyFolders), reads);
+    await page.evaluate(() => window.fixture.setVisibility("visible"));
     await folder.waitFor();
     await page.getByText("After reconnecting your folders,", { exact: false }).waitFor();
     await page.getByRole("button", { name: "Dismiss", exact: true }).click();
