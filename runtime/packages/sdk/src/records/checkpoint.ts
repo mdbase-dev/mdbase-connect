@@ -131,7 +131,7 @@ export class DraftCheckpoint {
         if (entry.value.length * 2 > MAX_BYTES) throw mdbaseError("invalid_request", "The stored draft exceeds the record session budget.");
         const draft: StoredDraft = JSON.parse(entry.value);
         if (draft.version !== 1 || typeof draft.body !== "string" || (draft.base?.body !== null && typeof draft.base?.body !== "string") ||
-            (draft.capture && draft.capture.ref.recordId !== recordId)) {
+            (draft.capture && (draft.capture.ref.recordId !== recordId || typeof draft.capture.ref.mutationId !== "string"))) {
             throw mdbaseError("invalid_request", "The stored record draft cannot be read.");
         }
         return draft;
@@ -168,7 +168,9 @@ export class DraftCheckpoint {
         const version = this.version;
         const payload = draft === null ? null : JSON.stringify(draft);
         const pending = this.tail.then(async () => {
-            if (this.displaced && !choice) throw stale();
+            // A draft the other editor stored was never shown here. A choice made
+            // before this write learnt of it is not a choice to replace it.
+            if (this.displaced && (!choice || (choice === "mine" && this.revision !== null))) throw stale();
             if (payload !== null && payload.length * 2 > MAX_BYTES)
                 throw mdbaseError("invalid_request", "The draft exceeds the record checkpoint budget.");
             const hash = payload === null ? null : revisionOf(payload);

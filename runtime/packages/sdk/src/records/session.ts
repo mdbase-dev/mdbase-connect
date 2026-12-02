@@ -1237,24 +1237,33 @@ export class RecordSessionImpl {
                       "record_session_conflict",
                   );
         }
+        /** Whether the write carried the field as the draft still has it. */
+        const sent = (key: string): boolean => {
+            if (!captured.patch.has(key)) return false;
+            const value = captured.patch.get(key), latest = this.patch.get(key);
+            return value === undefined ? latest === undefined : latest !== undefined && equal(value, latest);
+        };
         if (this.needsReview && receipt.state === "confirmed") {
-            // The receipt settles the capture. Even if readback fails, keep only
-            // the draft for review and never submit it as part of this recovery.
+            // The receipt settles the capture: it is never submitted again.
+            // The acknowledged save moves the base body, before a read can
+            // fail: what was done to the text after it, an undo among them,
+            // is the draft to keep.
             this.captured = null;
             this.remote = null;
+            if (!captured.loose && this.body !== captured.body && this.draftBase)
+                this.draftBase = { ...this.draftBase, body: captured.body };
             const current = await this.read(signal);
+            // The draft is in the record when it reads the body and the save
+            // carried every field: the receipt is the witness of a value's
+            // type, which the plain form the record shows is not.
             if (confirmed(current) && current.body === this.body &&
-                [...this.patch].every(([key, value]) => matches(current, key, value))) {
+                [...this.patch.keys()].every((key) => sent(key) && matches(current, key, this.patch.get(key)))) {
                 this.base = current;
                 this.patch.clear();
                 this.draftBase = undefined;
                 this.needsReview = false;
                 this.state = this.restState;
             } else {
-                // The acknowledged save moves the base body. What was done to
-                // the text after it, an undo among them, is the draft to keep.
-                if (!captured.loose && this.body !== captured.body && this.draftBase)
-                    this.draftBase = { ...this.draftBase, body: captured.body };
                 this.remote = current;
                 this.state = "conflict";
             }
@@ -1293,12 +1302,6 @@ export class RecordSessionImpl {
             this.publish();
             return current;
         }
-        /** Whether the write carried the field as the draft still has it. */
-        const sent = (key: string): boolean => {
-            if (!captured.patch.has(key)) return false;
-            const value = captured.patch.get(key), latest = this.patch.get(key);
-            return value === undefined ? latest === undefined : latest !== undefined && equal(value, latest);
-        };
         // Native receipt lookups can omit inline records. A live, bound write can
         // finish if readback has its body and every field still in the submitted patch.
         const fieldsNeedReview = (): boolean => this.patch.size > 0 && (

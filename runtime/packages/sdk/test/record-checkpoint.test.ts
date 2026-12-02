@@ -6,12 +6,13 @@ import { MemoryReplica } from "../src/testing/index.js";
 import { browserDraftStore } from "../src/records/checkpoint.js";
 import { clientFrame } from "../src/wire.js";
 import type { Connector } from "../src/transport/port.js";
-import { memoryWriteLedgerStore, type MdbaseClient, type RecordCheckpointStore } from "../src/index.js";
+import { memoryWriteLedgerStore, type MdbaseClient, type RecordCheckpointStore, type RecordSession } from "../src/index.js";
 
 const clients: MdbaseClient[] = [];
 afterEach(() => {
     for (const client of clients.splice(0)) client.close();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
 });
 
 function fixture() {
@@ -165,6 +166,49 @@ describe("device-local record draft", () => {
             checkpoint: { needsReview: false, stored: false } });
         const c = await (await f.open()).records.open(f.record.id, { checkpoint: f.checkpoint });
         expect(c.session.getSnapshot().body).toBe("Typed in the other window");
+    });
+
+    it.each(["First", "Original"])("does not replace a draft another window stored while a choice to keep was queued (%s)", async body => {
+        const f = fixture();
+        let hold: (() => void) | undefined, held: (() => void) | undefined;
+        const holding = new Promise<void>(resolve => { held = resolve; });
+        const release = new Promise<void>(resolve => { hold = resolve; });
+        let delay = false;
+        const store: RecordCheckpointStore = {
+            read: key => browserDraftStore.read(key),
+            async replace(key, generation, next) {
+                if (delay) { delay = false; held!(); await release; }
+                return browserDraftStore.replace(key, generation, next);
+            },
+        };
+        const client = await f.open();
+        const page = new EventTarget();
+        vi.stubGlobal("window", page);
+        vi.stubGlobal("document", new EventTarget());
+        const a = await client.records.open(f.record.id, { checkpoint: { ...f.checkpoint, store, importDraft: { body, baseBody: "Original" } } });
+        const b = await (await f.open()).records.open(f.record.id, { checkpoint: f.checkpoint });
+        await b.session.reviewDraft("mine");
+        b.session.setBody("Unseen text from the other window");
+        await b.session.keepDraft();
+        // This window's page-hide write is waiting on storage when the choice is made.
+        delay = true;
+        page.dispatchEvent(new Event("pagehide"));
+        await holding;
+        const get = client.get.bind(client);
+        let read!: () => void;
+        const reading = new Promise<void>(resolve => { read = resolve; });
+        vi.spyOn(client, "get").mockImplementationOnce(async (...args) => { const result = await get(...args); read(); return result; });
+        const choice = a.session.reviewDraft("mine").then(() => "kept", () => "asked again");
+        await reading;
+        await new Promise(resolve => setTimeout(resolve, 0));
+        hold!();
+        expect(await choice).toBe("asked again");
+        const stored = async () => (await (await f.open()).records.open(f.record.id, { checkpoint: f.checkpoint })).session.getSnapshot().body;
+        expect(await stored()).toBe("Unseen text from the other window");
+        // Asked again, the choice knows of the other draft and leaves it.
+        await a.session.reviewDraft("mine");
+        expect(a.session.getSnapshot()).toMatchObject({ checkpoint: { needsReview: false, stored: false } });
+        expect(await stored()).toBe("Unseen text from the other window");
     });
 
     it("keeps review actionable when an unchanged flush is reading during a generation conflict", async () => {
@@ -388,7 +432,6 @@ describe("device-local record draft", () => {
             const draftBody = variant === "matches later edits" ? "Typed later" : "Offline note";
             if (variant === "matches later edits") {
                 a.session.setBody(draftBody);
-                a.session.patchFrontmatter({ tags: ["later"] });
                 await a.session.keepDraft();
             }
             a.release();
@@ -405,7 +448,7 @@ describe("device-local record draft", () => {
             const b = await second.records.open(f.record.id, { checkpoint: f.checkpoint });
             f.replica.confirmAll();
             if (variant === "matches later edits")
-                f.replica.editElsewhere(f.record.id, { body: draftBody, frontmatter: { tags: ["later"] } });
+                f.replica.editElsewhere(f.record.id, { body: draftBody, frontmatter: { tags: ["saved"] } });
             if (variant === "changed body") f.replica.editElsewhere(f.record.id, { body: "Peer text" });
             if (variant === "changed field") f.replica.editElsewhere(f.record.id, { frontmatter: { title: "Peer title", tags: ["saved"] } });
             const result = await b.session.flush();
@@ -430,6 +473,67 @@ describe("device-local record draft", () => {
             expect(update).not.toHaveBeenCalled();
         },
     );
+
+    /** A save kept on the device, the note closed with it outstanding. */
+    async function closedWithPendingSave(f: ReturnType<typeof fixture>, later?: (session: RecordSession) => void) {
+        f.replica.setOnline(false);
+        const client = await f.open();
+        vi.spyOn(client, "awaitReceipt").mockImplementation(async mutation => ({ mutation, state: "pending" }));
+        const a = await client.records.open(f.record.id, { checkpoint: f.checkpoint });
+        a.session.setBody("First");
+        expect(await a.session.flush()).toMatchObject({ ok: true, saved: "on_device" });
+        later?.(a.session);
+        await a.session.keepDraft();
+        a.release();
+        client.close();
+        f.replica.confirmAll();
+        f.replica.setOnline(true);
+    }
+
+    it("keeps a field staged after the save for review, though the record shows the same plain value", async () => {
+        const f = fixture();
+        const value = "9007199254740993";
+        await closedWithPendingSave(f, session => session.patchFrontmatter({ rating: value }));
+        f.replica.editElsewhere(f.record.id, { frontmatter: { title: "Title", rating: BigInt(value) } });
+        const b = await (await f.open()).records.open(f.record.id, { checkpoint: f.checkpoint });
+        await b.session.flush();
+        expect(f.replica.allRecords.find(record => record.id === f.record.id)!.frontmatter.get("rating")).toBe(BigInt(value));
+        expect(b.session.getSnapshot()).toMatchObject({ recovery: null, checkpoint: { stored: true, needsReview: true } });
+    });
+
+    it("keeps an undo made after a save when the read after its confirmation fails", async () => {
+        const f = fixture();
+        await closedWithPendingSave(f, session => session.setBody("Original"));
+        const client = await f.open();
+        const lookup = client.awaitReceipt.bind(client);
+        vi.spyOn(client, "awaitReceipt").mockImplementation(async (...args) => {
+            const receipt = await lookup(...args);
+            vi.spyOn(client, "get").mockRejectedValueOnce(new Error("readback interrupted"));
+            return receipt;
+        });
+        const b = await client.records.open(f.record.id, { checkpoint: f.checkpoint });
+        await b.session.flush();
+        expect(b.session.getSnapshot()).toMatchObject({ body: "Original", recovery: null, checkpoint: { needsReview: true, baseBody: "First" } });
+        await b.session.keepDraft();
+        b.release();
+        client.close();
+        const again = await f.open();
+        const c = await again.records.open(f.record.id, { checkpoint: f.checkpoint });
+        await c.session.reviewDraft("mine");
+        expect(await c.session.flush()).toMatchObject({ ok: true });
+        expect((await again.get(f.record.id, { include: { body: true } })).body).toBe("Original");
+    });
+
+    it("rejects a stored capture that names no mutation, and keeps the entry", async () => {
+        const f = fixture();
+        const client = await f.open();
+        const key = JSON.stringify([f.checkpoint.scope, client.hello.grant.account ?? null, client.collection, f.record.id]);
+        const capture = { body: "Edit", patch: [], ref: { recordId: f.record.id, baseRevision: null } };
+        const value = JSON.stringify({ version: 1, base: { body: "Original", frontmatter: {}, revision: null }, body: "Edit", patch: [], capture });
+        await browserDraftStore.replace(key, null, { revision: "kept", value });
+        await expect(client.records.open(f.record.id, { checkpoint: f.checkpoint })).rejects.toThrow("The stored record draft cannot be read");
+        expect(await browserDraftStore.read(key)).toEqual({ revision: "kept", value });
+    });
 
     it("keeps an undo made after a save that was confirmed once the note was closed", async () => {
         const f = fixture();
@@ -592,6 +696,16 @@ describe("device-local record draft", () => {
         expect(store.replace).not.toHaveBeenCalled();
         const c = await client.records.open(f.record.id, { checkpoint });
         expect(c.session.getSnapshot()).toMatchObject({ body: "Old app draft", checkpoint: { stored: true, needsReview: true, problem: null } });
+    });
+
+    it("opens the draft database again after an open that threw", async () => {
+        // A module of its own: the database is opened once and kept.
+        vi.resetModules();
+        const { browserDraftStore: store } = await import("../src/records/checkpoint.js");
+        const open = vi.spyOn(indexedDB, "open").mockImplementationOnce(() => { throw new DOMException("Storage blocked", "SecurityError"); });
+        await expect(store.read("a key")).rejects.toThrow("Storage blocked");
+        expect(await store.read("a key")).toBeNull();
+        expect(open).toHaveBeenCalledTimes(2);
     });
 
     it("rejects open and preserves an unreadable stored draft", async () => {
