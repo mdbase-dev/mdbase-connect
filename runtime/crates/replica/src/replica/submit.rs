@@ -599,7 +599,12 @@ impl<S: Store> Replica<S> {
         };
         self.stage_editor_writes(&mut tx, &effects_for_disk, id)
             .map_err(store_err)?;
-        let editor_writes = self.editor_changes(&mut tx);
+        let before = if local_owner.is_none() {
+            self.capture_effects(&effects_for_disk).map_err(store_err)?
+        } else {
+            Default::default()
+        };
+        let editor_writes = self.editor_changes(&mut tx).map_err(store_err)?;
         self.store.commit(tx).map_err(store_err)?;
         self.remember_editor_writes(editor_writes);
         if let Some(owner) = local_owner {
@@ -614,7 +619,7 @@ impl<S: Store> Replica<S> {
             self.stamp_published(&mut receipt);
             return Ok(receipt);
         }
-        self.capture_effects(&effects_for_disk);
+        self.before.extend(before);
         self.wait_published(id, &effects_for_disk);
         {
             let view = StoreView::new(&self.store, self.catalog.clone());

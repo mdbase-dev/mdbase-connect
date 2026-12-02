@@ -820,7 +820,10 @@ fn record_version_params(params: &Cbor) -> ApiResult<mdbn_wire::client::RecordVe
 
 fn fence_result(c: &Cbor) -> Option<FenceResult> {
     let m = fields(c).ok()?;
-    if field(m, 1).is_some_and(|buffer| !matches!(buffer, Cbor::Text(_))) {
+    if field(m, 1).is_some_and(|buffer| {
+        !matches!(buffer, Cbor::Text(text)
+        if mdbn_core::plan::admission::RecordWriteAdmission::Synced.check_source(text).is_ok())
+    }) {
         return None;
     }
     match field(m, 0)? {

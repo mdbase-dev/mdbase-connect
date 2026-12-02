@@ -73,10 +73,6 @@ fn rev(s: &str) -> Hash {
 }
 
 impl<S: Store> Replica<S> {
-    pub(super) fn local_view_doc(&self, key: &DiskKey) -> Option<(String, String)> {
-        self.read_view_doc(key).ok().flatten()
-    }
-
     pub(super) fn read_view_doc(
         &self,
         key: &DiskKey,
@@ -95,30 +91,30 @@ impl<S: Store> Replica<S> {
         view.error().map_or(Ok(result), Err)
     }
 
-    /// Remember what the local view shows for `key` now, before it changes.
-    pub(crate) fn capture_before(&mut self, key: DiskKey) {
-        if !self.store.has_files() || self.before.contains_key(&key) {
-            return;
-        }
-        let shown = self.local_view_doc(&key).map(|(path, doc)| Shown {
-            rev: rev(&doc),
-            path,
-        });
-        self.before.insert(key, shown);
-    }
-
-    /// Capture the before-state of everything a set of wire effects touches.
-    pub(crate) fn capture_effects(&mut self, effects: &[mdbn_wire::entry::Effect]) {
-        use mdbn_wire::entry::Effect as E;
-        for e in effects {
-            match e {
-                E::PutRecord(p) => self.capture_before(DiskKey::Record(p.id)),
-                E::RemoveRecord(p) => self.capture_before(DiskKey::Record(p.id)),
-                E::PutResource(p) => self.capture_before(DiskKey::Resource(p.path.clone())),
-                E::RemoveResource(p) => self.capture_before(DiskKey::Resource(p.path.clone())),
-                _ => {}
+    /// Capture previously unseen keys before the transaction that changes their view.
+    pub(crate) fn capture_before(
+        &self,
+        keys: impl IntoIterator<Item = DiskKey>,
+    ) -> Result<Before, StoreError> {
+        let mut before = Before::new();
+        if self.store.has_files() {
+            for key in keys {
+                if !self.before.contains_key(&key) && !before.contains_key(&key) {
+                    let shown = self.read_view_doc(&key)?.map(|(path, doc)| Shown {
+                        path,
+                        rev: rev(&doc),
+                    });
+                    before.insert(key, shown);
+                }
             }
         }
+        Ok(before)
+    }
+    pub(super) fn capture_effects(
+        &self,
+        effects: &[mdbn_wire::entry::Effect],
+    ) -> Result<Before, StoreError> {
+        self.capture_before(effect_disk_keys(effects))
     }
 
     /// Publish the local view for every key captured since the last call.
@@ -139,7 +135,7 @@ impl<S: Store> Replica<S> {
                     paths.extend(was.map(|s| s.path));
                     paths.extend(self.read_view_doc(&key)?.map(|(path, _)| path));
                     for path in paths {
-                        self.finish_editor_file(&path, None, false)?;
+                        self.finish_editor_file(&path, None, false, false)?;
                     }
                 }
                 self.published_key(&key, PublishState::NotPublished);
@@ -206,10 +202,12 @@ impl<S: Store> Replica<S> {
                     {
                         continue;
                     }
+                    if self.wait_for_editor_base(&old)? {
+                        continue;
+                    }
                     if self.editor_row(&old).is_some() {
                         was = self.editor_shown(&old);
                     }
-                    self.end_editor_claim(&old);
                 }
                 if let Some((path, doc)) = &now
                     && was.as_ref().is_none_or(|w| w.path == *path)
@@ -273,7 +271,7 @@ impl<S: Store> Replica<S> {
             if let Some(path) = path
                 && self.editor_row(&path).is_none()
             {
-                self.finish_editor_file(&path, None, st == PublishState::Published)?;
+                self.finish_editor_file(&path, None, st == PublishState::Published, false)?;
             }
             self.published_key(&k, st);
         }
@@ -553,8 +551,12 @@ impl<S: Store> Replica<S> {
             let on_disk = known.get(path);
             // A record whose file already holds what the view shows needs no
             // publish, unless something was captured for it before this call.
-            if shows.is_some() && on_disk == shows.as_ref() && !self.before.contains_key(key) {
-                self.finish_editor_file(path, None, true)?;
+            if shows.is_some()
+                && on_disk == shows.as_ref()
+                && !self.before.contains_key(key)
+                && self.editor_row(path).is_none()
+            {
+                self.finish_editor_file(path, None, true, false)?;
                 continue;
             }
             let shown = on_disk.map(|r| Shown {
@@ -584,6 +586,9 @@ impl<S: Store> Replica<S> {
                 continue;
             }
             if self.catalog.is_record_path(path) || self.catalog.is_resource_path(path) {
+                if self.wait_for_editor_base(path)? {
+                    continue;
+                }
                 stray.push(Publish::Delete {
                     id: None,
                     path: path.clone(),
@@ -605,8 +610,9 @@ impl<S: Store> Replica<S> {
                 && let Some((path, doc)) = self.read_view_doc(&k)?
                 && path == s.path
                 && rev(&doc) == s.rev
+                && self.editor_row(&path).is_none()
             {
-                self.finish_editor_file(&path, None, true)?;
+                self.finish_editor_file(&path, None, true, false)?;
                 self.before.remove(&k);
             }
         }
@@ -651,6 +657,13 @@ impl<S: Store> Replica<S> {
             }
             return;
         }
+        let unverified: BTreeSet<_> = observations
+            .iter()
+            .filter(|o| !o.from_replaced_file)
+            .flat_map(|o| std::iter::once(&o.path).chain(o.moved_from.as_ref()))
+            .filter(|p| self.unverified_editor_file(p))
+            .cloned()
+            .collect();
         let Some(observations) = self.prepare_ingest(observations).await else {
             return;
         };
@@ -680,6 +693,21 @@ impl<S: Store> Replica<S> {
                     Some(mdbn_wire::common::Value::Text(format!("ingest: {e}"))),
                 );
                 break;
+            }
+        }
+        for path in unverified {
+            let verified = self.verify_editor_base(&path).and_then(|ready| {
+                if ready
+                    && self.editor_row(&path).is_some()
+                    && self.read_holder_at(&path)?.is_none()
+                {
+                    self.reconcile_disk()?;
+                }
+                Ok(())
+            });
+            if let Err(e) = verified {
+                self.terminal_store_fault(&format!("editor file verification: {e}"));
+                return;
             }
         }
         self.finish_ingest();
@@ -818,7 +846,7 @@ impl<S: Store> Replica<S> {
                     && matches!(&o.now, Some(Observed::Text(_)))
                     && mdbn_core::paths::check_path(&o.path).is_ok()
                     && self.catalog.is_record_path(&o.path)
-                    && self.holder_at(&o.path).is_none();
+                    && self.read_holder_at(&o.path)?.is_none();
                 let bytes = match &o.now {
                     Some(Observed::Text(text)) => text.len(),
                     _ => 0,
@@ -949,17 +977,13 @@ impl<S: Store> Replica<S> {
         self.check_apply_store_health()
     }
 
-    fn ack(&mut self, token: ObservationId) -> Result<(), StoreError> {
+    pub(super) fn ack(&mut self, token: ObservationId) -> Result<(), StoreError> {
         self.check_apply_store_health()?;
         self.store.commit(Tx {
             ack_observations: vec![token],
             ..Tx::default()
         })?;
         Ok(())
-    }
-
-    fn holder_at(&self, path: &str) -> Option<B16> {
-        self.read_holder_at(path).ok().flatten()
     }
 
     pub(super) fn read_holder_at(&self, path: &str) -> Result<Option<B16>, StoreError> {
@@ -983,7 +1007,7 @@ impl<S: Store> Replica<S> {
         let Some(id) = self.id_hints.remove(&mdbn_core::paths::path_key(path)) else {
             return Ok(None);
         };
-        let taken = self.local_view_doc(&DiskKey::Record(id)).is_some()
+        let taken = self.read_view_doc(&DiskKey::Record(id))?.is_some()
             || self.store.record(&id)?.is_some()
             || self.store.tombstone(&id)?.is_some();
         Ok((!taken).then_some(id))
@@ -995,14 +1019,18 @@ impl<S: Store> Replica<S> {
         holds: &std::collections::BTreeMap<String, Hold>,
         held_ids: &mut std::collections::BTreeSet<B16>,
         catalog: &Catalog,
-    ) -> Hold {
+    ) -> Result<Hold, StoreError> {
         if let Some(hold) = holds.get(&mdbn_core::paths::path_key(path))
             && matches!(&hold.mine, TextOrBlob::Text(_))
         {
-            return hold.clone();
+            return Ok(hold.clone());
         }
         let resource = catalog.is_resource_path(path);
-        let record = if resource { None } else { self.holder_at(path) };
+        let record = if resource {
+            None
+        } else {
+            self.read_holder_at(path)?
+        };
         // An identity held at a different path must retain its original evidence.
         let id = record
             .filter(|id| !held_ids.contains(id))
@@ -1014,9 +1042,9 @@ impl<S: Store> Replica<S> {
             DiskKey::Record(id)
         };
         let base = self
-            .local_view_doc(&key)
+            .read_view_doc(&key)?
             .map(|(_, text)| TextOrBlob::Text(text));
-        Hold {
+        Ok(Hold {
             id,
             path: path.to_string(),
             reason: HoldReason::ReadOnly,
@@ -1025,7 +1053,7 @@ impl<S: Store> Replica<S> {
             mine: TextOrBlob::Text(String::new()),
             theirs: base,
             saves: 0,
-        }
+        })
     }
 
     fn ingest_read_only(
@@ -1073,7 +1101,8 @@ impl<S: Store> Replica<S> {
                 if mdbn_core::paths::check_path(from).is_ok()
                     && (catalog.is_resource_path(from) || catalog.is_record_path(from))
                 {
-                    let mut source = self.read_only_hold_at(from, &holds, &mut held_ids, &catalog);
+                    let mut source =
+                        self.read_only_hold_at(from, &holds, &mut held_ids, &catalog)?;
                     source.mine = TextOrBlob::Text(String::new());
                     source.saves += 1;
                     protected.push(source);
@@ -1082,7 +1111,7 @@ impl<S: Store> Replica<S> {
                     && (catalog.is_resource_path(&o.path) || catalog.is_record_path(&o.path))
                 {
                     let mut target =
-                        self.read_only_hold_at(&o.path, &holds, &mut held_ids, &catalog);
+                        self.read_only_hold_at(&o.path, &holds, &mut held_ids, &catalog)?;
                     target.mine = TextOrBlob::Text(match &o.now {
                         Some(Observed::Text(text)) => text.clone(),
                         _ => String::new(),
@@ -1132,7 +1161,7 @@ impl<S: Store> Replica<S> {
                     tx.ack_observations.push(o.token);
                     continue;
                 }
-                let mut hold = self.read_only_hold_at(&o.path, &holds, &mut held_ids, &catalog);
+                let mut hold = self.read_only_hold_at(&o.path, &holds, &mut held_ids, &catalog)?;
                 let text = match &o.now {
                     Some(Observed::Text(text)) => Some(text.as_str()),
                     _ => None,
@@ -1235,6 +1264,9 @@ impl<S: Store> Replica<S> {
         }
         // Attachment files (and deletes of files) go to attachment ingest (T6).
         if self.ingest_attachment(&o)? {
+            if !o.from_replaced_file && matches!(o.now, Some(Observed::Attachment { .. })) {
+                self.editor_file_lost_text(&o.path)?;
+            }
             return Ok(());
         }
         let text = match &o.now {
@@ -1262,10 +1294,11 @@ impl<S: Store> Replica<S> {
                 .cloned()
         };
         let fence = refused(None);
-        let id = self
-            .holder_at(&from)
-            .or_else(|| self.holder_at(&o.path))
-            .or_else(|| fence.as_ref().and_then(|f| f.id));
+        let id = match self.read_holder_at(&from)? {
+            None if from != o.path => self.read_holder_at(&o.path)?,
+            found => found,
+        }
+        .or_else(|| fence.as_ref().and_then(|f| f.id));
         let fence = refused(id).or(fence);
 
         // A held record collects saves.
@@ -1283,13 +1316,16 @@ impl<S: Store> Replica<S> {
             return Ok(());
         }
         // What did this replica show at the path before the edit?
-        let shown = id.and_then(|i| self.local_view_doc(&DiskKey::Record(i)));
+        let shown = id
+            .map(|i| self.read_view_doc(&DiskKey::Record(i)))
+            .transpose()?
+            .flatten();
         if let (Some(f), Some(i)) = (&fence, id)
             && self.hold_moved_refused(i, f, &o.path, text.as_deref(), o.token)?
         {
             return Ok(());
         }
-        if self.editor_row(&o.path).is_none()
+        if self.editor_row(&o.path).is_none_or(|r| r.disk.is_none())
             && o.moved_from.is_none()
             && let (Some((p, d)), Some(t)) = (&shown, &text)
             && *p == o.path
@@ -1297,16 +1333,13 @@ impl<S: Store> Replica<S> {
         {
             return self.ack_releasing(o.token, id, &o.path);
         }
-        let editor_base = id
-            .and_then(|_| self.editor_row(&o.path))
-            .and_then(|r| r.disk.as_ref())
-            .filter(|d| Some(rev(d)) == o.base);
+        let editor_base = id.and_then(|_| self.editor_observation_base(&o));
         let base = match (&shown, o.base) {
             // The new edit continues the refused one: plan it from what that
             // was based on, so anything confirmed since conflicts.
             _ if fence.is_some() => fence.as_ref().and_then(|f| f.base.clone()),
             _ if editor_base.is_some() => editor_base.map(|d| DocVersion {
-                path: o.path.clone(),
+                path: from.clone(),
                 doc: Text::Inline(d.clone()),
             }),
             (Some((p, d)), Some(b)) if rev(d) == b => Some(DocVersion {
@@ -1331,8 +1364,10 @@ impl<S: Store> Replica<S> {
         {
             return self.hold_unknown(id, &o, t, HoldReason::SuspectWrite);
         }
-        if let Some(id) = id
-            && self.ingest_editor_save(id, &o)?
+        if editor_base.is_some()
+            && o.moved_from.is_none()
+            && let (Some(id), Some(text)) = (id, text.as_deref())
+            && self.ingest_editor_save(id, &o.path, text, Some(o.token))?
         {
             return Ok(());
         }
@@ -1358,12 +1393,18 @@ impl<S: Store> Replica<S> {
             path: o.path.clone(),
             doc: Text::Inline(t.clone()),
         });
-        // The disk now shows the user's bytes: publish from there.
+        // Evidence from a replaced file carries a user's edit, but the
+        // precondition for changing a held path still comes from the live file.
+        let disk = if o.from_replaced_file && self.relevant(&o.path) {
+            self.store.disk_revision(&o.path)?
+        } else {
+            text.as_ref().map(|t| rev(t))
+        };
         self.before.insert(
             DiskKey::Record(id),
-            text.as_ref().map(|t| Shown {
+            disk.map(|rev| Shown {
                 path: o.path.clone(),
-                rev: rev(t),
+                rev,
             }),
         );
         if let Some(from) = &o.moved_from
@@ -1390,7 +1431,7 @@ impl<S: Store> Replica<S> {
     fn ingest_resource(&mut self, o: Observation, text: Option<String>) -> Result<(), StoreError> {
         let Some(doc) = text else {
             // A deleted resource file: ingested as a resource delete.
-            let shown = self.local_view_doc(&DiskKey::Resource(o.path.clone()));
+            let shown = self.read_view_doc(&DiskKey::Resource(o.path.clone()))?;
             if shown.is_none() {
                 return self.ack_releasing(o.token, None, &o.path);
             }
@@ -1404,7 +1445,7 @@ impl<S: Store> Replica<S> {
             );
         };
         if self
-            .local_view_doc(&DiskKey::Resource(o.path.clone()))
+            .read_view_doc(&DiskKey::Resource(o.path.clone()))?
             .is_some_and(|(_, d)| d == doc)
         {
             return self.ack_releasing(o.token, None, &o.path);
@@ -1446,7 +1487,7 @@ impl<S: Store> Replica<S> {
             None => self.mint_v7(),
         };
         let theirs = self
-            .local_view_doc(&DiskKey::Record(id))
+            .read_view_doc(&DiskKey::Record(id))?
             .map(|(_, d)| TextOrBlob::Text(d));
         let h = Hold {
             id,
@@ -1687,7 +1728,7 @@ impl<S: Store> Replica<S> {
                 return Ok(rejected_receipt(m.id, problem));
             }
         };
-        self.capture_effects(&effects);
+        let before = self.capture_effects(&effects)?;
         let mut touches = mutation_keys(&m);
         touches.extend(effect_keys(&effects));
         touches.extend(super::path_keys(&effects));
@@ -1712,15 +1753,9 @@ impl<S: Store> Replica<S> {
             submitted: false,
         });
         self.stage_editor_writes(&mut tx, &effects, id)?;
-        let editor_writes = self.editor_changes(&mut tx);
+        let editor_writes = self.editor_changes(&mut tx)?;
         self.store.commit(tx)?;
-        // An observed unlink also ends the claim when the file was already
-        // absent, so no physical delete needs to run.
-        for e in &effects {
-            if let mdbn_wire::entry::Effect::RemoveRecord(r) = e {
-                self.end_editor_claim(&r.path);
-            }
-        }
+        self.before.extend(before);
         self.remember_editor_writes(editor_writes);
         self.refused_released(refused);
         {
@@ -1941,7 +1976,7 @@ impl<S: Store> Replica<S> {
                     DiskKey::Record(hold.id)
                 };
                 hold.theirs = self
-                    .local_view_doc(&key)
+                    .read_view_doc(&key)?
                     .map(|(_, text)| TextOrBlob::Text(text));
             }
         }
@@ -1988,7 +2023,9 @@ impl<S: Store> Replica<S> {
             }
         };
         // The disk shows mine; publish the outcome from there.
-        let current = self.local_view_doc(&DiskKey::Record(id));
+        let current = self
+            .read_view_doc(&DiskKey::Record(id))
+            .map_err(store_err)?;
         let disk_shown = Some(Shown {
             path: hold.path.clone(),
             rev: rev(&mine),
@@ -2153,7 +2190,7 @@ impl<S: Store> Replica<S> {
                         );
                     }
                 };
-                let current = self.local_view_doc(&key);
+                let current = self.read_view_doc(&key).map_err(store_err)?;
                 if !keep_both
                     && (current.as_ref().map(|(_, text)| text.as_str()) != baseline
                         || current.as_ref().is_some_and(|(path, _)| {

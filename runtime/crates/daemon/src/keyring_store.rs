@@ -395,8 +395,11 @@ impl<S: Store> Store for KeychainKeyring<S> {
     fn observe_editor_file(&mut self, path: &str) -> StoreResult<Vec<Observation>> {
         self.inner.observe_editor_file(path)
     }
-    fn editor_file_text(&self, path: &str) -> StoreResult<Option<String>> {
-        self.inner.editor_file_text(path)
+    fn editor_file_base(&self, path: &str) -> StoreResult<FileBase> {
+        self.inner.editor_file_base(path)
+    }
+    fn mirrors_path(&self, path: &str, settings: &Option<FileInclusion>) -> StoreResult<bool> {
+        self.inner.mirrors_path(path, settings)
     }
     fn editor_outcomes(
         &self,

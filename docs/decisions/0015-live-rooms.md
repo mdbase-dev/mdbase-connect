@@ -868,7 +868,9 @@ in what Obsidian saves.
   One session holds a path: a report naming a path another session holds is
   refused whole. The claim ends with the session. Only a record's file is
   held. A report may name other files a view shows, a type's definition
-  among them; they are not claimed and are written as before.
+  among them; they are not claimed and are written as before. Only mirrored
+  paths may be held. Excluding a folder ends its claims and returns its files
+  to ordinary publication.
 - **A write of a held path goes to the buffer**, as `fence_apply` against the
   last verified file text for the first request, one at a time for a path. A
   successor uses the buffer the editor acknowledged. A removal or move uses
@@ -883,11 +885,18 @@ in what Obsidian saves.
   bytes as `mine`. No hold is made from a buffer. `not_open` from the
   session that holds the path is the only answer after which the replica
   writes the file itself. An answer that failed, cannot be read or is late
-  is not that answer, and neither is a session that has gone.
+  is not that answer, and neither is a session that has gone. Reporting the
+  path again revokes any earlier permission and offers a failed or expired
+  request again. A request in flight or an overlap still waits.
 - **What the replica keeps.** What it knows of a file stays what it read or
   wrote there. What an editor accepted is not that, and is kept apart: a durable obligation for the file at that path, made in the transaction
   that changes its wanted state. It records the last verified file and the
-  ordered targets whose mutations still await publication. Each such mutation
+  ordered targets whose mutations still await publication. When an unsettled
+  read cannot supply the indexed bytes, or the live file has become non-text,
+  the row waits for verified text. Ordinary ingest retains its evidence.
+  At most 16 targets wait on a path. Adding another ends the oldest receipt
+  as unpublished. A target removed on expiry, failure, or pruning passes the
+  pieces it still has to show to its successor. Each such mutation
   keeps its own deadline and outcome, including the result of ordinary sibling files. Without it, a
   restart between `applied` and the save finds a file that is neither what
   it wrote nor what it wants and holds the person's typing as of unknown
@@ -902,7 +911,9 @@ in what Obsidian saves.
   from before it can carry the new body with the old field. The pieces are
   compared as text, not field by field: a write can change a comment or the
   order of keys and no field. Writes of one record wait in order, and a
-  read that shows a later one has shown those before it. A read that shows
+  read that shows a later one has shown those before it. A read of unchanged
+  live bytes can show such a target. Evidence from a file the store replaced
+  is an ordinary external edit and proves nothing about the live path. A read that shows
   neither is an edit from outside and is merged as one; when the file then
   holds exactly the document the replica wants, the file is at or past the
   write, and it counts as published whatever the merge made of it. Core

@@ -1901,7 +1901,7 @@ impl<I: IndexStorage> SqlStore<I> {
                 vec![SqlValue::Integer(tm)],
             ));
         }
-        for key in &tx.editor_writes_del {
+        for (key, _) in &tx.editor_writes_del {
             s.push(st(
                 "DELETE FROM st_editor_write WHERE kind=0 AND key=?",
                 vec![blob(key.as_bytes().to_vec())],

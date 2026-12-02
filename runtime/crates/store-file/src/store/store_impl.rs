@@ -260,13 +260,18 @@ impl<P: FilePlatform + 'static, M: Store, D: DiskDb> Store for FileStore<P, M, D
         let timers = self.timers.clone();
         run_ready(&timers, self.editor_observation_task(path)).ok_or_else(suspended)?
     }
-    fn editor_file_text(&self, path: &str) -> StoreResult<Option<String>> {
+    fn editor_file_base(&self, path: &str) -> StoreResult<mdbn_replica::store::FileBase> {
+        use mdbn_replica::store::FileBase;
         let rel = Self::rel(path)?;
-        match run_ready(&self.timers, self.p.read(&rel)).ok_or_else(suspended)? {
-            Ok(r) => String::from_utf8(r.bytes)
-                .map(Some)
-                .map_err(|_| StoreError::Io("file is no longer a text record".into())),
-            Err(e) if e.is_not_found() => Ok(None),
+        let limit = mdbn_core::plan::admission::SYNCED_RECORD_MAX_BYTES;
+        match run_ready(&self.timers, self.p.read_range(&rel, 0, limit as u32 + 1))
+            .ok_or_else(suspended)?
+        {
+            Ok(bytes) if bytes.len() <= limit => {
+                Ok(String::from_utf8(bytes).map_or(FileBase::Unverified, FileBase::Text))
+            }
+            Ok(_) => Ok(FileBase::Unverified),
+            Err(e) if e.is_not_found() => Ok(FileBase::Absent),
             Err(e) => Err(fs_err(e)),
         }
     }
@@ -347,6 +352,9 @@ impl<P: FilePlatform + 'static, M: Store, D: DiskDb> Store for FileStore<P, M, D
         self.queued.take_results()
     }
 
+    fn mirrors_path(&self, path: &str, settings: &Option<FileInclusion>) -> StoreResult<bool> {
+        Ok(!self.excluded(&Self::rel(path)?, settings))
+    }
     fn has_files(&self) -> bool {
         true
     }

@@ -69,6 +69,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
             },
         );
         out.push(Observation {
+            from_replaced_file: false,
             token: ObservationId(token),
             path: path.to_string(),
             base,
@@ -118,6 +119,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
                             continue;
                         }
                         out.push(Observation {
+                            from_replaced_file: false,
                             token: ObservationId(*id),
                             path: o.path.clone(),
                             base: o.base,
@@ -165,6 +167,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
                 }
             };
             out.push(Observation {
+                from_replaced_file: false,
                 token: ObservationId(*id),
                 path: o.path.clone(),
                 base: o.base,
@@ -318,6 +321,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
         let rev = seen.rev;
         if editor_read && let Some((token, original)) = self.reported_observation(path, Some(rev)) {
             out.push(Observation {
+                from_replaced_file: false,
                 token: ObservationId(token),
                 path: path.into(),
                 base: original.base,

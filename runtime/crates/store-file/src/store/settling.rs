@@ -189,6 +189,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
                 },
             );
             out.push(Observation {
+                from_replaced_file: true,
                 token: ObservationId(id),
                 path: e.path.clone(),
                 base: e.base,

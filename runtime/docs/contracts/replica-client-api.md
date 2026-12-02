@@ -1855,13 +1855,21 @@ preserves the previous claims. Closing the session releases its claims.
 | replica → client | request `fence_apply {0: path, 1: hash base, 2: [+ [uint, uint, tstr]] edits, 3: hash expected}` | apply these edits (Unicode scalar offsets, as `body_edits`, over the whole document) to the buffer whose content hashes to `base`, giving `expected` |
 | client → replica | result `{0: &(applied: 0, not_open: 1, buffer_changed: 2), ? 1: tstr buffer}` | `buffer_changed` returns the current buffer, for a merge and retry, or a wait for the editor to save |
 
+A report claims only record paths the store mirrors. If inclusion changes to
+exclude a held path, the claim ends and ordinary publication decides its receipts.
+Every report that names a path revokes any earlier `not_open` for it. It offers
+a failed or timed-out request again. An unanswered request stays in flight,
+and an overlap continues to wait for the file.
+
 A change from text to text at a held record path goes to its editor, one
 request at a time. A removal or move uses the ordinary conditional file
 operation against the last verified file and ends the source claim. A move
 destination follows its own claim. The first request uses the last verified
 file text as its base. A retry or successor uses the buffer returned or
 acknowledged by the editor as its precondition. Only a file read or verified
-file write advances the known file state. An `applied` answer waits for a save. On `buffer_changed` the
+file write advances the known file state. After `applied`, a successor is
+asked only when the logical target changes. The replica merges that change
+with the acknowledged buffer to preserve typing. On `buffer_changed` the
 replica merges the returned text with the request's base and target using Core's
 record merge. It asks again against the returned buffer when the changes merge.
 An overlap waits for an actual file read and goes through ordinary external-edit
@@ -1887,15 +1895,26 @@ conditional removal goes through ordinary external-edit ingest (§8.1). A save
 that lands after removal goes through ordinary ingest for a new file.
 
 After the file shows a newer target, a later save of older text is an ordinary
-external edit. All saves must pass the ordinary provenance checks (§8.1).
+external edit. A live read can prove an ordered prefix even when its text equals
+the previous disk text. Evidence from a file the store replaced at that path
+goes through ordinary ingest and cannot prove publication on the live path.
+All saves must pass the ordinary provenance checks (§8.1).
 
 Each mutation keeps its own five-minute deadline. If any file fails to publish
 or the deadline passes, its receipt becomes `not_published` and stays so across
-restart. Later writes can still publish. The obligation to bring the file to
+restart. Up to 16 targets wait per path. Adding a seventeenth ends the oldest
+receipt as `not_published`. When a receipt expires, is pruned, or reaches a
+final outcome on another path, its successor inherits the source pieces it
+still had to show. Later writes can still publish. The obligation to bring the file to
 the wanted state survives expiry and handoff to ordinary publication. After a
 disconnect or restart an editor has five seconds on the host clock to reclaim
 the path. The replica then reconciles it by ordinary conditional publication.
-A verified write or read at the wanted state ends the obligation.
+A verified write or read at the wanted state ends the obligation. While the
+live file is settling and its indexed text cannot be recovered, the obligation
+and receipts are durable. A live read of non-text bytes also leaves the path
+guarded with an unverified base. Ordinary ingest keeps its evidence, and receipt
+deadlines continue to run. The replica waits for verified text before asking
+the editor or publishing to the path.
 
 ## 15. Rooms
 

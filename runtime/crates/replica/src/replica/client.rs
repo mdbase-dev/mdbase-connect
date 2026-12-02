@@ -1619,11 +1619,16 @@ impl<S: Store> ClientApi for Replica<S> {
         }
         let catalog = self.layer.catalog().unwrap_or_else(|| self.catalog.clone());
         let mut paths = std::collections::BTreeMap::new();
+        let settings = self.store.settings().map_err(store_err)?;
         for editor in editors {
             mdbn_core::paths::check_path(&editor.path)
                 .map_err(|_| ErrorCode::InvalidRequest.err("invalid editor path"))?;
             let key = mdbn_core::paths::path_key(&editor.path);
             if !catalog.is_record_path(&editor.path)
+                || !self
+                    .store
+                    .mirrors_path(&editor.path, &settings)
+                    .map_err(store_err)?
                 || self.store.file_at(&key).map_err(store_err)?.is_some()
             {
                 continue;
@@ -1648,17 +1653,13 @@ impl<S: Store> ClientApi for Replica<S> {
             .filter(|k| !paths.contains_key(*k))
             .cloned()
             .collect();
-        let started: Vec<_> = paths
-            .iter()
-            .filter(|(k, _)| !claims.contains_key(*k))
-            .map(|(_, p)| p.clone())
-            .collect();
+        let reported: Vec<_> = paths.values().cloned().collect();
         *claims = paths;
         for key in ended {
             self.editor_claim_ended(&key);
         }
-        for path in started {
-            self.editor_claim_started(&path).map_err(store_err)?;
+        for path in reported {
+            self.editor_claim_reported(&path).map_err(store_err)?;
         }
         Ok(())
     }

@@ -692,6 +692,8 @@ pub enum Provenance {
 /// Something observed on disk at a path, relative to what the store last knew.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Observation {
+    /// These bytes came from a file the store replaced at this path.
+    pub from_replaced_file: bool,
     /// Handle to acknowledge.
     pub token: ObservationId,
     /// Path observed.
@@ -775,13 +777,51 @@ pub struct Prune {
     pub time_floor: TimeMs,
 }
 
-/// A path whose last verified file state and wanted document differ. Removed
-/// only after a read or verified publication shows the wanted state.
+/// The text available for a conditional edit at a live path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileBase {
+    /// The file is missing.
+    Absent,
+    /// The read supplied an admitted record document.
+    Text(String),
+    /// A text base is not yet available.
+    Unverified,
+}
+impl FileBase {
+    /// An existing or unsettled file needs a row while its content differs from the target.
+    pub(crate) fn obligation(self, path: &str, wanted: Option<Hash>) -> Option<EditorWrite> {
+        let disk = match self {
+            Self::Absent => return None,
+            Self::Text(text) if Some(mdbn_wire::hash::sha256(text.as_bytes())) == wanted => {
+                return None;
+            }
+            Self::Text(text) => Some(text),
+            Self::Unverified => None,
+        };
+        Some(EditorWrite {
+            path: path.into(),
+            disk,
+            steps: Vec::new(),
+        })
+    }
+    /// Accept a read as the known file only when it agrees with the disk index.
+    pub(crate) fn verified(self, indexed: Option<Hash>) -> Self {
+        match &self {
+            Self::Text(text) if Some(mdbn_wire::hash::sha256(text.as_bytes())) == indexed => self,
+            Self::Absent if indexed.is_none() => self,
+            _ => Self::Unverified,
+        }
+    }
+}
+
+/// A mirrored path whose file has yet to show the wanted state. Verification
+/// at that state, removal of the source path, or exclusion ends the row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditorWrite {
     /// Exact collection path; its canonical path key identifies this row.
     pub path: String,
-    /// Verified file contents. Absence is distinct from an empty document.
+    /// Verified text, or None until a live read supplies admitted record text.
+    /// A verified removal ends the path row.
     pub disk: Option<String>,
     /// Ordered targets with a live mutation wait.
     pub steps: Vec<EditorTarget>,
@@ -818,6 +858,29 @@ pub enum EditorOutcome {
 }
 
 impl EditorWrite {
+    /// Only a live read can continue or reconfirm the verified file.
+    pub(crate) fn observation_base(&self, o: &Observation) -> Option<&String> {
+        self.disk.as_ref().filter(|d| {
+            !o.from_replaced_file
+                && (Some(mdbn_wire::hash::sha256(d.as_bytes())) == o.base
+                    || (o.moved_from.is_none()
+                        && matches!(&o.now,Some(Observed::Text(text)) if text == *d)))
+        })
+    }
+
+    /// An unshown source piece still has to be shown by the next live step.
+    pub(crate) fn retire(&mut self, finished: &std::collections::BTreeSet<Uuid>) {
+        let mut changed = [false; 2];
+        self.steps.retain_mut(|s| {
+            changed[0] |= s.changed[0];
+            changed[1] |= s.changed[1];
+            if finished.contains(&s.mutation) {
+                return false;
+            }
+            s.changed = std::mem::take(&mut changed);
+            true
+        });
+    }
     fn pieces<'a>(&self, text: &'a str) -> (&'a str, &'a str) {
         let body = mdbn_core::doc::Document::parse_at(&self.path, text)
             .body()
@@ -916,8 +979,8 @@ pub struct Tx {
     pub local_receipts_prune: Option<TimeMs>,
     /// Outstanding editor obligations, keyed by the canonical path.
     pub editor_writes_put: Vec<EditorWrite>,
-    /// Settled editor publications.
-    pub editor_writes_del: Vec<String>,
+    /// Settled path keys and whether the claim ends (removal or exclusion).
+    pub editor_writes_del: Vec<(String, bool)>,
     /// Mutation publication changes committed with the evidence deciding them.
     pub editor_outcomes_put: Vec<(Uuid, EditorOutcome)>,
     /// Mutation outcomes whose receipts have been pruned.
@@ -1307,7 +1370,7 @@ pub trait Store {
         self.observe(Some(&[path.to_owned()]))
     }
     /// Read the current record file (or verify absence) independently of the disk index.
-    fn editor_file_text(&self, _path: &str) -> StoreResult<Option<String>> {
+    fn editor_file_base(&self, _path: &str) -> StoreResult<FileBase> {
         Err(StoreError::Io("editor file read unavailable".into()))
     }
     /// Outstanding file-backed editor publications, in record order.
@@ -1442,6 +1505,10 @@ pub trait Store {
     /// Whether records are user-visible files that the store publishes and observes.
     fn has_files(&self) -> bool {
         false
+    }
+    /// Whether this store observes this collection path under the given inclusion settings.
+    fn mirrors_path(&self, _path: &str, _settings: &Option<FileInclusion>) -> StoreResult<bool> {
+        Ok(self.has_files())
     }
     /// Whether a file publication completes before the next client request.
     fn publishes_immediately(&self) -> bool {

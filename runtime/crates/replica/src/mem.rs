@@ -453,7 +453,7 @@ impl MemData {
             self.editor_outcomes.remove(&id);
         }
         self.editor_outcomes.extend(tx.editor_outcomes_put);
-        for id in tx.editor_writes_del {
+        for (id, _) in tx.editor_writes_del {
             self.editor_writes.remove(&id);
         }
         for row in tx.editor_writes_put {
@@ -783,6 +783,7 @@ impl AttDisk {
             (path.to_owned(), after, moved_from.map(str::to_owned)),
         );
         self.queued.push(crate::store::Observation {
+            from_replaced_file: false,
             token: crate::store::ObservationId(self.next_token),
             path: path.into(),
             base,

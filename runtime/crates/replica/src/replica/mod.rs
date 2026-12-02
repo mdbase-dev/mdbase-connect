@@ -1496,10 +1496,18 @@ impl<S: Store> Replica<S> {
         for (m, conflicts) in conflicted {
             self.prepare_conflict_holds(&m, &conflicts, &mut tx, &convert::inline_only)?;
         }
+        // Records no longer layered also changed in the local view.
+        for id in self.layer.touched_ids() {
+            if !layer.touches(&id) {
+                affected_ids.insert(convert::wuuid(&id));
+            }
+        }
+        let before =
+            self.capture_before(affected_ids.iter().copied().map(disk::DiskKey::Record))?;
         let holds_changed = !tx.holds_put.is_empty();
         if !removed.is_empty() || !tx.pending_put.is_empty() || holds_changed {
             self.stage_rebuilt_editor_writes(&mut tx, &layer)?;
-            let changes = self.editor_changes(&mut tx);
+            let changes = self.editor_changes(&mut tx)?;
             self.store.commit(tx)?;
             self.remember_editor_writes(changes);
         }
@@ -1507,16 +1515,7 @@ impl<S: Store> Replica<S> {
             self.status_dirty = true;
             self.push_holds();
         }
-        // Records no longer layered also changed in the local view.
-        for id in self.layer.touched_ids() {
-            if !layer.touches(&id) {
-                affected_ids.insert(convert::wuuid(&id));
-            }
-        }
-        // What the old local view showed, for publishing.
-        for id in &affected_ids {
-            self.capture_before(disk::DiskKey::Record(*id));
-        }
+        self.before.extend(before);
         self.layer = layer;
         self.touch = touch;
         self.pending_keys = keys_by_order;

@@ -883,17 +883,20 @@ impl<S: Store> Replica<S> {
         staged
             .meta
             .push((LAST_MANIFEST.into(), manifest.to_bytes().ok()));
-        if let Err(e) =
-            self.stage_snapshot_editor_writes(&mut staged, self.install_rows.index.record_files())
-        {
-            self.policy = policy_before;
-            return self.install_abort(
-                IncidentKind::Integrity,
-                &format!("staged editor document: {e}"),
-            );
-        }
+        let changes = self
+            .stage_snapshot_editor_writes(&mut staged, self.install_rows.index.record_files())
+            .and_then(|()| self.editor_changes(&mut staged));
+        let editor_writes = match changes {
+            Ok(changes) => changes,
+            Err(e) => {
+                self.policy = policy_before;
+                return self.install_abort(
+                    IncidentKind::Integrity,
+                    &format!("staged editor document: {e}"),
+                );
+            }
+        };
         self.install_rows.clear();
-        let editor_writes = crate::replica::editor_fence::EditorChanges::from_tx(&staged);
         if let Err(e) = self.store.commit(staged) {
             self.policy = policy_before;
             if !matches!(e, StoreError::CommitAborted(_)) {
