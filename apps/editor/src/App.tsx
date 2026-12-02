@@ -2579,7 +2579,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
               .then(() => setNotice(t`Copied the note’s text.`, "success"), () => setNotice(t`The note’s text could not be copied. Select it in the editor instead.`))}><Trans>Copy text</Trans></button>
           </section>}
           {focused && <AttachmentTransfer controller={attachments} />}
-          {focused && !isNew && draft && activeRemoteDraft && <ConflictResolver local={draft} remote={activeRemoteDraft} onUseRemote={useRemoteVersion} onKeepLocal={keepLocalVersion} />}
+          {focused && !isNew && session && draft && activeRemoteDraft && activeRemoteDocument && <ConflictResolver local={{ ...draft, frontmatter: session.snapshot.frontmatter }} remote={{ ...activeRemoteDraft, frontmatter: activeRemoteDocument.frontmatter }} onUseRemote={useRemoteVersion} onKeepLocal={keepLocalVersion} />}
           {focused && !isNew && renamePlan && renamePlan.session === noteSessions.current.active && <div className="rename-confirm" role="alert">
             <div><strong><Trans>Rename this note?</Trans></strong><span>{plural(renamePlan.affectedPaths.length, { one: "# note contains links that will change.", other: "# notes contain links that will change." })}{renamePlan.warnings.length > 0 ? plural(renamePlan.warnings.length, { one: ` # link needs attention and won’t be changed automatically.`, other: ` # links need attention and won’t be changed automatically.` }) : ""}</span></div>
             <button onClick={cancelRename}><Trans>Cancel</Trans></button>

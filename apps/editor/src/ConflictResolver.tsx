@@ -6,7 +6,11 @@ import { WarningCircleIcon as CircleAlert } from "./icons";
 import { useMemo } from "react";
 import { compareLines } from "@mdbase-dev/ui/text-diff";
 
+import { frontmatterPatch } from "./note";
+import type { JsonObject } from "./connect-types";
+
 interface ConflictVersion {
+  frontmatter: JsonObject;
   title: string;
   body: string;
 }
@@ -19,6 +23,7 @@ export function ConflictResolver({ local, remote, onUseRemote, onKeepLocal }: {
 }) {
   useLingui();
   const bodyDiff = useMemo(() => compareLines(local.body, remote.body), [local.body, remote.body, i18n.locale]);
+  const fields = Object.keys(frontmatterPatch(local.frontmatter, remote.frontmatter));
   const titleChanged = local.title !== remote.title;
   return <section className="conflict-resolver" role="alert" aria-label={t`Note changed elsewhere`}>
     <div className="conflict-summary">
@@ -37,13 +42,20 @@ export function ConflictResolver({ local, remote, onUseRemote, onKeepLocal }: {
           <p className="local"><small><Trans>Your title</Trans></small><span>{local.title || t`Untitled`}</span></p>
           <p className="remote"><small><Trans>Latest title</Trans></small><span>{remote.title || t`Untitled`}</span></p>
         </div>}
+        {fields.map(field => <div key={field} role="group" aria-label={field}>
+          <strong>{field}</strong>
+          <div className="title-diff">
+            <p className="local"><small><Trans>Your edits</Trans></small><code>{JSON.stringify(local.frontmatter[field]) ?? t`No value`}</code></p>
+            <p className="remote"><small><Trans>Latest version</Trans></small><code>{JSON.stringify(remote.frontmatter[field]) ?? t`No value`}</code></p>
+          </div>
+        </div>)}
         {bodyDiff.length ? <div className="line-diff" role="table" aria-label={t`Body differences`}>
           {bodyDiff.map((line, index) => <div className={`diff-line ${line.kind}`} role="row" key={`${line.kind}:${line.localLine ?? ""}:${line.remoteLine ?? ""}:${index}`}>
             <span className="diff-marker" aria-hidden="true">{line.kind === "local" ? "−" : line.kind === "remote" ? "+" : line.kind === "omitted" ? "···" : " "}</span>
             <span className="diff-line-number" aria-hidden="true">{line.localLine ?? line.remoteLine ?? ""}</span>
             <code role="cell">{line.text || " "}</code>
           </div>)}
-        </div> : !titleChanged && <p className="conflict-no-text-change"><Trans>The note metadata changed, but the title and body match your edits.</Trans></p>}
+        </div> : !titleChanged && !fields.length && <p className="conflict-no-text-change"><Trans>The note metadata changed, but the title and body match your edits.</Trans></p>}
       </div>
     </details>
   </section>;
