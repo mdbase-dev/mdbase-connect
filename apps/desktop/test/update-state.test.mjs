@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, readdir, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequire } from "node:module";
@@ -20,6 +20,42 @@ test("state creation is durable and installation identity is stable", async () =
   if (process.platform !== "win32") {
     assert.equal((await stat(path)).mode & 0o777, 0o600);
   }
+});
+
+test("overlapping settings updates retain both changes across a restart", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "mdbase-update-state-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, "state.json");
+  const store = new UpdateStateStore(path);
+  const initial = await store.load();
+  const preference = store.update((state) => { state.early_access = true; });
+  const checkedAt = "2026-12-02T05:00:00.000Z";
+  const check = store.update((state) => {
+    assert.equal(state.early_access, true);
+    state.last_checked_at = checkedAt;
+  });
+  const [preferred, checked, latest] = await Promise.all([preference, check, store.load()]);
+  assert.deepEqual(preferred, { ...initial, early_access: true });
+  assert.deepEqual(checked, { ...preferred, last_checked_at: checkedAt });
+  assert.deepEqual(latest, checked);
+  assert.deepEqual(await new UpdateStateStore(path).load(), checked);
+});
+
+test("a failed change leaves the previous settings available to the next update", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "mdbase-update-state-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const store = new UpdateStateStore(join(directory, "state.json"));
+  const initial = await store.load();
+  const rejected = assert.rejects(store.update((state) => {
+    state.early_access = true;
+    throw new Error("cancelled");
+  }), /cancelled/);
+  const next = store.update((state) => {
+    assert.deepEqual(state, initial);
+    state.early_access = true;
+  });
+  await rejected;
+  assert.deepEqual(await next, { ...initial, early_access: true });
 });
 
 test("an old connector-era state file keeps its identity and trust and drops the runtime handoff", async () => {
