@@ -190,7 +190,13 @@ impl<S: Store> Replica<S> {
         tx.editor_outcomes_put.retain(|(id, _)| *id != m);
         tx.editor_outcomes_put.push((m, o));
     }
-    pub(super) fn waiting_on_path(&self, path: &str) -> Vec<B16> {
+    pub(super) fn has_editor_receipt_waits(&self) -> bool {
+        self.editor_publications
+            .outcomes
+            .values()
+            .any(|o| matches!(o, EditorOutcome::Pending { .. }))
+    }
+    fn waiting_on_path(&self, path: &str) -> Vec<B16> {
         let key = path_key(path);
         self.editor_publications
             .outcomes

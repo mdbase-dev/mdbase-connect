@@ -6731,3 +6731,28 @@ fn not_open_for_an_earlier_target_requires_a_new_answer_for_the_successor() {
         .unwrap();
     assert_eq!(n.file("a.md").as_deref(), Some("C"));
 }
+
+#[test]
+fn a_read_only_volume_records_the_failure_when_it_cannot_publish_a_held_path() {
+    let svc = FakeLogService::new();
+    let mut writer = node(&svc, 1);
+    let mut reader = node(&svc, 2);
+    writer.r.planner = Box::new(crate::plan::CorePlanner);
+    create(&mut writer, 1, "a.md", "A");
+    settle(&mut [&mut writer, &mut reader]);
+    reader.disk.borrow_mut().read_only = true;
+    let mut reader = restart(&svc, 2, reader);
+    open_editor(&mut reader);
+    let m = app_document(&mut writer, "A", "B").mutation;
+    settle(&mut [&mut writer, &mut reader]);
+    assert_eq!(reader.file("a.md").as_deref(), Some("A"));
+    assert_eq!(
+        reader.r.store().editor_outcomes().unwrap(),
+        vec![(m, crate::store::EditorOutcome::NotPublished)]
+    );
+    assert!(
+        reader.r.store().editor_writes().unwrap()[0]
+            .steps
+            .is_empty()
+    );
+}

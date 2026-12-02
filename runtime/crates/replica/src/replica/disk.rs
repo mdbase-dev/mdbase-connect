@@ -19,7 +19,7 @@
 
 mod resources;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use mdbn_core::plan::{PlanOptions, Stage};
 use mdbn_core::state::{PathHolder, StateView};
@@ -132,7 +132,16 @@ impl<S: Store> Replica<S> {
             return Ok(());
         }
         if self.store.files_read_only() {
-            for key in std::mem::take(&mut self.before).into_keys() {
+            let waiting = self.has_editor_receipt_waits();
+            for (key, was) in std::mem::take(&mut self.before) {
+                if waiting {
+                    let mut paths = BTreeSet::new();
+                    paths.extend(was.map(|s| s.path));
+                    paths.extend(self.read_view_doc(&key)?.map(|(path, _)| path));
+                    for path in paths {
+                        self.finish_editor_file(&path, None, false)?;
+                    }
+                }
                 self.published_key(&key, PublishState::NotPublished);
             }
             return Ok(());
