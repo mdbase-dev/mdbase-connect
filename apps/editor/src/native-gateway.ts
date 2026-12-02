@@ -1,3 +1,4 @@
+import type { NoteLocation } from "./model";
 import { EditorGatewayError } from "./gateway";
 import { t } from "@lingui/core/macro";
 import { isAlias, isMap, isScalar, parseDocument } from "yaml";
@@ -630,7 +631,7 @@ export class NativeEditorGateway implements CollectionGateway {
     };
   }
 
-  async rename(from: string, to: string, revision: string, updateRefs = true, options: MutationOperationOptions = {}): Promise<NoteDocument> {
+  async rename(from: string | NoteLocation, to: string, revision: string, updateRefs = true, options: MutationOperationOptions = {}): Promise<NoteDocument> {
     await this.checkWritable();
     return this.records.rename(from, to, revision, updateRefs, options.signal);
   }

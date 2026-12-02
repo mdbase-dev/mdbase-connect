@@ -23,6 +23,8 @@ export type NoteDocument = RecordDocument<NoteFrontmatter> & {
   pendingSync?: true;
 };
 
+export type NoteLocation = { path: string; id: string };
+
 export type DeletedNote = NoteDocument & { recordId: string; restoreIntent: string };
 
 export interface DocumentReplacement { path: string; document: string; revision: string }
@@ -283,7 +285,7 @@ export interface CollectionGateway {
   updateDocuments(changes: DocumentReplacement[]): Promise<NoteDocument[]>;
   updateDocument(path: string, document: string, revision: string): Promise<NoteDocument>;
   preflightRename(from: string, to: string, revision: string): Promise<RenamePreflight>;
-  rename(from: string, to: string, revision: string, updateRefs?: boolean, options?: MutationOperationOptions): Promise<NoteDocument>;
+  rename(from: string | NoteLocation, to: string, revision: string, updateRefs?: boolean, options?: MutationOperationOptions): Promise<NoteDocument>;
   preflightDelete(path: string, revision: string): Promise<DeletePreflight>;
   delete(path: string, revision: string, options?: MutationOperationOptions): Promise<string>;
   validate(path: string): Promise<MdbaseDiagnostic[]>;

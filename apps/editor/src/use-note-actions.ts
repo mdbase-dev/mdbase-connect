@@ -54,14 +54,16 @@ interface Options {
 
 type BatchUndo = { kind: "delete"; document: DeletedNote } | { kind: "properties"; document: NoteDocument; revision: string };
 
+type UndoMove = { from: string; to: string; id: NoteDocument["id"] };
+
 type RecoveryAction =
   | { kind: "pin"; id: string; path: string; pinned: boolean }
   | { kind: "mention"; path: string; before: string; after: string }
   | { kind: "batch"; changes: BatchUndo[]; message: string }
   | { kind: "delete"; document: NoteDocument; pending: true }
   | { kind: "delete"; document: DeletedNote; pending?: false }
-  | { kind: "rename"; from: string; to: string }
-  | { kind: "move"; paths: Array<{ from: string; to: string }>; references: number; message?: string };
+  | ({ kind: "rename" } & UndoMove)
+  | { kind: "move"; paths: UndoMove[]; references: number; message?: string };
 
 type BatchVerb = "Updated" | "Deleted" | "Moved" | "Restored";
 function batchMessage<Value>(verb: BatchVerb, result: BatchResult<Value>): string {
@@ -231,7 +233,7 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
         : await renameClosed(note, to);
       if (!renamed) throw new Error(t`The move did not complete.`);
       references += preflight.affectedPaths.length;
-      return { from: path, to: renamed.path };
+      return { from: path, to: renamed.path, id: renamed.id };
     }, (result) => {
       const links = references ? plural(references, { one: "Also updated links in # note.", other: "Also updated links in # notes." }) : "";
       const message = [batchMessage("Moved", result), links].filter(Boolean).join(" ");
@@ -243,7 +245,7 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
 
   async function renameClosed(note: NoteDocument, to: string) {
     const token = mutationScope.current.token();
-    const renamed = await mutationScope.current.register(token, gateway.rename(note.path, to, note.revision, true));
+    const renamed = await mutationScope.current.register(token, gateway.rename(note.id ? { path: note.path, id: note.id } : note.path, to, note.revision, true));
     if (!mutationScope.current.isCurrent(token)) throw new StaleCollectionOperationError();
     updateNoteSummary(renamed, note.path);
     setRecentPaths(current => rememberRecentPath(forgetRecentPath(current, note.path), renamed.path));
@@ -346,7 +348,7 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
       setPendingRenameRecovery(undefined);
       await syncAfterWrite(session);
       session.error = undefined;
-      if (reportUndo) setRecoveryAction({ kind: "rename", from, to: renamed.path });
+      if (reportUndo) setRecoveryAction({ kind: "rename", from, to: renamed.path, id: session.snapshot.record.id });
       touchSession(session);
       return renamed;
     } catch (error) {
@@ -634,9 +636,15 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
         const moves = action.kind === "move" ? [...action.paths] : [action];
         const result = await runNoteBatch([...moves].reverse().map((move) => move.to), async (path) => {
           const move = moves.find((move) => move.to === path)!;
-          const { session, note } = await actionDocument(move.to);
+          if (!move.id) throw new Error(t`The renamed note is no longer available to restore.`);
+          const session = noteSessions.current.byId(move.id);
+          if (session?.path === move.to) await session.flush();
+          const note = session?.document ?? await gateway.read(move.to);
+          if (note.id !== move.id || note.path !== move.to)
+            throw new Error(t`The renamed note is no longer available to restore.`);
+          const target = { path: move.to, id: move.id };
           if (session) {
-            await runNoteOperation(session, "renaming", () => gateway.rename(move.to, move.from, note.revision, true));
+            await runNoteOperation(session, "renaming", () => gateway.rename(target, move.from, note.revision, true));
             await syncAfterWrite(session);
           } else await renameClosed(note, move.from);
           return move;

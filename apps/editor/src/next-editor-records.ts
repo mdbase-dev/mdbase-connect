@@ -2,7 +2,7 @@ import { EditorGatewayError } from "./gateway";
 import { t } from "@lingui/core/macro";
 import { isMdbaseError, MdbaseError, revisionOf, type MdbaseClient, type PlainValue, type RecordView, type Write, type wire } from "@mdbase-dev/sdk";
 import type { JsonObject, MdbaseRecordChange } from "./connect-types";
-import type { CreateNoteInput, DeletedNote, NoteDocument } from "./model";
+import type { CreateNoteInput, DeletedNote, NoteDocument, NoteLocation } from "./model";
 import { createdBody } from "./note";
 
 export interface NextEditorPendingMutation {
@@ -113,17 +113,7 @@ export class NextEditorRecords {
     return this.write("update", record.id, options => this.client.replaceDocument(record, document, { ...options, ifRevision: revision }), current) as Promise<NoteDocument>;
   }
 
-  async updateDocuments(changes: DocumentReplacement[], signal?: AbortSignal): Promise<NoteDocument[]> {
-    const current = this.signal(signal);
-    const ops = await Promise.all(changes.map(async change => {
-      const record = await this.base(change.path, change.revision, current);
-      return { kind: "document" as const, id: record.id, ifRevision: change.revision,
-        base: { path: record.path, doc: record.document! }, new: { path: change.path, doc: change.document } };
-    }));
-    return this.writeMany("update", ops.map(op => op.id), options => this.client.submit(ops, options), current);
-  }
-
-  async rename(path: string, to: string, revision: string, updateRefs = true, signal?: AbortSignal): Promise<NoteDocument> {
+  async rename(path: string | NoteLocation, to: string, revision: string, updateRefs = true, signal?: AbortSignal): Promise<NoteDocument> {
     const current = this.signal(signal);
     const record = await this.base(path, revision, current);
     return this.write("rename", record.id, options => this.client.rename(record, to, { ...options, updateRefs, ifRevision: revision }), current) as Promise<NoteDocument>;
@@ -162,14 +152,15 @@ export class NextEditorRecords {
 
   dispose(): void { this.lifetime.abort(); this.clearSeen(); }
 
-  private async base(path: string, revision: string, signal: AbortSignal, source: "observed" | "latest" = "observed"): Promise<RecordView> {
+  private async base(target: string | NoteLocation, revision: string, signal: AbortSignal, source: "observed" | "latest" = "observed"): Promise<RecordView> {
     this.check(signal);
+    const path = typeof target === "string" ? target : target.path;
     const key = JSON.stringify([path, revision]);
     const seen = this.seen.get(key)?.record;
     // A whole-source replacement must still match what the author checked,
     // even if another save completed since this gateway last read the record.
-    const record = seen && source === "observed" ? seen
-      : await this.client.get(seen?.id ?? { path }, { include: noteInclude, signal });
+    const record = typeof target === "string" && seen && source === "observed" ? seen
+      : await this.client.get(typeof target === "string" ? seen?.id ?? { path } : target.id, { include: noteInclude, signal });
     this.check(signal);
     if (record.path !== path || record.revision !== revision)
       throw new EditorGatewayError({ code: "conflict", reason: "revision_mismatch", recovery: "refresh", message: t`This note changed after it was opened. Reload before saving.` });

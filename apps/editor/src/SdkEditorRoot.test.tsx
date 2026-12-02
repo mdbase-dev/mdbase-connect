@@ -769,3 +769,20 @@ it("keeps the only copy of an over-budget paste when signing out", async () => {
   expect(f.calls("signOut")).toHaveLength(0);
   expect((body as HTMLTextAreaElement).value === pasted).toBe(true);
 });
+
+it("never undoes a rename on a replacement record at the destination path", async () => {
+  const { replica, id, gateway } = await opened();
+  fireEvent.click(screen.getByRole("button", { name: "one.md" }));
+  const path = await screen.findByRole("textbox", { name: "Markdown path" });
+  fireEvent.change(path, { target: { value: "two.md" } });
+  fireEvent.submit(path.closest("form")!);
+  const undo = await screen.findByRole("button", { name: "Undo" });
+  act(() => replica.renameElsewhere(id, "three.md"));
+  await screen.findByRole("button", { name: "three.md" });
+  const other = replica.seed({ path: "two.md", body: "Original", frontmatter: { topic: "Old" } });
+  await screen.findByRole("option", { name: /two/i });
+  fireEvent.click(undo);
+  await screen.findByText(/no longer available to restore/i);
+  expect((await gateway.read("three.md")).id).toBe(id);
+  expect(replica.allRecords.find(note => note.id === other.id)?.path).toBe("two.md");
+});
