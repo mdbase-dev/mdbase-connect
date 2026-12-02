@@ -46,6 +46,8 @@ export interface RoomFlight {
     mutation: Uuid;
     /** The body the checkpoint leaves when it lands. */
     body: string;
+    /** Whether the replica has taken the checkpoint: it has a receipt. */
+    readonly captured: boolean;
     /** `confirmed` when it landed, `refused` when the record had changed
      * first. Rejects when it failed for another reason. */
     outcome: Promise<"confirmed" | "refused">;
@@ -59,7 +61,8 @@ export interface RoomHandle {
     readonly saved: boolean;
     /** Resolves when the log holds everything the room's text shows. */
     flush(): Promise<void>;
-    /** Leave the room. Returns what its text showed that the log lacks. */
+    /** Leave the room, sending a last checkpoint of unsaved text when one can
+     * be made. Returns what its text showed that the log lacks. */
     close(): RoomUnsaved | null;
 }
 

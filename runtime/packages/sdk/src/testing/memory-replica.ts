@@ -151,14 +151,28 @@ const ROOM_MOST = 16;
 
 const utf8Length = (text: string): number => new TextEncoder().encode(text).length;
 
-/** A stand-in for Core's body merge: each side may have changed one span of
- * `base`, and the spans must not touch. Core merges by lines. */
+const lines = (text: string): string[] => text.match(/[^\n]*\n|[^\n]+/g) ?? [];
+
+/** The one run of `base`'s lines that `side` changed, and what it put there. */
+function changedLines(base: string[], side: string[]): { start: number; end: number; put: string[] } {
+  let start = 0;
+  while (start < base.length && start < side.length && base[start] === side[start]) start++;
+  let tail = 0;
+  while (tail < base.length - start && tail < side.length - start && base[base.length - 1 - tail] === side[side.length - 1 - tail]) tail++;
+  return { start, end: base.length - tail, put: side.slice(start, side.length - tail) };
+}
+
+/** A stand-in for Core's body merge (`merge_body`): two appends are both
+ * kept, and otherwise each side may have changed one run of lines, with a
+ * line neither changed between the two. Core merges any number of runs. */
 function mergeBody(base: string, theirs: string, mine: string): string {
   if (theirs === mine || mine === base) return theirs;
   if (theirs === base) return mine;
-  const [a] = diffEdits(base, theirs), [b] = diffEdits(base, mine);
-  if (!a || !b || !(a[1] < b[0] || b[1] < a[0])) throw mdbaseError("conflict", "both sides changed the same part of the body", "body");
-  return applyScalarEdits(base, [a, b]);
+  if (theirs.startsWith(base) && mine.startsWith(base)) return theirs + mine.slice(base.length);
+  const b = lines(base), t = changedLines(b, lines(theirs)), m = changedLines(b, lines(mine));
+  const [first, second] = t.start <= m.start ? [t, m] : [m, t];
+  if (first.end >= second.start) throw mdbaseError("conflict", "both sides changed the same part of the body", "body");
+  return [...b.slice(0, first.start), ...first.put, ...b.slice(first.end, second.start), ...second.put, ...b.slice(second.end)].join("");
 }
 
 interface MemFile {
@@ -1829,8 +1843,9 @@ export class MemoryReplica {
 
   private roomSend(c: Conn, id: w.Uuid, frame: CborValue | undefined): null {
     const room = this.rooms.get(id);
+    if (!(frame instanceof Uint8Array)) throw mdbaseError("invalid_request", "a room frame is bytes");
+    if (frame.length > ROOM_FRAME) throw mdbaseError("too_large", "a room frame is at most 12 KiB");
     if (!room?.conns.has(c)) throw mdbaseError("invalid_request", "join the record's room first");
-    if (!(frame instanceof Uint8Array) || frame.length > ROOM_FRAME) throw mdbaseError("too_large", "a room frame is at most 12 KiB");
     const from = this.roomMember(c);
     for (const other of room.conns) {
       if (other !== c) this.push(other, "room_frame", w.roomFramePush.enc({ record: id, from: from.id, writer: from.writer, frame }));
@@ -1877,7 +1892,7 @@ export class MemoryReplica {
   private roomCheckpoint(c: Conn, p: w.SubmitParams): void {
     const op = p.ops.length === 1 ? p.ops[0]! : undefined;
     if (
-      !op || op.kind !== "update" || !op.bodyEdits?.length || !op.ifRevision
+      !op || op.kind !== "update" || op.requireLive || !op.bodyEdits?.length || !op.ifRevision
       || p.allowPartial || p.source === "external" || !this.rooms.get(op.id)?.conns.has(c)
     ) {
       throw mdbaseError("invalid_request", "a room checkpoint is one update of a joined record with body_edits and if_revision", "room_checkpoint");

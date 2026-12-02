@@ -341,6 +341,21 @@ export class Room {
     return unsaved;
   }
 
+  /** Send a checkpoint of unsaved text now, if one can be made. */
+  save(): void {
+    if (this.self.writer && this.state !== "closed") this.checkpoint();
+  }
+
+  /** Ask the others for what this session missed, after messages to it may
+   * have been lost. */
+  resync(): void {
+    const docs = this.docs;
+    if (!docs || this.resyncing) return;
+    const request = nonce();
+    this.resyncing = { nonce: request, timer: setTimeout(() => (this.resyncing = null), ASK_MS) };
+    this.post({ t: "sync", nonce: request, anchor: docs.anchor, vector: Y.encodeStateVector(docs.live) });
+  }
+
   /** Leave the room. `flush` first to leave nothing unsaved. */
   close(): RoomUnsaved | null {
     if (this.state === "closed") return null;
@@ -550,14 +565,6 @@ export class Room {
   /** How many writers come before this one, by device ID. */
   private rank(except?: RoomMember): number {
     return this.writers().filter((member) => member.id !== except?.id && member.id < this.self.id).length;
-  }
-
-  private resync(): void {
-    const docs = this.docs;
-    if (!docs || this.resyncing) return;
-    const request = nonce();
-    this.resyncing = { nonce: request, timer: setTimeout(() => (this.resyncing = null), ASK_MS) };
-    this.post({ t: "sync", nonce: request, anchor: docs.anchor, vector: Y.encodeStateVector(docs.live) });
   }
 
   // ---- writing back ----

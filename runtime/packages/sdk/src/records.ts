@@ -49,7 +49,11 @@ export class RecordsApi implements Records {
     private watch: ChangesWatch | null = null;
     private offWatch: (() => void) | null = null;
     private offStatus: (() => void) | null = null;
-    constructor(private readonly client: MdbaseClient) {}
+    constructor(private readonly client: MdbaseClient) {
+        client.onSession(() => {
+            for (const slot of this.slots.values()) if (slot.leases > 0) slot.session.reconnected();
+        });
+    }
     open(
         ref: RecordRef,
         options: RecordOpenOptions = {},
@@ -142,6 +146,13 @@ export class RecordsApi implements Records {
             slot.checkpoint?.store !== options.checkpoint?.store))
             throw mdbaseError("invalid_request", "Record checkpoint scope differs from its retained lease.", "record_lease_policy");
         if (!slot) {
+            // A session kept for a draft that has since been saved holds nothing.
+            for (const [key, kept] of this.slots) {
+                if (kept.leases === 0 && !kept.session.retained) {
+                    this.bytes -= kept.bytes;
+                    this.slots.delete(key);
+                }
+            }
             if (this.slots.size >= 64)
                 throw mdbaseError(
                     "invalid_request",

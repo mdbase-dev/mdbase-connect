@@ -1,54 +1,12 @@
 // Record sessions in a live room (ADR 0015), over MemoryReplica: the real SDK
 // client, room adapter and room module, with the replica's part played by the
-// test double. The room module's own convergence is tested in room.test.ts.
-import { afterEach, describe, expect, it, vi } from "vitest";
-import type * as Y from "yjs";
+// test double. The room module's own convergence is tested in room.test.ts,
+// and record-room-runtime.test.ts runs the same path on the real runtime.
+import { describe, expect, it, vi } from "vitest";
 import { uuid } from "../src/codec.js";
-import type { MdbaseClient, RecordLease } from "../src/index.js";
-import { liveRooms, roomText } from "../src/room/index.js";
-import { MemoryReplica, type MemoryReplicaOptions } from "../src/testing/index.js";
+import { liveRooms } from "../src/room/index.js";
 import { revisionOf } from "../src/values.js";
-
-const clients: MdbaseClient[] = [];
-const leases: RecordLease[] = [];
-afterEach(() => {
-    for (const lease of leases.splice(0)) lease.release();
-    for (const client of clients.splice(0)) client.close();
-    vi.restoreAllMocks();
-});
-
-const BODY = "First line\nSecond line\n";
-
-async function fixture(options: MemoryReplicaOptions = {}) {
-    const replica = new MemoryReplica({ confirmDelayMs: 0, ...options });
-    const record = replica.seed({ path: "notes/shared.md", body: BODY, frontmatter: { title: "Shared", status: "draft" } });
-    const client = async (o: Parameters<MemoryReplica["client"]>[0] = {}): Promise<MdbaseClient> => {
-        const c = await replica.client(o);
-        clients.push(c);
-        return c;
-    };
-    /** Open the record with a room and wait until the room has its text. */
-    const open = async (c: MdbaseClient, o: Parameters<MdbaseClient["records"]["open"]>[1] = {}): Promise<RecordLease> => {
-        const lease = await c.records.open(record.id, { autosave: false, room: liveRooms, ...o });
-        leases.push(lease);
-        await live(lease);
-        return lease;
-    };
-    /** The record as the replica holds it. */
-    const stored = () => replica.allRecords.find((r) => r.id === record.id)!;
-    return { replica, record, client, open, stored };
-}
-
-const snap = (lease: RecordLease) => lease.session.getSnapshot();
-const text = (lease: RecordLease): Y.Text => {
-    const t = roomText(snap(lease));
-    if (!t) throw new Error("the session has no room text");
-    return t;
-};
-const live = (lease: RecordLease) => vi.waitFor(() => expect(snap(lease).room?.status).toBe("live"));
-const shows = (lease: RecordLease, body: string) => vi.waitFor(() => expect(text(lease).toString()).toBe(body));
-const saved = (lease: RecordLease, body: string) =>
-    vi.waitFor(() => expect(snap(lease)).toMatchObject({ state: "saved", dirty: false, body }));
+import { BODY, fixture, leases, live, saved, shows, snap, text } from "./record-room.fixture.js";
 
 describe("a record session in a live room", () => {
     it("joins the room, gives its text and refuses to write the body any other way", async () => {

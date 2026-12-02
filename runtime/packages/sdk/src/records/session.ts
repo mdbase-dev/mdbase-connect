@@ -45,7 +45,9 @@ type Captured = {
 const MAX_ROOM_BODY = 1 << 20;
 // A null key denotes the body. Each field keeps only its latest local intent,
 // even when several writes are accepted on the device before going online.
-type PendingEdits = Map<string | null, { mutation: string; value: CborValue | undefined }>;
+// `merged` marks a body the replica merged into the record: `value` is the
+// text this session wrote, which the record need not show while it is pending.
+type PendingEdits = Map<string | null, { mutation: string; value: CborValue | undefined; merged?: true }>;
 
 function matches(record: RecordView, key: string | null, value: CborValue | undefined): boolean {
     if (key === null) return value === record.body;
@@ -143,7 +145,9 @@ export class RecordSessionImpl {
         if (!this.drafted && !this.captured && !this.needsReview) return null;
         const capture = this.captured;
         const ref = capture?.recovery;
-        return { version: 1, base: this.draftBase ?? this.currentBase(), body: this.body, patch: packPatch(this.patch),
+        const base = this.draftBase ?? this.currentBase();
+        // In a room `body` follows the record: it is not this session's edit.
+        return { version: 1, base, body: this.bodyDrafted || base.body === null ? this.body : base.body, patch: packPatch(this.patch),
             capture: capture && ref ? { ref: { mutationId: ref.mutationId, recordId: ref.recordId, baseRevision: ref.baseRevision },
                 body: capture.body, patch: packPatch(capture.patch) } : null };
     }
@@ -224,7 +228,9 @@ export class RecordSessionImpl {
                     const mutation = receipt.mutation;
                     // SDK body writes may be encoded as splices. The replica
                     // already applied them; keep its projected body verbatim.
-                    if (op.body !== undefined || op.bodyEdits?.length) {
+                    if (op.body !== undefined && op.bodyBase !== undefined) {
+                        edits.set(null, { mutation, value: op.body, merged: true });
+                    } else if (op.body !== undefined || op.bodyEdits?.length) {
                         const body = op.body ?? receipt.records?.find(record => record.id === this.id)?.body ?? this.base.body!;
                         edits.set(null, { mutation, value: body });
                     }
@@ -274,7 +280,7 @@ export class RecordSessionImpl {
         return this.confirmed ? { ok: true, record: copy(record) } : { ok: true, record: copy(record), saved: "on_device" };
     }
     get retained(): boolean {
-        return this.needsReview || !!this.checkpoint?.problem || this.dirty || this.handed !== null || this.captured !== null || this.pendingEdits.size > 0 || !confirmed(this.base);
+        return this.needsReview || !!this.checkpoint?.problem || this.dirty || this.handed?.flight !== undefined || this.captured !== null || this.pendingEdits.size > 0 || !confirmed(this.base);
     }
     getSnapshot = (): RecordSessionSnapshot => this.snapshot;
     subscribe = (listener: () => void): (() => void) => {
@@ -357,6 +363,12 @@ export class RecordSessionImpl {
             );
         this.publish();
     }
+    /** The client has a new session with the replica, which may give a room
+     * the last one refused. */
+    reconnected(): void {
+        this.declined = null;
+        this.seekRoom();
+    }
     private roomChanged(): void {
         if (this.state === "saved" || this.state === "saved_on_device" || this.state === "unsaved") {
             this.state = this.dirty ? "unsaved" : this.restState;
@@ -424,6 +436,9 @@ export class RecordSessionImpl {
         await within(flight.outcome.then(() => true, () => true), signal, budget);
         signal.throwIfAborted();
         if (handed.flight !== flight) return;
+        // The replica has not answered for it: nothing says where the text
+        // stands until it does.
+        if (!flight.captured) throw mdbaseError("unavailable", "The room's last save has not reached the replica yet.", "room_checkpoint_unsettled");
         // Still pending: the log is away. The checkpoint is on this device, so
         // the text goes on top of it, and the session watches the checkpoint
         // like any write it has pending.
@@ -605,8 +620,8 @@ export class RecordSessionImpl {
             const current = await this.read(signal);
             if (this.captured) return { current, receipts };
             const count = receipts.size;
-            for (const [key, { mutation, value }] of this.pendingEdits) {
-                const present = matches(current, key, value);
+            for (const [key, { mutation, value, merged }] of this.pendingEdits) {
+                const present = merged || matches(current, key, value);
                 if (!confirmed(current) && present) continue;
                 if (!receipts.has(mutation)) {
                     const receipt = await this.client.receipt(mutation, { signal });
@@ -781,7 +796,8 @@ export class RecordSessionImpl {
         const prior = this.running;
         // A peer's validated deadline/cancellation bounds only its wait. The
         // original drive retains its original signal, MID, receipt and draft.
-        if (prior && (this.writing || !write))
+        // Unless the room has text the running drive may already have passed.
+        if (prior && (this.writing || !write) && !(write && this.room && !this.room.saved))
             return wait(prior, callerSignal).finally(limit.clear);
         const signal = AbortSignal.any([this.life.signal, callerSignal]);
         // The receipt wait ends before the flush deadline, so running out of
@@ -1051,17 +1067,24 @@ export class RecordSessionImpl {
         // ledger settles it. Not a failure, and nothing is resubmitted.
         const kept = receipt.state === "pending";
         const edits: PendingEdits = new Map(this.pendingEdits);
+        // Whether the write named the record's whole revision. One made in a
+        // room, or one that merges handed-back text, need not have.
+        const whole = original.baseRevision !== null;
         const submitted = new Map<string | null, CborValue | undefined>(captured.patch);
-        // A merged body is the replica's to compose: what it projects is what was written.
-        if (captured.merged) submitted.set(null, current.body!);
-        else if (!this.room && !this.handed && captured.body !== (this.draftBase?.body ?? this.base.body)) submitted.set(null, captured.body);
+        if (!captured.merged && whole && captured.body !== (this.draftBase?.body ?? this.base.body)) submitted.set(null, captured.body);
         for (const [key, value] of submitted) {
             if (kept) edits.set(key, { mutation: receipt.mutation, value });
             else edits.delete(key);
         }
-        // In a room the record may already hold the room's next checkpoint.
+        // A merged body is the replica's to compose, so the record is no witness of it.
+        if (captured.merged) {
+            if (kept) edits.set(null, { mutation: receipt.mutation, value: captured.body, merged: true });
+            else edits.delete(null);
+        }
+        // Without a named revision the record may hold later writes already,
+        // such as the room's next checkpoint.
         if (kept ? isProtected(current) || [...submitted].some(([key, value]) => !matches(current, key, value))
-                 : this.room ? isProtected(current) : !confirmed(current))
+                 : whole ? !confirmed(current) : isProtected(current))
             throw refusal(
                 "outcome_unknown",
                 "record readback does not qualify the native receipt",
@@ -1072,7 +1095,7 @@ export class RecordSessionImpl {
             this.publish();
             return current;
         }
-        if (this.checkpoint && (this.needsReview || (current.revision !== linkedRecord?.revision &&
+        if (this.checkpoint && (this.needsReview || (whole && current.revision !== linkedRecord?.revision &&
             (this.body !== captured.body || this.patch.size > 0)))) {
             this.needsReview = true;
             this.remote = copy(current);
@@ -1092,6 +1115,7 @@ export class RecordSessionImpl {
         const conflict =
             !kept &&
             !sameBody &&
+            whole &&
             !captured.merged &&
             !this.handed &&
             !acknowledgedOwnRevision &&

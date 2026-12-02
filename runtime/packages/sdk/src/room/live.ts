@@ -26,13 +26,23 @@ class LiveRoom implements RoomHandle {
   private at = { position: 0, revision: "" };
   private flight: RoomFlight | null = null;
   private over = false;
+  /** Settles when the replica has answered the last checkpoint submitted. */
+  private sent: Promise<void> = Promise.resolve();
+  /** Resolves when the replica no longer has this session in the room, or has
+   * been asked to drop it: the client may join the record's room again. */
+  readonly gone: Promise<void>;
+  private readonly settle: () => void;
 
   constructor(
     private readonly rooms: Rooms,
     private readonly client: MdbaseClient,
     readonly record: Uuid,
     private readonly events: RoomEvents,
-  ) {}
+  ) {
+    let settle!: () => void;
+    this.gone = new Promise((resolve) => (settle = resolve));
+    this.settle = settle;
+  }
 
   get status(): RecordRoomStatus {
     return this.room!.status as RecordRoomStatus;
@@ -52,6 +62,9 @@ class LiveRoom implements RoomHandle {
 
   close(): RoomUnsaved | null {
     if (this.over) return null;
+    // Text that goes as a checkpoint keeps its identity for the others in
+    // the room, who may hold it too. An ordinary edit of it would not.
+    this.room?.save();
     const unsaved = this.shut();
     this.leave();
     return unsaved;
@@ -63,17 +76,24 @@ class LiveRoom implements RoomHandle {
     return p;
   }
 
+  /** The replica takes a checkpoint only from a member, so the leave follows
+   * the last one sent. */
   private leave(): void {
-    void this.client.call("room_leave", this.params()).catch(() => {});
+    void this.sent.then(() => {
+      void this.client.call("room_leave", this.params()).catch(() => {});
+      this.out();
+    });
+  }
+
+  /** The replica does not have this session in the room. */
+  out(): void {
+    this.rooms.forget(this);
+    this.settle();
   }
 
   /** Join on `session` and start the room from what the replica answers. */
   async join(session: Session): Promise<void> {
     const joined = roomJoinResult.dec(await session.request("room_join", this.params()));
-    if (this.over) {
-      this.leave();
-      throw mdbaseError("cancelled", "the room was closed while it was joining");
-    }
     this.self = member({ id: joined.member, writer: joined.writer });
     this.at = { position: joined.head.seq, revision: joined.head.revision };
     this.room = new Room({
@@ -114,6 +134,8 @@ class LiveRoom implements RoomHandle {
       if (this.over) return;
     }
     room.roster(joined.members.map(member), joined.link, this.self);
+    // Frames sent while this session was away never reached it.
+    room.resync();
   }
 
   /** A push for this record. `apply` runs once the room exists. */
@@ -138,6 +160,9 @@ class LiveRoom implements RoomHandle {
     if (push.data !== undefined) entry.room = push.data;
     this.room!.entry(entry);
     this.at = { position: push.seq, revision: push.revision };
+    // A checkpoint names the revision before this entry, so the log has
+    // decided it and the room's shadow shows which way.
+    this.flight = null;
   }
 
   /** The replica's confirmed record moved without its entries. A room with
@@ -151,6 +176,9 @@ class LiveRoom implements RoomHandle {
   }
 
   roster(members: RoomMember[], link: boolean, writer: boolean): void {
+    // A session that may no longer write cannot save what it typed. Its
+    // owner keeps the text.
+    if (this.self.writer && !writer && !this.room!.saved) return this.end();
     this.self = { id: this.self.id, writer };
     this.room!.roster(members, link, this.self);
   }
@@ -161,14 +189,20 @@ class LiveRoom implements RoomHandle {
     if (this.over) return;
     const unsaved = this.shut();
     if (joined) this.leave();
+    else this.out();
     this.events.ended(unsaved);
   }
 
   private shut(): RoomUnsaved | null {
     this.over = true;
-    this.rooms.forget(this);
+    const shown = this.room?.text?.toString();
     const unsaved = this.room?.close() ?? null;
-    return unsaved && this.flight ? { ...unsaved, flight: this.flight } : unsaved;
+    const flight = this.flight;
+    if (!flight) return unsaved;
+    if (unsaved) return { ...unsaved, flight };
+    // The text is what the log holds, and the checkpoint would change that:
+    // something typed was taken back while it was on its way.
+    return shown !== undefined && shown !== flight.body ? { base: shown, body: shown, flight } : null;
   }
 
   private async checkpoint(checkpoint: RoomCheckpoint): Promise<"confirmed" | "refused"> {
@@ -180,9 +214,13 @@ class LiveRoom implements RoomHandle {
       bodyBase: revisionOf(checkpoint.base),
       ifRevision: checkpoint.ifRevision,
     };
+    let captured = false;
+    const submitted = this.client.submit([op], { mutationId: mutation, room: checkpoint.data });
+    this.sent = submitted.then(() => {}, () => {});
     const outcome = (async (): Promise<"confirmed" | "refused"> => {
       try {
-        const write = await this.client.submit([op], { mutationId: mutation, room: checkpoint.data });
+        const write = await submitted;
+        captured = true;
         await write.confirmed;
         return "confirmed";
       } catch (error) {
@@ -192,7 +230,7 @@ class LiveRoom implements RoomHandle {
       }
     })();
     outcome.catch(() => {});
-    const flight: RoomFlight = { mutation, body: checkpoint.body, outcome };
+    const flight: RoomFlight = { mutation, body: checkpoint.body, outcome, get captured() { return captured; } };
     this.flight = flight;
     try {
       return await outcome;
@@ -220,6 +258,10 @@ class Rooms {
   }
 
   async join(record: Uuid, events: RoomEvents): Promise<RoomHandle> {
+    // The replica keeps one membership per connection, so a join goes after
+    // the leave of the session that had the record before: one that closed
+    // while its own join or its last checkpoint was on its way.
+    await this.open.get(record)?.gone;
     const session = await this.client.ready();
     if (this.open.has(record)) throw mdbaseError("invalid_request", "this client is already in the record's room");
     this.wire(session);
@@ -228,7 +270,7 @@ class Rooms {
     try {
       await room.join(session);
     } catch (error) {
-      this.forget(room);
+      room.out();
       throw error;
     }
     return room;
