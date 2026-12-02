@@ -144,9 +144,10 @@ export class Room {
   private inFlight = false;
   /** A checkpoint settled against this position and its entry has not arrived. */
   private awaitingEntry = false;
-  /** A checkpoint is on its way to the log, or is there and no entry has
-   * arrived since: the log may hold text the shadow does not show yet. */
-  private landing = false;
+  /** The room data of a checkpoint that is on its way to the log, or is
+   * there and its entry has not arrived: the log may hold text the shadow
+   * does not show yet. Its entry carries the same data. */
+  private landing: Uint8Array | null = null;
   private waiters: { resolve: () => void; reject: (error: unknown) => void }[] = [];
 
   constructor(options: RoomOptions) {
@@ -196,7 +197,8 @@ export class Room {
     if (this.state === "closed") return;
     if (entry.position <= this.head.position) throw mdbaseError("invalid_request", "room entries arrive in log order");
     this.head = { position: entry.position, revision: entry.revision };
-    this.awaitingEntry = this.landing = false;
+    this.awaitingEntry = false;
+    if (this.landing && entry.room && sameBytes(entry.room, this.landing)) this.landing = null;
     const docs = this.docs;
     if (!docs) {
       if (entry.body !== undefined) this.body = entry.body;
@@ -339,7 +341,8 @@ export class Room {
     const unsaved = this.drop();
     this.head = { position: head.position, revision: head.revision };
     this.body = head.body;
-    this.awaitingEntry = this.landing = false;
+    this.awaitingEntry = false;
+    this.landing = null;
     this.settle(unsaved, "the room's document was dropped before it was saved");
     this.start();
     return unsaved;
@@ -673,30 +676,33 @@ export class Room {
     this.disarm();
     const docs = this.docs;
     // The entry that settles each of these calls `review`.
-    if (!docs || this.inFlight || this.awaitingEntry || docs.position !== this.head.position) return;
+    if (!docs || this.inFlight || this.landing || this.awaitingEntry || docs.position !== this.head.position) return;
     const base = textOf(docs.shadow).toString();
     const body = textOf(docs.live).toString();
     if (base === body) return this.review();
-    this.inFlight = this.landing = true;
+    const data = encodeData(docs.anchor, this.unsaved(docs));
+    this.inFlight = true;
+    this.landing = data;
     const at = this.head.position;
-    const settle = (after: () => void): void => {
-      this.inFlight = this.landing = false;
+    const settle = (landed: boolean, after: () => void): void => {
+      this.inFlight = false;
+      // A checkpoint the log took stays `landing` until its entry arrives.
+      if (!landed || this.docs !== docs) this.landing = null;
       if (this.docs === docs) after();
       // The room has another document since, which may be waiting to save.
       else this.review();
       this.note();
     };
-    this.port.checkpoint({ base, body, ifRevision: this.head.revision, data: encodeData(docs.anchor, this.unsaved(docs)) }).then(
+    this.port.checkpoint({ base, body, ifRevision: this.head.revision, data }).then(
       (outcome) =>
-        settle(() => {
-          // Confirmed or refused, a newer entry exists. Wait for it unless it
-          // is already here.
-          this.awaitingEntry = this.head.position === at;
-          this.landing = this.awaitingEntry && outcome === "confirmed";
+        settle(outcome === "confirmed", () => {
+          // Refused: a newer entry exists. Wait for it unless it is already
+          // here.
+          this.awaitingEntry = outcome === "refused" && this.head.position === at;
           this.review();
         }),
       (error: unknown) =>
-        settle(() => {
+        settle(false, () => {
           for (const waiter of this.waiters.splice(0)) waiter.reject(error);
           if (this.state === "moving") this.set("live");
           this.deadline ??= setTimeout(() => this.checkpoint(), MAX_MS + this.rank() * GRACE_MS);

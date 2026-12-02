@@ -3,6 +3,7 @@
 // MemoryReplica, with the fixture of record-room.test.ts.
 import "fake-indexeddb/auto";
 import { expect, it, vi } from "vitest";
+import { Float64 } from "../src/cbor.js";
 import { Write } from "../src/client.js";
 import { uuid } from "../src/codec.js";
 import { mdbaseError } from "../src/errors.js";
@@ -13,7 +14,7 @@ import { Room } from "../src/room/room.js";
 import { connect } from "../src/thin-client.js";
 import type { FramePort } from "../src/transport/port.js";
 import { revisionOf } from "../src/values.js";
-import { clientFrame, roomJoinResult } from "../src/wire.js";
+import { clientFrame, roomEntryPush, roomJoinResult } from "../src/wire.js";
 import { BODY, clients, fixture, leases, live, saved, shows, snap, text } from "./record-room.fixture.js";
 
 function gate() {
@@ -880,4 +881,159 @@ it("chooses the separator from the first terminator within a single merge input"
         body: base + "mine", bodyBase: revisionOf(base), bodyBaseText: base,
     })).confirmed;
     expect(f.stored().body).toBe(base + "\npeer\nmine");
+});
+
+it("saves a native field type changed while the previous value is being acknowledged", async () => {
+    const f = await fixture();
+    const a = await (await f.client()).records.open(f.record.id, { autosave: false });
+    leases.push(a);
+    f.replica.stallConfirmations();
+    a.session.patchFrontmatter({ rating: 1 });
+    const save = a.session.flush();
+    await vi.waitFor(() => expect(f.stored().frontmatter.get("rating")).toBe(1));
+    a.session.patchFrontmatter({ rating: new Float64(1) });
+    f.replica.stallConfirmations(false);
+    f.replica.confirmAll();
+    expect(await save).toMatchObject({ ok: true });
+    expect(f.stored().frontmatter.get("rating")).toBeInstanceOf(Float64);
+});
+
+it("retains a field edit when the other window's matching pending write is refused", async () => {
+    const f = await fixture();
+    const c = await f.client(), peer = await f.client();
+    const a = await c.records.open(f.record.id, { autosave: false });
+    leases.push(a);
+    f.replica.stallConfirmations();
+    a.session.patchFrontmatter({ title: "My title" });
+    const save = a.session.flush({ timeoutMs: 400 });
+    await vi.waitFor(() => expect(f.stored().frontmatter.get("title")).toBe("My title"));
+    a.session.patchFrontmatter({ status: "done" });
+    const other = await peer.update(f.record.id, { patch: { status: "done" } });
+    await save;
+    // A subsequent whole-record write based on the refused peer revision
+    // also fails its revision check at the log.
+    for (const write of (await c.pendingWrites()).reverse()) {
+        if (write.receipt.mutation === other.mutationId) break;
+        f.replica.reject(write.receipt.mutation);
+    }
+    f.replica.reject(other.mutationId);
+    f.replica.confirmAll();
+    f.replica.stallConfirmations(false);
+    await vi.waitFor(() => expect(["saved", "conflict"]).toContain(snap(a).state));
+    expect(snap(a).frontmatter.status).toBe("done");
+});
+
+it("keeps a handed-back undo if the editor closes before its checkpoint confirms", async () => {
+    const f = await fixture();
+    const c = await f.client();
+    const checkpoint = { scope: crypto.randomUUID() };
+    const a = await f.open(c, { checkpoint });
+    f.replica.stallConfirmations();
+    text(a).insert(0, "Temporary. ");
+    await vi.waitFor(() => expect(f.stored().body).toBe("Temporary. " + BODY), { timeout: 2000 });
+    text(a).delete(0, "Temporary. ".length);
+    a.release();
+    c.close();
+    f.replica.confirmAll();
+    f.replica.stallConfirmations(false);
+
+    const b = await (await f.client()).records.open(f.record.id, { checkpoint });
+    leases.push(b);
+    if (snap(b).checkpoint?.needsReview) await b.session.reviewDraft("mine");
+    expect(await b.session.flush()).toMatchObject({ ok: true, record: { body: BODY } });
+});
+
+it("saves the text in the editor after an undo and a peer rename", async () => {
+    const f = await fixture();
+    const a = await f.open(await f.client());
+    f.replica.stallConfirmations();
+    text(a).insert(0, "Temporary. ");
+    await vi.waitFor(() => expect(f.stored().body).toBe("Temporary. " + BODY), { timeout: 2000 });
+    text(a).delete(0, "Temporary. ".length);
+    f.replica.renameElsewhere(f.record.id, "notes/renamed.md");
+    await vi.waitFor(() => expect(snap(a).record.path).toBe("notes/renamed.md"));
+    expect(text(a).toString()).toBe(BODY);
+    const result = await a.session.flush({ timeoutMs: 300 });
+    expect(result).toMatchObject({ ok: true, record: { body: BODY } });
+});
+
+it("keeps body text typed after reopening while a room frontmatter save settles", async () => {
+    const f = await fixture();
+    const c = await f.client();
+    const a = await f.open(c);
+    f.replica.stallConfirmations();
+    a.session.patchFrontmatter({ title: "New title" });
+    const first = a.session.flush();
+    await vi.waitFor(() => expect(f.stored().frontmatter.get("title")).toBe("New title"));
+    a.release();
+    await first;
+
+    const b = await c.records.open(f.record.id, { autosave: false });
+    leases.push(b);
+    b.session.setBody("Typed after reopening");
+    f.replica.stallConfirmations(false);
+    f.replica.confirmAll();
+    expect(await b.session.flush()).toMatchObject({ ok: true, record: { body: "Typed after reopening" } });
+    expect(f.stored().body).toBe("Typed after reopening");
+});
+
+it("keeps the undo when a rename precedes confirmation and the checkpoint entry is delayed", async () => {
+    const f = await fixture();
+    const c = await f.client();
+    const s = await c.ready(), onPush = s.onPush.bind(s);
+    const held: (() => void)[] = [];
+    vi.spyOn(s, "onPush").mockImplementation((kind, cb) => onPush(kind, kind === "room_entry" ? payload => {
+        if (roomEntryPush.dec(payload).data) held.push(() => cb(payload));
+        else cb(payload);
+    } : cb));
+    const a = await f.open(c);
+    f.replica.stallConfirmations();
+    text(a).insert(0, "Temporary. ");
+    const first = a.session.flush();
+    await vi.waitFor(() => expect(f.stored().body).toBe("Temporary. " + BODY));
+    f.replica.renameElsewhere(f.record.id, "notes/moved.md");
+    f.replica.confirmAll();
+    f.replica.stallConfirmations(false);
+    await vi.waitFor(() => expect(held).toHaveLength(1));
+    text(a).delete(0, "Temporary. ".length);
+    a.release();
+    for (const deliver of held) deliver();
+    await first;
+    const b = await c.records.open(f.record.id, { autosave: false });
+    leases.push(b);
+    expect(await b.session.flush()).toMatchObject({ ok: true, record: { body: BODY } });
+});
+
+it("accepts a fresh save after the previous queued save has returned cancelled", async () => {
+    const f = await fixture();
+    const c = await f.client();
+    const w = await c.update(f.record.id, { body: "Recovered" });
+    await w.confirmed;
+    const read = c.awaitReceipt.bind(c);
+    let sampled!: () => void, resume!: () => void;
+    const received = new Promise<void>(resolve => { sampled = resolve; });
+    const hold = new Promise<void>(resolve => { resume = resolve; });
+    vi.spyOn(c, "awaitReceipt").mockImplementationOnce(async (...args) => {
+        const receipt = await read(...args);
+        sampled();
+        await hold;
+        return receipt;
+    });
+    const a = await c.records.open(f.record.id, { recovery: {
+        mutationId: w.mutationId, recordId: f.record.id, baseRevision: null,
+    } });
+    leases.push(a);
+    await received;
+    a.session.setBody("Save this");
+    const release = setTimeout(resume, 100);
+    try {
+        await a.session.flush({ timeoutMs: 10 }).catch(() => {});
+        const retry = a.session.flush();
+        resume();
+        expect(await retry).toMatchObject({ ok: true, record: { body: "Save this" } });
+        expect(f.stored().body).toBe("Save this");
+    } finally {
+        clearTimeout(release);
+        resume();
+    }
 });

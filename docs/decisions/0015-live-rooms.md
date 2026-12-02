@@ -433,8 +433,10 @@ landed by its own entry, which carries the room data it sent. When the
 replica's answer for the checkpoint was lost, the session asks for its receipt
 before it chooses, and when the replica cannot say either, the record does: it
 has the checkpoint's body or it does not. A room does not count as saved while
-a checkpoint is on its way or no entry has arrived since it was confirmed, so
-text taken back in that time is saved again. Text written on top of a body
+a checkpoint is on its way or its entry has not arrived, and sends no other
+checkpoint meanwhile, so text taken back in that time is saved again. With
+draft checkpoints on, text that differs from a checkpoint still on its way is
+stored as a draft against that checkpoint's body. Text written on top of a body
 write that is still pending also names the revision that write leaves, as an
 offline save does today: if the log refuses the pending write, a merge alone
 would remove its text from the later one, so the two are refused together and

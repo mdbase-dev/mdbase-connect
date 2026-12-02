@@ -145,13 +145,17 @@ export class RecordSessionImpl {
         return { body: this.handed?.base ?? this.base.body!, revision: this.base.revision, frontmatter: this.base.frontmatter };
     }
     private storedDraft(): StoredDraft | null {
-        if (!this.drafted && !this.captured && !this.needsReview) return null;
+        // A checkpoint still on its way may put its body in the log: text
+        // that differs from it is a draft against that body.
+        const flight = this.handed?.flight;
+        const landing = flight && flight.body !== this.body ? flight.body : undefined;
+        if (!this.drafted && !this.captured && !this.needsReview && landing === undefined) return null;
         const capture = this.captured;
         const ref = capture?.recovery;
-        const base = this.draftBase ?? this.currentBase();
+        const base = { ...(this.draftBase ?? this.currentBase()), ...(landing === undefined ? {} : { body: landing }) };
         // In a room `body` follows the record: it is not this session's edit.
         // A draft still to be reviewed is, whatever the record has become.
-        return { version: 1, base, body: this.needsReview || this.bodyDrafted || base.body === null ? this.body : base.body, patch: packPatch(this.patch),
+        return { version: 1, base, body: this.needsReview || this.bodyDrafted || landing !== undefined || base.body === null ? this.body : base.body, patch: packPatch(this.patch),
             capture: capture && ref ? { ref: { mutationId: ref.mutationId, recordId: ref.recordId, baseRevision: ref.baseRevision },
                 body: capture.body, patch: packPatch(capture.patch), ...(capture.loose ? { loose: true as const } : {}) } : null };
     }
@@ -864,8 +868,12 @@ export class RecordSessionImpl {
         this.running = run;
         this.writing = write;
         if (!prior) return run;
-        // Its own time bounds the wait behind the other drive.
-        return wait(prior.then(() => {}, () => {}), callerSignal).then(() => run, expired);
+        // Its own time bounds the wait behind the other drive. Once it has
+        // answered, a later flush is not this one: it runs after it.
+        return wait(prior.then(() => {}, () => {}), callerSignal).then(() => run, () => {
+            if (this.running === run) this.writing = false;
+            return expired();
+        });
     }
     private async drive(
         signal: AbortSignal,
@@ -1168,19 +1176,21 @@ export class RecordSessionImpl {
             const value = captured.patch.get(key), latest = this.patch.get(key);
             return value === undefined ? latest === undefined : latest !== undefined && equal(value, latest);
         };
-        /** Whether the record has the field as the draft wants it. */
-        const done = (key: string): boolean => sent(key) || matches(current, key, this.patch.get(key));
         // A field edited since was edited over what this session showed: its
-        // own write where it made one, the record otherwise.
+        // own write where it made one, the record otherwise. Unless the
+        // record reads as the draft wants it anyway. The edit stays in the
+        // draft all the same: what the record shows may be pending, and is
+        // the plain form of a value, not its type.
         const fieldChanged = [...this.patch.keys()].some((key) =>
-            !done(key) && !matches(current, key, captured.patch.has(key) ? captured.patch.get(key) : this.shown(key)));
+            !sent(key) && !matches(current, key, this.patch.get(key)) &&
+            !matches(current, key, captured.patch.has(key) ? captured.patch.get(key) : this.shown(key)));
         const conflict = bodyChanged || fieldChanged;
         this.charge(this.body, this.patch, current, conflict ? current : null, receipt, null, edits);
         this.pendingEdits = edits;
-        for (const key of [...this.patch.keys()]) if (done(key)) this.patch.delete(key);
+        for (const key of [...this.patch.keys()]) if (sent(key)) this.patch.delete(key);
         this.base = copy(current);
         // A write that carried no body says nothing of text handed back since.
-        if (whole || captured.merged ? sameBody : !this.handed) {
+        if (sameBody && (whole || captured.merged || !this.handed)) {
             this.body = current.body!;
             this.handed = null;
         } else if (captured.merged) {
