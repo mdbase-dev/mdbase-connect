@@ -688,24 +688,38 @@ impl<S: Store> Replica<S> {
         }
     }
 
-    pub(crate) fn run_query(&self, query: &Value, include: &Include) -> ApiResult<QueryResult> {
-        self.run_query_mode(query, include, true)
+    pub(super) fn query_env(
+        &self,
+        session: SessionId,
+        now: i64,
+        zone: Option<&str>,
+        catalog: &mdbn_core::types::Catalog,
+    ) -> ApiResult<QueryEnv> {
+        let session_zone = &self.session(session)?.tz;
+        QueryEnv::capture(now, zone, catalog, || {
+            session_zone
+                .clone()
+                .unwrap_or_else(|| self.host.zones.default_zone())
+        })
+        .map_err(|e| ErrorCode::InvalidRequest.err_with_reason(&e.code, e.message))
     }
 
-    /// Fresh ordinary query whose generic index attempt already declined BEFORE
-    /// hydration. Do not attempt the same selection again or count it twice.
-    pub(crate) fn run_query_per_record(
+    pub(super) fn run_query(
         &self,
+        session: SessionId,
         query: &Value,
         include: &Include,
+        now: i64,
     ) -> ApiResult<QueryResult> {
-        self.run_query_mode(query, include, false)
+        self.run_query_mode(session, query, include, now, true)
     }
 
-    fn run_query_mode(
+    pub(super) fn run_query_mode(
         &self,
+        session: SessionId,
         query: &Value,
         include: &Include,
+        now: i64,
         try_index: bool,
     ) -> ApiResult<QueryResult> {
         let cq = convert::value(query).map_err(|e| ErrorCode::InvalidRequest.err(e.to_string()))?;
@@ -718,6 +732,7 @@ impl<S: Store> Replica<S> {
             layer: &self.layer,
         };
         let catalog = lv.catalog();
+        let env = self.query_env(session, now, q.timezone.as_deref(), &catalog)?;
         let plan = mdbn_core::query::compile(&q, &catalog).map_err(|e| {
             ErrorCode::InvalidRequest.err_with_reason("invalid_query", format!("{e:?}"))
         })?;
@@ -727,16 +742,6 @@ impl<S: Store> Replica<S> {
                 "grouping and summaries require a bounded whole-query executor",
             ));
         }
-        let now = self.now();
-        let env = QueryEnv {
-            now_ms: now,
-            tz: self.host.zones.default_zone(),
-            today: self
-                .host
-                .zones
-                .local_date(now, &self.host.zones.default_zone())
-                .unwrap_or_else(|| super::utc_date(now)),
-        };
         // Link predicates need the same bounded original-state host as link
         // projections; the ordinary residual evaluator has no cross-record host.
         if !q.select.is_empty()

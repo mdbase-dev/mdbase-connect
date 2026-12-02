@@ -134,6 +134,28 @@ try {
   };
   await initializeAppCollectionConfig(local, localCollection, "Australia/Melbourne", signal);
   await assertTimezone(local);
+  const dates = await MdbaseClient.connect({
+    app: {name: "query-calendar-smoke", version: "1"}, timezone: "America/Los_Angeles",
+    connector: inProcessConnector(local, {collection: localCollection}), reconnect: false, signal,
+  });
+  const realNow = Date.now;
+  try {
+    for (const due of ["2026-12-02", "2026-12-03"]) {
+      await dates.create({path: due + ".md", frontmatter: {due}}, {signal});
+    }
+    Date.now = () => Date.parse("2026-12-02T13:36:00Z");
+    for (const [timezone, expected] of [
+      ["UTC", "2026-12-02"], ["America/Los_Angeles", "2026-12-02"],
+      ["Australia/Melbourne", "2026-12-03"], [undefined, "2026-12-03"],
+    ]) {
+      const page = await dates.query({
+        ...(timezone && {timezone}), where: "due == today()",
+        select: [{name: "day", expr: "date(now())"}],
+      }, {signal});
+      assert.deepEqual(page.records.map(record => [record.path, record.values.day]), [[expected + ".md", expected]]);
+    }
+  } finally { Date.now = realNow; dates.close(); }
+
   assert.equal(await local.close(), true);
   const reopened = await AppWasmRuntime.create(bytes, index()); reopened.openUnsyncedConsuming(unsynced("existing"));
   assert.equal(reopened.observations().status.mode, "local_only");

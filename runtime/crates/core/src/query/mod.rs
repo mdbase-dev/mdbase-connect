@@ -482,7 +482,48 @@ pub struct QueryEnv {
     pub today: String,
 }
 
+fn validate_invocation_zone(timezone: Option<&str>) -> Result<(), QueryError> {
+    if let Some(tz) = timezone
+        && !crate::types::is_plausible_iana_zone(tz)
+    {
+        return Err(QueryError {
+            code: "invalid_timezone".into(),
+            message: format!("`{tz}` is not an IANA time zone"),
+            location: Some("timezone".into()),
+        });
+    }
+    Ok(())
+}
+
 impl QueryEnv {
+    /// Capture spec 11's invocation, collection or local zone at one instant.
+    /// Calendar dates and CEL conversions use the same pinned IANA rules.
+    pub fn capture(
+        now_ms: i64,
+        timezone: Option<&str>,
+        catalog: &Catalog,
+        local_zone: impl FnOnce() -> String,
+    ) -> Result<Self, QueryError> {
+        use crate::cel::time::{NamedZone, days_date, local_days};
+        validate_invocation_zone(timezone)?;
+        let tz = timezone
+            .or(catalog.settings().timezone.as_deref())
+            .map(str::to_owned)
+            .unwrap_or_else(local_zone);
+        let rules = NamedZone::get(&tz).map_err(|e| QueryError {
+            code: "invalid_timezone".into(),
+            message: e.0,
+            location: Some("timezone".into()),
+        })?;
+        let today =
+            days_date(local_days(&rules, now_ms.div_euclid(1000))).map_err(|e| QueryError {
+                code: "invalid_query".into(),
+                message: e.0,
+                location: None,
+            })?;
+        Ok(Self { now_ms, tz, today })
+    }
+
     /// The query's captured time as an op clock (for membership).
     pub fn op_clock(&self) -> crate::intent::OpClock {
         crate::intent::OpClock {
@@ -585,15 +626,7 @@ pub fn compile(query: &Query, catalog: &Catalog) -> Result<QueryPlan, QueryError
         ))),
         None => None,
     };
-    if let Some(tz) = &query.timezone
-        && !crate::types::is_plausible_iana_zone(tz)
-    {
-        return Err(QueryError {
-            code: "invalid_timezone".into(),
-            message: format!("`{tz}` is not an IANA time zone"),
-            location: Some("timezone".into()),
-        });
-    }
+    validate_invocation_zone(query.timezone.as_deref())?;
     let types = match query.types.len() {
         0 => Candidate::All,
         1 => Candidate::HasType(query.types[0].to_lowercase()),
