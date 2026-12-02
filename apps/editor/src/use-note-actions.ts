@@ -107,6 +107,8 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
 
   async function writeBody(session: NoteSession | undefined, note: NoteDocument, body: string) {
     if (session) {
+      if (session.document.revision !== note.revision || session.document.path !== note.path || session.snapshot.body !== note.body || session.dirty)
+        throw new Error(t`This item changed elsewhere. Review the latest version before trying again.`);
       session.setBody(body);
       await session.flush();
     } else {
@@ -271,13 +273,14 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
     try {
       const from = session.document.path;
       await session.flush();
-      if (session.document.path !== from) {
+      const base = session.document;
+      if (base.path !== from) {
         throw new Error(t`This note moved before the rename check could begin.`);
       }
       const preflight = await runNoteOperation(session, "validating", () => gateway.preflightRename(
         from,
         nextPath,
-        session.document.revision
+        base.revision
       ));
       if (!mutationScope.current.isCurrent(token)) return;
       if (noteSessions.current.active !== session) {
@@ -323,12 +326,13 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
         await session.flush();
         if (session.document.path !== from) throw new Error(t`This note moved before the rename could begin.`);
       }
+      const revision = session.document.revision;
       const renamed = await runNoteOperation(session, updateRefs ? "renaming" : "moving", (token) => requestId
         ? recoveredNote(gateway, requestId)
         : gateway.rename(
         from,
         to,
-        session.document.revision,
+        revision,
         updateRefs,
         {
           signal: controller.signal,
@@ -388,9 +392,12 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
     if (!session) return;
     setPropertiesError(undefined);
     try {
-      const patch = frontmatterPatch(session.document.frontmatter, next);
+      const base = session.document;
+      const patch = frontmatterPatch(base.frontmatter, next);
       if (!Object.keys(patch).length) return;
       await runNoteOperation(session, "properties", async () => {
+        if (session.document.revision !== base.revision || session.document.path !== base.path)
+          throw new Error(t`This item changed elsewhere. Review the latest version before trying again.`);
         session.patchFrontmatter(patch);
         await session.flush();
       });
@@ -419,7 +426,8 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
     try {
       await session.flush();
       if (!mutationScope.current.isCurrent(token)) return false;
-      const currentSource = session.document.document ?? composeRecordSource(session.document.frontmatter, session.document.body ?? "");
+      const base = session.document;
+      const currentSource = base.document ?? composeRecordSource(base.frontmatter, base.body ?? "");
       if (currentSource !== previousSource) {
         const message = t`This note finished saving after Source was opened. Your source draft is preserved; close and reopen the panel to start from the latest record.`;
         if (noteSessions.current.active === session) setPropertiesError(message);
@@ -427,9 +435,9 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
         return false;
       }
       const updated = await runNoteOperation(session, "properties", () => gateway.updateDocument(
-        session.document.path,
+        base.path,
         source,
-        session.document.revision
+        base.revision
       ));
       if (!mutationScope.current.isCurrent(token)) return false;
       await session.sync();
@@ -461,13 +469,14 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
       if (!mutationScope.current.isCurrent(token)) return false;
       // Typing during the write would stay as a draft over the restored text and
       // autosave over it, so the note takes none until the restore lands.
+      const base = session.document;
       session.restoring = true;
       touchSession(session);
       try {
         await runNoteOperation(session, "saving", () => gateway.updateDocument(
-          session.document.path,
+          base.path,
           source,
-          session.document.revision
+          base.revision
         ));
         if (!mutationScope.current.isCurrent(token)) return false;
         await session.sync();
@@ -493,10 +502,11 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
     setNotice(undefined);
     try {
       await session.flush();
+      const path = session.document.path;
       const diagnostics = await runNoteOperation(
         session,
         "validating",
-        () => gateway.validate(session.document.path)
+        () => gateway.validate(path)
       );
       if (mutationScope.current.isCurrent(token) && noteSessions.current.active === session) {
         setNotice(diagnostics.length ? diagnostics.map((item) => item.message).join(" ") : t`No validation issues.`);

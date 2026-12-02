@@ -452,3 +452,31 @@ it("drains the new note's open and later typing before allowing a collection swi
   await waitFor(() => expect(allowed).toBe(true));
   expect(replica.allRecords.find(record => record.id === created.id)?.body).toBe("Second typing");
 });
+
+it("writes Source against the revision checked before another note command delayed it", async () => {
+  const f = await readyFixture({}, replica => replica.seed({ path: "one.md", body: "Base" }));
+  const gateway = new NativeEditorGateway(f.mdbase, f.connection);
+  onTestFinished(() => gateway.dispose());
+  let unblock!: () => void;
+  const gate = new Promise<void>(resolve => { unblock = resolve; });
+  const validate = vi.spyOn(gateway, "validate").mockImplementation(async () => { await gate; return []; });
+  const replace = vi.spyOn(gateway, "updateDocument");
+  const initial = await gateway.read("one.md");
+  render(<App gateway={gateway} />);
+  const body = await screen.findByDisplayValue("Base");
+  fireEvent.click(screen.getByRole("button", { name: "More note actions" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Check note" }));
+  await waitFor(() => expect(validate).toHaveBeenCalledOnce());
+  fireEvent.click(screen.getByRole("button", { name: "Note properties" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Property options" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Edit as source" }));
+  const source = await screen.findByRole("textbox", { name: "Complete record source" });
+  fireEvent.change(source, { target: { value: "Source text from earlier" } });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save source" })); });
+  fireEvent.change(body, { target: { value: "Body typed later" } });
+  await waitFor(() => expect(f.replica.allRecords[0]?.body).toBe("Body typed later"));
+  expect(replace).not.toHaveBeenCalled();
+  await act(async () => unblock());
+  await waitFor(() => expect(replace).toHaveBeenCalledWith("one.md", "Source text from earlier", initial.revision));
+  expect(f.replica.allRecords[0].body).toBe("Body typed later");
+});
