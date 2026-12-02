@@ -31,6 +31,7 @@ import type {
   ConnectionSummary,
   CreateNoteInput,
   DeletePreflight,
+  DocumentReplacement,
   EditorCollectionDescription,
   FileListRequest,
   FileReadRequest,
@@ -589,6 +590,7 @@ export class NativeEditorGateway implements CollectionGateway {
   async restore(document: DeletedNote): Promise<NoteDocument> { await this.checkWritable(); return this.records.restore(document); }
   async update(base: NoteDocument, change: MdbaseRecordChange): Promise<NoteDocument> { await this.checkWritable(); return this.records.update(base, change); }
   async updateProperties(path: string, patch: JsonObject, revision: string): Promise<NoteDocument> { await this.checkWritable(); return this.records.updateProperties(path, patch, revision); }
+  async updateDocuments(changes: DocumentReplacement[]): Promise<NoteDocument[]> { await this.checkWritable(); return this.records.updateDocuments(changes); }
   async updateDocument(path: string, document: string, revision: string): Promise<NoteDocument> { await this.checkWritable(); return this.records.updateDocument(path, document, revision); }
 
   async preflightRename(from: string, to: string, revision: string): Promise<RenamePreflight> {
@@ -622,7 +624,7 @@ export class NativeEditorGateway implements CollectionGateway {
     return this.records.pendingMutations().map((pending) => ({
       requestId: pending.mutationId,
       operation: pending.operation,
-      fingerprint: pending.recordId,
+      fingerprint: pending.recordIds.join(","),
       status: "outcome_unknown",
       createdAt: pending.createdAt
     }));
