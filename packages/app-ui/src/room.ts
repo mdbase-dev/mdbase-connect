@@ -138,7 +138,6 @@ class Binding {
   private carries(): boolean {
     if (!this.stopped && this.options.shows?.() === false) {
       this.stopped = true;
-      this.text.unobserve(this.changed);
       this.decorations = Decoration.none;
     }
     return !this.stopped;
