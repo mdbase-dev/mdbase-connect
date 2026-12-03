@@ -79,6 +79,104 @@ fn plugin_fixture() -> Fixture {
 }
 
 #[test]
+fn setup_restores_a_deleted_task_type_only_while_its_contract_is_missing() {
+    let mut f = Fixture::new();
+    let setup = declaration(CURRENT);
+    install(&mut f, setup.clone());
+    let original = f.state.resource(TASK).unwrap();
+    f.state
+        .apply_effect(&Effect::RemoveResource { path: TASK.into() });
+
+    let pack = &setup.type_packs[0];
+    let standalone =
+        mdbn_core::packs::assess_type_pack(&f.state, &pack.pack, &pack.options).unwrap();
+    assert_eq!(
+        standalone
+            .resources
+            .iter()
+            .find(|row| row.target == TASK)
+            .unwrap()
+            .action,
+        mdbn_core::packs::Action::Preserve
+    );
+
+    let mut omitted = setup.clone();
+    omitted.type_packs[0]
+        .options
+        .preserve_seed_targets
+        .insert(TASK.into());
+    let omission = assess_collection_setup(&f, &omitted, &clock()).unwrap();
+    assert_eq!(
+        omission.type_packs[0]
+            .resources
+            .iter()
+            .find(|row| row.target == TASK)
+            .unwrap()
+            .action,
+        mdbn_core::packs::Action::Preserve
+    );
+
+    let review = assess_collection_setup(&f, &setup, &clock()).unwrap();
+    let apply_review = |f: &Fixture| {
+        apply_collection_setup(
+            f,
+            &setup,
+            &clock(),
+            review.collection_revision,
+            review.assessment_digest,
+        )
+    };
+    let (_, ops) = apply_review(&f).unwrap();
+    let restores_type = |op: &Op| {
+        matches!(op, Op::ResourcePut(r)
+        if r.path == TASK && r.must_not_exist && r.base_revision.is_none() && r.doc == original.as_ref())
+    };
+    assert!(ops.iter().any(restores_type));
+    // The hosted SDK plans over the resource inventory, sharing the same installer.
+    use mdbn_core::setup::envelope::{apply_collection_resources, assess_collection_resources};
+    let resource_review =
+        assess_collection_resources(&f.state, &setup, &Default::default()).unwrap();
+    let (_, resource_ops) = apply_collection_resources(
+        &f.state,
+        &setup,
+        resource_review.assessment_digest,
+        &Default::default(),
+    )
+    .unwrap();
+    assert!(resource_ops.iter().any(restores_type));
+    assert!(f.state.resource(TASK).is_none());
+
+    // A person can restore their own copy between review and apply.
+    f.state.insert_resource(TASK, &original);
+    assert!(apply_review(&f).is_err());
+    f.state
+        .apply_effect(&Effect::RemoveResource { path: TASK.into() });
+
+    // A different type now supplies the same contract. The pending restore is stale.
+    f.state.insert_resource(
+        "_types/work-item.md",
+        &original.replace("name: task\n", "name: work-item\n"),
+    );
+    assert!(apply_review(&f).is_err());
+    assert!(
+        !assess_collection_setup(&f, &setup, &clock())
+            .unwrap()
+            .has_changes()
+    );
+
+    f.state.apply_effect(&Effect::RemoveResource {
+        path: "_types/work-item.md".into(),
+    });
+    apply_ops(&mut f, ops, &clock());
+    assert_eq!(f.state.resource(TASK).as_deref(), Some(original.as_ref()));
+    assert!(
+        !assess_collection_setup(&f, &setup, &clock())
+            .unwrap()
+            .has_changes()
+    );
+}
+
+#[test]
 fn stock_install_upgrades_both_schemas_and_type() {
     let mut f = Fixture::new();
     install(&mut f, declaration(OLD));

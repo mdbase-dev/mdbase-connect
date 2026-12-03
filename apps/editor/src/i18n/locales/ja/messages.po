@@ -4097,10 +4097,6 @@ msgctxt "property type"
 msgid "Object"
 msgstr "オブジェクト"
 
-#: src/CollectionRail.tsx
-msgid "Offline"
-msgstr "オフライン"
-
 #: src/collection-browser.ts
 msgid "Older"
 msgstr "古い順"
@@ -4692,10 +4688,6 @@ msgstr "最近使ったコレクション"
 msgid "Reconnect"
 msgstr "再接続"
 
-#: src/CollectionRail.tsx
-msgid "Reconnecting"
-msgstr "再接続中"
-
 #: src/native-note-observation.ts
 msgid "Reconnecting to the collection…"
 msgstr "コレクションに再接続中…"
@@ -5165,11 +5157,6 @@ msgstr "保存済み"
 msgctxt "settings view"
 msgid "Saved access"
 msgstr "保存済みのアクセス"
-
-#: src/CollectionRail.tsx
-#: src/WorkspaceChrome.tsx
-msgid "Saved on this device · syncs automatically when online"
-msgstr "このデバイスに保存済み · オンライン時に自動同期"
 
 #. placeholder {0}: saved.name
 #: src/use-type-definition-lifecycle.ts
@@ -5933,7 +5920,6 @@ msgstr "ネイティブの書き込みで変更操作の識別子が変わりま
 msgid "The new type definition hasn’t been saved."
 msgstr "新しい型定義はまだ保存されていません。"
 
-#: src/CollectionRail.tsx
 #: src/next-editor-records.ts
 msgid "The note change was rejected."
 msgstr "ノートの変更は拒否されました。"

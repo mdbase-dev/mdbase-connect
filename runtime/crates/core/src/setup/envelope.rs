@@ -616,8 +616,8 @@ fn stage_resource_provisions<'a>(
                     })
                     .map(|(target, digest)| (target.clone(), *digest)),
             );
-            let mut a =
-                packs::assess_type_pack(&overlay, &pack.pack, &options).map_err(Box::new)?;
+            let (mut a, ops) =
+                packs::plan_setup_pack(&overlay, &pack.pack, &options).map_err(Box::new)?;
             if replace_files {
                 predecessors::stage_schema_files(
                     &mut overlay,
@@ -632,9 +632,6 @@ fn stage_resource_provisions<'a>(
                 type_packs.push(a);
                 continue;
             }
-            let (_, ops) =
-                packs::apply_type_pack(&overlay, &pack.pack, &options, &a.assessment_digest)
-                    .map_err(Box::new)?;
             operations.extend(stage_resources(&mut overlay, ops, replace_files)?);
             type_packs.push(a);
         }

@@ -272,8 +272,12 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   const [connectionIssue, setConnectionIssue] = useState<string>();
   const subscribeSyncState = useCallback((listener: () => void) => gateway.onSyncState?.(listener) ?? noop, [gateway]);
   const syncState = useSyncExternalStore(subscribeSyncState, () => gateway.syncState?.() ?? "synced");
-  // The link can be up while the SDK can't sync: never say Connected then.
-  const shownConnection: ShownConnectionState = connectionState === "connected" && syncState !== "synced" ? syncState : connectionState;
+  // Keep a write problem visible while a broken watch offers a retry.
+  const writeNeedsAttention = syncState === "sync_delayed" || syncState === "outcome_unknown" || syncState === "attention";
+  const shownConnection: ShownConnectionState = syncState !== "synced" && (connectionState === "connected" || writeNeedsAttention)
+    ? syncState : connectionState;
+  const retryConnection = connectionState !== "connected" || syncState === "reconnecting"
+    ? () => void refreshAfterConnectionGap() : undefined;
   const [directAccessBusy, setDirectAccessBusy] = useState(false);
   const [selection, setSelection] = useState<NoteSelection>();
   // Touch selection mode, started from a held note's Select action.
@@ -2572,7 +2576,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
             {!mobileLayout && (focused ? noteSaveIndicator : session && <SaveIndicator identity={session.editorSessionKey} state={session.activity === "saving" ? "saving" : session.saveState}
               savedOnDevice={session.document.pendingSync === true} activity={session.activity} detail={session.activityDetail} />)}
             {mobileLayout && shownConnection !== "connected" && <div className="mobile-connection">
-              <ConnectionStatus state={shownConnection} issue={connectionIssue} onReconnect={() => void refreshAfterConnectionGap()} />
+              <ConnectionStatus state={shownConnection} issue={connectionIssue} onReconnect={retryConnection} />
             </div>}
             {!isNew && <button className={`icon-button${focused && inspector === "properties" ? " active" : ""}`} aria-label={t`Note properties`} aria-keyshortcuts="Enter Space" aria-pressed={focused && inspector === "properties"} onClick={() => showInspector("properties", true)}><Info aria-hidden="true" /></button>}
             {!mobileLayout && !isNew && noteComments.available && <button className={`icon-button comments-toggle${focused && inspector === "comments" ? " active" : ""}`} aria-label={t`Comments`} aria-keyshortcuts="Enter Space" aria-pressed={focused && inspector === "comments"} onClick={() => showInspector("comments", true)}><ChatText aria-hidden="true" />{focused && noteComments.openCount > 0 && <span className="comments-toggle-count">{noteComments.openCount}</span>}</button>}
@@ -2735,7 +2739,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
       directAccess={connectionSummary?.directAccess}
       directAccessBusy={directAccessBusy}
       onRequestDirectAccess={() => void requestDirectAccess()}
-      onReconnect={() => void refreshAfterConnectionGap()}
+      onReconnect={retryConnection}
       switcher={collectionSwitcher?.(beforeCollectionLeave)}
       onCollapse={() => setLayout((current) => ({ ...current, collectionCollapsed: true }))}
     />}

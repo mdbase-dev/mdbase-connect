@@ -39,6 +39,15 @@ describe("note editing", () => {
     expect(persistedBody("Changed", editable.body, editable.source)).toBe("# Changed\n\nFirst paragraph.\n");
   });
 
+  it("keeps the paragraph under an empty first heading when the note is retitled", () => {
+    for (const body of ["# \n\nKeep this paragraph.\n\nTail", "#\t \r\n\r\nKeep this paragraph.\r\n\r\nTail"]) {
+      const editable = editableNote({ ...document({}, body), path: "notes/plain.md" });
+      expect(editable).toEqual({ title: "plain", body, source: { kind: "path", title: "plain" } });
+      expect(persistedBody("Renamed", editable.body, editable.source)).toContain("Keep this paragraph.");
+      expect(noteTitle({ ...document({}, body), path: "notes/plain.md" })).toBe("plain");
+    }
+  });
+
   it("shows the filename for a heading-less record without writing it unless retitled", () => {
     const editable = editableNote({ ...document({ title: "Owned by another app" }, ""), path: "tasks/20261012150909.md" });
     expect(editable.title).toBe("20261012150909");

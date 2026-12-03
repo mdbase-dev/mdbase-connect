@@ -74,7 +74,7 @@ const LABELS: Record<MdbaseErrorAction, string | null> = {
 export const PROBLEM_CODES = [
   // Collection availability.
   "device_offline", "device_not_serving", "desktop_update_required", "old_connector_running", "sync_required", "no_device_registered",
-  "access_removed", "read_only", "capability_missing", "collection_deleted", "collection_unavailable", "moved_to_next_runtime", "device_approval_required",
+  "access_removed", "read_only", "edit_access_required", "capability_missing", "collection_deleted", "collection_unavailable", "moved_to_next_runtime", "device_approval_required",
   // Server outcomes.
   "collection_migrating", "collection_not_yet_migrated", "account_suspended", "update_required", "account_collection_quota_exceeded",
   // MdbaseError codes (the 15).
@@ -194,6 +194,7 @@ const COPY = {
   incompatible: ["This collection isn't compatible", "This collection uses a format this version of the app doesn't support. Update the app.", "update_app", "error"],
   approval_required: APPROVE,
   capability_missing: APPROVE,
+  edit_access_required: ["Edit access needed", "This app needs edit access. You have the Viewer role. Ask the collection's owner for the Editor role, or choose another collection.", "choose_collection", "warning", false, "Choose another collection"],
   contract_mismatch: ["Your collection's format differs", "This collection's record types don't match what this app expects. Set it up again or update the app.", "set_up", "warning"],
   contract_missing: ["Set up this collection", "This collection is missing record types this app needs. Set it up to continue.", "set_up", "info"],
   implementation_missing: ["Set up this collection", "A record type in this collection doesn't provide the fields this app needs. Set it up to continue.", "set_up", "info"],

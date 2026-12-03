@@ -854,3 +854,31 @@ fn reload_then_write_rebuilds_epoch_one_without_replaying_content() {
     assert_eq!(a.doc(11).as_deref(), Some("restored session"));
     assert_eq!(data.borrow().keyring_writes, 0);
 }
+
+/// A device whose enrolment and grant come after the newest snapshot, joining
+/// behind retention: it installs the snapshot and applies the tail without
+/// voiding its own enrolment.
+#[test]
+fn a_snapshot_install_applies_the_devices_own_later_enrolment() {
+    let (svc, mut cp, mut a) = world(CState::E2e);
+    for i in 2..12u8 {
+        a.create(i, &format!("note-{i}.md"), "before the snapshot");
+    }
+    settle(&mut [&mut a]);
+    a.r.build_snapshot_now().unwrap();
+    settle(&mut [&mut a]);
+    a.create(12, "tail.md", "after the snapshot");
+    settle(&mut [&mut a]);
+    let snapshot = a.r.head().seq - 1;
+    enrol_b(&svc, &mut cp);
+    member_grant(&mut a, B, B_KEYS.1);
+    svc.compact(&COL, snapshot);
+    let mut b = open(&svc, 2, B_KEYS);
+    settle(&mut [&mut b]);
+    probe(&mut b);
+    assert_eq!(b.r.stats.snapshots_installed, 1);
+    assert_eq!(b.r.head(), a.r.head());
+    assert_eq!(b.doc(12).as_deref(), Some("after the snapshot"));
+    assert_eq!(b.r.stats.voided, 0);
+    assert_eq!(b.r.sync_status().incidents, vec![]);
+}

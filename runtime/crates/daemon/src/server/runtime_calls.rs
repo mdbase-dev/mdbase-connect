@@ -152,7 +152,7 @@ impl HostSession {
             params: HelloParams {
                 versions: vec![Version { major: 1, minor: 0 }],
                 client_name: "mdbase-daemon".into(),
-                client_version: env!("CARGO_PKG_VERSION").into(),
+                client_version: crate::BINARY_VERSION.into(),
                 features: None,
                 timezone: None,
             }

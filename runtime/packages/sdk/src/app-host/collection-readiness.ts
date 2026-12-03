@@ -37,6 +37,7 @@ export interface AppCollectionReadinessBinding {
   isCurrent(): boolean;
 }
 export type AppCollectionReadinessReason =
+  | "edit_access_required"
   | "capability_missing"
   | "contract_missing"
   | "contract_mismatch"
@@ -653,17 +654,19 @@ export class AppCollectionReadiness {
       paths: [],
       unavailable: [],
     };
-    if (
-      this.declared.requiredNativeCapabilities.some(
-        (cap) => !session.hello.grant.capabilities.includes(cap),
-      )
-    )
+    const grant = session.hello.grant;
+    const missing = this.declared.requiredNativeCapabilities.filter(cap => !grant.capabilities.includes(cap));
+    if (missing.length) {
+      // The native session limits a Viewer to collection and history reads.
+      const viewerNeedsEdit = session.hello.version.minor >= 3 && grant.role === "viewer" &&
+        missing.some(cap => cap !== "collection.read" && cap !== "history.read");
       return {
         status: "incompatible",
-        reason: "capability_missing",
+        reason: viewerNeedsEdit ? "edit_access_required" : "capability_missing",
         paths: [],
         unavailable: [],
       };
+    }
     const paths = new Set<string>(),
       contracts = new Set<string>(),
       types = new Set<string>();

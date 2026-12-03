@@ -684,6 +684,10 @@ msgstr "폴더를 만들 위치"
 msgid "Current time zone is {0}."
 msgstr "현재 시간대는 {0}입니다."
 
+#: src/renderer/main.tsx
+msgid "Daemon version"
+msgstr "데몬 버전"
+
 #: src/renderer/approval-prompt.tsx
 msgid "Decline"
 msgstr "거절"
@@ -1714,6 +1718,11 @@ msgstr "동기화를 켤 수 없습니다. 다시 시도하세요. {unchanged}"
 msgid "Sync needs attention."
 msgstr "동기화 상태를 확인해 주세요."
 
+#. placeholder {0}: cloud.syncVersions.minimum
+#: src/renderer/main.tsx
+msgid "Sync requires version {0} or later."
+msgstr "동기화하려면 버전 {0} 이상이 필요합니다."
+
 #: src/renderer/view-model.ts
 msgid "Sync setup stopped, and the collection is paused. Close this window, then choose Resume before trying again. {unchanged}"
 msgstr "동기화 설정이 중단되어 컬렉션이 일시 중지되었습니다. 이 창을 닫고 재개를 선택한 후 다시 시도하세요. {unchanged}"
@@ -2025,6 +2034,10 @@ msgstr "이름 없음"
 msgctxt "Local connection status"
 msgid "Up to date"
 msgstr "최신 상태"
+
+#: src/renderer/daemon-view.mts
+msgid "Update mdbase to resume sync."
+msgstr "동기화를 다시 시작하려면 mdbase를 업데이트하세요."
 
 #: src/renderer/main.tsx
 msgctxt "Connect interface"

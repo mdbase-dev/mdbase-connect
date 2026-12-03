@@ -63,6 +63,22 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
     expect(await f.gateway.checkDirectAccess()).toBeNull();
   });
 
+  it("reads delivery and connection notices from the open collection's SDK snapshot", async () => {
+    const { mdbase, connection } = await readyFixture();
+    const ready = mdbase.getSnapshot();
+    if (ready.phase.kind !== "ready" || !ready.sync) throw new Error("Expected an open collection");
+    const offline = { ...ready.sync, connection: "offline", state: "saved_on_device", pending: 1 } as const;
+    let snapshot = { ...ready, sync: offline } as typeof ready;
+    const gateway = new NativeEditorGateway({ ...mdbase, getSnapshot: () => snapshot }, connection);
+    gateways.push(gateway);
+
+    expect(gateway.syncState()).toBe("offline");
+    snapshot = { ...ready, sync: { ...offline, pendingFor: "long" } };
+    expect(gateway.syncState()).toBe("sync_delayed");
+    snapshot = ready;
+    expect(gateway.syncState()).toBe("synced");
+  });
+
   it("opens a Private note without a plaintext draft checkpoint", async () => {
     const f = await fixture({}, seedNotes);
     const before = f.gateway.sessionSnapshot();
@@ -322,6 +338,32 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
     const [mutation] = f.gateway.pendingNoteMutations();
     expect(mutation).toBeDefined();
     expect(pendingNoteRequestId(error)).toBe(mutation!.requestId);
+  });
+
+  it("refreshes the exact deferred note after its receipt settles without a fresh watch batch", async () => {
+    const f = await fixture({ confirmDelayMs: null }, seedNotes);
+    const watch = f.client.watchChanges.bind(f.client);
+    vi.spyOn(f.client, "watchChanges").mockImplementation((_callback, options) => watch(() => {}, options));
+    const observation = f.gateway.observe();
+    try {
+      await observation.ready;
+      const changed = vi.fn();
+      observation.subscribeChanges(changed);
+      const plan = await f.gateway.read("notes/plan.md");
+      f.replica.setOnline(false);
+      const local = await f.gateway.update(plan, { body: "Offline edit" });
+      expect(local.pendingSync).toBe(true);
+      f.replica.setOnline(true);
+      await vi.waitFor(() => expect(f.client.ledger.getSnapshot().saveState).toBe("saving"));
+      expect(changed).not.toHaveBeenCalled();
+      f.replica.confirmAll();
+      await vi.waitFor(() => expect(changed).toHaveBeenCalledWith(expect.objectContaining({
+        kind: "record.updated", path: plan.path
+      })));
+      const confirmed = await f.gateway.read(plan.path);
+      expect(confirmed.pendingSync).toBeUndefined();
+      expect(confirmed.body).toBe("Offline edit");
+    } finally { observation.close(); }
   });
 
   it("indexes complete native pages and reports exact record changes from the SDK watch", async () => {

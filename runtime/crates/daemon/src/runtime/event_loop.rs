@@ -193,7 +193,7 @@ pub(super) fn run(
                         mdbn_wire::client::HelloParams {
                             versions: vec![mdbn_wire::common::Version { major: 1, minor: 0 }],
                             client_name: "mdbase".into(),
-                            client_version: env!("CARGO_PKG_VERSION").into(),
+                            client_version: crate::BINARY_VERSION.into(),
                             features: None,
                             timezone: None,
                         },

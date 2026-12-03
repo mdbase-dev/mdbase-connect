@@ -20,6 +20,7 @@
 //
 // The control plane never approves, never grants and never holds a collection key. It
 // enrols with its policy key and mints log credentials, nothing more.
+import { requireDesktopSyncVersion } from "./desktop-sync-minimum.js";
 import { advertiseModeCapability, modeCapabilitySchema, requireModeMintCapability } from "./collection-mode-capability.js";
 import type { FastifyInstance } from "fastify";
 import type { DatabaseConnection, DatabasePool } from "../../database-types.js";
@@ -166,6 +167,7 @@ export function registerPrivateCollectionRoutes(app: FastifyInstance, options: {
       device = await inTransaction(options.db, async (client) => {
         await lock(client, collection);
         const owner = await authenticate(client, body, connector, digest);
+        requireDesktopSyncVersion(owner.kind, request.headers["user-agent"]);
         await currentIdentity(client, connector, body.device_id, owner);
         if (!(await existing(client, collection, connector.user_id))) {
           await registerNextCollection(client, {
@@ -268,6 +270,7 @@ export function registerPrivateCollectionRoutes(app: FastifyInstance, options: {
       device = await inTransaction(options.db, async (client) => {
         await lock(client, collection);
         const enrolling = await authenticate(client, body, connector, digest);
+        requireDesktopSyncVersion(enrolling.kind, request.headers["user-agent"]);
         await checks(client, enrolling);
         const prior = (await client.query(ENROLMENT, [collection, enrolmentKey(body.device_id)])).rows[0];
         if (prior) {

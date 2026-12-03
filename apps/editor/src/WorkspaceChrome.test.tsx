@@ -80,7 +80,7 @@ describe("quiet save status", () => {
 
   it("says when saved changes are kept on this device and will sync automatically", () => {
     render(<SaveIndicator state="saved" savedOnDevice />);
-    const notice = screen.getByText("Saved on this device · syncs automatically when online");
+    const notice = screen.getByText("Saved on this device");
     expect(notice).toBeInTheDocument();
     expect(notice.closest(".save-indicator")).toHaveAttribute(
       "title",
@@ -89,15 +89,23 @@ describe("quiet save status", () => {
   });
 
   it("explains automatic sync on connection status when changes are saved on this device", () => {
-    render(<ConnectionStatus state="saved_on_device" onReconnect={() => {}} />);
+    render(<ConnectionStatus state="saved_on_device" />);
     const status = screen.getByRole("status", {
       name: "Collection changes are saved on this device and will sync automatically when the connection returns"
     });
-    expect(status).toHaveTextContent("Saved on this device · syncs automatically when online");
+    expect(status).toHaveTextContent("Saved on this device");
     expect(status).toHaveAttribute(
       "title",
       "Changes are saved on this device and will sync automatically when the connection returns."
     );
+  });
+
+  it("keeps an unconfirmed write visible alongside the watch retry", () => {
+    const retry = vi.fn();
+    render(<ConnectionStatus state="outcome_unknown" onReconnect={retry} />);
+    expect(screen.getByRole("status")).toHaveTextContent("Can't confirm this change was saved yet. Keep your copy.");
+    fireEvent.click(screen.getByRole("button", { name: "Retry connection" }));
+    expect(retry).toHaveBeenCalledOnce();
   });
 
   it.each(["saving", "properties"] as const)("delays %s feedback and resets it on navigation", (activity) => {

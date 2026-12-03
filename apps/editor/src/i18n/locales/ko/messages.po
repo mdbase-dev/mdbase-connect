@@ -4097,10 +4097,6 @@ msgctxt "property type"
 msgid "Object"
 msgstr "객체"
 
-#: src/CollectionRail.tsx
-msgid "Offline"
-msgstr "오프라인"
-
 #: src/collection-browser.ts
 msgid "Older"
 msgstr "이전"
@@ -4692,10 +4688,6 @@ msgstr "최근 컬렉션"
 msgid "Reconnect"
 msgstr "다시 연결"
 
-#: src/CollectionRail.tsx
-msgid "Reconnecting"
-msgstr "다시 연결 중"
-
 #: src/native-note-observation.ts
 msgid "Reconnecting to the collection…"
 msgstr "컬렉션에 다시 연결 중…"
@@ -5165,11 +5157,6 @@ msgstr "저장됨"
 msgctxt "settings view"
 msgid "Saved access"
 msgstr "접근 권한 저장됨"
-
-#: src/CollectionRail.tsx
-#: src/WorkspaceChrome.tsx
-msgid "Saved on this device · syncs automatically when online"
-msgstr "이 기기에 저장됨 · 온라인 시 자동 동기화"
 
 #. placeholder {0}: saved.name
 #: src/use-type-definition-lifecycle.ts
@@ -5933,7 +5920,6 @@ msgstr "네이티브 쓰기의 변경 ID가 달라졌습니다."
 msgid "The new type definition hasn’t been saved."
 msgstr "새 유형 정의가 저장되지 않았습니다."
 
-#: src/CollectionRail.tsx
 #: src/next-editor-records.ts
 msgid "The note change was rejected."
 msgstr "노트 변경이 거부되었습니다."

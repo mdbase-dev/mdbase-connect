@@ -564,7 +564,7 @@ msgctxt "Connect interface"
 msgid "Add collection"
 msgstr "컬렉션 추가"
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgctxt "Application access approval"
 msgid "Add new files"
 msgstr "새 파일 추가"
@@ -589,7 +589,7 @@ msgstr "첫 컬렉션 추가"
 msgid "Additional collection access"
 msgstr "추가 컬렉션 액세스"
 
-#. placeholder {0}: entry.approved_optional_file_actions.join(", ")
+#. placeholder {0}: actions.map(fileActionLabel).join(", ")
 #: src/ApplicationAccess.tsx
 msgid "Additional file actions approved: {0}"
 msgstr "승인된 추가 파일 작업: {0}"
@@ -1423,7 +1423,7 @@ msgctxt "Application access approval"
 msgid "delete files"
 msgstr "파일 삭제"
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgctxt "Application access approval"
 msgid "Delete files"
 msgstr "파일 삭제"
@@ -1562,6 +1562,7 @@ msgctxt "Application access approval"
 msgid "Edit records and files"
 msgstr "레코드 및 파일 편집"
 
+#: src/authority-workflows.tsx
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Editor"
@@ -1976,7 +1977,7 @@ msgstr "밝게"
 msgid "Link your account to an editable record in this collection. Collection access is approved separately."
 msgstr "이 컬렉션에서 내 계정을 편집 가능한 레코드에 연결합니다. 컬렉션 액세스는 별도로 승인됩니다."
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgid "List file names and metadata"
 msgstr "파일 이름 및 메타데이터 목록 보기"
 
@@ -2121,7 +2122,7 @@ msgstr "mdbase의 다른 앱"
 msgid "More regular updates about new features and improvements."
 msgstr "새 기능과 개선 사항에 관한 정기 소식을 더 자주 받습니다."
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgctxt "Application access approval"
 msgid "Move and rename files"
 msgstr "파일 이동 및 이름 변경"
@@ -2629,7 +2630,7 @@ msgstr "제품 소식"
 msgid "Public account creation is temporarily unavailable."
 msgstr "공개 계정 생성을 일시적으로 사용할 수 없습니다."
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgctxt "Application access approval"
 msgid "Read file contents"
 msgstr "파일 내용 읽기"
@@ -2761,7 +2762,7 @@ msgstr "{0}의 이름을 {1}(으)로 변경했습니다"
 msgid "Renews {renewal}"
 msgstr "{renewal}에 갱신"
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgctxt "Application access approval"
 msgid "Replace existing files"
 msgstr "기존 파일 교체"
@@ -2807,6 +2808,7 @@ msgstr "이 컬렉션이 저장된 컴퓨터의 데스크톱 앱에서 변경 �
 msgid "Restored {0}."
 msgstr "{0}을(를) 복원했습니다."
 
+#: src/authorization-view.tsx
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Retry creation"
@@ -3789,6 +3791,7 @@ msgstr "Google로 확인"
 msgid "version {0} or later"
 msgstr "버전 {0} 이상"
 
+#: src/authority-workflows.tsx
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Viewer"
@@ -3900,6 +3903,7 @@ msgstr "변경 사항이 저장되었지만 계정 세부 정보를 새로고침
 msgid "Your choices are being checked with the collection’s main copy. The app does not have access yet."
 msgstr "선택한 설정을 컬렉션의 기본 사본에서 확인하고 있습니다. 애플리케이션에는 아직 액세스 권한이 없습니다."
 
+#: src/authorization-view.tsx
 #: src/ConnectApp.tsx
 msgid "Your collection may already exist. Retry to finish setting up the same collection."
 msgstr "컬렉션이 이미 생성되었을 수 있습니다. 다시 시도하여 같은 컬렉션의 설정을 마치세요."

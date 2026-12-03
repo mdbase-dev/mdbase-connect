@@ -103,7 +103,7 @@ interface CodeEditorProps {
   onOpenFileLink?: (file: CollectionFile) => void;
   onVisibleFileEmbeds?: (keys: string[]) => void;
   onVisibleNoteEmbeds?: (keys: string[]) => void;
-  insertion?: { id: number; text: string; block?: boolean };
+  insertion?: { id: number; text: string; block?: boolean; applied(): void };
   onUploadAttachment?: AttachmentUploadGesture;
   onBlur?: () => void;
   remoteApplyToken?: number;
@@ -631,6 +631,7 @@ export function CodeEditor({
       scrollIntoView: true
     });
     view.focus();
+    insertion.applied();
   }, [insertion, readOnly]);
 
   return <div

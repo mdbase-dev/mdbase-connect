@@ -684,6 +684,10 @@ msgstr "Create the folder in"
 msgid "Current time zone is {0}."
 msgstr "Current time zone is {0}."
 
+#: src/renderer/main.tsx
+msgid "Daemon version"
+msgstr "Daemon version"
+
 #: src/renderer/approval-prompt.tsx
 msgid "Decline"
 msgstr "Decline"
@@ -1714,6 +1718,11 @@ msgstr "Sync could not be turned on. Try again. {unchanged}"
 msgid "Sync needs attention."
 msgstr "Sync needs attention."
 
+#. placeholder {0}: cloud.syncVersions.minimum
+#: src/renderer/main.tsx
+msgid "Sync requires version {0} or later."
+msgstr "Sync requires version {0} or later."
+
 #: src/renderer/view-model.ts
 msgid "Sync setup stopped, and the collection is paused. Close this window, then choose Resume before trying again. {unchanged}"
 msgstr "Sync setup stopped, and the collection is paused. Close this window, then choose Resume before trying again. {unchanged}"
@@ -2025,6 +2034,10 @@ msgstr "Unnamed"
 msgctxt "Local connection status"
 msgid "Up to date"
 msgstr "Up to date"
+
+#: src/renderer/daemon-view.mts
+msgid "Update mdbase to resume sync."
+msgstr "Update mdbase to resume sync."
 
 #: src/renderer/main.tsx
 msgctxt "Connect interface"

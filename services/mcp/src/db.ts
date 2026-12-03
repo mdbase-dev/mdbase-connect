@@ -13,7 +13,10 @@ export interface DatabasePool extends DatabaseQueryable {
   end(): Promise<void>;
 }
 
-export async function createDatabase(databaseUrl = process.env.DATABASE_URL): Promise<DatabasePool> {
+export async function createDatabase(
+  databaseUrl = process.env.DATABASE_URL,
+  { migrateSchema = false } = {}
+): Promise<DatabasePool> {
   let pool: DatabasePool;
   if (!databaseUrl || databaseUrl === "memory") {
     const { newDb } = await import("pg-mem");
@@ -21,10 +24,31 @@ export async function createDatabase(databaseUrl = process.env.DATABASE_URL): Pr
     const adapter = memory.adapters.createPg();
     pool = new adapter.Pool() as unknown as DatabasePool;
   } else {
-    pool = new pg.Pool({ connectionString: databaseUrl }) as Pool;
+    const postgres = new pg.Pool({
+      connectionString: databaseUrl,
+      application_name: "mdbase-connect-mcp",
+      connectionTimeoutMillis: 5_000,
+      idleTimeoutMillis: 30_000,
+      maxLifetimeSeconds: 30 * 60,
+      query_timeout: 20_000,
+      statement_timeout: 15_000,
+      lock_timeout: 5_000,
+      idle_in_transaction_session_timeout: 10_000
+    }) as Pool;
+    const reportDisconnect = () => console.warn("MCP database connection lost.");
+    postgres.on("error", reportDisconnect);
+    postgres.on("acquire", client => client.on("error", reportDisconnect));
+    postgres.on("release", (_error, client) => client.removeListener("error", reportDisconnect));
+    pool = postgres;
+    if (!migrateSchema) return pool;
   }
-  await migrate(pool);
-  return pool;
+  try {
+    await migrate(pool);
+    return pool;
+  } catch (error) {
+    await pool.end();
+    throw error;
+  }
 }
 
 export async function migrate(db: DatabaseQueryable): Promise<void> {

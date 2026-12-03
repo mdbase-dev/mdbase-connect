@@ -184,6 +184,10 @@
       "types": "./dist/ThemeSelect.d.ts",
       "import": "./dist/ThemeSelect.js"
     },
+    "./upload-progress": {
+      "types": "./dist/UploadProgress.d.ts",
+      "import": "./dist/UploadProgress.js"
+    },
     "./brand.css": "./css/brand.css",
     "./collections.css": "./css/collections.css",
     "./controls.css": "./css/controls.css",
@@ -252,7 +256,7 @@
     "@lingui/react": "6.9.0",
     "@lingui/vite-plugin": "6.9.0",
     "@mdbase-dev/i18n": "workspace:*",
-    "@mdbase-dev/sdk": "file:../../apps/editor/vendor/sdk-369b1cea-production-0.7.13.tgz",
+    "@mdbase-dev/sdk": "file:../../apps/editor/vendor/sdk-f1ce96cf-production-0.8.1.tgz",
     "@rolldown/plugin-babel": "^0.2.4",
     "@types/jsdom": "^30.0.0",
     "@types/node": "^24.0.0",

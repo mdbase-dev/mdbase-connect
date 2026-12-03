@@ -111,6 +111,10 @@ async fn connect_sequence(
             let mut buf = vec![0u8; 16 * 1024];
             let n = s.read(&mut buf).await.unwrap_or(0);
             let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            assert!(req.lines().any(|line| line.eq_ignore_ascii_case(&format!(
+                "user-agent: mdbase-daemon/{}",
+                crate::BINARY_VERSION
+            ))));
             let (st, body) = if req.contains("/v1/next/devices/challenge") {
                 (200, format!("{{\"challenge\":\"{}\"}}", "ab".repeat(32)))
             } else {
@@ -393,6 +397,28 @@ async fn connect_refusal_opens_nothing() {
     );
     assert!(h.runtime().is_none());
     assert!(untouched(&dir), "no index, no scan");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn data_loss_floor_stops_before_opening_the_folder() {
+    let dir = scratch("upgrade-required");
+    save(&dir, &link("private"));
+    let server = connect(409, "sync_upgrade_required").await;
+    let h = host(
+        &dir,
+        SyncMode::SyncedE2e,
+        ctx(&dir, Some(&server), Some(trust_for(&server))),
+    );
+    assert_eq!(
+        settled(&h).await,
+        (
+            CollectionState::Failed,
+            Some("sync_upgrade_required".into())
+        )
+    );
+    assert!(h.runtime().is_none());
+    assert!(untouched(&dir));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

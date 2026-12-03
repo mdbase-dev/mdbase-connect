@@ -4097,10 +4097,6 @@ msgctxt "property type"
 msgid "Object"
 msgstr "Objeto"
 
-#: src/CollectionRail.tsx
-msgid "Offline"
-msgstr "Sin conexión"
-
 #: src/collection-browser.ts
 msgid "Older"
 msgstr "Anteriores"
@@ -4692,10 +4688,6 @@ msgstr "Colecciones recientes"
 msgid "Reconnect"
 msgstr "Volver a conectar"
 
-#: src/CollectionRail.tsx
-msgid "Reconnecting"
-msgstr "Reconectando"
-
 #: src/native-note-observation.ts
 msgid "Reconnecting to the collection…"
 msgstr "Reconectando con la colección…"
@@ -5165,11 +5157,6 @@ msgstr "Guardado"
 msgctxt "settings view"
 msgid "Saved access"
 msgstr "Acceso guardado"
-
-#: src/CollectionRail.tsx
-#: src/WorkspaceChrome.tsx
-msgid "Saved on this device · syncs automatically when online"
-msgstr "Guardado en este dispositivo · se sincroniza automáticamente al reconectar"
 
 #. placeholder {0}: saved.name
 #: src/use-type-definition-lifecycle.ts
@@ -5933,7 +5920,6 @@ msgstr "La escritura nativa cambió su identidad de mutación."
 msgid "The new type definition hasn’t been saved."
 msgstr "La nueva definición de tipo no se ha guardado."
 
-#: src/CollectionRail.tsx
 #: src/next-editor-records.ts
 msgid "The note change was rejected."
 msgstr "Se rechazó el cambio de la nota."

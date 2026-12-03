@@ -39,7 +39,7 @@ interface MarkdownNoteEditorProps {
   embeddedNotes: ParsedEmbeds<ResolvedNoteEmbed>;
   files: CollectionFile[];
   notes: NoteSummary[];
-  insertion?: { id: number; text: string; block?: boolean };
+  insertion?: { id: number; text: string; block?: boolean; applied(): void };
   onUploadAttachment?: AttachmentUploadGesture;
   remoteApplyToken?: number;
   valueIsCurrent?: (value: string, remoteApplyToken: number | undefined) => boolean;
