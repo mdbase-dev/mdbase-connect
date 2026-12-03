@@ -365,8 +365,11 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   const typeDescriptorsRef = useRef<CollectionTypeDescriptor[]>(emptyTypeDescriptors);
   const workspaceCollectionId = useRef<string | undefined>(undefined);
   const noteSessions = useRef(new NoteSessionStore());
-  const noteReadOnly = mutationsFrozen || !canEditNotes || Boolean(noteSessions.current.active?.reviewingDraft) || Boolean(noteSessions.current.active?.deletedElsewhere)
-    || Boolean(noteSessions.current.active?.restoring);
+  function savedNoteReadOnly(session?: NoteSession) {
+    return mutationScope.current.isFrozen || !canEditNotes ||
+      !!(session?.reviewingDraft || session?.deleted || session?.deletedElsewhere || session?.restoring);
+  }
+  const noteReadOnly = savedNoteReadOnly(noteSessions.current.active);
   const linkCreations = useRef(new Set<string>());
   /** The record being filled in beside the link that will point at it. */
   const [quickCreate, setQuickCreate] = useState<{ note: NewNote; creation: LinkCreation }>();
@@ -886,7 +889,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
 
   /** An edit to a saved note, from whichever pane shows it. */
   function changeSessionDraft(session: NoteSession, change: (current: Draft) => Draft) {
-    if (mutationScope.current.isFrozen || !canEditNotes || session.reviewingDraft || session.deleted || session.deletedElsewhere || session.restoring) return false;
+    if (savedNoteReadOnly(session)) return false;
     const next = change(session.draft);
     try { session.edit(next); }
     catch (error) {
@@ -904,7 +907,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
 
   function resolveConflict(keep: "mine" | "theirs") {
     const session = noteSessions.current.active;
-    if (!session?.remoteDocument) return;
+    if (!session?.remoteDocument || savedNoteReadOnly(session)) return;
     try { session.resolve(keep); }
     catch (error) { setNotice(gatewayError(error)); return; }
     if (keep === "theirs") {
@@ -2525,7 +2528,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     const backgroundFailure = backgroundPath === undefined ? undefined : backgroundFailures[backgroundPath];
     const loading = focused ? noteLoading : Boolean(backgroundPath && !session && backgroundFailure === undefined);
     const deletedElsewhere = !isNew && Boolean(session?.deletedElsewhere);
-    const readOnly = focused ? (openNew ? mutationsFrozen || !canCreateNotes || openNewWrite === "importing" : noteReadOnly) : mutationsFrozen || !canEditNotes || Boolean(session?.reviewingDraft || session?.restoring) || deletedElsewhere;
+    const readOnly = isNew ? mutationsFrozen || !canCreateNotes || openNewWrite === "importing" : savedNoteReadOnly(session);
     const leadingActions = index === 0 ? editorLeadingActions : undefined;
     /** An edit reaches the note this pane shows, even one that arrives before the pane has the focus. */
     const editPane = (change: Partial<Pick<Draft, "title" | "body">>) => {
@@ -2635,7 +2638,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
               .then(() => setNotice(t`Copied the note’s text.`, "success"), () => setNotice(t`The note’s text could not be copied. Select it in the editor instead.`))}><Trans>Copy text</Trans></button>
           </section>}
           {focused && <AttachmentTransfer controller={attachments} />}
-          {focused && !isNew && session && draft && activeRemoteDraft && activeRemoteDocument && <ConflictResolver local={{ ...draft, frontmatter: session.snapshot.frontmatter }} remote={{ ...activeRemoteDraft, frontmatter: activeRemoteDocument.frontmatter }} onUseRemote={() => resolveConflict("theirs")} onKeepLocal={() => resolveConflict("mine")} />}
+          {focused && !isNew && session && draft && activeRemoteDraft && activeRemoteDocument && <ConflictResolver disabled={readOnly} local={{ ...draft, frontmatter: session.snapshot.frontmatter }} remote={{ ...activeRemoteDraft, frontmatter: activeRemoteDocument.frontmatter }} onUseRemote={() => resolveConflict("theirs")} onKeepLocal={() => resolveConflict("mine")} />}
           {focused && !isNew && renamePlan && renamePlan.session === noteSessions.current.active && <div className="rename-confirm" role="alert">
             <div><strong><Trans>Rename this note?</Trans></strong><span>{plural(renamePlan.affectedPaths.length, { one: "# note contains links that will change.", other: "# notes contain links that will change." })}{renamePlan.warnings.length > 0 ? plural(renamePlan.warnings.length, { one: ` # link needs attention and won’t be changed automatically.`, other: ` # links need attention and won’t be changed automatically.` }) : ""}</span></div>
             <button onClick={cancelRename}><Trans>Cancel</Trans></button>
@@ -2884,7 +2887,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
           body={draft?.body}
           types={description.types}
           linking={{ ...linking, targets: focusedLinkTargets, currentPath: document.path }}
-          readOnly={noteReadOnly}
+          readOnly={savedNoteReadOnly(renderedSession)}
           onClose={() => setInspector(undefined)}
           edits={renderedSession.propertyEdits}
           values={renderedSession.snapshot.frontmatter}

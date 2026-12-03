@@ -1844,6 +1844,23 @@ it.each(["Keep my edits", "Use latest"])("%s asks again when the peer changes th
   expect(submit).toHaveBeenCalledTimes(1);
 });
 
+it("keeps body conflict text available while Viewer access prevents a write", async () => {
+  const f = await opened();
+  change(f.body, "Local under review");
+  act(() => f.replica.editElsewhere(f.id, { body: "Peer writing" }));
+  const keep = await screen.findByRole("button", { name: "Keep my edits" });
+  const original = f.mdbase.getSnapshot();
+  act(() => f.controls.publishSnapshot({ ...original, collections: original.collections.map(entry => ({ ...entry, role: "viewer" })) }));
+  await waitFor(() => expect(f.body).toHaveAttribute("readonly"));
+  expect(keep).toBeDisabled();
+  await userEvent.setup().click(keep);
+  expect(f.body).toHaveValue("Local under review");
+  expect(f.replica.allRecords[0].body).toBe("Peer writing");
+  act(() => f.controls.publishSnapshot(original));
+  await waitFor(() => expect(keep).toBeEnabled());
+  fireEvent.click(keep);
+  await waitFor(() => expect(f.replica.allRecords[0].body).toBe("Local under review"));
+});
 
 it("leaves a just-checkpointed edit according to the switch intent during an in-flight submit", async () => {
   const f = await opened();
