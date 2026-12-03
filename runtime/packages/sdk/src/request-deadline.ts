@@ -14,11 +14,19 @@ export function ownRequestDeadline(signal: AbortSignal): () => void {
 /** Bound a finite operation, including time spent waiting for a session. The
  * caller settles even if a transport ignores abort. Its late reply is observed
  * and discarded. The operation must honor the signal before dispatching work. */
+/** Holds a deadline while the work reports progress of its own: no time is
+ * counted while `held()`, and the whole budget starts again once it is not. */
+export interface DeadlineHold {
+  held(): boolean;
+  subscribe(listener: () => void): () => void;
+}
+
 export async function withRequestDeadline<T>(
   timeoutMs: number,
   caller: AbortSignal | undefined,
   operation: (signal: AbortSignal) => Promise<T>,
   context?: MdbaseErrorContext,
+  hold?: DeadlineHold,
 ): Promise<T> {
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 2_147_483_647) {
     throw mdbaseError("invalid_request", "Invalid request deadline.");
@@ -35,14 +43,26 @@ export async function withRequestDeadline<T>(
     controller.signal.addEventListener("abort", stop, { once: true });
   });
   caller?.addEventListener("abort", abort, { once: true });
-  const timer = setTimeout(() => controller.abort(
+  const expire = () => controller.abort(
     new MdbaseError(mdbaseError("outcome_unknown", "Request deadline elapsed.", "request_deadline").toProblem(), context),
-  ), timeoutMs);
+  );
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const arm = () => {
+    if (hold?.held()) {
+      if (timer !== null) clearTimeout(timer);
+      timer = null;
+    } else if (timer === null && !controller.signal.aborted) {
+      timer = setTimeout(expire, timeoutMs);
+    }
+  };
+  arm();
+  const unhold = hold?.subscribe(arm);
   try {
     return await Promise.race([stopped, operation(controller.signal)]);
   } finally {
     release();
-    clearTimeout(timer);
+    unhold?.();
+    if (timer !== null) clearTimeout(timer);
     caller?.removeEventListener("abort", abort);
     controller.signal.removeEventListener("abort", stop);
   }

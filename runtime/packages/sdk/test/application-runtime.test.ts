@@ -8,6 +8,10 @@ import {APPLICATION_WORKER_PROTOCOL as schema} from "../src/application/worker-p
 const binding="original_singleton_binding_123",declaration=applicationDeclaration({id:"org.example.app",name:"Example",origin:"https://app.test",environment:"lab",manifest:{manifest_version:1,id:"org.example.app",name:"Example",homepage:"https://app.test",redirect_uris:["https://app.test/callback"],requirements:{access:"full_collection",contracts:[]}}});
 const snapshot={status:"unselected",collections:[],selectedCollectionId:null,signIn:null,problem:null,timing:null};
 const cleanup:Array<()=>Promise<void>|void>=[];
+/** A scripted Worker snapshot arrives on the real event loop, also under fake timers. */
+function delivered(app:ApplicationRuntime,send:()=>void,status:string,progress?:string):Promise<void>{
+ return new Promise<void>(resolve=>{const off=app.subscribe(()=>{const n=app.getNativeSnapshot() as {status:string;openingProgress?:string|null};if(n.status===status&&(progress===undefined||n.openingProgress===progress)){off();resolve();}});send();});
+}
 function deferred<T>(){let resolve!:(value:T)=>void;const promise=new Promise<T>(r=>{resolve=r;});return{promise,resolve};}
 function fixture(registered=declaration,compiledManifest=Manifest.compileApplicationManifest(declaration)){
  const channel=new MessageChannel(),requests:unknown[][]=[],entered=deferred<void>(),release=vi.fn();channel.port2.addEventListener("message",event=>{requests.push(event.data);entered.resolve();});channel.port2.start();
@@ -191,6 +195,53 @@ describe("SDK singleton original lifecycle",()=>{
     expect(openScope).not.toHaveBeenCalled();
     expect(work).not.toHaveBeenCalled();
     expect(f.release).not.toHaveBeenCalled();
+  }finally{vi.useRealTimers();}
+ });
+ it("a connect open outlives its deadline while the Worker reports it opening, and reads ready (connect#2516)",async()=>{
+  const f=fixture(),scope=(f.app as unknown as {scope:Record<string,unknown>}).scope,id="33333333-3333-4333-8333-333333333333",statuses:string[]=[];
+  const ready=Object.freeze({checking:false,assessment:Object.freeze({status:"ready",problem:null}),problem:null,facets:f.app.getSnapshot().readiness.facets});
+  let readiness:unknown=null;const error=vi.spyOn(console,"error").mockImplementation(()=>{});
+  scope.connection=()=>({});scope.getReadiness=()=>readiness;scope.assess=async()=>{readiness=ready;};
+  f.app.subscribe(()=>statuses.push(f.app.getSnapshot().status));
+  vi.useFakeTimers();
+  try{
+    const pending=f.app.queueRequest("connect",{},request=>f.app.start(request));
+    await f.entered.promise;
+    // A key grant behind a hosted apply backlog, then the replay: minutes.
+    await delivered(f.app,()=>f.send("nativeSnapshot",0,{...snapshot,status:"opening",selectedCollectionId:id,openingProgress:"waiting_for_key"}),"opening","waiting_for_key");
+    await vi.advanceTimersByTimeAsync(DEADLINE_MS.connect*2);
+    await delivered(f.app,()=>f.send("nativeSnapshot",0,{...snapshot,status:"opening",selectedCollectionId:id,openingProgress:"replaying"}),"opening","replaying");
+    await vi.advanceTimersByTimeAsync(DEADLINE_MS.connect-1_000);
+    f.send("reply",1,{ok:true,snapshot:{...snapshot,status:"ready",selectedCollectionId:id}});
+    await expect(pending).resolves.toMatchObject({status:"ready",selectedCollectionId:id});
+    expect(statuses).not.toContain("blocked");expect(error).not.toHaveBeenCalled();
+  }finally{vi.useRealTimers();}
+ });
+ it("a connect open whose Worker reports no open still ends at its deadline",async()=>{
+  const f=fixture();vi.useFakeTimers();
+  try{
+    const pending=f.app.queueRequest("connect",{},request=>f.app.start(request));
+    const refused=expect(pending).rejects.toMatchObject({code:"outcome_unknown",reason:"request_deadline"});
+    await f.entered.promise;
+    await vi.advanceTimersByTimeAsync(DEADLINE_MS.connect);
+    await refused;
+  }finally{vi.useRealTimers();}
+ });
+ it("the connect budget starts again once the open leaves opening",async()=>{
+  const f=fixture(),id="33333333-3333-4333-8333-333333333333";vi.useFakeTimers();
+  try{
+    const pending=f.app.queueRequest("connect",{},request=>f.app.start(request));
+    const refused=expect(pending).rejects.toMatchObject({code:"outcome_unknown",reason:"request_deadline"});
+    await f.entered.promise;
+    await vi.advanceTimersByTimeAsync(DEADLINE_MS.connect-1_000);
+    await delivered(f.app,()=>f.send("nativeSnapshot",0,{...snapshot,status:"opening",selectedCollectionId:id,openingProgress:"waiting_for_key"}),"opening");
+    await vi.advanceTimersByTimeAsync(DEADLINE_MS.connect*3);
+    await delivered(f.app,()=>f.send("nativeSnapshot",0,{...snapshot,status:"unselected"}),"unselected");
+    await vi.advanceTimersByTimeAsync(DEADLINE_MS.connect-1_000);
+    let settled=false;void pending.catch(()=>{}).finally(()=>{settled=true;});
+    await vi.advanceTimersByTimeAsync(0);expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await refused;
   }finally{vi.useRealTimers();}
  });
  it("does not publish closed/release Worker before original terminal ACK",async()=>{
