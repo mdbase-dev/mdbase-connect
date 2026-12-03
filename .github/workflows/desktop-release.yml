@@ -271,13 +271,20 @@ jobs:
           pnpm test:accessibility
       # The bundled daemon and headless CLI: one package from runtime/, stamped
       # with the app version so `mdbase --version` and readiness report it.
+      - name: Fetch the daemon's locked Rust dependencies
+        shell: bash
+        working-directory: mdbase-connect/runtime
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          rustup toolchain install
+          ../scripts/ci/fetch-runtime-crates.sh
       - name: Build the mdbase daemon from runtime/
         shell: bash
         working-directory: mdbase-connect/runtime
         env:
           MDBN_RELEASE_VERSION: ${{ steps.version.outputs.value }}
         run: |
-          rustup toolchain install
           scripts/check-release-features.sh mdbn-daemon
           cargo build --release --locked -p mdbn-daemon --bin mdbase
           binary="$PWD/target/release/mdbase"
@@ -874,13 +881,20 @@ jobs:
 
       # The bundled daemon and headless CLI: one package from runtime/, stamped
       # with the app version so `mdbase --version` and readiness report it.
+      - name: Fetch the daemon's locked Rust dependencies
+        shell: bash
+        working-directory: mdbase-connect/runtime
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          rustup toolchain install
+          ../scripts/ci/fetch-runtime-crates.sh
       - name: Build the mdbase daemon from runtime/
         shell: bash
         working-directory: mdbase-connect/runtime
         env:
           MDBN_RELEASE_VERSION: ${{ steps.version.outputs.value }}
         run: |
-          rustup toolchain install
           scripts/check-release-features.sh mdbn-daemon
           cargo build --release --locked -p mdbn-daemon --bin mdbase
           binary="$PWD/target/release/mdbase"
@@ -1035,13 +1049,20 @@ jobs:
 
       # The bundled daemon and headless CLI: one package from runtime/, stamped
       # with the app version so `mdbase --version` and readiness report it.
+      - name: Fetch the daemon's locked Rust dependencies
+        shell: bash
+        working-directory: mdbase-connect/runtime
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          rustup toolchain install
+          ../scripts/ci/fetch-runtime-crates.sh
       - name: Build the mdbase daemon from runtime/
         shell: bash
         working-directory: mdbase-connect/runtime
         env:
           MDBN_RELEASE_VERSION: ${{ steps.version.outputs.value }}
         run: |
-          rustup toolchain install
           scripts/check-release-features.sh mdbn-daemon
           cargo build --release --locked -p mdbn-daemon --bin mdbase
           binary="$PWD/target/release/mdbase"
