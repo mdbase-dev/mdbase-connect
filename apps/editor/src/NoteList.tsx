@@ -29,7 +29,7 @@ const listNavigationKeys: Record<string, true> = { ArrowDown: true, ArrowUp: tru
 
 import { matchesCommandShortcut } from "./editor-commands";
 
-export function NoteList({ entries, selection, onSelection, selecting = false, onStartSelecting, selectionBar, pinnedPaths = [], noteCount, fileCount, types, selectedPath, selectedFilePath, pendingPath, pendingFilePath, statuses, arrivingPath, search, searchQuery, searchContexts, sort, getSortFields, scopeLabel, collectionName, loading, structureLoading, structureError, filesLoading, fileError, searchPending, searchError, contentError, total, leadingActions, trailingActions, onSearch, onSort, onClearScope, onRetryStructure, onRetrySearch, onRetryContent, onRetryFiles, onSelect, onSelectFile, onOpenInNewTab, filter, tags = [], filterTypes = [], onFilter, noteActions, onRename, onDelete, onPeek, peek, peekTitle, onClosePeek, onCreate, onCreateOfType, onUploadFiles, uploadLabel, onDropFiles, uploadingFiles = false, uploadProgress, drafts = [], onOpenDraft, onCollections, compact = false, onCompact }: {
+export function NoteList({ entries, selection, onSelection, selecting = false, onStartSelecting, selectionBar, pinnedPaths = [], noteCount, fileCount, types, selectedPath, selectedFilePath, pendingPath, pendingFilePath, statuses, arrivingPath, search, searchQuery, searchContexts, sort, getSortFields, scopeLabel, collectionName, loading, structureLoading, structureError, filesLoading, fileError, searchPending, searchError, contentError, total, leadingActions, trailingActions, onSearch, onSort, onClearScope, onRetryStructure, onRetrySearch, onRetryContent, onRetryFiles, onSelect, onSelectFile, onOpenInNewTab, filter, tags = [], filterTypes = [], onFilter, noteActions, onRename, onDelete, onPeek, peek, peekTitle, onClosePeek, onCreate, onCreateOfType, onUploadFiles, uploadLabel, onDropFiles, uploadingFiles = false, drafts = [], onOpenDraft, onCollections, compact = false, onCompact }: {
   entries: CollectionBrowserEntry[];
   selection?: NoteSelection;
   onSelection?: (selection: NoteSelection) => void;
@@ -98,7 +98,6 @@ export function NoteList({ entries, selection, onSelection, selecting = false, o
   /** Upload external files dropped directly onto the notes and files list. */
   onDropFiles?: (files: File[]) => void;
   uploadingFiles?: boolean;
-  uploadProgress?: ReactNode;
   /** New notes that are not in the collection yet: untouched, waiting on a required field, or being written. */
   drafts?: { id: string; title: string; status: string; selected: boolean }[];
   onOpenDraft?: (id: string) => void;
@@ -329,7 +328,7 @@ export function NoteList({ entries, selection, onSelection, selecting = false, o
       }} />
       <NoteListViewOptions sort={sort} getFields={getSortFields} scopeLabel={filter ? undefined : scopeLabel} compact={compact} onSort={onSort} onClearScope={onClearScope} onCompact={onCompact} />
     </div>
-    <div className="note-selection-slot">{selectionBar}{uploadProgress}</div>
+    <div className="note-selection-slot">{selectionBar}</div>
     <div className="note-drafts" role="group" aria-label={t`Notes not saved yet`} hidden={!drafts.length}>{drafts.map((draft) => <button key={draft.id}
       className={`note-draft${draft.selected ? " selected" : ""}`} aria-current={draft.selected ? "true" : undefined} onClick={() => onOpenDraft?.(draft.id)}>
       <span className={`note-title${draft.title ? "" : " note-title-empty"}`}>{draft.title || t`Untitled`}</span>

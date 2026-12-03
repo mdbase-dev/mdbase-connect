@@ -1214,11 +1214,6 @@ msgstr "La demande d’accès aux pièces jointes a été annulée."
 msgid "Attachment access was declined."
 msgstr "L’accès aux pièces jointes a été refusé."
 
-#. placeholder {0}: upload.name
-#: src/AttachmentUpload.tsx
-msgid "Attachment progress for {0}"
-msgstr "Progression de la pièce jointe pour {0}"
-
 #: src/PropertiesPanel.tsx
 #: src/StructuredPropertiesEditor.tsx
 msgid "Automatic"
@@ -1436,7 +1431,6 @@ msgctxt "property type"
 msgid "Checkbox"
 msgstr "Case à cocher"
 
-#: src/AttachmentUpload.tsx
 #: src/note-mutation-presentation.ts
 #: src/WorkspaceChrome.tsx
 msgid "Checking"
@@ -4503,11 +4497,6 @@ msgctxt "settings view"
 msgid "Preferences stay in this browser."
 msgstr "Les préférences restent dans ce navigateur."
 
-#. placeholder {0}: upload.name
-#: src/AttachmentUpload.tsx
-msgid "Preparing “{0}”…"
-msgstr "Préparation de « {0} »…"
-
 #: src/DeferredCodeEditor.tsx
 #: src/MarkdownNoteEditor.tsx
 msgid "Preparing editor…"
@@ -4664,10 +4653,6 @@ msgstr "Lecture seule"
 #: src/read-only-markdown.tsx
 msgid "Read-only Markdown preview"
 msgstr "Aperçu Markdown en lecture seule"
-
-#: src/AttachmentUpload.tsx
-msgid "Reading"
-msgstr "Lecture"
 
 #: src/WorkspaceChrome.tsx
 msgid "Reading collection links…"
@@ -5895,6 +5880,7 @@ msgstr "Le flux du fichier s’est terminé avant la taille sélectionnée."
 msgid "The file stream exceeded its selected size."
 msgstr "Le flux du fichier a dépassé la taille sélectionnée."
 
+#: src/gateway.ts
 #: src/native-gateway.ts
 msgid "The file upload outcome is unknown."
 msgstr "Le résultat de l’envoi du fichier est inconnu."
@@ -5978,6 +5964,7 @@ msgstr "Le texte de la note est remplacé par cette version du {when}. Le texte 
 msgid "The operation could not be completed."
 msgstr "L’opération n’a pas pu aboutir."
 
+#: src/AttachmentUpload.tsx
 #: src/gateway.ts
 msgid "The operation was cancelled."
 msgstr "L’opération a été annulée."
@@ -6765,10 +6752,6 @@ msgstr "« {0} » a été envoyé. Le fichier de la collection est validé ; le 
 #: src/AttachmentUpload.tsx
 msgid "Uploaded {uploaded} of {total} files."
 msgstr "{uploaded} fichiers importés sur {total}."
-
-#: src/AttachmentUpload.tsx
-msgid "Uploading"
-msgstr "Envoi en cours"
 
 #. placeholder {0}: job.file.name
 #: src/code-editor-file-embeds.ts

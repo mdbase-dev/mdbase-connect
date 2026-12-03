@@ -32,6 +32,13 @@ describe("App with the native Editor gateway", () => {
     return client;
   }
 
+  function dropCollectionFiles(...sources: (string | File)[]) {
+    const list = screen.getByRole("listbox", { name: "Collection notes and files" });
+    fireEvent.drop(list, {
+      dataTransfer: { types: ["Files"], files: sources.map(source => typeof source === "string" ? new File([source], source) : source) }
+    });
+  }
+
   it.each([
     ["[[Target#Details|Read more]]", "## Details"],
     ["[[Target#^decision|Read more]]", "Agreed on Friday. ^decision"],
@@ -137,7 +144,7 @@ describe("App with the native Editor gateway", () => {
         await act(async () => { deadline.abort(new DOMException("Upload took too long", "TimeoutError")); });
         await waitFor(() => expect(cleanup).toHaveBeenCalledTimes(1));
         expect(await screen.findByText("Couldn’t confirm whether refs.bib was uploaded. Check the collection’s files before uploading again.", {}, { timeout: 800 })).toBeVisible();
-        expect(screen.queryByRole("progressbar", { name: "Attachment progress for refs.bib" })).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "Stop waiting" })).not.toBeInTheDocument();
         expect(await gateway.listFiles()).toEqual([]);
         return;
       }
@@ -146,6 +153,91 @@ describe("App with the native Editor gateway", () => {
       expect(await gateway.listFiles()).toEqual([expect.objectContaining({ path: "Attachments/refs.bib", size: source.size })]);
     } finally {
       await releaseCleanup?.();
+    }
+  });
+
+  it("stops an active transfer, keeps the confirmed file, and skips the rest of the batch", async () => {
+    const client = await openPlan();
+    const session = client.currentSession();
+    const request = session.request.bind(session);
+    let chunks = 0;
+    let activeSignal: AbortSignal | undefined;
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    vi.spyOn(session, "request").mockImplementation(async (method, params, options) => {
+      if (method === "upload_chunk" && ++chunks === 2) {
+        activeSignal = options?.signal;
+        activeSignal?.addEventListener("abort", release, { once: true });
+        await held;
+        activeSignal?.throwIfAborted();
+      }
+      return request(method, params, options);
+    });
+    try {
+      dropCollectionFiles("confirmed.txt", "sending.txt", "remaining.txt");
+      await waitFor(() => expect(chunks).toBe(2));
+      await userEvent.click(screen.getByRole("button", { name: "Stop upload" }));
+      expect(activeSignal?.aborted).toBe(true);
+      expect(screen.getByRole("option", { name: /^confirmed\.txt/ })).toBeVisible();
+      dropCollectionFiles("next.txt");
+      expect(await screen.findByRole("option", { name: /^next\.txt/ })).toBeVisible();
+      await act(async () => { release(); });
+      expect(chunks).toBe(3);
+      expect((await gateway.listFiles()).map(file => file.path).sort()).toEqual([
+        "Attachments/confirmed.txt", "Attachments/next.txt"
+      ]);
+    } finally {
+      await act(async () => { release(); });
+    }
+  });
+
+  it.each(["commit", "receipt"] as const)("accepts a new selection while the original %s is pending and reconciles the original bytes", async stage => {
+    const client = await openPlan();
+    const session = client.currentSession();
+    const request = session.request.bind(session);
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    let commits = 0;
+    const receipt = client.awaitReceipt.bind(client);
+    const waitForReceipt = vi.spyOn(client, "awaitReceipt").mockImplementationOnce(async (...args) => {
+      if (stage === "receipt") await held;
+      return receipt(...args);
+    });
+    vi.spyOn(session, "request").mockImplementation(async (method, params, options) => {
+      if (method === "commit_upload" && ++commits === 1 && stage === "commit") await held;
+      return request(method, params, options);
+    });
+    const contents = stage === "commit" ? "" : "first selection";
+    try {
+      dropCollectionFiles(new File([contents], "first.txt"), "remaining.txt");
+      await waitFor(() => expect(commits).toBe(1));
+      if (stage === "receipt") await waitFor(() => expect(waitForReceipt).toHaveBeenCalled());
+      const stop = screen.getByRole("button", { name: "Stop waiting" });
+      expect(screen.getByText("Waiting for confirmation of “first.txt”…")).toBeVisible();
+      expect(screen.queryByText(/100%/)).toBeNull();
+      await userEvent.click(stop);
+      dropCollectionFiles(new File(["second selection"], "first.txt"));
+      if (stage === "commit") {
+        // The SDK serializes outstanding commit requests. The next selection
+        // already owns its progress and Stop action while it waits for that slot.
+        expect(await screen.findByRole("button", { name: "Stop upload" })).toBeVisible();
+        expect(commits).toBe(1);
+      } else {
+        expect(await screen.findByRole("option", { name: /^first \(2\)\.txt/ })).toBeVisible();
+      }
+      await act(async () => { release(); });
+      expect(await screen.findByRole("option", { name: /^first\.txt/ })).toBeVisible();
+      expect(await screen.findByRole("option", { name: /^first \(2\)\.txt/ })).toBeVisible();
+      expect(commits).toBe(2);
+      const readback = Object.fromEntries(await Promise.all((await gateway.listFiles()).map(async file =>
+        [file.path, await (await gateway.readFile(file)).text()]
+      )));
+      expect(readback).toEqual({
+        "Attachments/first.txt": contents,
+        "Attachments/first (2).txt": "second selection"
+      });
+    } finally {
+      await act(async () => { release(); });
     }
   });
 
