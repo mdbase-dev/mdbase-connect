@@ -369,16 +369,20 @@ jobs:
         shell: bash
         run: scripts/ci/smoke-headless-cli.sh linux x64
 
-      # Built fixture images, keyed by their fully pinned Dockerfile, so a slow
-      # snapshot mirror cannot fail the lane. Server CI's main pushes write the
-      # cache; release tags read main's entry.
+      # Built fixture images, keyed by their fully pinned Dockerfile and the deb's
+      # dependency inputs, so a slow snapshot mirror cannot fail the lane. Server
+      # CI's main pushes write the cache; release tags read main's entry.
+      - name: Name the Linux package fixture cache entry
+        id: linux-fixtures-key
+        if: matrix.platform == 'linux'
+        run: node apps/desktop/test/linux-packages/image.mjs --cache-key >> "$GITHUB_OUTPUT"
       - name: Restore Linux package fixture images
         id: linux-fixtures
         if: matrix.platform == 'linux'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/linux-packages-fixtures.tar
-          key: linux-packages-fixtures-${{ hashFiles('apps/desktop/test/linux-packages/Dockerfile') }}
+          key: ${{ steps.linux-fixtures-key.outputs.key }}
       - name: Load Linux package fixture images
         if: matrix.platform == 'linux' && steps.linux-fixtures.outputs.cache-hit == 'true'
         run: docker load --input "$RUNNER_TEMP/linux-packages-fixtures.tar"

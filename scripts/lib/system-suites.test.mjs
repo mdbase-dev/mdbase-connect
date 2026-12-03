@@ -95,6 +95,21 @@ test("the Linux package fixtures resolve from pinned bases and dated or GA archi
   assert.doesNotMatch(dockerfile, /archive\.ubuntu\.com|deb\.debian\.org|^metalink=/m);
 });
 
+test("the Linux package fixture cache entry names the Dockerfile and the deb's dependency inputs", async () => {
+  const { cacheKey, fixtureTag } = await import("../../apps/desktop/test/linux-packages/image.mjs");
+  const dockerfileKey = fixtureTag("deb").split("-").at(-1);
+  const entry = cacheKey();
+  assert.match(entry, new RegExp(`^linux-packages-fixtures-${dockerfileKey}-[0-9a-f]{16}$`));
+  assert.equal(cacheKey(), entry);
+  const workflows = await Promise.all([".github/workflows/server-ci.yml", ".github/workflows/desktop-release.yml"]
+    .map(path => readFile(resolve(repoRoot, path), "utf8")));
+  for (const workflow of workflows) {
+    // Every restore and save uses the computed entry, never a Dockerfile-only key.
+    assert.doesNotMatch(workflow, /linux-packages-fixtures-\$\{\{ hashFiles/);
+    assert.match(workflow, /image\.mjs --cache-key >> "\$GITHUB_OUTPUT"/);
+  }
+});
+
 test("a Linux package fixture build retries twice with backoff, then fails", async () => {
   const { buildFixtureForTest, buildRetryDelaysMs, fixtureTag, fixtureTargets } =
     await import("../../apps/desktop/test/linux-packages/image.mjs");

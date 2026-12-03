@@ -1,7 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { createRequire } from "node:module";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const context = fileURLToPath(new URL(".", import.meta.url));
@@ -89,12 +90,37 @@ export function debFixtureImage(packages) {
   }, sleep);
 }
 
+/** The CI cache entry: the Dockerfile key, then a hash of what decides the deb's
+ * dependency fields (the maker options, the installed Electron version, and the
+ * installers' dependency tables as patched), so a dependency change gets a new
+ * entry with a fresh seed. Needs the workspace installed. */
+export function cacheKey() {
+  const desktop = createRequire(new URL("../../package.json", import.meta.url));
+  const maker = createRequire(desktop.resolve("@electron-forge/maker-deb/package.json"));
+  const debian = maker.resolve("electron-installer-debian/package.json");
+  const common = createRequire(debian).resolve("electron-installer-common/package.json");
+  const inputs = [
+    fileURLToPath(new URL("../../forge.config.cjs", import.meta.url)),
+    desktop.resolve("electron/package.json"),
+    join(dirname(debian), "src/dependencies.js"),
+    join(dirname(common), "src/dependencies.js")
+  ];
+  const digest = createHash("sha256");
+  for (const input of inputs) digest.update(readFileSync(input)).update("\0");
+  return `linux-packages-fixtures-${key}-${digest.digest("hex").slice(0, 16)}`;
+}
+
+// `node image.mjs --cache-key` prints `key=<entry>` for $GITHUB_OUTPUT.
 // `node image.mjs --save <file>` writes every fixture image for the CI cache,
 // including the deb images this run seeded with package dependencies.
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const [flag, file] = process.argv.slice(2);
+  if (flag === "--cache-key" && !file) {
+    console.log(`key=${cacheKey()}`);
+    process.exit(0);
+  }
   if (flag !== "--save" || !file) {
-    console.error("usage: node image.mjs --save <file>");
+    console.error("usage: node image.mjs --cache-key | --save <file>");
     process.exit(2);
   }
   for (const target of fixtureTargets) fixtureImage(target);
