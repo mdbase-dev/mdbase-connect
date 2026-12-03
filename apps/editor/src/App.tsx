@@ -28,7 +28,7 @@ import {
   SquareSplitVerticalIcon as SplitVertical
 } from "./icons";
 import { type CollectionDescription, type CollectionTypeDescriptor } from "./connect-types";
-import { MdbaseError, type JsonObject, type RecordSessionSnapshot } from "@mdbase-dev/sdk";
+import { isMdbaseError, MdbaseError, type JsonObject, type RecordSessionSnapshot } from "@mdbase-dev/sdk";
 import {
   startTransition,
   useCallback,
@@ -366,9 +366,13 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   const mutationScope = useRef(new CollectionMutationScope());
   const typeDescriptorsRef = useRef<CollectionTypeDescriptor[]>(emptyTypeDescriptors);
   const workspaceCollectionId = useRef<string | undefined>(undefined);
-  const noteSessions = useRef(new NoteSessionStore());
+  const noteSessions = useRef(new NoteSessionStore(id => {
+    const write = newNoteWrites.current.get(id);
+    return !!write && write.status !== "failed";
+  }));
   function savedNoteReadOnly(session?: NoteSession) {
     return mutationScope.current.isFrozen || !canEditNotes ||
+      !!(session && !session.roomReady) ||
       !!(session?.reviewingDraft || session?.deleted || session?.deletedElsewhere || session?.restoring);
   }
   const noteReadOnly = savedNoteReadOnly(noteSessions.current.active);
@@ -442,7 +446,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   /** Why a pane without the focus could not read its note, by path. */
   const [backgroundFailures, setBackgroundFailures] = useState<Readonly<Record<string, string>>>({});
   const attachments = useAttachmentUpload({ gateway, inventory: fileController, scope: mutationScope.current,
-    activeSession: () => noteReadOnly ? undefined : noteSessions.current.active, setNotice });
+    activeSession: () => savedNoteReadOnly(noteSessions.current.active) ? undefined : noteSessions.current.active, setNotice });
   useEffect(() => { savePreferences(preferences); }, [preferences]);
   useEffect(() => { saveLayoutPreferences(layout); }, [layout]);
   useEffect(() => { if (description) setNoteSortPreference(loadNoteSort(description.collectionId)); }, [description?.collectionId]);
@@ -599,7 +603,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
       if (active) setDocument(session.document);
     }
     if (session.reproject(from !== path)) {
-      session.replaced += 1;
+      if (!snapshot.room && !previous.room) session.replaced += 1;
       if (active) setDraft(session.draft);
     }
     if (!session.reviewingDraft && snapshot.state === "conflict" && snapshot.remote && previous.state !== "conflict") {
@@ -876,7 +880,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   /** An edit in the editor: to the open new note, or to the active note's session. Routed when it happens, not when it rendered. */
   function editNote(change: Partial<Pick<Draft, "title" | "body">>) {
     const open = newNoteState.current.open;
-    if (!open) return changeActiveDraft((current) => ({ ...current, ...change }));
+    if (!open) return changeSessionDraft(noteSessions.current.active, change);
     else if (!mutationScope.current.isFrozen && canCreateNotes) {
       editNewNote(open, change);
       // Writing in the body is what first saves a note; a refused create waits for a deliberate retry.
@@ -884,17 +888,14 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     }
   }
 
-  function changeActiveDraft(change: (current: Draft) => Draft) {
-    const session = noteSessions.current.active;
-    if (session) return changeSessionDraft(session, change);
-  }
-
   /** An edit to a saved note, from whichever pane shows it. */
-  function changeSessionDraft(session: NoteSession, change: (current: Draft) => Draft) {
-    if (savedNoteReadOnly(session)) return false;
-    const next = change(session.draft);
-    try { session.edit(next); }
-    catch (error) {
+  function changeSessionDraft(session: NoteSession | undefined, change: Partial<Pick<Draft, "title" | "body">> | string) {
+    if (!session || savedNoteReadOnly(session)) return false;
+    try {
+      if (typeof change === "string") session.setBody(change);
+      else session.edit({ ...session.draft, ...change });
+    } catch (error) {
+      if (isMdbaseError(error, "cancelled")) return false;
       if (!isSessionBudgetRefusal(error)) throw error;
       setNotice(gatewayError(error));
       return false;
@@ -1200,11 +1201,13 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   const mentions = useMemo(() => deferredMentions.path && deferredMentions.path === selectedPath
     ? unlinkedMentions(deferredMentions.notes, deferredMentions.path, deferredMentions.title, deferredMentions.types)
     : [], [deferredMentions, selectedPath]);
-  const noteComments = useNoteComments({ gateway, description, notes: allNotes, path: document?.path, draft, indexController, surface: {
+  const noteComments = useNoteComments({ gateway, description, notes: allNotes, path: document?.path, draft, markdown: renderedSession?.markdown, indexController, surface: {
     panelOpen: inspector === "comments", openPanel: () => showInspector("comments"),
     canWrite: canCreateNotes && !noteReadOnly && surface === "notes" && !openNew && !selectedCollectionFile,
     selection: () => activeEditorSelection(paneDocumentId(focusedPane(latestWorkspace.current), noteSessions.current.active?.editorSessionKey)),
-    applyBody: (body) => changeActiveDraft((current) => ({ ...current, body }))
+    sessionFor: path => noteSessions.current.get(path),
+    applyBody: (body, against) => !!renderedSession && renderedSession.markdown === against &&
+      changeSessionDraft(renderedSession, { body }) !== false
   } });
   // What every link property and link suggestion of this collection works with.
   const linking: RecordLinking = {
@@ -1627,13 +1630,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
       let { landed: created, sent: submitted, input: original } = write;
       indexController.create(summaryFromDocument(created));
       setArrivingNotePath(created.path);
-      while (newNoteState.current.open !== id) {
-        const latest = find();
-        if (!latest || latest === submitted) {
-          const state = newNoteState.current;
-          publishNewNotes({ ...state, notes: state.notes.filter(note => note.id !== id) });
-          return;
-        }
+      const persistBuffered = async (latest: NewNote) => {
         const next = newNoteInput(latest, form, occupied);
         const patch = frontmatterPatch(original.properties, next.properties);
         created = await gateway.update(created, { body: createdBody(next), patch });
@@ -1643,6 +1640,16 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
         write.landed = created;
         write.sent = submitted;
         write.input = original;
+      };
+      while (newNoteState.current.open !== id) {
+        const latest = find();
+        if (!latest || latest === submitted) {
+          const state = newNoteState.current;
+          publishNewNotes({ ...state, notes: state.notes.filter(note => note.id !== id) });
+          return;
+        }
+        await persistBuffered(latest);
+        if (!mutationScope.current.owns(token)) return;
       }
       const openCreated = async (draft?: ImportedNoteDraft) => {
         try { return await createSession(created.path, id, draft); }
@@ -1651,6 +1658,14 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
         }
       };
       let session = await openCreated();
+      while (!await session.waitForRoom()) {
+        if (!mutationScope.current.owns(token)) return;
+        const buffered = find();
+        if (buffered && buffered !== submitted) await persistBuffered(buffered);
+        if (!mutationScope.current.owns(token)) return;
+        if (noteSessions.current.byId(id) === session) noteSessions.current.delete(session);
+        session = await openCreated();
+      }
       if (!mutationScope.current.owns(token)) return;
       const latest = find();
       if (latest && latest !== submitted) {
@@ -1663,7 +1678,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
         const createdFields = new Set([...Object.keys(created.frontmatter), ...Object.keys(fields)]);
         const sameFields = [...createdFields].every(key =>
           JSON.stringify(opened.frontmatter[key]) === JSON.stringify(created.frontmatter[key]));
-        if (opened.body === baseBody && sameFields && !session.dirty && !session.reviewingDraft && !session.snapshot.recovery) {
+        if ((session.roomEditor?.text?.toString() ?? opened.body) === baseBody && sameFields && !session.dirty && !session.reviewingDraft && !session.snapshot.recovery) {
           session.setBody(body);
           if (Object.keys(fields).length) session.patchFrontmatter(fields);
           session.reproject();
@@ -2367,7 +2382,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   ];
   const willAskForAdd = !canAttachFiles && canCreateNotes && Boolean(gateway.requestAttachmentAccess) && Boolean(connectionSummary?.fileActions?.includes("list"));
   const canStartUpload = canAttachFiles || willAskForAdd;
-  const attachFileAction = attachmentMenuItem(attachments, canAttachFiles, canStartUpload);
+  const attachFileAction = attachmentMenuItem(attachments, canAttachFiles, canStartUpload && !noteReadOnly);
   const uploadLabel = willAskForAdd ? t`Upload files (asks for access)…` : undefined;
   const uploadFolder = noteFilter?.kind === "folder" ? noteFilter.value : undefined;
   const canUploadDirectFiles = canStartUpload && !mutationsFrozen && !attachments.disabled;
@@ -2535,7 +2550,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     /** An edit reaches the note this pane shows, even one that arrives before the pane has the focus. */
     const editPane = (change: Partial<Pick<Draft, "title" | "body">>) => {
       if (focused) return editNote(change);
-      else if (session) return changeSessionDraft(session, (current) => ({ ...current, ...change }));
+      else if (session) return changeSessionDraft(session, change);
     };
     // A click or the keyboard reaching a pane gives it the focus first, so what follows acts in it.
     return <div className="editor-slot" onPointerDownCapture={() => focusEditorPane(index)} onFocusCapture={() => focusEditorPane(index)}>
@@ -2664,19 +2679,20 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
                 onChange={(properties) => editNewNote(isNew.id, { properties })}
                 onValidityChange={(propertiesValid) => editNewNote(isNew.id, { propertiesValid })} />
             </section> : undefined}
+            session={isNew ? undefined : session}
             onTitleCommit={isNew ? () => void writeNewNote(isNew.id) : focused && session ? changed => { if (changed) void nameUntitledNote(session); } : undefined}
             remoteApplyToken={session?.replaced} autoFocus={focused && editorAutoFocus}
             currentPath={shown.path} linkTargets={around.linkTargets} recentPaths={recentPaths} getLinkSuggestions={getLinkOptions} linkTypes={linkTypeNames} onCreateLinked={linking.onCreate}
             embeddedFiles={around.embeddedFiles} embeddedNotes={around.embeddedNotes} files={fileInventory.files} notes={allNotes}
-            onUploadAttachment={focused && !isNew && canStartUpload && !attachments.disabled ? attachments : undefined}
+            onUploadAttachment={focused && !isNew && !readOnly && canStartUpload && !attachments.disabled ? attachments : undefined}
             insertion={focused && !isNew && attachments.insertion?.editorKey === shown.key ? attachments.insertion : undefined} onTitleVisibilityChange={focused ? setNoteTitleVisible : noop}
-            onTitleChange={(title) => editPane({ title })} onBodyChange={(body) => {
-              if (isNew || !session || body.length < LARGE_NOTE_LENGTH) return editPane({ body });
+            onTitleChange={title => editPane({ title })} onBodyChange={(body, wholeBody) => {
+              const change = () => wholeBody && session ? changeSessionDraft(session, body) : editPane({ body });
+              if (isNew || !session || body.length < LARGE_NOTE_LENGTH) return change();
               let accepted = false;
-              startTransition(() => { accepted = editPane({ body }) !== false; });
+              startTransition(() => { accepted = change() !== false; });
               return accepted;
             }}
-            valueIsCurrent={!isNew && session ? (body, token) => session.draft.body === body && session.replaced === token : undefined}
             onOpenLink={(path, options) => {
               const passage = options?.anchor ? { anchor: options.anchor } : undefined;
               if (options?.where === "tab") openInNewTab(path, passage);

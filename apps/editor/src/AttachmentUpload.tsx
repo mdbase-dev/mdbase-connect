@@ -9,6 +9,7 @@ import type { ActionMenuItem } from "./ContextMenu";
 import { FilePlusIcon as FilePlus } from "./icons";
 import type { FileInventoryController } from "./file-inventory-controller";
 import type { CollectionFile, CollectionGateway } from "./model";
+import { NOTE_SESSION_TIMEOUT_MS } from "./note";
 import type { NoteSession } from "./note-session";
 import { FrozenCollectionError, StaleCollectionOperationError, type CollectionMutationScope } from "./collection-mutation-scope";
 
@@ -120,6 +121,9 @@ export function useAttachmentUpload(input: {
   scope: CollectionMutationScope;
   setNotice: (message?: string, tone?: "info" | "success" | "error") => void
 }): AttachmentUploadController {
+  const activeSession = useRef(input.activeSession);
+  activeSession.current = input.activeSession;
+  const pickerSession = useRef<NoteSession>(undefined);
   const fileInput = useRef<HTMLInputElement>(null);
   const directUploadInput = useRef<HTMLInputElement>(null);
   const sequence = useRef(0);
@@ -158,9 +162,7 @@ export function useAttachmentUpload(input: {
       return Promise.resolve();
     }
     const token = input.scope.token();
-    const session = input.activeSession();
-    if (!session || files.length === 0) return Promise.resolve();
-    return input.scope.register(token, uploadBatch(files, token, session));
+    return input.scope.register(token, performAttach(files, token));
   }
 
   async function uploadFiles(files: readonly File[], folder?: string): Promise<void> {
@@ -211,14 +213,31 @@ export function useAttachmentUpload(input: {
       return;
     }
     const session = mode === "note" ? input.activeSession() : undefined;
-    if (!await requestAccess() || (mode === "note" && session !== input.activeSession())) return;
+    if (mode === "note" && !session) return;
+    if (!await requestAccess() || (mode === "note" && session !== activeSession.current())) return;
     // Connect can consume the click that opened its window. A picker needs a
     // fresh user activation once the person returns from approval.
     if (navigator.userActivation && !navigator.userActivation.isActive) {
       input.setNotice(t`Attachment access granted. Choose files again to open the file picker.`, "success");
       return;
     }
+    if (mode === "note") {
+      pickerSession.current = session;
+      picker.oncancel = () => { pickerSession.current = undefined; };
+    }
     picker.click();
+  }
+
+  async function performAttach(files: readonly File[], token: ReturnType<CollectionMutationScope["token"]>) {
+    const session = pickerSession.current ?? input.activeSession();
+    pickerSession.current = undefined;
+    if (!files.length) return;
+    if (!session || (!session.roomReady && !await session.waitForRoom(NOTE_SESSION_TIMEOUT_MS)) ||
+        activeSession.current() !== session || !input.scope.isCurrent(token) || session.deleted) {
+      input.setNotice(files.map(file => attachmentUploadFailure(file.name, undefined).message).join(" "), "error");
+      return;
+    }
+    await uploadBatch(files, token, session);
   }
 
   async function uploadBatch(
@@ -270,7 +289,7 @@ export function useAttachmentUpload(input: {
         return;
       }
       if (session) {
-        if (input.scope.isFrozen || input.activeSession() !== session || session.deleted) {
+        if (input.scope.isFrozen || activeSession.current() !== session || session.deleted) {
           const changed = plural(references.length, { one: `The file was uploaded, but the note changed before its link could be inserted.`, other: `The files were uploaded, but the note changed before its link could be inserted.` });
           if (summary) announceProblem(`${changed} ${summary}`);
           else announce(changed, "success");
@@ -301,7 +320,7 @@ export function useAttachmentUpload(input: {
 
   function uploadReference(source: File): Promise<string> {
     const transfer = input.scope.run(async (token): Promise<{ reference: string } | { error: unknown }> => {
-      const session = input.activeSession();
+      const session = activeSession.current();
       if (!session || session.deleted) throw new Error(t`The note is no longer editable.`);
       const owner = startTransfer();
       if (!owner) return { error: new AttachmentUploadStopped(t`Uploading files…`) };
@@ -312,7 +331,7 @@ export function useAttachmentUpload(input: {
           if (input.scope.owns(token) && !activeTransfer.current) input.setNotice(file.message, "info");
           return { error: file };
         }
-        if (input.scope.isFrozen || input.activeSession() !== session || session.deleted) {
+        if (input.scope.isFrozen || activeSession.current() !== session || session.deleted) {
           throw new Error(t`The file was uploaded, but the note changed before its link could be inserted.`);
         }
         return { reference: attachmentReference(file, session.document.path) };

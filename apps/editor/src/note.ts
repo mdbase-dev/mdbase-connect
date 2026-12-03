@@ -9,6 +9,8 @@ import {
   recordDisplayField
 } from "./field-reference";
 
+// Shared by session writes and waits for a live pane. The SDK reserves one quarter for reads.
+export const NOTE_SESSION_TIMEOUT_MS = 4000;
 export const LARGE_NOTE_LENGTH = 100_000;
 
 /** A note keeps its editor and undo history when creation completes. */
@@ -37,9 +39,10 @@ export function summaryFromDocument(document: NoteDocument): NoteSummary {
   return { ...document, file: { ...document.file, path: document.path } };
 }
 
-// The heading's text is on the '#' line itself. An empty '#' line is not a
-// title, or retitling would replace the paragraph below it.
-const titleHeading = /^#[ \t]+(\S.*?)(?:\r?\n|$)/;
+const titleHeading = /^#[ \t]+(\S.*?)(?:\r?\n(?:\r?\n)?|$)/;
+export function headingBodyFrom(body: string): number {
+  return body.match(titleHeading)?.[0].length ?? 0;
+}
 
 export function editableNote(
   note: NoteDocument,
@@ -61,7 +64,7 @@ export function editableNote(
 
   const heading = body.match(titleHeading);
   if (heading) {
-    const content = body.slice(heading[0].length).replace(/^\r?\n/, "");
+    const content = body.slice(heading[0].length);
     return { title: heading[1].trim(), body: content, source: { kind: "heading" } };
   }
 

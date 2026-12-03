@@ -1,5 +1,5 @@
 import { draftCheckpoints } from "./draft-checkpoints";
-import { holdWorkspaceModule, navigateToEditor, openLocalCollection, reloadLocalCollection, largeCollectionTest, waitForLocalWorkspace } from "./local-collection";
+import { holdWorkspaceModule, navigateToEditor, openLocalCollection, seedLocalCollection, reloadLocalCollection, largeCollectionTest, waitForLocalWorkspace } from "./local-collection";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { expect, test, type Locator } from "@playwright/test";
@@ -389,6 +389,7 @@ test("edits and autosaves a Markdown note", async ({ page }) => {
 });
 
 test("recovers unsent note edits after reload without silently saving them", async ({ page }) => {
+  await seedLocalCollection(page.context(), 12, true);
   await openLocalCollection(page, 12);
   const body = page.getByRole("textbox", { name: "Note body" });
   await expect(body).toBeEditable();

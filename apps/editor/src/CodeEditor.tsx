@@ -21,7 +21,7 @@ import { forEachDiagnostic, lintGutter, setDiagnosticsEffect, linter, lintKeymap
 import { closeSearchPanel, highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
 import { markdownAnchorLine } from "./markdown-fragments";
 import { firstBodyMatch } from "./note-search";
-import { registerActiveEditor, unregisterActiveEditor, type NotePassage } from "./code-editor-reveal";
+import { paneAnchors, panePositions, registerActiveEditor, unregisterActiveEditor, type NotePassage, type PaneProjection } from "./code-editor-reveal";
 import { changedSpan } from "./changed-span";
 import { Compartment, EditorSelection, EditorState, Prec, StateEffect, StateField, Transaction, type Extension, type Text } from "@codemirror/state";
 import {
@@ -68,6 +68,9 @@ type EditorVariant = "writer" | "source";
 export type MarkdownFormat = "bold" | "italic" | "code" | "link";
 
 interface CodeEditorProps {
+  room?: import("./note-room").NoteRoom;
+  projection?: PaneProjection;
+  roomTextFrom?: (text: string) => number;
   value: string;
   onChange?: (value: string) => void | boolean;
   label: string;
@@ -158,6 +161,7 @@ export { internalLinkAt } from "./code-editor-writer-interactions";
 export { linkCompletion, mentionScope } from "./code-editor-completions";
 
 export function CodeEditor({
+  room, roomTextFrom, projection,
   value,
   onChange,
   label,
@@ -197,7 +201,7 @@ export function CodeEditor({
   valueIsCurrent,
   header,
   footer,
-  commentAnchors: anchors = EMPTY_ANCHORS,
+  commentAnchors: proseAnchors = EMPTY_ANCHORS,
   activeComment = null,
   commentReveal,
   passage,
@@ -216,12 +220,19 @@ export function CodeEditor({
     return host;
   });
   const viewRef = useRef<EditorView | undefined>(undefined);
+  const paneProjection = useRef(projection);
+  paneProjection.current = projection;
+  const points = panePositions(projection, viewRef.current?.state.doc.length ?? value.replace(/\r\n?/g, "\n").length).points;
+  const anchors = useMemo(() => paneAnchors(proseAnchors, points), [proseAnchors, points]);
   const appliedRemoteToken = useRef<number | null>(null);
   const onChangeRef = useRef(onChange);
   const valueIsCurrentRef = useRef(valueIsCurrent);
   valueIsCurrentRef.current = valueIsCurrent;
   const lastChange = useRef<{ doc: Text; value: string } | undefined>(undefined);
   const syncing = useRef(false);
+  const roomMode = useRef(new Compartment());
+  const roomText = room?.text;
+  const bound = useRef<typeof room>(undefined);
   const historyMode = useRef(new Compartment());
   const vimMode = useRef(new Compartment());
   const wrapping = useRef(new Compartment());
@@ -346,6 +357,7 @@ export function CodeEditor({
     if (!parentRef.current) return;
     const extensions: Extension[] = [
       remoteChangeLines,
+      roomMode.current.of(emptyExtension),
       vimMode.current.of(emptyExtension),
       historyMode.current.of([history()]),
       Prec.highest(attachmentCapture(() => onUploadAttachmentRef.current)),
@@ -399,7 +411,9 @@ export function CodeEditor({
     const focusBeforeMount = parentRef.current.ownerDocument.activeElement;
     const view = new EditorView({ parent: parentRef.current, state,
       dispatchTransactions(transactions, editor) {
-        if (!syncing.current && transactions.some(transaction => transaction.docChanged)) {
+        if (bound.current && editor.state.readOnly && transactions.some(tr => tr.docChanged && !tr.annotation(Transaction.remote))) return;
+        if (bound.current?.text && !editor.state.doc.length && bound.current.startParagraph(editor, transactions)) return;
+        if (!bound.current?.text && !syncing.current && transactions.some(transaction => transaction.docChanged)) {
           const doc = transactions[transactions.length - 1].newDoc;
           const next = doc.sliceString(0, doc.length, lineSeparator);
           if (onChangeRef.current?.(next) === false) return;
@@ -416,7 +430,7 @@ export function CodeEditor({
       view.scrollDOM.append(host);
       setFooterHost(host);
     }
-    if (documentId) registerActiveEditor(documentId, view);
+    if (documentId) registerActiveEditor(documentId, view, () => panePositions(paneProjection.current, view.state.doc.length));
     if (anchors.length) showCommentAnchors(view, anchors, activeComment);
     requestAnimationFrame(() => {
       if (viewRef.current !== view) return;
@@ -444,6 +458,18 @@ export function CodeEditor({
     // Runtime preferences are reconfigured by the effects below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useLayoutEffect(() => {
+    const view = viewRef.current;
+    if (!view || !room || !roomText) return;
+    bound.current = room;
+    const stop = room.bind(view, roomMode.current, roomTextFrom);
+    return () => {
+      stop();
+      if (viewRef.current === view) view.dispatch({ effects: roomMode.current.reconfigure(emptyExtension) });
+      bound.current = undefined;
+    };
+  }, [room, roomText, roomTextFrom]);
 
   useEffect(() => {
     let cancelled = false;
@@ -546,7 +572,7 @@ export function CodeEditor({
 
   useEffect(() => {
     const view = viewRef.current;
-    if (!view) return;
+    if (!view || bound.current) return;
     if (valueIsCurrentRef.current && !valueIsCurrentRef.current(value, remoteApplyToken)) return;
     let externalReset = false;
     if (remoteApplyToken !== undefined && appliedRemoteToken.current !== remoteApplyToken) {
@@ -579,7 +605,7 @@ export function CodeEditor({
       const timeout = setTimeout(() => { if (viewRef.current === view) view.dispatch({ effects: remoteChange.of(Decoration.none) }); }, 900);
       return () => clearTimeout(timeout);
     }
-  }, [value, remoteApplyToken]);
+  }, [value, remoteApplyToken, roomText]);
 
   useEffect(() => {
     const view = viewRef.current;

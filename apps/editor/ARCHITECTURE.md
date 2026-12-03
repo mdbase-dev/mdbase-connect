@@ -125,6 +125,23 @@ has a save due, or has writing awaiting a decision. The SDK record session owns
 the current record, edits, checkpoints, conflicts and autosave. The Editor
 projects its Markdown into title and body controls.
 
+Opening an editable note loads the room module when its replica serves rooms.
+While joining, the pane shows the confirmed note read-only. A live body uses
+the shared CodeMirror range binding. A heading shown in the title field is
+outside the bound range. Each view keeps its own undo history. Presence
+publishes a relative selection for the focused view and withdraws it on blur.
+The SDK owns room checkpoints and hands unsaved text back to the same session
+when a room ends. Frontmatter uses the record session throughout.
+While online, a crash or reload can lose typing since the last room save.
+After connection loss, a person who retypes or undoes back to exactly the last
+confirmed text can lose that change if the page closes before the earlier room
+save settles (#2493). Other offline typing becomes an ordinary recoverable
+draft after the timed flush.
+
+In a room, two people changing the same field at the same moment get the later
+write, shown to both (#2497).
+Withdrawing a comment clears its confirmed text and marks it withdrawn in one write. A peer’s uncheckpointed typing in that comment’s own note survives on the next room checkpoint.
+
 `runNoteOperation` queues explicit commands for each open session. Commands
 that replace text use the revision shown. Moving a note uses its ID and source
 path. Leaving a note lets its scheduled save finish. A collection switch drains

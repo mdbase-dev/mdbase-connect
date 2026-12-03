@@ -6270,6 +6270,7 @@ msgstr "これは mdbase にあるこのノートの最も古いバージョン�
 #: src/next-editor-records.ts
 #: src/note-session.ts
 #: src/use-note-actions.ts
+#: src/use-note-comments.ts
 msgid "This item changed elsewhere. Review the latest version before trying again."
 msgstr "この項目は別の場所で変更されました。もう一度試す前に最新版を確認してください。"
 

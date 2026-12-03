@@ -1,3 +1,4 @@
+import { NOTE_SESSION_TIMEOUT_MS } from "./note";
 import { connectionNotice } from "@mdbase-dev/ui/connection-notice";
 import type { NoteLocation } from "./model";
 import { EditorGatewayError, UnconfirmedFileUpload } from "./gateway";
@@ -54,9 +55,6 @@ import type {
 import type { EditorSyncState } from "./app-state-types";
 import { EDITOR_APP_ID } from "./note-history";
 
-// The SDK reserves one quarter for reads, leaving 3 s to await the receipt.
-const NOTE_SESSION_TIMEOUT_MS = 4000;
-
 type CollectionOperation = CollectionDescription["operations"][number];
 
 /** Editor operations a native v2 capability grants. Type documents are written
@@ -109,6 +107,7 @@ export class NativeEditorGateway implements CollectionGateway {
   private membershipDowngrade = false;
   private readonly stops: Array<() => void> = [];
   private readonly scopeLifetime = new AbortController();
+  private readonly accountNames = new Map<string, string>();
   private readonly plans = new Map<string, TypePackPlan>();
 
   /** `declaration` is the bundled app declaration; with it the summary reports
@@ -166,6 +165,8 @@ export class NativeEditorGateway implements CollectionGateway {
     if (people) this.peopleDirectory = async (options: { signal?: AbortSignal } = {}) => {
       const directory = await people.directory({ members: "omit", signal: this.signal(options.signal) });
       this.check();
+      for (const person of [directory.account, ...(directory.members ?? [])])
+        if (person.accountId) this.accountNames.set(person.accountId, person.name);
       return directory;
     };
   }
@@ -639,15 +640,23 @@ export class NativeEditorGateway implements CollectionGateway {
     const isPrivate = this.isPrivate();
     const legacy = isPrivate || draft ? undefined : legacyNoteDraft(server, this.connection.id, path);
     const importDraft = draft ?? (legacy?.draft && !legacy.matches(await this.read(path)) ? legacy.draft : undefined);
+    const room = this.operations().includes("update") && this.client.hello.features.includes("room-v1") && this.syncState() !== "offline"
+      ? await import("./note-room") : undefined;
     const lease = await this.client.records.open(id ?? { path }, {
-      autosave: { idleMs: 650 }, requireLive: true, timeoutMs: NOTE_SESSION_TIMEOUT_MS,
+      room: room?.liveRooms, autosave: { idleMs: 650 }, requireLive: true, timeoutMs: NOTE_SESSION_TIMEOUT_MS,
       signal: this.scopeLifetime.signal,
       ...(isPrivate ? {} : { checkpoint: { scope: `mdbase-editor:${server}`, importDraft } })
     });
     try {
       this.check();
       legacy?.finish(lease.session.getSnapshot(), !!importDraft);
-      return lease;
+      if (!room) return lease;
+      const roomEditor = new room.NoteRoom(lease, this.client, id => this.accountNames.get(id));
+      const stop = roomEditor.watchSaves(NOTE_SESSION_TIMEOUT_MS);
+      const released = new AbortController();
+      const signal = AbortSignal.any([this.scopeLifetime.signal, released.signal]);
+      signal.addEventListener("abort", stop, { once: true });
+      return { session: lease.session, roomEditor, signal, release() { released.abort(); lease.release(); } };
     } catch (error) { lease.release(); throw error; }
   }
 

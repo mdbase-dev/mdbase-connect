@@ -1,4 +1,5 @@
 import { noteProperties, noteWriter } from "./workspace-chunks";
+import { deferred } from "./test/private-grant-script";
 import { NoteSession } from "./note-session";
 import type { EditorCollectionSwitcher } from "./editor-collections";
 import { NativeEditorGateway } from "./native-gateway";
@@ -716,9 +717,9 @@ it("rejects an over-budget insertion and accepts the next edit", async () => {
   await waitFor(() => expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(true));
 });
 
-async function opened(second = false) {
+async function opened(second = false, rooms = false) {
   await noteWriter.preload();
-  const f = await readyFixture({}, r => {
+  const f = await readyFixture({ rooms }, r => {
     r.seed({ path: "one.md", body: "Original", frontmatter: { topic: "Old" } });
     if (second) r.seed({ path: "two.md", body: "Other" });
   });
@@ -982,11 +983,10 @@ it("retains Source typing when switching notes before its first write finishes",
   await waitFor(() => expect(screen.getByRole("textbox", { name: "Note body" })).toHaveValue("Original first later"), { timeout: 1800 });
 });
 
-it.each(["Use latest", "Keep my edits"])("preserves a concurrent edit to the same property until I choose %s", async choice => {
-  const { replica, id } = await opened();
-  fireEvent.click(screen.getByRole("button", { name: "Note properties" }));
-  fireEvent.click(await screen.findByRole("tab", { name: "Advanced" }));
-  const raw = await screen.findByRole("textbox", { name: "Raw frontmatter JSON" });
+it.each([false, true].flatMap(rooms => ["Use latest", "Keep my edits"].map(choice => ({ rooms, choice }))))("preserves a concurrent edit to the same property until I choose $choice (rooms: $rooms)", async ({ rooms, choice }) => {
+  const { replica, id, session } = await opened(false, rooms);
+  if (rooms) await waitFor(() => expect(session.getSnapshot().room?.status).toBe("live"));
+  const raw = await advanced();
   fireEvent.change(raw, { target: { value: '{"topic":"Mine"}' } });
   act(() => replica.editElsewhere(id, { frontmatter: { topic: "Peer" } }));
   const resolve = await screen.findByRole("button", { name: choice });
@@ -1220,8 +1220,9 @@ it("offers a held field and its peer value before writing the chosen value exact
   expect(screen.queryByRole("status", { name: "Unsaved draft found" })).toBeNull();
 });
 
-it.each(["Keep my edits", "Use latest"])("asks once about overlapping Advanced input, then writes the %s choice", async choice => {
-  const { replica, id, session, client } = await opened();
+it.each([false, true].flatMap(rooms => ["Keep my edits", "Use latest"].map(choice => ({ rooms, choice }))))("asks once about overlapping Advanced input, then writes $choice (rooms: $rooms)", async ({ rooms, choice }) => {
+  const { replica, id, session, client } = await opened(false, rooms);
+  if (rooms) await waitFor(() => expect(session.getSnapshot().room?.status).toBe("live"));
   const raw = await advanced();
   const submit = vi.spyOn(client, "submit");
   change(raw, '{"topic":"Mine", "author":"Local"');
@@ -1823,8 +1824,9 @@ it("reports the discarded invalid form after peer deletion made it read-only", a
   expect(screen.getByText("Invalid property edits were discarded.")).toBeVisible();
 });
 
-it.each(["Keep my edits", "Use latest"])("%s asks again when the peer changes the field after the first question was shown", async answer => {
-  const f = await opened();
+it.each([false, true].flatMap(rooms => ["Keep my edits", "Use latest"].map(answer => ({ rooms, answer }))))("$answer asks again when the peer changes the field after the first question was shown (rooms: $rooms)", async ({ rooms, answer }) => {
+  const f = await opened(false, rooms);
+  if (rooms) await waitFor(() => expect(f.session.getSnapshot().room?.status).toBe("live"));
   const raw = await advanced();
   change(raw, '{"topic":"Mine"');
   act(() => f.replica.editElsewhere(f.id, { frontmatter: { topic: "Peer one" } }));
@@ -1944,4 +1946,63 @@ it("does not name an Untitled file from an unrelated save after a title edit was
   await waitFor(() => expect(screen.getByRole("main", { name: "Note editor" })).toHaveAttribute("data-save-state", "saved"));
   expect(f.replica.allRecords[0].path).toBe("Untitled.md");
   expect(submit.mock.calls.flatMap(([ops]) => ops.map(op => op.kind))).toEqual(["update"]);
+});
+
+async function openSuggestion(rooms: boolean) {
+  const keys = ["document", "created_at", "motivation", "target", "suggestion", "status", "resolved_at"];
+  const fixture = await readyFixture({ rooms, contracts: [{ id: "mdbase.comment", version: "1.0.0", type: "comment",
+    fields: Object.fromEntries(keys.map(key => [key, key])) }] }, replica => {
+    replica.seedType("comment", {});
+    replica.seed({ path: "one.md", body: "# Title\n\nOne two three." });
+    replica.seed({ path: "comments/change.md", body: "Add punctuation", types: ["comment"], frontmatter: {
+      document: "[[one]]", created_at: "2026-12-01T00:00:00Z", motivation: "editing", status: "open",
+      target: { quote: { exact: "two" } }, suggestion: { replacement: "two!" }
+    } });
+  });
+  const reader = await fixture.replica.client();
+  onTestFinished(() => reader.close());
+  const view = render(<SdkEditorRoot sdk={fixture.mdbase} />);
+  fireEvent.click(await screen.findByRole("option", { name: /^(one|Title)( |$)/i }));
+  await waitFor(() => expect(screen.getByLabelText("Note body")).toHaveValue("One two three."));
+  fireEvent.click(await screen.findByRole("button", { name: "Comments" }));
+  const accept = await screen.findByRole("button", { name: "Accept" });
+  return { fixture, reader, view, accept };
+}
+
+it.each([true, false])("accepts an offline suggestion once with rooms enabled = %s", async rooms => {
+  const { fixture, reader, view, accept } = await openSuggestion(rooms);
+  await act(async () => fixture.replica.setOnline(false));
+  await waitFor(() => expect(fixture.client.status.connection).toBe("offline"));
+  fireEvent.click(accept);
+  try {
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Accept" })).toBeNull(), { timeout: 7000 });
+    await act(async () => fixture.replica.setOnline(true));
+    await waitFor(async () => {
+      const record = await reader.get({ path: "one.md" }, { include: { body: true } });
+      expect(record.body).toBe("# Title\n\nOne two! three.");
+      expect((await reader.get({ path: "comments/change.md" })).frontmatter).toMatchObject({ status: "resolved", suggestion: { outcome: "accepted" } });
+    }, { timeout: 8000 });
+  } finally { fixture.replica.setOnline(true); view.unmount(); }
+}, 20000);
+
+it.each([true, false])("refuses Accept if its note lease ends while checking the comment with rooms enabled = %s", async rooms => {
+  const opened = vi.spyOn(NativeEditorGateway.prototype, "openNote");
+  onTestFinished(() => opened.mockRestore());
+  const { reader, view, accept } = await openSuggestion(rooms);
+  const lease = await opened.mock.results[opened.mock.calls.findIndex(([path]) => path === "one.md")]!.value;
+  const check = deferred<void>();
+  const read = NativeEditorGateway.prototype.read;
+  const reading = vi.spyOn(NativeEditorGateway.prototype, "read").mockImplementation(async function(this: NativeEditorGateway, ...args) {
+    if (args[0] === "comments/change.md") await check.promise;
+    return read.apply(this, args);
+  });
+  try {
+    fireEvent.click(accept);
+    await waitFor(() => expect(reading.mock.calls.some(([path]) => path === "comments/change.md")).toBe(true));
+    lease.release();
+    check.resolve();
+    await screen.findByText(/This edit cannot be made here/);
+    expect((await reader.get({ path: "one.md" }, { include: { body: true } })).body).toBe("# Title\n\nOne two three.");
+    expect((await reader.get({ path: "comments/change.md" })).frontmatter.status).toBe("open");
+  } finally { check.resolve(); reading.mockRestore(); view.unmount(); }
 });

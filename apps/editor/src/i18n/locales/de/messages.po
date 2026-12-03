@@ -6270,6 +6270,7 @@ msgstr "Dies ist die älteste Version dieser Notiz in mdbase."
 #: src/next-editor-records.ts
 #: src/note-session.ts
 #: src/use-note-actions.ts
+#: src/use-note-comments.ts
 msgid "This item changed elsewhere. Review the latest version before trying again."
 msgstr "Dieses Element wurde an anderer Stelle geändert. Prüfen Sie vor einem erneuten Versuch die aktuelle Version."
 

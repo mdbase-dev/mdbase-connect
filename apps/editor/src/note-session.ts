@@ -1,10 +1,11 @@
+import type { EditorLease } from "./note-room";
 import { PropertyEdits, type FieldPatch } from "./property-edits";
-import { MdbaseError, type RecordSessionSnapshot, type PlainValue, type RecordLease, type RecordSession } from "@mdbase-dev/sdk";
+import { MdbaseError, type RecordSessionSnapshot, type PlainValue, type RecordSession } from "@mdbase-dev/sdk";
 import { t } from "@lingui/core/macro";
 import type { CollectionTypeDescriptor, JsonObject } from "./connect-types";
 import type { CollectionGateway, NoteDocument, TitleSource } from "./model";
 import { noteDocument } from "./next-editor-records";
-import { editableNote, newNoteEditorKey, persistedBody, sameFieldValue, titlePatch } from "./note";
+import { NOTE_SESSION_TIMEOUT_MS, editableNote, headingBodyFrom, newNoteEditorKey, persistedBody, sameFieldValue, titlePatch } from "./note";
 
 export type SaveState = "saved" | "waiting" | "saving" | "conflict" | "recovery" | "error";
 export type NoteActivity = "saving" | "properties" | "renaming" | "moving" | "deleting" | "validating";
@@ -26,6 +27,8 @@ export function displayedRecord(snapshot: RecordSessionSnapshot) {
  * its Markdown into the editor's title/body draft and back.
  */
 export class NoteSession {
+  private readonly released = new AbortController();
+  private readonly lifetime: AbortSignal;
   readonly propertyEdits = new PropertyEdits();
   readonly editorSessionKey: string;
   draft: Draft;
@@ -42,14 +45,17 @@ export class NoteSession {
   replaced = 0;
 
   constructor(
-    private readonly lease: RecordLease,
+    private readonly lease: EditorLease,
     private readonly types: () => CollectionTypeDescriptor[]
   ) {
+    this.lifetime = lease.signal ? AbortSignal.any([this.released.signal, lease.signal]) : this.released.signal;
     this.editorSessionKey = newNoteEditorKey(this.snapshot.record);
     this.draft = this.project();
   }
 
   get snapshot() { return this.lease.session.getSnapshot(); }
+  get roomEditor() { return this.lease.roomEditor; }
+  get markdown() { return this.roomEditor?.text?.toString() ?? this.snapshot.body; }
   get path() { return displayedRecord(this.snapshot).path; }
   get document() { return noteDocument(displayedRecord(this.snapshot), this.snapshot.state === "saved_on_device"); }
   get remoteDocument() { return this.snapshot.remote && noteDocument(this.snapshot.remote); }
@@ -64,7 +70,7 @@ export class NoteSession {
   }
   get windowWriting() {
     const { checkpoint, dirty, recovery } = this.snapshot;
-    return this.propertyEdits.dirty ||
+    return this.propertyEdits.dirty || (dirty && this.markdown !== this.snapshot.body) ||
       ((dirty || !!recovery) && !(checkpoint?.stored && !checkpoint.problem));
   }
   get deletedElsewhere() { return this.snapshot.state === "deleted"; }
@@ -75,8 +81,80 @@ export class NoteSession {
     return state === "unsaved" ? "waiting" : state;
   }
 
-  subscribe(listener: () => void) { return this.lease.session.subscribe(listener); }
-  setBody(body: string) { this.lease.session.setBody(body); }
+  subscribe(listener: () => void) {
+    let text = this.roomEditor?.text;
+    text?.observe(listener);
+    const stop = this.lease.session.subscribe(() => {
+      const next = this.roomEditor?.text;
+      if (text !== next) { text?.unobserve(listener); text = next; text?.observe(listener); }
+      listener();
+    });
+    const unsubscribe = () => {
+      this.lifetime.removeEventListener("abort", unsubscribe);
+      stop();
+      text?.unobserve(listener);
+      text = undefined;
+    };
+    this.lifetime.addEventListener("abort", unsubscribe, { once: true });
+    return unsubscribe;
+  }
+  /** A newly created note keeps accepting text in its creation buffer until
+   * the session can take it, including while the first room join is pending. */
+  get roomReady() { return !this.lifetime.aborted && (!this.snapshot.room || this.snapshot.room.status === "live"); }
+
+  waitForRoom(timeoutMs?: number) {
+    return this.waitUntil(() => this.roomReady, timeoutMs);
+  }
+
+  /** A record watch and the room-entry stream can deliver the same write
+   * separately. A command taking these bytes waits for the displayed text. */
+  async waitForShownContent(note: NoteDocument) {
+    const matches = () => (this.snapshot.room ? this.roomEditor?.text?.toString() : this.snapshot.body) === note.body &&
+      sameFieldValue(this.snapshot.frontmatter, note.frontmatter);
+    if (!await this.waitUntil(matches, NOTE_SESSION_TIMEOUT_MS) || this.lifetime.aborted || !matches())
+      throw new Error(t`This item changed elsewhere. Review the latest version before trying again.`);
+    this.assertShown(note);
+    this.assertDecided();
+  }
+
+  async flushShown(shown = this.document) {
+    const note = await this.flush(shown);
+    if (this.snapshot.room) await this.waitForShownContent(note);
+    return note;
+  }
+
+  /** A whole-record replacement must not erase a peer edit received during its flush. */
+  async replacementBase(shown = this.document) {
+    const room = this.snapshot.room;
+    const body = this.markdown;
+    const fields = this.snapshot.frontmatter;
+    const base = await this.flushShown(shown);
+    if (room && (base.body !== body || !sameFieldValue(base.frontmatter, fields)))
+      throw new Error(t`This item changed elsewhere. Review the latest version before trying again.`);
+    return base;
+  }
+
+  private waitUntil(ready: () => boolean, timeoutMs?: number): Promise<boolean> {
+    const signal = this.lifetime;
+    if (signal.aborted || ready()) return Promise.resolve(!signal.aborted);
+    return new Promise(resolve => {
+      const finish = () => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", finish);
+        stop();
+        resolve(!signal.aborted && ready());
+      };
+      const stop = this.subscribe(() => { if (ready()) finish(); });
+      const timer = timeoutMs === undefined ? undefined : setTimeout(finish, timeoutMs);
+      signal.addEventListener("abort", finish, { once: true });
+    });
+  }
+
+  setBody(body: string) {
+    const room = this.roomEditor;
+    if (room?.text) room.replace(body);
+    else this.lease.session.setBody(body);
+  }
   patchFrontmatter(patch: Parameters<RecordSession["patchFrontmatter"]>[0]) { this.lease.session.patchFrontmatter(patch); }
   handoffFields(patch: FieldPatch, against: JsonObject) {
     const values = this.snapshot.frontmatter;
@@ -87,7 +165,7 @@ export class NoteSession {
   }
   resolve(keep: "mine" | "theirs") { this.lease.session.resolve({ keep }); }
   reviewDraft(keep: "mine" | "theirs") { return this.lease.session.reviewDraft(keep); }
-  release() { this.lease.release(); }
+  release() { this.released.abort(); this.lease.release(); }
   async save() {
     return this.lease.session.flush();
   }
@@ -115,6 +193,15 @@ export class NoteSession {
       if (this.snapshot.state === "saved_on_device") throw new Error(t`Check whether this change went through before trying again.`);
       return shown;
     }
+    if (this.snapshot.room) {
+      const result = await this.sync();
+      if (result.saved || this.awaitingChoice || this.dirty || this.snapshot.recovery)
+        throw new Error(t`Check whether this change went through before trying again.`);
+      if (result.record.id !== shown.id || result.record.path !== shown.path)
+        throw new Error(t`This item changed elsewhere. Review the latest version before trying again.`);
+      this.assertShown(result.record);
+      return noteDocument(result.record);
+    }
     let submitted = this.snapshot.recovery;
     const stop = this.subscribe(() => { submitted = this.snapshot.recovery ?? submitted; });
     try {
@@ -137,16 +224,28 @@ export class NoteSession {
   }
 
   private project() {
-    return editableNote({ ...this.document, body: this.snapshot.body, frontmatter: this.snapshot.frontmatter }, this.types());
+    return editableNote({ ...this.document, body: this.markdown, frontmatter: this.snapshot.frontmatter }, this.types());
   }
 
   edit(draft: Draft): void {
     const titleChanged = draft.title !== this.draft.title;
-    const body = persistedBody(draft.title, draft.body, draft.source);
     const previous = this.draft;
     this.draft = draft;
     try {
-      if (body !== this.snapshot.body) this.setBody(body);
+      const content = this.markdown;
+      let body = draft.body;
+      if (this.roomEditor?.text) {
+        let prefix = draft.source.kind === "heading" ? content.slice(0, headingBodyFrom(content)) : "";
+        const prose = draft.body === previous.body ? content.slice(prefix.length) : draft.body;
+        const eol = content.includes("\r\n") ? "\r\n" : "\n";
+        if (titleChanged && draft.source.kind !== "frontmatter") {
+          const title = draft.title.trim() || "Untitled";
+          prefix = prefix ? prefix.replace(/^(#[ \t]+)\S.*?(?=\s*$)/, (_, marker) => marker + title) : "# " + title + eol + (prose ? eol : "");
+        }
+        if (prefix && prose && !previous.body && !prefix.endsWith(eol + eol)) prefix += prefix.endsWith(eol) ? eol : eol + eol;
+        body = prefix + prose;
+      } else body = persistedBody(draft.title, draft.body, draft.source);
+      if (body !== content) this.setBody(body);
       const { frontmatter } = this.snapshot;
       const patch = titlePatch(draft.title, draft.source, frontmatter);
       if (titleChanged && !matchesTitlePatch(frontmatter, patch)) this.patchFrontmatter(patch as Record<string, PlainValue>);
@@ -162,8 +261,9 @@ export class NoteSession {
    * (an adopted remote version, "Use latest", discard). Returns whether it did.
    */
   reproject(metadataChanged = false): boolean {
-    if (!metadataChanged && this.projects(this.draft)) return false;
+    if (!this.roomEditor?.text && !metadataChanged && this.projects(this.draft)) return false;
     const next = this.project();
+    if (this.roomEditor?.text && (this.draft.title.trim() || "Untitled") === next.title) next.title = this.draft.title;
     if (next.body === this.draft.body && next.title === this.draft.title &&
         JSON.stringify(next.source) === JSON.stringify(this.draft.source)) return false;
     this.draft = next;
@@ -192,6 +292,8 @@ export async function recoveredNote(gateway: Pick<CollectionGateway, "recoverNot
 
 /** Owns note-session identity and path changes independently of React renders. */
 export class NoteSessionStore {
+  constructor(private readonly creating: (id: string) => boolean = () => false) {}
+
   private readonly sessions = new Map<string, NoteSession>();
   active?: NoteSession;
 
@@ -235,7 +337,7 @@ export class NoteSessionStore {
   }
 
   releaseIfUnused(session: NoteSession, shown: readonly string[]) {
-    if (shown.includes(session.path) || session.awaitingChoice || session.windowWriting || session.activity || session.deleted ||
+    if (this.creating(session.snapshot.record.id) || shown.includes(session.path) || session.awaitingChoice || session.windowWriting || session.activity || session.deleted ||
         session.mutationController || session.saveDue) return false;
     this.delete(session);
     return true;

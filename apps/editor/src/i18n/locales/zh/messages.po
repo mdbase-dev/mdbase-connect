@@ -6270,6 +6270,7 @@ msgstr "这是 mdbase 中此笔记最早的版本。"
 #: src/next-editor-records.ts
 #: src/note-session.ts
 #: src/use-note-actions.ts
+#: src/use-note-comments.ts
 msgid "This item changed elsewhere. Review the latest version before trying again."
 msgstr "此项已在别处更改。请查看最新版本后再重试。"
 

@@ -1,10 +1,10 @@
 # ADR 0015: Live rooms
 
-- Status: proposed (second draft). Steps 1 to 6 of the build order exist: the
+- Status: proposed (second draft). Steps 1 to 7 of the build order exist: the
   SDK room module, the contracts, the log service's envelope check, the replica
   serving rooms, room mode in the SDK's record session behind the
   `@mdbase-dev/sdk/room` entry point, and the editor binding in
-  `@mdbase-dev/ui/room`. No app joins a room yet.
+  `@mdbase-dev/ui/room`. The Editor now binds notes and cursors to these rooms.
 - Date: 2026-12-01, revised 2026-12-02 after building the module, writing the
   contracts, building the replica's part and building the SDK's
 
@@ -448,11 +448,7 @@ way. Yjs is an optional peer dependency that only the
 `@mdbase-dev/sdk/room` entry point imports, so apps that ask for no room do
 not load it. `docs/sdk-record-editing.md` is the guide.
 
-The Editor does not use `records.open`. It has its own
-`MdbaseRecordSession` class (`apps/editor/src/record-session.ts`), which an
-earlier draft of this section took for the SDK's. Step 7 has to move the
-Editor to `records.open` or give that class the same room mode; the first
-removes a second implementation of the same rules.
+The Editor uses `records.open` and supplies the room provider for live editing.
 
 **The editor binding** is `roomBinding` in `@mdbase-dev/ui/room`, so the SDK
 stays free of any editor. It needs only the room's Yjs text, not the SDK.
@@ -1100,10 +1096,10 @@ pin (0.7.8), with experiments on the binding and the record session.
 6. **UI package**: the CodeMirror range binding, `@mdbase-dev/ui/room`.
    **Done** (§9). Its tests run two editors on two copies of a Yjs text. The
    room module's editor scenarios (§11) pass with it in place of
-   `y-codemirror.next` when run by hand; nothing runs the two together in CI
-   until step 7.
+   `y-codemirror.next` when run by hand. Step 7 exercises both in the Editor suite.
 7. **Editor**: adopt room mode, which means editing through `records.open`
-   (§9), and show remote cursors from presence.
+   (§9), and show remote cursors from presence. **Done.** Two record sessions and real CodeMirror views are tested together,
+   including ordinary draft recovery after timed hand-back (see §10).
 8. **Obsidian** (above), as five changes:
    1. A test that presence and a room reach a peer through each of the
       plugin's two ways of syncing. **Done**, in this repository (above).

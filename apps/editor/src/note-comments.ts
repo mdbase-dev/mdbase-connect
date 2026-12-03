@@ -54,14 +54,14 @@ export function collectionComments(
   notes: readonly NoteSummary[],
   implementations: readonly CollectionContractImplementationDescriptor[],
   bodies: ReadonlyMap<string, string>,
-): CommentRecord[] {
+): (CommentRecord & Pick<NoteSummary, "id" | "revision">)[] {
   if (!implementations.length) return [];
-  const comments: CommentRecord[] = [];
+  const comments: (CommentRecord & Pick<NoteSummary, "id" | "revision">)[] = [];
   for (const note of notes) {
     const implementation = commentImplementationOf(note, implementations);
     if (!implementation) continue;
     const comment = commentFromRecord(note.path, contractFields(note.effectiveFrontmatter, implementation), note.body ?? bodies.get(note.path) ?? "");
-    if (comment) comments.push(comment);
+    if (comment) comments.push({ ...comment, id: note.id, revision: note.revision });
   }
   return comments;
 }
