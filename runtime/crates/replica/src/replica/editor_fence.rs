@@ -923,11 +923,15 @@ impl<S: Store> Replica<S> {
                     ..Tx::default()
                 })
                 .map_err(store_err)?;
-                self.sessions
+                // The buffer has changed, so a clean report from before it says
+                // nothing about this acknowledgement.
+                if let Some(claim) = self
+                    .sessions
                     .get_mut(&session)
                     .and_then(|s| s.editors.as_mut()?.get_mut(&key))
-                    .expect("a matched editor callback has a live claim")
-                    .clean_buffer = None;
+                {
+                    claim.clean_buffer = None;
+                }
                 if already_on_disk {
                     // A retry can acknowledge text the editor already saved. A
                     // no-op buffer transaction need not schedule another save.
