@@ -1179,6 +1179,55 @@ impl<S: Store> Replica<S> {
         }
         self.commit_editor(tx)
     }
+    /// Attribute a live edit independently of which receipt prefix the read proves.
+    fn editor_save_base<'a>(
+        &self,
+        path: &str,
+        row: &'a EditorWrite,
+        saved: &'a str,
+        hash: Hash,
+        prefix: usize,
+    ) -> &'a str {
+        let disk = row.disk.as_deref().unwrap_or(saved);
+        if let Some(ack) = &row.acknowledged
+            && ack.buffer == hash
+        {
+            return &ack.logical;
+        }
+        if saved == disk {
+            return disk;
+        }
+        let Some(ack) = &row.acknowledged else {
+            return row.steps[..prefix]
+                .last()
+                .and_then(|s| s.target.as_deref())
+                .unwrap_or(disk);
+        };
+        let delivered = &ack.logical;
+        let merge = self.editor_merge(path, disk, delivered, saved);
+        if merge.conflicts.is_empty() && merge.document == saved {
+            return delivered;
+        }
+
+        let (old_head, old_body) = row.pieces(disk);
+        let (head, body) = row.pieces(saved);
+        let (new_head, new_body) = row.pieces(delivered);
+        let pieces = [(old_head, head, new_head), (old_body, body, new_body)];
+        if !pieces
+            .iter()
+            .any(|(old, current, new)| old != new && current == new)
+        {
+            return disk;
+        }
+        if pieces
+            .iter()
+            .any(|(old, current, new)| old != new && current == old)
+        {
+            // A mixed save still owes the old piece. It adds no external edit.
+            return saved;
+        }
+        delivered
+    }
     /// A normal live read of the known file. A new base has already gone
     /// through ordinary ingest; its bytes establish the base without another edit.
     pub(super) fn ingest_editor_save(
@@ -1202,40 +1251,7 @@ impl<S: Store> Replica<S> {
         let observed = sha256(text.as_bytes());
         let prefix = row.published_prefix(Some(text));
         let delivered = row.acknowledged.as_ref();
-        let base = if let Some(ack) = delivered
-            && ack.buffer == observed
-        {
-            ack.logical.as_str()
-        } else if text == disk {
-            disk
-        } else if let Some(ack) = delivered {
-            let (old_head, old_body) = row.pieces(disk);
-            let (head, body) = row.pieces(text);
-            let (new_head, new_body) = row.pieces(&ack.logical);
-            let pieces = [(old_head, head, new_head), (old_body, body, new_body)];
-            let shown = pieces
-                .iter()
-                .any(|(old, saved, new)| old != new && saved == new);
-            if shown
-                && pieces
-                    .iter()
-                    .any(|(old, saved, new)| old != new && saved == old)
-            {
-                // The mixed save proves only the pieces it shows. It adds no edit.
-                text
-            } else if shown {
-                ack.logical.as_str()
-            } else {
-                disk
-            }
-        } else if let Some(base) = prefix
-            .checked_sub(1)
-            .and_then(|i| row.steps[i].target.as_deref())
-        {
-            base
-        } else {
-            disk
-        };
+        let base = self.editor_save_base(path, &row, text, observed, prefix);
 
         // Core accounts for a concurrent edit which takes the file past the
         // target. Capture only that edit, based on the target it actually shows.

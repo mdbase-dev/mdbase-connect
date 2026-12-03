@@ -2038,12 +2038,13 @@ impl<S: Store> Replica<S> {
                 return Err(ErrorCode::InvalidRequest.err("binary holds are resolved by upload"));
             }
         };
-        // The disk shows mine; publish the outcome from there.
+        // Publish conditionally from the local side of the hold.
         let current = self
             .read_view_doc(&DiskKey::Record(id))
             .map_err(store_err)?;
         // A held unlink also represents mine as empty text. The index
         // distinguishes an absent path from a file containing zero bytes.
+        // Nonempty mine can come from a late save to a displaced file.
         let disk_shown = if mine.is_empty()
             && self
                 .store
@@ -2093,6 +2094,13 @@ impl<S: Store> Replica<S> {
                 .collect()
         } else {
             Vec::new()
+        };
+        let how = match how {
+            HoldResolution::KeepMine if disk_shown.is_none() => {
+                self.require(session, crate::policy::capability::DELETE)?;
+                HoldResolution::Delete
+            }
+            other => other,
         };
         let mut ops = match how {
             HoldResolution::TakeTheirs if dismiss.is_empty() => {

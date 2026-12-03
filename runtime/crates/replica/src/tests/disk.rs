@@ -2065,6 +2065,54 @@ fn concurrent_disk_edits_hold_the_loser() {
     assert!(a.r.list_holds(a.s).unwrap().is_empty() && b.r.list_holds(b.s).unwrap().is_empty());
 }
 
+#[test]
+fn keeping_a_local_unlink_requires_delete_permission() {
+    use mdbn_wire::snapshot::TextOrBlob;
+    let svc = FakeLogService::new();
+    let mut a = node(&svc, 1);
+    let grant = B16([33; 16]);
+    crate::testkit::TestControlPlane::new(COL).approved_grant(
+        &svc,
+        grant,
+        [33; 32],
+        &["records.read", "records.edit"],
+        None,
+        a.r.cfg.device_id,
+    );
+    settle(&mut [&mut a]);
+    let (app, _) =
+        a.r.hello(
+            SessionAuth::Grant {
+                grant,
+                client_pk: [33; 32],
+            },
+            editor_hello(),
+        )
+        .unwrap();
+    let id = B16([8; 16]);
+    let hold = Hold {
+        id,
+        path: "missing.md".into(),
+        reason: mdbn_wire::client::HoldReason::Conflict,
+        since: 1,
+        base: Some(TextOrBlob::Text("A".into())),
+        mine: TextOrBlob::Text(String::new()),
+        theirs: Some(TextOrBlob::Text("B".into())),
+        saves: 1,
+    };
+    a.r.store_mut()
+        .commit(Tx {
+            holds_put: vec![hold.clone()],
+            ..Tx::default()
+        })
+        .unwrap();
+    let denied =
+        a.r.resolve_hold(app, id, HoldResolution::KeepMine)
+            .unwrap_err();
+    assert_eq!(denied.code(), Some(crate::api::ErrorCode::Forbidden));
+    assert_eq!(a.r.store().hold(&id).unwrap(), Some(hold));
+}
+
 /// A hold decision settles the conflict it came from on every replica (the
 /// dismissal is logged with the decision), and a kept copy is named after the
 /// host's computer label.

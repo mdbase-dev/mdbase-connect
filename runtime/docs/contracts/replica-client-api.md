@@ -1079,9 +1079,9 @@ hold = {
 | Method | Params | Result |
 |---|---|---|
 | `list_holds` | — | `[* hold]` (pushed as `holds` on change to subscribers via `subscribe_holds`) |
-| `resolve_hold` | `{0: uuid, 1: &(keep_mine: 0, take_theirs: 1, use: 2, delete: 3, keep_both: 4), ? 2: tstr / uuid}` | a `receipt`: resolving submits an ordinary mutation. `keep_mine` for a record is a three-way merge preferring mine; for a file it is a replace. `take_theirs` takes the confirmed version, `use` takes the supplied document (or a completed upload's transfer ID, for a file), `delete` deletes it. `keep_both` (files, and records when wanted) writes mine as a new entry at a distinct path, `name (conflict <device> <date>).ext`, and takes theirs at the original path. **Binary files are never merged.** |
+| `resolve_hold` | `{0: uuid, 1: &(keep_mine: 0, take_theirs: 1, use: 2, delete: 3, keep_both: 4), ? 2: tstr / uuid}` | a `receipt`: resolving submits an ordinary mutation. `keep_mine` deletes the record for a held local unlink. For a present record it is a three-way merge preferring mine, and for a file it is a replace. `take_theirs` takes the confirmed version, `use` takes the supplied document (or a completed upload's transfer ID, for a file), `delete` deletes it. `keep_both` (files, and records when wanted) writes mine as a new entry at a distinct path, `name (conflict <device> <date>).ext`, and takes theirs at the original path. **Binary files are never merged.** |
 
-`resolve_hold` requires `records.edit`, or `records.delete` for `delete`. With
+`resolve_hold` requires `records.edit`, or `records.delete` for `delete`. Keeping a local unlink also requires `records.delete`. With
 `records.edit`, the resolving mutation also dismisses the record's conflicts (§8.2),
 so no replica lists a conflict the hold decision settled. `<device>` in a `keep_both`
 path is the host's computer name when it sets one, else the device ID's first eight
@@ -1903,21 +1903,31 @@ the resulting document, it has reached the replica’s document at or after the
 write and the write is published. Deleting the record ends its path claim and
 invalidates its callback. A verified outside unlink also ends the claim, including when the unlink produces a conflict hold.
 Choosing the peer's version of that hold restores the file conditionally on
-the path still being absent. The replica removes the file conditionally against
+the path still being absent. Keeping the local deletion deletes the record on all
+replicas. Keeping a present zero-byte note preserves it as an empty note. The replica removes the file conditionally against
 its last known revision. Verified absence at the former path publishes all
 earlier outstanding writes and the delete in order. A save that wins the
 conditional removal goes through ordinary external-edit ingest (§8.1). A save
 that lands after removal goes through ordinary ingest for a new file.
 
 The path row retains the last acknowledged logical target and the hash of the
-buffer the editor accepted, across receipt expiry and restart. A live save of
-that buffer proves only the pieces it shows. Any typing it carried is captured
-once, relative to the logical target. For another save, a piece showing the
-delivered change establishes that target as the base for the person's edits.
-A save showing none of the delivered change uses the last verified file as
-its base. If it shows some changed pieces and the others still have their old
-file text, those other pieces remain owed. The acknowledgement waits for further file evidence or a clean report matching
-the file. Publication still requires file evidence. A delivered change, or a piece of it, that
+buffer the editor accepted, across receipt expiry and restart. While that acknowledgement is outstanding,
+the replica chooses the base of the person's edit from a live read in this order.
+
+1. A save hashing to the acknowledged buffer uses the delivered logical target.
+   This captures typing carried in a merged retry once.
+2. A read equal to the last verified file adds no edit.
+3. Core merges the logical target and the save against the last verified file.
+   If that merge is clean and equals the save, the save contains the delivered
+   change. The logical target is the edit base, including when the person
+   edited another property or body region in the same source piece.
+4. Otherwise the replica compares the changed source pieces. If one shows the
+   delivered text and another still shows the old file text, the save proves
+   only what it shows, adds no edit, and leaves the acknowledgement outstanding.
+   A shown piece with no other changed piece still at its old text gives the
+   logical target as base. With no shown piece the base is the verified file.
+
+Publication still requires file evidence. A delivered change, or a piece of it, that
 the person reverts before the editor has saved it is offered again.
 
 After the file shows a newer target, a later save of older text is an ordinary

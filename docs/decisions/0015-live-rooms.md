@@ -919,8 +919,9 @@ in what Obsidian saves.
   order of keys and no field. Writes of one record wait in order, and a
   read that shows a later one has shown those before it. A save of the
   acknowledged buffer captures only the person's difference from its logical
-  target. A save showing none of the delivered change uses the previous file
-  as its base. When it shows some changed pieces and the others still have
+  target. A later save also uses that target when Core’s merge of the delivery
+  and the save against the previous file is clean and equals the save. Otherwise
+  the changed source pieces distinguish a save built on the delivery from earlier typing. When it shows some changed pieces and the others still have
   their old file text, those pieces remain owed. The acknowledgement waits. When the owner reports clean after acknowledging and that report matches the
   verified file, in either arrival order, the replica reoffers the missing piece, including a reversal made before the save. A read of unchanged
   live bytes can show such a target. Evidence from a file the store replaced

@@ -1236,6 +1236,15 @@ mod review_r3 {
                 "explicitly reported, clean editor and peer still diverge after deadline"
             );
         }
+        fn unlink_open_file(peer: &mut Node, holder: &mut Node) {
+            fs::remove_file(holder.file()).unwrap();
+            for _ in 0..5 {
+                holder.observe();
+                holder.advance(2000);
+                peer.drive();
+            }
+        }
+
         #[test]
         fn verified_local_unlink_releases_claim_even_when_a_conflict_is_held() {
             let (_svc, mut a, mut b) = open_pair("absent-owner", "A");
@@ -1555,12 +1564,7 @@ mod review_r3 {
         fn taking_the_peers_text_after_an_outside_unlink_restores_the_file_and_publishes() {
             let (_s, mut a, mut b) = open_pair("unlink-pending", "A");
             let m = acknowledge_change(&mut a, &mut b, "A", "B");
-            fs::remove_file(b.file()).unwrap();
-            for _ in 0..5 {
-                b.observe();
-                b.advance(2000);
-                a.drive();
-            }
+            unlink_open_file(&mut a, &mut b);
             let hold = b.r.store().hold(&RID).unwrap().unwrap();
             assert!(!b.file().exists());
             assert_eq!(b.publication(m), Some(PublishState::Publishing));
@@ -1894,6 +1898,345 @@ mod review_r3 {
             assert_eq!(holder.r.head().seq, seq);
             assert_eq!(holder.publication(m), Some(PublishState::NotPublished));
             assert!(holder.r.store().editor_writes().unwrap().is_empty());
+        }
+
+        fn reported_editor(s: &str, dirty: bool) -> FenceEditor {
+            FenceEditor {
+                path: PATH.into(),
+                buffer: revision(s.as_bytes()),
+                dirty,
+            }
+        }
+
+        fn record_text(n: &Node) -> Option<String> {
+            n.r.store().record(&RID).unwrap().map(|r| r.doc)
+        }
+
+        fn ack_pending(n: &Node) -> bool {
+            n.r.store()
+                .editor_writes()
+                .unwrap()
+                .iter()
+                .any(|r| r.acknowledged.is_some())
+        }
+
+        #[test]
+        fn typing_in_the_changed_header_does_not_undo_a_later_peer_edit() {
+            let base = "---\nstate: old\ntitle: X\n---\nbody";
+            let accepted = base.replace("old", "blue");
+            let typed = accepted.replace("title: X", "title: typed");
+            let expected = base.replace("title: X", "title: typed");
+            let (_svc, mut a, mut b) = open_pair("header", base);
+            clean(&mut b, base);
+            let first = acknowledge_change(&mut a, &mut b, base, &accepted);
+            b.report(b.s, &accepted).unwrap();
+            let later = a.change(Some(&accepted), base).mutation;
+            a.drive();
+            b.drive();
+            b.no_callback();
+            b.advance(2000);
+            fs::write(b.file(), &typed).unwrap();
+            clean(&mut b, &typed);
+            observe_pair(&mut a, &mut b);
+            let peer = a.r.store().record(&RID).unwrap().unwrap().doc;
+
+            assert_eq!(peer, expected);
+            // No complete header has shown either target yet.
+            assert_eq!(b.publication(first), Some(PublishState::Publishing));
+            assert_eq!(b.publication(later), Some(PublishState::Publishing));
+        }
+
+        #[test]
+        fn last_report_for_a_path_controls_confirmation_inside_one_report_or_separate_calls() {
+            for same in [false, true] {
+                for dirty in [false, true] {
+                    let (_svc, mut a, mut b) = open_pair(&format!("rapid-{same}-{dirty}"), OLD);
+                    acknowledge_change(&mut a, &mut b, OLD, BOTH);
+                    fs::write(b.file(), MIXED).unwrap();
+                    let latest = if dirty {
+                        reported_editor(MIXED, true)
+                    } else {
+                        reported_editor(BOTH, false)
+                    };
+                    if same {
+                        b.r.fence_report(b.s, vec![reported_editor(MIXED, false), latest])
+                            .unwrap();
+                    } else {
+                        clean(&mut b, MIXED);
+                        b.r.fence_report(b.s, vec![latest]).unwrap();
+                    }
+                    observe_pair(&mut a, &mut b);
+                    b.no_callback();
+                    assert!(ack_pending(&b));
+                    if same {
+                        // Same physical file and same stored disk text: only the last duplicate counts.
+                        b.r.fence_report(
+                            b.s,
+                            vec![reported_editor(MIXED, false), reported_editor(MIXED, true)],
+                        )
+                        .unwrap();
+                        assert!(ack_pending(&b));
+                        b.no_callback();
+                    }
+                    clean(&mut b, MIXED);
+                    let mut buf = MIXED.to_string();
+                    answer_requests(&mut b, &mut buf);
+                    assert_eq!(buf, BOTH);
+                }
+            }
+        }
+
+        #[test]
+        fn same_header_typing_after_a_buffer_changed_retry_cannot_publish_an_unseen_header() {
+            let base = "---\nstate: old\ntitle: X\n---\nbody";
+            let blue = base.replace("old", "blue");
+            let before = base.replace("title: X", "title: draft");
+            let delivered = blue.replace("title: X", "title: draft");
+            let saved = delivered.replace("draft", "final");
+            let peer_target = base.replace("title: X", "title: final");
+            let (_s, mut a, mut b) = open_pair("retry-receipt", base);
+            a.change(Some(base), &blue);
+            a.drive();
+            b.drive();
+            let (cb, _) = b.callback();
+            b.r.fence_result(b.s, cb, FenceResult::BufferChanged(before.clone()))
+                .unwrap();
+            let (cb, req) = b.callback();
+            assert_eq!(req.expected, revision(delivered.as_bytes()));
+            b.r.fence_result(b.s, cb, FenceResult::Applied).unwrap();
+            let last = a.change(Some(&blue), &peer_target).mutation;
+            a.drive();
+            b.drive();
+            b.report(b.s, &saved).unwrap();
+            b.advance(2000);
+            fs::write(b.file(), &saved).unwrap();
+            clean(&mut b, &saved);
+            observe_pair(&mut a, &mut b);
+
+            assert_eq!(b.publication(last), Some(PublishState::Publishing));
+            assert_eq!(record_text(&a), Some(peer_target));
+        }
+
+        #[test]
+        fn a_saved_merged_header_and_new_body_typing_preserve_the_peers_reversal() {
+            merged_header_case(false)
+        }
+
+        #[test]
+        fn a_matched_retry_prefix_cannot_publish_a_header_never_on_the_holder() {
+            merged_header_case(true)
+        }
+
+        fn merged_header_case(peer_sets_title: bool) {
+            let base = "---\nstate: old\ntitle: X\n---\nbody";
+            let blue = base.replace("old", "blue");
+            let draft = base.replace("title: X", "title: draft");
+            let merged = blue.replace("title: X", "title: draft");
+            let (_svc, mut a, mut b) = open_pair(&format!("merged-prefix-{peer_sets_title}"), base);
+            b.report(b.s, &draft).unwrap();
+            let m = a.change(Some(base), &blue).mutation;
+            a.drive();
+            b.drive();
+            let (id, req) = b.callback();
+            assert_eq!(req.base, revision(base.as_bytes()));
+            b.r.fence_result(b.s, id, FenceResult::BufferChanged(draft.clone()))
+                .unwrap();
+            let (id, req) = b.callback();
+            assert_eq!(req.expected, revision(merged.as_bytes()));
+            b.r.fence_result(b.s, id, FenceResult::Applied).unwrap();
+            let requested = if peer_sets_title { &draft } else { base };
+            let next = a.change(Some(&blue), requested).mutation;
+            a.drive();
+            b.drive();
+            b.no_callback();
+            let saved = format!("{merged}!");
+            let expected = format!("{draft}!");
+            let row = b.r.store().editor_writes().unwrap().pop().unwrap();
+
+            assert_eq!(row.published_prefix(Some(&saved)), 1);
+            b.advance(2000);
+            fs::write(b.file(), &saved).unwrap();
+            clean(&mut b, &saved);
+            observe_pair(&mut a, &mut b);
+
+            assert_eq!(record_text(&a), Some(expected.clone()));
+            assert_eq!(b.publication(m), Some(PublishState::Published));
+            assert_eq!(b.publication(next), Some(PublishState::Publishing));
+            let mut buf = saved;
+            answer_requests(&mut b, &mut buf);
+            assert_eq!(buf, expected);
+            save_file(&mut a, &mut b, &buf);
+            clean(&mut b, &buf);
+            assert_eq!(b.publication(next), Some(PublishState::Published));
+        }
+
+        #[test]
+        fn a_second_open_documents_clean_hash_cannot_confirm_the_dirty_document() {
+            let (_svc, mut a, mut b) = open_pair("two-paths", OLD);
+            a.op(Op::Create(Create {
+                id: B16([97; 16]),
+                path: Some("a.md".into()),
+                type_name: None,
+                frontmatter: None,
+                body: None,
+                document: Some(Text::Inline(MIXED.into())),
+            }));
+            a.drive();
+            b.drive();
+            let other = || FenceEditor {
+                path: "a.md".into(),
+                buffer: revision(MIXED.as_bytes()),
+                dirty: false,
+            };
+            b.r.fence_report(b.s, vec![other(), reported_editor(OLD, false)])
+                .unwrap();
+            let m = acknowledge_change(&mut a, &mut b, OLD, BOTH);
+            fs::write(b.file(), MIXED).unwrap();
+            b.r.fence_report(b.s, vec![other(), reported_editor(MIXED, true)])
+                .unwrap();
+            observe_pair(&mut a, &mut b);
+            b.no_callback();
+            assert!(ack_pending(&b));
+            b.r.fence_report(b.s, vec![other(), reported_editor(MIXED, false)])
+                .unwrap();
+            let mut buf = MIXED.to_string();
+            answer_requests(&mut b, &mut buf);
+            assert_eq!(buf, BOTH);
+            save_file(&mut a, &mut b, &buf);
+            assert_eq!(b.publication(m), Some(PublishState::Published));
+        }
+
+        #[test]
+        fn clean_report_for_old_file_cannot_confirm_absent_or_binary_live_file() {
+            for absent in [true, false] {
+                let (_svc, mut a, mut b) = open_pair(&format!("live-kind-{absent}"), "A");
+                acknowledge_change(&mut a, &mut b, "A", "B");
+                a.change(Some("B"), "C");
+                a.drive();
+                b.drive();
+                // A delayed report for A arrives after its path was removed or replaced.
+                if absent {
+                    fs::remove_file(b.file()).unwrap()
+                } else {
+                    fs::write(b.file(), [0xff]).unwrap()
+                }
+                clean(&mut b, "A");
+                b.no_callback();
+                assert!(ack_pending(&b));
+            }
+        }
+
+        #[test]
+        fn keeping_an_unlink_after_an_unsaved_delivery_deletes_the_record_on_both_replicas() {
+            let (_svc, mut peer, mut holder) = open_pair("keep-unlink", "A");
+            acknowledge_change(&mut peer, &mut holder, "A", "B");
+            unlink_open_file(&mut peer, &mut holder);
+            assert!(holder.r.store().hold(&RID).unwrap().is_some());
+            assert!(holder.r.store().disk_revision(PATH).is_none());
+            holder
+                .r
+                .resolve_hold(holder.s, RID, r::api::HoldResolution::KeepMine)
+                .unwrap();
+            observe_pair(&mut peer, &mut holder);
+            for n in [&peer, &holder] {
+                assert_eq!(record_text(n), None);
+                assert!(!n.file().exists());
+                assert!(n.r.store().hold(&RID).unwrap().is_none());
+            }
+        }
+
+        #[test]
+        fn a_clean_report_confirms_an_acknowledgement_when_a_held_file_becomes_text_again() {
+            let (_svc, mut peer, mut holder) = open_pair("held-reverified", "original");
+            acknowledge_change(&mut peer, &mut holder, "original", "remote");
+            save_file(&mut peer, &mut holder, "conflicting local text");
+            assert!(holder.r.store().hold(&RID).unwrap().is_some());
+            assert!(ack_pending(&holder));
+            fs::write(holder.file(), [0xff]).unwrap();
+            observe_pair(&mut peer, &mut holder);
+            assert_eq!(holder.r.store().editor_writes().unwrap()[0].disk, None);
+            let restored = "new local text";
+            fs::write(holder.file(), restored).unwrap();
+            clean(&mut holder, restored);
+            assert!(ack_pending(&holder));
+            observe_pair(&mut peer, &mut holder);
+            let row = holder.r.store().editor_writes().unwrap().pop().unwrap();
+            assert_eq!(row.disk.as_deref(), Some(restored));
+            assert!(row.acknowledged.is_none());
+            assert!(holder.r.store().hold(&RID).unwrap().is_some());
+        }
+
+        #[test]
+        fn retained_bytes_in_an_unlink_hold_survive_keep_mine_on_an_absent_path() {
+            use std::io::Write;
+            let (svc, mut peer, mut holder) = open_pair("retained-mine", "A");
+            holder.r.fence_report(holder.s, vec![]).unwrap();
+            let mut previous = fs::OpenOptions::new()
+                .append(true)
+                .open(holder.file())
+                .unwrap();
+            peer.change(Some("A"), "B");
+            peer.drive();
+            holder.drive();
+            assert_eq!(fs::read_to_string(holder.file()).unwrap(), "B");
+            holder.report(holder.s, "B").unwrap();
+            acknowledge_change(&mut peer, &mut holder, "B", "C");
+            unlink_open_file(&mut peer, &mut holder);
+            assert!(holder.r.store().hold(&RID).unwrap().is_some());
+            assert!(holder.r.store().disk_revision(PATH).is_none());
+            previous.write_all(b" saved late").unwrap();
+            drop(previous);
+            let (dir, now) = (holder.dir.clone(), holder.now.clone());
+            drop(holder);
+            let mut holder = reopen(&svc, dir, 2, now);
+            observe_pair(&mut peer, &mut holder);
+            let mine = holder.r.store().hold(&RID).unwrap().unwrap().mine;
+            assert_eq!(mine, w::snapshot::TextOrBlob::Text("A saved late".into()));
+            assert!(holder.r.store().disk_revision(PATH).is_none());
+            holder
+                .r
+                .resolve_hold(holder.s, RID, r::api::HoldResolution::KeepMine)
+                .unwrap();
+            observe_pair(&mut peer, &mut holder);
+            assert_eq!(record_text(&peer).as_deref(), Some("A saved late"));
+        }
+
+        #[test]
+        fn ordinary_keep_mine_syncs_the_difference_between_an_unlink_and_an_empty_note() {
+            for local in [None, Some("")] {
+                let (_svc, mut peer, mut holder) = open_pair("ordinary-keep-mine", "A");
+                holder.r.fence_report(holder.s, vec![]).unwrap();
+                peer.change(Some("A"), "B");
+                peer.drive();
+                match local {
+                    None => fs::remove_file(holder.file()).unwrap(),
+                    Some(text) => fs::write(holder.file(), text).unwrap(),
+                }
+                // Capture the local change against A before receiving the peer's B.
+                for _ in 0..6 {
+                    holder.now.0.set(holder.now.0.get() + 2000);
+                    holder.r.store_mut().request_rescan();
+                    holder.r.observe(None).unwrap();
+                    holder.r.tick();
+                }
+                holder.drive();
+                observe_pair(&mut peer, &mut holder);
+                assert!(holder.r.store().hold(&RID).unwrap().is_some());
+                assert_eq!(
+                    holder.r.store().disk_revision(PATH),
+                    local.map(|s| revision(s.as_bytes()))
+                );
+                holder
+                    .r
+                    .resolve_hold(holder.s, RID, r::api::HoldResolution::KeepMine)
+                    .unwrap();
+                observe_pair(&mut peer, &mut holder);
+                for n in [&peer, &holder] {
+                    assert_eq!(record_text(n).as_deref(), local);
+                    assert_eq!(fs::read_to_string(n.file()).ok().as_deref(), local);
+                    assert!(n.r.store().hold(&RID).unwrap().is_none());
+                }
+            }
         }
     }
 }
