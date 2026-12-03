@@ -872,10 +872,11 @@ in what Obsidian saves.
   paths may be held. Excluding a folder ends its claims and returns its files
   to ordinary publication.
 - **A write of a held path goes to the buffer**, as `fence_apply` against the
-  last verified file text for the first request, one at a time for a path. A
-  successor uses the buffer the editor acknowledged. A removal or move uses
+  last verified file text, one delivery at a time for a path. A removal or move uses
   ordinary conditional publication against the known file and ends the source claim. After
-  `applied` the replica waits for the file. After `buffer_changed` it merges
+  `applied` the replica queues later changes until a save shows the delivery,
+  the owner reports its buffer clean at the verified file, or the path is
+  released. The next delivery starts from the verified file. After `buffer_changed` it merges
   the returned buffer, the document it was changing and its target with
   Core's record merge and asks again against the returned buffer. Where they
   overlap it asks nothing more. The write stays outstanding, the editor's
@@ -893,8 +894,10 @@ in what Obsidian saves.
   that changes its wanted state. It records the last verified file and the
   ordered targets whose mutations still await publication. It also keeps the
   last acknowledged logical target and the hash of the buffer which accepted
-  it until a live read shows that buffer or the obligation ends. This permits
-  a delayed save to arrive before the editor reports after a restart. When an unsettled
+  it until a live read shows that buffer or a save built on the delivery,
+  the owner confirms its clean buffer matches the file, or the path is released. This permits
+  a delayed save to arrive before the editor reports after a restart. The new
+  process verifies its stored file text by reading the live path. When an unsettled
   read cannot supply the indexed bytes, or the live file has become non-text,
   the row waits for verified text. Ordinary ingest retains its evidence.
   At most 16 targets wait on a path. Adding another ends the oldest receipt

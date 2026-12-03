@@ -1620,6 +1620,7 @@ impl<S: Store> ClientApi for Replica<S> {
         let catalog = self.layer.catalog().unwrap_or_else(|| self.catalog.clone());
         let mut paths = std::collections::BTreeMap::new();
         let mut reported = Vec::new();
+        let mut tx = crate::store::Tx::default();
         let settings = self.store.settings().map_err(store_err)?;
         for editor in editors {
             mdbn_core::paths::check_path(&editor.path)
@@ -1644,8 +1645,13 @@ impl<S: Store> ClientApi for Replica<S> {
             }
             // Resolve the publication key before accepting any part of the report.
             let record = self.read_holder_at(&editor.path).map_err(store_err)?;
-            reported.push((editor.path.clone(), record, editor.buffer));
+            self.stage_clean_editor_report(&mut tx, &editor.path, editor.dirty, editor.buffer)
+                .map_err(store_err)?;
+            reported.push((editor.path.clone(), record));
             paths.insert(key, editor.path);
+        }
+        if !tx.editor_writes_put.is_empty() {
+            self.commit_editor(tx).map_err(store_err)?;
         }
         let claims = self
             .sessions
@@ -1661,8 +1667,8 @@ impl<S: Store> ClientApi for Replica<S> {
         for key in ended {
             self.editor_claim_ended(&key);
         }
-        for (path, record, buffer) in reported {
-            self.editor_claim_reported(&path, record, buffer);
+        for (path, record) in reported {
+            self.editor_claim_reported(&path, record);
         }
         // As with a committed mutation, subsequent file delivery has its own
         // outcome. A store error during delivery cannot retroactively reject a report.

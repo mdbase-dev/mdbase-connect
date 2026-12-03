@@ -5548,11 +5548,12 @@ fn editor_fence_successive_writes_publish_the_newest_prefix_seen() {
         let (id, request) = editor_apply(&mut n, editor);
         assert_eq!(request.expected, h("B"));
         n.r.fence_result(editor, id, FenceResult::Applied).unwrap();
-        let (id, request) = editor_apply(&mut n, editor);
-        assert_eq!((request.base, request.expected), (h("B"), h("C")));
-        n.r.fence_result(editor, id, FenceResult::Applied).unwrap();
         if intermediate {
             editor_save(&mut n, "B");
+            let (id, request) = editor_apply(&mut n, editor);
+            assert_eq!((request.base, request.expected), (h("B"), h("C")));
+            n.r.fence_result(editor, id, FenceResult::Applied).unwrap();
+
             assert_eq!(n.r.receipt(n.s, first).unwrap().published, Some(Published));
             assert_eq!(
                 n.r.receipt(n.s, second).unwrap().published,
@@ -5562,6 +5563,15 @@ fn editor_fence_successive_writes_publish_the_newest_prefix_seen() {
         editor_save(&mut n, "C");
         assert_eq!(n.r.receipt(n.s, first).unwrap().published, Some(Published));
         assert_eq!(n.r.receipt(n.s, second).unwrap().published, Some(Published));
+        n.r.fence_report(
+            editor,
+            vec![crate::api::FenceEditor {
+                path: "a.md".into(),
+                dirty: false,
+                buffer: h("C"),
+            }],
+        )
+        .unwrap();
         assert!(n.r.store().editor_writes().unwrap().is_empty());
     }
 }
@@ -5981,6 +5991,7 @@ fn editor_fence_remote_write_preserves_a_local_pending_property() {
     app_document(&mut a, base, &remote);
     settle(&mut [&mut a]);
     settle(&mut [&mut b]);
+    editor_save(&mut b, &property);
     let (_, request) = editor_apply(&mut b, editor);
     assert_eq!(request.base, h(&property));
     assert_eq!(request.expected, h(&both), "deliver the rebased local view");
@@ -6026,10 +6037,11 @@ fn editor_fence_saving_the_first_target_does_not_reverse_a_later_entry_edit() {
     n.r.fence_result(editor, cb, crate::api::FenceResult::Applied)
         .unwrap();
     let second = app_document(&mut n, &b, &c).mutation;
+    editor_save(&mut n, &b);
     let (cb, _) = editor_apply(&mut n, editor);
     n.r.fence_result(editor, cb, crate::api::FenceResult::Applied)
         .unwrap();
-    editor_save(&mut n, &b);
+
     assert_eq!(n.r.receipt(n.s, first).unwrap().published, Some(Published));
     assert_eq!(
         n.r.receipt(n.s, second).unwrap().published,
@@ -6053,9 +6065,6 @@ fn editor_fence_a_properties_edit_can_supersede_the_remaining_write_after_a_pref
     n.r.fence_result(editor, cb, crate::api::FenceResult::Applied)
         .unwrap();
     let second = app_document(&mut n, &b, &c).mutation;
-    let (cb, _) = editor_apply(&mut n, editor);
-    n.r.fence_result(editor, cb, crate::api::FenceResult::Applied)
-        .unwrap();
     editor_save(&mut n, &saved);
     settle(&mut [&mut n]);
     for m in [first, second] {
@@ -6432,6 +6441,7 @@ fn editor_fence_restoring_older_text_after_a_newer_save_is_an_external_edit() {
     a.r.fence_result(editor, cb, crate::api::FenceResult::Applied)
         .unwrap();
     app_document(&mut a, "B", "C");
+    editor_save(&mut a, "B");
     let (cb, _) = editor_apply(&mut a, editor);
     a.r.fence_result(editor, cb, crate::api::FenceResult::Applied)
         .unwrap();
@@ -6795,19 +6805,18 @@ mod fence_observations {
         // The editor saves B before the watcher checks the path.
         n.disk.borrow_mut().files.insert("a.md".into(), "B".into());
         let second = app_document(&mut n, "B", "A").mutation;
-        let (cb, request) = editor_apply(&mut n, editor);
-        assert_eq!((request.base, request.expected), (h("B"), h("A")));
+        assert!(
+            n.r.take_pushes()
+                .iter()
+                .all(|(_, p)| !matches!(p, crate::api::Push::FenceApply { .. }))
+        );
         for m in [first, second] {
             assert_eq!(
                 n.r.receipt(n.s, m).unwrap().published,
                 Some(PublishState::Publishing)
             );
         }
-        // A save of A lands after the second request. Further typing overlaps
-        // that request, so the replica explicitly reads the current live file.
-        n.disk.borrow_mut().files.insert("a.md".into(), "A".into());
-        n.r.fence_result(editor, cb, FenceResult::BufferChanged("X".into()))
-            .unwrap();
+        editor_save(&mut n, "A");
         for m in [first, second] {
             assert_eq!(
                 n.r.receipt(n.s, m).unwrap().published,
@@ -6815,7 +6824,7 @@ mod fence_observations {
             );
         }
         // Both receipts are proven. The editor still has unshown text and
-        // its overlap must wait for an actual save.
+        // its acknowledgement must wait for an actual save.
         let rows = n.r.store().editor_writes().unwrap();
         assert!(rows[0].steps.is_empty());
         assert_eq!(rows[0].acknowledged.as_ref().unwrap().logical, "B");

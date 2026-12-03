@@ -1906,3 +1906,72 @@ fn read_faults_by_read() {
         );
     }
 }
+
+#[test]
+fn historical_apply_does_not_store_oversized_editor_steps() {
+    use crate::api::{ClientApi, FenceEditor, SessionAuth};
+    use mdbn_wire::intent::{DocVersion, Document};
+    let mut n = node();
+    let mut c = legacy_setup(&mut n);
+    let mut d = on_disk(n);
+    let path = "taken.md";
+    let orig = "held\n";
+    assert_eq!(
+        d.r.store.disk_revision(path).unwrap(),
+        Some(mdbn_wire::hash::sha256(orig.as_bytes()))
+    );
+    let (s, h) =
+        d.r.hello(
+            SessionAuth::Host,
+            mdbn_wire::client::HelloParams {
+                versions: vec![Version { major: 1, minor: 0 }],
+                client_name: "review".into(),
+                client_version: "1".into(),
+                features: Some(vec!["fence".into()]),
+                timezone: None,
+            },
+        )
+        .unwrap();
+    assert!(h.features.iter().any(|s| s == "fence"));
+    d.r.fence_report(
+        s,
+        vec![FenceEditor {
+            path: path.into(),
+            dirty: false,
+            buffer: mdbn_wire::hash::sha256(orig.as_bytes()),
+        }],
+    )
+    .unwrap();
+    // Historical accepted records are replayed independently of current new-write admission.
+    let limit = mdbn_core::plan::admission::SYNCED_RECORD_MAX_BYTES;
+    let large = "x".repeat(limit + 1);
+    let doc = |s: &str| DocVersion {
+        path: path.into(),
+        doc: Text::Inline(s.into()),
+    };
+    c.payload.effects = vec![record(HOLDER, path, &large)];
+    c.payload.mutation.ops = vec![rt::Op::Legacy(Op::Document(Document {
+        id: HOLDER,
+        base: Some(doc(orig)),
+        new: Some(doc(&large)),
+        if_revision: None,
+    }))];
+    apply(&mut d.r, &c);
+    let rows = d.r.store.editor_writes().unwrap();
+    let sizes: Vec<_> = rows
+        .iter()
+        .flat_map(|r| r.steps.iter())
+        .map(|s| {
+            (
+                s.target.as_ref().map(String::len),
+                s.expected.as_ref().map(String::len),
+            )
+        })
+        .collect();
+    assert!(
+        sizes
+            .iter()
+            .all(|(a, b)| a.unwrap_or(0) <= limit && b.unwrap_or(0) <= limit),
+        "fence step target and expected byte lengths {sizes:?}"
+    );
+}

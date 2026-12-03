@@ -1864,23 +1864,27 @@ and an overlap continues to wait for the file.
 A change from text to text at a held record path goes to its editor, one
 request at a time. A removal or move uses the ordinary conditional file
 operation against the last verified file and ends the source claim. A move
-destination follows its own claim. The first request uses the last verified
-file text as its base. A retry or successor uses the buffer returned or
-acknowledged by the editor as its precondition. After restart, if only the
-buffer hash is known, the first request can name the stored logical target as
-its base and the editor returns `buffer_changed` for a mismatch as usual.
-A matching buffer hash reported within the reclaim interval resumes the wait
-until the wanted document changes. Only a file read or verified
-file write advances the known file state. After `applied`, a successor is
-asked when the logical target changes or a partial save needs the editor to
-confirm what it still holds. The replica merges that change
-with the acknowledged buffer to preserve typing. On `buffer_changed` the
+destination follows its own claim. Each delivery starts from the verified file. An editor whose buffer
+already hashes to `expected` answers `applied` without editing, even when its
+buffer differs from `base`. After `applied`, further targets queue until a live
+read shows the acknowledged buffer or a save built on the delivered change,
+the owner confirms it holds the verified file, or the path is released.
+The next delivery starts from the file and covers the outstanding changes.
+After a restart the replica verifies its stored file text with a live read
+before using it as a base or as proof. A settling file waits for that read.
+
+A report from the owning session with `dirty = false` and a buffer hash matching
+the verified file ends the acknowledgement. A report during an unanswered
+request leaves that request in flight. When a path changes owners, a save still
+in flight from the previous owner is ordinary outside input and merges like
+any other edit from outside. Only a live read or verified file write advances
+the known file state. On `buffer_changed` the
 replica merges the returned text with the request's base and target using Core's
 record merge. It asks again against the returned buffer when the changes merge.
 An overlap waits for an actual file read and goes through ordinary external-edit
 ingest against the pre-write base, including its conflict hold (§8.1). Only an
 explicit `not_open` for the current request from the holder permits ordinary file
-publication. Failed, unreadable and stale answers confer no permission to write.
+publication. A failed answer is a response carrying a problem. The three result values are listed above. Failed, unreadable and stale answers confer no permission to write.
 
 The replica durably tracks the outstanding editor write separately from its last
 observation of the file. Publication (§6) requires a read showing the expected
@@ -1893,7 +1897,7 @@ that prefix. A read can also include an intervening edit from outside. Core
 merges that edit using its ordinary record merge. When the file holds exactly
 the resulting document, it has reached the replica’s document at or after the
 write and the write is published. Deleting the record ends its path claim and
-invalidates its callback. The replica removes the file conditionally against
+invalidates its callback. A verified outside unlink also ends the claim, including when the unlink produces a conflict hold. The replica removes the file conditionally against
 its last known revision. Verified absence at the former path publishes all
 earlier outstanding writes and the delete in order. A save that wins the
 conditional removal goes through ordinary external-edit ingest (§8.1). A save

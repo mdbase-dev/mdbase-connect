@@ -549,9 +549,7 @@ mod review_r3 {
         a.advance(300_001);
         assert_eq!(a.publication(m1), Some(PublishState::NotPublished));
         let m2 = a.change(Some("B"), "A").mutation;
-        let (_, second) = a.callback();
-        assert_eq!(second.expected, revision(b"A"));
-        // Delayed save of the first acknowledged buffer, before second is applied.
+        a.no_callback();
         fs::write(a.file(), "B").unwrap();
         a.observe();
         assert_ne!(
@@ -760,18 +758,13 @@ mod review_r3 {
         b.drive();
         assert_eq!(b.r.stats.snapshots_installed, 1);
         assert_eq!(b.r.store().record(&RID).unwrap().unwrap().doc, "A");
-        let pushes = b.r.take_pushes();
-        let ask=pushes.iter().any(|(_,p)|matches!(p,Push::FenceApply{apply,..} if apply.base==revision(b"B") && apply.expected==revision(b"A")));
-        if !ask {
-            fs::write(b.file(), "B").unwrap();
-            b.observe();
-            b.drive();
-            a.drive();
-        }
-        assert!(
-            ask,
-            "snapshot never corrected the acknowledged buffer B; record on peer after delayed save = {:?}",
-            a.r.store().record(&RID).unwrap().unwrap().doc
+        b.no_callback();
+        fs::write(b.file(), "B").unwrap();
+        b.observe();
+        let (_, request) = b.callback();
+        assert_eq!(
+            (request.base, request.expected),
+            (revision(b"B"), revision(b"A"))
         );
     }
 
@@ -860,7 +853,7 @@ mod review_r3 {
             "old acknowledged B was captured before any new session reported"
         );
         if !snapshot {
-            assert_ne!(b.publication(reversal), Some(PublishState::Published));
+            assert_eq!(b.publication(reversal), Some(PublishState::Published));
         }
     }
     #[test]
@@ -872,7 +865,7 @@ mod review_r3 {
         restart_before_report(true);
     }
     #[test]
-    fn reclaim_after_expiry_recovers_typing_and_a_matching_logical_buffer_applies_directly() {
+    fn a_reclaimed_buffer_saves_its_typing_before_the_next_field_change() {
         for typed in [false, true] {
             let svc = service();
             let mut a = start(&svc, "r4-hash-peer", 1);
@@ -921,28 +914,14 @@ mod review_r3 {
             b.drive();
             assert_eq!(b.r.store().record(&RID).unwrap().unwrap().doc, next);
             assert_eq!(fs::read_to_string(b.file()).unwrap(), base);
-            let (cb, ask) = b.callback();
-            assert_eq!(ask.base, revision(logical.as_bytes()));
-            assert_eq!(ask.expected, revision(next.as_bytes()));
-            let cb = if typed {
-                b.r.fence_result(b.s, cb, FenceResult::BufferChanged(ack))
-                    .unwrap();
-                let (cb, retry) = b.callback();
-                assert_eq!(
-                    retry.base,
-                    revision(format!("{logical}{suffix}").as_bytes())
-                );
-                assert_eq!(
-                    retry.expected,
-                    revision(format!("{next}{suffix}").as_bytes())
-                );
-                cb
-            } else {
-                cb
-            };
-            b.r.fence_result(b.s, cb, FenceResult::Applied).unwrap();
             b.no_callback();
             let seq = b.r.head().seq;
+            fs::write(b.file(), &ack).unwrap();
+            b.observe();
+            let (cb, ask) = b.callback();
+            assert_eq!(ask.base, revision(ack.as_bytes()));
+            assert_eq!(ask.expected, revision(format!("{next}{suffix}").as_bytes()));
+            b.r.fence_result(b.s, cb, FenceResult::Applied).unwrap();
             let saved = format!("{next}{suffix}");
             fs::write(b.file(), &saved).unwrap();
             b.observe();
@@ -951,6 +930,528 @@ mod review_r3 {
             assert_eq!(fs::read_to_string(b.file()).unwrap(), saved);
             assert_eq!(a.r.store().record(&RID).unwrap().unwrap().doc, saved);
             assert_eq!(b.r.head().seq - seq, u64::from(typed));
+        }
+    }
+
+    mod delivery {
+        use super::*;
+
+        #[test]
+        fn a_noop_delivery_publishes_from_a_read_without_another_editor_save() {
+            let (_svc, mut peer, mut holder) = open_pair("noop-after-failure", "A");
+            peer.change(Some("A"), "B");
+            peer.drive();
+            holder.drive();
+            let (cb, _) = holder.callback();
+            holder
+                .r
+                .fence_result(holder.s, cb, FenceResult::Failed)
+                .unwrap();
+            let last = peer.change(Some("B"), "A").mutation;
+            peer.drive();
+            holder.drive();
+            holder.report(holder.s, "A").unwrap();
+            let (cb, req) = holder.callback();
+            assert_eq!((req.base, req.expected), (revision(b"A"), revision(b"A")));
+            holder
+                .r
+                .fence_result(holder.s, cb, FenceResult::Applied)
+                .unwrap();
+            assert_eq!(holder.publication(last), Some(PublishState::Published));
+            assert!(holder.r.store().editor_writes().unwrap().is_empty());
+        }
+
+        #[test]
+        fn the_save_replacing_a_read_file_is_ingested_as_an_edit_on_that_file() {
+            let (_svc, mut peer, mut holder) = open_pair("handle-save", "A");
+            let m = acknowledge_change(&mut peer, &mut holder, "A", "B");
+            fs::write(holder.file(), "B").unwrap();
+            let replacement = holder.file().with_file_name(".r5-next-autosave");
+            fs::write(&replacement, "C").unwrap();
+            let read = holder.r.store_mut().observe_editor_file(PATH).unwrap();
+            // The handle's bytes and metadata describe B. Replace it before the
+            // consumer acknowledges the read, even though the name now holds C.
+            fs::rename(replacement, holder.file()).unwrap();
+            assert_eq!(fs::read_to_string(holder.file()).unwrap(), "C");
+            holder.r.ingest(read);
+            assert_eq!(holder.publication(m), Some(PublishState::Published));
+            assert_eq!(holder.r.store().disk_revision(PATH), Some(revision(b"B")));
+            holder.observe();
+            peer.drive();
+            assert_eq!(peer.r.store().record(&RID).unwrap().unwrap().doc, "C");
+            assert!(holder.r.store().hold(&RID).unwrap().is_none());
+        }
+        fn open_pair(tag: &str, base: &str) -> (FakeLogService, Node, Node) {
+            let svc = service();
+            let mut a = start(&svc, &format!("r4-p-{tag}"), 1);
+            let mut b = start(&svc, &format!("r4-h-{tag}"), 2);
+            a.change(None, base);
+            a.drive();
+            b.drive();
+            b.report(b.s, base).unwrap();
+            (svc, a, b)
+        }
+        fn acknowledge_change(a: &mut Node, b: &mut Node, base: &str, next: &str) -> B16 {
+            let m = a.change(Some(base), next).mutation;
+            a.drive();
+            b.drive();
+            let (id, req) = b.callback();
+            assert_eq!(req.expected, revision(next.as_bytes()));
+            b.r.fence_result(b.s, id, FenceResult::Applied).unwrap();
+            m
+        }
+        fn answer_requests(b: &mut Node, buf: &mut String) {
+            for _ in 0..8 {
+                let req = b.r.take_pushes().into_iter().find_map(|(_, p)| match p {
+                    Push::FenceApply { id, apply } => Some((id, apply)),
+                    _ => None,
+                });
+                let Some((id, req)) = req else { return };
+                let reply = if req.expected == revision(buf.as_bytes()) {
+                    FenceResult::Applied
+                } else if req.base == revision(buf.as_bytes()) {
+                    *buf = req.edits[0].2.clone();
+                    assert_eq!(req.expected, revision(buf.as_bytes()));
+                    FenceResult::Applied
+                } else {
+                    FenceResult::BufferChanged(buf.clone())
+                };
+                b.r.fence_result(b.s, id, reply).unwrap();
+            }
+            panic!("unbounded callback sequence")
+        }
+        fn save_file(a: &mut Node, b: &mut Node, text: &str) {
+            fs::write(b.file(), text).unwrap();
+            for _ in 0..3 {
+                b.observe();
+                b.advance(1000);
+                a.drive();
+            }
+        }
+        #[test]
+        fn a_clean_new_editor_inside_grace_starts_from_the_file() {
+            let (_svc, mut a, mut b) = open_pair("handoff", "A");
+            let first = acknowledge_change(&mut a, &mut b, "A", "B");
+            b.r.close(b.s);
+            b.advance(2000);
+            b.s = session(&mut b.r);
+            let mut buffer = fs::read_to_string(b.file()).unwrap();
+            assert_eq!(buffer, "A");
+            b.r.fence_report(
+                b.s,
+                vec![FenceEditor {
+                    path: PATH.into(),
+                    dirty: false,
+                    buffer: revision(buffer.as_bytes()),
+                }],
+            )
+            .unwrap();
+            answer_requests(&mut b, &mut buffer);
+            save_file(&mut a, &mut b, &buffer);
+            eprintln!(
+                "clean owner: buffer={buffer:?} peer={:?} first={:?}",
+                a.r.store().record(&RID).unwrap().unwrap().doc,
+                b.publication(first)
+            );
+            assert_eq!(
+                buffer, "B",
+                "newly opened file with no user edits must receive the other device's change"
+            );
+        }
+        #[test]
+        fn reclaim_after_five_seconds() {
+            let (_svc, mut a, mut b) = open_pair("late", "A");
+            let first = acknowledge_change(&mut a, &mut b, "A", "B");
+            b.r.close(b.s);
+            b.advance(5001);
+            assert_eq!(fs::read_to_string(b.file()).unwrap(), "B");
+            b.s = session(&mut b.r);
+            b.report(b.s, "B").unwrap();
+            b.no_callback();
+            assert_eq!(b.publication(first), Some(PublishState::Published));
+        }
+        #[test]
+        fn a_binary_file_at_reopen_guards_the_path_before_any_report() {
+            let (svc, mut a, mut b) = open_pair("restart-binary", "A");
+            acknowledge_change(&mut a, &mut b, "A", "B");
+            let (dir, now, f) = (b.dir.clone(), b.now.clone(), b.file());
+            drop(b);
+            fs::write(f, [0xff, 0xfe]).unwrap();
+            let mut b = reopen(&svc, dir, 2, now);
+            b.report(b.s, "B").unwrap();
+            a.change(Some("B"), "C");
+            a.drive();
+            b.drive();
+            let rows = b.r.store().editor_writes().unwrap();
+            let asks =
+                b.r.take_pushes()
+                    .into_iter()
+                    .filter(|(_, p)| matches!(p, Push::FenceApply { .. }))
+                    .count();
+            assert_eq!(
+                (asks, rows[0].disk.as_deref()),
+                (0, None),
+                "the live path was already nontext at open"
+            );
+        }
+        #[test]
+        fn partial_save_then_matching_live_buffer_with_no_new_save() {
+            let old = "---\nstate: red\n---\nbody";
+            let wanted = "---\nstate: blue\n---\nnew";
+            let partial = "---\nstate: red\n---\nnew";
+            let (_svc, mut a, mut b) = open_pair("partial-confirm", old);
+            let m = acknowledge_change(&mut a, &mut b, old, wanted);
+            let mut buffer = wanted.to_owned();
+            save_file(&mut a, &mut b, partial);
+            b.report(b.s, &buffer).unwrap();
+            answer_requests(&mut b, &mut buffer);
+            assert_eq!(buffer, wanted);
+            save_file(&mut a, &mut b, &buffer);
+            assert_eq!(b.publication(m), Some(PublishState::Published));
+            assert!(b.r.store().editor_writes().unwrap().is_empty());
+        }
+        #[test]
+        fn clean_report_confirms_the_old_ack_is_no_longer_in_the_editor() {
+            let old = "---\nx: old\n---\nbody";
+            let wanted = "---\nx: new\n---\nbody";
+            let (_svc, mut a, mut b) = open_pair("obsolete-ack", old);
+            let m = a.change(Some(old), wanted).mutation;
+            a.drive();
+            b.drive();
+            let (cb, _) = b.callback();
+            b.r.fence_result(b.s, cb, FenceResult::BufferChanged(format!("{old} typing")))
+                .unwrap();
+            let (cb, ask) = b.callback();
+            assert_eq!(
+                ask.expected,
+                revision(format!("{wanted} typing").as_bytes())
+            );
+            b.r.fence_result(b.s, cb, FenceResult::Applied).unwrap();
+            // User intentionally removes just the suffix, saves, and reports the clean actual buffer.
+            save_file(&mut a, &mut b, wanted);
+            b.r.fence_report(
+                b.s,
+                vec![FenceEditor {
+                    path: PATH.into(),
+                    dirty: false,
+                    buffer: revision(wanted.as_bytes()),
+                }],
+            )
+            .unwrap();
+            let mut buffer = wanted.to_owned();
+            answer_requests(&mut b, &mut buffer);
+            assert_eq!(b.publication(m), Some(PublishState::Published));
+            assert_eq!(fs::read_to_string(b.file()).unwrap(), wanted);
+            assert_eq!(a.r.store().record(&RID).unwrap().unwrap().doc, wanted);
+            let rows = b.r.store().editor_writes().unwrap();
+            assert!(
+                rows.is_empty(),
+                "confirmed clean buffer and file both match wanted; obsolete acknowledgement still present: {rows:?}"
+            );
+        }
+        #[test]
+        fn a_clean_undo_before_save_is_offered_the_change_again() {
+            let (_svc, mut a, mut b) = open_pair("undo-same", "A");
+            let m = acknowledge_change(&mut a, &mut b, "A", "B");
+            // Real editor read supplies the same A, once as delayed pre-delivery evidence.
+            let observed = b.r.store_mut().observe_editor_file(PATH).unwrap();
+            b.r.ingest(observed);
+            assert_eq!(b.publication(m), Some(PublishState::Publishing));
+            assert_eq!(a.r.store().record(&RID).unwrap().unwrap().doc, "B");
+            // Now the person actually undoes B, saves and reports the same A as their current buffer.
+            let mut buf = "A".to_string();
+            for _ in 0..2 {
+                save_file(&mut a, &mut b, &buf);
+                b.r.fence_report(
+                    b.s,
+                    vec![FenceEditor {
+                        path: PATH.into(),
+                        dirty: false,
+                        buffer: revision(buf.as_bytes()),
+                    }],
+                )
+                .unwrap();
+                answer_requests(&mut b, &mut buf);
+            }
+            b.advance(300001);
+            a.drive();
+            assert_eq!(
+                a.r.store().record(&RID).unwrap().unwrap().doc,
+                buf,
+                "explicitly reported, clean editor and peer still diverge after deadline"
+            );
+        }
+        #[test]
+        fn verified_local_unlink_releases_claim_even_when_a_conflict_is_held() {
+            let (_svc, mut a, mut b) = open_pair("absent-owner", "A");
+            acknowledge_change(&mut a, &mut b, "A", "B");
+            fs::remove_file(b.file()).unwrap();
+            for _ in 0..8 {
+                b.observe();
+                b.advance(2000);
+                a.drive();
+            }
+            assert!(!b.file().exists());
+            assert!(b.r.store().hold(&RID).unwrap().is_some());
+            assert_eq!(b.r.store().disk_revision(PATH), None);
+            let other = session(&mut b.r);
+            assert!(
+                b.report(other, "").is_ok(),
+                "verified absent path is still owned by old session"
+            );
+        }
+        #[test]
+        fn reconnect_and_restart_wait_for_the_acknowledged_save() {
+            use std::panic::{AssertUnwindSafe, catch_unwind};
+            let mut failures = Vec::new();
+            for restart in [false, true] {
+                for expired in [false, true] {
+                    for route in ["none", "log", "snapshot"] {
+                        for early in [false, true] {
+                            let tag = format!("matrix-{restart}-{expired}-{route}-{early}");
+                            let result = catch_unwind(AssertUnwindSafe(|| {
+                                let (svc, mut a, mut b) = open_pair(&tag, "A");
+                                let m = acknowledge_change(&mut a, &mut b, "A", "B");
+                                if expired {
+                                    b.advance(300001);
+                                }
+                                if restart {
+                                    let (dir, now) = (b.dir.clone(), b.now.clone());
+                                    drop(b);
+                                    b = reopen(&svc, dir, 2, now);
+                                } else {
+                                    b.r.close(b.s);
+                                    b.s = session(&mut b.r);
+                                }
+                                let wanted = if route == "none" {
+                                    "B"
+                                } else {
+                                    a.change(Some("B"), "C");
+                                    a.drive();
+                                    if route == "snapshot" {
+                                        let seq = a.r.head().seq;
+                                        a.r.build_snapshot_now().unwrap();
+                                        a.drive();
+                                        svc.compact(&COL, seq);
+                                        let _ = b.log.poll_pushes();
+                                        b.r.on_log_push(LogPush::Reconnected);
+                                    }
+                                    b.drive();
+                                    if route == "snapshot" {
+                                        assert_eq!(b.r.stats.snapshots_installed, 1);
+                                    }
+                                    "C"
+                                };
+                                b.advance(if early { 2000 } else { 5001 });
+                                let mut buffer = if early {
+                                    "B".to_owned()
+                                } else {
+                                    fs::read_to_string(b.file()).unwrap()
+                                };
+                                b.report(b.s, &buffer).unwrap();
+                                if early {
+                                    b.no_callback();
+                                    save_file(&mut a, &mut b, &buffer);
+                                }
+                                answer_requests(&mut b, &mut buffer);
+                                save_file(&mut a, &mut b, &buffer);
+                                assert_eq!(fs::read_to_string(b.file()).unwrap(), wanted);
+                                assert_eq!(a.r.store().record(&RID).unwrap().unwrap().doc, wanted);
+                                assert!(b.r.store().editor_writes().unwrap().is_empty());
+                                if expired {
+                                    assert_eq!(b.publication(m), Some(PublishState::NotPublished));
+                                }
+                            }));
+                            eprintln!("{tag} {}", if result.is_ok() { "PASS" } else { "FAIL" });
+                            if result.is_err() {
+                                failures.push(tag);
+                            }
+                        }
+                    }
+                }
+            }
+            assert!(failures.is_empty(), "matrix failures: {failures:?}");
+        }
+        #[test]
+        fn daemon_first_scan_with_truncated_file_during_reopen() {
+            let (svc, mut a, mut b) = open_pair("firstscan-gap", "A");
+            acknowledge_change(&mut a, &mut b, "A", "B");
+            let (dir, now, f) = (b.dir.clone(), b.now.clone(), b.file());
+            drop(b);
+            fs::write(&f, b"").unwrap();
+            let mut b = reopen(&svc, dir, 2, now);
+            b.r.observe(None).unwrap(); // runtime/open.rs first scan
+            b.report(b.s, "B").unwrap();
+            a.change(Some("B"), "C");
+            a.drive();
+            b.drive();
+            let rows = b.r.store().editor_writes().unwrap();
+            let asks =
+                b.r.take_pushes()
+                    .into_iter()
+                    .filter(|(_, p)| matches!(p, Push::FenceApply { .. }))
+                    .count();
+            assert_eq!(
+                (asks, rows[0].disk.as_deref()),
+                (0, None),
+                "file was in the store's truncate quiet window throughout"
+            );
+        }
+        #[test]
+        fn daemon_first_scan_binary_replacement_control() {
+            let (svc, mut a, mut b) = open_pair("firstscan-binary", "A");
+            acknowledge_change(&mut a, &mut b, "A", "B");
+            let (dir, now, f) = (b.dir.clone(), b.now.clone(), b.file());
+            drop(b);
+            fs::write(&f, [0xff, 0xfe]).unwrap();
+            let mut b = reopen(&svc, dir, 2, now);
+            b.r.observe(None).unwrap();
+            b.report(b.s, "B").unwrap();
+            a.change(Some("B"), "C");
+            a.drive();
+            b.drive();
+            let rows = b.r.store().editor_writes().unwrap();
+            let asks =
+                b.r.take_pushes()
+                    .into_iter()
+                    .filter(|(_, p)| matches!(p, Push::FenceApply { .. }))
+                    .count();
+            assert_eq!((asks, rows[0].disk.as_deref()), (0, None));
+        }
+
+        #[test]
+        fn a_successor_waits_for_the_first_save_even_after_expiry_or_eviction() {
+            for last in [
+                "---\nstate: red\n---\nlatest",
+                "---\nstate: red\n---\noriginal",
+            ] {
+                for count in [1, 16] {
+                    let old = "---\nstate: red\n---\noriginal";
+                    let first = old.replace("red", "blue");
+                    let (_svc, mut peer, mut holder) = open_pair("queued-targets", old);
+                    let m = acknowledge_change(&mut peer, &mut holder, old, &first);
+                    if count == 1 {
+                        holder.advance(300_001);
+                    }
+                    let mut prev = first.clone();
+                    for i in 1..=count {
+                        let target = if i == count {
+                            last.to_owned()
+                        } else {
+                            format!("{first} {i}")
+                        };
+                        peer.change(Some(&prev), &target);
+                        peer.drive();
+                        holder.drive();
+                        holder.no_callback();
+                        prev = target;
+                    }
+                    assert_eq!(holder.publication(m), Some(PublishState::NotPublished));
+                    assert_eq!(
+                        holder.r.store().editor_writes().unwrap()[0].steps.len(),
+                        count
+                    );
+                    save_file(&mut peer, &mut holder, &first);
+                    let (cb, req) = holder.callback();
+                    assert_eq!(
+                        (req.base, req.expected),
+                        (revision(first.as_bytes()), revision(last.as_bytes()))
+                    );
+                    holder
+                        .r
+                        .fence_result(holder.s, cb, FenceResult::Applied)
+                        .unwrap();
+                    save_file(&mut peer, &mut holder, last);
+                    assert_eq!(fs::read_to_string(holder.file()).unwrap(), last);
+                    assert_eq!(peer.r.store().record(&RID).unwrap().unwrap().doc, last);
+                }
+            }
+        }
+
+        #[test]
+        fn a_disconnected_editors_save_can_arrive_after_a_clean_handoff() {
+            let svc = service();
+            let mut peer = start(&svc, "r5-old-save-peer", 1);
+            let mut holder = start(&svc, "r5-old-save-holder", 2);
+            let file = "---\nstate: red\n---\noriginal";
+            let first = file.replace("red", "blue");
+            let latest = file.replace("original", "latest");
+            peer.change(None, file);
+            peer.drive();
+            holder.drive();
+            holder.report(holder.s, file).unwrap();
+            let w1 = peer.change(Some(file), &first).mutation;
+            peer.drive();
+            holder.drive();
+            let (cb, req) = holder.callback();
+            assert_eq!(
+                (req.base, req.expected),
+                (revision(file.as_bytes()), revision(first.as_bytes()))
+            );
+            holder
+                .r
+                .fence_result(holder.s, cb, FenceResult::Applied)
+                .unwrap();
+            holder.advance(300_001);
+            assert_eq!(holder.publication(w1), Some(PublishState::NotPublished));
+            let live = holder.r.store_mut().observe_editor_file(PATH).unwrap();
+            holder.r.ingest(live);
+            assert_eq!(fs::read_to_string(holder.file()).unwrap(), file);
+            // Prepare the old editor's atomic save on the vault's filesystem.
+            let pending_save = holder.dir.join("pending-save");
+            fs::write(&pending_save, &first).unwrap();
+            holder.r.close(holder.s);
+            holder.advance(2_000);
+            let w2 = peer.change(Some(&first), &latest).mutation;
+            peer.drive();
+            holder.drive();
+            holder.no_callback();
+            holder.s = session(&mut holder.r);
+            holder
+                .r
+                .fence_report(
+                    holder.s,
+                    vec![FenceEditor {
+                        path: PATH.into(),
+                        dirty: false,
+                        buffer: revision(file.as_bytes()),
+                    }],
+                )
+                .unwrap();
+            let (cb, req) = holder.callback();
+            assert_eq!(
+                (req.base, req.expected),
+                (revision(file.as_bytes()), revision(latest.as_bytes()))
+            );
+            holder
+                .r
+                .fence_result(holder.s, cb, FenceResult::Applied)
+                .unwrap();
+            holder.no_callback();
+            assert_eq!(fs::read_to_string(holder.file()).unwrap(), file);
+            let rows = holder.r.store().editor_writes().unwrap();
+            let ack = rows[0].acknowledged.as_ref().unwrap();
+            assert_eq!(ack.logical, latest);
+            assert_eq!(ack.buffer, revision(latest.as_bytes()));
+            assert_eq!(rows[0].disk.as_deref(), Some(file));
+            assert_eq!(rows[0].steps.len(), 1);
+            assert_eq!(holder.publication(w2), Some(PublishState::Publishing));
+            // The first editor is disconnected. Its delayed save still writes the path.
+            fs::rename(pending_save, holder.file()).unwrap();
+            holder.observe();
+            peer.drive();
+            holder.drive();
+            assert_eq!(fs::read_to_string(holder.file()).unwrap(), first);
+            let remote = peer.r.store().record(&RID).unwrap().unwrap().doc;
+            let merged = latest.replace("red", "blue");
+            assert_eq!(remote, merged);
+            let mut buffer = latest;
+            save_file(&mut peer, &mut holder, &buffer);
+            answer_requests(&mut holder, &mut buffer);
+            save_file(&mut peer, &mut holder, &buffer);
+            assert_eq!(buffer, merged);
+            assert_eq!(fs::read_to_string(peer.file()).unwrap(), merged);
+            assert_eq!(fs::read_to_string(holder.file()).unwrap(), merged);
         }
     }
 }

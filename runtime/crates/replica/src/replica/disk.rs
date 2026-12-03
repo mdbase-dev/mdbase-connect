@@ -657,6 +657,16 @@ impl<S: Store> Replica<S> {
             }
             return;
         }
+        let unlinked: BTreeSet<_> = observations
+            .iter()
+            .filter(|o| {
+                !o.from_replaced_file
+                    && o.provenance == Provenance::Normal
+                    && o.now.is_none()
+                    && self.relevant(&o.path)
+            })
+            .map(|o| o.path.clone())
+            .collect();
         let unverified: BTreeSet<_> = observations
             .iter()
             .filter(|o| !o.from_replaced_file)
@@ -707,6 +717,12 @@ impl<S: Store> Replica<S> {
             });
             if let Err(e) = verified {
                 self.terminal_store_fault(&format!("editor file verification: {e}"));
+                return;
+            }
+        }
+        for path in unlinked {
+            if let Err(e) = self.end_observed_absence(&path) {
+                self.terminal_store_fault(&format!("editor file absence: {e}"));
                 return;
             }
         }
@@ -1367,7 +1383,7 @@ impl<S: Store> Replica<S> {
         if editor_base.is_some()
             && o.moved_from.is_none()
             && let (Some(id), Some(text)) = (id, text.as_deref())
-            && self.ingest_editor_save(id, &o.path, text, Some(o.token))?
+            && self.ingest_editor_save(id, &o.path, text, Some(o.token), None)?
         {
             return Ok(());
         }
@@ -1752,7 +1768,11 @@ impl<S: Store> Replica<S> {
             refs: Vec::new(),
             submitted: false,
         });
-        self.stage_editor_writes(&mut tx, &effects, id)?;
+        // A capture from a verified editor save has already staged this path
+        // and its receipts, including when a callback confirms the observation.
+        if tx.editor_writes_put.is_empty() && tx.editor_writes_del.is_empty() {
+            self.stage_editor_writes(&mut tx, &effects, id)?;
+        }
         let editor_writes = self.editor_changes(&mut tx)?;
         self.store.commit(tx)?;
         self.before.extend(before);
