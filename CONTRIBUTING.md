@@ -39,28 +39,28 @@ waivers.
 
 ## Generated files and rebases
 
-`packages/client/public-api.json` is generated from explicit entry-point exports
-(including connect-testing). Review those exports and the typed/packed API tests,
-then run `pnpm generate:public-api`. CI regenerates the report in memory and
-compares it structurally with the checked-in inventory, via
-`pnpm check:generated`; it also verifies the protocol catalogs.
+The protocol catalogs are generated from the schemas in
+`packages/protocol/schemas`: `pnpm generate:changes`, `generate:problems`,
+`generate:operations`, `generate:capabilities` and
+`generate:manifest-validators` write their outputs under `packages/protocol`
+(and, for the quota wording, the `collection-quota-copy.generated.ts` files in
+the SDK, the server and the Portal). `pnpm check:generated`, which CI also
+runs, regenerates each in memory and fails when a committed output is stale.
 
 Never resolve generated-file conflicts line by line. Resolve the **source**
-conflicts first, discard conflict markers in generated outputs, then regenerate:
+conflicts first, then regenerate; the generators overwrite whatever the
+conflict left in their outputs:
 
 ```bash
-# During a rebase, either side of this derived file is only a temporary seed.
-git restore --ours -- packages/client/public-api.json
-pnpm generate:public-api
 pnpm generate:changes
 pnpm generate:problems
 pnpm generate:operations
 pnpm generate:capabilities
+pnpm generate:manifest-validators
 pnpm check:generated
-git add packages/client/public-api.json packages/protocol/src crates/connect-protocol/src
+git add packages/protocol runtime/packages/sdk/src services/server/src/platform apps/portal/src
 ```
 
-For other catalog outputs, restore either side before invoking their generator.
 `.gitattributes` marks the outputs as generated, but deliberately does not use
 `merge=union` (which can produce invalid JSON/duplicate declarations) or a custom
 `ours` driver (which requires per-clone Git config and silently drops changes).
