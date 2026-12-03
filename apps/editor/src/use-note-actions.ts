@@ -2,10 +2,10 @@ import type { FieldPatch } from "./property-edits";
 import { t, plural } from "@lingui/core/macro";
 import { useRef, useState, type RefObject } from "react";
 import type { CollectionTypeDescriptor, JsonObject } from "./connect-types";
-import { bulkFields, bulkFrontmatter, runNoteBatch, type BatchResult, type BulkPropertyChange } from "./bulk-note-actions";
+import { bulkFields, bulkFrontmatter, runNoteBatch, runPropertyBatch, type BatchResult, type BulkPropertyChange } from "./bulk-note-actions";
 import type { CollectionIndexController } from "./collection-index-controller";
 import { StaleCollectionOperationError, type CollectionMutationScope, type CollectionScopeToken } from "./collection-mutation-scope";
-import { gatewayError } from "./gateway";
+import { WriteResultUnavailable, gatewayError } from "./gateway";
 import type { CollectionGateway, CollectionFile, DeletedNote, NoteDocument, NoteLocation, NoteSummary } from "./model";
 import { noteTitle, safeRenamePath, summaryFromDocument } from "./note";
 import { recoveredNote, type NoteSession, type NoteSessionStore, type Draft, type NoteActivity } from "./note-session";
@@ -195,6 +195,8 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
   }
 
   function completePropertyBatch(verb: BatchVerb, result: BatchResult<BatchUndo>) {
+    const unavailable = result.failed.find(({ error }) => error instanceof WriteResultUnavailable);
+    if (unavailable) { setNotice(gatewayError(unavailable.error), "error"); return; }
     const message = batchMessage(verb, result);
     if (result.succeeded.length) setRecoveryAction({ kind: "batch", changes: result.succeeded.map(({ value }) => value), message });
     else setNotice(message, result.failed.length ? "error" : "info");
@@ -202,19 +204,23 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
 
   async function applyBulkProperties(paths: string[], change: BulkPropertyChange) {
     if (!canEditNotes) return;
-    await executeBatch<BatchUndo>(paths, async (path) => {
-      const { session, note } = await actionDocument(path);
-      const before = note;
-      if (change.kind === "property" && !bulkFields([before], typeDescriptors).some((field) => field.name === change.field && field.shared)) throw new Error(t`This property is not declared by the note’s type.`);
-      const next = bulkFrontmatter(before, change);
-      if (JSON.stringify(next) === JSON.stringify(before.frontmatter)) return;
-      const token = mutationScope.current.token();
-      const updated = await runNoteOperation(session, "properties", () => gateway.updateDocument(note,
-        replaceDocumentFrontmatter(before.document ?? composeRecordSource(before.frontmatter, before.body ?? ""), next), before.revision));
+    await withBatchState<BatchUndo>(token => runPropertyBatch(paths, async (path, replace) => {
       if (!mutationScope.current.isCurrent(token)) throw new StaleCollectionOperationError();
-      await syncAfterWrite(session);
-      return { kind: "properties", document: before, revision: updated.revision };
-    }, (result) => completePropertyBatch("Updated", result));
+      const { session, note } = await actionDocument(path);
+      return runNoteOperation(session, "properties", async () => {
+        if (change.kind === "property" && !bulkFields([note], typeDescriptors).some(field => field.name === change.field && field.shared)) throw new Error(t`This property is not declared by the note’s type.`);
+        const next = bulkFrontmatter(note, change);
+        if (JSON.stringify(next) === JSON.stringify(note.frontmatter)) return;
+        const updated = await replace({ id: note.id, path, revision: note.revision,
+          document: replaceDocumentFrontmatter(note.document ?? composeRecordSource(note.frontmatter, note.body ?? ""), next) });
+        if (!mutationScope.current.isCurrent(token)) throw new StaleCollectionOperationError();
+        await syncAfterWrite(session);
+        return { kind: "properties", document: note, revision: updated.revision };
+      });
+    }, changes => {
+      if (!mutationScope.current.isCurrent(token)) throw new StaleCollectionOperationError();
+      return gateway.updateDocuments(changes);
+    }, () => gateway.pendingNoteMutations().length > 0), result => completePropertyBatch("Updated", result));
   }
 
   async function deleteSelectedNotes(paths: string[]) {

@@ -1,6 +1,7 @@
-import { MdbaseError, type MdbaseClient } from "@mdbase-dev/sdk";
+import { MdbaseError, type MdbaseClient, type Write } from "@mdbase-dev/sdk";
 import { MemoryReplica } from "@mdbase-dev/sdk/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { WriteResultUnavailable, gatewayError } from "./gateway";
 import { NextEditorRecords } from "./next-editor-records";
 
 const clients: MdbaseClient[] = [];
@@ -64,36 +65,96 @@ describe("NextEditorRecords (SDK stand-in, not LAB)", () => {
     expect(replace).toHaveBeenCalledWith(expect.objectContaining({ id: f.record.id }), source, expect.objectContaining({ ifRevision: base.revision }));
   });
 
-  it("submits bulk property replacements together and reads back every original record", async () => {
-    const f = await fixture();
+  async function bulkFixture(pending = false) {
+    const f = await fixture(pending);
     const other = f.replica.seed({ path: "notes/other.md", body: "Second" });
     const bases = await Promise.all([f.record, other].map(record => f.adapter.read(record.path)));
-    const submit = vi.spyOn(f.client, "submit");
-    const changes = bases.map(note => ({ path: note.path, revision: note.revision,
+    const changes = bases.map(note => ({ id: note.id, path: note.path, revision: note.revision,
       document: "---\nstatus: done\n---\n" + note.body }));
-    const updated = await f.adapter.updateDocuments(changes);
+    return { ...f, bases, changes };
+  }
+
+  it("uses each bulk receipt revision as the Undo base, even if a peer writes before Undo", async () => {
+    const { adapter, client, replica, bases, changes } = await bulkFixture();
+    const submit = vi.spyOn(client, "submit");
+    const updated = await adapter.updateDocuments(changes);
     expect(submit).toHaveBeenCalledTimes(1);
     expect(submit.mock.calls[0][0]).toEqual(bases.map((note, i) => ({
-      kind: "document", id: [f.record.id, other.id][i], ifRevision: note.revision,
+      kind: "document", id: note.id, ifRevision: note.revision,
       base: { path: note.path, doc: note.document }, new: { path: note.path, doc: changes[i].document },
     })));
-    expect(updated.map(note => [note.path, note.frontmatter.status])).toEqual(bases.map(note => [note.path, "done"]));
+    const write: Write = await submit.mock.results[0].value;
+    const receipt = write.receipt;
+    expect(updated.map(note => [note.id, note.revision, note.frontmatter.status])).toEqual(
+      bases.map(note => [note.id, receipt.records!.find(view => view.id === note.id)!.revision, "done"]));
+    replica.editElsewhere(bases[1].id!, { body: "Peer text" });
+    await adapter.updateDocument(updated[0], bases[0].document!, updated[0].revision);
+    await expect(adapter.updateDocument(updated[1], bases[1].document!, updated[1].revision)).rejects.toMatchObject({ reason: "revision_mismatch" });
+    expect((await adapter.read(bases[1].path)).body).toBe("Peer text");
   });
 
-  it("recovers the whole receipt when one bulk readback is interrupted, without a second submit", async () => {
-    const f = await fixture();
-    const other = f.replica.seed({ path: "notes/other.md", body: "Second" });
-    const bases = await Promise.all([f.record, other].map(record => f.adapter.read(record.path)));
-    const submit = vi.spyOn(f.client, "submit");
-    const reads = vi.spyOn(f.client, "readMany").mockRejectedValueOnce(new Error("Interrupted readback"));
-    await expect(f.adapter.updateDocuments(bases.map(note => ({ path: note.path, revision: note.revision,
-      document: "---\ntitle: Edited\n---\n" + note.body })))).rejects.toThrow("Interrupted readback");
-    const [pending] = f.adapter.pendingMutations();
-    expect(pending.recordIds).toEqual([f.record.id, other.id]);
-    await f.adapter.recover(pending.mutationId);
-    expect(reads).toHaveBeenLastCalledWith(pending.recordIds, expect.anything());
-    expect(f.adapter.pendingMutations()).toEqual([]);
+  it.each(["confirmed", "pending"])("a failed source read preserves the %s outcome of a bulk write", async state => {
+    const { adapter, client, replica, bases, changes } = await bulkFixture(state === "pending");
+    const nativeSubmit = client.submit.bind(client);
+    const submit = vi.spyOn(client, "submit").mockImplementationOnce(async (ops, options) => {
+      const write = await nativeSubmit(ops, { ...options, include: {} });
+      if (state === "confirmed") await write.confirmed;
+      return write;
+    });
+    if (state === "pending") vi.spyOn(client, "awaitReceipt").mockImplementation(id => client.receipt(id));
+    const failure = new MdbaseError({ code: "unavailable", recovery: "retry", message: "Interrupted readback" });
+    vi.spyOn(client, "readMany").mockRejectedValueOnce(failure);
+    await expect(adapter.updateDocuments(changes)).rejects.toThrow(gatewayError(failure));
     expect(submit).toHaveBeenCalledTimes(1);
+    const mutationId = (await submit.mock.results[0].value).mutationId;
+    expect((await client.receipt(mutationId)).state).toBe(state);
+    if (state === "pending") {
+      expect(adapter.pendingMutations()).toMatchObject([{ mutationId, recordIds: bases.map(note => note.id) }]);
+      await expect(adapter.updateDocument(bases[0], "Later", bases[0].revision)).rejects.toThrow("Check your unconfirmed change");
+      replica.confirmAll();
+      await adapter.recover(mutationId);
+    }
+    expect(adapter.pendingMutations()).toEqual([]);
+    expect(submit).toHaveBeenCalledTimes(1);
+    replica.editElsewhere(bases[1].id!, { body: "Current peer text" });
+    const [first, second] = await Promise.all(bases.map(note => adapter.read(note.path)));
+    expect([first.frontmatter.status, second.frontmatter.status, second.body]).toEqual(["done", "done", "Current peer text"]);
+    expect((await adapter.updateDocument(first, "Next write", first.revision)).body).toBe("Next write");
+  });
+
+  it("declines batch Undo when a later read returns a peer revision for one of the written notes", async () => {
+    const { adapter, client, replica, bases, changes } = await bulkFixture();
+    const send = client.submit.bind(client);
+    const submit = vi.spyOn(client, "submit").mockImplementationOnce(async (ops, options) => {
+      const write = await send(ops, { ...options, include: {} });
+      await write.confirmed;
+      return write;
+    });
+    const read = client.readMany.bind(client);
+    vi.spyOn(client, "readMany").mockImplementationOnce((...args) => {
+      replica.editElsewhere(bases[1].id!, { body: "A newer revision" });
+      return read(...args);
+    });
+    await expect(adapter.updateDocuments(changes)).rejects.toThrow("The original complete note source is unavailable.");
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(adapter.pendingMutations()).toEqual([]);
+    expect((await adapter.read(bases[1].path)).body).toBe("A newer revision");
+  });
+
+  it("returns no batch Undo bases when a confirmed receipt names only one of two records", async () => {
+    const { adapter, client, bases, changes } = await bulkFixture();
+    const nativeSubmit = client.submit.bind(client);
+    const submit = vi.spyOn(client, "submit").mockImplementationOnce(async (...args) => {
+      const write = await nativeSubmit(...args);
+      const receipt = await write.confirmed;
+      write.update({ ...receipt, records: receipt.records!.slice(0, 1) });
+      return write;
+    });
+    await expect(adapter.updateDocuments(changes)).rejects.toBeInstanceOf(WriteResultUnavailable);
+    expect(adapter.pendingMutations()).toEqual([]);
+    expect(submit).toHaveBeenCalledTimes(1);
+    const current = await Promise.all(bases.map(note => adapter.read(note.path)));
+    expect(current.map(note => note.frontmatter.status)).toEqual(["done", "done"]);
   });
 
   it("rejects an unobserved revision instead of reading a fresh base for a stale edit", async () => {

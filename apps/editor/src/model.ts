@@ -27,7 +27,7 @@ export type NoteLocation = Pick<NoteDocument, "id" | "path">;
 
 export type DeletedNote = NoteDocument & { recordId: string; restoreIntent: string };
 
-export interface DocumentReplacement { path: string; document: string; revision: string }
+export interface DocumentReplacement extends NoteLocation { document: string; revision: string }
 
 export interface CollectionSnapshot {
   description: CollectionDescription;
@@ -278,6 +278,7 @@ export interface CollectionGateway {
   update(base: NoteDocument, change: import("./connect-types").MdbaseRecordChange): Promise<NoteDocument>;
   updateProperties(path: NoteLocation, patch: JsonObject, revision: string): Promise<NoteDocument>;
   updateDocument(path: NoteLocation, document: string, revision: string): Promise<NoteDocument>;
+  updateDocuments(changes: DocumentReplacement[]): Promise<NoteDocument[]>;
   preflightRename(from: NoteLocation, to: string): Promise<RenamePreflight>;
   rename(from: NoteLocation, to: string, updateRefs?: boolean, options?: MutationOperationOptions): Promise<NoteDocument>;
   delete(path: NoteLocation, revision: string, options?: MutationOperationOptions): Promise<string>;

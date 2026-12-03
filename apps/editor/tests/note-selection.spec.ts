@@ -61,3 +61,49 @@ test("pins persist only in All notes, selected drag moves all notes and Undo res
   await expect(list.locator(".note-group-header").first()).toHaveText("Pinned");
   await expect(list.getByRole("option").first()).toContainText("Garden notes 2");
 });
+
+for (const fault of ["missing record", "failed read"] as const) {
+  test(`a confirmed bulk change with a ${fault} reports the source problem and offers no Undo`, async ({ page }) => {
+    type Harness = Window & { offlineFixture: import("@mdbase-dev/sdk/testing").TestApp; submissions: number };
+    await page.goto("tests/fixtures/editor-regressions.html?scenario=offline-replica");
+    const editor = page.frameLocator('iframe[title="Editor"]');
+    await expect(editor.getByRole("textbox", { name: "Note body" })).toHaveText("Base text");
+    const original = await page.evaluate(async fault => {
+      const h = window as Harness;
+      const fixture = h.offlineFixture;
+      await (await fixture.client().create({ path: "second.md", body: "Second" })).confirmed;
+      const client = fixture.mdbase.connection(fixture.client().collection)!.records;
+      const send = client.submit.bind(client);
+      const revisions = await Promise.all(fixture.replica().allRecords.map(async r => (await client.get(r.id)).revision));
+      h.submissions = 0;
+      client.submit = async (ops, options) => {
+        h.submissions++;
+        const write = await send(ops, { ...options, include: {} });
+        const receipt = await write.confirmed;
+        if (fault === "missing record") write.update({ ...receipt, records: receipt.records!.slice(0, 1) });
+        else client.readMany = async () => { throw new Error("Interrupted source read"); };
+        return write;
+      };
+      return revisions;
+    }, fault);
+    const list = editor.getByRole("listbox", { name: listName });
+    await expect(list.getByRole("option")).toHaveCount(2);
+    await list.focus();
+    await list.press("Control+a");
+    await editor.getByRole("button", { name: "Selection actions" }).click();
+    await editor.getByRole("menuitem", { name: "Add tag", exact: true }).click();
+    await editor.getByRole("textbox", { name: "Tag", exact: true }).fill("batch-test");
+    await editor.getByRole("button", { name: "Apply", exact: true }).click();
+    const message = fault === "missing record" ? "The original complete note source is unavailable." : "The collection could not be reached.";
+    await expect(editor.getByText(message, { exact: true })).toBeVisible();
+    await expect(editor.getByRole("button", { name: "Undo", exact: true })).toHaveCount(0);
+    const current = await page.evaluate(async () => {
+      const h = window as Harness;
+      const revisions = await Promise.all(h.offlineFixture.replica().allRecords.map(async r => (await h.offlineFixture.client().get(r.id)).revision));
+      return { submissions: h.submissions, revisions };
+    });
+    expect(current.submissions).toBe(1);
+    expect(current.revisions).toHaveLength(2);
+    for (const [i, revision] of current.revisions.entries()) expect(revision).not.toBe(original[i]);
+  });
+}

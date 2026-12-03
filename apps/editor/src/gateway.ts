@@ -34,6 +34,9 @@ export class EditorGatewayError extends MdbaseError {}
 /** Only the create itself was refused for its filename. */
 export class OccupiedCreatePath extends MdbaseError {}
 
+/** The replica took the write, but its resulting source could not be established. */
+export class WriteResultUnavailable extends Error {}
+
 export function isSessionBudgetRefusal(error: unknown) {
   return typeof error === "object" && error !== null && "code" in error && error.code === "invalid_request"
     && "reason" in error && error.reason === "record_session_budget";

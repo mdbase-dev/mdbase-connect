@@ -1,8 +1,8 @@
-import { EditorGatewayError, OccupiedCreatePath } from "./gateway";
+import { WriteResultUnavailable, EditorGatewayError, gatewayError, OccupiedCreatePath } from "./gateway";
 import { t } from "@lingui/core/macro";
 import { isMdbaseError, MdbaseError, revisionOf, type MdbaseClient, type PlainValue, type RecordView, type Write, type wire } from "@mdbase-dev/sdk";
 import type { JsonObject, MdbaseRecordChange } from "./connect-types";
-import type { CreateNoteInput, DeletedNote, NoteDocument, NoteLocation } from "./model";
+import type { CreateNoteInput, DeletedNote, DocumentReplacement, NoteDocument, NoteLocation } from "./model";
 import { createdBody } from "./note";
 
 export interface NextEditorPendingMutation {
@@ -23,7 +23,7 @@ const RECEIPT_WAIT_MS = 3_000;
 export class NextEditorRecords {
   private readonly lifetime = new AbortController();
   /** Captured writes whose original receipt has yet to settle. */
-  private readonly unknown = new Map<string, { mutation: NextEditorPendingMutation; record?: RecordView }>();
+  private readonly unknown = new Map<string, { mutation: NextEditorPendingMutation; records?: readonly RecordView[] }>();
   /** Serializes direct writes so overlapping commands check the previous receipt first. */
   private writeTail: Promise<void> = Promise.resolve();
   /** Per create ID until confirmed: the first request, and every property key requested since. */
@@ -123,6 +123,16 @@ export class NextEditorRecords {
     return this.write("update", record.id, options => this.client.replaceDocument(record, document, { ...options, ifRevision: revision }), current) as Promise<NoteDocument>;
   }
 
+  async updateDocuments(changes: DocumentReplacement[], signal?: AbortSignal): Promise<NoteDocument[]> {
+    const current = this.signal(signal);
+    const ops = await Promise.all(changes.map(async change => {
+      const record = await this.writableRecord(change, current, change.revision);
+      return { kind: "document" as const, id: record.id, ifRevision: change.revision,
+        base: { path: record.path, doc: record.document! }, new: { path: change.path, doc: change.document } };
+    }));
+    return this.writeMany("update", ops.map(op => op.id), options => this.client.submit(ops, options), current);
+  }
+
   async rename(path: NoteLocation, to: string, updateRefs = true, signal?: AbortSignal): Promise<NoteDocument> {
     const op = renameOperation(path, to, updateRefs);
     return this.write("rename", op.id, async options => {
@@ -155,7 +165,7 @@ export class NextEditorRecords {
   async recover(mutationId: string, signal?: AbortSignal): Promise<NoteDocument | undefined> {
     const mutation = this.unknown.get(mutationId);
     if (!mutation) throw new Error(t`The exact interrupted note operation is unavailable. No new write was attempted.`);
-    return this.confirm(mutation.mutation, this.signal(signal), mutation.record);
+    return (await this.confirm(mutation.mutation, this.signal(signal), mutation.records))[0];
   }
 
   dispose(): void { this.lifetime.abort(); }
@@ -178,11 +188,16 @@ export class NextEditorRecords {
   private async write(operation: NextEditorPendingMutation["operation"], recordId: string,
     submit: (options: { mutationId?: string; intent?: string; signal: AbortSignal; include: typeof noteInclude }) => Promise<Write>, signal?: AbortSignal,
     intent?: string): Promise<NoteDocument | undefined> {
-    return (await this.writeMany(operation, [recordId], submit, signal, intent))[0];
+    try {
+      return (await this.writeMany(operation, [recordId], submit, signal, intent))[0];
+    } catch (error) {
+      if (error instanceof WriteResultUnavailable) throw error.cause;
+      throw error;
+    }
   }
 
   private async writeMany(operation: NextEditorPendingMutation["operation"], recordIds: string[],
-    submit: (options: { mutationId?: string; intent?: string; signal: AbortSignal }) => Promise<Write>, signal?: AbortSignal,
+    submit: (options: { mutationId?: string; intent?: string; signal: AbortSignal; include: typeof noteInclude }) => Promise<Write>, signal?: AbortSignal,
     intent?: string): Promise<NoteDocument[]> {
     const current = this.signal(signal);
     const previous = this.writeTail;
@@ -193,7 +208,7 @@ export class NextEditorRecords {
       await waitForTurn(previous, current);
       this.check(current);
       this.checkSettled();
-      const mutation = { mutationId: intent === undefined ? crypto.randomUUID() : "", operation, recordId, createdAt: new Date().toISOString() };
+      const mutation = { mutationId: intent === undefined ? crypto.randomUUID() : "", operation, recordIds, createdAt: new Date().toISOString() };
       let submitted: Write["receipt"] | undefined;
       try {
         const write = await submit({ ...(intent === undefined ? { mutationId: mutation.mutationId } : { intent }), signal: current, include: noteInclude });
@@ -207,8 +222,7 @@ export class NextEditorRecords {
         // settles it. No receipt for this ID means nothing was written.
         if (!mutation.mutationId || !await this.captured(mutation.mutationId)) throw error;
       }
-      const record = submitted?.records?.find(view => view.id === recordId);
-      return await this.confirm(mutation, current, record, submitted?.state === "confirmed" ? submitted : undefined);
+      return await this.confirm(mutation, current, submitted?.records, submitted?.state === "confirmed" ? submitted : undefined);
     } finally { release(); }
   }
 
@@ -217,7 +231,7 @@ export class NextEditorRecords {
     catch (error) { return !isMdbaseError(error, "not_found"); }
   }
 
-  private async confirm(mutation: NextEditorPendingMutation, signal: AbortSignal, submitted?: RecordView, confirmed?: Write["receipt"]): Promise<NoteDocument | undefined> {
+  private async confirm(mutation: NextEditorPendingMutation, signal: AbortSignal, submitted?: readonly RecordView[], confirmed?: Write["receipt"]): Promise<NoteDocument[]> {
     // Still pending after the wait is saved on this device, not a failure.
     let receipt: Write["receipt"];
     try {
@@ -231,7 +245,7 @@ export class NextEditorRecords {
       if (receipt.state === "unknown")
         throw new EditorGatewayError({ code: "outcome_unknown", recovery: "resolve_outcome", message: t`This note change is not confirmed. Check the interrupted operation before trying again.` }, { mutationId: mutation.mutationId });
     } catch (error) {
-      this.unknown.set(mutation.mutationId, { mutation, record: submitted });
+      this.unknown.set(mutation.mutationId, { mutation, records: submitted });
       throw error;
     }
     this.unknown.delete(mutation.mutationId);
@@ -239,17 +253,31 @@ export class NextEditorRecords {
       throw new MdbaseError(receipt.problem ?? { code: "conflict", recovery: "resolve_conflict", message: t`The note change was rejected.` });
     if (receipt.status === "conflicted")
       throw new MdbaseError({ code: "conflict", recovery: "resolve_conflict", message: t`This note change has a conflict. Resolve it before continuing.` });
-    if (mutation.operation === "delete") return undefined;
-    const witness = submitted ?? receipt.records?.find(view => view.id === mutation.recordId);
-    if (!witness) throw missingWriteVersion();
-    // A metadata-only confirmation names a content hash. A read can supply
-    // bytes of that exact version, but never the path or revision to acknowledge.
-    const source = witness.document !== undefined && witness.body !== undefined
-      ? witness : await this.client.get(witness.id, { include: noteInclude, signal });
-    this.check(signal);
-    if (source.id !== witness.id || source.revision !== witness.revision) throw missingWriteVersion();
-    completeSource(source);
-    return noteDocument({ ...witness, body: source.body, document: source.document }, receipt.state === "pending");
+    if (mutation.operation === "delete") return [];
+    try {
+      const witnesses = mutation.recordIds.map(id => {
+        const witness = submitted?.find(view => view.id === id) ?? receipt.records?.find(view => view.id === id);
+        if (!witness) throw missingWriteVersion();
+        return witness;
+      });
+      // A read may fill in bytes for a witnessed revision. The receipt owns
+      // every revision and path that will be returned to the command.
+      const missing = witnesses.filter(view => view.document === undefined || view.body === undefined);
+      const options = { include: noteInclude, signal };
+      let sources: RecordView[] = [];
+      if (missing.length === 1) sources = [await this.client.get(missing[0].id, options)];
+      if (missing.length > 1) sources = await this.client.readMany(missing.map(view => view.id), options);
+      this.check(signal);
+      return witnesses.map(witness => {
+        const source = sources.find(view => view.id === witness.id) ?? witness;
+        if (source.revision !== witness.revision) throw missingWriteVersion();
+        completeSource(source);
+        return noteDocument({ ...witness, body: source.body, document: source.document }, receipt.state === "pending");
+      });
+    } catch (error) {
+      if (receipt.state === "pending") this.unknown.set(mutation.mutationId, { mutation, records: submitted });
+      throw new WriteResultUnavailable(gatewayError(error), { cause: error });
+    }
   }
 
   private checkSettled() {

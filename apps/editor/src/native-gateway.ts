@@ -42,6 +42,7 @@ import type {
   LinkTarget,
   MutationOperationOptions,
   DeletedNote,
+  DocumentReplacement,
   NoteDocument,
   NoteHistoryReader,
   NoteObservation,
@@ -488,7 +489,43 @@ export class NativeEditorGateway implements CollectionGateway {
   }
 
   async readFile(file: CollectionFile, { signal, onProgress }: FileReadRequest = {}): Promise<Blob> {
-    const current = AbortSignal.any([this.signal(signal), this.scopeLifetime.signal]);
+    const bytes = await this.withFileSelection(file, this.signal(signal), onProgress, downloadNativeFile);
+    return new Blob([bytes as BlobPart]);
+  }
+
+  /** Files beyond the preview limit can take minutes, so the download has no
+   * overall deadline. It fails only when the source sends nothing for 45 s;
+   * time spent in `write` does not count. */
+  async downloadFile(file: CollectionFile, write: (chunk: Uint8Array) => Promise<void>, { signal, onProgress }: FileReadRequest): Promise<void> {
+    this.check();
+    signal?.throwIfAborted();
+    const stalled = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const resetDeadline = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => stalled.abort(), DOWNLOAD_STALL_MS);
+    };
+    resetDeadline();
+    try {
+      await this.withFileSelection(file, signal ? AbortSignal.any([signal, stalled.signal]) : stalled.signal, onProgress,
+        (...args) => streamNativeFile(...args, async chunk => {
+          clearTimeout(timer);
+          await write(chunk);
+          resetDeadline();
+        }));
+    } catch (error) {
+      if (stalled.signal.aborted && !signal?.aborted)
+        throw new EditorGatewayError({ code: "unavailable", recovery: "none", message: t`The download stopped receiving data. Try again.` });
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async withFileSelection<T>(file: CollectionFile, signal: AbortSignal, onProgress: FileReadRequest["onProgress"],
+    read: (...args: Parameters<typeof downloadNativeFile>) => Promise<T>
+  ): Promise<T> {
+    const current = AbortSignal.any([signal, this.scopeLifetime.signal]);
     if (file.confirmedSeq === undefined)
       throw new Error(t`This file has no native confirmation metadata. Reload its preview.`);
     const key = fileAssetKey(file);
@@ -616,6 +653,7 @@ export class NativeEditorGateway implements CollectionGateway {
   async update(base: NoteDocument, change: MdbaseRecordChange): Promise<NoteDocument> { await this.checkWritable(); return this.records.update(base, change); }
   async updateProperties(path: NoteLocation, patch: JsonObject, revision: string): Promise<NoteDocument> { await this.checkWritable(); return this.records.updateProperties(path, patch, revision); }
   async updateDocument(path: NoteLocation, document: string, revision: string): Promise<NoteDocument> { await this.checkWritable(); return this.records.updateDocument(path, document, revision); }
+  async updateDocuments(changes: DocumentReplacement[]): Promise<NoteDocument[]> { await this.checkWritable(); return this.records.updateDocuments(changes); }
 
   async preflightRename(from: NoteLocation, to: string): Promise<RenamePreflight> {
     const result = await this.records.preflightRename(from, to);
