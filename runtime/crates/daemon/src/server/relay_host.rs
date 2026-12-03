@@ -274,14 +274,13 @@ impl crate::relay::RelayHost for Daemon {
         })
     }
 
-    fn set_online(&self, online: bool) {
+    fn set_online(&self, online: bool, sync_minimum_version: Option<&str>) {
         self.online
             .store(online, std::sync::atomic::Ordering::Relaxed);
         if online {
-            self.account
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .last_error = None;
+            let mut account = self.account.lock().unwrap_or_else(|p| p.into_inner());
+            account.last_error = None;
+            account.sync_minimum_version = sync_minimum_version.map(str::to_owned);
         }
         self.bump();
     }

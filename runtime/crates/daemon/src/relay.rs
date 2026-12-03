@@ -320,7 +320,7 @@ pub trait RelayHost: crate::session::Handler {
         Box::pin(async { None })
     }
     /// Report connection state for status.
-    fn set_online(&self, online: bool);
+    fn set_online(&self, online: bool, sync_minimum_version: Option<&str>);
     /// Canonical lowercase collection IDs this daemon is currently serving
     /// (`None` when the host does not report serving state).
     fn serving_collections(&self) -> crate::session::BoxFuture<'_, Option<Vec<String>>> {
@@ -393,7 +393,7 @@ pub async fn run<H: RelayHost>(
             e = session(&host, &cloud, &mut cfg, &identity) => e,
             _ = async { let _ = stop.wait_for(|s| *s).await; } => return Ended::Retry("stopping".into()),
         };
-        host.set_online(false);
+        host.set_online(false, None);
         match ended {
             Ended::Terminal(why) => {
                 tracing::error!(reason = %why, "relay stopped; sign in again or update");
@@ -524,7 +524,10 @@ async fn session<H: RelayHost>(
         }
     }
 
-    host.set_online(true);
+    let minimum = welcome["sync_minimum_version"]
+        .as_str()
+        .filter(|s| s.len() <= 64 && semver::Version::parse(s).is_ok());
+    host.set_online(true, minimum);
     tracing::info!(session = %session_id, "relay connected");
     // This loop never waits on the host: the socket is always read. Snapshots
     // are checked here on receipt (so a lease runs from when it arrived) and

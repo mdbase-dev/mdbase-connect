@@ -27,6 +27,7 @@ import {
   ExactPolicyPublisher, handlePolicyPushCommand, RelayPolicySession,
   requestPolicyPush, type ExactPolicyAcknowledgement
 } from "./relay-policy-session.js";
+import { desktopSyncMinimum } from "../next/desktop-sync-policy.js";
 import type { WebSocket } from "ws";
 import { recordConnectorProtocolUsage } from "../usage/protocol-telemetry.js";
 import {
@@ -443,6 +444,7 @@ export class RelayHub {
 
     socket.send(JSON.stringify({
       type: "relay_welcome",
+      ...(desktopSyncMinimum && { sync_minimum_version: desktopSyncMinimum.version }),
       protocol_version: CONTROL_PROTOCOL_VERSION,
       session_id: generation,
       capabilities: [...RELAY_CAPABILITIES],

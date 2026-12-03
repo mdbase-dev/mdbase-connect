@@ -18,6 +18,7 @@ interface DaemonStatus {
     server?: string;
     environment?: string;
     computer_name?: string;
+    sync_minimum_version?: string;
   };
   collections: DaemonCollection[];
 }

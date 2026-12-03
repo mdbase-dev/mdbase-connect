@@ -167,6 +167,8 @@ struct Account {
     pairing: Option<String>,
     /// Reason code of the last account-link problem; cleared when the relay connects.
     last_error: Option<String>,
+    /// Last data-loss P1 sync floor announced by this account’s relay.
+    sync_minimum_version: Option<String>,
     /// Background device registration retries, while registration keeps failing.
     registration: Option<tokio::task::AbortHandle>,
     /// Reason code while this device is not registered with the account; shown as

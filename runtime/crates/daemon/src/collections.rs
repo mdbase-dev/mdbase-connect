@@ -493,6 +493,8 @@ impl CollectionHost {
                                     Readiness::Failed("collection_deleted")
                                 } else if revoked {
                                     Readiness::Failed("sync_revoked")
+                                } else if tokens.terminal_reason() == Some("sync_upgrade_required") {
+                                    Readiness::Failed("sync_upgrade_required")
                                 } else {
                                     match &adopt {
                                         Some(mdbn_replica::AdoptStatus::Pending) => Readiness::Adopting,
@@ -793,8 +795,13 @@ impl CollectionHost {
                 _ => (CollectionState::Opening, None),
             },
             (CollectionState::Opening, Some(Some(Err(error)))) => match error {
-                OpenFailed::Ineligible(reason) if reason == "collection_deleted" => {
-                    (CollectionState::Failed, Some("collection_deleted".into()))
+                OpenFailed::Ineligible(reason)
+                    if matches!(
+                        reason.as_str(),
+                        "collection_deleted" | "sync_upgrade_required"
+                    ) =>
+                {
+                    (CollectionState::Failed, Some(reason.clone()))
                 }
                 OpenFailed::Ineligible(reason) if reason == "device_revoked" => {
                     (CollectionState::Failed, Some("sync_revoked".into()))

@@ -32,6 +32,7 @@ test("account: sign-in and Settings read the account from the same status respon
   assert.deepEqual(cloudSetting({ account: { signed_in: true, online: true, server: "https://connect.example", computer_name: "Desk" } }), {
     configured: true, serverUrl: "https://connect.example", online: true, pairing: null, lastError: null, computerName: "Desk"
   });
+  assert.deepEqual(cloudSetting({ readiness: { binary_version: "0.2.1" }, account: { signed_in: true, online: true, sync_minimum_version: "0.2.2" } }).syncVersions, { daemon: "0.2.1", minimum: "0.2.2" });
   assert.deepEqual(cloudSetting({ account: { signed_in: false, online: false, pairing: "https://connect.example/pair", last_error: "sign_in_expired" } }), {
     configured: false, serverUrl: null, online: false, pairing: "https://connect.example/pair", lastError: "sign_in_expired", computerName: null
   });

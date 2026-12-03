@@ -55,6 +55,7 @@ impl Daemon {
                             .clone()
                             .or_else(|| a.registration_error.clone())
                     },
+                    sync_minimum_version: a.sync_minimum_version.clone(),
                     account_id: self
                         .authority
                         .active_account()
