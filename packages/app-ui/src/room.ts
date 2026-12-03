@@ -37,8 +37,9 @@ export interface RoomRange {
 }
 
 export interface RoomBindingOptions extends RoomRange {
-  /** Called with this editor's selection whenever it moves, as a plain value
-   * to publish in presence, and with null when it is outside the room's text. */
+  /** Called with this editor's selection when the binding starts and whenever
+   * it moves, as a plain value to publish in presence, and with null when it
+   * is outside the room's text. */
   onSelection?: (selection: RoomSelection | null) => void;
   /** Whether the editor still shows this room's text, asked before a change
    * is carried either way. A host whose editor can be given another document
@@ -127,6 +128,8 @@ class Binding {
       throw new Error("the editor does not show the room's text");
     }
     text.observe(this.changed);
+    // The others see a cursor that was already here, before it first moves.
+    if (options.onSelection) this.publish(view.state);
   }
 
   destroy(): void {
