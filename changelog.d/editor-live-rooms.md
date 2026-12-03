@@ -1,3 +1,3 @@
 ## Added
 
-- People editing the same note can see each other’s typing and cursors. Notes still open for ordinary editing when live editing is unavailable.
+- When your collection supports live editing, open the same note in two Editors to see each other’s typing and cursors. The Editor joins automatically. You can still edit normally when live editing is unavailable.

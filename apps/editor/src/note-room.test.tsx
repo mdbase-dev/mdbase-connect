@@ -668,17 +668,16 @@ it.each(["start", "end"])("maps a local edit at the %s of a remote first paragra
   });
 });
 
-it.each(["\r\n", "\r\n\r\n"])("records the first paste and redo byte-for-byte with UI 0.7.7 after %j", async ending => {
+it.each(["\r\n", "\r\n\r\n"])("preserves CRLF through the first multiline paste, undo and redo after %j", async ending => {
   const f = await workspace("# Alpha" + ending);
   const a = await f.mount(f.client);
   act(() => a.view.dispatch({ changes: { from: 0, insert: "first\nsecond" }, userEvent: "input.paste" }));
   const prefix = "# Alpha\r\n\r\n";
-  // UI 0.7.7 takes line endings from inside its range. The UI fix uses the preceding text for an empty range.
-  await waitFor(() => expect(f.replica.allRecords[0].body).toBe(prefix + (ending === "\r\n" ? "first\r\nsecond" : "first\nsecond")));
+  await waitFor(() => expect(f.replica.allRecords[0].body).toBe(prefix + "first\r\nsecond"));
   act(() => expect(undo(a.view)).toBe(true));
   await waitFor(() => expect(f.replica.allRecords[0].body).toBe(prefix));
   act(() => expect(redo(a.view)).toBe(true));
-  await waitFor(() => expect(f.replica.allRecords[0].body).toBe(prefix + "first\nsecond"));
+  await waitFor(() => expect(f.replica.allRecords[0].body).toBe(prefix + "first\r\nsecond"));
 });
 
 it.each(["Delete", "Duplicate"] as const)("refuses %s when the watched revision is still absent from the clean pane", async command => {
