@@ -2461,9 +2461,15 @@ export class MdbaseClient {
     this.fenceHandler = handler;
   }
 
-  /** Report the files open in editors (on open, close, dirty change, and after saves). */
+  /**
+   * Report the files open in editors (on every connection, and on open, close,
+   * dirty change, and after saves). A report says what the editors hold now and
+   * replaces the one before it, so it is sent once: when the link drops first
+   * this rejects `unavailable`, and the report to make on the next connection
+   * is a new one.
+   */
   reportFence(open: FenceReportEntry[]): Promise<void> {
-    return this.call("fence_report", fenceReport.enc({ open }), { retry: true }).then(() => {});
+    return this.call("fence_report", fenceReport.enc({ open })).then(() => {});
   }
 }
 
