@@ -120,18 +120,18 @@ while the SDK retains custody of the original transfer and mutation identity.
 The outline, excerpts and word count share a line scanner in `note.ts` that
 skips fenced code and lets a bounded excerpt stop as soon as it has enough text.
 
-`NoteSessionStore` owns one session per open or background-saving note. A
-session contains the authoritative remote document, persisted draft, live
-draft, save state, conflict state, and mutation activity. React state mirrors
-the active session only for rendering; it is not a second source of truth.
+`NoteSessionStore` keeps SDK record leases by record ID while a note is open,
+has a save due, or has writing awaiting a decision. The SDK record session owns
+the current record, edits, checkpoints, conflicts and autosave. The Editor
+projects its Markdown into title and body controls.
 
-`NoteOperationCoordinator` serializes writes per session. Autosave, explicit
-flushes, property updates, rename, and delete cannot race each other. A change
-made during an active save schedules exactly one follow-up save. Navigation and
-collection switching flush through the same coordinator.
+`runNoteOperation` queues explicit commands for each open session. Commands
+that replace text use the revision shown. Moving a note uses its ID and source
+path. Leaving a note lets its scheduled save finish. A collection switch drains
+these saves before releasing the leases.
 
-When the watch reports a rename, the open source becomes read-only. It keeps
-its draft, offers the destination and tracks later moves until the user opens it.
+When a peer renames a note, its session follows the record ID. The open pane
+keeps the draft and shows the new path.
 
 Optimistic index changes are made only through `CollectionIndexController`.
 Delete uses a staged tombstone until the remote operation succeeds and restores
