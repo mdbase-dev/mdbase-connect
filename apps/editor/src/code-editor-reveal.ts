@@ -1,3 +1,4 @@
+import type { CommentAnchor } from "@mdbase-dev/ui/comment-anchors";
 import type { EditorView } from "@codemirror/view";
 
 export type NotePassage = { anchor: string } | { query: string };
@@ -7,28 +8,44 @@ export type NotePassage = { anchor: string } | { query: string };
  * outline) can scroll the lazily loaded CodeMirror instance without importing
  * the editor bundle.
  */
-const activeViews = new Map<string, EditorView>();
+const activeViews = new Map<string, { view: EditorView; heading: () => string }>();
 
-export function registerActiveEditor(documentId: string, view: EditorView): void {
-  activeViews.set(documentId, view);
+/** External positions count prose. A pane can also display the title above it. */
+export function paneAnchors(anchors: readonly CommentAnchor[], heading: string) {
+  if (!heading) return anchors;
+  const offset = Array.from(heading).length;
+  return anchors.map(anchor => {
+    const position = anchor.target.text_position;
+    return position ? { ...anchor, target: { ...anchor.target, text_position: {
+      ...position, start: position.start + offset, end: position.end + offset
+    } } } : anchor;
+  });
+}
+
+export function registerActiveEditor(documentId: string, view: EditorView, heading: () => string): void {
+  activeViews.set(documentId, { view, heading });
 }
 
 export function unregisterActiveEditor(documentId: string, view: EditorView): void {
-  if (activeViews.get(documentId) === view) activeViews.delete(documentId);
+  if (activeViews.get(documentId)?.view === view) activeViews.delete(documentId);
 }
 
-/** Scrolls the live writer view for `documentId` to the given 1-based line. */
+/** Scrolls to a 1-based line of prose, including in a pane that shows the title. */
 export function revealMarkdownLine(documentId: string | undefined, line: number): void {
-  if (!documentId) return;
-  const view = activeViews.get(documentId);
-  if (!view) return;
-  const target = view.state.doc.line(Math.min(Math.max(1, line), view.state.doc.lines));
+  const pane = documentId && activeViews.get(documentId);
+  if (!pane) return;
+  const { view } = pane;
+  const offset = pane.heading().split("\n").length - 1;
+  const target = view.state.doc.line(Math.min(Math.max(1, line + offset), view.state.doc.lines));
   view.dispatch({ selection: { anchor: target.from }, scrollIntoView: true });
   view.focus();
 }
 
-/** The selection in the live writer view for `documentId`, as offsets in its text. */
+/** A selection touching the title has no prose passage. */
 export function activeEditorSelection(documentId: string | undefined): { from: number; to: number } | undefined {
-  const selection = documentId ? activeViews.get(documentId)?.state.selection.main : undefined;
-  return selection && { from: selection.from, to: selection.to };
+  const pane = documentId && activeViews.get(documentId);
+  if (!pane) return;
+  const { from, to } = pane.view.state.selection.main;
+  const offset = pane.heading().length;
+  if (from >= offset) return { from: from - offset, to: to - offset };
 }

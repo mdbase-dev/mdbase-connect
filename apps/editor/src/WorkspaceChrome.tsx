@@ -1,3 +1,4 @@
+import { flushSync } from "react-dom";
 import { Trans } from "@lingui/react/macro";
 import { t } from "@lingui/core/macro";
 import { useLingui } from "@lingui/react";
@@ -140,7 +141,7 @@ export function OutlinePanel({ body, onReveal, onClose }: { body: string; onReve
   const headings = useMemo(() => noteHeadings(body), [body]);
   return <Dialog open title={t`Document outline`} className="outline-panel" onClose={onClose}>
     <nav aria-label={t`Document outline`}>
-      {headings.length ? headings.map((heading) => <button key={heading.line} data-marker={"#".repeat(heading.level)} onClick={() => { onClose(); onReveal(heading.line); }}>{heading.text}</button>) : <p className="outline-empty"><Trans>No headings yet.</Trans></p>}
+      {headings.length ? headings.map((heading) => <button key={heading.line} data-marker={"#".repeat(heading.level)} onClick={() => { flushSync(onClose); onReveal(heading.line); }}>{heading.text}</button>) : <p className="outline-empty"><Trans>No headings yet.</Trans></p>}
     </nav>
   </Dialog>;
 }

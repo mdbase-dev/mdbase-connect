@@ -39,12 +39,9 @@ export function summaryFromDocument(document: NoteDocument): NoteSummary {
   return { ...document, file: { ...document.file, path: document.path } };
 }
 
-const titleHeading = /^#[ \t]+(\S.*?)(?:\r?\n|$)/;
+const titleHeading = /^#[ \t]+(\S.*?)(?:\r?\n(?:\r?\n)?|$)/;
 export function headingBodyFrom(body: string): number {
-  const heading = body.match(titleHeading);
-  if (!heading) return 0;
-  const end = heading[0].length;
-  return end + (body.startsWith("\r\n", end) ? 2 : body.startsWith("\n", end) ? 1 : 0);
+  return body.match(titleHeading)?.[0].length ?? 0;
 }
 
 export function editableNote(
@@ -67,7 +64,7 @@ export function editableNote(
 
   const heading = body.match(titleHeading);
   if (heading) {
-    const content = body.slice(headingBodyFrom(body));
+    const content = body.slice(heading[0].length);
     return { title: heading[1].trim(), body: content, source: { kind: "heading" } };
   }
 

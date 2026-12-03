@@ -17,7 +17,7 @@ import { linkMention, type UnlinkedMention } from "./unlinked-mentions";
 import { forgetInWorkspace, renameInWorkspace, type Workspace } from "./workspace";
 
 function assertCanCopyOrDelete(session: NoteSession | undefined) {
-  if (session && (session.awaitingChoice || session.propertyEdits.dirty)) throw new Error(t`Recover the unsaved edits in this note before changing it.`);
+  if (session && (session.awaitingChoice || session.propertyEdits.dirty || session.propertyEdits.raw?.schemaInvalid)) throw new Error(t`Recover the unsaved edits in this note before changing it.`);
 }
 
 interface Options {
@@ -113,8 +113,7 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
     const listed = allNotes.find(item => item.id === id && item.path === path);
     const shown = document?.id === id ? document : listed;
     if (session && shown?.revision) session.assertShown({ id, path, revision: shown.revision });
-    const note = session ? await session.flush() : await gateway.read(path, id);
-    if (session?.snapshot.room) await session.waitForShownContent(note);
+    const note = session ? await session.flushShown() : await gateway.read(path, id);
     if (!mutationScope.current.isCurrent(token)) throw new StaleCollectionOperationError();
     if (note.id !== id || note.path !== path || (!session && shown?.revision && note.revision !== shown.revision))
       throw new Error(t`This item changed elsewhere. Review the latest version before trying again.`);
@@ -409,7 +408,7 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
     const session = base.id ? noteSessions.current.byId(base.id) : undefined;
     if (!session || session.deleted) return false;
     try {
-      await session.flush();
+      await session.replacementBase(base);
       if (!mutationScope.current.isCurrent(token)) return false;
       const updated = await runNoteOperation(session, "properties", () => gateway.updateDocument(base, source, base.revision));
       if (!mutationScope.current.isCurrent(token)) return false;
@@ -435,7 +434,7 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
     const session = target.id && noteSessions.current.byId(target.id);
     if (!session || session.deleted) return false;
     try {
-      const base = await session.flush(target);
+      const base = await session.replacementBase(target);
       if (!mutationScope.current.isCurrent(token)) return false;
       // Typing during the write would stay as a draft over the restored text and
       // autosave over it, so the note takes none until the restore lands.

@@ -1196,11 +1196,16 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   const mentions = useMemo(() => deferredMentions.path && deferredMentions.path === selectedPath
     ? unlinkedMentions(deferredMentions.notes, deferredMentions.path, deferredMentions.title, deferredMentions.types)
     : [], [deferredMentions, selectedPath]);
-  const noteComments = useNoteComments({ gateway, description, notes: allNotes, path: document?.path, draft, indexController, surface: {
+  const noteComments = useNoteComments({ gateway, description, notes: allNotes, path: document?.path, draft, markdown: renderedSession?.markdown, indexController, surface: {
     panelOpen: inspector === "comments", openPanel: () => showInspector("comments"),
     canWrite: canCreateNotes && !noteReadOnly && surface === "notes" && !openNew && !selectedCollectionFile,
     selection: () => activeEditorSelection(paneDocumentId(focusedPane(latestWorkspace.current), noteSessions.current.active?.editorSessionKey)),
-    applyBody: (body) => changeSessionDraft(noteSessions.current.active, { body })
+    sessionFor: path => noteSessions.current.get(path),
+    applyBody: async body => {
+      const session = noteSessions.current.active;
+      if (!session || changeSessionDraft(session, { body }) === false) throw new Error(t`This edit cannot be made here: its passage is no longer in the note’s text.`);
+      await session.flush();
+    }
   } });
   // What every link property and link suggestion of this collection works with.
   const linking: RecordLinking = {

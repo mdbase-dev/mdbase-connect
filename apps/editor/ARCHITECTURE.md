@@ -140,6 +140,7 @@ draft after the timed flush.
 
 In a room, two people changing the same field at the same moment get the later
 write, shown to both (#2497).
+Withdrawing a comment clears its confirmed text and marks it withdrawn in one write. A peer’s uncheckpointed typing in that comment’s own note survives on the next room checkpoint.
 
 `runNoteOperation` queues explicit commands for each open session. Commands
 that replace text use the revision shown. Moving a note uses its ID and source

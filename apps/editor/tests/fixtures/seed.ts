@@ -114,3 +114,55 @@ window.reviewProperty = async (path, value) => {
   if (value !== undefined) await (await records.update(record.id, { patch: { topic: value } })).confirmed;
   return (await records.get({ path })).frontmatter.topic;
 };
+
+declare global {
+  interface Window {
+    seedPassageComments(suggestion: boolean): Promise<void>;
+    readPassageComments(): Promise<Record<string, unknown>[]>;
+    readNote(path: string): Promise<{ body?: string; fields: Record<string, unknown> } | null>;
+  }
+}
+
+function reader() {
+  const phase = headingTestClient!.getSnapshot().phase;
+  if (phase.kind !== "unsynced") throw new Error(phase.kind);
+  return phase.connection.records;
+}
+
+window.readNote = async path => {
+  try {
+    const record = await reader().get({ path }, { include: { body: true } });
+    return { body: record.body, fields: record.frontmatter };
+  } catch (error) {
+    if ((error as { code?: string }).code === "not_found") return null;
+    throw error;
+  }
+};
+
+window.seedPassageComments = async suggestion => {
+  const records = reader();
+  const fields = { document: "string", status: "string", motivation: "string", created_at: "string", resolved_at: "string", target: "object", suggestion: "object" };
+  const schema = {
+    dialect: "json-schema-2020-12",
+    value: { type: "object", properties: Object.fromEntries(Object.entries(fields).map(([name, type]) => [name, { type }])) }
+  };
+  const resource = (data: object) => "---\n" + JSON.stringify(data) + "\n---\n";
+  const contract = "mdbase.comment";
+  const version = "1.0.0";
+  await (await records.resources.put("_contracts/comment.md", resource({ kind: "mdbase.contract", contract_type: "record", id: contract, version, record_schema: schema }))).confirmed;
+  await (await records.resources.put("_types/comment.md", resource({
+    kind: "mdbase.type", name: "comment", version: 1, match: { path_glob: "comments/**/*.md" }, schema,
+    implements: [{ contract, version, fields: Object.fromEntries(Object.keys(fields).map(key => [key, key])) }]
+  }))).confirmed;
+  if (suggestion) await (await records.create({
+    path: "comments/change.md", body: "Replace two.", frontmatter: {
+      document: "[[review/heading]]", status: "open", motivation: "editing", created_at: "2026-12-01T00:00:00Z",
+      target: { quote: { exact: "two", prefix: "One " } }, suggestion: { replacement: "2" }
+    }
+  })).confirmed;
+};
+
+window.readPassageComments = async () => {
+  const { records } = await reader().query({ types: ["comment"] });
+  return Promise.all(records.map(async record => (await reader().get(record.id)).frontmatter));
+};

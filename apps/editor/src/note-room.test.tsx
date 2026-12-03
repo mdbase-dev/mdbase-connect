@@ -255,7 +255,9 @@ it("keeps the creation lease until the first join takes all buffered typing", as
   await waitFor(() => expect(join.requests).toHaveBeenCalledOnce());
   act(() => body.dispatch({ changes: { from: 1, insert: "he whole paragraph" } }));
   join.resume();
-  await waitFor(() => expect(f.replica.allRecords.find(r => r.path === "Untitled.md")?.body).toBe("The whole paragraph"), { timeout: 3500 });
+  const reader = await f.replica.client();
+  onTestFinished(() => reader.close());
+  await waitFor(async () => expect((await reader.get({ path: "Untitled.md" }, { include: { body: true } })).body).toBe("The whole paragraph"), { timeout: 3500 });
 });
 
 it.each(["# Alpha", "# Alpha\n", "# Alpha\r\n"])("separates the first body paragraph of %j and preserves both writers", async initial => {
@@ -539,7 +541,10 @@ it.each(["Attach file…", "Return selection", "Return after release", "Return d
     }
   } finally { frames.mockRestore(); resume.resolve(); await joining; }
   if (command === "Return selection") {
-    await waitFor(() => expect(f.replica.allRecords[0].body).toContain("return.txt"), { timeout: 3500 });
+    await waitFor(async () => {
+      const record = await peer.get({ path: "one.md" }, { include: { body: true } });
+      expect(record.body?.split("[return.txt](<Attachments/return.txt>)")).toHaveLength(2);
+    }, { timeout: 3500 });
     expect(upload).toHaveBeenCalledOnce();
     return;
   }
@@ -855,4 +860,113 @@ it.each(["Duplicate", "Delete"] as const)("%s refuses while Advanced still displ
   expect(f.replica.allRecords.map(r => r.path)).toEqual(["one.md"]);
   expect((await peer.get(id)).frontmatter.topic).toBe("Peer");
   expect(raw.state.doc.toString()).toBe(partial);
+});
+
+const replacementSource = "---\ntopic: \"replacement\"\n---\n# Revised\n\nReplacement.";
+
+async function prepareReplacement(pane: RoomPane, command: "Source" | "Restore") {
+  const { gateway } = pane;
+  const controls = within(document.body);
+  const click = async (name: string | RegExp) => fireEvent.click(await controls.findByRole("button", { name }));
+  if (command === "Restore") {
+    const version = { seq: 1, time: Date.now(), kind: "created" as const, path: "one.md", source: "external" as const, deviceKind: "desktop", author: { account: "reader", device: "device" } };
+    vi.spyOn(gateway.noteHistory, "list").mockResolvedValue({ versions: [{ ...version, kind: "edited", seq: 2 }, version], from: 1 });
+    vi.spyOn(gateway.noteHistory, "version").mockResolvedValue(replacementSource);
+    fireEvent.click(pane.controls.getByRole("button", { name: "Version history" }));
+    await click(/Created/);
+    await click("Restore this version");
+    return () => click("Restore");
+  }
+  await noteProperties.preload();
+  fireEvent.click(pane.controls.getByRole("button", { name: "Note properties" }));
+  await click("Property options");
+  fireEvent.click(await controls.findByRole("menuitem", { name: "Edit as source" }));
+  const editor = EditorView.findFromDOM(await controls.findByRole("textbox", { name: "Complete record source" }))!;
+  act(() => editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: replacementSource } }));
+  return () => click("Save source");
+}
+
+for (const command of ["Source", "Restore"] as const) {
+  it.each(["idle", "peer typing", "peer checkpoint", "peer during flush", "delayed room entry"] as const)(command + " replaces the shown document conditionally with %s", async timing => {
+    const { a, b, peer, replica } = await writers();
+    const id = a.session.getSnapshot().record.id;
+    const observer = await replica.client();
+    onTestFinished(() => observer.close());
+    const read = () => observer.get(id, { include: { body: true, document: true } });
+    const transport = replica as unknown as { push(connection: unknown, event: string, ...rest: unknown[]): void };
+    const push = transport.push.bind(transport);
+    const queued: Array<() => void> = [];
+    if (timing === "delayed room entry") {
+      vi.spyOn(transport, "push").mockImplementation((...args) => {
+        if (args[1] === "room_entry") queued.push(() => push(...args));
+        else push(...args);
+      });
+      await act(async () => { await (await peer.update(id, { body: "# Original\n\nPeer." })).confirmed; });
+      await waitFor(() => expect(a.session.getSnapshot().record.body).toBe("# Original\n\nPeer."));
+      expect(a.view.state.doc.toString()).toBe("Body");
+    }
+    const apply = await prepareReplacement(a, command);
+    if (timing === "peer during flush") {
+      const flush = NoteSession.prototype.flush;
+      vi.spyOn(NoteSession.prototype, "flush").mockImplementationOnce(async function (this: NoteSession, shown) {
+        act(() => b.view.dispatch({ changes: { from: 4, insert: " Peer." } }));
+        await waitFor(() => expect(a.view.state.doc.toString()).toBe("Body Peer."));
+        return flush.call(this, shown);
+      });
+    }
+    const original = a.gateway.updateDocument.bind(a.gateway);
+    const write = vi.spyOn(a.gateway, "updateDocument").mockImplementation(async (...args) => {
+      if (timing === "peer typing" || timing === "peer checkpoint") {
+        act(() => b.view.dispatch({ changes: { from: 4, insert: " Peer." } }));
+        if (timing === "peer checkpoint") await act(async () => { expect((await b.session.flush()).ok).toBe(true); });
+      }
+      return original(...args);
+    });
+    await apply();
+    if (timing === "idle") {
+      await waitFor(async () => expect((await read()).document).toBe(replacementSource));
+      expect(write).toHaveBeenCalledOnce();
+    } else if (timing !== "peer typing") {
+      await within(document.body).findAllByText(/changed elsewhere|changed after it was opened/i, {}, { timeout: 6500 });
+      if (timing === "delayed room entry") expect(write).not.toHaveBeenCalled();
+      else expect(write.mock.calls.length).toBeLessThanOrEqual(1);
+      act(() => queued.splice(0).forEach(deliver => deliver()));
+    }
+    const applied = timing === "peer typing" || timing === "idle";
+    const title = applied ? "Revised" : "Original";
+    const prose = applied ? "Replacement." + (timing === "peer typing" ? " Peer." : "") : timing === "delayed room entry" ? "Peer." : "Body Peer.";
+    const expected = "# " + title + "\n\n" + prose;
+    await waitFor(async () => {
+      const record = await read();
+      if (applied) expect(write).toHaveBeenCalledOnce();
+      expect(record.body).toBe(expected);
+      expect(record.frontmatter.topic).toBe(applied ? "replacement" : undefined);
+      for (const pane of [a, b]) {
+        expect(pane.lease.roomEditor!.text!.toString()).toBe(expected);
+        expect(pane.view.state.doc.toString()).toBe(applied ? expected : prose);
+      }
+    });
+  });
+}
+
+it.each(["paste", "drop"])("saves one attachment at the room caret or drop position on %s", async gesture => {
+  const { a, b, peer } = await writers();
+  const file = new File(["content"], "shared.txt", { type: "text/plain" });
+  const transfer = { files: [file], items: [], types: ["Files"], getData: () => "" };
+  const upload = vi.spyOn(a.gateway, "uploadFile");
+  act(() => a.view.dispatch({ selection: { anchor: 4 } }));
+  if (gesture === "paste") fireEvent.paste(a.view.contentDOM, { clipboardData: transfer });
+  else {
+    vi.spyOn(a.view, "posAtCoords").mockReturnValue(4);
+    const event = new MouseEvent("drop", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 });
+    Object.defineProperty(event, "dataTransfer", { value: transfer });
+    fireEvent(a.view.contentDOM, event);
+  }
+  const link = "[shared.txt](<Attachments/shared.txt>)";
+  await waitFor(async () => {
+    const { body } = await peer.get({ path: "one.md" }, { include: { body: true } });
+    expect(body?.split(link)).toHaveLength(2);
+    expect(body).toBe("# Original\n\n" + b.view.state.doc.toString());
+  });
+  expect(upload).toHaveBeenCalledOnce();
 });

@@ -55,9 +55,9 @@ export class NoteRoom {
   get id() { return this.lease.session.getSnapshot().record.id; }
 
   /** Title and explicit body commands touch only their changed span in the room. */
-  replace(before: string, after: string) {
+  replace(body: string) {
     const text = this.text!;
-    const { from, to, insert } = changedSpan(before, after);
+    const { from, to, insert } = changedSpan(text.toString(), body);
     text.doc!.transact(() => {
       if (to > from) text.delete(from, to - from);
       if (insert) text.insert(from, insert);

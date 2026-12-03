@@ -172,7 +172,9 @@ export function MarkdownNoteEditor({ session, editorKey, titleId = "note-title",
     text.observe(observe);
     return () => text.unobserve(observe);
   }, [range, text]);
-  const currentBody = () => range.whole ? room?.text?.toString() ?? session?.snapshot.body : session?.draft.body;
+  const currentBody = () => range.whole ? session?.markdown : session?.draft.body;
+  const value = currentBody() ?? draft.body;
+  const visibleHeading = range.whole && session?.draft.source.kind === "heading" ? value.slice(0, headingBodyFrom(value)).replace(/\r\n/g, "\n") : "";
   const header = <NoteHeader title={draft.title} titleId={titleId} readOnly={readOnly} provenance={provenance} titlePlaceholder={titlePlaceholder} focusTitle={focusTitle} caret={titleCaret} editorKey={editorKey}
     properties={titleProperties} onTitleChange={value => {
       if (titleEdit.current?.key !== editorKey) titleEdit.current = { key: editorKey, before: draft.title };
@@ -184,7 +186,7 @@ export function MarkdownNoteEditor({ session, editorKey, titleId = "note-title",
     }} onTitleVisibilityChange={onTitleVisibilityChange} />;
   return <article className="writing-surface" style={{ "--editor-font-size": `${preferences.fontSize}px` } as CSSProperties}>
     <Suspense fallback={<div className="note-loading"><div className="note-header">{header}</div><div className="body-editor code-editor-loading" role="status" aria-label={t`Loading note editor`} aria-busy="true"><span className="sr-only"><Trans>Preparing editor…</Trans></span><SkeletonLines count={5} /></div></div>}>
-      <noteWriter.Component room={room} roomTextFrom={!range.whole && session?.draft.source.kind === "heading" ? headingBodyFrom : undefined} key={editorKey} value={currentBody() ?? draft.body} onChange={body => onBodyChange(body, range.whole)} label={t`Note body`} language="markdown" readOnly={readOnly}
+      <noteWriter.Component visibleHeading={visibleHeading} room={room} roomTextFrom={!range.whole && session?.draft.source.kind === "heading" ? headingBodyFrom : undefined} key={editorKey} value={value} onChange={body => onBodyChange(body, range.whole)} label={t`Note body`} language="markdown" readOnly={readOnly}
         variant="writer" placeholder={t`Start writing`} vimEnabled={preferences.vim} lineWrapping={preferences.lineWrapping}
         typewriter={preferences.focusMode && preferences.typewriterScrolling} quietMarkdown={preferences.quietMarkdown} autoFocus={autoFocus} className="body-editor" documentId={documentId}
         currentPath={currentPath} linkTargets={linkTargets} recentPaths={recentPaths} getLinkSuggestions={getLinkSuggestions} linkTypes={linkTypes} onCreateLinked={onCreateLinked}

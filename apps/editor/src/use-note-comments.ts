@@ -8,7 +8,6 @@ import {
   applySuggestion,
   bodyHash,
   changeFields,
-  codePointOffset,
   commentPath,
   newCommentFields,
   personName,
@@ -28,9 +27,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CollectionIndexController } from "./collection-index-controller";
 import { matchesCommandShortcut } from "./editor-commands";
 import type { CollectionGateway, EditorCollectionDescription, NoteSummary } from "./model";
-import { persistedBody, summaryFromDocument } from "./note";
+import { summaryFromDocument } from "./note";
 import { collectionComments, commentImplementationOf, commentImplementations, commentPeople, localFields, storedOffset } from "./note-comments";
-import type { Draft } from "./note-session";
+import type { Draft, NoteSession } from "./note-session";
 
 export interface NoteComments {
   /** The collection has a type that implements mdbase.comment. */
@@ -78,7 +77,8 @@ export interface CommentSurface {
   /** The editor's selection, as offsets in its text. */
   selection(): { from: number; to: number } | undefined;
   /** Replaces the note's body. */
-  applyBody(body: string): void;
+  applyBody(body: string): Promise<void>;
+  sessionFor(path: string): NoteSession | undefined;
 }
 
 const failure = (error: unknown): CommentResult => ({ ok: false, message: error instanceof Error ? error.message : t`The comment could not be saved.` });
@@ -88,13 +88,14 @@ const failure = (error: unknown): CommentResult => ({ ok: false, message: error 
  * comments written elsewhere arrive with every other change; writes go
  * through the gateway and into the same index.
  */
-export function useNoteComments({ gateway, description, notes, path, draft, indexController, surface }: {
+export function useNoteComments({ gateway, description, notes, path, draft, markdown, indexController, surface }: {
   gateway: CollectionGateway;
   description: EditorCollectionDescription | undefined;
   notes: readonly NoteSummary[];
   /** The open note. */
   path: string | undefined;
   draft: Draft | undefined;
+  markdown: string | undefined;
   indexController: Pick<CollectionIndexController, "create" | "upsert">;
   surface: CommentSurface;
 }): NoteComments {
@@ -158,15 +159,16 @@ export function useNoteComments({ gateway, description, notes, path, draft, inde
 
   // What the note's record holds: a heading title is part of the stored body,
   // and the editor's text starts after it.
-  const stored = available && draft ? persistedBody(draft.title, draft.body, draft.source) : "";
+  const stored = available ? markdown ?? "" : "";
   const lead = available && draft && stored.endsWith(draft.body) ? stored.length - draft.body.length : undefined;
   const placed = useMemo(() => placeThreads(threads, stored), [threads, stored]);
-  const leadPoints = lead === undefined ? undefined : codePointOffset(stored, lead);
   const placedAnchors = placed.flatMap(({ thread: { root }, at }): CommentAnchor[] => {
-    if (root.status !== "open" || !root.target || at === null || at === "whole") return [];
+    if (root.status !== "open" || !root.target || at === null || at === "whole" || lead === undefined || at.from < lead) return [];
+    const prose = stored.slice(lead);
+    const lfOffset = (offset: number) => stored.slice(lead, offset).replace(/\r\n/g, "\n").length;
     return [{
       id: root.path,
-      target: editorPosition(root.target, leadPoints),
+      target: targetFor(prose.replace(/\r\n/g, "\n"), lfOffset(at.from), lfOffset(at.to), root.target.text_position?.basis.hash ?? ""),
       ...(root.motivation === "editing" && root.suggestion ? { replacement: root.suggestion.replacement } : {}),
     }];
   });
@@ -225,10 +227,15 @@ export function useNoteComments({ gateway, description, notes, path, draft, inde
   const change = useCallback(async (comment: CommentRecord, kind: CommentChange): Promise<CommentResult> => {
     const { implementations: types, people: who } = latest.current;
     try {
-      const current = await gateway.read(comment.path);
+      const { fields, body } = changeFields(comment, kind, new Date(), who.me?.link);
+      const session = body === undefined ? undefined : latest.current.surface.sessionFor(comment.path);
+      const shown = body === undefined ? undefined : latest.current.notes.find(note => note.path === comment.path);
+      const displayed = session?.document ?? await gateway.read(comment.path);
+      if (body !== undefined && (shown?.id !== displayed.id || shown?.revision !== displayed.revision))
+        throw new Error(t`This item changed elsewhere. Review the latest version before trying again.`);
+      const current = session ? await session.replacementBase(displayed) : displayed;
       const implementation = commentImplementationOf(current, types);
       if (!implementation) return { ok: false, message: t`${comment.path} is no longer a comment.` };
-      const { fields, body } = changeFields(comment, kind, new Date(), who.me?.link);
       const updated = await gateway.update(current, { patch: localFields(fields, implementation, current.frontmatter), ...(body === undefined ? {} : { body }) });
       indexController.upsert(summaryFromDocument(updated));
       return { ok: true };
@@ -289,7 +296,7 @@ export function useNoteComments({ gateway, description, notes, path, draft, inde
     if (next === null || offset === undefined || next.slice(0, offset) !== body.slice(0, offset)) {
       return { ok: false, message: t`This edit cannot be made here: its passage is no longer in the note’s text.` };
     }
-    on.applyBody(next.slice(offset));
+    try { await on.applyBody(next.slice(offset)); } catch (error) { return failure(error); }
     return change(root, { kind: "resolve", outcome: "accepted" });
   }, [change]);
 
@@ -331,16 +338,4 @@ export function useNoteComments({ gateway, description, notes, path, draft, inde
     accept,
     editor,
   };
-}
-
-/**
- * A stored target as the note's editor counts it: positions start after the
- * heading the editor keeps as the title. A position inside that heading, or
- * one that cannot be lined up, is dropped and the quote finds the passage.
- */
-function editorPosition(target: CommentTarget, leadPoints: number | undefined): CommentTarget {
-  const position = target.text_position;
-  if (!position || leadPoints === 0) return target;
-  if (leadPoints === undefined || position.start < leadPoints) return { quote: target.quote };
-  return { quote: target.quote, text_position: { ...position, start: position.start - leadPoints, end: position.end - leadPoints } };
 }

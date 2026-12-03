@@ -55,6 +55,7 @@ export class NoteSession {
 
   get snapshot() { return this.lease.session.getSnapshot(); }
   get roomEditor() { return this.lease.roomEditor; }
+  get markdown() { return this.roomEditor?.text?.toString() ?? this.snapshot.body; }
   get path() { return displayedRecord(this.snapshot).path; }
   get document() { return noteDocument(displayedRecord(this.snapshot), this.snapshot.state === "saved_on_device"); }
   get remoteDocument() { return this.snapshot.remote && noteDocument(this.snapshot.remote); }
@@ -116,6 +117,23 @@ export class NoteSession {
     this.assertDecided();
   }
 
+  async flushShown(shown = this.document) {
+    const note = await this.flush(shown);
+    if (this.snapshot.room) await this.waitForShownContent(note);
+    return note;
+  }
+
+  /** A whole-record replacement must not erase a peer edit received during its flush. */
+  async replacementBase(shown = this.document) {
+    const room = this.snapshot.room;
+    const body = this.markdown;
+    const fields = this.snapshot.frontmatter;
+    const base = await this.flushShown(shown);
+    if (room && (base.body !== body || !sameFieldValue(base.frontmatter, fields)))
+      throw new Error(t`This item changed elsewhere. Review the latest version before trying again.`);
+    return base;
+  }
+
   private waitUntil(ready: () => boolean, timeoutMs?: number): Promise<boolean> {
     const signal = this.lifetime;
     if (signal.aborted || ready()) return Promise.resolve(!signal.aborted);
@@ -134,7 +152,7 @@ export class NoteSession {
 
   setBody(body: string) {
     const room = this.roomEditor;
-    if (room?.text) room.replace(room.text.toString(), body);
+    if (room?.text) room.replace(body);
     else this.lease.session.setBody(body);
   }
   patchFrontmatter(patch: Parameters<RecordSession["patchFrontmatter"]>[0]) { this.lease.session.patchFrontmatter(patch); }
@@ -206,23 +224,28 @@ export class NoteSession {
   }
 
   private project() {
-    return editableNote({ ...this.document, body: this.roomEditor?.text?.toString() ?? this.snapshot.body, frontmatter: this.snapshot.frontmatter }, this.types());
+    return editableNote({ ...this.document, body: this.markdown, frontmatter: this.snapshot.frontmatter }, this.types());
   }
 
   edit(draft: Draft): void {
     const titleChanged = draft.title !== this.draft.title;
-    const body = persistedBody(draft.title, draft.body, draft.source);
     const previous = this.draft;
     this.draft = draft;
     try {
-      const room = this.roomEditor;
-      if (room?.text && titleChanged && draft.source.kind !== "frontmatter") {
-        const content = room.text.toString();
-        const prefix = content.slice(0, headingBodyFrom(content));
-        const newline = content.includes("\r\n") ? "\r\n" : "\n";
-        const ending = prefix ? prefix.slice(prefix.trimEnd().length) : newline + (content ? newline : "");
-        room.replace(prefix, `# ${draft.title.trim() || "Untitled"}${ending}`);
-      } else if (!room?.text && body !== this.snapshot.body) this.setBody(body);
+      const content = this.markdown;
+      let body = draft.body;
+      if (this.roomEditor?.text) {
+        let prefix = draft.source.kind === "heading" ? content.slice(0, headingBodyFrom(content)) : "";
+        const prose = draft.body === previous.body ? content.slice(prefix.length) : draft.body;
+        const eol = content.includes("\r\n") ? "\r\n" : "\n";
+        if (titleChanged && draft.source.kind !== "frontmatter") {
+          const title = draft.title.trim() || "Untitled";
+          prefix = prefix ? prefix.replace(/^(#[ \t]+)\S.*?(?=\s*$)/, (_, marker) => marker + title) : "# " + title + eol + (prose ? eol : "");
+        }
+        if (prefix && prose && !previous.body && !prefix.endsWith(eol + eol)) prefix += prefix.endsWith(eol) ? eol : eol + eol;
+        body = prefix + prose;
+      } else body = persistedBody(draft.title, draft.body, draft.source);
+      if (body !== content) this.setBody(body);
       const { frontmatter } = this.snapshot;
       const patch = titlePatch(draft.title, draft.source, frontmatter);
       if (titleChanged && !matchesTitlePatch(frontmatter, patch)) this.patchFrontmatter(patch as Record<string, PlainValue>);
