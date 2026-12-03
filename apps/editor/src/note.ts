@@ -39,7 +39,7 @@ export function summaryFromDocument(document: NoteDocument): NoteSummary {
   return { ...document, file: { ...document.file, path: document.path } };
 }
 
-const titleHeading = /^#\s+(.+?)(?:\r?\n|$)/;
+const titleHeading = /^#[ \t]+(\S.*?)(?:\r?\n|$)/;
 export function headingBodyFrom(body: string): number {
   const heading = body.match(titleHeading);
   if (!heading) return 0;
@@ -248,7 +248,7 @@ function opaqueFilename(path: string): boolean {
 }
 
 function markdownHeading(body: string): string | undefined {
-  return body.match(/^#\s+(.+?)(?:\r?\n|$)/)?.[1].trim() || undefined;
+  return body.match(titleHeading)?.[1].trim() || undefined;
 }
 
 export interface FolderTreeNode {
