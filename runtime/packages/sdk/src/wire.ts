@@ -595,7 +595,10 @@ export const queryMetadata = struct<QueryMetadata>("query-metadata", [
 
 export interface QueryResult {
   records: RecordView[];
+  /** The next page's cursor; absent on the last page. */
   cursor?: string;
+  /** False while a snapshot install is still filling the replica's view. It
+   * does not say whether more pages follow: `cursor` and `hasMore` do. */
   complete: boolean;
   asOf: number;
   /** `select` output names in selection order. */
