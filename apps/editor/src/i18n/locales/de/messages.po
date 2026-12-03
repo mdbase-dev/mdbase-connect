@@ -1222,11 +1222,6 @@ msgstr "Die Anfrage für den Anhangzugriff wurde abgebrochen."
 msgid "Attachment access was declined."
 msgstr "Der Anhangzugriff wurde abgelehnt."
 
-#. placeholder {0}: upload.name
-#: src/AttachmentUpload.tsx
-msgid "Attachment progress for {0}"
-msgstr "Fortschritt des Anhangs für {0}"
-
 #: src/PropertiesPanel.tsx
 #: src/StructuredPropertiesEditor.tsx
 msgid "Automatic"
@@ -1446,7 +1441,6 @@ msgctxt "property type"
 msgid "Checkbox"
 msgstr "Kontrollkästchen"
 
-#: src/AttachmentUpload.tsx
 #: src/note-mutation-presentation.ts
 #: src/WorkspaceChrome.tsx
 msgid "Checking"
@@ -4485,11 +4479,6 @@ msgctxt "settings view"
 msgid "Preferences stay in this browser."
 msgstr "Einstellungen bleiben in diesem Browser."
 
-#. placeholder {0}: upload.name
-#: src/AttachmentUpload.tsx
-msgid "Preparing “{0}”…"
-msgstr "„{0}“ wird vorbereitet…"
-
 #: src/DeferredCodeEditor.tsx
 #: src/MarkdownNoteEditor.tsx
 msgid "Preparing editor…"
@@ -4642,10 +4631,6 @@ msgstr "Schreibgeschützt"
 #: src/read-only-markdown.tsx
 msgid "Read-only Markdown preview"
 msgstr "Schreibgeschützte Markdown-Vorschau"
-
-#: src/AttachmentUpload.tsx
-msgid "Reading"
-msgstr "Wird gelesen"
 
 #: src/WorkspaceChrome.tsx
 msgid "Reading collection links…"
@@ -5873,6 +5858,7 @@ msgstr "Der Dateistrom endete vor der gewählten Größe."
 msgid "The file stream exceeded its selected size."
 msgstr "Der Dateistrom überschritt die gewählte Größe."
 
+#: src/gateway.ts
 #: src/native-gateway.ts
 msgid "The file upload outcome is unknown."
 msgstr "Der Ausgang des Datei-Uploads ist unbekannt."
@@ -5958,6 +5944,7 @@ msgstr "Der Text der Notiz wird durch diese Version vom {when} ersetzt. Der aktu
 msgid "The operation could not be completed."
 msgstr "Der Vorgang konnte nicht abgeschlossen werden."
 
+#: src/AttachmentUpload.tsx
 #: src/gateway.ts
 msgid "The operation was cancelled."
 msgstr "Der Vorgang wurde abgebrochen."
@@ -6711,10 +6698,6 @@ msgstr "„{0}“ hochgeladen. Die Sammlungsdatei ist gespeichert; der Notizlink
 #: src/AttachmentUpload.tsx
 msgid "Uploaded {uploaded} of {total} files."
 msgstr "{uploaded} von {total} Dateien hochgeladen."
-
-#: src/AttachmentUpload.tsx
-msgid "Uploading"
-msgstr "Wird hochgeladen"
 
 #. placeholder {0}: job.file.name
 #: src/code-editor-file-embeds.ts

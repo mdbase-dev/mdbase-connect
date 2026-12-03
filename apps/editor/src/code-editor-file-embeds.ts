@@ -3,7 +3,7 @@ import { BlockWidget, renderedBlocks } from "@mdbase-dev/ui/live-preview";
 import { i18n } from "@lingui/core";
 import { EditorSelection, EditorState, StateEffect, StateField, Transaction, type Extension, type Text } from "@codemirror/state";
 import { isolateHistory } from "@codemirror/commands";
-import { attachmentUploadFailure, type AttachmentUploadGesture, type AttachmentUploadFailure } from "./AttachmentUpload";
+import { AttachmentUploadStopped, attachmentUploadFailure, type AttachmentUploadGesture, type AttachmentUploadFailure } from "./AttachmentUpload";
 import { Decoration, EditorView, ViewPlugin, WidgetType } from "@codemirror/view";
 import type { FileAssetSnapshot } from "./file-asset-store";
 import { formatFileSize } from "./collection-browser";
@@ -311,7 +311,15 @@ export function attachmentCapture(uploader: () => AttachmentUploadGesture | unde
         if (!this.destroyed) this.view.dispatch({ effects: ids.map(id => removeAttachment.of(id)) });
         return;
       }
-      for (const id of ids) await this.run(id, gesture);
+      for (const [index, id] of ids.entries()) {
+        try {
+          await this.run(id, gesture);
+        } catch (error) {
+          if (!(error instanceof AttachmentUploadStopped)) throw error;
+          if (!this.destroyed) this.view.dispatch({ effects: ids.slice(index).map(pending => removeAttachment.of(pending)) });
+          break;
+        }
+      }
     }
     async run(id: number, gesture: AttachmentUploadGesture) {
       if (this.destroyed || !this.enabled()) return;
@@ -336,6 +344,7 @@ export function attachmentCapture(uploader: () => AttachmentUploadGesture | unde
           annotations: [Transaction.userEvent.of("input.attachment"), isolateHistory.of("full")]
         });
       } catch (error) {
+        if (error instanceof AttachmentUploadStopped) throw error;
         if (this.destroyed) return;
         const current = this.view.state.field(pendingAttachments).find((job) => job.id === id);
         if (current) this.view.dispatch({ effects: changeAttachment.of({

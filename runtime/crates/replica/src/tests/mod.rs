@@ -30,6 +30,7 @@ mod resource_list;
 mod resources;
 mod room;
 mod snapshot_attachments;
+mod snapshot_bootstrap;
 mod snapshot_fallback;
 mod snapshot_install;
 mod snapshot_text;

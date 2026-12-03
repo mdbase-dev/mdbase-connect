@@ -1015,7 +1015,11 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
       }));
       release();
       const write = await upload.mock.results[0]!.value;
-      expect(await f.client.files.get(write.fileId)).toMatchObject({ path: "attachments/stalled.txt" });
+      const confirmed = vi.fn();
+      void outcome.mock.calls[0]![0].confirmation.then(confirmed, confirmed);
+      await vi.waitFor(() => expect(confirmed).toHaveBeenCalledWith(expect.objectContaining({
+        fileId: write.fileId, path: "attachments/stalled.txt", size: 1
+      })));
       expect(upload).toHaveBeenCalledTimes(1);
     } finally { release(); vi.useRealTimers(); }
   });

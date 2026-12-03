@@ -79,7 +79,7 @@ export type MdbaseUnavailableReason =
 export type MdbaseFileSource = Blob | ArrayBuffer | Uint8Array;
 
 export interface MdbaseFileProgress {
-  phase: "hashing" | "uploading" | "downloading";
+  phase: "hashing" | "uploading" | "confirming" | "downloading";
   transferredBytes: number;
   totalBytes: number;
 }

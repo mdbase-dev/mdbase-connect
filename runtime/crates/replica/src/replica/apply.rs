@@ -162,6 +162,10 @@ impl<S: Store> Replica<S> {
             if it.seq <= self.head.seq {
                 continue;
             }
+            // Keyed now: the snapshot ahead installs instead (`bootstrap_install`).
+            if self.bootstrap_due() {
+                break;
+            }
             if self.hosted_reindex_pending() && !repair_independent(&it) {
                 self.hosted_reindex_hold();
                 break;
@@ -860,7 +864,12 @@ impl<S: Store> Replica<S> {
         why: String,
     ) -> String {
         self.discard_staged_key_grants();
-        if mutated && let Err(reason) = checkpoint.restore(self, true) {
+        // A bootstrap install's earlier pages are in memory only: its refusal
+        // restores the state it began from (`BootstrapInstall`).
+        if mutated
+            && self.install_bootstrap.is_none()
+            && let Err(reason) = checkpoint.restore(self, true)
+        {
             self.terminal_store_fault(&format!("{reason}: {why}"));
         }
         why
@@ -952,7 +961,9 @@ impl<S: Store> Replica<S> {
         if let Some(at) = genesis_head {
             meta.extend(self.genesis_meta(at));
         }
-        if let Err(e) = self.store.commit(Tx {
+        if let Some(bootstrap) = self.install_bootstrap.as_mut() {
+            bootstrap.meta.extend(meta);
+        } else if let Err(e) = self.store.commit(Tx {
             meta,
             ..Tx::default()
         }) {

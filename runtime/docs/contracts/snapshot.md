@@ -597,7 +597,12 @@ links by ID and apps' cached IDs stay valid.
 ## 8. Progressive install
 
 A replica that bootstraps, or falls behind the compaction point, proceeds in this
-order. Each step streams chunks one at a time; memory stays bounded by one chunk plus
+order. A bootstrapping replica installs the pointer its first read (`after = 0`)
+offered, once it holds a key to open the manifest; until then it applies the log
+in order and waits for its key at the first sealed entry. Its install is optional,
+since the log it would replace is still readable: the policy and keys from step 1
+are committed with the swap, and when the install is refused the replica keeps
+the state it had and replays the log instead. The hosted replica always replays. Each step streams chunks one at a time; memory stays bounded by one chunk plus
 the index.
 
 1. **Control items.** Read the control items from position 1 (`read` with

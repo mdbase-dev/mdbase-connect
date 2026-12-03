@@ -1222,11 +1222,6 @@ msgstr "添付の許可リクエストをキャンセルしました。"
 msgid "Attachment access was declined."
 msgstr "添付は許可されませんでした。"
 
-#. placeholder {0}: upload.name
-#: src/AttachmentUpload.tsx
-msgid "Attachment progress for {0}"
-msgstr "{0}の添付進行状況"
-
 #: src/PropertiesPanel.tsx
 #: src/StructuredPropertiesEditor.tsx
 msgid "Automatic"
@@ -1446,7 +1441,6 @@ msgctxt "property type"
 msgid "Checkbox"
 msgstr "チェックボックス"
 
-#: src/AttachmentUpload.tsx
 #: src/note-mutation-presentation.ts
 #: src/WorkspaceChrome.tsx
 msgid "Checking"
@@ -4485,11 +4479,6 @@ msgctxt "settings view"
 msgid "Preferences stay in this browser."
 msgstr "設定はこのブラウザーに保存されます。"
 
-#. placeholder {0}: upload.name
-#: src/AttachmentUpload.tsx
-msgid "Preparing “{0}”…"
-msgstr "「{0}」を準備中…"
-
 #: src/DeferredCodeEditor.tsx
 #: src/MarkdownNoteEditor.tsx
 msgid "Preparing editor…"
@@ -4642,10 +4631,6 @@ msgstr "読み取り専用"
 #: src/read-only-markdown.tsx
 msgid "Read-only Markdown preview"
 msgstr "読み取り専用の Markdown プレビュー"
-
-#: src/AttachmentUpload.tsx
-msgid "Reading"
-msgstr "読み込み中"
 
 #: src/WorkspaceChrome.tsx
 msgid "Reading collection links…"
@@ -5873,6 +5858,7 @@ msgstr "選択したサイズに達する前にファイルのストリームが
 msgid "The file stream exceeded its selected size."
 msgstr "ファイルのストリームが選択したサイズを超えました。"
 
+#: src/gateway.ts
 #: src/native-gateway.ts
 msgid "The file upload outcome is unknown."
 msgstr "ファイルのアップロード結果は不明です。"
@@ -5958,6 +5944,7 @@ msgstr "ノートのテキストは {when} のこのバージョンに置き換�
 msgid "The operation could not be completed."
 msgstr "操作を完了できませんでした。"
 
+#: src/AttachmentUpload.tsx
 #: src/gateway.ts
 msgid "The operation was cancelled."
 msgstr "操作がキャンセルされました。"
@@ -6711,10 +6698,6 @@ msgstr "「{0}」をアップロードしました。コレクション内のフ
 #: src/AttachmentUpload.tsx
 msgid "Uploaded {uploaded} of {total} files."
 msgstr "{total} 件中 {uploaded} 件のファイルをアップロードしました。"
-
-#: src/AttachmentUpload.tsx
-msgid "Uploading"
-msgstr "アップロード中"
 
 #. placeholder {0}: job.file.name
 #: src/code-editor-file-embeds.ts

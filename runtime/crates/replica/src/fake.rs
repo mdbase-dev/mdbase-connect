@@ -767,7 +767,9 @@ fn read(c: &Collection, after: u64, limit: u64, kinds: Option<ReadKinds>) -> Rea
         head_chain,
         retained_from,
         behind,
-        snapshot: if behind {
+        // As the log service: the latest pointer when behind, on control reads,
+        // and for a read from the start (`log-service/src/service/read.rs`).
+        snapshot: if behind || control || after == 0 {
             c.snapshots.last().cloned()
         } else {
             None
