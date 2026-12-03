@@ -717,3 +717,7 @@ request ID for unchanged retries, and resets verification tokens after attempts.
 
 See [shared-feedback.md](../../docs/shared-feedback.md) for the Worker contract,
 rollout order, integration status, and regression checks.
+
+### Upload progress
+
+Render `UploadProgress` from `@mdbase-dev/ui/upload-progress` for an active file and include `@mdbase-dev/ui/controls.css`. Pass its name, its transfer state, and an `onStop` callback owned by that upload. Use `preparing` while checking the source, `transferring` with the file’s transmitted and total byte counts, then `confirming` while awaiting the original receipt. A zero-byte file enters confirmation on submission. Byte completion alone never reports success. The app owns cancellation, receipt reconciliation, partial-batch results and any subsequent record edit.

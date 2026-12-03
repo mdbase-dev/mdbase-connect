@@ -1427,6 +1427,11 @@ msgstr "하나 이상 선택"
 msgid "Plan tasks and projects"
 msgstr "작업과 프로젝트 계획"
 
+#: src/UploadProgress.tsx
+msgctxt "File upload progress"
+msgid "Preparing “{name}”…"
+msgstr "“{name}” 준비 중…"
+
 #: src/collections/copy.ts
 msgctxt "Collection access interface"
 msgid "Preparing secure access…"
@@ -1877,6 +1882,16 @@ msgctxt "Collection storage mode"
 msgid "Stop this switch to Private?"
 msgstr "비공개로 전환을 중단할까요?"
 
+#: src/UploadProgress.tsx
+msgctxt "File upload progress"
+msgid "Stop upload"
+msgstr "업로드 중지"
+
+#: src/UploadProgress.tsx
+msgctxt "File upload progress"
+msgid "Stop waiting"
+msgstr "대기 중지"
+
 #: src/CollectionModeControl.tsx
 msgctxt "Collection storage mode"
 msgid "Stopping…"
@@ -2221,6 +2236,11 @@ msgctxt "Collection storage mode"
 msgid "Update mdbase on these devices or remove them before trying again:"
 msgstr "다시 시도하기 전에 이 기기들에서 mdbase를 업데이트하거나 기기를 제거하세요:"
 
+#: src/UploadProgress.tsx
+msgctxt "File upload progress"
+msgid "Uploading “{name}”…"
+msgstr "“{name}” 업로드 중…"
+
 #: src/properties/labels.ts
 msgctxt "Before typed text, to take it as the value"
 msgid "Use"
@@ -2268,6 +2288,11 @@ msgstr "인증을 완료하지 못했습니다. 다시 시도하세요."
 #: src/FeedbackVerification.tsx
 msgid "Verification could not be loaded. Check your connection and try again."
 msgstr "인증을 불러오지 못했습니다. 연결을 확인하고 다시 시도하세요."
+
+#: src/UploadProgress.tsx
+msgctxt "File upload progress"
+msgid "Waiting for confirmation of “{name}”…"
+msgstr "“{name}” 확인 대기 중…"
 
 #: src/live-preview/blocks.ts
 msgctxt "callout type"

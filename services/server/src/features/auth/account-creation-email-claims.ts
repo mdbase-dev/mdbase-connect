@@ -1,5 +1,5 @@
-import type { DatabaseQueryable } from "../../database-types.js";
-import { normalizeEmailAddress } from "./email-identity.js";
+import type { DatabaseConnection, DatabaseQueryable } from "../../database-types.js";
+import { legacyUserEmailKey } from "./email-identity.js";
 
 export type AccountCreationEmailClaimSource =
   | "email_identity"
@@ -19,41 +19,54 @@ export async function accountCreationEmailClaimed(
      UNION ALL
      SELECT user_id FROM external_identities
      WHERE normalized_email = $1 AND email_verified = true
+     UNION ALL
+     SELECT id FROM users WHERE email IS NOT NULL AND legacy_email_key = $1
      LIMIT 1`,
     [normalizedEmail]
   );
   if (result.rows[0]) return true;
 
-  const legacyUsers = await db.query<{ email: string }>(
-    "SELECT email FROM users WHERE email IS NOT NULL"
+  // A predecessor can still insert a raw email between pre-deploy and
+  // retirement. The same partial index finds only its as-yet unkeyed rows.
+  const pending = await db.query<{ email: string }>(
+    "SELECT email FROM users WHERE email IS NOT NULL AND legacy_email_key IS NULL"
   );
-  return legacyUsers.rows.some(({ email }) => {
-    try {
-      return normalizeEmailAddress(email) === normalizedEmail;
-    } catch {
-      return false;
-    }
-  });
+  return pending.rows.some(({ email }) => legacyUserEmailKey(email) === normalizedEmail);
 }
 
 export async function backfillLegacyAccountCreationEmailClaims(
-  db: DatabaseQueryable
+  db: DatabaseConnection
 ): Promise<void> {
-  const legacyUsers = await db.query<{ id: string; email: string }>(
-    "SELECT id, email FROM users WHERE email IS NOT NULL ORDER BY id"
-  );
-  for (const user of legacyUsers.rows) {
-    let normalizedEmail: string;
+  for (;;) {
+    const pending = await db.query<{ id: string; email: string }>(
+      `SELECT id, email FROM users WHERE email IS NOT NULL AND legacy_email_key IS NULL
+       ORDER BY id LIMIT 500`
+    );
+    if (!pending.rows.length) return;
+    const ids = pending.rows.map(user => user.id);
+    const values = pending.rows.flatMap(user => [user.id, legacyUserEmailKey(user.email)]);
+    const tuples = ids.map((_, i) => `($${2 * i + 1}::uuid, $${2 * i + 2}::text)`);
+    const claimIds = ids.map((_, i) => `$${i + 1}::uuid`);
+    await db.query("BEGIN");
     try {
-      normalizedEmail = normalizeEmailAddress(user.email);
-    } catch {
-      continue;
+      await db.query(
+        `UPDATE users SET legacy_email_key = batch.key
+         FROM (VALUES ${tuples.join(", ")}) AS batch(id, key)
+         WHERE users.id = batch.id AND users.legacy_email_key IS NULL`, values
+      );
+      // The legacy backfill chooses the first id if raw addresses normalize to the
+      // same key. An existing claim always keeps its original owner.
+      await db.query(
+        `INSERT INTO account_creation_email_claims (normalized_email, user_id, source)
+         SELECT legacy_email_key, id, 'legacy_user' FROM users
+         WHERE id IN (${claimIds.join(", ")}) AND legacy_email_key <> '' ORDER BY id
+         ON CONFLICT (normalized_email) DO NOTHING`, ids
+      );
+      await db.query("COMMIT");
+    } catch (error) {
+      await db.query("ROLLBACK");
+      throw error;
     }
-    await reserveAccountCreationEmail(db, {
-      normalizedEmail,
-      userId: user.id,
-      source: "legacy_user"
-    });
   }
 }
 

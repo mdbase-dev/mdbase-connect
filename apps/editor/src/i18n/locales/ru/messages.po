@@ -4097,10 +4097,6 @@ msgctxt "property type"
 msgid "Object"
 msgstr "Объект"
 
-#: src/CollectionRail.tsx
-msgid "Offline"
-msgstr "Не в сети"
-
 #: src/collection-browser.ts
 msgid "Older"
 msgstr "Ранее"
@@ -4692,10 +4688,6 @@ msgstr "Недавние коллекции"
 msgid "Reconnect"
 msgstr "Подключиться снова"
 
-#: src/CollectionRail.tsx
-msgid "Reconnecting"
-msgstr "Повторное подключение"
-
 #: src/native-note-observation.ts
 msgid "Reconnecting to the collection…"
 msgstr "Повторное подключение к коллекции…"
@@ -5165,11 +5157,6 @@ msgstr "Сохранено"
 msgctxt "settings view"
 msgid "Saved access"
 msgstr "Сохранённый доступ"
-
-#: src/CollectionRail.tsx
-#: src/WorkspaceChrome.tsx
-msgid "Saved on this device · syncs automatically when online"
-msgstr "Сохранено на этом устройстве · синхронизируется онлайн автоматически"
 
 #. placeholder {0}: saved.name
 #: src/use-type-definition-lifecycle.ts
@@ -5933,7 +5920,6 @@ msgstr "При записи в источник изменился иденти�
 msgid "The new type definition hasn’t been saved."
 msgstr "Новое определение типа ещё не сохранено."
 
-#: src/CollectionRail.tsx
 #: src/next-editor-records.ts
 msgid "The note change was rejected."
 msgstr "Изменение заметки отклонено."

@@ -53,6 +53,10 @@ jobs:
           # store-pg's schema tests fail instead of skipping if the URL above goes missing.
           MDBN_TEST_PG_REQUIRED: '1'
         run: cargo test --locked ${{ matrix.packages }}
+      # An isolated invocation avoids workspace-wide Cargo feature unification.
+      - name: Lost-tail scenarios with shipped replica recovery
+        if: matrix.shard == 'workspace'
+        run: cargo test --locked -p mdbn-sim --no-default-features --test lost_tail -- --include-ignored
       # `pnpm e2e`: the test build above already holds the daemon binaries it runs.
       - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
         if: matrix.shard == 'daemon'

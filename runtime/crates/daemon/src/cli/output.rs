@@ -79,6 +79,12 @@ pub(super) fn print_status(s: &DaemonStatus) {
             r.safe_reason, r.binary_version, s.pid
         );
     }
+    if let Some(minimum) = &s.account.sync_minimum_version {
+        println!(
+            "Sync requires daemon {minimum} or later (installed {}).",
+            r.binary_version
+        );
+    }
     if let Some(d) = &s.device {
         println!("Device: {}", d.device_id);
     }

@@ -9,6 +9,7 @@ import type { MdbaseApplicationDeclaration } from "../src/application/declaratio
 import { pipeCloseError } from "../src/transport/relay-pipe.js";
 import { mdbaseError } from "../src/errors.js";
 import { describeError } from "../src/describe-error.js";
+import { MDBASE_TIMER_FIRED_CONTRACT } from "@mdbase-dev/connect-protocol";
 
 const P = "11111111-1111-4111-8111-111111111111";
 const H = "22222222-2222-4222-8222-222222222222";
@@ -105,6 +106,28 @@ describe("SDK-10 Private collections", () => {
     // Signed out: nothing added.
     const out = paired({ status: "signed_out", signIn: null });
     expect(withPrivateCollections(out, privates.entries(), privates.state())).toBe(out);
+  });
+
+  it("gives the open connection the grant's timers for the app's declared reminder criteria, and none without them", async () => {
+    const event = { id: MDBASE_TIMER_FIRED_CONTRACT.id, version: MDBASE_TIMER_FIRED_CONTRACT.version, digest: MDBASE_TIMER_FIRED_CONTRACT.digest };
+    const notifying = { ...declaration, manifest: { notifications: { criteria: [{ id: "reminder", event }, { id: "other", event: { ...event, id: "dev.example.other" } }] } } } as unknown as MdbaseApplicationDeclaration;
+    const { grants } = fakeGrants({ state: "available" });
+    const timers = { list: vi.fn() };
+    const timersOf = vi.fn(async () => timers);
+    const opened = client();
+    const privates = new ApplicationPrivateCollections({ declaration: notifying, fileAccess: null, grants: async () => ({ ...grants, timers: timersOf } as unknown as ApplicationPrivateGrants), connect: async () => opened, onChange: () => {} });
+    await privates.refresh("acct");
+    await privates.openCollection(P, scope);
+    const connection = privates.connection(P)!;
+    expect(connection.timers).toBe(timers);
+    expect(timersOf).toHaveBeenCalledWith(opened, expect.objectContaining({ scope: connection.scope, generation: connection.generation, criteria: ["reminder"] }));
+    expect((timersOf.mock.calls[0] as unknown as [unknown, { isCurrent(): boolean }])[1].isCurrent()).toBe(true);
+
+    const plain = new ApplicationPrivateCollections({ declaration, fileAccess: null, grants: async () => ({ ...grants, timers: timersOf } as unknown as ApplicationPrivateGrants), connect: async () => client(), onChange: () => {} });
+    await plain.refresh("acct");
+    await plain.openCollection(P, scope);
+    expect(plain.connection(P)!.timers).toBeUndefined();
+    expect(timersOf).toHaveBeenCalledOnce();
   });
 
   it("shows why while waiting for the computer, then connects when it comes online", async () => {

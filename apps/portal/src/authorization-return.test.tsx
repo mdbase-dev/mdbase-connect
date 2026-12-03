@@ -4,7 +4,7 @@ import { capabilityOperations } from "@mdbase-dev/connect-protocol";
 import { api, ApiError } from "./api";
 import { Authorization } from "./authorization-view";
 import { MAX_TIMEOUT_MS, scheduleAtDeadline } from "./portal-model";
-import { render, screen } from "./test/render";
+import { fireEvent, render, screen } from "./test/render";
 
 vi.mock("./api", async original => ({ ...await original<typeof import("./api")>(), api: vi.fn() }));
 
@@ -168,6 +168,51 @@ it("hides legacy desktop continuation for next accounts even when continue_in_de
   expect(screen.getByText("Create a new collection below, or sync an existing folder in mdbase Desktop first.")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "New collection" })).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "Get mdbase Desktop" })).toHaveAttribute("href", "https://mdbase.dev/downloads/");
+});
+
+it("can cancel a refused saved creation and submit a fresh request from approval", async () => {
+  const account = "owner";
+  const key = `mdbase.connect.collection-creation:${account}`;
+  const staleId = crypto.randomUUID();
+  localStorage.setItem(key, JSON.stringify({ accountId: account, requestId: staleId, displayName: "Old", timezone: null }));
+  const submissions: Array<{ request_id: string; display_name: string }> = [];
+  vi.mocked(api).mockImplementation(async (path, options) => {
+    if (path === "/v1/me") return { user: { id: account } };
+    if (path === "/v1/account/collections") {
+      submissions.push(JSON.parse(String(options?.body)));
+      throw new ApiError(409, "Collection unavailable.");
+    }
+    if (path.endsWith("/status")) return { status: "pending" };
+    return {
+      authorization: { id: requestId, application_name: "Reader", expires_at: "2099-08-01T00:00:00Z",
+        requested_operations: capabilityOperations("collection.read"),
+        requirements: { contracts: [], access: "full_collection", capabilities: { contract_version: 2, required: ["collection.read"], optional: [] } },
+        provisions: { type_packs: [] } },
+      collection_creation_available: true, collections: [], unavailable_connectors: []
+    };
+  });
+  try {
+    render(<Authorization requestId={requestId} />);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    for (const name of ["Different", "Fresh"]) {
+      fireEvent.click(screen.getByRole("button", { name: "New collection" }));
+      fireEvent.change(screen.getByRole("textbox", { name: "New collection name" }), { target: { value: name } });
+      fireEvent.click(screen.getByRole("button", { name: "Create collection" }));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      if (name === "Different") {
+        expect(submissions).toHaveLength(0);
+        expect(screen.getByRole("textbox", { name: "New collection name" })).toHaveValue("Old");
+        fireEvent.click(screen.getByRole("button", { name: "Retry creation" }));
+        await act(() => vi.advanceTimersByTimeAsync(0));
+      }
+      expect(screen.getByRole("alert")).toHaveTextContent("Collection unavailable.");
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    }
+    expect(submissions.map(post => post.display_name)).toEqual(["Old", "Fresh"]);
+    expect(submissions[0].request_id).toBe(staleId);
+    expect(submissions[1].request_id).not.toBe(staleId);
+    expect(localStorage.getItem(key)).toBeNull();
+  } finally { localStorage.removeItem(key); }
 });
 
 it("keeps legacy desktop continuation available for legacy accounts", async () => {

@@ -3,6 +3,7 @@
 // record-checkpoint.test.ts; these are the ones a wider rule got wrong.
 import "fake-indexeddb/auto";
 import { describe, expect, it, vi } from "vitest";
+import { Write } from "../src/client.js";
 import { mdbaseError } from "../src/errors.js";
 import { browserDraftStore } from "../src/records/checkpoint.js";
 import type { RoomEvents, RoomProvider } from "../src/records/room.js";
@@ -84,6 +85,43 @@ describe("a stored draft that followed a change", () => {
 });
 
 describe("a draft typed during a save, and a record too large to follow", () => {
+    it.each(["confirmed push", "applied optimistic record", "merged optimistic record", "no record"] as const)(
+        "settles a pending submit followed by a recordless confirmation (%s)", async witness => {
+            const f = await fixture();
+            f.replica.stallConfirmations();
+            const c = await f.client();
+            const { session } = await c.records.open(f.record.id, { checkpoint: { scope: crypto.randomUUID() } });
+            const send = c.update.bind(c);
+            vi.spyOn(c, "update").mockImplementationOnce(async (...args) => {
+                const write = await send(...args);
+                expect(write.state).toBe("pending");
+                if (witness === "confirmed push") return write;
+                // These handles receive only status when the log confirms. Write
+                // can retain the pending record alongside that confirmed status.
+                const { records, ...status } = write.receipt;
+                const handle = new Write(witness === "no record" ? status : { ...status, records });
+                void write.confirmed.then(({ records: _records, ...confirmed }) => handle.update(confirmed));
+                return handle;
+            });
+            const lookup = c.awaitReceipt.bind(c);
+            vi.spyOn(c, "awaitReceipt").mockImplementationOnce(async (...args) => {
+                f.replica.stallConfirmations(false);
+                f.replica.confirmAll();
+                const { records: _records, ...confirmed } = await lookup(...args);
+                session.patchFrontmatter({ title: "Later" });
+                return witness === "merged optimistic record" ? { ...confirmed, status: "merged" } : confirmed;
+            });
+            session.patchFrontmatter({ title: "First" });
+            const result = await session.flush();
+            const witnessed = witness === "confirmed push" || witness === "applied optimistic record";
+            expect(result.ok).toBe(witnessed);
+            expect(session.getSnapshot()).toMatchObject({
+                checkpoint: { needsReview: !witnessed }, frontmatter: { title: "Later" },
+            });
+            expect(f.stored().frontmatter.get("title")).toBe(witnessed ? "Later" : "First");
+        },
+    );
+
     it("asks about a field typed during a save that someone set to another type of the same value", async () => {
         const f = await fixture();
         const c = await f.client();
@@ -353,6 +391,31 @@ describe("a room that ends or grows under a draft of fields", () => {
         }};
         return {room, end: () => events.ended(null)};
     }
+
+    it("reviews text handed back after a whole-record save was captured", async () => {
+        const f = await fixture(), c = await f.client();
+        let join!: () => void;
+        const joining = new Promise<void>(resolve => { join = resolve; });
+        let events!: RoomEvents;
+        const room: RoomProvider = { feature: "room-v1", async join() {
+            await joining;
+            return { status: "live", saved: true, text: {}, listen(ev) { events = ev; }, flush: async () => {}, close: () => null };
+        } };
+        const { session } = await c.records.open(f.record.id, { room, checkpoint: { scope: crypto.randomUUID() } });
+        const lookup = c.awaitReceipt.bind(c);
+        vi.spyOn(c, "awaitReceipt").mockImplementationOnce(async (...args) => {
+            const { records: _records, ...status } = await lookup(...args);
+            join();
+            await vi.waitFor(() => expect(session.getSnapshot().room?.status).toBe("live"));
+            events.ended({ base: BODY, body: "Room text" });
+            return status;
+        });
+        session.patchFrontmatter({ title: "First" });
+        expect(await session.flush()).toMatchObject({ ok: false, problem: { code: "conflict" } });
+        expect(session.getSnapshot()).toMatchObject({
+            body: "Room text", remote: { body: BODY }, checkpoint: { needsReview: true },
+        });
+    });
 
     it("does not retry a room write if the room ends during the pre-dispatch checkpoint", async () => {
         const f = await fixture();

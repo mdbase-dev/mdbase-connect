@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { canonicalJson } from "../../../canonical-json.js";
 import { InstallationPairingError, installationApp } from "../../connectors/installation-pairing.js";
 import { CreateError, currentCollectionDevice, inTransaction, type Device } from "../bootstrap-common.js";
+import { approvalAllowsOperation, grantDeviceApproval } from "../grant-approval.js";
 import { requireInstallationScope } from "../installation-scope.js";
 import { readInstallationTimerDeclaration } from "./installation-declaration.js";
 import { TimerError } from "./model.js";
@@ -94,14 +95,17 @@ export const legacyTimerGrantResolver: TimerGrantResolver = {
     );
     const row = result.rows[0];
     if (!row) return null;
-    // Fail closed for private sync (end-to-end): this resolver can't check the
-    // device approval that makes such a grant effective (policy.md §5.1), so it
-    // reports the grant unusable. The next-aware resolver replaces this.
-    // A native grant approved for a Private collection stays end-to-end even after
-    // the collection row changed: it is never usable here. A native cloud-copy
-    // grant is a cloud copy only while the collection still is one.
+    // A grant approved for a Private collection stays end-to-end even after the
+    // collection row changed, and is effective only as far as a device approved
+    // it (policy.md §5.1): the device's approval report decides here. A native
+    // cloud-copy grant is a cloud copy only while the collection still is one.
     const e2e = row.next_sync === "private" || row.next_collection_sync === "private";
     const nativeCloudCopy = row.next_collection_sync === "cloud_copy";
+    const operations = new Set(Array.isArray(row.operations)
+      ? row.operations.filter((op): op is string => typeof op === "string")
+      : []);
+    const approval = e2e ? await grantDeviceApproval(db, row.id) : null;
+    if (approval) for (const op of operations) if (!approvalAllowsOperation(approval, op)) operations.delete(op);
     return {
       grantId: row.id,
       userId: row.user_id,
@@ -111,10 +115,9 @@ export const legacyTimerGrantResolver: TimerGrantResolver = {
         .filter((id): id is string => id !== null),
       connectorId: row.connector_id,
       state: e2e ? "e2e" : row.hosted_collection_id || nativeCloudCopy ? "cloud_copy" : "local",
-      usable: !e2e && (!nativeCloudCopy || row.next_sync === "cloud_copy") && !row.revoked_at && row.activated_at !== null && !row.suspended_at,
-      operations: new Set(Array.isArray(row.operations)
-        ? row.operations.filter((op): op is string => typeof op === "string")
-        : []),
+      usable: (approval ? approval.approved === true : !nativeCloudCopy || row.next_sync === "cloud_copy")
+        && !row.revoked_at && row.activated_at !== null && !row.suspended_at,
+      operations,
       criteria: row.notification_criteria ?? []
     };
   }

@@ -564,7 +564,7 @@ msgctxt "Connect interface"
 msgid "Add collection"
 msgstr "Add collection"
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgctxt "Application access approval"
 msgid "Add new files"
 msgstr "Add new files"
@@ -589,7 +589,7 @@ msgstr "Add your first collection"
 msgid "Additional collection access"
 msgstr "Additional collection access"
 
-#. placeholder {0}: entry.approved_optional_file_actions.join(", ")
+#. placeholder {0}: actions.map(fileActionLabel).join(", ")
 #: src/ApplicationAccess.tsx
 msgid "Additional file actions approved: {0}"
 msgstr "Additional file actions approved: {0}"
@@ -1423,7 +1423,7 @@ msgctxt "Application access approval"
 msgid "delete files"
 msgstr "delete files"
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgctxt "Application access approval"
 msgid "Delete files"
 msgstr "Delete files"
@@ -1562,6 +1562,7 @@ msgctxt "Application access approval"
 msgid "Edit records and files"
 msgstr "Edit records and files"
 
+#: src/authority-workflows.tsx
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Editor"
@@ -1976,7 +1977,7 @@ msgstr "Light"
 msgid "Link your account to an editable record in this collection. Collection access is approved separately."
 msgstr "Link your account to an editable record in this collection. Collection access is approved separately."
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgid "List file names and metadata"
 msgstr "List file names and metadata"
 
@@ -2121,7 +2122,7 @@ msgstr "More apps from mdbase"
 msgid "More regular updates about new features and improvements."
 msgstr "More regular updates about new features and improvements."
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgctxt "Application access approval"
 msgid "Move and rename files"
 msgstr "Move and rename files"
@@ -2629,7 +2630,7 @@ msgstr "Product updates"
 msgid "Public account creation is temporarily unavailable."
 msgstr "Public account creation is temporarily unavailable."
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgctxt "Application access approval"
 msgid "Read file contents"
 msgstr "Read file contents"
@@ -2761,7 +2762,7 @@ msgstr "Renamed {0} to {1}"
 msgid "Renews {renewal}"
 msgstr "Renews {renewal}"
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgctxt "Application access approval"
 msgid "Replace existing files"
 msgstr "Replace existing files"
@@ -2807,6 +2808,7 @@ msgstr "Resolve the conflicting changes in the desktop app on the computers hold
 msgid "Restored {0}."
 msgstr "Restored {0}."
 
+#: src/authorization-view.tsx
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Retry creation"
@@ -3789,6 +3791,7 @@ msgstr "Verify with Google"
 msgid "version {0} or later"
 msgstr "version {0} or later"
 
+#: src/authority-workflows.tsx
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Viewer"
@@ -3900,6 +3903,7 @@ msgstr "Your change was saved, but account details could not refresh. Reload to 
 msgid "Your choices are being checked with the collection’s main copy. The app does not have access yet."
 msgstr "Your choices are being checked with the collection’s main copy. The app does not have access yet."
 
+#: src/authorization-view.tsx
 #: src/ConnectApp.tsx
 msgid "Your collection may already exist. Retry to finish setting up the same collection."
 msgstr "Your collection may already exist. Retry to finish setting up the same collection."

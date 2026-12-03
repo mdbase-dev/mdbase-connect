@@ -5,6 +5,7 @@ import { createDatabase, type DatabasePool } from "../../db.js";
 import { approvalAllowsOperation, clientKeyDigest, grantApprovalReportDigest, grantDeviceApproval, reportGrantApproval } from "./grant-approval.js";
 import { localGrantFixture } from "./next-fixtures.test-helper.js";
 import { ed25519RawPublicKey } from "./policy-keys.js";
+import { authorizeTimerOperation, legacyTimerGrantResolver } from "./timers/grants.js";
 import { encodeCbor, uuidBytes } from "./policy-wire.js";
 
 const testUrl = process.env.MDBASE_CONNECT_TEST_DATABASE_URL;
@@ -122,5 +123,25 @@ describePostgres("device approvals of private grants", () => {
     expect(await grantDeviceApproval(db, id)).toMatchObject({ approved: false });
     expect((await reportGrantApproval(db, log, { id }, id, report(30))).approved_seq).toBe(30);
     expect(await grantDeviceApproval(db, id)).toEqual({ required: true, approved: true, capabilities: ["collection.read"] });
+  });
+
+  it("lets timers use a private grant as far as its reported device approval allows", async () => {
+    const scheduled = await privateGrant();
+    const log = fakeLog(new Map([[9, approvalItem(scheduled.id, scheduled.device)]]));
+    expect(await legacyTimerGrantResolver.resolve(db, scheduled.id)).toMatchObject({ state: "e2e", usable: false });
+    await reportGrantApproval(db, log, { id: scheduled.id }, scheduled.id, scheduled.report(9, ["background.schedule", "collection.read"]));
+    const grant = (await legacyTimerGrantResolver.resolve(db, scheduled.id))!;
+    expect(grant).toMatchObject({ state: "e2e", usable: true });
+    expect([...grant.operations].sort()).toEqual([...READ, ...SCHEDULE].sort());
+    expect(() => authorizeTimerOperation(grant, "reconcile_timers")).not.toThrow();
+    await db.query("UPDATE connectors SET revoked_at = now() WHERE id = $1", [scheduled.id]);
+    expect(await legacyTimerGrantResolver.resolve(db, scheduled.id)).toMatchObject({ usable: false });
+
+    // The user kept only read access: the grant is usable, but not for timers.
+    const readOnly = await privateGrant();
+    await reportGrantApproval(db, fakeLog(new Map([[9, approvalItem(readOnly.id, readOnly.device)]])), { id: readOnly.id }, readOnly.id, readOnly.report(9));
+    const narrowed = (await legacyTimerGrantResolver.resolve(db, readOnly.id))!;
+    expect([...narrowed.operations].sort()).toEqual([...READ].sort());
+    expect(() => authorizeTimerOperation(narrowed, "put_timer")).toThrow(expect.objectContaining({ statusCode: 403 }));
   });
 });

@@ -553,6 +553,12 @@ pub struct PlannedResource {
 }
 
 impl PlannedResource {
+    fn create_seed(&mut self, r: &PackResource) {
+        self.action = Action::Create;
+        self.document = Some(r.document.clone());
+        self.origin = Some(r.digest);
+    }
+
     /// Whether a person may replace this target with the pack's version: a
     /// conflicting managed target the pack still declares (whether or not
     /// already installed), or a seed setup cannot upgrade (a conflict, or kept
@@ -729,6 +735,31 @@ pub fn assess_type_pack(
     pack: &Pack,
     opts: &AssessOptions,
 ) -> Result<Assessment, Issue> {
+    assess_pack(state, pack, opts, false)
+}
+
+/// Collection setup can offer a deleted starter again when no other type supplies
+/// its format. Standalone pack upgrades continue to preserve deleted seeds.
+pub(crate) fn plan_setup_pack(
+    state: &dyn StateView,
+    pack: &Pack,
+    opts: &AssessOptions,
+) -> Result<(Assessment, Vec<Op>), Issue> {
+    let assessment = assess_pack(state, pack, opts, true)?;
+    let ops = if assessment.applicable() {
+        pack_operations(state, pack, &assessment)?
+    } else {
+        Vec::new()
+    };
+    Ok((assessment, ops))
+}
+
+fn assess_pack(
+    state: &dyn StateView,
+    pack: &Pack,
+    opts: &AssessOptions,
+    collection_setup: bool,
+) -> Result<Assessment, Issue> {
     if !is_identifier(&opts.installed_by) {
         return Err(invalid(
             "`installed_by` must be a reverse-domain identifier",
@@ -837,6 +868,7 @@ pub fn assess_type_pack(
         });
     }
     let mut planned: Vec<PlannedResource> = Vec::new();
+    let mut restores = Vec::new();
     for r in &pack.resources {
         let target = target_of(r);
         let live = live_doc(state, &target);
@@ -858,7 +890,7 @@ pub fn assess_type_pack(
         };
         let history = history::predecessor(&pack.id, r);
         let fits = |doc: &str, scope| {
-            implements_as_desired(&desired_state, &target, &r.document, doc, scope)
+            implements_as_desired(&desired_state, &target, &r.document, Some(doc), scope)
         };
         let adopt = opts.adopt.get(&target);
         match r.mode {
@@ -874,6 +906,24 @@ pub fn assess_type_pack(
                     });
                 if !upgraded {
                     plan_seed(r, entry, live.as_deref(), preserved, adopt, &fits, &mut p);
+                    // A missing receipted seed is usually preserved. Offer the normal
+                    // create in setup if its format has no remaining implementation.
+                    if collection_setup
+                        && p.action == Action::Preserve
+                        && live.is_none()
+                        && !preserved
+                        && r.kind == "type"
+                        && !implements_as_desired(
+                            &desired_state,
+                            &target,
+                            &r.document,
+                            None,
+                            ImplementationScope::Collection,
+                        )
+                    {
+                        p.create_seed(r);
+                        restores.push(Value::string(target.clone()));
+                    }
                 }
             }
         }
@@ -1104,6 +1154,9 @@ pub fn assess_type_pack(
                 .collect(),
         ),
     );
+    if !restores.is_empty() {
+        digest_obj.insert("restore_seed_targets", Value::List(restores));
+    }
     digest_obj.insert("allow_downgrade", Value::Bool(opts.allow_downgrade));
     Ok(Assessment {
         status,
@@ -1182,9 +1235,7 @@ fn plan_seed(
     }
     let Some(live) = live else {
         if entry.is_none() && !preserved {
-            p.action = Action::Create;
-            p.document = Some(r.document.clone());
-            p.origin = Some(r.digest);
+            p.create_seed(r);
         } else {
             p.action = Action::Preserve;
         }
@@ -1346,15 +1397,17 @@ fn implements_as_desired(
     state: &dyn StateView,
     target: &str,
     desired: &str,
-    candidate: &str,
+    candidate: Option<&str>,
     scope: ImplementationScope,
 ) -> bool {
-    let implemented = |doc: &str, scope| {
+    let implemented = |doc: Option<&str>, scope| {
         let mut staged = Overlay::new(state);
-        staged.apply_effect(&Effect::PutResource {
-            path: target.to_owned(),
-            doc: doc.to_owned(),
-        });
+        if let Some(doc) = doc {
+            staged.apply_effect(&Effect::PutResource {
+                path: target.to_owned(),
+                doc: doc.to_owned(),
+            });
+        }
         let catalog = staged.catalog();
         let valid = !catalog
             .issues()
@@ -1379,7 +1432,7 @@ fn implements_as_desired(
     };
     let (valid, contracts) = implemented(candidate, scope);
     valid
-        && implemented(desired, ImplementationScope::Target)
+        && implemented(Some(desired), ImplementationScope::Target)
             .1
             .is_subset(&contracts)
 }
@@ -1531,6 +1584,11 @@ pub fn apply_type_pack(
         }
         return Err(e);
     }
+    let ops = pack_operations(state, pack, &a)?;
+    Ok((a, ops))
+}
+
+fn pack_operations(state: &dyn StateView, pack: &Pack, a: &Assessment) -> Result<Vec<Op>, Issue> {
     let mut ops = Vec::new();
     for (index, r) in a.resources.iter().enumerate() {
         if r.document.is_some()
@@ -1573,5 +1631,5 @@ pub fn apply_type_pack(
             base_revision,
         }));
     }
-    Ok((a, ops))
+    Ok(ops)
 }

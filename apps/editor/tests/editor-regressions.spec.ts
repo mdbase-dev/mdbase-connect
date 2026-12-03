@@ -227,7 +227,7 @@ for (const reload of [true, false]) {
     await body.fill("Browser offline edit");
     await expect.poll(async () => (await page.evaluate(draftCheckpoints))
       .some(row => row.body === "Browser offline edit" && !!row.capture)).toBe(true);
-    await expect(editor.getByText("Saved on this device · syncs automatically when online", { exact: true }).first()).toBeVisible();
+    await expect(editor.getByText("Saved on this device", { exact: true }).first()).toBeVisible();
     if (reload) {
       const navigation = page.waitForEvent("framenavigated", frame => frame.url().endsWith("?scenario=offline-editor"));
       await editor.locator("body").evaluate(() => location.reload());

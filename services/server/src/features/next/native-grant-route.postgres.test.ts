@@ -556,7 +556,7 @@ describePostgres("Private native collection grants", () => {
       .toEqual([expect.not.objectContaining({ id: first.id })]);
   });
 
-  it("keeps the legacy timer resolver unusable for native Private grants", async () => {
+  it("keeps the legacy timer resolver unusable for native Private grants until a device reports its approval", async () => {
     const owner = await user();
     const desktop = await device(owner);
     const collection = await privateCollection(owner, [desktop]);

@@ -2198,6 +2198,23 @@ describe("ConnectApp", () => {
     expect(screen.queryByRole("button", { name: "Revoke" })).not.toBeInTheDocument();
   });
 
+  it.each(["Apps", "Access"])("shows only the reviewed file actions on the %s page", async page => {
+    overview.grants = applicationGrants().map((grant, index) => ({
+      ...grant, collection_id: "collection", collection_kind: "private", collection_name: "Garden notes",
+      reviewed_file_actions: index === 0 ? ["add", "move"] : null
+    }));
+    const user = userEvent.setup();
+    render(<ConnectApp />);
+    await screen.findByRole("heading", { name: "Garden notes" });
+    await user.click(screen.getByRole("link", { name: page }));
+    await user.click(await screen.findByText("Reading list"));
+    for (const summary of await screen.findAllByText("Permissions", { exact: true })) {
+      await user.click(summary);
+    }
+    expect(await screen.findAllByText("Additional file actions approved: Add new files, Move and rename files")).toHaveLength(1);
+    expect(screen.queryByText(/Replace existing files/)).toBeNull();
+  });
+
   it("distinguishes same-named grants by their actual origin and collection ID with plain permission labels", async () => {
     const operations = ["read_type", "assess_collection_setup", "apply_collection_setup", "list_timers"];
     overview.grants = applicationGrants().map((grant, index) => ({

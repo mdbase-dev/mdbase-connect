@@ -16,6 +16,7 @@ import { backlinkGroups, type LinkingNote } from "./collection-links";
 import { noteTitle, typeDisplayName, noteHeadings } from "./note";
 import { TypeIcon } from "./TypeIcon";
 import type { NoteActivity, SaveState } from "./note-session";
+import { connectionNoticeLabels } from "@mdbase-dev/ui/connection-notice";
 import { SaveNotice, type SaveTone } from "@mdbase-dev/ui/save-notice";
 import type { UnlinkedMention } from "./unlinked-mentions";
 import { useDelayedBusy } from "./use-delayed-busy";
@@ -37,7 +38,7 @@ export function SaveIndicator({ state, activity, detail, identity, savedOnDevice
   const slow = useDelayedBusy(routineSave, identity);
   const idle = routineSave ? !slow : !activity && (state === "saved" || state === "waiting");
   // The SDK keeps saved changes on this device while the collection can't be reached.
-  if (idle && savedOnDevice) return <div className="save-indicator" title={t`Changes are saved on this device and will sync automatically when the connection returns.`}><SaveNotice tone="pending" label={t`Saved on this device · syncs automatically when online`} /></div>;
+  if (idle && savedOnDevice) return <div className="save-indicator" title={t`Changes are saved on this device and will sync automatically when the connection returns.`}><SaveNotice tone="pending" label={connectionNoticeLabels.saved_on_device} /></div>;
   if (idle) return null;
   const activityLabels: Record<NoteActivity, string> = {
     saving: t`Saving…`,

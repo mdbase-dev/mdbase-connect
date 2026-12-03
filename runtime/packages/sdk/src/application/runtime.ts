@@ -4,7 +4,7 @@ import type {AppWebCollectionHandoff} from "../app-host/web-collection.js";
 import type {ApplicationDeclarationSnapshot} from "./declaration.js";
 import type {compileApplicationManifest} from "./manifest.js";
 import type {MdbaseApplicationConnection,MdbaseApplicationProblem,MdbaseApplicationReadinessSnapshot,MdbaseApplicationRequestOptions,MdbaseApplicationSnapshot as PublicSnapshot,MdbaseSignOutOptions,MdbaseUnlockSecret} from "./entry.js";
-import {DEADLINE_MS,withRequestDeadline} from "../request-deadline.js";
+import {DEADLINE_MS,type DeadlineHold,withRequestDeadline} from "../request-deadline.js";
 import {type MdbaseErrorContext,mdbaseError} from "../errors.js";
 import {performanceMark} from "../performance-mark.js";
 import {APPLICATION_WORKER_MAX_SECRET_BYTES,type ApplicationWorkerUnlockPayload} from "./worker-protocol.js";
@@ -158,9 +158,14 @@ export class ApplicationRuntime {
       // request returns and its deadline listener is removed.
       const signal=options?.signal?AbortSignal.any([bounded,options.signal]):bounded;
       return this.queue(()=>work({signal,intent}),signal);
-    },intent);
+    },intent,kind==="connect"?this.opening:undefined);
   }
   subscribe(listener:()=>void):()=>void{this.listeners.add(listener);return()=>{this.listeners.delete(listener);};}
+  /** A connect budget does not run while the Worker reports a collection
+   * opening: the open's own waits bound that (a key grant behind a hosted
+   * backlog can take minutes, connect#2516), and its whole budget starts again
+   * for the reply and handoff once the open leaves opening. */
+  private readonly opening:DeadlineHold={held:()=>!this.closed&&this.raw.status==="opening",subscribe:listener=>this.subscribe(listener)};
   private publish():void {
     if(this.closed){this.snapshot=Object.freeze({...this.raw,status:this.stopped?"closed":"blocked",problem:this.stopped?null:this.stopFailed?"application_stop_failed":"application_closing",selectedCollectionId:null,unlock:null,readiness:emptyReadiness()});}
     else {

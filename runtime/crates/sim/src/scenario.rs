@@ -137,7 +137,6 @@ pub const HOLD_CEILINGS: &[(&str, u64)] = &[
     // Lost-tail repair scenarios with head movement and bounded recovery.
     ("slice-real-lost-tail", 0),
     ("slice-real-lost-tail-holder", 0),
-    ("slice-real-lost-tail-fallback", 0),
     ("slice-real-lost-tail-probe-cut", 0),
     ("slice-real-lost-tail-compacted", 0),
     ("semantics-retained-native", 0),
@@ -166,7 +165,7 @@ pub const SWEEP: &[&str] = &[
     "slice-real-join-ahead-waiting",
     "slice-real-lost-tail",
     "slice-real-lost-tail-holder",
-    "slice-real-lost-tail-fallback",
+    // Overwritten and unprovable tails are held in shipped builds (lost_tail tests).
     "slice-real-lost-tail-probe-cut",
     "slice-real-lost-tail-compacted",
     "race-linux-R-mixed",

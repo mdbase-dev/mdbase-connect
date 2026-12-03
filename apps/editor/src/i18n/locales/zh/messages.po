@@ -4097,10 +4097,6 @@ msgctxt "property type"
 msgid "Object"
 msgstr "对象"
 
-#: src/CollectionRail.tsx
-msgid "Offline"
-msgstr "离线"
-
 #: src/collection-browser.ts
 msgid "Older"
 msgstr "更早"
@@ -4692,10 +4688,6 @@ msgstr "最近的集合"
 msgid "Reconnect"
 msgstr "重新连接"
 
-#: src/CollectionRail.tsx
-msgid "Reconnecting"
-msgstr "正在重新连接"
-
 #: src/native-note-observation.ts
 msgid "Reconnecting to the collection…"
 msgstr "正在重新连接集合…"
@@ -5165,11 +5157,6 @@ msgstr "已保存"
 msgctxt "settings view"
 msgid "Saved access"
 msgstr "已保存的访问权限"
-
-#: src/CollectionRail.tsx
-#: src/WorkspaceChrome.tsx
-msgid "Saved on this device · syncs automatically when online"
-msgstr "已保存在此设备 · 联网后自动同步"
 
 #. placeholder {0}: saved.name
 #: src/use-type-definition-lifecycle.ts
@@ -5933,7 +5920,6 @@ msgstr "原生写入的变更标识发生了变化。"
 msgid "The new type definition hasn’t been saved."
 msgstr "新的类型定义尚未保存。"
 
-#: src/CollectionRail.tsx
 #: src/next-editor-records.ts
 msgid "The note change was rejected."
 msgstr "笔记更改已被拒绝。"

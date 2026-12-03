@@ -16,7 +16,10 @@ another write. An explicit caller abort settles the caller at once.
 
 Finite application Worker calls use the same classes. Opening a collection uses
 the connect budget. Queueing for the tab's slot, receiving the reply and adopting
-its ports share that budget. A deadline or caller abort ends delivery. The slot
+its ports share that budget. The budget does not run while the Worker reports
+the collection opening: the open's own waits bound that time, such as the wait
+for a key grant while the hosted copy catches up. The whole budget starts again
+once the open leaves opening. A deadline or caller abort ends delivery. The slot
 stays owned until the original reply and handoff finish. Terminal close can
 finish later when the Worker acknowledges shutdown. After an authorization
 handoff, its approval window follows the original consent flow.

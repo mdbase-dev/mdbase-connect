@@ -2,7 +2,7 @@
 import { history, redo, undo } from "@codemirror/commands";
 import { Compartment, EditorState, type Extension, type Text } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { roomBinding, showRoomPeers, showRoomText, type RoomBindingOptions, type RoomRange, type RoomSelection } from "./room.js";
 
@@ -128,6 +128,46 @@ describe("an editor bound to a room's text", () => {
     const errors: unknown[] = [];
     new EditorView({ doc: "two\n", extensions: [EditorView.exceptionSink.of((error) => errors.push(error)), roomBinding(mine)], parent: document.body });
     expect(String(errors[0])).toContain("does not show the room's text");
+  });
+
+  it("carries nothing either way once the host says the editor shows something else", () => {
+    const [mine, theirs] = room("one\n");
+    let shows = true;
+    const view = editor(mine, { shows: () => shows });
+    type(view, 4, "two\n");
+    expect(theirs.toString()).toBe("one\ntwo\n");
+    // The pane is given another file: its text must not reach the room.
+    shows = false;
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "another note\n" } });
+    expect(theirs.toString()).toBe("one\ntwo\n");
+    // Nor the room's text the pane, also if the host changes its answer.
+    shows = true;
+    theirs.insert(0, "zero\n");
+    expect(mine.toString()).toBe("zero\none\ntwo\n");
+    expect(shown(view)).toBe("another note\n");
+    type(view, 0, "more ");
+    expect(theirs.toString()).toBe("zero\none\ntwo\n");
+  });
+
+  it("leaves a change from the room unapplied when the host says so first", () => {
+    const [mine, theirs] = room("one\n");
+    let shows = true;
+    const view = editor(mine, { shows: () => shows });
+    shows = false;
+    theirs.insert(4, "theirs\n");
+    expect(shown(view)).toBe("one\n");
+    type(view, 0, "mine ");
+    expect(theirs.toString()).toBe("one\ntheirs\n");
+  });
+
+  it("is removed without complaint after the host said the editor shows something else", () => {
+    const [mine, theirs] = room("one\n");
+    const view = editor(mine, { shows: () => false });
+    theirs.insert(0, "zero\n");
+    const complaint = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    view.destroy();
+    expect(complaint).not.toHaveBeenCalled();
+    complaint.mockRestore();
   });
 
   it("moves an editor to another text", () => {
@@ -345,6 +385,22 @@ describe("the others' cursors", () => {
     expect(carets(a)).toEqual([]);
   });
 
+  it("are drawn for a cursor that was in the text before its editor was bound", () => {
+    const [mine, theirs] = room("one\ntwo\n");
+    const content = theirs.toString();
+    let published: RoomSelection | null = null;
+    new EditorView({
+      doc: content,
+      selection: { anchor: 4, head: 7 },
+      extensions: roomBinding(theirs, { onSelection: (selection) => (published = selection) }),
+      parent: document.body,
+    });
+    const a = editor(mine);
+    a.dispatch({ effects: showRoomPeers.of([{ key: "b", name: "Bea", color: "#06c", selection: JSON.parse(JSON.stringify(published)) }]) });
+    expect(beforeCaret(a)).toBe("one\ntwo");
+    expect(a.dom.querySelector(".cm-roomSelection")?.textContent).toBe("two");
+  });
+
   it("are drawn without a label for a peer that has no name", () => {
     const [mine, theirs] = room("one\ntwo\n");
     let published: RoomSelection | null = null;
@@ -392,7 +448,8 @@ describe("the others' cursors", () => {
     const view = editor(mine, { ...afterFrontmatter, onSelection: (selection) => published.push(selection) }, "---\na: 1\n---\n");
     view.dispatch({ selection: { anchor: 13 } });
     view.dispatch({ selection: { anchor: 2 } });
-    expect(published.map((selection) => selection === null)).toEqual([false, true]);
+    // It starts in the frontmatter.
+    expect(published.map((selection) => selection === null)).toEqual([true, false, true]);
     for (const selection of [null, 7, "x", {}, { anchor: {}, head: {} }, { anchor: { item: { client: 1, clock: 99 } }, head: { tname: "other" } }]) {
       view.dispatch({ effects: showRoomPeers.of([{ key: "b", name: "Bea", color: "#06c", selection }]) });
       expect(carets(view)).toEqual([]);

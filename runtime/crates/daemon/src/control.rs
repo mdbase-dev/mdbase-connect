@@ -413,6 +413,9 @@ pub struct AccountInfo {
     /// `authentication_required`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    /// Last minimum daemon version announced for a data-loss P1 fix.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_minimum_version: Option<String>,
     /// The paired account's ID (a UUID; not a secret), once signed in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_id: Option<String>,

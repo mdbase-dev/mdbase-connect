@@ -684,6 +684,10 @@ msgstr "Crea la cartella in"
 msgid "Current time zone is {0}."
 msgstr "Il fuso orario attuale è {0}."
 
+#: src/renderer/main.tsx
+msgid "Daemon version"
+msgstr "Versione del demone"
+
 #: src/renderer/approval-prompt.tsx
 msgid "Decline"
 msgstr "Rifiuta"
@@ -1714,6 +1718,11 @@ msgstr "Impossibile attivare la sincronizzazione. Riprova. {unchanged}"
 msgid "Sync needs attention."
 msgstr "La sincronizzazione richiede attenzione."
 
+#. placeholder {0}: cloud.syncVersions.minimum
+#: src/renderer/main.tsx
+msgid "Sync requires version {0} or later."
+msgstr "La sincronizzazione richiede la versione {0} o successiva."
+
 #: src/renderer/view-model.ts
 msgid "Sync setup stopped, and the collection is paused. Close this window, then choose Resume before trying again. {unchanged}"
 msgstr "La configurazione della sincronizzazione si è interrotta e la raccolta è in pausa. Chiudi questa finestra, poi scegli Riprendi prima di riprovare. {unchanged}"
@@ -2025,6 +2034,10 @@ msgstr "Senza nome"
 msgctxt "Local connection status"
 msgid "Up to date"
 msgstr "Aggiornato"
+
+#: src/renderer/daemon-view.mts
+msgid "Update mdbase to resume sync."
+msgstr "Aggiorna mdbase per riprendere la sincronizzazione."
 
 #: src/renderer/main.tsx
 msgctxt "Connect interface"

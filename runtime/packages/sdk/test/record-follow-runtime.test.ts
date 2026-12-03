@@ -132,6 +132,49 @@ it.each([
     });
 });
 
+it.each([
+    ["title", true], ["title", false], ["body", true],
+] as const)("saves a second %s edit before recordless confirmation (includes status: %s)", async (field, withStatus) => {
+    const { a, b, id } = await fixture({ title: "Original" });
+    const { session } = await a.records.open(id, { checkpoint: { scope: crypto.randomUUID() } });
+    const update = vi.spyOn(a, "update");
+    const lookup = a.awaitReceipt.bind(a);
+    vi.spyOn(a, "awaitReceipt").mockImplementationOnce(async (...args) => {
+        const status = await lookup(...args);
+        expect(status.records).toBeUndefined();
+        expect(session.getSnapshot().recovery?.receipt).toMatchObject({
+            mutation: status.mutation, state: "confirmed", records: [{ id, revision: (await b.get(id)).revision }],
+        });
+        if (field === "title") session.patchFrontmatter({ title: "Later" });
+        else session.setBody("Later body");
+        return withStatus ? status : { mutation: status.mutation, state: status.state };
+    });
+    if (field === "title") session.patchFrontmatter({ title: "First" });
+    else session.setBody("First body");
+    expect(await session.flush()).toMatchObject({ ok: true });
+    expect(update).toHaveBeenCalledTimes(2);
+    expect(session.getSnapshot()).toMatchObject({ state: "saved", dirty: false, checkpoint: { needsReview: false } });
+    expect(await b.get(id, { include })).toMatchObject(field === "title"
+        ? { frontmatter: { title: "Later" }, body: "Original\n" } : { frontmatter: { title: "Original" }, body: "Later body" });
+});
+
+it("keeps a later field for review when a peer changed the submitted revision before readback", async () => {
+    const { a, b, id } = await fixture({ title: "Original" });
+    const { session } = await a.records.open(id, { checkpoint: { scope: crypto.randomUUID() } });
+    const lookup = a.awaitReceipt.bind(a);
+    vi.spyOn(a, "awaitReceipt").mockImplementationOnce(async (...args) => {
+        const status = await lookup(...args);
+        session.patchFrontmatter({ title: "Later" });
+        await (await b.update(id, { patch: { title: "Peer" } })).confirmed;
+        return status;
+    });
+    session.patchFrontmatter({ title: "First" });
+    expect(await session.flush()).toMatchObject({ ok: false, problem: { code: "conflict" } });
+    expect(session.getSnapshot()).toMatchObject({ checkpoint: { needsReview: true },
+        frontmatter: { title: "Later" }, remote: { frontmatter: { title: "Peer" } } });
+    expect((await b.get(id)).frontmatter.title).toBe("Peer");
+});
+
 it("does not replace a field exposed by a Markdown-to-base rename at the same source revision", async () => {
     await written("title: Peer\n", async (c, id) => {
         await (await c.resources.put("mdbase.yaml", "spec_version: '0.3.0'\nsettings: {record_extensions: [md, base]}\n")).confirmed;
