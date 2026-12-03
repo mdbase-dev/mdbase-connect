@@ -2808,6 +2808,7 @@ msgstr "Resolve the conflicting changes in the desktop app on the computers hold
 msgid "Restored {0}."
 msgstr "Restored {0}."
 
+#: src/authorization-view.tsx
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Retry creation"
@@ -3902,6 +3903,7 @@ msgstr "Your change was saved, but account details could not refresh. Reload to 
 msgid "Your choices are being checked with the collection’s main copy. The app does not have access yet."
 msgstr "Your choices are being checked with the collection’s main copy. The app does not have access yet."
 
+#: src/authorization-view.tsx
 #: src/ConnectApp.tsx
 msgid "Your collection may already exist. Retry to finish setting up the same collection."
 msgstr "Your collection may already exist. Retry to finish setting up the same collection."

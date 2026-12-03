@@ -2808,6 +2808,7 @@ msgstr "이 컬렉션이 저장된 컴퓨터의 데스크톱 앱에서 변경 �
 msgid "Restored {0}."
 msgstr "{0}을(를) 복원했습니다."
 
+#: src/authorization-view.tsx
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Retry creation"
@@ -3902,6 +3903,7 @@ msgstr "변경 사항이 저장되었지만 계정 세부 정보를 새로고침
 msgid "Your choices are being checked with the collection’s main copy. The app does not have access yet."
 msgstr "선택한 설정을 컬렉션의 기본 사본에서 확인하고 있습니다. 애플리케이션에는 아직 액세스 권한이 없습니다."
 
+#: src/authorization-view.tsx
 #: src/ConnectApp.tsx
 msgid "Your collection may already exist. Retry to finish setting up the same collection."
 msgstr "컬렉션이 이미 생성되었을 수 있습니다. 다시 시도하여 같은 컬렉션의 설정을 마치세요."
