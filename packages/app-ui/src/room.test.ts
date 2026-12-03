@@ -321,6 +321,17 @@ describe("the others' cursors", () => {
     expect(carets(a)).toEqual([]);
   });
 
+  it("are drawn without a label for a peer that has no name", () => {
+    const [mine, theirs] = room("one\ntwo\n");
+    let published: RoomSelection | null = null;
+    const b = editor(theirs, { onSelection: (selection) => (published = selection) });
+    const a = editor(mine);
+    b.dispatch({ selection: { anchor: 4 } });
+    a.dispatch({ effects: showRoomPeers.of([{ key: "b", name: "", color: "#06c", selection: JSON.parse(JSON.stringify(published)) }]) });
+    expect(beforeCaret(a)).toBe("one\n");
+    expect(a.dom.querySelector(".cm-roomCaret")!.childElementCount).toBe(0);
+  });
+
   it("follow text that was replaced by the same text", () => {
     const [mine, theirs] = room("ab\r\n");
     let published: RoomSelection | null = null;
