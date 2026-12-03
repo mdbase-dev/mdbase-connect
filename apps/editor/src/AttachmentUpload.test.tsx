@@ -1,10 +1,11 @@
 import { act, renderHook } from "./test/locale";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { attachmentUploadFailure, availableAttachmentPath, useAttachmentUpload } from "./AttachmentUpload";
 import { MdbaseConnectError } from "./connect-types";
 import { connectProblem } from "./connect-types";
 import { CollectionMutationScope } from "./collection-mutation-scope";
-import { closeNativeFixtures, nativeGatewayFixture } from "./test/native-fixture";
+import { closeNativeFixtures, readyFixture } from "./test/native-fixture";
+import { NativeEditorGateway } from "./native-gateway";
 import { UnconfirmedFileUpload } from "./gateway";
 import { FileInventoryController } from "./file-inventory-controller";
 import { NoteSession, noteRecordAdapter } from "./note-session";
@@ -12,7 +13,9 @@ import { NoteSession, noteRecordAdapter } from "./note-session";
 afterEach(closeNativeFixtures);
 
 async function harness() {
-  const gateway = await nativeGatewayFixture();
+  const { mdbase, connection, client } = await readyFixture();
+  const gateway = new NativeEditorGateway(mdbase, connection);
+  onTestFinished(() => gateway.dispose());
   const inventory = new FileInventoryController(gateway);
   const scope = new CollectionMutationScope();
   scope.changeOwner(gateway.sessionSnapshot().connections[0]!.collectionId);
@@ -21,7 +24,7 @@ async function harness() {
   const setNotice = vi.fn();
   const hook = renderHook(() => useAttachmentUpload({ gateway, inventory, scope,
     activeSession: () => active, setNotice }));
-  return { gateway, inventory, scope, setNotice, ...hook, changeNote: () => { active = undefined; } };
+  return { client, gateway, inventory, scope, setNotice, ...hook, changeNote: () => { active = undefined; } };
 }
 
 describe("attachment failure copy and recovery", () => {
@@ -150,6 +153,120 @@ describe("shared attachment pipeline", () => {
       for (const file of inventory.getSnapshot().files) {
         expect(await (await gateway.readFile(file)).text()).toBe(file.path === "Attachments/same.txt" ? "first" : "second");
       }
+    } finally { release(); }
+  });
+
+  it("stops the current file without aborting the previous file's late receipt", async () => {
+    const { result, client, gateway, inventory } = await harness();
+    let releaseReceipt!: () => void;
+    const heldReceipt = new Promise<void>(resolve => { releaseReceipt = resolve; });
+    const receipt = client.awaitReceipt.bind(client);
+    const firstReceipt = vi.spyOn(client, "awaitReceipt").mockImplementationOnce(async (...args) => {
+      await heldReceipt;
+      args[1]?.signal?.throwIfAborted();
+      return receipt(...args);
+    });
+    const session = client.currentSession();
+    const request = session.request.bind(session);
+    let releaseChunk!: () => void;
+    const heldChunk = new Promise<void>(resolve => { releaseChunk = resolve; });
+    let chunks = 0;
+    vi.spyOn(session, "request").mockImplementation(async (method, params, options) => {
+      if (method === "upload_chunk" && ++chunks === 2) {
+        await heldChunk;
+        options?.signal?.throwIfAborted();
+      }
+      return request(method, params, options);
+    });
+    const upload = vi.spyOn(gateway, "uploadFile");
+    const upsert = vi.spyOn(inventory, "upsert");
+    vi.useFakeTimers();
+    try {
+      let batch!: Promise<void>;
+      act(() => { batch = result.current.uploadFiles(["a.txt", "b.txt", "skip.txt"].map(name => new File([name], name))); });
+      await act(async () => {
+        await vi.waitFor(() => expect(firstReceipt).toHaveBeenCalledOnce());
+        await vi.advanceTimersByTimeAsync(45_001);
+        await vi.waitFor(() => expect(chunks).toBe(2));
+      });
+      await act(async () => { result.current.stop(); await batch; });
+      expect(upload).toHaveBeenCalledTimes(2);
+      expect(upload.mock.calls[1]![2]!.signal!.aborted).toBe(true);
+      expect(upload.mock.calls[0]![2]!.signal!.aborted).toBe(false);
+      await act(async () => {
+        releaseChunk();
+        releaseReceipt();
+        await vi.waitFor(() => expect(upsert).toHaveBeenCalledWith(expect.objectContaining({ path: "Attachments/a.txt" })));
+      });
+      vi.useRealTimers();
+      const [original] = inventory.getSnapshot().files;
+      expect(inventory.getSnapshot().files.map(file => file.path)).toEqual(["Attachments/a.txt"]);
+      expect(await (await gateway.readFile(original!)).text()).toBe("a.txt");
+    } finally { releaseReceipt(); releaseChunk(); vi.useRealTimers(); }
+  });
+
+  it("releases the path without publishing when late readback has a different confirmed sequence", async () => {
+    const { result, client, gateway, inventory } = await harness();
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const get = client.files.get.bind(client.files);
+    const readback = vi.spyOn(client.files, "get").mockImplementationOnce(async (...args) => {
+      const file = await get(...args);
+      await held;
+      return { ...file, confirmedSeq: file.confirmedSeq + 1 };
+    });
+    const upload = vi.spyOn(gateway, "uploadFile");
+    const upsert = vi.spyOn(inventory, "upsert");
+    const source = new File(["data"], "same.txt");
+    vi.useFakeTimers();
+    try {
+      let batch!: Promise<void>;
+      act(() => { batch = result.current.uploadFiles([source]); });
+      await act(async () => {
+        await vi.waitFor(() => expect(readback).toHaveBeenCalledOnce());
+        await vi.advanceTimersByTimeAsync(45_001);
+        await batch;
+      });
+      const failure = await upload.mock.results[0]!.value.catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(UnconfirmedFileUpload);
+      if (!(failure instanceof UnconfirmedFileUpload)) throw failure;
+      release();
+      await expect(failure.confirmation).rejects.toThrow(/does not confirm this upload/);
+      expect(upsert).not.toHaveBeenCalled();
+      vi.useRealTimers();
+      // A retry can now select the original path. The replica still owns the file.
+      await act(async () => { await result.current.uploadFiles([source]); });
+      expect(upload.mock.calls.map(([path]) => path)).toEqual(["Attachments/same.txt", "Attachments/same.txt"]);
+    } finally { release(); vi.useRealTimers(); }
+  });
+
+  it("keeps the pending name in its collection across reset and fences publication by the original scope", async () => {
+    const { result, gateway, scope, inventory } = await harness();
+    const owner = scope.token().collectionId;
+    const source = new File(["old"], "same.txt");
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const send = gateway.uploadFile.bind(gateway);
+    const confirmation = held.then(() => send("Attachments/same.txt", source));
+    const upload = vi.spyOn(gateway, "uploadFile").mockRejectedValueOnce(
+      new UnconfirmedFileUpload(crypto.randomUUID(), new DOMException("Stalled", "TimeoutError"), confirmation));
+    const upsert = vi.spyOn(inventory, "upsert");
+    try {
+      await act(async () => { await result.current.uploadFiles([source]); });
+      for (const selected of ["another-collection", owner]) {
+        act(() => { result.current.reset(); scope.changeOwner(selected); });
+        upload.mockRejectedValueOnce(new Error("Stopped before writing"));
+        await act(async () => { await result.current.uploadFiles([source]); });
+      }
+      expect(upload.mock.calls.map(([path]) => path)).toEqual([
+        "Attachments/same.txt", "Attachments/same.txt", "Attachments/same (2).txt"
+      ]);
+      await act(async () => { release(); await confirmation; });
+      expect(upsert).not.toHaveBeenCalled();
+      expect(result.current.upload).toBeUndefined();
+      expect(result.current.insertion).toBeUndefined();
+      await act(async () => { await result.current.uploadFiles([source]); });
+      expect(upload.mock.calls[3]![0]).toBe("Attachments/same.txt");
     } finally { release(); }
   });
 

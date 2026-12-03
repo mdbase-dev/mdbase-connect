@@ -68,10 +68,10 @@ interface AttachmentUploadState {
 }
 
 /** The foreground wait and the SDK transfer have independent lifetimes after submission. */
-class AttachmentOperation {
+class AttachmentFileTransfer {
   readonly controller = new AbortController();
   confirming = false;
-  name = "";
+  constructor(readonly name: string) {}
   private endWait!: (reason: AttachmentUploadStopped) => void;
   readonly stopped = new Promise<AttachmentUploadStopped>(resolve => { this.endWait = resolve; });
 
@@ -80,6 +80,9 @@ class AttachmentOperation {
     if (!this.confirming) this.controller.abort();
   }
 }
+
+/** Owns the foreground slot across all files in one selection. */
+interface AttachmentOperation { file?: AttachmentFileTransfer }
 
 export interface AttachmentUploadController {
   input: React.RefObject<HTMLInputElement | null>;
@@ -122,7 +125,7 @@ export function useAttachmentUpload(input: {
   const sequence = useRef(0);
   const activeTransfer = useRef<AttachmentOperation | undefined>(undefined);
   // A submitted file may still claim its path after the foreground wait ends.
-  const reservedPaths = useRef(new Set<string>());
+  const reservedPaths = useRef(new Map<string | undefined, Set<string>>());
   const [upload, setUpload] = useState<AttachmentUploadState>();
   const [insertion, setInsertion] = useState<AttachmentInsertion>();
 
@@ -131,7 +134,7 @@ export function useAttachmentUpload(input: {
       input.setNotice(t`Uploading files…`, "info");
       return;
     }
-    const transfer = new AttachmentOperation();
+    const transfer: AttachmentOperation = {};
     activeTransfer.current = transfer;
     return transfer;
   }
@@ -145,7 +148,7 @@ export function useAttachmentUpload(input: {
   function stop() {
     const transfer = activeTransfer.current;
     if (!transfer) return;
-    transfer.stop();
+    transfer.file?.stop();
     finishTransfer(transfer);
   }
 
@@ -336,28 +339,33 @@ export function useAttachmentUpload(input: {
     token: ReturnType<CollectionMutationScope["token"]>,
     reportFraction: (fraction: number) => void
   ): Promise<CollectionFile | AttachmentUploadStopped> {
-    transfer.name = source.name;
-    transfer.confirming = false;
+    const file = new AttachmentFileTransfer(source.name);
+    transfer.file = file;
     setUpload({ name: source.name });
-    const reserved = reservedPaths.current;
+    const owner = token.collectionId;
+    const reserved = reservedPaths.current.get(owner) ?? new Set<string>();
+    reservedPaths.current.set(owner, reserved);
     const occupied = new Set([...reserved, ...input.inventory.getSnapshot().files.map((file) => normalizedFilePath(file.path))]);
     const path = session ? availableAttachmentPath(session.document.path, source.name, occupied)
       : availableFilePath(folder, source.name, occupied);
     const key = normalizedFilePath(path);
     reserved.add(key);
-    const releasePath = () => { reserved.delete(key); };
+    const releasePath = () => {
+      reserved.delete(key);
+      if (!reserved.size) reservedPaths.current.delete(owner);
+    };
     const accept = (uploaded: CollectionFile) => {
       releasePath();
       if (input.scope.owns(token)) input.inventory.upsert(uploaded);
       return uploaded;
     };
     const commit = input.gateway.uploadFile(path, source, {
-      signal: transfer.controller.signal,
+      signal: file.controller.signal,
       onProgress: progress => {
-        if (activeTransfer.current !== transfer || !input.scope.owns(token)) return;
+        if (activeTransfer.current?.file !== file || !input.scope.owns(token)) return;
         // Once all bytes are sent, a later transport notification cannot undo submission.
-        if (transfer.confirming) return;
-        transfer.confirming = progress.phase === "confirming" || (progress.phase === "uploading"
+        if (file.confirming) return;
+        file.confirming = progress.phase === "confirming" || (progress.phase === "uploading"
           && progress.totalBytes > 0 && progress.transferredBytes >= progress.totalBytes);
         setUpload({ name: source.name, progress });
         if (progress.totalBytes > 0) reportFraction(Math.min(1, progress.transferredBytes / progress.totalBytes));
@@ -371,7 +379,7 @@ export function useAttachmentUpload(input: {
       throw error;
     });
     // The original promise keeps its path and publishes its verified readback even after Stop waiting.
-    return Promise.race([transfer.stopped, commit]);
+    return Promise.race([file.stopped, commit]);
   }
 
   function keepInsertionFor(editorKey: string | undefined) {
@@ -381,7 +389,6 @@ export function useAttachmentUpload(input: {
   function reset() {
     sequence.current += 1;
     activeTransfer.current = undefined;
-    reservedPaths.current = new Set();
     setUpload(undefined);
     setInsertion(undefined);
     if (fileInput.current) fileInput.current.value = "";
