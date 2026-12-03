@@ -5370,6 +5370,11 @@ msgstr "Afficher la barre latérale des types"
 msgid "Sidebar layout controls"
 msgstr "Commandes de disposition de la barre latérale"
 
+#: src/SdkEditorRoot.tsx
+msgctxt "Browser-only work action"
+msgid "Sign in to sync"
+msgstr "Se connecter pour synchroniser"
+
 #: src/App.tsx
 msgid "Sign out"
 msgstr "Se déconnecter"

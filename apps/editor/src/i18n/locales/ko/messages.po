@@ -5370,6 +5370,11 @@ msgstr "유형 사이드바 표시"
 msgid "Sidebar layout controls"
 msgstr "사이드바 레이아웃 제어"
 
+#: src/SdkEditorRoot.tsx
+msgctxt "Browser-only work action"
+msgid "Sign in to sync"
+msgstr "로그인하여 동기화"
+
 #: src/App.tsx
 msgid "Sign out"
 msgstr "로그아웃"

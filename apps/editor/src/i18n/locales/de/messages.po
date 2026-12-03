@@ -5370,6 +5370,11 @@ msgstr "Typseitenleiste anzeigen"
 msgid "Sidebar layout controls"
 msgstr "Layout-Steuerelemente der Seitenleiste"
 
+#: src/SdkEditorRoot.tsx
+msgctxt "Browser-only work action"
+msgid "Sign in to sync"
+msgstr "Zum Synchronisieren anmelden"
+
 #: src/App.tsx
 msgid "Sign out"
 msgstr "Abmelden"

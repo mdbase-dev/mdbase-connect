@@ -5370,6 +5370,11 @@ msgstr "Show types sidebar"
 msgid "Sidebar layout controls"
 msgstr "Sidebar layout controls"
 
+#: src/SdkEditorRoot.tsx
+msgctxt "Browser-only work action"
+msgid "Sign in to sync"
+msgstr "Sign in to sync"
+
 #: src/App.tsx
 msgid "Sign out"
 msgstr "Sign out"
