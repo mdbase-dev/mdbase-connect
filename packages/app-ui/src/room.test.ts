@@ -297,6 +297,30 @@ describe("a text with carriage returns", () => {
   });
 });
 
+describe("a part of the text that has no line yet", () => {
+  const heading: RoomRange = { textFrom: (text) => /^# .*\r?\n\r?\n/.exec(text)?.[0].length ?? 0 };
+
+  it("takes the line ending of the text before it", () => {
+    const [mine, theirs] = room("# Title\r\n\r\n");
+    const view = editor(mine, heading);
+    type(view, 0, "first\nsecond");
+    expect(theirs.toString()).toBe("# Title\r\n\r\nfirst\r\nsecond");
+    undo(view);
+    redo(view);
+    expect(theirs.toString()).toBe("# Title\r\n\r\nfirst\r\nsecond");
+  });
+
+  it("keeps line feeds where the text before it has them", () => {
+    const [mine, theirs] = room("# Title\n\n");
+    const view = editor(mine, heading);
+    type(view, 0, "first\nsecond");
+    expect(theirs.toString()).toBe("# Title\n\nfirst\nsecond");
+    const [mixed, other] = room("# Title\r\n\n");
+    type(editor(mixed, { textFrom: () => 10 }), 0, "first\nsecond");
+    expect(other.toString()).toBe("# Title\r\n\nfirst\nsecond");
+  });
+});
+
 describe("the others' cursors", () => {
   const carets = (view: EditorView): string[] => [...view.dom.querySelectorAll(".cm-roomCaretName")].map((caret) => caret.textContent ?? "");
   /** The text before a peer's caret. */
