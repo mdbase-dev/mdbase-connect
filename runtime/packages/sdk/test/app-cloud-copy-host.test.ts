@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TimersApi } from "../src/timers.js";
 import { appTimerPortClient } from "../src/app-host/timer-port.js";
+import { KEY_GRANT_WAIT_MS } from "../src/app-host/initial-sync.js";
 import {
     AppWebCloudCopyHost,
     type AppCloudCopyHostRelease,
@@ -981,6 +982,8 @@ describe("owned cloud-copy outcome composition (IDB/native/CP stand-ins, actual 
     });
     it.each([
         {reason: "no_grant", grantAt: 60_000, expected: "readable"},
+        // connect#1993: a hosted copy behind a 10k write burst granted 40–152 s late.
+        {reason: "no_grant", grantAt: 300_000, expected: "readable"},
         {reason: "reading", grantAt: 60_000, expected: "readable"},
         {reason: "no_grant", grantAt: null, expected: "sync_stalled"},
         {reason: "grant_void", grantAt: 60_000, expected: "sync_stalled"},
@@ -1008,7 +1011,9 @@ describe("owned cloud-copy outcome composition (IDB/native/CP stand-ins, actual 
                 await vi.advanceTimersByTimeAsync(grantAt - 20_000); keyed = true;
                 await vi.advanceTimersByTimeAsync(2_000); await work;
             } else {
-                await vi.advanceTimersByTimeAsync(129_000);
+                // Past the 150 s this budget once was: a hosted copy catching up
+                // after a large write burst grants minutes late (connect#1993).
+                await vi.advanceTimersByTimeAsync(KEY_GRANT_WAIT_MS - 21_000);
                 expect(outcome).toBe("opening");
                 await vi.advanceTimersByTimeAsync(1_500); await work;
             }
