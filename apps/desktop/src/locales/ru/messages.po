@@ -684,6 +684,10 @@ msgstr "Создать папку в"
 msgid "Current time zone is {0}."
 msgstr "Текущий часовой пояс — {0}."
 
+#: src/renderer/main.tsx
+msgid "Daemon version"
+msgstr "Версия демона"
+
 #: src/renderer/approval-prompt.tsx
 msgid "Decline"
 msgstr "Отклонить"
@@ -1714,6 +1718,11 @@ msgstr "Не удалось включить синхронизацию. Пов�
 msgid "Sync needs attention."
 msgstr "Проверьте состояние синхронизации."
 
+#. placeholder {0}: cloud.syncVersions.minimum
+#: src/renderer/main.tsx
+msgid "Sync requires version {0} or later."
+msgstr "Для синхронизации требуется версия {0} или новее."
+
 #: src/renderer/view-model.ts
 msgid "Sync setup stopped, and the collection is paused. Close this window, then choose Resume before trying again. {unchanged}"
 msgstr "Настройка синхронизации остановлена, а работа коллекции приостановлена. Закройте это окно и выберите «Возобновить», прежде чем повторить попытку. {unchanged}"
@@ -2025,6 +2034,10 @@ msgstr "Без названия"
 msgctxt "Local connection status"
 msgid "Up to date"
 msgstr "Актуально"
+
+#: src/renderer/daemon-view.mts
+msgid "Update mdbase to resume sync."
+msgstr "Обновите mdbase, чтобы возобновить синхронизацию."
 
 #: src/renderer/main.tsx
 msgctxt "Connect interface"

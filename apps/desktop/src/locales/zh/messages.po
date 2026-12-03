@@ -684,6 +684,10 @@ msgstr "在以下位置创建文件夹："
 msgid "Current time zone is {0}."
 msgstr "当前时区为 {0}。"
 
+#: src/renderer/main.tsx
+msgid "Daemon version"
+msgstr "守护进程版本"
+
 #: src/renderer/approval-prompt.tsx
 msgid "Decline"
 msgstr "拒绝"
@@ -1714,6 +1718,11 @@ msgstr "无法开启同步。请重试。{unchanged}"
 msgid "Sync needs attention."
 msgstr "请检查同步状态。"
 
+#. placeholder {0}: cloud.syncVersions.minimum
+#: src/renderer/main.tsx
+msgid "Sync requires version {0} or later."
+msgstr "同步需要 {0} 或更高版本。"
+
 #: src/renderer/view-model.ts
 msgid "Sync setup stopped, and the collection is paused. Close this window, then choose Resume before trying again. {unchanged}"
 msgstr "同步设置已停止，集合已暂停。请关闭此窗口，选择“恢复”后再重试。{unchanged}"
@@ -2025,6 +2034,10 @@ msgstr "未命名"
 msgctxt "Local connection status"
 msgid "Up to date"
 msgstr "已是最新状态"
+
+#: src/renderer/daemon-view.mts
+msgid "Update mdbase to resume sync."
+msgstr "请更新 mdbase 以恢复同步。"
 
 #: src/renderer/main.tsx
 msgctxt "Connect interface"

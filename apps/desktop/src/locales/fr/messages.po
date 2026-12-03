@@ -684,6 +684,10 @@ msgstr "Créer le dossier dans"
 msgid "Current time zone is {0}."
 msgstr "Le fuseau horaire actuel est {0}."
 
+#: src/renderer/main.tsx
+msgid "Daemon version"
+msgstr "Version du démon"
+
 #: src/renderer/approval-prompt.tsx
 msgid "Decline"
 msgstr "Refuser"
@@ -1714,6 +1718,11 @@ msgstr "La synchronisation n’a pas pu être activée. Réessayez. {unchanged}"
 msgid "Sync needs attention."
 msgstr "La synchronisation nécessite votre attention."
 
+#. placeholder {0}: cloud.syncVersions.minimum
+#: src/renderer/main.tsx
+msgid "Sync requires version {0} or later."
+msgstr "La synchronisation nécessite la version {0} ou ultérieure."
+
 #: src/renderer/view-model.ts
 msgid "Sync setup stopped, and the collection is paused. Close this window, then choose Resume before trying again. {unchanged}"
 msgstr "La configuration de la synchronisation s’est arrêtée et la collection est en pause. Fermez cette fenêtre, puis choisissez Reprendre avant de réessayer. {unchanged}"
@@ -2025,6 +2034,10 @@ msgstr "Sans nom"
 msgctxt "Local connection status"
 msgid "Up to date"
 msgstr "À jour"
+
+#: src/renderer/daemon-view.mts
+msgid "Update mdbase to resume sync."
+msgstr "Mettez à jour mdbase pour reprendre la synchronisation."
 
 #: src/renderer/main.tsx
 msgctxt "Connect interface"
