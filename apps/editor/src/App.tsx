@@ -2628,9 +2628,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     const status = noteRowStatus(session);
     if (status) noteStatuses.set(session.document.path, status);
   }
-  return <div className="editor-workspace-frame">
-    <AttachmentProgress controller={attachments} />
-    <div onKeyDownCapture={(event) => { event.currentTarget.dataset.keyboard = "true"; }}
+  const workspaceShell = <div onKeyDownCapture={(event) => { event.currentTarget.dataset.keyboard = "true"; }}
     onPointerDownCapture={(event) => { delete event.currentTarget.dataset.keyboard; }}
     className={`app-shell surface-${surface} pane-${mobilePane}${focusMode ? " focus-mode" : ""}${focusMode && preferences.typewriterScrolling ? " typewriter-mode" : ""}${inspectorVisible ? " inspector-visible" : ""}${layout.collectionCollapsed ? " collection-pane-collapsed" : ""}${hasListPane && layout.listCollapsed ? " list-pane-collapsed" : ""}${hasListPane ? "" : " no-list-pane"}${resizingPane ? " resizing-pane" : ""}`}
     style={{
@@ -2950,7 +2948,10 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     <CollectionFileUploadInput controller={attachments} folder={uploadFolder} />
     <NotePreviewCard preview={notePreviewController.preview} />
     <Toaster items={activeToasts} onDismiss={dismissToast} />
-    </div>
+  </div>;
+  return <div className="editor-workspace-frame">
+    <AttachmentProgress controller={attachments} />
+    {workspaceShell}
   </div>;
 }
 

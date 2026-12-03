@@ -1214,11 +1214,6 @@ msgstr "Запрос доступа к вложениям отменён."
 msgid "Attachment access was declined."
 msgstr "В доступе к вложениям отказано."
 
-#. placeholder {0}: upload.name
-#: src/AttachmentUpload.tsx
-msgid "Attachment progress for {0}"
-msgstr "Ход прикрепления: {0}"
-
 #: src/PropertiesPanel.tsx
 #: src/StructuredPropertiesEditor.tsx
 msgid "Automatic"
@@ -1436,7 +1431,6 @@ msgctxt "property type"
 msgid "Checkbox"
 msgstr "Флажок"
 
-#: src/AttachmentUpload.tsx
 #: src/note-mutation-presentation.ts
 #: src/WorkspaceChrome.tsx
 msgid "Checking"
@@ -4503,11 +4497,6 @@ msgctxt "settings view"
 msgid "Preferences stay in this browser."
 msgstr "Настройки сохраняются в этом браузере."
 
-#. placeholder {0}: upload.name
-#: src/AttachmentUpload.tsx
-msgid "Preparing “{0}”…"
-msgstr "Подготовка «{0}»…"
-
 #: src/DeferredCodeEditor.tsx
 #: src/MarkdownNoteEditor.tsx
 msgid "Preparing editor…"
@@ -4664,10 +4653,6 @@ msgstr "Только чтение"
 #: src/read-only-markdown.tsx
 msgid "Read-only Markdown preview"
 msgstr "Предпросмотр Markdown только для чтения"
-
-#: src/AttachmentUpload.tsx
-msgid "Reading"
-msgstr "Чтение"
 
 #: src/WorkspaceChrome.tsx
 msgid "Reading collection links…"
@@ -5895,6 +5880,7 @@ msgstr "Поток файла завершился раньше выбранно
 msgid "The file stream exceeded its selected size."
 msgstr "Поток файла превысил выбранный размер."
 
+#: src/gateway.ts
 #: src/native-gateway.ts
 msgid "The file upload outcome is unknown."
 msgstr "Результат загрузки файла неизвестен."
@@ -5978,6 +5964,7 @@ msgstr "Текст заметки будет заменён этой верси�
 msgid "The operation could not be completed."
 msgstr "Не удалось завершить операцию."
 
+#: src/AttachmentUpload.tsx
 #: src/gateway.ts
 msgid "The operation was cancelled."
 msgstr "Операция отменена."
@@ -6765,10 +6752,6 @@ msgstr "Загружено: «{0}». Файл коллекции сохранё�
 #: src/AttachmentUpload.tsx
 msgid "Uploaded {uploaded} of {total} files."
 msgstr "Загружено файлов: {uploaded} из {total}."
-
-#: src/AttachmentUpload.tsx
-msgid "Uploading"
-msgstr "Загрузка"
 
 #. placeholder {0}: job.file.name
 #: src/code-editor-file-embeds.ts

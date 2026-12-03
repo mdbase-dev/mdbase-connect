@@ -167,6 +167,7 @@ describe("App with the native Editor gateway", () => {
     vi.spyOn(session, "request").mockImplementation(async (method, params, options) => {
       if (method === "upload_chunk" && ++chunks === 2) {
         activeSignal = options?.signal;
+        activeSignal?.addEventListener("abort", release, { once: true });
         await held;
         activeSignal?.throwIfAborted();
       }
@@ -190,29 +191,43 @@ describe("App with the native Editor gateway", () => {
     }
   });
 
-  it.each(["", "first.txt"])("stops waiting for the original upload and reconciles its bytes (%j) after the next file", async contents => {
+  it.each(["commit", "receipt"] as const)("accepts a new selection while the original %s is pending and reconciles the original bytes", async stage => {
     const client = await openPlan();
     const session = client.currentSession();
     const request = session.request.bind(session);
     let release!: () => void;
     const held = new Promise<void>(resolve => { release = resolve; });
     let commits = 0;
+    const receipt = client.awaitReceipt.bind(client);
+    const waitForReceipt = vi.spyOn(client, "awaitReceipt").mockImplementationOnce(async (...args) => {
+      if (stage === "receipt") await held;
+      return receipt(...args);
+    });
     vi.spyOn(session, "request").mockImplementation(async (method, params, options) => {
-      if (method === "commit_upload" && ++commits === 1) await held;
+      if (method === "commit_upload" && ++commits === 1 && stage === "commit") await held;
       return request(method, params, options);
     });
+    const contents = stage === "commit" ? "" : "first selection";
     try {
       dropCollectionFiles(new File([contents], "first.txt"), "remaining.txt");
       await waitFor(() => expect(commits).toBe(1));
+      if (stage === "receipt") await waitFor(() => expect(waitForReceipt).toHaveBeenCalled());
       const stop = screen.getByRole("button", { name: "Stop waiting" });
       expect(screen.getByText("Waiting for confirmation of “first.txt”…")).toBeVisible();
       expect(screen.queryByText(/100%/)).toBeNull();
       await userEvent.click(stop);
       dropCollectionFiles(new File(["second selection"], "first.txt"));
-      expect(await screen.findByRole("option", { name: /^first \(2\)\.txt/ })).toBeVisible();
-      expect(screen.queryByRole("option", { name: /^first\.txt/ })).toBeNull();
+      if (stage === "commit") {
+        // The SDK serializes outstanding commit requests. The next selection
+        // already owns its progress and Stop action while it waits for that slot.
+        expect(await screen.findByRole("button", { name: "Stop upload" })).toBeVisible();
+        expect(commits).toBe(1);
+      } else {
+        expect(await screen.findByRole("option", { name: /^first \(2\)\.txt/ })).toBeVisible();
+      }
       await act(async () => { release(); });
       expect(await screen.findByRole("option", { name: /^first\.txt/ })).toBeVisible();
+      expect(await screen.findByRole("option", { name: /^first \(2\)\.txt/ })).toBeVisible();
       expect(commits).toBe(2);
       const readback = Object.fromEntries(await Promise.all((await gateway.listFiles()).map(async file =>
         [file.path, await (await gateway.readFile(file)).text()]
