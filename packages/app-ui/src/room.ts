@@ -40,6 +40,12 @@ export interface RoomBindingOptions extends RoomRange {
   /** Called with this editor's selection whenever it moves, as a plain value
    * to publish in presence, and with null when it is outside the room's text. */
   onSelection?: (selection: RoomSelection | null) => void;
+  /** Whether the editor still shows this room's text, asked before a change
+   * is carried either way. A host whose editor can be given another document
+   * while the binding is installed answers false from then on. The binding
+   * then carries nothing more in either direction and draws no cursors: the
+   * change it was asked about stays where it was made. Default: always. */
+  shows?: () => boolean;
 }
 
 /** A selection in a room's text, as a plain value. It names the characters it
@@ -106,6 +112,7 @@ class Binding {
   private returns: boolean;
   private peers: readonly RoomPeer[] = [];
   private published: string | null = null;
+  private stopped = false;
 
   constructor(
     private readonly view: EditorView,
@@ -126,9 +133,20 @@ class Binding {
     this.text.unobserve(this.changed);
   }
 
+  /** Whether to carry a change. Once the host says the editor shows
+   * something else, never again. */
+  private carries(): boolean {
+    if (!this.stopped && this.options.shows?.() === false) {
+      this.stopped = true;
+      this.text.unobserve(this.changed);
+      this.decorations = Decoration.none;
+    }
+    return !this.stopped;
+  }
+
   /** The text changed and this editor did not do it. */
   private changed = (event: Y.YTextEvent, transaction: Y.Transaction): void => {
-    if (transaction.origin === this) return;
+    if (transaction.origin === this || !this.carries()) return;
     const changes: ChangeSpec[] = [];
     let exact = !this.returns;
     let first: number | null = null;
@@ -164,8 +182,11 @@ class Binding {
   };
 
   update(update: ViewUpdate): void {
+    if (this.stopped) return;
     for (const transaction of update.transactions) {
-      if (transaction.docChanged && !transaction.annotation(fromRoom)) this.typed(transaction);
+      if (!transaction.docChanged || transaction.annotation(fromRoom)) continue;
+      if (!this.carries()) return;
+      this.typed(transaction);
     }
     let peers = false;
     for (const transaction of update.transactions) {

@@ -130,6 +130,36 @@ describe("an editor bound to a room's text", () => {
     expect(String(errors[0])).toContain("does not show the room's text");
   });
 
+  it("carries nothing either way once the host says the editor shows something else", () => {
+    const [mine, theirs] = room("one\n");
+    let shows = true;
+    const view = editor(mine, { shows: () => shows });
+    type(view, 4, "two\n");
+    expect(theirs.toString()).toBe("one\ntwo\n");
+    // The pane is given another file: its text must not reach the room.
+    shows = false;
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "another note\n" } });
+    expect(theirs.toString()).toBe("one\ntwo\n");
+    // Nor the room's text the pane, also if the host changes its answer.
+    shows = true;
+    theirs.insert(0, "zero\n");
+    expect(mine.toString()).toBe("zero\none\ntwo\n");
+    expect(shown(view)).toBe("another note\n");
+    type(view, 0, "more ");
+    expect(theirs.toString()).toBe("zero\none\ntwo\n");
+  });
+
+  it("leaves a change from the room unapplied when the host says so first", () => {
+    const [mine, theirs] = room("one\n");
+    let shows = true;
+    const view = editor(mine, { shows: () => shows });
+    shows = false;
+    theirs.insert(4, "theirs\n");
+    expect(shown(view)).toBe("one\n");
+    type(view, 0, "mine ");
+    expect(theirs.toString()).toBe("one\ntheirs\n");
+  });
+
   it("moves an editor to another text", () => {
     const [first] = room("one\n");
     const [second, peer] = room("one\ntwo\n");
