@@ -51,7 +51,7 @@
     "@mdbase-dev/connect-protocol": "file:vendor/mdbase-dev-connect-protocol-0.1.0-beta.152-9b36f55c7774.tgz",
     "@mdbase-dev/i18n": "workspace:*",
     "@mdbase-dev/panels": "0.4.0",
-    "@mdbase-dev/sdk": "file:vendor/sdk-369b1cea-production-0.7.13.tgz",
+    "@mdbase-dev/sdk": "file:vendor/sdk-82a51a46-production-0.7.14.tgz",
     "@mdbase-dev/sdk-self-hosted": "file:vendor/sdk-self-hosted-9df3f92db395da1a1c61744f74846f756b6852511619e696c7c6bb9c32a7308f.tgz",
     "@mdbase-dev/ui": "0.7.7",
     "@mdbase/connect-ui": "workspace:*",
