@@ -156,6 +156,13 @@ describe("shared attachment pipeline", () => {
     expect(setNotice).toHaveBeenLastCalledWith("Couldn’t upload a.json. Couldn’t upload b.json.");
   });
 
+  it("drops a queued insertion once an editor has inserted it", async () => {
+    const { result } = await harness();
+    await act(async () => result.current.attach([new File(["x"], "plain.txt")]));
+    act(() => result.current.insertion!.applied());
+    expect(result.current.insertion).toBeUndefined();
+  });
+
   it("ties a queued insertion to the note editor it was uploaded for", async () => {
     const { result } = await harness();
     await act(async () => result.current.attach([new File(["x"], "plain.txt")]));

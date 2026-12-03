@@ -83,7 +83,11 @@ export interface AttachmentUploadController {
 
 export type AttachmentUploadGesture = Pick<AttachmentUploadController, "requestAccess" | "uploadReference">;
 
-export interface AttachmentInsertion { id: number; editorKey: string; text: string; block: true }
+export interface AttachmentInsertion {
+  id: number; editorKey: string; text: string; block: true;
+  /** The editor that inserted the links says so: no other pane of the note inserts them again. */
+  applied(): void;
+}
 
 export function useAttachmentUpload(input: {
   gateway: CollectionGateway;
@@ -287,7 +291,11 @@ export function useAttachmentUpload(input: {
       input.setNotice(failed ? `${changed} ${failed}` : changed, failed ? "error" : "success");
       return;
     }
-    setInsertion({ id: ++sequence.current, editorKey: session.editorSessionKey, text: references.join("\n"), block: true });
+    const id = ++sequence.current;
+    setInsertion({
+      id, editorKey: session.editorSessionKey, text: references.join("\n"), block: true,
+      applied: () => setInsertion((current) => current?.id === id ? undefined : current)
+    });
     if (failed) {
       const uploaded = references.length;
       const total = files.length;
