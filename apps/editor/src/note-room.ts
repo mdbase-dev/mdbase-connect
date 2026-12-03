@@ -2,12 +2,12 @@
 import { liveRooms, roomText } from "@mdbase-dev/sdk/room";
 import type { MdbaseClient, Peer, PlainValue, RecordLease } from "@mdbase-dev/sdk";
 import { roomBinding, showRoomPeers, showRoomText, type RoomPeer, type RoomSelection } from "@mdbase-dev/ui/room";
-import { type Compartment } from "@codemirror/state";
+import { Transaction, type Compartment } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { changedSpan } from "./changed-span";
 
 export { liveRooms };
-export type EditorLease = RecordLease & { roomEditor?: NoteRoom };
+export type EditorLease = RecordLease & { roomEditor?: NoteRoom; signal?: AbortSignal };
 const colors = ["#2167a5", "#a34629", "#7451a6", "#347249", "#a03972", "#537121", "#087882", "#956015"];
 
 export function roomPeers(peers: readonly Peer[], accountName: (id: string) => string | undefined): RoomPeer[] {
@@ -20,7 +20,7 @@ export function roomPeers(peers: readonly Peer[], accountName: (id: string) => s
 
 /** One record presence membership shared by the panes showing this lease. */
 export class NoteRoom {
-  private views = new Set<EditorView>();
+  private views = new Map<EditorView, (changes: readonly Transaction[]) => boolean>();
   private peers: RoomPeer[] = [];
   private stop?: () => void;
   private owner?: EditorView;
@@ -64,6 +64,10 @@ export class NoteRoom {
     });
   }
 
+  startParagraph(view: EditorView, changes: readonly Transaction[]) {
+    return this.views.get(view)?.(changes);
+  }
+
   bind(view: EditorView, mode: Compartment, textFrom?: (text: string) => number) {
     const text = this.text!;
     const range = { textFrom };
@@ -74,25 +78,57 @@ export class NoteRoom {
       this.owner = selection ? view : undefined;
       presence.update(this.id, { selection: selection as PlainValue });
     };
-    this.views.add(view);
+    this.views.set(view, firstParagraph);
     if (supported && !this.stop) {
       void presence.join(this.id, { selection: null }).catch(() => {});
       this.stop = presence.subscribe(this.id, peers => {
         this.peers = roomPeers(peers, this.accountName);
-        for (const editor of this.views) editor.dispatch({ effects: showRoomPeers.of(this.peers) });
+        for (const editor of this.views.keys()) editor.dispatch({ effects: showRoomPeers.of(this.peers) });
       });
     }
     let current: RoomSelection | null = null;
-    const extension = [roomBinding(text, { ...range, onSelection: selection => {
-      current = selection;
-      if (view.hasFocus) publish(selection);
-    } }), EditorView.domEventHandlers({
-      focus: () => { publish(current); },
-      blur: () => { if (this.owner === view) publish(null); }
-    })];
-    const shown = showRoomText(view.state, text, range);
-    view.dispatch({ ...shown, effects: [mode.reconfigure(extension), showRoomPeers.of(this.peers)],
-      selection: view.state.selection.map(view.state.changes(shown.changes)) });
+    function firstParagraph(changes: readonly Transaction[]): boolean {
+      if (!textFrom || view.state.doc.length || !changes.some(tr => tr.docChanged)) return false;
+      const last = changes[changes.length - 1];
+      if (!last.newDoc.length) return false;
+      const content = text.toString();
+      const from = textFrom(content);
+      if (changes.some(tr => tr.annotation(Transaction.remote))) {
+        // A peer inserted the separator at the old range boundary. Once it
+        // exists, hide it in this pane just as a newly opened pane would.
+        if (last.newDoc.toString() === content.slice(from).replace(/\r\n?/g, "\n")) return false;
+        view.update(changes);
+        install();
+        return true;
+      }
+      const eol = content.endsWith("\r\n") ? "\r\n" : "\n";
+      if (!from || from !== content.length || content.endsWith(eol + eol)) return false;
+      const ending = content.endsWith(eol) ? eol.length : 0;
+      const at = from - ending;
+      // The edit creates a Markdown paragraph outside the old body range.
+      // Keep the original CM history and selection, and put the delimiter
+      // and the typing in one Y.Text run so concurrent insertions stay whole.
+      view.update([...changes, last.state.update({ effects: mode.reconfigure([]) })]);
+      text.doc!.transact(() => {
+        if (ending) text.delete(at, ending);
+        text.insert(at, eol + eol + last.newDoc.sliceString(0, last.newDoc.length, eol));
+      });
+      install();
+      return true;
+    }
+    const install = () => {
+      const extension = [roomBinding(text, { ...range, onSelection: selection => {
+        current = selection;
+        if (view.hasFocus) publish(selection);
+      } }), EditorView.domEventHandlers({
+        focus: () => { publish(current); },
+        blur: () => { if (this.owner === view) publish(null); }
+      })];
+      const shown = showRoomText(view.state, text, range);
+      view.dispatch({ ...shown, effects: [mode.reconfigure(extension), showRoomPeers.of(this.peers)],
+        selection: view.state.selection.map(view.state.changes(shown.changes)) });
+    };
+    install();
     return () => {
       if (this.owner === view) publish(null);
       this.views.delete(view);

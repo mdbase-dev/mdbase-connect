@@ -157,6 +157,7 @@ export function useAttachmentUpload(input: {
       return;
     }
     const session = mode === "note" ? input.activeSession() : undefined;
+    if (mode === "note" && !session) return;
     if (!await requestAccess() || (mode === "note" && session !== input.activeSession())) return;
     // Connect can consume the click that opened its window. A picker needs a
     // fresh user activation once the person returns from approval.

@@ -27,6 +27,8 @@ export function displayedRecord(snapshot: RecordSessionSnapshot) {
  * its Markdown into the editor's title/body draft and back.
  */
 export class NoteSession {
+  private readonly released = new AbortController();
+  private readonly lifetime: AbortSignal;
   readonly propertyEdits = new PropertyEdits();
   readonly editorSessionKey: string;
   draft: Draft;
@@ -46,6 +48,7 @@ export class NoteSession {
     private readonly lease: EditorLease,
     private readonly types: () => CollectionTypeDescriptor[]
   ) {
+    this.lifetime = lease.signal ? AbortSignal.any([this.released.signal, lease.signal]) : this.released.signal;
     this.editorSessionKey = newNoteEditorKey(this.snapshot.record);
     this.draft = this.project();
   }
@@ -85,16 +88,31 @@ export class NoteSession {
       if (text !== next) { text?.unobserve(listener); text = next; text?.observe(listener); }
       listener();
     });
-    return () => { stop(); text?.unobserve(listener); };
+    const unsubscribe = () => {
+      this.lifetime.removeEventListener("abort", unsubscribe);
+      stop();
+      text?.unobserve(listener);
+      text = undefined;
+    };
+    this.lifetime.addEventListener("abort", unsubscribe, { once: true });
+    return unsubscribe;
   }
   /** A newly created note keeps accepting text in its creation buffer until
    * the session can take it, including while the first room join is pending. */
   async waitForRoom() {
+    const signal = this.lifetime;
+    if (signal.aborted) return false;
     const waiting = () => this.snapshot.room && this.snapshot.room.status !== "live";
-    if (waiting()) await new Promise<void>(resolve => {
-      const stop = this.lease.session.subscribe(() => {
-        if (!waiting()) { stop(); resolve(); }
-      });
+    if (!waiting()) return true;
+    return new Promise<boolean>(resolve => {
+      const finish = () => {
+        if (!signal.aborted && waiting()) return;
+        signal.removeEventListener("abort", finish);
+        stop();
+        resolve(!signal.aborted);
+      };
+      const stop = this.lease.session.subscribe(finish);
+      signal.addEventListener("abort", finish, { once: true });
     });
   }
 
@@ -113,7 +131,7 @@ export class NoteSession {
   }
   resolve(keep: "mine" | "theirs") { this.lease.session.resolve({ keep }); }
   reviewDraft(keep: "mine" | "theirs") { return this.lease.session.reviewDraft(keep); }
-  release() { this.lease.release(); }
+  release() { this.released.abort(); this.lease.release(); }
   async save() {
     return this.lease.session.flush();
   }
@@ -140,6 +158,15 @@ export class NoteSession {
     if (!due()) {
       if (this.snapshot.state === "saved_on_device") throw new Error(t`Check whether this change went through before trying again.`);
       return shown;
+    }
+    if (this.snapshot.room) {
+      const result = await this.sync();
+      if (result.saved || this.awaitingChoice || this.dirty || this.snapshot.recovery)
+        throw new Error(t`Check whether this change went through before trying again.`);
+      if (result.record.id !== shown.id || result.record.path !== shown.path)
+        throw new Error(t`This item changed elsewhere. Review the latest version before trying again.`);
+      this.assertShown(result.record);
+      return noteDocument(result.record);
     }
     let submitted = this.snapshot.recovery;
     const stop = this.subscribe(() => { submitted = this.snapshot.recovery ?? submitted; });
@@ -226,6 +253,8 @@ export async function recoveredNote(gateway: Pick<CollectionGateway, "recoverNot
 
 /** Owns note-session identity and path changes independently of React renders. */
 export class NoteSessionStore {
+  constructor(private readonly creating: (id: string) => boolean = () => false) {}
+
   private readonly sessions = new Map<string, NoteSession>();
   active?: NoteSession;
 
@@ -269,7 +298,7 @@ export class NoteSessionStore {
   }
 
   releaseIfUnused(session: NoteSession, shown: readonly string[]) {
-    if (shown.includes(session.path) || session.awaitingChoice || session.windowWriting || session.activity || session.deleted ||
+    if (this.creating(session.snapshot.record.id) || shown.includes(session.path) || session.awaitingChoice || session.windowWriting || session.activity || session.deleted ||
         session.mutationController || session.saveDue) return false;
     this.delete(session);
     return true;

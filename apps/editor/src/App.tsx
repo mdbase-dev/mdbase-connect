@@ -362,7 +362,10 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   const mutationScope = useRef(new CollectionMutationScope());
   const typeDescriptorsRef = useRef<CollectionTypeDescriptor[]>(emptyTypeDescriptors);
   const workspaceCollectionId = useRef<string | undefined>(undefined);
-  const noteSessions = useRef(new NoteSessionStore());
+  const noteSessions = useRef(new NoteSessionStore(id => {
+    const write = newNoteWrites.current.get(id);
+    return !!write && write.status !== "failed";
+  }));
   function savedNoteReadOnly(session?: NoteSession) {
     return mutationScope.current.isFrozen || !canEditNotes ||
       !!(session?.snapshot.room && session.snapshot.room.status !== "live") ||
@@ -439,7 +442,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   /** Why a pane without the focus could not read its note, by path. */
   const [backgroundFailures, setBackgroundFailures] = useState<Readonly<Record<string, string>>>({});
   const attachments = useAttachmentUpload({ gateway, inventory: fileController, scope: mutationScope.current,
-    activeSession: () => noteReadOnly ? undefined : noteSessions.current.active, setNotice });
+    activeSession: () => savedNoteReadOnly(noteSessions.current.active) ? undefined : noteSessions.current.active, setNotice });
   useEffect(() => { savePreferences(preferences); }, [preferences]);
   useEffect(() => { saveLayoutPreferences(layout); }, [layout]);
   useEffect(() => { if (description) setNoteSortPreference(loadNoteSort(description.collectionId)); }, [description?.collectionId]);
@@ -1624,13 +1627,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
       let { landed: created, sent: submitted, input: original } = write;
       indexController.create(summaryFromDocument(created));
       setArrivingNotePath(created.path);
-      while (newNoteState.current.open !== id) {
-        const latest = find();
-        if (!latest || latest === submitted) {
-          const state = newNoteState.current;
-          publishNewNotes({ ...state, notes: state.notes.filter(note => note.id !== id) });
-          return;
-        }
+      const persistBuffered = async (latest: NewNote) => {
         const next = newNoteInput(latest, form, occupied);
         const patch = frontmatterPatch(original.properties, next.properties);
         created = await gateway.update(created, { body: createdBody(next), patch });
@@ -1640,6 +1637,16 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
         write.landed = created;
         write.sent = submitted;
         write.input = original;
+      };
+      while (newNoteState.current.open !== id) {
+        const latest = find();
+        if (!latest || latest === submitted) {
+          const state = newNoteState.current;
+          publishNewNotes({ ...state, notes: state.notes.filter(note => note.id !== id) });
+          return;
+        }
+        await persistBuffered(latest);
+        if (!mutationScope.current.owns(token)) return;
       }
       const openCreated = async (draft?: ImportedNoteDraft) => {
         try { return await createSession(created.path, id, draft); }
@@ -1648,7 +1655,14 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
         }
       };
       let session = await openCreated();
-      await session.waitForRoom();
+      while (!await session.waitForRoom()) {
+        if (!mutationScope.current.owns(token)) return;
+        const buffered = find();
+        if (buffered && buffered !== submitted) await persistBuffered(buffered);
+        if (!mutationScope.current.owns(token)) return;
+        if (noteSessions.current.byId(id) === session) noteSessions.current.delete(session);
+        session = await openCreated();
+      }
       if (!mutationScope.current.owns(token)) return;
       const latest = find();
       if (latest && latest !== submitted) {
@@ -2365,7 +2379,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   ];
   const willAskForAdd = !canAttachFiles && canCreateNotes && Boolean(gateway.requestAttachmentAccess) && Boolean(connectionSummary?.fileActions?.includes("list"));
   const canStartUpload = canAttachFiles || willAskForAdd;
-  const attachFileAction = attachmentMenuItem(attachments, canAttachFiles, canStartUpload);
+  const attachFileAction = attachmentMenuItem(attachments, canAttachFiles, canStartUpload && !noteReadOnly);
   const uploadLabel = willAskForAdd ? t`Upload files (asks for access)…` : undefined;
   const uploadFolder = noteFilter?.kind === "folder" ? noteFilter.value : undefined;
   const canUploadDirectFiles = canStartUpload && !mutationsFrozen && !attachments.disabled;
@@ -2667,7 +2681,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
             remoteApplyToken={session?.replaced} autoFocus={focused && editorAutoFocus}
             currentPath={shown.path} linkTargets={around.linkTargets} recentPaths={recentPaths} getLinkSuggestions={getLinkOptions} linkTypes={linkTypeNames} onCreateLinked={linking.onCreate}
             embeddedFiles={around.embeddedFiles} embeddedNotes={around.embeddedNotes} files={fileInventory.files} notes={allNotes}
-            onUploadAttachment={focused && !isNew && canStartUpload && !attachments.disabled ? attachments : undefined}
+            onUploadAttachment={focused && !isNew && !readOnly && canStartUpload && !attachments.disabled ? attachments : undefined}
             insertion={focused && !isNew && attachments.insertion?.editorKey === shown.key ? attachments.insertion : undefined} onTitleVisibilityChange={focused ? setNoteTitleVisible : noop}
             onTitleChange={(title) => editPane({ title })} onBodyChange={(body) => {
               if (isNew || !session || body.length < LARGE_NOTE_LENGTH) return editPane({ body });

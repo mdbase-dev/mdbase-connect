@@ -716,9 +716,9 @@ it("rejects an over-budget insertion and accepts the next edit", async () => {
   await waitFor(() => expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(true));
 });
 
-async function opened(second = false) {
+async function opened(second = false, rooms = false) {
   await noteWriter.preload();
-  const f = await readyFixture({}, r => {
+  const f = await readyFixture({ rooms }, r => {
     r.seed({ path: "one.md", body: "Original", frontmatter: { topic: "Old" } });
     if (second) r.seed({ path: "two.md", body: "Other" });
   });
@@ -982,11 +982,10 @@ it("retains Source typing when switching notes before its first write finishes",
   await waitFor(() => expect(screen.getByRole("textbox", { name: "Note body" })).toHaveValue("Original first later"), { timeout: 1800 });
 });
 
-it.each(["Use latest", "Keep my edits"])("preserves a concurrent edit to the same property until I choose %s", async choice => {
-  const { replica, id } = await opened();
-  fireEvent.click(screen.getByRole("button", { name: "Note properties" }));
-  fireEvent.click(await screen.findByRole("tab", { name: "Advanced" }));
-  const raw = await screen.findByRole("textbox", { name: "Raw frontmatter JSON" });
+it.each([false, true].flatMap(rooms => ["Use latest", "Keep my edits"].map(choice => ({ rooms, choice }))))("preserves a concurrent edit to the same property until I choose $choice (rooms: $rooms)", async ({ rooms, choice }) => {
+  const { replica, id, session } = await opened(false, rooms);
+  if (rooms) await waitFor(() => expect(session.getSnapshot().room?.status).toBe("live"));
+  const raw = await advanced();
   fireEvent.change(raw, { target: { value: '{"topic":"Mine"}' } });
   act(() => replica.editElsewhere(id, { frontmatter: { topic: "Peer" } }));
   const resolve = await screen.findByRole("button", { name: choice });
@@ -1220,8 +1219,9 @@ it("offers a held field and its peer value before writing the chosen value exact
   expect(screen.queryByRole("status", { name: "Unsaved draft found" })).toBeNull();
 });
 
-it.each(["Keep my edits", "Use latest"])("asks once about overlapping Advanced input, then writes the %s choice", async choice => {
-  const { replica, id, session, client } = await opened();
+it.each([false, true].flatMap(rooms => ["Keep my edits", "Use latest"].map(choice => ({ rooms, choice }))))("asks once about overlapping Advanced input, then writes $choice (rooms: $rooms)", async ({ rooms, choice }) => {
+  const { replica, id, session, client } = await opened(false, rooms);
+  if (rooms) await waitFor(() => expect(session.getSnapshot().room?.status).toBe("live"));
   const raw = await advanced();
   const submit = vi.spyOn(client, "submit");
   change(raw, '{"topic":"Mine", "author":"Local"');
@@ -1823,8 +1823,9 @@ it("reports the discarded invalid form after peer deletion made it read-only", a
   expect(screen.getByText("Invalid property edits were discarded.")).toBeVisible();
 });
 
-it.each(["Keep my edits", "Use latest"])("%s asks again when the peer changes the field after the first question was shown", async answer => {
-  const f = await opened();
+it.each([false, true].flatMap(rooms => ["Keep my edits", "Use latest"].map(answer => ({ rooms, answer }))))("$answer asks again when the peer changes the field after the first question was shown (rooms: $rooms)", async ({ rooms, answer }) => {
+  const f = await opened(false, rooms);
+  if (rooms) await waitFor(() => expect(f.session.getSnapshot().room?.status).toBe("live"));
   const raw = await advanced();
   change(raw, '{"topic":"Mine"');
   act(() => f.replica.editElsewhere(f.id, { frontmatter: { topic: "Peer one" } }));

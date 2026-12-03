@@ -407,6 +407,7 @@ export function CodeEditor({
     const view = new EditorView({ parent: parentRef.current, state,
       dispatchTransactions(transactions, editor) {
         if (bound.current && editor.state.readOnly && transactions.some(tr => tr.docChanged && !tr.annotation(Transaction.remote))) return;
+        if (bound.current?.text && !editor.state.doc.length && bound.current.startParagraph(editor, transactions)) return;
         if (!bound.current?.text && !syncing.current && transactions.some(transaction => transaction.docChanged)) {
           const doc = transactions[transactions.length - 1].newDoc;
           const next = doc.sliceString(0, doc.length, lineSeparator);

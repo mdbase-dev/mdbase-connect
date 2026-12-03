@@ -332,8 +332,10 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
     session.mutationCancellable = false;
     touchSession(session);
     try {
-      const renamed = await runNoteOperation(session, updateRefs ? "renaming" : "moving", token => {
+      const renamed = await runNoteOperation(session, updateRefs ? "renaming" : "moving", async token => {
         if (requestId) return recoveredNote(gateway, requestId);
+        if (session.snapshot.room && session.dirty) await session.flush();
+        if (!mutationScope.current.isCurrent(token)) throw new StaleCollectionOperationError();
         const shown = { id: session.snapshot.record.id, path: from };
         return gateway.rename(shown, to, updateRefs, {
           signal: controller.signal,

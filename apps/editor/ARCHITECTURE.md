@@ -138,6 +138,9 @@ confirmed text can lose that change if the page closes before the earlier room
 save settles (#2493). Other offline typing becomes an ordinary recoverable
 draft after the timed flush.
 
+In a room, two people changing the same field at the same moment get the later
+write, shown to both (#2497).
+
 `runNoteOperation` queues explicit commands for each open session. Commands
 that replace text use the revision shown. Moving a note uses its ID and source
 path. Leaving a note lets its scheduled save finish. A collection switch drains
