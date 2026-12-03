@@ -73,6 +73,22 @@ function matches(record: RecordView, key: string | null, value: CborValue | unde
     return equal(toValue(actual), toValue(toPlain(value)));
 }
 
+/** A status-only lookup may follow a submit, push or earlier lookup that named
+ * the revision. Write can carry an optimistic view into its final receipt:
+ * only an applied update can use that view, never a merge. */
+function earlierWitness(recovery: RecordRecovery, confirmation: Receipt) {
+    let applied: { receipt: Receipt; revision: string } | undefined;
+    for (const receipt of [recovery.receipt, recovery.write?.receipt]) {
+        if (receipt?.mutation !== confirmation.mutation) continue;
+        const view = receipt.records?.find(record => record.id === recovery.recordId);
+        if (!view) continue;
+        const witness = { receipt, revision: view.revision };
+        if (receipt.state === "confirmed" && confirmed(view)) return witness;
+        if ((confirmation.status ?? receipt.status) === "applied") applied ??= witness;
+    }
+    return applied;
+}
+
 export class RecordSessionImpl {
     private base: RecordView;
     private body: string;
@@ -1222,7 +1238,8 @@ export class RecordSessionImpl {
         }
         if (linked) captured.bound = true;
         this.lastReceipt = copy(receipt);
-        captured.recovery = { ...captured.recovery, receipt: this.lastReceipt };
+        const prior = !linked && receipt.state === "confirmed" ? earlierWitness(captured.recovery, receipt) : undefined;
+        captured.recovery = { ...captured.recovery, receipt: prior?.receipt.state === "confirmed" ? prior.receipt : this.lastReceipt };
         this.publish();
         if (receipt.state === "unknown")
             throw refusal(
@@ -1309,10 +1326,13 @@ export class RecordSessionImpl {
             this.publish();
             return current;
         }
+        // Only ordinary record edits were typed against the submitted source.
+        const revision = linkedRecord?.revision ?? (!this.room && !this.handed && !captured.merged
+            ? prior?.revision : undefined);
         // Native receipt lookups can omit inline records. A live, bound write can
         // finish if readback has its body and every field still in the submitted patch.
         const fieldsNeedReview = (): boolean => this.patch.size > 0 && (
-            linkedRecord?.revision !== undefined || current.body !== captured.body ||
+            revision !== undefined || current.body !== captured.body ||
             this.patch.size !== captured.patch.size ||
             [...this.patch].some(([key, value]) => !sent(key) || !matches(current, key, value))
         );
@@ -1322,7 +1342,7 @@ export class RecordSessionImpl {
         // its mutation names no revision, and a field may have changed since.
         const typedNeedsReview = (): boolean => this.body !== captured.body &&
             (!!this.room || !!this.handed || captured.merged || current.body !== captured.body);
-        if (this.checkpoint && whole && current.revision !== linkedRecord?.revision &&
+        if (this.checkpoint && whole && current.revision !== revision &&
             (typedNeedsReview() || fieldsNeedReview())) {
             this.needsReview = true;
             // As for a draft read back from the device: the acknowledged save
@@ -1340,9 +1360,7 @@ export class RecordSessionImpl {
         // after confirmation, the next save needs an explicit choice of body.
         // If current is the exact revision our own receipt confirmed, a
         // normalized body (such as a trailing newline) is our own write.
-        const acknowledgedOwnRevision =
-            linkedRecord?.revision !== undefined &&
-            current.revision === linkedRecord.revision;
+        const acknowledgedOwnRevision = current.revision === revision;
         // Whatever the write carried: typing since it was captured was typed
         // over the body the record had then.
         const bodyChanged =
