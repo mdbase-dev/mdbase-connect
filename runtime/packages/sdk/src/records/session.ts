@@ -1,7 +1,7 @@
 import { decode, encode, type CborValue } from "../cbor.js";
 import type { MdbaseClient, UpdateInput, Write } from "../client.js";
 import { isMdbaseError, MdbaseError, mdbaseError } from "../errors.js";
-import { WriteRefusal } from "../session.js";
+import { isReplicaResponseProblem, WriteRefusal } from "../session.js";
 import { revisionOf, toPlain, toValue, uuidv7, type PlainValue } from "../values.js";
 import { fieldOf, type JsonValue, type Receipt, type RecordView } from "../plain.js";
 import type { Problem } from "../wire.js";
@@ -40,6 +40,8 @@ type Captured = {
     recovery: RecordRecovery;
     body: string;
     patch: Map<string, CborValue | undefined>;
+    /** Only the session that dispatched the update holds its exact inputs. */
+    operation?: { target: RecordView; changes: UpdateInput };
     /** The body went as a merge against `handed.base`, not against the record. */
     merged?: boolean;
     /** The write named no revision of the whole record: it was made in a
@@ -178,11 +180,13 @@ export class RecordSessionImpl {
             capture: capture && ref ? { ref: { mutationId: ref.mutationId, recordId: ref.recordId, baseRevision: ref.baseRevision },
                 body: capture.body, patch: packPatch(capture.patch), ...(capture.loose ? { loose: true as const } : {}) } : null };
     }
-    keepDraft = async (): Promise<void> => {
+    keepDraft = (): Promise<void> => this.writeDraft();
+    private async writeDraft(resend?: "resend"): Promise<void> {
         if (this.choosing || !this.checkpoint) return;
         try {
-            await this.checkpoint.write(this.storedDraft());
+            await this.checkpoint.write(this.storedDraft(), resend);
         } catch (error) {
+            if (resend && this.checkpoint.displaced) this.captured = null;
             if (!this.needsReview && this.checkpoint.displaced) {
                 this.needsReview = true;
                 this.leaveRoom();
@@ -195,7 +199,7 @@ export class RecordSessionImpl {
             }
             throw error;
         }
-    };
+    }
     private reviewRequired() {
         return refusal("conflict", "Choose which draft to keep before editing.", "record_draft_review");
     }
@@ -638,7 +642,7 @@ export class RecordSessionImpl {
         const capture = this.captured;
         const recovery = capture?.recovery;
         const inputs = [base, remote, body, patch, draftBase, handed?.base, handed?.flight?.body,
-            capture?.body, capture?.patch, recovery?.mutationId, recovery?.baseRevision, this.pendingEdits, this.lastReceipt];
+            capture?.body, capture?.patch, capture?.operation, recovery?.mutationId, recovery?.baseRevision, this.pendingEdits, this.lastReceipt];
         let measured = this.measurement;
         if (!measured || !inputs.every((v, i) => v === measured!.inputs[i])) {
             const retained = new RetainedBytes();
@@ -652,6 +656,7 @@ export class RecordSessionImpl {
             if (handed) bytes += retained.text(handed.base) + retained.text(handed.flight?.body ?? "");
             if (capture) bytes += retained.text(capture.body) + retained.data(capture.patch)
                 + retained.text(capture.recovery.mutationId) + retained.text(capture.recovery.baseRevision ?? "");
+            if (capture?.operation) bytes += retained.record(capture.operation.target) + retained.data(capture.operation.changes);
             measured = {inputs, retained, bytes};
             // Only keep measurements of state the session actually owns.
             if (arguments.length === 0) this.measurement = measured;
@@ -981,7 +986,7 @@ export class RecordSessionImpl {
                 signal.throwIfAborted();
                 if (this.captured) {
                     const pending = await this.settle(signal, budget);
-                    named = null; // The write was taken: nothing is made again.
+                    named = null; // This drive no longer owns an unanswered revision check.
                     if (this.checkpoint) await this.keepDraft();
                     if (pending) return { ok: true, record: pending, saved: "on_device" };
                     continue;
@@ -1103,7 +1108,6 @@ export class RecordSessionImpl {
                 }
                 if (sets.size) changes.patch = sets;
                 if (unset.length) changes.unset = unset;
-                let write: Write;
                 named = captured.loose || handed ? null : this.base.revision;
                 // Made again after a refusal, and undone while the capture was
                 // stored: nothing is sent, and the refusal stands.
@@ -1112,32 +1116,13 @@ export class RecordSessionImpl {
                     throw refused;
                 }
                 refused = null; // The draft is written again: this write answers for it.
-                try {
-                    write = await this.client.update(
-                        copy(this.base),
-                        changes,
-                        { mutationId, include, conflictMode: "reject", signal },
-                    );
-                } catch (error) {
-                    if (error instanceof WriteRefusal) this.captured = null;
-                    throw error;
-                }
-                signal.throwIfAborted();
-                if (write.mutationId !== mutationId)
-                    throw refusal(
-                        "outcome_unknown",
-                        "native write changed its original mutation identity",
-                        "mutation_identity_mismatch",
-                    );
-                this.captured.recovery = { ...this.captured.recovery, write, receipt: write.receipt };
-                this.publish();
+                captured.operation = { target: copy(this.base), changes };
+                await this.sendCaptured(captured, signal);
             }
         } catch (error) {
             // An edit made while this waits clears `this.why`: the problem of
             // this drive is its own until it is published.
             let why = problem(error);
-            if (this.checkpoint && this.captured && why.code === "not_found")
-                why = refusal("outcome_unknown", "The runtime has no receipt for the original mutation.", "record_receipt_pending").toProblem();
             this.why = why;
             if (this.checkpoint && !this.checkpoint?.problem) await this.keepDraft().catch(() => {});
             if (!this.captured && !this.remote && (this.needsReview || why.code === "conflict")) {
@@ -1168,16 +1153,52 @@ export class RecordSessionImpl {
             return { ok: false, problem: why };
         }
     }
+    private async sendCaptured(capture: Captured, signal: AbortSignal): Promise<Receipt> {
+        const { target, changes } = capture.operation!;
+        const { mutationId } = capture.recovery;
+        let write: Write;
+        try {
+            write = await this.client.update(target, changes, { mutationId, include, conflictMode: "reject", signal });
+        } catch (error) {
+            if (error instanceof WriteRefusal) this.captured = null;
+            throw error;
+        }
+        signal.throwIfAborted();
+        if (write.mutationId !== mutationId)
+            throw refusal("outcome_unknown", "native write changed its original mutation identity", "mutation_identity_mismatch");
+        capture.recovery = { ...capture.recovery, write, receipt: write.receipt };
+        this.publish();
+        return write.receipt;
+    }
     private async settle(signal: AbortSignal, budget: Budget): Promise<RecordView | void> {
         const captured = this.captured!,
             original = captured.recovery;
-        const receipt = await this.client.awaitReceipt(original.mutationId, {
-            timeoutMs: Math.max(
-                1,
-                budget.until - Date.now() - budget.margin,
-            ),
-            signal,
+        const lookup = () => this.client.awaitReceipt(original.mutationId, {
+            timeoutMs: Math.max(1, budget.until - Date.now() - budget.margin), signal,
         });
+        let receipt: Receipt;
+        try {
+            receipt = await lookup();
+        } catch (error) {
+            signal.throwIfAborted();
+            if (!captured.bound || !isMdbaseError(error, "not_found") || !isReplicaResponseProblem(error.cause)) throw error;
+            if (captured.operation) {
+                if (this.checkpoint) await this.writeDraft("resend");
+                signal.throwIfAborted();
+                receipt = await this.sendCaptured(captured, signal);
+                if (receipt.state === "pending") receipt = await lookup();
+            } else {
+                if (!this.needsReview || !this.checkpoint) throw error;
+                // The checkpoint holds the edits, but only the dispatching session holds the operation.
+                this.captured = null;
+                await this.checkpoint.write(this.storedDraft(), "review", signal);
+                this.remote = await this.read(signal);
+                this.state = "conflict";
+                this.why = null;
+                this.publish();
+                return;
+            }
+        }
         signal.throwIfAborted();
         if (receipt.mutation !== original.mutationId)
             throw refusal(
@@ -1201,7 +1222,7 @@ export class RecordSessionImpl {
         }
         if (linked) captured.bound = true;
         this.lastReceipt = copy(receipt);
-        captured.recovery = { ...original, receipt: this.lastReceipt };
+        captured.recovery = { ...captured.recovery, receipt: this.lastReceipt };
         this.publish();
         if (receipt.state === "unknown")
             throw refusal(

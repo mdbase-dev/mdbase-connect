@@ -218,7 +218,7 @@ export class DraftCheckpoint {
             if (version !== this.version) this.flushBackground();
         });
     };
-    async write(draft: StoredDraft | null, choice?: "mine" | "theirs", signal?: AbortSignal): Promise<void> {
+    async write(draft: StoredDraft | null, action?: "mine" | "theirs" | "resend" | "review", signal?: AbortSignal): Promise<void> {
         clearTimeout(this.timer);
         this.timer = undefined;
         const version = this.version;
@@ -227,13 +227,16 @@ export class DraftCheckpoint {
             signal?.throwIfAborted();
             // A draft the other editor stored was never shown here. A choice made
             // before this write learnt of it is not a choice to replace it.
-            if (this.displaced && (!choice || (choice === "mine" && this.revision !== null))) throw stale();
+            if (this.displaced && (action !== "theirs" && (action !== "mine" || this.revision !== null))) throw stale();
             const hash = payload === null ? null : revisionOf(payload);
-            if (this.displaced && choice === "theirs") {
+            if (action === "review") {
+                // Display the stored edits without claiming their generation. The choice claims it.
+                this.contentHash = hash;
+            } else if (this.displaced && action === "theirs") {
                 // Discard this window's draft. The other window still owns its copy.
                 this.revision = null;
                 this.contentHash = null;
-            } else if (choice || hash !== this.contentHash) {
+            } else if (action || hash !== this.contentHash) {
                 const next = payload === null ? null : { revision: crypto.randomUUID(), value: payload };
                 try {
                     await this.store.replace(this.key, this.revision, next);

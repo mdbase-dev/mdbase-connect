@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { connect } from "../src/thin-client.js";
 import { mdbaseError } from "../src/errors.js";
 import { MemoryReplica } from "../src/testing/index.js";
+import { RecordSessionImpl } from "../src/records/session.js";
+import { include } from "../src/records/witness.js";
 import { browserDraftStore } from "../src/records/checkpoint.js";
 import { clientFrame } from "../src/wire.js";
 import type { Connector } from "../src/transport/port.js";
@@ -276,7 +278,7 @@ describe("device-local record draft", () => {
         expect(await browserDraftStore.read(key)).toEqual(first);
     });
 
-    it("retains the original identity and text if the runtime Worker dies before it captures submit", async () => {
+    it.each(["mine", "theirs"] as const)("reviews the stored edit when the Worker died before capturing submit (%s)", async choice => {
         const f = fixture();
         const inner = f.replica.connector();
         let submits = 0;
@@ -310,11 +312,168 @@ describe("device-local record draft", () => {
         const b = await second.records.open(f.record.id, { checkpoint: f.checkpoint });
         expect(b.session.getSnapshot()).toMatchObject({ body: "Never captured", recovery: { mutationId: mutation },
             checkpoint: { needsReview: true, baseBody: "Original" } });
-        expect(await b.session.flush({ timeoutMs: 200 })).toMatchObject({ ok: false, problem: { code: "outcome_unknown" } });
-        expect(b.session.getSnapshot().recovery?.mutationId).toBe(mutation);
+        await vi.waitFor(() => expect(b.session.getSnapshot()).toMatchObject({
+            state: "conflict", recovery: null, remote: { body: "Original" }, checkpoint: { needsReview: true },
+        }));
         expect(await second.pendingWrites()).toHaveLength(0);
         expect((await second.get(f.record.id, { include: { body: true } })).body).toBe("Original");
         expect(update).not.toHaveBeenCalled();
+        await b.session.reviewDraft(choice);
+        expect(await b.session.flush()).toMatchObject({ ok: true });
+        const restored = choice === "mine";
+        expect(update).toHaveBeenCalledTimes(restored ? 1 : 0);
+        if (restored) {
+            const next = update.mock.calls[0]![2]!.mutationId;
+            expect(next).not.toBe(mutation);
+            expect(await second.receipt(next!)).toMatchObject({ mutation: next, state: "confirmed" });
+        }
+        expect((await second.get(f.record.id, { include: { body: true } })).body).toBe(restored ? "Never captured" : "Original");
+        expect(b.session.getSnapshot()).toMatchObject({ state: "saved", checkpoint: { needsReview: false, stored: false } });
+        const fresh = await (await f.open()).records.open(f.record.id, { checkpoint: f.checkpoint });
+        expect(fresh.session.getSnapshot().checkpoint?.needsReview).toBe(false);
+    });
+
+    it.each(["mine", "theirs"] as const)("reviews an imported capture with no receipt (%s)", async choice => {
+        const f = fixture(), client = await f.open();
+        const record = await client.get(f.record.id);
+        const recovery = { recordId: record.id, baseRevision: record.revision, mutationId: crypto.randomUUID() };
+        const update = vi.spyOn(client, "update");
+        const { session } = await client.records.open(record.id, { checkpoint: { ...f.checkpoint,
+            importDraft: { baseBody: "Original", baseRevision: record.revision, body: "Imported", recovery },
+        } });
+        await vi.waitFor(() => expect(session.getSnapshot()).toMatchObject({
+            state: "conflict", recovery: null, body: "Imported", remote: { body: "Original" }, checkpoint: { needsReview: true },
+        }));
+        expect(update).not.toHaveBeenCalled();
+        await session.reviewDraft(choice);
+        expect(await session.flush()).toMatchObject({ ok: true });
+        expect(update).toHaveBeenCalledTimes(choice === "mine" ? 1 : 0);
+        if (choice === "mine") expect(update.mock.calls[0]![2]!.mutationId).not.toBe(recovery.mutationId);
+        const fresh = await (await f.open()).records.open(record.id, { checkpoint: f.checkpoint });
+        expect(fresh.session.getSnapshot()).toMatchObject({ body: choice === "mine" ? "Imported" : "Original",
+            state: "saved", checkpoint: { needsReview: false, stored: false } });
+    });
+
+    it.each([false, true])("saves the living draft after a missing receipt (checkpoint: %s)", async stored => {
+        const f = fixture(), client = await f.open();
+        const { session } = await client.records.open(f.record.id, { checkpoint: stored ? f.checkpoint : undefined });
+        const update = vi.spyOn(client, "update").mockRejectedValueOnce(mdbaseError("unavailable", "dispatch lost"));
+        session.setBody("First");
+        expect(await session.flush()).toMatchObject({ ok: false });
+        const original = session.getSnapshot().recovery!.mutationId;
+        session.setBody("Later typing");
+        expect(await session.flush()).toMatchObject({ ok: true });
+        expect(update).toHaveBeenCalledTimes(3);
+        expect(update.mock.calls[1]![2]!.mutationId).toBe(original);
+        expect(update.mock.calls[1]![1].body).toBe("First");
+        expect(await client.receipt(original)).toMatchObject({ state: "confirmed" });
+        const next = update.mock.calls[2]![2]!.mutationId!;
+        expect(next).not.toBe(original);
+        expect(await client.receipt(next)).toMatchObject({ mutation: next, state: "confirmed" });
+        expect(session.getSnapshot()).toMatchObject({ state: "saved", recovery: null, body: "Later typing" });
+        expect((await client.get(f.record.id, { include: { body: true } })).body).toBe("Later typing");
+    });
+
+    it("keeps an undo typed during the lost dispatch, then clears its acknowledged draft base", async () => {
+        const f = fixture(), client = await f.open();
+        const { session } = await client.records.open(f.record.id, { checkpoint: f.checkpoint });
+        const update = vi.spyOn(client, "update").mockRejectedValueOnce(mdbaseError("unavailable", "dispatch lost"));
+        session.setBody("Unsent");
+        expect(await session.flush()).toMatchObject({ ok: false });
+        session.setBody("Original");
+        expect(await session.flush()).toMatchObject({ ok: true });
+        expect(update).toHaveBeenCalledTimes(3);
+        expect(update.mock.calls.map(([, changes]) => changes.body)).toEqual(["Unsent", "Unsent", "Original"]);
+        f.replica.editElsewhere(f.record.id, { body: "Peer" });
+        await vi.waitFor(() => expect(session.getSnapshot().body).toBe("Peer"));
+        session.setBody("Original");
+        await session.keepDraft();
+        expect(session.getSnapshot().checkpoint?.baseBody).toBe("Peer");
+        client.close();
+        const reopened = await (await f.open()).records.open(f.record.id, { checkpoint: f.checkpoint });
+        await reopened.session.reviewDraft("mine");
+        expect(await reopened.session.flush()).toMatchObject({ ok: true, record: { body: "Original" } });
+    });
+
+    it("counts the operation retained after dispatch against the record session budget", async () => {
+        const f = fixture(), client = await f.open();
+        const session = new RecordSessionImpl(client, await client.get(f.record.id, { include }), () => {});
+        session.resume({});
+        const text = "x".repeat(4096);
+        session.patchFrontmatter({ labels: [text, text, text] });
+        let beforeDispatch = 0;
+        session.subscribe(() => {
+            if (!beforeDispatch && session.getSnapshot().state === "saving") beforeDispatch = session.retainedBytes();
+        });
+        vi.spyOn(client, "update").mockRejectedValueOnce(mdbaseError("unavailable", "dispatch lost"));
+        try {
+            expect(await session.flush()).toMatchObject({ ok: false });
+            expect(beforeDispatch).toBeGreaterThan(0);
+            // Repeated entries within the separate update input count even when their text is shared.
+            expect(session.retainedBytes() - beforeDispatch).toBeGreaterThanOrEqual(2 * text.length * 2);
+        } finally { session.suspend(); }
+    });
+
+    it("can read a captured receipt on the same connection while the submit reply waits for confirmation", async () => {
+        const f = fixture(), client = await f.open();
+        f.replica.setOnline(false);
+        const mutationId = crypto.randomUUID();
+        let answered = false;
+        const saving = client.update(f.record.id, { body: "Writing" }, { mutationId, wait: "confirmed" })
+            .then(write => { answered = true; return write; });
+        await vi.waitFor(async () => expect(await client.receipt(mutationId)).toMatchObject({ state: "pending" }));
+        expect(answered).toBe(false);
+        f.replica.confirmAll();
+        expect((await saving).receipt).toMatchObject({ mutation: mutationId, state: "confirmed" });
+    });
+
+    it("keeps the capture when the replica returns an unknown receipt", async () => {
+        const f = fixture(), client = await f.open();
+        const { session } = await client.records.open(f.record.id, { checkpoint: f.checkpoint });
+        const update = vi.spyOn(client, "update").mockRejectedValueOnce(mdbaseError("unavailable", "lost reply"));
+        session.setBody("Writing");
+        expect(await session.flush()).toMatchObject({ ok: false });
+        const mutation = session.getSnapshot().recovery!.mutationId;
+        vi.spyOn(client, "awaitReceipt").mockResolvedValue({ mutation, state: "unknown" });
+        expect(await session.flush()).toMatchObject({ ok: false, problem: { reason: "record_receipt_pending" } });
+        expect(session.getSnapshot()).toMatchObject({ state: "recovery", recovery: { mutationId: mutation, receipt: { state: "unknown" } } });
+        expect(update).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps a recovery reference supplied without any captured edits", async () => {
+        const f = fixture(), client = await f.open();
+        const recovery = { recordId: f.record.id, baseRevision: null, mutationId: crypto.randomUUID() };
+        const update = vi.spyOn(client, "update");
+        const { session } = await client.records.open(f.record.id, { recovery });
+        expect(await session.flush()).toMatchObject({ ok: false, problem: { code: "not_found" } });
+        expect(session.getSnapshot()).toMatchObject({ state: "recovery", recovery });
+        expect(update).not.toHaveBeenCalled();
+    });
+
+    it("keeps a concurrent discard when the other window finishes its missing receipt lookup", async () => {
+        const f = fixture(), slow = await f.open(), other = await f.open();
+        const record = await slow.get(f.record.id);
+        const recovery = { recordId: record.id, baseRevision: record.revision, mutationId: crypto.randomUUID() };
+        let resume!: () => void;
+        const held = new Promise<void>(resolve => { resume = resolve; });
+        const lookup = slow.awaitReceipt.bind(slow);
+        const waiting = vi.spyOn(slow, "awaitReceipt").mockImplementation(async (...args) => { await held; return lookup(...args); });
+        const stale = await slow.records.open(record.id, { checkpoint: { ...f.checkpoint,
+            importDraft: { baseBody: "Original", body: "Discarded", recovery },
+        } });
+        await vi.waitFor(() => expect(waiting).toHaveBeenCalled());
+        const current = await other.records.open(record.id, { checkpoint: f.checkpoint });
+        await vi.waitFor(() => expect(current.session.getSnapshot().recovery).toBeNull());
+        await current.session.reviewDraft("theirs");
+        resume();
+        await vi.waitFor(() => expect(stale.session.getSnapshot().recovery).toBeNull());
+        await expect(stale.session.reviewDraft("mine")).rejects.toMatchObject({ code: "conflict" });
+        expect(stale.session.getSnapshot()).toMatchObject({
+            recovery: null, checkpoint: { needsReview: true, stored: false, problem: { code: "conflict" } },
+        });
+        const fresh = await (await f.open()).records.open(record.id, { checkpoint: f.checkpoint });
+        expect(fresh.session.getSnapshot()).toMatchObject({ state: "saved", body: "Original", checkpoint: { needsReview: false } });
+        await expect(other.receipt(recovery.mutationId)).rejects.toMatchObject({ code: "not_found" });
     });
 
     it.each(["unchanged", "peer body", "peer field"] as const)(
