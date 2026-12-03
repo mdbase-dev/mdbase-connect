@@ -127,3 +127,33 @@ test("retitling changes only the title characters and a formatting command chang
   await page.keyboard.press("Control+b");
   await expect.poll(async () => (await read(reader, notePath))?.body).toBe("#\t  New  \r\n\r\n**Prose**");
 });
+
+for (const posting of ["original", "reopened"]) {
+  test(`both panes place a comment on One after Enter below a title, posted by the ${posting} pane`, async ({ page, context }) => {
+    test.setTimeout(60000);
+    const reader = await openNote(page, "# Title\nOne two.");
+    await body(page).press("Control+Home");
+    await page.keyboard.press("Enter");
+    await expect.poll(async () => (await read(reader, notePath))?.body).toBe("# Title\n\nOne two.");
+    const peer = await context.newPage();
+    await openLocalCollection(peer, 2);
+    await peer.getByRole("option", { name: /heading/i }).first().click();
+    await expect(body(peer)).toHaveAttribute("contenteditable", "true");
+    await expect(body(peer).locator(".cm-line")).toHaveCount(1);
+    await expect(body(page).locator(".cm-line")).toHaveCount(2);
+    const writer = posting === "original" ? page : peer;
+    await writer.bringToFront();
+    await body(writer).press("Control+End");
+    await writer.keyboard.press("Home");
+    for (let i = 0; i < 3; i++) await writer.keyboard.press("Shift+ArrowRight");
+    expect(await writer.evaluate(() => getSelection()?.toString())).toBe("One");
+    await writer.keyboard.press("Control+Alt+m");
+    const form = writer.locator("form").filter({ has: writer.getByRole("textbox", { name: "Comment", exact: true }) });
+    await form.getByRole("textbox").fill("First word");
+    await form.getByRole("button", { name: "Comment", exact: true }).click();
+    await expect.poll(() => reader.evaluate(() => window.readPassageComments())).toMatchObject([
+      { target: { quote: { exact: "One" }, text_position: { start: 9, end: 12 } } }
+    ]);
+    for (const pane of [page, peer]) await expect(body(pane).locator(".cm-line").last().locator(".cm-comment")).toHaveText("One");
+  });
+}

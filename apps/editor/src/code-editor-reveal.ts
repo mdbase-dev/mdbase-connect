@@ -1,6 +1,8 @@
 import type { CommentAnchor } from "@mdbase-dev/ui/comment-anchors";
 import type { EditorView } from "@codemirror/view";
 
+import { headingBodyFrom } from "./note";
+
 export type NotePassage = { anchor: string } | { query: string };
 
 /**
@@ -8,12 +10,24 @@ export type NotePassage = { anchor: string } | { query: string };
  * outline) can scroll the lazily loaded CodeMirror instance without importing
  * the editor bundle.
  */
-const activeViews = new Map<string, { view: EditorView; heading: () => string }>();
+const activeViews = new Map<string, { view: EditorView; positions: () => ReturnType<typeof panePositions> }>();
 
-/** External positions count prose. A pane can also display the title above it. */
-export function paneAnchors(anchors: readonly CommentAnchor[], heading: string) {
-  if (!heading) return anchors;
-  const offset = Array.from(heading).length;
+/** Both projections end at the end of the Markdown. Their starts can differ
+ * even in a pane hiding the title, e.g. after Enter at the first body position. */
+export function panePositions(headedMarkdown: string | undefined, paneLength: number) {
+  const markdown = headedMarkdown?.replace(/\r\n?/g, "\n") ?? "";
+  const hidden = Math.max(0, markdown.length - paneLength);
+  const prose = headingBodyFrom(markdown);
+  const units = prose - hidden;
+  const between = markdown.slice(Math.min(hidden, prose), Math.max(hidden, prose));
+  const direction = Math.sign(units);
+  const firstBreak = markdown.indexOf("\n");
+  return { units, points: direction * Array.from(between).length, lines: direction * (between.split("\n").length - 1),
+    titleEnd: Math.max(0, (firstBreak < 0 ? prose : firstBreak) - hidden) };
+}
+
+export function paneAnchors(anchors: readonly CommentAnchor[], offset: number) {
+  if (!offset) return anchors;
   return anchors.map(anchor => {
     const position = anchor.target.text_position;
     return position ? { ...anchor, target: { ...anchor.target, text_position: {
@@ -22,8 +36,8 @@ export function paneAnchors(anchors: readonly CommentAnchor[], heading: string) 
   });
 }
 
-export function registerActiveEditor(documentId: string, view: EditorView, heading: () => string): void {
-  activeViews.set(documentId, { view, heading });
+export function registerActiveEditor(documentId: string, view: EditorView, positions: () => ReturnType<typeof panePositions>): void {
+  activeViews.set(documentId, { view, positions });
 }
 
 export function unregisterActiveEditor(documentId: string, view: EditorView): void {
@@ -35,7 +49,7 @@ export function revealMarkdownLine(documentId: string | undefined, line: number)
   const pane = documentId && activeViews.get(documentId);
   if (!pane) return;
   const { view } = pane;
-  const offset = pane.heading().split("\n").length - 1;
+  const offset = pane.positions().lines;
   const target = view.state.doc.line(Math.min(Math.max(1, line + offset), view.state.doc.lines));
   view.dispatch({ selection: { anchor: target.from }, scrollIntoView: true });
   view.focus();
@@ -46,6 +60,6 @@ export function activeEditorSelection(documentId: string | undefined): { from: n
   const pane = documentId && activeViews.get(documentId);
   if (!pane) return;
   const { from, to } = pane.view.state.selection.main;
-  const offset = pane.heading().length;
-  if (from >= offset) return { from: from - offset, to: to - offset };
+  const { units, titleEnd } = pane.positions();
+  if (from >= titleEnd) return { from: Math.max(0, from - units), to: Math.max(0, to - units) };
 }
