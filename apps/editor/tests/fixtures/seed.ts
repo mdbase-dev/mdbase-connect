@@ -103,3 +103,14 @@ window.headingTestRecord = async body => {
   if (body !== undefined) await (await records.create({ path, body })).confirmed;
   return (await records.get({ path }, { include: { body: true } })).body;
 };
+
+// Read or edit a property through the same independent SDK connection.
+declare global { interface Window { reviewProperty(path: string, value?: string): Promise<unknown> } }
+window.reviewProperty = async (path, value) => {
+  const phase = headingTestClient!.getSnapshot().phase;
+  if (phase.kind !== "unsynced") throw new Error(phase.kind);
+  const records = phase.connection.records;
+  const record = await records.get({ path });
+  if (value !== undefined) await (await records.update(record.id, { patch: { topic: value } })).confirmed;
+  return (await records.get({ path })).frontmatter.topic;
+};

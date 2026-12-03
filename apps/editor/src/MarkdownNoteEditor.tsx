@@ -2,7 +2,7 @@ import type { CommentAnchor, CommentAnchorCard } from "@mdbase-dev/ui/comment-an
 import { Trans } from "@lingui/react/macro";
 import { t } from "@lingui/core/macro";
 import { useLingui } from "@lingui/react";
-import { Suspense, useEffect, useLayoutEffect, useRef, type CSSProperties, type MutableRefObject, type ReactNode } from "react";
+import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, type CSSProperties, type MutableRefObject, type ReactNode } from "react";
 import type { FileAssetSnapshot } from "./file-asset-store";
 import { SkeletonLines } from "./WorkspaceChrome";
 import type { LinkTargets } from "./collection-links";
@@ -44,9 +44,9 @@ interface MarkdownNoteEditorProps {
   insertion?: { id: number; text: string; block?: boolean };
   onUploadAttachment?: AttachmentUploadGesture;
   remoteApplyToken?: number;
-  onTitleChange: (title: string, createRoomHeading?: boolean) => void;
+  onTitleChange: (title: string) => void;
   onTitleVisibilityChange: (visible: boolean) => void;
-  onBodyChange: (body: string, pathTitle?: string) => void | boolean;
+  onBodyChange: (body: string, wholeBody?: boolean) => void | boolean;
   onOpenLink: (path: string, options?: LinkOpening) => void;
   onCreateLink: (target: string, label: string | undefined, format: "wikilink" | "markdown") => void;
   onPreviewLink: (path: string, anchor: NotePreviewAnchor, source: NotePreviewSource) => void;
@@ -159,30 +159,32 @@ export function MarkdownNoteEditor({ session, editorKey, titleId = "note-title",
   // A title can autosave before blur. Only committing a net edit may name the file.
   const titleEdit = useRef<{ key: string; before: string }>(undefined);
   const room = session?.roomEditor;
-  const projection = useRef<{ session?: NoteSession; pathTitle?: string }>({});
-  if (projection.current.session !== session) projection.current = { session };
-  // The body range belongs to this pane until it leaves the note, including
-  // a room hand-back. Parsing the person's typing never moves their caret.
-  const source = session?.draft.source;
-  if (room?.text && source?.kind === "path") projection.current.pathTitle = draft.title;
-  if (source?.kind === "frontmatter") projection.current.pathTitle = undefined;
-  const pathTitle = projection.current.pathTitle;
-  const shownTitle = pathTitle ?? draft.title;
-  const currentBody = () => pathTitle !== undefined && session
-    ? room?.text?.toString() ?? session.snapshot.body : session?.draft.body;
-  const header = <NoteHeader title={shownTitle} titleId={titleId} readOnly={readOnly} provenance={provenance} titlePlaceholder={titlePlaceholder} focusTitle={focusTitle} caret={titleCaret} editorKey={editorKey}
+  const text = room?.text;
+  const range = useMemo<{ whole?: boolean }>(() => ({}), [session]);
+  if (text || range.whole !== undefined) range.whole ||= session?.draft.source.kind !== "heading";
+  // The hidden heading starts at its original '#'. Inserting before that
+  // character or deleting it makes the whole Markdown visible in this pane.
+  useLayoutEffect(() => {
+    if (!text || range.whole) return;
+    const observe: Parameters<typeof text.observe>[0] = event => {
+      if (event.delta.length && !event.delta[0].retain) range.whole = true;
+    };
+    text.observe(observe);
+    return () => text.unobserve(observe);
+  }, [range, text]);
+  const currentBody = () => range.whole ? room?.text?.toString() ?? session?.snapshot.body : session?.draft.body;
+  const header = <NoteHeader title={draft.title} titleId={titleId} readOnly={readOnly} provenance={provenance} titlePlaceholder={titlePlaceholder} focusTitle={focusTitle} caret={titleCaret} editorKey={editorKey}
     properties={titleProperties} onTitleChange={value => {
-      if (titleEdit.current?.key !== editorKey) titleEdit.current = { key: editorKey, before: shownTitle };
-      projection.current.pathTitle = undefined;
-      onTitleChange(value, pathTitle !== undefined);
+      if (titleEdit.current?.key !== editorKey) titleEdit.current = { key: editorKey, before: draft.title };
+      onTitleChange(value);
     }} onTitleCommit={() => {
       const edit = titleEdit.current;
       titleEdit.current = undefined;
-      onTitleCommit?.(edit?.key === editorKey && edit.before.trim() !== shownTitle.trim());
+      onTitleCommit?.(edit?.key === editorKey && edit.before.trim() !== draft.title.trim());
     }} onTitleVisibilityChange={onTitleVisibilityChange} />;
   return <article className="writing-surface" style={{ "--editor-font-size": `${preferences.fontSize}px` } as CSSProperties}>
     <Suspense fallback={<div className="note-loading"><div className="note-header">{header}</div><div className="body-editor code-editor-loading" role="status" aria-label={t`Loading note editor`} aria-busy="true"><span className="sr-only"><Trans>Preparing editor…</Trans></span><SkeletonLines count={5} /></div></div>}>
-      <noteWriter.Component room={room} roomTextFrom={pathTitle === undefined && source?.kind === "heading" ? headingBodyFrom : undefined} key={editorKey} value={pathTitle === undefined ? draft.body : currentBody() ?? draft.body} onChange={body => onBodyChange(body, pathTitle)} label={t`Note body`} language="markdown" readOnly={readOnly}
+      <noteWriter.Component room={room} roomTextFrom={!range.whole && session?.draft.source.kind === "heading" ? headingBodyFrom : undefined} key={editorKey} value={currentBody() ?? draft.body} onChange={body => onBodyChange(body, range.whole)} label={t`Note body`} language="markdown" readOnly={readOnly}
         variant="writer" placeholder={t`Start writing`} vimEnabled={preferences.vim} lineWrapping={preferences.lineWrapping}
         typewriter={preferences.focusMode && preferences.typewriterScrolling} quietMarkdown={preferences.quietMarkdown} autoFocus={autoFocus} className="body-editor" documentId={documentId}
         currentPath={currentPath} linkTargets={linkTargets} recentPaths={recentPaths} getLinkSuggestions={getLinkSuggestions} linkTypes={linkTypes} onCreateLinked={onCreateLinked}

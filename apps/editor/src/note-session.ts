@@ -209,17 +209,16 @@ export class NoteSession {
     return editableNote({ ...this.document, body: this.roomEditor?.text?.toString() ?? this.snapshot.body, frontmatter: this.snapshot.frontmatter }, this.types());
   }
 
-  edit(draft: Draft, createRoomHeading = false): void {
+  edit(draft: Draft): void {
     const titleChanged = draft.title !== this.draft.title;
-    const body = createRoomHeading ? persistedBody(draft.title, this.snapshot.body, { kind: "heading" })
-      : persistedBody(draft.title, draft.body, draft.source);
+    const body = persistedBody(draft.title, draft.body, draft.source);
     const previous = this.draft;
     this.draft = draft;
     try {
       const room = this.roomEditor;
-      if (room?.text && (titleChanged || createRoomHeading) && draft.source.kind !== "frontmatter") {
+      if (room?.text && titleChanged && draft.source.kind !== "frontmatter") {
         const content = room.text.toString();
-        const prefix = createRoomHeading ? "" : content.slice(0, headingBodyFrom(content));
+        const prefix = content.slice(0, headingBodyFrom(content));
         const newline = content.includes("\r\n") ? "\r\n" : "\n";
         const ending = prefix ? prefix.slice(prefix.trimEnd().length) : newline + (content ? newline : "");
         room.replace(prefix, `# ${draft.title.trim() || "Untitled"}${ending}`);

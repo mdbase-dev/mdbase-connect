@@ -4,7 +4,7 @@ import { Transaction } from "@codemirror/state";
 import { redo, undo } from "@codemirror/commands";
 import { App } from "./App";
 import { NativeEditorGateway } from "./native-gateway";
-import { noteWriter } from "./workspace-chunks";
+import { noteProperties, noteWriter } from "./workspace-chunks";
 import { closeNativeFixtures, readyFixture } from "./test/native-fixture";
 import { act, fireEvent, render, waitFor, within } from "./test/locale";
 import { NoteSession } from "./note-session";
@@ -600,7 +600,7 @@ it("preserves deliberate blank lines in a first paragraph and undoes only the lo
   await waitFor(() => expect(f.replica.allRecords[0].body).toBe("# Alpha\r\n\r\n!"));
 });
 
-it("keeps a heading typed in the body in both open panes until the title control creates its own heading", async () => {
+it("keeps a heading typed in the body in both open panes and replaces it from either title control", async () => {
   const f = await workspace("");
   const a = await f.mount(f.client);
   const peer = await f.replica.client();
@@ -628,8 +628,11 @@ it("keeps a heading typed in the body in both open panes until the title control
   expect(later.container.querySelector(".title-input")).toHaveValue("Alpha");
   expect(later.view.state.doc.toString()).toBe("Body");
   fireEvent.change(a.container.querySelector(".title-input")!, { target: { value: "Named" } });
-  await waitFor(() => expect(f.replica.allRecords[0].body).toBe("# Named\n\n" + typed));
-  expect(a.view.state.doc.toString()).toBe(typed);
+  await waitFor(() => expect(f.replica.allRecords[0].body).toBe("# Named\n\nBody"));
+  for (const pane of [a, b, later]) expect(pane.container.querySelector<HTMLTextAreaElement>(".title-input")!).toHaveValue("Named");
+  expect(a.view.state.doc.toString()).toBe("# Named\n\nBody");
+  expect(b.view.state.doc.toString()).toBe("# Named\n\nBody");
+  expect(later.view.state.doc.toString()).toBe("Body");
 });
 
 it.each(["start", "end"])("maps a local edit at the %s of a remote first paragraph in one dispatch", async edge => {
@@ -767,4 +770,89 @@ it("refuses a copy whose body matches but whose saved fields differ from the dis
     expect(f.replica.allRecords).toHaveLength(1);
   } finally { resume.resolve(); }
   await waitFor(() => expect(f.replica.allRecords[0].frontmatter.get("topic")).toBe("Not yet saved"));
+});
+
+async function checkRoomPanes(panes: RoomPane[], title: string, bodies: string[], markdown: string, client: MdbaseClient) {
+  await waitFor(async () => {
+    expect((await client.get(panes[0].session.getSnapshot().record.id, { include: { body: true } })).body === markdown).toBe(true);
+    for (const [i, pane] of panes.entries()) {
+      expect(pane.container.querySelector<HTMLTextAreaElement>(".title-input")!).toHaveValue(title);
+      expect(pane.view.state.doc.toString() === bodies[i]).toBe(true);
+    }
+  }, { timeout: 12000 });
+}
+
+it.each([false, true])("keeps the restored heading editable after Undo and Redo (hand-back %s)", async handback => {
+  const f = await workspace(handback ? "" : "Body");
+  const a = await f.mount(f.client);
+  const peer = await f.replica.client();
+  onTestFinished(() => peer.close());
+  const prose = handback ? "x".repeat(370_000) : "Body";
+  const inserted = "# Ocean\n\n" + (handback ? prose : "");
+  const markdown = "# Ocean\n\n" + prose;
+  let handed = false;
+  const stop = a.session.subscribe(() => { if (!a.session.getSnapshot().room) handed = true; });
+  onTestFinished(stop);
+  act(() => a.view.dispatch({ changes: { from: 0, insert: inserted }, userEvent: "input.type" }));
+  await act(async () => { expect((await a.session.flush()).ok).toBe(true); });
+  await waitFor(() => expect(a.session.getSnapshot().room?.status).toBe("live"));
+  expect(handed).toBe(handback);
+  const b = await f.mount(peer);
+  const panes = [a, b];
+  const original = handback ? "" : "Body";
+  act(() => { expect(undo(a.view)).toBe(true); });
+  await checkRoomPanes(panes, "one", [original, original], original, peer);
+  act(() => { expect(redo(a.view)).toBe(true); });
+  await checkRoomPanes(panes, "Ocean", [markdown, markdown], markdown, peer);
+  fireEvent.change(b.container.querySelector<HTMLTextAreaElement>(".title-input")!, { target: { value: "Estuary" } });
+  const renamed = "# Estuary\n\n" + prose;
+  await checkRoomPanes(panes, "Estuary", [renamed, renamed], renamed, peer);
+}, 40000);
+
+it("follows a peer rename and reveals a heading displaced by another heading", async () => {
+  const f = await workspace("Body");
+  const a = await f.mount(f.client);
+  const peer = await f.replica.client();
+  onTestFinished(() => peer.close());
+  const id = a.session.getSnapshot().record.id;
+  await act(async () => { await (await peer.rename(await peer.get(id), "renamed.md")).confirmed; });
+  await checkRoomPanes([a], "renamed", ["Body"], "Body", peer);
+  const title = (p: RoomPane) => p.container.querySelector<HTMLTextAreaElement>(".title-input")!;
+  fireEvent.change(title(a), { target: { value: "Ocean" } });
+  await checkRoomPanes([a], "Ocean", ["# Ocean\n\nBody"], "# Ocean\n\nBody", peer);
+  const b = await f.mount(peer);
+  fireEvent.change(title(b), { target: { value: "Estuary" } });
+  await checkRoomPanes([a, b], "Estuary", ["# Estuary\n\nBody", "Body"], "# Estuary\n\nBody", peer);
+  act(() => a.view.dispatch({ changes: { from: 0, insert: "# New\n\n" } }));
+  const body = "# New\n\n# Estuary\n\nBody";
+  await checkRoomPanes([a, b], "New", [body, body], body, peer);
+  await act(async () => { await (await peer.rename(await peer.get(id), "final.md")).confirmed; });
+  await checkRoomPanes([a, b], "New", [body, body], body, peer);
+  fireEvent.change(title(b), { target: { value: "First" } });
+  const final = body.replace("New", "First");
+  await checkRoomPanes([a, b], "First", [final, final], final, peer);
+}, 35000);
+
+it.each(["Duplicate", "Delete"] as const)("%s refuses while Advanced still displays unfinished text", async command => {
+  const f = await workspace("Body");
+  const id = f.replica.allRecords[0].id;
+  const peer = await f.replica.client();
+  onTestFinished(() => peer.close());
+  await (await peer.update(id, { patch: { topic: "Old" } })).confirmed;
+  const a = await f.mount(f.client);
+  await noteProperties.preload();
+  fireEvent.click(a.controls.getByRole("button", { name: "Note properties" }));
+  fireEvent.click(await within(document.body).findByRole("tab", { name: "Advanced" }));
+  const raw = EditorView.findFromDOM(await within(document.body).findByRole("textbox", { name: "Raw frontmatter JSON" }))!;
+  const partial = '{"topic": "Old", "draft": ';
+  act(() => raw.dispatch({ changes: { from: 0, to: raw.state.doc.length, insert: partial }, userEvent: "input.type" }));
+  await act(async () => { await (await peer.update(id, { patch: { topic: "Peer" } })).confirmed; });
+  await waitFor(() => expect(a.session.getSnapshot().frontmatter.topic).toBe("Peer"));
+  const submit = vi.spyOn(a.gateway, command === "Duplicate" ? "duplicate" : "delete");
+  await runCommand(a, command);
+  await a.controls.findByText(/Recover the unsaved edits/);
+  expect(submit).not.toHaveBeenCalled();
+  expect(f.replica.allRecords.map(r => r.path)).toEqual(["one.md"]);
+  expect((await peer.get(id)).frontmatter.topic).toBe("Peer");
+  expect(raw.state.doc.toString()).toBe(partial);
 });

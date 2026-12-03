@@ -16,6 +16,10 @@ import { forgetRecentPath, rememberRecentPath } from "./recent-notes";
 import { linkMention, type UnlinkedMention } from "./unlinked-mentions";
 import { forgetInWorkspace, renameInWorkspace, type Workspace } from "./workspace";
 
+function assertCanCopyOrDelete(session: NoteSession | undefined) {
+  if (session && (session.awaitingChoice || session.propertyEdits.dirty)) throw new Error(t`Recover the unsaved edits in this note before changing it.`);
+}
+
 interface Options {
   gateway: CollectionGateway;
   mutationScope: RefObject<CollectionMutationScope>;
@@ -138,7 +142,8 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
     if (!canCreateNotes || mutationScope.current.isFrozen) return;
     const token = mutationScope.current.token();
     try {
-      const { note } = await actionDocument(path, id);
+      const { session, note } = await actionDocument(path, id);
+      assertCanCopyOrDelete(session);
       if (!mutationScope.current.isCurrent(token)) return;
       const stem = path.replace(/\.md$/i, "");
       const occupied = new Set([...allNotes.map((note) => note.path), ...files.map((file) => file.path)]);
@@ -499,7 +504,7 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
     if (mutationScope.current.isFrozen) return;
     const token = mutationScope.current.token();
     const path = note.path;
-    if (session && (session.awaitingChoice || session.propertyEdits.dirty)) throw new Error(t`Recover the unsaved edits in this note before changing it.`);
+    assertCanCopyOrDelete(session);
     const position = noteOrder.indexOf(path);
     const next = position < 0 ? undefined : noteOrder[position + 1] ?? noteOrder[position - 1];
     if (session) session.deleted = true;

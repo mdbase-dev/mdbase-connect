@@ -876,7 +876,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   /** An edit in the editor: to the open new note, or to the active note's session. Routed when it happens, not when it rendered. */
   function editNote(change: Partial<Pick<Draft, "title" | "body">>) {
     const open = newNoteState.current.open;
-    if (!open) return changeActiveDraft((current) => ({ ...current, ...change }));
+    if (!open) return changeSessionDraft(noteSessions.current.active, change);
     else if (!mutationScope.current.isFrozen && canCreateNotes) {
       editNewNote(open, change);
       // Writing in the body is what first saves a note; a refused create waits for a deliberate retry.
@@ -884,17 +884,13 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     }
   }
 
-  function changeActiveDraft(change: (current: Draft) => Draft) {
-    const session = noteSessions.current.active;
-    if (session) return changeSessionDraft(session, change);
-  }
-
   /** An edit to a saved note, from whichever pane shows it. */
-  function changeSessionDraft(session: NoteSession, change: (current: Draft) => Draft, createRoomHeading = false) {
-    if (savedNoteReadOnly(session)) return false;
-    const next = change(session.draft);
-    try { session.edit(next, createRoomHeading); }
-    catch (error) {
+  function changeSessionDraft(session: NoteSession | undefined, change: Partial<Pick<Draft, "title" | "body">> | string) {
+    if (!session || savedNoteReadOnly(session)) return false;
+    try {
+      if (typeof change === "string") session.setBody(change);
+      else session.edit({ ...session.draft, ...change });
+    } catch (error) {
       if (!isSessionBudgetRefusal(error)) throw error;
       setNotice(gatewayError(error));
       return false;
@@ -1204,7 +1200,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     panelOpen: inspector === "comments", openPanel: () => showInspector("comments"),
     canWrite: canCreateNotes && !noteReadOnly && surface === "notes" && !openNew && !selectedCollectionFile,
     selection: () => activeEditorSelection(paneDocumentId(focusedPane(latestWorkspace.current), noteSessions.current.active?.editorSessionKey)),
-    applyBody: (body) => changeActiveDraft((current) => ({ ...current, body }))
+    applyBody: (body) => changeSessionDraft(noteSessions.current.active, { body })
   } });
   // What every link property and link suggestion of this collection works with.
   const linking: RecordLinking = {
@@ -2547,7 +2543,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     /** An edit reaches the note this pane shows, even one that arrives before the pane has the focus. */
     const editPane = (change: Partial<Pick<Draft, "title" | "body">>) => {
       if (focused) return editNote(change);
-      else if (session) return changeSessionDraft(session, (current) => ({ ...current, ...change }));
+      else if (session) return changeSessionDraft(session, change);
     };
     // A click or the keyboard reaching a pane gives it the focus first, so what follows acts in it.
     return <div className="editor-slot" onPointerDownCapture={() => focusEditorPane(index)} onFocusCapture={() => focusEditorPane(index)}>
@@ -2683,11 +2679,8 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
             embeddedFiles={around.embeddedFiles} embeddedNotes={around.embeddedNotes} files={fileInventory.files} notes={allNotes}
             onUploadAttachment={focused && !isNew && !readOnly && canStartUpload && !attachments.disabled ? attachments : undefined}
             insertion={focused && !isNew && attachments.insertion?.editorKey === shown.key ? attachments.insertion : undefined} onTitleVisibilityChange={focused ? setNoteTitleVisible : noop}
-            onTitleChange={(title, createHeading) => createHeading && session
-              ? changeSessionDraft(session, current => ({ ...current, title }), true) : editPane({ title })} onBodyChange={(body, pathTitle) => {
-              const change = () => pathTitle !== undefined && session
-                ? changeSessionDraft(session, () => ({ body, title: pathTitle, source: { kind: "path", title: pathTitle } }))
-                : editPane({ body });
+            onTitleChange={title => editPane({ title })} onBodyChange={(body, wholeBody) => {
+              const change = () => wholeBody && session ? changeSessionDraft(session, body) : editPane({ body });
               if (isNew || !session || body.length < LARGE_NOTE_LENGTH) return change();
               let accepted = false;
               startTransition(() => { accepted = change() !== false; });
