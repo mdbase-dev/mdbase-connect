@@ -31,6 +31,13 @@ plus-tags, remove dots, or apply provider-specific alias rules. Active
 normalized addresses are unique; retired identities remain available for
 audit while no longer reserving the address.
 
+Development and Tailscale sessions store the normalized legacy email key with
+the user row. Pre-deploy processes older rows with a missing key in batches.
+While a previous release can still write raw emails, a lookup miss checks the
+unprocessed rows through the same index. The next migration run fills those
+keys. Invalid legacy logins receive an empty key and remain usable for their
+original authentication method.
+
 ## Public Google and GitHub signup
 
 `/signup` offers the configured identity providers alongside verified

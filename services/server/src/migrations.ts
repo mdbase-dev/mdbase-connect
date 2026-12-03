@@ -157,7 +157,10 @@ export async function runControlPlaneMigrations(
       }
     });
     await step("legacy_email_claims", async () => {
-      if (await tableExists(connection, "account_creation_email_claims")) {
+      const legacyEmailKeys = await connection.query(
+        "SELECT id FROM schema_migrations WHERE id = $1", ["0120_legacy_email_lookup"]
+      );
+      if (legacyEmailKeys.rows.length) {
         await backfillLegacyAccountCreationEmailClaims(connection);
       }
     });
