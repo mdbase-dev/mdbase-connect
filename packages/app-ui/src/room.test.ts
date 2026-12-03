@@ -385,6 +385,22 @@ describe("the others' cursors", () => {
     expect(carets(a)).toEqual([]);
   });
 
+  it("are drawn for a cursor that was in the text before its editor was bound", () => {
+    const [mine, theirs] = room("one\ntwo\n");
+    const content = theirs.toString();
+    let published: RoomSelection | null = null;
+    new EditorView({
+      doc: content,
+      selection: { anchor: 4, head: 7 },
+      extensions: roomBinding(theirs, { onSelection: (selection) => (published = selection) }),
+      parent: document.body,
+    });
+    const a = editor(mine);
+    a.dispatch({ effects: showRoomPeers.of([{ key: "b", name: "Bea", color: "#06c", selection: JSON.parse(JSON.stringify(published)) }]) });
+    expect(beforeCaret(a)).toBe("one\ntwo");
+    expect(a.dom.querySelector(".cm-roomSelection")?.textContent).toBe("two");
+  });
+
   it("are drawn without a label for a peer that has no name", () => {
     const [mine, theirs] = room("one\ntwo\n");
     let published: RoomSelection | null = null;
@@ -432,7 +448,8 @@ describe("the others' cursors", () => {
     const view = editor(mine, { ...afterFrontmatter, onSelection: (selection) => published.push(selection) }, "---\na: 1\n---\n");
     view.dispatch({ selection: { anchor: 13 } });
     view.dispatch({ selection: { anchor: 2 } });
-    expect(published.map((selection) => selection === null)).toEqual([false, true]);
+    // It starts in the frontmatter.
+    expect(published.map((selection) => selection === null)).toEqual([true, false, true]);
     for (const selection of [null, 7, "x", {}, { anchor: {}, head: {} }, { anchor: { item: { client: 1, clock: 99 } }, head: { tname: "other" } }]) {
       view.dispatch({ effects: showRoomPeers.of([{ key: "b", name: "Bea", color: "#06c", selection }]) });
       expect(carets(view)).toEqual([]);
