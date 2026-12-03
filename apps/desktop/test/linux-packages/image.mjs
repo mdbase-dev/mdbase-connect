@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const context = fileURLToPath(new URL(".", import.meta.url));
@@ -8,16 +9,18 @@ const dockerfile = readFileSync(new URL("Dockerfile", import.meta.url));
 // The Dockerfile pins every base digest and archive snapshot, so it alone names
 // the image. CI restores images under this tag instead of reaching the mirrors.
 const key = createHash("sha256").update(dockerfile).digest("hex").slice(0, 16);
+const repository = "mdbase-linux-packages-fixture";
 export const fixtureTargets = Object.freeze(["builder", "deb", "rpm"]);
-/** Waits before the second and third build attempts. */
+/** Waits before the second and third attempts at anything that reaches a mirror. */
 export const buildRetryDelaysMs = Object.freeze([30_000, 90_000]);
 
 export function fixtureTag(target) {
-  return `mdbase-linux-packages-fixture:${target}-${key}`;
+  return `${repository}:${target}-${key}`;
 }
 
-function docker(args) {
-  return execFileSync("docker", args, { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] }).trim();
+function docker(args, { quiet = true } = {}) {
+  return execFileSync("docker", args,
+    { encoding: "utf8", stdio: ["ignore", quiet ? "pipe" : "inherit", "inherit"] })?.trim();
 }
 
 function localImage(tag) {
@@ -29,20 +32,27 @@ function localImage(tag) {
   }
 }
 
+const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
 /** The snapshot mirrors are slow and sometimes answer 5xx for minutes; apt's own
- * retries cover seconds. A failed build is retried whole, twice, with backoff.
- * BuildKit keeps the stages that already succeeded. */
-function build(target, tag, { wait = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms), run = docker } = {}) {
-  for (let attempt = 0; ; attempt++) {
+ * retries cover seconds. A failed attempt is retried whole, twice, with backoff. */
+function retrying(label, attempt, wait) {
+  for (let failures = 0; ; failures++) {
     try {
-      return run(["build", "--quiet", "--target", target, "--tag", tag, context]);
+      return attempt();
     } catch (error) {
-      const delay = buildRetryDelaysMs[attempt];
+      const delay = buildRetryDelaysMs[failures];
       if (delay === undefined) throw error;
-      console.warn(`Linux package fixture ${target} failed to build; retrying in ${delay / 1000} s.`);
+      console.warn(`${label} failed; retrying in ${delay / 1000} s.`);
       wait(delay);
     }
   }
+}
+
+// BuildKit keeps the stages that already succeeded, so a retry resumes the build.
+function build(target, tag, { wait = sleep, run = docker } = {}) {
+  return retrying(`Linux package fixture ${target} build`,
+    () => run(["build", "--quiet", "--target", target, "--tag", tag, context]), wait);
 }
 export { build as buildFixtureForTest };
 
@@ -52,7 +62,33 @@ export function fixtureImage(target) {
   return localImage(tag) ?? build(target, tag);
 }
 
-// `node image.mjs --save <file>` writes every fixture image for the CI cache.
+/** apt downloads a package's dependencies when it installs it. Download them once
+ * into the deb image's archive cache, under a tag named by the image (Dockerfile)
+ * and the packages' dependency fields (a changed dependency forces a reseed). The
+ * lifecycle then runs without a network, and a cached image never needs the
+ * mirror. The packages themselves are mounted, not committed. */
+export function debFixtureImage(packages) {
+  const base = fixtureImage("deb");
+  const seeds = packages.map((_, index) => `/seed/${index}.deb`);
+  const mounts = packages.flatMap((path, index) => ["--volume", `${resolve(path)}:${seeds[index]}:ro`]);
+  const depends = docker(["run", "--rm", "--network", "none", ...mounts, base,
+    "sh", "-c", 'for package; do dpkg-deb --field "$package" Pre-Depends Depends; done', "depends", ...seeds]);
+  const tag = `${fixtureTag("deb")}-${createHash("sha256").update(depends).digest("hex").slice(0, 16)}`;
+  return localImage(tag) ?? retrying("Linux package dependency download", () => {
+    const container = docker(["create", ...mounts, base,
+      "apt-get", "install", "--download-only", "--yes", "--no-install-recommends", ...seeds]);
+    try {
+      docker(["start", "--attach", container], { quiet: false });
+      docker(["commit", container, tag]);
+      return localImage(tag);
+    } finally {
+      docker(["rm", container]);
+    }
+  }, sleep);
+}
+
+// `node image.mjs --save <file>` writes every fixture image for the CI cache,
+// including the deb images this run seeded with package dependencies.
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const [flag, file] = process.argv.slice(2);
   if (flag !== "--save" || !file) {
@@ -60,5 +96,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     process.exit(2);
   }
   for (const target of fixtureTargets) fixtureImage(target);
-  docker(["save", "--output", file, ...fixtureTargets.map(fixtureTag)]);
+  const seeded = docker(["image", "ls", "--format", "{{.Repository}}:{{.Tag}}", repository])
+    .split("\n").filter((tag) => tag.startsWith(`${fixtureTag("deb")}-`));
+  docker(["save", "--output", file, ...fixtureTargets.map(fixtureTag), ...seeded]);
 }
