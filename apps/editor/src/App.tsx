@@ -28,7 +28,7 @@ import {
   SquareSplitVerticalIcon as SplitVertical
 } from "./icons";
 import { type CollectionDescription, type CollectionTypeDescriptor } from "./connect-types";
-import { MdbaseError, type JsonObject, type RecordSessionSnapshot } from "@mdbase-dev/sdk";
+import { isMdbaseError, MdbaseError, type JsonObject, type RecordSessionSnapshot } from "@mdbase-dev/sdk";
 import {
   startTransition,
   useCallback,
@@ -891,6 +891,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
       if (typeof change === "string") session.setBody(change);
       else session.edit({ ...session.draft, ...change });
     } catch (error) {
+      if (isMdbaseError(error, "cancelled")) return false;
       if (!isSessionBudgetRefusal(error)) throw error;
       setNotice(gatewayError(error));
       return false;

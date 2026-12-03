@@ -1,4 +1,5 @@
 import { noteProperties, noteWriter } from "./workspace-chunks";
+import { deferred } from "./test/private-grant-script";
 import { NoteSession } from "./note-session";
 import type { EditorCollectionSwitcher } from "./editor-collections";
 import { NativeEditorGateway } from "./native-gateway";
@@ -1947,7 +1948,7 @@ it("does not name an Untitled file from an unrelated save after a title edit was
   expect(submit.mock.calls.flatMap(([ops]) => ops.map(op => op.kind))).toEqual(["update"]);
 });
 
-it.each([true, false])("accepts an offline suggestion once with rooms enabled = %s", async rooms => {
+async function openSuggestion(rooms: boolean) {
   const keys = ["document", "created_at", "motivation", "target", "suggestion", "status", "resolved_at"];
   const fixture = await readyFixture({ rooms, contracts: [{ id: "mdbase.comment", version: "1.0.0", type: "comment",
     fields: Object.fromEntries(keys.map(key => [key, key])) }] }, replica => {
@@ -1965,6 +1966,11 @@ it.each([true, false])("accepts an offline suggestion once with rooms enabled = 
   await waitFor(() => expect(screen.getByLabelText("Note body")).toHaveValue("One two three."));
   fireEvent.click(await screen.findByRole("button", { name: "Comments" }));
   const accept = await screen.findByRole("button", { name: "Accept" });
+  return { fixture, reader, view, accept };
+}
+
+it.each([true, false])("accepts an offline suggestion once with rooms enabled = %s", async rooms => {
+  const { fixture, reader, view, accept } = await openSuggestion(rooms);
   await act(async () => fixture.replica.setOnline(false));
   await waitFor(() => expect(fixture.client.status.connection).toBe("offline"));
   fireEvent.click(accept);
@@ -1978,3 +1984,25 @@ it.each([true, false])("accepts an offline suggestion once with rooms enabled = 
     }, { timeout: 8000 });
   } finally { fixture.replica.setOnline(true); view.unmount(); }
 }, 20000);
+
+it.each([true, false])("refuses Accept if its note lease ends while checking the comment with rooms enabled = %s", async rooms => {
+  const opened = vi.spyOn(NativeEditorGateway.prototype, "openNote");
+  onTestFinished(() => opened.mockRestore());
+  const { reader, view, accept } = await openSuggestion(rooms);
+  const lease = await opened.mock.results[opened.mock.calls.findIndex(([path]) => path === "one.md")]!.value;
+  const check = deferred<void>();
+  const read = NativeEditorGateway.prototype.read;
+  const reading = vi.spyOn(NativeEditorGateway.prototype, "read").mockImplementation(async function(this: NativeEditorGateway, ...args) {
+    if (args[0] === "comments/change.md") await check.promise;
+    return read.apply(this, args);
+  });
+  try {
+    fireEvent.click(accept);
+    await waitFor(() => expect(reading.mock.calls.some(([path]) => path === "comments/change.md")).toBe(true));
+    lease.release();
+    check.resolve();
+    await screen.findByText(/This edit cannot be made here/);
+    expect((await reader.get({ path: "one.md" }, { include: { body: true } })).body).toBe("# Title\n\nOne two three.");
+    expect((await reader.get({ path: "comments/change.md" })).frontmatter.status).toBe("open");
+  } finally { check.resolve(); reading.mockRestore(); view.unmount(); }
+});
