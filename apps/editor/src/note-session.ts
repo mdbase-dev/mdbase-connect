@@ -87,6 +87,17 @@ export class NoteSession {
     });
     return () => { stop(); text?.unobserve(listener); };
   }
+  /** A newly created note keeps accepting text in its creation buffer until
+   * the session can take it, including while the first room join is pending. */
+  async waitForRoom() {
+    const waiting = () => this.snapshot.room && this.snapshot.room.status !== "live";
+    if (waiting()) await new Promise<void>(resolve => {
+      const stop = this.lease.session.subscribe(() => {
+        if (!waiting()) { stop(); resolve(); }
+      });
+    });
+  }
+
   setBody(body: string) {
     const room = this.roomEditor;
     if (room?.text) room.replace(room.text.toString(), body);

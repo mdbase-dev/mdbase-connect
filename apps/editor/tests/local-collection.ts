@@ -42,16 +42,17 @@ async function serveLocalEditor(context: BrowserContext) {
   seeded.set(context, null);
 }
 
-export async function seedLocalCollection(context: BrowserContext, count: number) {
+export async function seedLocalCollection(context: BrowserContext, count: number, reserveRooms = false) {
   await serveLocalEditor(context);
   if (seeded.get(context) !== count) {
     const setup = await context.newPage();
     try {
       await setup.goto(editor + "/tests/fixtures/seed.html");
-      await setup.evaluate(range => window.seedEditorCollection(range), { previous: seeded.get(context) ?? 0, count });
+      await setup.evaluate(range => window.seedEditorCollection(range), { previous: seeded.get(context) ?? 0, count, reserveRooms });
       seeded.set(context, count);
     } finally {
-      await setup.close();
+      // A room membership lasts as long as its connection. The test context closes this page.
+      if (!reserveRooms || seeded.get(context) !== count) await setup.close();
     }
   }
 }

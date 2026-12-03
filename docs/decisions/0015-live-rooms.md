@@ -1,10 +1,10 @@
 # ADR 0015: Live rooms
 
-- Status: proposed (second draft). Steps 1 to 6 of the build order exist: the
+- Status: proposed (second draft). Steps 1 to 7 of the build order exist: the
   SDK room module, the contracts, the log service's envelope check, the replica
   serving rooms, room mode in the SDK's record session behind the
   `@mdbase-dev/sdk/room` entry point, and the editor binding in
-  `@mdbase-dev/ui/room`. Step 7 is in progress.
+  `@mdbase-dev/ui/room`. The Editor now binds notes and cursors to these rooms.
 - Date: 2026-12-01, revised 2026-12-02 after building the module, writing the
   contracts, building the replica's part and building the SDK's
 
@@ -1098,8 +1098,8 @@ pin (0.7.8), with experiments on the binding and the record session.
    room module's editor scenarios (§11) pass with it in place of
    `y-codemirror.next` when run by hand. Step 7 exercises both in the Editor suite.
 7. **Editor**: adopt room mode, which means editing through `records.open`
-   (§9), and show remote cursors from presence. **In progress.** Two record sessions and real CodeMirror
-   views are tested together. Offline hand-back across reload remains open.
+   (§9), and show remote cursors from presence. **Done.** Two record sessions and real CodeMirror views are tested together,
+   including ordinary draft recovery after timed hand-back (see §10).
 8. **Obsidian** (above), as five changes:
    1. A test that presence and a room reach a peer through each of the
       plugin's two ways of syncing. **Done**, in this repository (above).

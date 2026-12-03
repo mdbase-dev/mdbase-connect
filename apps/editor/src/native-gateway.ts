@@ -648,7 +648,10 @@ export class NativeEditorGateway implements CollectionGateway {
     try {
       this.check();
       legacy?.finish(lease.session.getSnapshot(), !!importDraft);
-      return room ? { ...lease, roomEditor: new room.NoteRoom(lease, this.client, id => this.accountNames.get(id)) } : lease;
+      if (!room) return lease;
+      const roomEditor = new room.NoteRoom(lease, this.client, id => this.accountNames.get(id));
+      const stop = roomEditor.watchSaves(NOTE_SESSION_TIMEOUT_MS);
+      return { session: lease.session, roomEditor, release() { stop(); lease.release(); } };
     } catch (error) { lease.release(); throw error; }
   }
 

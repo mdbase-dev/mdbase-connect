@@ -132,9 +132,11 @@ outside the bound range. Each view keeps its own undo history. Presence
 publishes a relative selection for the focused view and withdraws it on blur.
 The SDK owns room checkpoints and hands unsaved text back to the same session
 when a room ends. Frontmatter uses the record session throughout.
-A crash or reload before the next room checkpoint can lose recent online typing.
-Offline recovery of a hand-back while an earlier checkpoint is outstanding
-still has a known gap when the person retypes the original text.
+While online, a crash or reload can lose typing since the last room save.
+After connection loss, a person who retypes or undoes back to exactly the last
+confirmed text can lose that change if the page closes before the earlier room
+save settles (#2493). Other offline typing becomes an ordinary recoverable
+draft after the timed flush.
 
 `runNoteOperation` queues explicit commands for each open session. Commands
 that replace text use the revision shown. Moving a note uses its ID and source

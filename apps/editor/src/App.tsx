@@ -1648,6 +1648,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
         }
       };
       let session = await openCreated();
+      await session.waitForRoom();
       if (!mutationScope.current.owns(token)) return;
       const latest = find();
       if (latest && latest !== submitted) {
@@ -1660,7 +1661,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
         const createdFields = new Set([...Object.keys(created.frontmatter), ...Object.keys(fields)]);
         const sameFields = [...createdFields].every(key =>
           JSON.stringify(opened.frontmatter[key]) === JSON.stringify(created.frontmatter[key]));
-        if (opened.body === baseBody && sameFields && !session.dirty && !session.reviewingDraft && !session.snapshot.recovery) {
+        if ((session.roomEditor?.text?.toString() ?? opened.body) === baseBody && sameFields && !session.dirty && !session.reviewingDraft && !session.snapshot.recovery) {
           session.setBody(body);
           if (Object.keys(fields).length) session.patchFrontmatter(fields);
           session.reproject();

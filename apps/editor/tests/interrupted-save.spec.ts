@@ -2,10 +2,11 @@ import { expect, test } from "@playwright/test";
 import type { MdbaseClient } from "@mdbase-dev/sdk";
 import type { TestApp } from "@mdbase-dev/sdk/testing";
 import { draftCheckpoints } from "./draft-checkpoints";
-import { openLocalCollection } from "./local-collection";
+import { openLocalCollection, seedLocalCollection } from "./local-collection";
 
 test("reloading one of two windows during autosave keeps the edit and permits further writing", async ({ page, context }) => {
   test.setTimeout(75_000);
+  await seedLocalCollection(page.context(), 2, true);
   await openLocalCollection(page, 2);
   const peer = await context.newPage();
   await openLocalCollection(peer, 2);

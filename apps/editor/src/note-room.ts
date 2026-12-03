@@ -27,6 +27,31 @@ export class NoteRoom {
   private owner?: EditorView;
 
   constructor(private lease: RecordLease, private client: MdbaseClient, private accountName: (id: string) => string | undefined) {}
+  /** End a stalled room through the session so it can checkpoint the handed-back draft. */
+  watchSaves(timeoutMs: number) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let flushing = false;
+    const check = () => {
+      clearTimeout(timer);
+      const { room, dirty, record } = this.lease.session.getSnapshot();
+      if (!room || !dirty || flushing) return;
+      const flush = () => {
+        flushing = true;
+        void this.lease.session.flush({ timeoutMs }).finally(() => { flushing = false; }).catch(() => {});
+      };
+      if (this.client.link !== "open" || this.client.status.connection === "offline") {
+        flush();
+        return;
+      }
+      const pending = this.client.ledger.getSnapshot().pending.find(write => write.records.includes(record.id));
+      if (pending) timer = setTimeout(flush, Math.max(0, pending.createdAt + timeoutMs - Date.now()));
+    };
+    const stops = [this.client.onLink(check), this.client.onStatus(check),
+      this.client.ledger.subscribe(check), this.lease.session.subscribe(check)];
+    check();
+    return () => { clearTimeout(timer); for (const stop of stops) stop(); };
+  }
+
   get text() { return roomText(this.lease.session.getSnapshot()); }
   get id() { return this.lease.session.getSnapshot().record.id; }
 

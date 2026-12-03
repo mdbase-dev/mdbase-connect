@@ -227,7 +227,7 @@ export function CodeEditor({
   const syncing = useRef(false);
   const roomMode = useRef(new Compartment());
   const roomText = room?.text;
-  const bound = useRef(false);
+  const bound = useRef<typeof room>(undefined);
   const historyMode = useRef(new Compartment());
   const vimMode = useRef(new Compartment());
   const wrapping = useRef(new Compartment());
@@ -407,7 +407,7 @@ export function CodeEditor({
     const view = new EditorView({ parent: parentRef.current, state,
       dispatchTransactions(transactions, editor) {
         if (bound.current && editor.state.readOnly && transactions.some(tr => tr.docChanged && !tr.annotation(Transaction.remote))) return;
-        if (!bound.current && !syncing.current && transactions.some(transaction => transaction.docChanged)) {
+        if (!bound.current?.text && !syncing.current && transactions.some(transaction => transaction.docChanged)) {
           const doc = transactions[transactions.length - 1].newDoc;
           const next = doc.sliceString(0, doc.length, lineSeparator);
           if (onChangeRef.current?.(next) === false) return;
@@ -456,12 +456,12 @@ export function CodeEditor({
   useLayoutEffect(() => {
     const view = viewRef.current;
     if (!view || !room || !roomText) return;
-    bound.current = true;
+    bound.current = room;
     const stop = room.bind(view, roomMode.current, heading);
     return () => {
       stop();
       if (viewRef.current === view) view.dispatch({ effects: roomMode.current.reconfigure(emptyExtension) });
-      bound.current = false;
+      bound.current = undefined;
     };
   }, [room, roomText, heading]);
 

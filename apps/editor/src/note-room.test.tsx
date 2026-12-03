@@ -159,3 +159,72 @@ it.each(["no room-v1", "oversized body", "offline", "Viewer", "16 rooms", "16 me
   if (reason === "offline") f.replica.setOnline(true);
   await waitFor(() => expect(f.replica.allRecords[0].body).toBe("Ordinary edit"));
 });
+
+it.each([
+  { outcome: "reload", inFlight: true },
+  { outcome: "reconnect", inFlight: true },
+  { outcome: "reconnect", inFlight: false }
+])("hands offline typing to the draft before $outcome (room checkpoint in flight: $inFlight)", async ({ outcome, inFlight }) => {
+  const f = await workspace();
+  const { connect } = await import("@mdbase-dev/sdk/thin-client");
+  const transport = f.replica.connector();
+  let reachable = true;
+  const client = await connect({ app: { name: "Editor", version: "test" }, reconnect: { minDelayMs: 30, maxDelayMs: 100 },
+    connector: { ...transport, open(...args) {
+      if (!reachable) throw new Error("Replica link down");
+      return transport.open(...args);
+    } } });
+  onTestFinished(() => client.close());
+  const a = await f.mount(client);
+  const update = vi.spyOn(client, "update");
+  const body = "# Original\n\nReplacement text";
+  if (inFlight) f.replica.stallConfirmations();
+  act(() => a.view.dispatch({ changes: { from: 0, to: 4, insert: "text" } }));
+  if (inFlight) await waitFor(() => expect(f.replica.allRecords[0].pending).toBe(true));
+  act(() => {
+    reachable = false;
+    f.replica.dropConnections();
+  });
+  await waitFor(() => expect(client.link).not.toBe("open"));
+  act(() => a.view.dispatch({ changes: { from: 0, insert: "Replacement " } }));
+  await waitFor(() => expect(a.session.getSnapshot()).toMatchObject({
+    room: null, body, checkpoint: { stored: true }
+  }), { timeout: 8000 });
+  expect(f.replica.allRecords[0].body).toBe(inFlight ? "# Original\n\ntext" : "# Original\n\nBody");
+  if (outcome === "reload") {
+    a.unmount();
+    client.close();
+    f.replica.stallConfirmations(false);
+    const next = await f.replica.client();
+    onTestFinished(() => next.close());
+    const gateway = new NativeEditorGateway(f.mdbase, { ...f.connection, records: next, files: next.files });
+    const ui = render(<App gateway={gateway} />);
+    onTestFinished(() => { ui.unmount(); gateway.dispose(); });
+    const review = await within(ui.container).findByRole("status", { name: "Unsaved draft found" });
+    fireEvent.click(within(review).getByRole("button", { name: "Restore unsaved edits" }));
+  } else {
+    reachable = true;
+    f.replica.stallConfirmations(false);
+    await waitFor(() => expect(client.link).toBe("open"));
+    await waitFor(() => expect(a.session.getSnapshot().room?.status).toBe("live"));
+    expect(update).toHaveBeenCalledTimes(1);
+  }
+  await waitFor(() => expect(f.replica.allRecords[0].body).toBe(body));
+}, 20_000);
+
+it("flushes an unsettled room save on an open link and rejoins after the log takes the draft", async () => {
+  const f = await workspace();
+  const a = await f.mount(f.client);
+  f.replica.stallConfirmations();
+  const update = vi.spyOn(f.client, "update");
+  act(() => a.view.dispatch({ changes: { from: 4, insert: " first" } }));
+  await waitFor(() => expect(f.replica.allRecords[0].pending).toBe(true));
+  act(() => a.view.dispatch({ changes: { from: 10, insert: " second" } }));
+  await waitFor(() => expect(a.session.getSnapshot()).toMatchObject({
+    room: null, state: "saved_on_device", body: "# Original\n\nBody first second"
+  }), { timeout: 12000 });
+  f.replica.stallConfirmations(false);
+  await waitFor(() => expect(a.session.getSnapshot().room?.status).toBe("live"));
+  expect(update).toHaveBeenCalledTimes(1);
+  expect(f.replica.allRecords[0].body).toBe("# Original\n\nBody first second");
+}, 20_000);

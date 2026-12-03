@@ -2,10 +2,10 @@ import { createEditorMdbase } from "../../src/SdkEditorRoot";
 import readme from "../../../../templates/mdbase/README.md?raw";
 
 declare global {
-  interface Window { seedEditorCollection(range: { previous: number, count: number }): Promise<void> }
+  interface Window { seedEditorCollection(range: { previous: number, count: number, reserveRooms?: boolean }): Promise<void> }
 }
 
-window.seedEditorCollection = async ({ previous, count }) => {
+window.seedEditorCollection = async ({ previous, count, reserveRooms }) => {
   const sdk = createEditorMdbase({ origin: location.origin, environment: "production" });
   await sdk.start();
   const phase = sdk.getSnapshot().phase;
@@ -14,6 +14,17 @@ window.seedEditorCollection = async ({ previous, count }) => {
   if (!previous) {
     await (await records.resources.put("_types/note.md", noteType)).confirmed;
     await (await records.create({ path: "_mdbase/README.md", document: readme })).confirmed;
+  }
+  // Keep all 16 room slots occupied for tests of ordinary autosave and draft recovery.
+  if (reserveRooms) {
+    const { joinRoom } = await import("@mdbase-dev/sdk/room");
+    const notes = Array.from({ length: 16 }, (_, n) => ({ kind: "create" as const,
+      id: crypto.randomUUID(), path: `occupied/slot-${n}.md`, body: "Room member" }));
+    await (await records.submit(notes)).confirmed;
+    for (const { id } of notes) {
+      const member = await joinRoom(records, id);
+      member.listen({ changed() {}, ended() {} });
+    }
   }
   // Write older notes first so the opening note is the most recent file.
   let end = count;
