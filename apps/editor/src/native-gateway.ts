@@ -1,5 +1,5 @@
 import { connectionNotice } from "@mdbase-dev/ui/connection-notice";
-import { EditorGatewayError } from "./gateway";
+import { EditorGatewayError, UnconfirmedFileUpload } from "./gateway";
 import { t } from "@lingui/core/macro";
 import { isAlias, isMap, isScalar, parseDocument } from "yaml";
 import {
@@ -575,22 +575,15 @@ export class NativeEditorGateway implements CollectionGateway {
     resetDeadline();
     let lastProgress: wire.TransferProgress | undefined;
     let waiting = true;
-    let rejectAbort!: (error: MdbaseError) => void;
-    const aborted = new Promise<never>((_resolve, reject) => { rejectAbort = reject; });
-    void aborted.catch(() => {});
-    const onAbort = () => rejectAbort(new EditorGatewayError({
-      code: "outcome_unknown", recovery: "resolve_outcome", message: t`The file upload outcome is unknown.`
-    }, { mutationId, cause: current.reason }));
+    let onAbort!: () => void;
+    const aborted = new Promise<void>(resolve => { onAbort = resolve; });
     current.addEventListener("abort", onAbort, { once: true });
-    // The SDK can still be cleaning up a submitted transfer after its signal
-    // aborts. Bound the UI's wait and preserve the original mutation identity.
-    const settle = <T>(operation: Promise<T>) => Promise.race([operation, aborted]);
     try {
       const size = "size" in bytes ? bytes.size : bytes.byteLength;
       const confirming = () => onProgress?.({ phase: "confirming", transferredBytes: size, totalBytes: size });
       // Empty files have no chunk acknowledgement. Their first write waits on the commit.
       if (size === 0) confirming();
-      const write = await settle(this.connection.files.upload(path, bytes, {
+      const confirmation = this.connection.files.upload(path, bytes, {
         signal, mutationId,
         ...(transferId ? { transferId } : {}),
         onProgress: progress => {
@@ -601,27 +594,31 @@ export class NativeEditorGateway implements CollectionGateway {
           }
           onProgress?.({ phase: "uploading", transferredBytes: progress.done, totalBytes: progress.total });
         }
-      }));
-      try {
-        this.check();
-        confirming();
-        const receipt = await settle(this.client.awaitReceipt(write.mutationId, { timeoutMs: RECEIPT_TIMEOUT_MS, signal: current }));
-        this.check();
-        if (receipt.mutation !== write.mutationId || receipt.state !== "confirmed" || receipt.status !== "applied"
-          || (receipt.conflicts?.length ?? 0) !== 0 || receipt.published === "publishing" || receipt.published === "not_published")
-          throw new EditorGatewayError({ code: "outcome_unknown", recovery: "resolve_outcome", message: t`This file upload is not confirmed. Resolve its original operation before trying again.` });
-        const file = await settle(this.connection.files.get(write.fileId, { signal: current }));
-        this.check();
-        if (file.id !== write.fileId || file.confirmedSeq !== receipt.seq || file.hold || file.state === "pending_upload")
-          throw new EditorGatewayError({ code: "outcome_unknown", recovery: "resolve_outcome", message: t`The current file does not confirm this upload. Resolve its original operation before trying again.` });
-        return collectionFile(file);
-      } catch (error) {
-        // Receipt/readback/currentness failures retain the original mutation ID.
-        const Problem = error instanceof MdbaseError && !(error instanceof EditorGatewayError) ? MdbaseError : EditorGatewayError;
-        throw new Problem(error instanceof MdbaseError ? error.toProblem()
-          : { code: "outcome_unknown", recovery: "resolve_outcome", message: t`The file upload outcome is unknown.` },
-        { mutationId: write.mutationId, cause: error });
-      }
+      }).then(async write => {
+        try {
+          this.check();
+          if (waiting) confirming();
+          const checkSignal = this.signal(signal);
+          const receipt = await this.client.awaitReceipt(write.mutationId, { timeoutMs: RECEIPT_TIMEOUT_MS, signal: checkSignal });
+          this.check();
+          if (receipt.mutation !== write.mutationId || receipt.state !== "confirmed" || receipt.status !== "applied"
+            || (receipt.conflicts?.length ?? 0) !== 0 || receipt.published === "publishing" || receipt.published === "not_published")
+            throw new EditorGatewayError({ code: "outcome_unknown", recovery: "resolve_outcome", message: t`This file upload is not confirmed. Resolve its original operation before trying again.` });
+          const file = await this.connection.files.get(write.fileId, { signal: checkSignal });
+          this.check();
+          if (file.id !== write.fileId || file.confirmedSeq !== receipt.seq || file.hold || file.state === "pending_upload")
+            throw new EditorGatewayError({ code: "outcome_unknown", recovery: "resolve_outcome", message: t`The current file does not confirm this upload. Resolve its original operation before trying again.` });
+          return collectionFile(file);
+        } catch (error) {
+          // Receipt/readback/currentness failures retain the original mutation ID.
+          const Problem = error instanceof MdbaseError && !(error instanceof EditorGatewayError) ? MdbaseError : EditorGatewayError;
+          throw new Problem(error instanceof MdbaseError ? error.toProblem()
+            : { code: "outcome_unknown", recovery: "resolve_outcome", message: t`The file upload outcome is unknown.` },
+          { mutationId: write.mutationId, cause: error });
+        }
+      });
+      const deadline = aborted.then(() => { throw new UnconfirmedFileUpload(mutationId, current.reason, confirmation); });
+      return await Promise.race([confirmation, deadline]);
     } finally {
       waiting = false;
       clearTimeout(timer!);

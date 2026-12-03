@@ -5,6 +5,7 @@ import { MdbaseConnectError } from "./connect-types";
 import { connectProblem } from "./connect-types";
 import { CollectionMutationScope } from "./collection-mutation-scope";
 import { closeNativeFixtures, nativeGatewayFixture } from "./test/native-fixture";
+import { UnconfirmedFileUpload } from "./gateway";
 import { FileInventoryController } from "./file-inventory-controller";
 import { NoteSession, noteRecordAdapter } from "./note-session";
 
@@ -125,6 +126,30 @@ describe("shared attachment pipeline", () => {
       ]);
       expect(result.current.insertion?.text).toBe("[first.txt](<Attachments/first.txt>)");
       expect(upload).toHaveBeenCalledTimes(2);
+    } finally { release(); }
+  });
+
+  it("reserves an unanswered upload's path until its original operation settles", async () => {
+    const { result, inventory, gateway } = await harness();
+    const send = gateway.uploadFile.bind(gateway);
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const upload = vi.spyOn(gateway, "uploadFile").mockImplementationOnce(async (...args) => {
+      throw new UnconfirmedFileUpload(crypto.randomUUID(), new DOMException("Stalled", "TimeoutError"),
+        held.then(() => send(...args)));
+    });
+    try {
+      await act(async () => {
+        await result.current.uploadFiles([new File(["first"], "same.txt")]);
+        await result.current.uploadFiles([new File(["second"], "same.txt")]);
+      });
+      expect(inventory.getSnapshot().files.map(file => file.path)).toEqual(["Attachments/same (2).txt"]);
+      release();
+      await vi.waitFor(() => expect(inventory.getSnapshot().files).toHaveLength(2));
+      expect(upload).toHaveBeenCalledTimes(2);
+      for (const file of inventory.getSnapshot().files) {
+        expect(await (await gateway.readFile(file)).text()).toBe(file.path === "Attachments/same.txt" ? "first" : "second");
+      }
     } finally { release(); }
   });
 

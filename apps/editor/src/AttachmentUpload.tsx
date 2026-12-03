@@ -4,6 +4,7 @@ import { isMdbaseError } from "@mdbase-dev/sdk";
 import { useRef, useState } from "react";
 import { MdbaseConnectError, type MdbaseFileProgress } from "./connect-types";
 import { trackMdbaseMarkProgress } from "@mdbase-dev/ui/mark-activity";
+import { UnconfirmedFileUpload } from "./gateway";
 import type { ActionMenuItem } from "./ContextMenu";
 import { FilePlusIcon as FilePlus } from "./icons";
 import type { FileInventoryController } from "./file-inventory-controller";
@@ -176,6 +177,10 @@ export function useAttachmentUpload(input: {
 
   async function requestAccess(): Promise<boolean> {
     if (input.scope.isFrozen) return false;
+    if (activeTransfer.current) {
+      input.setNotice(t`Uploading files…`, "info");
+      return false;
+    }
     const token = input.scope.token();
     try {
       const status = await input.gateway.requestAttachmentAccess?.();
@@ -197,10 +202,6 @@ export function useAttachmentUpload(input: {
     const picker = mode === "note" ? fileInput.current : directUploadInput.current;
     if (input.scope.isFrozen || picker?.disabled) {
       input.setNotice(new FrozenCollectionError().message);
-      return;
-    }
-    if (activeTransfer.current) {
-      input.setNotice(t`Uploading files…`, "info");
       return;
     }
     if (!picker) {
@@ -343,6 +344,12 @@ export function useAttachmentUpload(input: {
       : availableFilePath(folder, source.name, occupied);
     const key = normalizedFilePath(path);
     reserved.add(key);
+    const releasePath = () => { reserved.delete(key); };
+    const accept = (uploaded: CollectionFile) => {
+      releasePath();
+      if (input.scope.owns(token)) input.inventory.upsert(uploaded);
+      return uploaded;
+    };
     const commit = input.gateway.uploadFile(path, source, {
       signal: transfer.controller.signal,
       onProgress: progress => {
@@ -354,11 +361,14 @@ export function useAttachmentUpload(input: {
         setUpload({ name: source.name, mode, progress });
         if (progress.totalBytes > 0) reportFraction(Math.min(1, progress.transferredBytes / progress.totalBytes));
       }
-    }).then(uploaded => {
-      if (!input.scope.owns(token)) throw new StaleCollectionOperationError();
-      input.inventory.upsert(uploaded);
-      return uploaded;
-    }).finally(() => reserved.delete(key));
+    }).then(accept, error => {
+      if (error instanceof UnconfirmedFileUpload) {
+        void error.confirmation.then(accept, releasePath);
+      } else {
+        releasePath();
+      }
+      throw error;
+    });
     // The original promise keeps its path and publishes its verified readback even after Stop waiting.
     return Promise.race([transfer.stopped, commit]);
   }

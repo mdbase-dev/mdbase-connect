@@ -1,7 +1,7 @@
 import { t } from "@lingui/core/macro";
 import { isMdbaseError, MdbaseError } from "@mdbase-dev/sdk";
 import { MdbaseConnectError, type QueryResult } from "./connect-types";
-import type { ConnectionSummary } from "./model";
+import type { CollectionFile, ConnectionSummary } from "./model";
 
 export const CORE_CAPABILITIES: readonly string[] = [
   "collection.inspect", "records.watch", "records.read", "records.query",
@@ -30,6 +30,14 @@ export function editorPermissions(connection: ConnectionSummary | null) {
 
 /** Problems constructed by Editor already carry a translated, operation-specific message. */
 export class EditorGatewayError extends MdbaseError {}
+
+/** The foreground wait expired. The original operation can still confirm the exact file. */
+export class UnconfirmedFileUpload extends EditorGatewayError {
+  constructor(mutationId: string, cause: unknown, readonly confirmation: Promise<CollectionFile>) {
+    super({ code: "outcome_unknown", recovery: "resolve_outcome", message: t`The file upload outcome is unknown.` },
+      { mutationId, cause });
+  }
+}
 
 export function gatewayError(error: unknown): string {
   if (error instanceof MdbaseConnectError) {
