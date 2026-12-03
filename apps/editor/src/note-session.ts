@@ -99,8 +99,10 @@ export class NoteSession {
   }
   /** A newly created note keeps accepting text in its creation buffer until
    * the session can take it, including while the first room join is pending. */
+  get roomReady() { return !this.lifetime.aborted && (!this.snapshot.room || this.snapshot.room.status === "live"); }
+
   waitForRoom(timeoutMs?: number) {
-    return this.waitUntil(() => !this.snapshot.room || this.snapshot.room.status === "live", timeoutMs);
+    return this.waitUntil(() => this.roomReady, timeoutMs);
   }
 
   /** A record watch and the room-entry stream can deliver the same write

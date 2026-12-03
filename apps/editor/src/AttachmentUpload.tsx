@@ -180,7 +180,7 @@ export function useAttachmentUpload(input: {
     const session = pickerSession.current ?? input.activeSession();
     pickerSession.current = undefined;
     if (!files.length) return;
-    if (!session || !await session.waitForRoom(NOTE_SESSION_TIMEOUT_MS) ||
+    if (!session || (!session.roomReady && !await session.waitForRoom(NOTE_SESSION_TIMEOUT_MS)) ||
         activeSession.current() !== session || !input.scope.isCurrent(token) || session.deleted) {
       input.setNotice(files.map(file => attachmentUploadFailure(file.name, undefined).message).join(" "), "error");
       return;

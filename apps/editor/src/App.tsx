@@ -368,7 +368,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   }));
   function savedNoteReadOnly(session?: NoteSession) {
     return mutationScope.current.isFrozen || !canEditNotes ||
-      !!(session?.snapshot.room && session.snapshot.room.status !== "live") ||
+      !!(session && !session.roomReady) ||
       !!(session?.reviewingDraft || session?.deleted || session?.deletedElsewhere || session?.restoring);
   }
   const noteReadOnly = savedNoteReadOnly(noteSessions.current.active);
