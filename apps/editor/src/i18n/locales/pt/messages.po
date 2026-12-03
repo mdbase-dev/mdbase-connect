@@ -1222,11 +1222,6 @@ msgstr "A solicitação de acesso aos anexos foi cancelada."
 msgid "Attachment access was declined."
 msgstr "O acesso aos anexos foi negado."
 
-#. placeholder {0}: upload.name
-#: src/AttachmentUpload.tsx
-msgid "Attachment progress for {0}"
-msgstr "Andamento do anexo de {0}"
-
 #: src/PropertiesPanel.tsx
 #: src/StructuredPropertiesEditor.tsx
 msgid "Automatic"
@@ -1446,7 +1441,6 @@ msgctxt "property type"
 msgid "Checkbox"
 msgstr "Caixa de seleção"
 
-#: src/AttachmentUpload.tsx
 #: src/note-mutation-presentation.ts
 #: src/WorkspaceChrome.tsx
 msgid "Checking"
@@ -4485,11 +4479,6 @@ msgctxt "settings view"
 msgid "Preferences stay in this browser."
 msgstr "As preferências permanecem neste navegador."
 
-#. placeholder {0}: upload.name
-#: src/AttachmentUpload.tsx
-msgid "Preparing “{0}”…"
-msgstr "Preparando “{0}”…"
-
 #: src/DeferredCodeEditor.tsx
 #: src/MarkdownNoteEditor.tsx
 msgid "Preparing editor…"
@@ -4642,10 +4631,6 @@ msgstr "Somente leitura"
 #: src/read-only-markdown.tsx
 msgid "Read-only Markdown preview"
 msgstr "Prévia de Markdown somente leitura"
-
-#: src/AttachmentUpload.tsx
-msgid "Reading"
-msgstr "Lendo"
 
 #: src/WorkspaceChrome.tsx
 msgid "Reading collection links…"
@@ -5873,6 +5858,7 @@ msgstr "O fluxo do arquivo terminou antes do tamanho selecionado."
 msgid "The file stream exceeded its selected size."
 msgstr "O fluxo do arquivo excedeu o tamanho selecionado."
 
+#: src/gateway.ts
 #: src/native-gateway.ts
 msgid "The file upload outcome is unknown."
 msgstr "O resultado do envio do arquivo é desconhecido."
@@ -5958,6 +5944,7 @@ msgstr "O texto da nota será substituído por esta versão de {when}. O texto a
 msgid "The operation could not be completed."
 msgstr "Não foi possível concluir a operação."
 
+#: src/AttachmentUpload.tsx
 #: src/gateway.ts
 msgid "The operation was cancelled."
 msgstr "A operação foi cancelada."
@@ -6710,10 +6697,6 @@ msgstr "“{0}” enviado. O arquivo da coleção foi confirmado; o link na nota
 #: src/AttachmentUpload.tsx
 msgid "Uploaded {uploaded} of {total} files."
 msgstr "{uploaded} de {total} arquivos enviados."
-
-#: src/AttachmentUpload.tsx
-msgid "Uploading"
-msgstr "Enviando"
 
 #. placeholder {0}: job.file.name
 #: src/code-editor-file-embeds.ts

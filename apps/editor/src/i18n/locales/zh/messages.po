@@ -1222,11 +1222,6 @@ msgstr "附件权限请求已取消。"
 msgid "Attachment access was declined."
 msgstr "附件权限请求被拒绝。"
 
-#. placeholder {0}: upload.name
-#: src/AttachmentUpload.tsx
-msgid "Attachment progress for {0}"
-msgstr "{0} 的附件上传进度"
-
 #: src/PropertiesPanel.tsx
 #: src/StructuredPropertiesEditor.tsx
 msgid "Automatic"
@@ -1446,7 +1441,6 @@ msgctxt "property type"
 msgid "Checkbox"
 msgstr "复选框"
 
-#: src/AttachmentUpload.tsx
 #: src/note-mutation-presentation.ts
 #: src/WorkspaceChrome.tsx
 msgid "Checking"
@@ -4485,11 +4479,6 @@ msgctxt "settings view"
 msgid "Preferences stay in this browser."
 msgstr "偏好设置仅保存在此浏览器中。"
 
-#. placeholder {0}: upload.name
-#: src/AttachmentUpload.tsx
-msgid "Preparing “{0}”…"
-msgstr "正在准备“{0}”…"
-
 #: src/DeferredCodeEditor.tsx
 #: src/MarkdownNoteEditor.tsx
 msgid "Preparing editor…"
@@ -4642,10 +4631,6 @@ msgstr "只读"
 #: src/read-only-markdown.tsx
 msgid "Read-only Markdown preview"
 msgstr "只读 Markdown 预览"
-
-#: src/AttachmentUpload.tsx
-msgid "Reading"
-msgstr "正在读取"
 
 #: src/WorkspaceChrome.tsx
 msgid "Reading collection links…"
@@ -5873,6 +5858,7 @@ msgstr "文件流尚未达到所选大小就已结束。"
 msgid "The file stream exceeded its selected size."
 msgstr "文件流超出了所选大小。"
 
+#: src/gateway.ts
 #: src/native-gateway.ts
 msgid "The file upload outcome is unknown."
 msgstr "文件上传结果未知。"
@@ -5958,6 +5944,7 @@ msgstr "笔记的文本将替换为 {when} 的此版本。当前文本会保留�
 msgid "The operation could not be completed."
 msgstr "无法完成操作。"
 
+#: src/AttachmentUpload.tsx
 #: src/gateway.ts
 msgid "The operation was cancelled."
 msgstr "操作已取消。"
@@ -6710,10 +6697,6 @@ msgstr "已上传“{0}”。集合中的文件已提交；笔记链接正在单
 #: src/AttachmentUpload.tsx
 msgid "Uploaded {uploaded} of {total} files."
 msgstr "已上传 {uploaded}/{total} 个文件。"
-
-#: src/AttachmentUpload.tsx
-msgid "Uploading"
-msgstr "正在上传"
 
 #. placeholder {0}: job.file.name
 #: src/code-editor-file-embeds.ts

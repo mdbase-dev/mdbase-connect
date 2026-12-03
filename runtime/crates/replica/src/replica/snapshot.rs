@@ -108,6 +108,16 @@ pub(super) fn ceil_log2(x: u64) -> u64 {
     }
 }
 
+/// A bootstrap install (`snapshot.md` §8) is optional: the log it would replace
+/// is still readable. Its control read-ahead is therefore kept in memory and
+/// committed with the swap, and a refused install restores the authority state
+/// captured when it began, so the replica replays under the policy at its head.
+pub(crate) struct BootstrapInstall {
+    pub(crate) before: super::apply_checkpoint::Checkpoint,
+    /// The read-ahead's policy, keyring, account-key and genesis meta, in order.
+    pub(crate) meta: Vec<(String, Option<Vec<u8>>)>,
+}
+
 /// An object to upload.
 #[derive(Debug, Clone)]
 pub(crate) struct Upload {

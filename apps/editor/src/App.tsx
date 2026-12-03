@@ -53,7 +53,7 @@ import { MoveNoteDialog } from "./MoveNoteDialog";
 import { QuickCreateRecord } from "./QuickCreateRecord";
 import { bulkFields, type BulkPropertyChange } from "./bulk-note-actions";
 import { useNoteActions } from "./use-note-actions";
-import { AttachmentProgress, AttachmentTransfer, CollectionFileUploadInput, attachmentMenuItem, useAttachmentUpload } from "./AttachmentUpload";
+import { AttachmentProgress, NoteAttachmentInput, CollectionFileUploadInput, attachmentMenuItem, useAttachmentUpload } from "./AttachmentUpload";
 import { collectionFileTitle, useCollectionBrowserEntries } from "./collection-browser";
 import { CollectionRail, ConnectionStatus, connectWorkspaceUrl, type ShownConnectionState } from "./CollectionRail";
 import { folderChangeMoves, type FolderChangePlan, type FolderChangeProgress, type FolderChangeResult } from "./folder-change";
@@ -2639,7 +2639,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
             <button onClick={() => void navigator.clipboard.writeText(session.snapshot.body)
               .then(() => setNotice(t`Copied the note’s text.`, "success"), () => setNotice(t`The note’s text could not be copied. Select it in the editor instead.`))}><Trans>Copy text</Trans></button>
           </section>}
-          {focused && <AttachmentTransfer controller={attachments} />}
+          {focused && <NoteAttachmentInput controller={attachments} />}
           {focused && !isNew && session && draft && activeRemoteDraft && activeRemoteDocument && <ConflictResolver disabled={readOnly} local={{ ...draft, frontmatter: session.snapshot.frontmatter }} remote={{ ...activeRemoteDraft, frontmatter: activeRemoteDocument.frontmatter }} onUseRemote={() => resolveConflict("theirs")} onKeepLocal={() => resolveConflict("mine")} />}
           {focused && !isNew && renamePlan && renamePlan.session === noteSessions.current.active && <div className="rename-confirm" role="alert">
             <div><strong><Trans>Rename this note?</Trans></strong><span>{plural(renamePlan.affectedPaths.length, { one: "# note contains links that will change.", other: "# notes contain links that will change." })}{renamePlan.warnings.length > 0 ? plural(renamePlan.warnings.length, { one: ` # link needs attention and won’t be changed automatically.`, other: ` # links need attention and won’t be changed automatically.` }) : ""}</span></div>
@@ -2706,7 +2706,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     const status = noteRowStatus(session);
     if (status) noteStatuses.set(session.document.path, status);
   }
-  return <div onKeyDownCapture={(event) => { event.currentTarget.dataset.keyboard = "true"; }}
+  const workspaceShell = <div onKeyDownCapture={(event) => { event.currentTarget.dataset.keyboard = "true"; }}
     onPointerDownCapture={(event) => { delete event.currentTarget.dataset.keyboard; }}
     className={`app-shell surface-${surface} pane-${mobilePane}${focusMode ? " focus-mode" : ""}${focusMode && preferences.typewriterScrolling ? " typewriter-mode" : ""}${inspectorVisible ? " inspector-visible" : ""}${layout.collectionCollapsed ? " collection-pane-collapsed" : ""}${hasListPane && layout.listCollapsed ? " list-pane-collapsed" : ""}${hasListPane ? "" : " no-list-pane"}${resizingPane ? " resizing-pane" : ""}`}
     style={{
@@ -2834,7 +2834,6 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
         onUploadFiles={canUploadDirectFiles ? () => attachments.pickFiles() : undefined}
         onDropFiles={canUploadDirectFiles ? (files) => void attachments.dropFiles(files, uploadFolder) : undefined}
         uploadingFiles={Boolean(attachments.upload)}
-        uploadProgress={attachments.upload?.mode === "collection" ? <AttachmentProgress upload={attachments.upload} /> : undefined}
         onCollections={() => returnToMobilePane("collections")}
         leadingActions={layout.collectionCollapsed && <PaneControl pane="collections" label={t`Show collections sidebar`} visibility="show" onClick={() => setLayout((current) => ({ ...current, collectionCollapsed: false }))} />}
         trailingActions={<PaneControl pane="list" label={t`Hide notes sidebar`} visibility="hide" onClick={() => setLayout((current) => ({ ...current, listCollapsed: true }))} />}
@@ -3029,6 +3028,10 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     <CollectionFileUploadInput controller={attachments} folder={uploadFolder} />
     <NotePreviewCard preview={notePreviewController.preview} />
     <Toaster items={activeToasts} onDismiss={dismissToast} />
+  </div>;
+  return <div className="editor-workspace-frame">
+    <AttachmentProgress controller={attachments} />
+    {workspaceShell}
   </div>;
 }
 
