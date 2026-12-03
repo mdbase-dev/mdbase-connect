@@ -882,3 +882,38 @@ fn a_snapshot_install_applies_the_devices_own_later_enrolment() {
     assert_eq!(b.r.stats.voided, 0);
     assert_eq!(b.r.sync_status().incidents, vec![]);
 }
+
+/// A new device joins before its grant, as an approved browser does: it waits
+/// for its key at the first sealed entry without trying the snapshot it cannot
+/// open, then installs the newest snapshot instead of replaying the log
+/// (`snapshot.md` §8). The log is not compacted.
+#[test]
+fn a_device_granted_after_it_joined_installs_the_snapshot_once_keyed() {
+    let (svc, mut cp, mut a) = world(CState::E2e);
+    let entry = a.r.head().seq;
+    for i in 2..12u8 {
+        a.create(i, &format!("note-{i}.md"), "before the snapshot");
+    }
+    settle(&mut [&mut a]);
+    a.r.build_snapshot_now().unwrap();
+    settle(&mut [&mut a]);
+    assert_eq!(a.r.stats.snapshots_built, 1);
+    a.create(12, "tail.md", "after the snapshot");
+    settle(&mut [&mut a]);
+    enrol_b(&svc, &mut cp);
+    let mut b = open(&svc, 2, B_KEYS);
+    settle(&mut [&mut b]);
+    assert_eq!(waiting_at(&b), Some(entry));
+    assert_eq!(b.r.stats.snapshots_installed, 0);
+    assert!(b.r.install_refused.is_none(), "nothing was tried without a key");
+    member_grant(&mut a, B, B_KEYS.1);
+    probe(&mut b);
+    assert_eq!(b.r.stats.snapshots_installed, 1);
+    assert_eq!(b.r.head(), a.r.head());
+    assert_eq!(b.doc(1).as_deref(), Some("written before B joined"));
+    assert_eq!(b.doc(11).as_deref(), Some("before the snapshot"));
+    assert_eq!(b.doc(12).as_deref(), Some("after the snapshot"));
+    assert!(b.r.stalled.is_none());
+    assert_eq!(b.r.stats.voided, 0);
+    assert_eq!(b.r.sync_status().incidents, vec![]);
+}

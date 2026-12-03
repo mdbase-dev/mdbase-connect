@@ -310,6 +310,14 @@ impl<S: Store> Replica<S> {
     /// failure is this replica's (its store), not a snapshot's.
     fn install_abort(&mut self, mut kind: IncidentKind, why: &str) {
         self.install_retry = false;
+        if let Some(b) = self.install_bootstrap.take()
+            && let Err(reason) = b.before.restore_authority(self)
+        {
+            self.raise_fence(
+                crate::replica::apply_checkpoint::Fence::Store,
+                format!("{reason}: snapshot install: {why}"),
+            );
+        }
         if let Some(Install::Chunks(chunks)) = self.install.take() {
             self.cancel_install_chunks(chunks.in_flight);
         }
@@ -866,6 +874,10 @@ impl<S: Store> Replica<S> {
         } else {
             staged.clear_confirmed = true;
         }
+        if let Some(b) = self.install_bootstrap.as_mut() {
+            // The bootstrap's control read-ahead lands with the state it verified.
+            staged.meta.splice(0..0, std::mem::take(&mut b.meta));
+        }
         staged.head = Some(head);
         staged
             .meta
@@ -906,6 +918,7 @@ impl<S: Store> Replica<S> {
         }
         self.remember_editor_writes(editor_writes);
         // Swapped in: nothing after this is a reason to try another snapshot.
+        self.install_bootstrap = None;
         self.install_offer = None;
         self.install_refused = None;
         if base.is_some() {
