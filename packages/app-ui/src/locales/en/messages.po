@@ -1427,6 +1427,11 @@ msgstr "Pick one or more"
 msgid "Plan tasks and projects"
 msgstr "Plan tasks and projects"
 
+#: src/UploadProgress.tsx
+msgctxt "File upload progress"
+msgid "Preparing “{name}”…"
+msgstr "Preparing “{name}”…"
+
 #: src/collections/copy.ts
 msgctxt "Collection access interface"
 msgid "Preparing secure access…"
@@ -1877,6 +1882,16 @@ msgctxt "Collection storage mode"
 msgid "Stop this switch to Private?"
 msgstr "Stop this switch to Private?"
 
+#: src/UploadProgress.tsx
+msgctxt "File upload progress"
+msgid "Stop upload"
+msgstr "Stop upload"
+
+#: src/UploadProgress.tsx
+msgctxt "File upload progress"
+msgid "Stop waiting"
+msgstr "Stop waiting"
+
 #: src/CollectionModeControl.tsx
 msgctxt "Collection storage mode"
 msgid "Stopping…"
@@ -2221,6 +2236,11 @@ msgctxt "Collection storage mode"
 msgid "Update mdbase on these devices or remove them before trying again:"
 msgstr "Update mdbase on these devices or remove them before trying again:"
 
+#: src/UploadProgress.tsx
+msgctxt "File upload progress"
+msgid "Uploading “{name}”…"
+msgstr "Uploading “{name}”…"
+
 #: src/properties/labels.ts
 msgctxt "Before typed text, to take it as the value"
 msgid "Use"
@@ -2268,6 +2288,11 @@ msgstr "Verification could not be completed. Try again."
 #: src/FeedbackVerification.tsx
 msgid "Verification could not be loaded. Check your connection and try again."
 msgstr "Verification could not be loaded. Check your connection and try again."
+
+#: src/UploadProgress.tsx
+msgctxt "File upload progress"
+msgid "Waiting for confirmation of “{name}”…"
+msgstr "Waiting for confirmation of “{name}”…"
 
 #: src/live-preview/blocks.ts
 msgctxt "callout type"
