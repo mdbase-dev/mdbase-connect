@@ -6239,7 +6239,6 @@ msgstr "此联系人具有其他显式类型。请先在编辑器中审阅其类
 msgid "This contract does not expose simple top-level properties. Configure its field references in YAML."
 msgstr "此契约未公开简单的顶层属性。请在 YAML 中配置其字段引用。"
 
-#: src/App.tsx
 #: src/use-note-comments.ts
 msgid "This edit cannot be made here: its passage is no longer in the note’s text."
 msgstr "无法在此应用这项修改：其所针对的文字已不在笔记正文中。"

@@ -6239,7 +6239,6 @@ msgstr "Este contato tem outro tipo explícito. Revise primeiro as declarações
 msgid "This contract does not expose simple top-level properties. Configure its field references in YAML."
 msgstr "Este contrato não expõe propriedades simples de nível superior. Configure as referências de campo dele no YAML."
 
-#: src/App.tsx
 #: src/use-note-comments.ts
 msgid "This edit cannot be made here: its passage is no longer in the note’s text."
 msgstr "Esta edição não pode ser feita aqui: o trecho não está mais no texto da nota."

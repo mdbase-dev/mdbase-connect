@@ -1201,11 +1201,8 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     canWrite: canCreateNotes && !noteReadOnly && surface === "notes" && !openNew && !selectedCollectionFile,
     selection: () => activeEditorSelection(paneDocumentId(focusedPane(latestWorkspace.current), noteSessions.current.active?.editorSessionKey)),
     sessionFor: path => noteSessions.current.get(path),
-    applyBody: async body => {
-      const session = noteSessions.current.active;
-      if (!session || changeSessionDraft(session, { body }) === false) throw new Error(t`This edit cannot be made here: its passage is no longer in the note’s text.`);
-      await session.flush();
-    }
+    applyBody: (body, against) => !!renderedSession && renderedSession.markdown === against &&
+      changeSessionDraft(renderedSession, { body }) !== false
   } });
   // What every link property and link suggestion of this collection works with.
   const linking: RecordLinking = {

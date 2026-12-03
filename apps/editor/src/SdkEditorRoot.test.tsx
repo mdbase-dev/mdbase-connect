@@ -1946,3 +1946,35 @@ it("does not name an Untitled file from an unrelated save after a title edit was
   expect(f.replica.allRecords[0].path).toBe("Untitled.md");
   expect(submit.mock.calls.flatMap(([ops]) => ops.map(op => op.kind))).toEqual(["update"]);
 });
+
+it.each([true, false])("accepts an offline suggestion once with rooms enabled = %s", async rooms => {
+  const keys = ["document", "created_at", "motivation", "target", "suggestion", "status", "resolved_at"];
+  const fixture = await readyFixture({ rooms, contracts: [{ id: "mdbase.comment", version: "1.0.0", type: "comment",
+    fields: Object.fromEntries(keys.map(key => [key, key])) }] }, replica => {
+    replica.seedType("comment", {});
+    replica.seed({ path: "one.md", body: "# Title\n\nOne two three." });
+    replica.seed({ path: "comments/change.md", body: "Add punctuation", types: ["comment"], frontmatter: {
+      document: "[[one]]", created_at: "2026-12-01T00:00:00Z", motivation: "editing", status: "open",
+      target: { quote: { exact: "two" } }, suggestion: { replacement: "two!" }
+    } });
+  });
+  const reader = await fixture.replica.client();
+  onTestFinished(() => reader.close());
+  const view = render(<SdkEditorRoot sdk={fixture.mdbase} />);
+  fireEvent.click(await screen.findByRole("option", { name: /^(one|Title)( |$)/i }));
+  await waitFor(() => expect(screen.getByLabelText("Note body")).toHaveValue("One two three."));
+  fireEvent.click(await screen.findByRole("button", { name: "Comments" }));
+  const accept = await screen.findByRole("button", { name: "Accept" });
+  await act(async () => fixture.replica.setOnline(false));
+  await waitFor(() => expect(fixture.client.status.connection).toBe("offline"));
+  fireEvent.click(accept);
+  try {
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Accept" })).toBeNull(), { timeout: 7000 });
+    await act(async () => fixture.replica.setOnline(true));
+    await waitFor(async () => {
+      const record = await reader.get({ path: "one.md" }, { include: { body: true } });
+      expect(record.body).toBe("# Title\n\nOne two! three.");
+      expect((await reader.get({ path: "comments/change.md" })).frontmatter).toMatchObject({ status: "resolved", suggestion: { outcome: "accepted" } });
+    }, { timeout: 8000 });
+  } finally { fixture.replica.setOnline(true); view.unmount(); }
+}, 20000);

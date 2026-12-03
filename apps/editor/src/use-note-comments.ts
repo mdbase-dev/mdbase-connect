@@ -1,5 +1,6 @@
 import { t } from "@lingui/core/macro";
 import { MdbaseConnectError } from "./connect-types";
+import { isMdbaseError } from "@mdbase-dev/sdk";
 import { i18n } from "@lingui/core";
 import type { CommentAnchor, CommentAnchorCard } from "@mdbase-dev/ui/comment-anchors";
 import {
@@ -77,7 +78,7 @@ export interface CommentSurface {
   /** The editor's selection, as offsets in its text. */
   selection(): { from: number; to: number } | undefined;
   /** Replaces the note's body. */
-  applyBody(body: string): Promise<void>;
+  applyBody(body: string, against: string): boolean;
   sessionFor(path: string): NoteSession | undefined;
 }
 
@@ -218,21 +219,33 @@ export function useNoteComments({ gateway, description, notes, path, draft, mark
     return write(newCommentFields({ document, ...(target ? { target } : {}) }, new Date(), who.me?.link), text);
   }, [write]);
 
-  const reply = useCallback((thread: CommentThread, text: string) => {
-    const { path: document, people: who } = latest.current;
-    if (!document) return Promise.resolve<CommentResult>({ ok: false, message: t`Open a note to comment on it.` });
-    return write(newCommentFields({ document, thread: thread.root }, new Date(), who.me?.link), text);
-  }, [write]);
+  const checkedComment = useCallback(async (clicked: CommentRecord & Pick<NoteSummary, "id" | "revision">) => {
+    const changed = () => new Error(t`This item changed elsewhere. Review the latest version before trying again.`);
+    if (!clicked.id || !clicked.revision) throw changed();
+    const record = await gateway.read(clicked.path).catch((error: unknown) => {
+      if (isMdbaseError(error, "not_found")) throw changed();
+      throw error;
+    });
+    if (record.id !== clicked.id || record.revision !== clicked.revision) throw changed();
+    return record;
+  }, [gateway]);
 
-  const change = useCallback(async (comment: CommentRecord, kind: CommentChange): Promise<CommentResult> => {
-    const { implementations: types, people: who } = latest.current;
+  const reply = useCallback(async (thread: CommentThread, text: string): Promise<CommentResult> => {
+    const { path: document, people: who } = latest.current;
     try {
+      await checkedComment(thread.root);
+      if (!document) return { ok: false, message: t`Open a note to comment on it.` };
+      return write(newCommentFields({ document, thread: thread.root }, new Date(), who.me?.link), text);
+    } catch (error) { return failure(error); }
+  }, [checkedComment, write]);
+
+  const change = useCallback(async (comment: CommentRecord, kind: CommentChange, apply?: () => boolean): Promise<CommentResult> => {
+    const { implementations: types, people: who, surface: on } = latest.current;
+    try {
+      const displayed = await checkedComment(comment);
+      if (apply && !apply()) return { ok: false, message: t`This edit cannot be made here: its passage is no longer in the note’s text.` };
       const { fields, body } = changeFields(comment, kind, new Date(), who.me?.link);
-      const session = body === undefined ? undefined : latest.current.surface.sessionFor(comment.path);
-      const shown = body === undefined ? undefined : latest.current.notes.find(note => note.path === comment.path);
-      const displayed = session?.document ?? await gateway.read(comment.path);
-      if (body !== undefined && (shown?.id !== displayed.id || shown?.revision !== displayed.revision))
-        throw new Error(t`This item changed elsewhere. Review the latest version before trying again.`);
+      const session = body === undefined ? undefined : on.sessionFor(comment.path);
       const current = session ? await session.replacementBase(displayed) : displayed;
       const implementation = commentImplementationOf(current, types);
       if (!implementation) return { ok: false, message: t`${comment.path} is no longer a comment.` };
@@ -242,7 +255,7 @@ export function useNoteComments({ gateway, description, notes, path, draft, mark
     } catch (error) {
       return failure(error);
     }
-  }, [gateway, indexController]);
+  }, [checkedComment, gateway, indexController]);
 
   const [active, setActive] = useState<string | null>(null);
   // A comment being written: on a passage (offsets in the editor's text) or on the whole note.
@@ -289,15 +302,14 @@ export function useNoteComments({ gateway, description, notes, path, draft, mark
 
   const accept = useCallback(async (placedThread: PlacedThread): Promise<CommentResult> => {
     const { root } = placedThread.thread;
-    const { draft: current, stored: body, lead: offset, surface: on } = latest.current;
-    const next = current && offset !== undefined && root.target && root.suggestion
-      ? applySuggestion(body, root.target, root.suggestion.replacement) : null;
-    // A suggestion that reaches into the title is not the body editor's to make.
-    if (next === null || offset === undefined || next.slice(0, offset) !== body.slice(0, offset)) {
-      return { ok: false, message: t`This edit cannot be made here: its passage is no longer in the note’s text.` };
-    }
-    try { await on.applyBody(next.slice(offset)); } catch (error) { return failure(error); }
-    return change(root, { kind: "resolve", outcome: "accepted" });
+    const path = latest.current.path;
+    return change(root, { kind: "resolve", outcome: "accepted" }, () => {
+      const { draft: current, stored: body, lead: offset, surface: on } = latest.current;
+      if (!current || path !== latest.current.path || offset === undefined || !root.target || !root.suggestion) return false;
+      const next = applySuggestion(body, root.target, root.suggestion.replacement);
+      // A suggestion touching the title is outside the prose editor.
+      return next !== null && next.slice(0, offset) === body.slice(0, offset) && on.applyBody(next.slice(offset), body);
+    });
   }, [change]);
 
   const select = useCallback((placedThread: PlacedThread) => {

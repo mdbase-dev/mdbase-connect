@@ -6239,7 +6239,6 @@ msgstr "この連絡先には別の明示的な型があります。まずエデ
 msgid "This contract does not expose simple top-level properties. Configure its field references in YAML."
 msgstr "この契約は単純な最上位プロパティを公開していません。YAML でフィールド参照を設定してください。"
 
-#: src/App.tsx
 #: src/use-note-comments.ts
 msgid "This edit cannot be made here: its passage is no longer in the note’s text."
 msgstr "この編集はここでは適用できません。対象の箇所がノートの本文にもうありません。"
