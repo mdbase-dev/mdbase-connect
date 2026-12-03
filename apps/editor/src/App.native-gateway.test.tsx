@@ -144,7 +144,7 @@ describe("App with the native Editor gateway", () => {
         await act(async () => { deadline.abort(new DOMException("Upload took too long", "TimeoutError")); });
         await waitFor(() => expect(cleanup).toHaveBeenCalledTimes(1));
         expect(await screen.findByText("Couldn’t confirm whether refs.bib was uploaded. Check the collection’s files before uploading again.", {}, { timeout: 800 })).toBeVisible();
-        expect(screen.queryByRole("progressbar", { name: "Attachment progress for refs.bib" })).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "Stop waiting" })).not.toBeInTheDocument();
         expect(await gateway.listFiles()).toEqual([]);
         return;
       }

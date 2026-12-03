@@ -1,5 +1,5 @@
 import { t, plural } from "@lingui/core/macro";
-import { useLingui } from "@lingui/react";
+import { UploadProgress } from "@mdbase-dev/ui/upload-progress";
 import { isMdbaseError } from "@mdbase-dev/sdk";
 import { useRef, useState } from "react";
 import { MdbaseConnectError, type MdbaseFileProgress } from "./connect-types";
@@ -64,7 +64,6 @@ export function attachmentUploadFailure(name: string, error: unknown): Attachmen
 
 interface AttachmentUploadState {
   name: string;
-  mode: "note" | "collection";
   progress?: MdbaseFileProgress;
 }
 
@@ -337,10 +336,9 @@ export function useAttachmentUpload(input: {
     token: ReturnType<CollectionMutationScope["token"]>,
     reportFraction: (fraction: number) => void
   ): Promise<CollectionFile | AttachmentUploadStopped> {
-    const mode = session ? "note" : "collection";
     transfer.name = source.name;
     transfer.confirming = false;
-    setUpload({ name: source.name, mode });
+    setUpload({ name: source.name });
     const reserved = reservedPaths.current;
     const occupied = new Set([...reserved, ...input.inventory.getSnapshot().files.map((file) => normalizedFilePath(file.path))]);
     const path = session ? availableAttachmentPath(session.document.path, source.name, occupied)
@@ -361,7 +359,7 @@ export function useAttachmentUpload(input: {
         if (transfer.confirming) return;
         transfer.confirming = progress.phase === "confirming" || (progress.phase === "uploading"
           && progress.totalBytes > 0 && progress.transferredBytes >= progress.totalBytes);
-        setUpload({ name: source.name, mode, progress });
+        setUpload({ name: source.name, progress });
         if (progress.totalBytes > 0) reportFraction(Math.min(1, progress.transferredBytes / progress.totalBytes));
       }
     }).then(accept, error => {
@@ -421,17 +419,15 @@ export function attachmentMenuItem(
   };
 }
 
-export function AttachmentProgress({ upload }: { upload: AttachmentUploadState }) {
-  useLingui();
-  return <div className="notice attachment-progress" role="status" aria-live="polite">
-    <FilePlus aria-hidden="true" />
-    <span>{attachmentProgressLabel(upload)}</span>
-    {upload.progress && <progress
-      max={Math.max(upload.progress.totalBytes, 1)}
-      value={upload.progress.transferredBytes}
-      aria-label={t`Attachment progress for ${upload.name}`}
-    />}
-  </div>;
+export function AttachmentProgress({ controller }: { controller: AttachmentUploadController }) {
+  const upload = controller.upload;
+  if (!upload) return null;
+  const progress = upload.progress;
+  return <UploadProgress name={upload.name} onStop={controller.stop} state={
+    progress?.phase === "uploading"
+      ? { phase: "transferring", transferredBytes: progress.transferredBytes, totalBytes: progress.totalBytes }
+      : { phase: progress?.phase === "confirming" ? "confirming" : "preparing" }
+  } />;
 }
 
 export function CollectionFileUploadInput({
@@ -457,25 +453,21 @@ export function CollectionFileUploadInput({
   />;
 }
 
-export function AttachmentTransfer({ controller }: { controller: AttachmentUploadController }) {
-  useLingui();
-  return <>
-    <input
-      ref={controller.input}
-      className="attachment-input"
-      type="file"
-      multiple
-      tabIndex={-1}
-      aria-hidden="true"
-      disabled={controller.disabled}
-      onChange={(event) => {
-        const files = [...(event.currentTarget.files ?? [])];
-        event.currentTarget.value = "";
-        void controller.attach(files);
-      }}
-    />
-    {controller.upload?.mode === "note" && <AttachmentProgress upload={controller.upload} />}
-  </>;
+export function NoteAttachmentInput({ controller }: { controller: AttachmentUploadController }) {
+  return <input
+    ref={controller.input}
+    className="attachment-input"
+    type="file"
+    multiple
+    tabIndex={-1}
+    aria-hidden="true"
+    disabled={controller.disabled}
+    onChange={(event) => {
+      const files = [...(event.currentTarget.files ?? [])];
+      event.currentTarget.value = "";
+      void controller.attach(files);
+    }}
+  />;
 }
 
 export function availableAttachmentPath(notePath: string, sourceName: string, occupied: ReadonlySet<string>): string {
@@ -525,12 +517,4 @@ function pathFromNote(notePath: string, path: string): string {
   let shared = 0;
   while (shared < from.length && shared < to.length - 1 && from[shared] === to[shared]) shared += 1;
   return [...from.slice(shared).map(() => ".."), ...to.slice(shared)].join("/");
-}
-
-function attachmentProgressLabel(upload: AttachmentUploadState): string {
-  if (!upload.progress) return t`Preparing “${upload.name}”…`;
-  const phase = upload.progress.phase === "hashing" ? t`Checking` : upload.progress.phase === "uploading" ? t`Uploading` : t`Reading`;
-  const total = upload.progress.totalBytes;
-  return total <= 0 ? `${phase} “${upload.name}”…`
-    : `${phase} “${upload.name}” · ${Math.min(100, Math.round(upload.progress.transferredBytes / total * 100))}%`;
 }
