@@ -77,6 +77,38 @@ describe("note sessions", () => {
     note.release();
   });
 
+  it.each(["title", "property"] as const)("saves the later %s edit when confirmation omits inline records", async field => {
+    const f = await readyFixture({}, r => r.seed({ path: "one.md", types: ["note"], body: "Body",
+      frontmatter: { title: "Original title", topic: "Original topic" } }));
+    const gateway = new NativeEditorGateway(f.mdbase, f.connection);
+    const note = new NoteSession(await gateway.openNote("one.md"), () => [
+      { name: "note", extensions: {}, schema: {}, collection: { display: { name_field: "title" } } }
+    ]);
+    const edit = (value: string) => {
+      if (field === "title") note.edit({ ...note.draft, title: value });
+      else expect(note.handoffFields({ topic: value }, note.snapshot.frontmatter)).toBeUndefined();
+    };
+    // The browser-local runtime confirms the submit with its record, then
+    // answers the separate lookup for that mutation with status alone.
+    const update = f.client.update.bind(f.client);
+    vi.spyOn(f.client, "update").mockImplementationOnce((ref, change, options) =>
+      update(ref, change, { ...options, wait: "confirmed" }));
+    const lookup = f.client.awaitReceipt.bind(f.client);
+    vi.spyOn(f.client, "awaitReceipt").mockImplementationOnce(async (...args) => {
+      const { records: _records, ...confirmed } = await lookup(...args);
+      edit("Later edit");
+      return confirmed;
+    });
+    try {
+      edit("First edit");
+      await note.save();
+      expect(note.reviewingDraft).toBe(false);
+      const saved = await gateway.read("one.md");
+      expect(saved.frontmatter[field === "title" ? "title" : "topic"]).toBe("Later edit");
+      expect(saved.body).toBe("Body");
+    } finally { note.release(); }
+  });
+
   it("continues typing after its own confirmed write without an inline revision", async () => {
     const { note, client, gateway } = await opened("Base");
     const receipt = client.awaitReceipt.bind(client);
