@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { access, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import test from "node:test";
@@ -92,6 +93,31 @@ test("the Linux package fixtures resolve from pinned bases and dated or GA archi
   assert.match(dockerfile, /snapshot\.ubuntu\.com\/ubuntu\/\$\{APT_SNAPSHOT\}/);
   assert.match(dockerfile, /\/fedora\/linux\/releases\/44\/Everything\/\$basearch\/os\//);
   assert.doesNotMatch(dockerfile, /archive\.ubuntu\.com|deb\.debian\.org|^metalink=/m);
+});
+
+test("a Linux package fixture build retries twice with backoff, then fails", async () => {
+  const { buildFixtureForTest, buildRetryDelaysMs, fixtureTag, fixtureTargets } =
+    await import("../../apps/desktop/test/linux-packages/image.mjs");
+  const dockerfile = await readFile(resolve(repoRoot, "apps/desktop/test/linux-packages/Dockerfile"));
+  const key = createHash("sha256").update(dockerfile).digest("hex").slice(0, 16);
+  assert.deepEqual(fixtureTargets.map(fixtureTag), ["builder", "deb", "rpm"]
+    .map(target => `mdbase-linux-packages-fixture:${target}-${key}`));
+  assert.deepEqual(buildRetryDelaysMs, [30_000, 90_000]);
+  const waits = [];
+  let calls = 0;
+  const flaky = failures => args => {
+    calls++;
+    assert.deepEqual(args.slice(0, 6), ["build", "--quiet", "--target", "deb", "--tag", fixtureTag("deb")]);
+    if (calls <= failures) throw new Error("apt-get update exited 100");
+    return "sha256:built";
+  };
+  const wait = ms => waits.push(ms);
+  assert.equal(buildFixtureForTest("deb", fixtureTag("deb"), { wait, run: flaky(2) }), "sha256:built");
+  assert.deepEqual(waits, [30_000, 90_000]);
+  waits.length = 0; calls = 0;
+  assert.throws(() => buildFixtureForTest("deb", fixtureTag("deb"), { wait, run: flaky(3) }), /exited 100/);
+  assert.equal(calls, 3);
+  assert.deepEqual(waits, [30_000, 90_000]);
 });
 
 test("the qualification guide lists the registered suites and current matrix", async () => {

@@ -424,11 +424,32 @@ jobs:
           token: ${{ github.token }}
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      # Built fixture images, keyed by their fully pinned Dockerfile, so a slow
+      # snapshot mirror cannot fail the lane. Only main writes the cache.
+      - name: Restore Linux package fixture images
+        id: linux-fixtures
+        if: matrix.shard == 'linux-packages'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/linux-packages-fixtures.tar
+          key: linux-packages-fixtures-${{ hashFiles('apps/desktop/test/linux-packages/Dockerfile') }}
+      - name: Load Linux package fixture images
+        if: matrix.shard == 'linux-packages' && steps.linux-fixtures.outputs.cache-hit == 'true'
+        run: docker load --input "$RUNNER_TEMP/linux-packages-fixtures.tar"
       - name: Run ${{ matrix.shard }} system suites
         run: node test/system/run.mjs --suite "${{ matrix.suites }}" --no-prepare
         env:
           MDBASE_CONNECT_ENV: test
           MDBASE_CONNECT_SECRET_BACKEND: insecure-test-file
+      - name: Export Linux package fixture images
+        if: matrix.shard == 'linux-packages' && github.ref == 'refs/heads/main' && steps.linux-fixtures.outputs.cache-hit != 'true'
+        run: node apps/desktop/test/linux-packages/image.mjs --save "$RUNNER_TEMP/linux-packages-fixtures.tar"
+      - name: Save Linux package fixture images
+        if: matrix.shard == 'linux-packages' && github.ref == 'refs/heads/main' && steps.linux-fixtures.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/linux-packages-fixtures.tar
+          key: linux-packages-fixtures-${{ hashFiles('apps/desktop/test/linux-packages/Dockerfile') }}
 
   runtime-native:
     needs: classify
