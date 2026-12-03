@@ -278,13 +278,12 @@ export function useAttachmentUpload(input: {
         });
         if (!input.scope.owns(token)) return;
         references.push(attachmentReference(uploaded, session.document.path));
-        reportProgress((index + 1) / files.length);
       } catch (error) {
         if (!input.scope.owns(token)) return;
         // One rejected file must not drop the rest of the selection.
         failures.push(attachmentUploadFailure(source.name, error).message);
-        reportProgress((index + 1) / files.length);
       }
+      reportProgress((index + 1) / files.length);
     }
 
     if (!input.scope.owns(token)) return;
