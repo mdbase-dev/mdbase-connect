@@ -920,7 +920,13 @@ in what Obsidian saves.
   read that shows a later one has shown those before it. A save of the
   acknowledged buffer captures only the person's difference from its logical
   target. A later save also uses that target when Core’s merge of the delivery
-  and the save against the previous file is clean and equals the save. Otherwise
+  and the save against the previous file is clean and equals the save. That
+  reads the save as the editor's buffer with the delivery in it. A writer that
+  made the same change by itself on the old file writes the same bytes, and
+  its copy of that change is then taken for the delivery's: a later write of
+  the value stands over it and no conflict is recorded. Reading it the other
+  way would have every save typed beside a delivered change put that change
+  back after a peer had changed it again. Otherwise
   the changed source pieces distinguish a save built on the delivery from earlier typing. When it shows some changed pieces and the others still have
   their old file text, those pieces remain owed. The acknowledgement waits. When the owner reports clean after acknowledging and that report matches the
   verified file, in either arrival order, the replica reoffers the missing piece, including a reversal made before the save. A read of unchanged

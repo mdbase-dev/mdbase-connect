@@ -1879,7 +1879,8 @@ the live read of that save or after it. A newer dirty report withdraws the
 clean report. A clean report can confirm only an acknowledgement already in
 force when the report arrived because `applied` supersedes earlier reports. When a path changes owners, a save still
 in flight from the previous owner is ordinary outside input and merges like
-any other edit from outside. Only a live read or verified file write advances
+any other edit from outside, with the attribution described below for a change
+it shares with an outstanding delivery. Only a live read or verified file write advances
 the known file state. On `buffer_changed` the
 replica merges the returned text with the request's base and target using Core's
 record merge. It asks again against the returned buffer when the changes merge.
@@ -1918,9 +1919,10 @@ the replica chooses the base of the person's edit from a live read in this order
    This captures typing carried in a merged retry once.
 2. A read equal to the last verified file adds no edit.
 3. Core merges the logical target and the save against the last verified file.
-   If that merge is clean and equals the save, the save contains the delivered
-   change. The logical target is the edit base, including when the person
-   edited another property or body region in the same source piece.
+   If that merge is clean and equals the save, the save is read as the
+   editor's buffer saved with the delivered change in it. The logical target
+   is the edit base, including when the person edited another property or
+   body region in the same source piece.
 4. Otherwise the replica compares the changed source pieces. If one shows the
    delivered text and another still shows the old file text, the save proves
    only what it shows, adds no edit, and leaves the acknowledgement outstanding.
@@ -1929,6 +1931,16 @@ the replica chooses the base of the person's edit from a live read in this order
 
 Publication still requires file evidence. A delivered change, or a piece of it, that
 the person reverts before the editor has saved it is offered again.
+
+Rule 3 is an attribution, not a proof. The same bytes are written by an editor
+that took the delivered change and by a writer that made the same change by
+itself on the old file: another program, or a previous holder of the path whose
+save was still on its way. The replica reads both as the first, because the
+holder's editor has the delivered change in its buffer and saves it. For the
+second writer the change it shares with the delivery is then the delivery's and
+not its own edit: when a later write has changed that value again, the later
+value stands and no conflict is recorded for it. What that writer changed
+besides is captured as its edit.
 
 After the file shows a newer target, a later save of older text is an ordinary
 external edit. A live read can prove an ordered prefix even when its text equals
