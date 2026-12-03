@@ -479,7 +479,11 @@ fn dependency_closure(meta: &Value, krate: &str, normal_only: bool) -> Vec<(Stri
 }
 
 /// Test-only features that must never reach a shipped build.
-const GUARDED: &[(&str, &str)] = &[("mdbn-replica", "testing"), ("mdbn-noise", "testing")];
+const GUARDED: &[(&str, &str)] = &[
+    ("mdbn-replica", "testing"),
+    ("mdbn-replica", "test-fixtures"),
+    ("mdbn-noise", "testing"),
+];
 
 /// Ways a shipped crate enables any guarded test-only feature.
 fn testing_feature_violations(meta: &Value, krate: &str) -> Vec<String> {
