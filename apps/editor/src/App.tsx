@@ -63,7 +63,7 @@ import { ConnectScreen } from "./ConnectionScreens";
 import type { LeaveIntent } from "@mdbase-dev/ui/collections";
 import type { EditorCollectionSwitcher } from "./editor-collections";
 import { ConflictResolver } from "./ConflictResolver";
-import { frontmatterPatch, newNoteEditorKey } from "./note";
+import { frontmatterPatch, headingBodyFrom, newNoteEditorKey } from "./note";
 import { ConfirmDialog } from "@mdbase-dev/ui/confirm-dialog";
 import { CommandPalette, shortcutLabel, type Command } from "@mdbase-dev/ui/command-palette";
 import { Toaster, type ToastItem } from "@mdbase-dev/ui/toast";
@@ -2662,7 +2662,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
                 onChange={(properties) => editNewNote(isNew.id, { properties })}
                 onValidityChange={(propertiesValid) => editNewNote(isNew.id, { propertiesValid })} />
             </section> : undefined}
-            room={isNew ? undefined : session?.roomEditor} heading={session?.draft.source.kind === "heading"}
+            room={isNew ? undefined : session?.roomEditor} roomTextFrom={session?.draft.source.kind === "heading" ? headingBodyFrom : undefined}
             onTitleCommit={isNew ? () => void writeNewNote(isNew.id) : focused && session ? changed => { if (changed) void nameUntitledNote(session); } : undefined}
             remoteApplyToken={session?.replaced} autoFocus={focused && editorAutoFocus}
             currentPath={shown.path} linkTargets={around.linkTargets} recentPaths={recentPaths} getLinkSuggestions={getLinkOptions} linkTypes={linkTypeNames} onCreateLinked={linking.onCreate}

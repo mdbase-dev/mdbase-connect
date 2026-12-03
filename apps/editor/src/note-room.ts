@@ -5,7 +5,6 @@ import { roomBinding, showRoomPeers, showRoomText, type RoomPeer, type RoomSelec
 import { type Compartment } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { changedSpan } from "./changed-span";
-import { headingBodyFrom } from "./note";
 
 export { liveRooms };
 export type EditorLease = RecordLease & { roomEditor?: NoteRoom };
@@ -65,9 +64,9 @@ export class NoteRoom {
     });
   }
 
-  bind(view: EditorView, mode: Compartment, heading: boolean) {
+  bind(view: EditorView, mode: Compartment, textFrom?: (text: string) => number) {
     const text = this.text!;
-    const range = { textFrom: heading ? headingBodyFrom : undefined };
+    const range = { textFrom };
     const presence = this.client.presence;
     const supported = this.client.hello.features.includes("presence-v1");
     const publish = (selection: RoomSelection | null) => {

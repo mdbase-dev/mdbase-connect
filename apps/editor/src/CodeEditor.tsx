@@ -69,7 +69,7 @@ export type MarkdownFormat = "bold" | "italic" | "code" | "link";
 
 interface CodeEditorProps {
   room?: import("./note-room").NoteRoom;
-  heading?: boolean;
+  roomTextFrom?: (text: string) => number;
   value: string;
   onChange?: (value: string) => void | boolean;
   label: string;
@@ -160,7 +160,7 @@ export { internalLinkAt } from "./code-editor-writer-interactions";
 export { linkCompletion, mentionScope } from "./code-editor-completions";
 
 export function CodeEditor({
-  room, heading = false,
+  room, roomTextFrom,
   value,
   onChange,
   label,
@@ -457,13 +457,13 @@ export function CodeEditor({
     const view = viewRef.current;
     if (!view || !room || !roomText) return;
     bound.current = room;
-    const stop = room.bind(view, roomMode.current, heading);
+    const stop = room.bind(view, roomMode.current, roomTextFrom);
     return () => {
       stop();
       if (viewRef.current === view) view.dispatch({ effects: roomMode.current.reconfigure(emptyExtension) });
       bound.current = undefined;
     };
-  }, [room, roomText, heading]);
+  }, [room, roomText, roomTextFrom]);
 
   useEffect(() => {
     let cancelled = false;

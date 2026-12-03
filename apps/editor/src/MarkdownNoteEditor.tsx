@@ -23,7 +23,7 @@ import { noteWriter } from "./workspace-chunks";
 
 interface MarkdownNoteEditorProps {
   room?: import("./note-room").NoteRoom;
-  heading?: boolean;
+  roomTextFrom?: (text: string) => number;
   editorKey: string;
   /** The title field's id, unique on the page: each editor pane has its own. */
   titleId?: string;
@@ -149,7 +149,7 @@ function NoteHeader({ title, titleId, readOnly, provenance, titlePlaceholder, fo
   </>;
 }
 
-export function MarkdownNoteEditor({ room, heading, editorKey, titleId = "note-title", draft, preferences, documentId, currentPath, linkTargets, recentPaths,
+export function MarkdownNoteEditor({ room, roomTextFrom, editorKey, titleId = "note-title", draft, preferences, documentId, currentPath, linkTargets, recentPaths,
   getLinkSuggestions, linkTypes, onCreateLinked, embeddedFiles, embeddedNotes, files, notes, insertion, onUploadAttachment, remoteApplyToken, valueIsCurrent, onTitleChange, onTitleVisibilityChange, onBodyChange,
   onOpenLink, onCreateLink, onPreviewLink, onDismissLinkPreview, onOpenFile, onOpenFileLink,
   onVisibleFileEmbeds, onVisibleNoteEmbeds, footer, autoFocus = true, readOnly = false, provenance,
@@ -170,7 +170,7 @@ export function MarkdownNoteEditor({ room, heading, editorKey, titleId = "note-t
     }} onTitleVisibilityChange={onTitleVisibilityChange} />;
   return <article className="writing-surface" style={{ "--editor-font-size": `${preferences.fontSize}px` } as CSSProperties}>
     <Suspense fallback={<div className="note-loading"><div className="note-header">{header}</div><div className="body-editor code-editor-loading" role="status" aria-label={t`Loading note editor`} aria-busy="true"><span className="sr-only"><Trans>Preparing editor…</Trans></span><SkeletonLines count={5} /></div></div>}>
-      <noteWriter.Component room={room} heading={heading} key={editorKey} value={draft.body} onChange={onBodyChange} label={t`Note body`} language="markdown" readOnly={readOnly}
+      <noteWriter.Component room={room} roomTextFrom={roomTextFrom} key={editorKey} value={draft.body} onChange={onBodyChange} label={t`Note body`} language="markdown" readOnly={readOnly}
         variant="writer" placeholder={t`Start writing`} vimEnabled={preferences.vim} lineWrapping={preferences.lineWrapping}
         typewriter={preferences.focusMode && preferences.typewriterScrolling} quietMarkdown={preferences.quietMarkdown} autoFocus={autoFocus} className="body-editor" documentId={documentId}
         currentPath={currentPath} linkTargets={linkTargets} recentPaths={recentPaths} getLinkSuggestions={getLinkSuggestions} linkTypes={linkTypes} onCreateLinked={onCreateLinked}
