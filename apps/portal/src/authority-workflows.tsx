@@ -9,8 +9,8 @@ import {
   ApiError,
   type DevicePairing,
 } from "./api";
-import { finishDeniedPairing, pendingPairingChoice, rememberCollection, installationAccountLabel, installationRefusal, managedOriginsFor, message, NEW_COLLECTION, pairingInspectionPath } from "./portal-model";
-import { CollectionPicker, CollectionIdentity, RequestShell, fileActionLabel, useRequestExpiry } from "./authorization-review";
+import { fileActionLabel, finishDeniedPairing, pendingPairingChoice, rememberCollection, installationAccountLabel, installationRefusal, managedOriginsFor, message, NEW_COLLECTION, pairingInspectionPath } from "./portal-model";
+import { CollectionPicker, CollectionIdentity, RequestShell, useRequestExpiry } from "./authorization-review";
 import { RequestIdentity, RequestOutcome } from "./authorization-view";
 import { watchPairingCollections, watchPairingPreparation } from "./pairing-progress";
 import { Checkbox, CheckboxGroup } from "@mdbase-dev/ui/checkbox";

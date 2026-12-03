@@ -15,7 +15,7 @@ import {
 import React, { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Brand } from "./portal-ui";
 import { SignedOutFooter } from "./auth-view";
-import { initials, readRememberedCollection, scheduleAtDeadline } from "./portal-model";
+import { fileActionLabel, initials, readRememberedCollection, scheduleAtDeadline } from "./portal-model";
 import { literal } from "./literal";
 import { CloudIcon, DesktopIcon } from "@phosphor-icons/react";
 import { initialContractSetupChoice } from "./application-setup";
@@ -183,20 +183,6 @@ const PEOPLE_PERMISSION_LABELS: Record<string, string> = {
   get members() { return t(i18n)({ message: "See collection members' account identities, names and roles" }); }
 };
 
-const FILE_ACTION_LABELS: Record<ApplicationFileAction, string> = {
-  get list() { return t(i18n)({ message: "List file names and metadata" }); },
-  get read() { return t(i18n)({ message: "Read file contents", context: "Application access approval" }); },
-  get add() { return t(i18n)({ message: "Add new files", context: "Application access approval" }); },
-  get replace() { return t(i18n)({ message: "Replace existing files", context: "Application access approval" }); },
-  get move() { return t(i18n)({ message: "Move and rename files", context: "Application access approval" }); },
-  get delete() { return t(i18n)({ message: "Delete files", context: "Application access approval" }); }
-};
-
-/** Standalone permission labels also used by the exact-file consent screen. */
-export function fileActionLabel(action: ApplicationFileAction): string {
-  return FILE_ACTION_LABELS[action];
-}
-
 function fileScopeDescription(files: FileRequirements): string {
   return files.scope.kind === "collection"
     ? t(i18n)({ message: "Every visible folder. Hidden folders are always excluded." })
@@ -331,7 +317,7 @@ export function PermissionList({
         {fileRows.map(({ action, locked, required }) => <PermissionRow
           key={action}
           id={`files.${action}`}
-          label={FILE_ACTION_LABELS[action]}
+          label={fileActionLabel(action)}
           locked={locked}
           required={required}
           checked={selectedFiles.has(action)}
