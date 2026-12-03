@@ -1825,6 +1825,74 @@ describe("ConnectApp", () => {
     expect(localStorage.getItem(key)).not.toBeNull();
   });
 
+  it.each(["retry", "cancel"] as const)("keeps the creation dialog open while offline, then lets the user %s", async next => {
+    history.replaceState(null, "", "/collections");
+    const key = `mdbase.connect.collection-creation:${overview.user.id}`;
+    const user = userEvent.setup();
+    render(<ConnectApp />);
+    await user.click(await screen.findByRole("button", { name: "Add collection" }));
+    await user.click(screen.getByRole("button", { name: /New collection/ }));
+    await user.type(screen.getByLabelText("Collection name"), "Field notes");
+
+    const online = vi.mocked(fetch).getMockImplementation()!;
+    const creations: unknown[] = [];
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (new URL(String(input)).pathname === "/v1/account/collections" && init?.method === "POST") creations.push(JSON.parse(String(init.body)));
+      throw new TypeError("Failed to fetch");
+    });
+    await user.click(screen.getByRole("button", { name: "Create" }));
+
+    // The readback fails too, and the page behind shows that, but the dialog stays.
+    expect(await screen.findByText("We couldn't load Collections")).toBeInTheDocument();
+    const dialog = within(screen.getByRole("dialog", { name: "Add collection" }));
+    expect(dialog.getByRole("alert")).toHaveTextContent("Check your connection and try again.");
+    expect(dialog.getByLabelText("Collection name")).toHaveValue("Field notes");
+    expect(creations).toHaveLength(1);
+    expect(localStorage.getItem(key)).not.toBeNull();
+
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (new URL(String(input)).pathname === "/v1/account/collections" && init?.method === "POST") {
+        creations.push(JSON.parse(String(init.body)));
+        return Response.json({ collection_id: overview.collections[0]!.id });
+      }
+      return online(input, init);
+    });
+    if (next === "retry") {
+      await user.click(dialog.getByRole("button", { name: "Retry creation" }));
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Add collection" })).not.toBeInTheDocument());
+      expect(creations).toHaveLength(2);
+      expect(creations[1]).toEqual(creations[0]);
+      expect(await screen.findByRole("button", { name: "Add collection" })).toBeInTheDocument();
+    } else {
+      await user.click(dialog.getByRole("button", { name: "Cancel" }));
+      expect(localStorage.getItem(key)).toBeNull();
+      fireEvent(window, new Event("online"));
+      await user.click(await screen.findByRole("button", { name: "Add collection" }));
+      await user.click(screen.getByRole("button", { name: /New collection/ }));
+      expect(screen.getByLabelText("Collection name")).toHaveValue("");
+      expect(screen.getByLabelText("Collection name")).toBeEnabled();
+      expect(screen.getByRole("button", { name: "Create" })).toBeEnabled();
+      expect(screen.queryByRole("button", { name: "Retry creation" })).not.toBeInTheDocument();
+      expect(creations).toHaveLength(1);
+    }
+    expect(localStorage.getItem(key)).toBeNull();
+  });
+
+  it("keeps a saved creation request when the dialog is dismissed rather than cancelled", async () => {
+    history.replaceState(null, "", "/collections");
+    const account = overview.user.id;
+    const key = `mdbase.connect.collection-creation:${account}`;
+    localStorage.setItem(key, JSON.stringify({ accountId: account, requestId: "11111111-1111-4111-a111-111111111111", displayName: "Uncertain name", timezone: "UTC" }));
+    const user = userEvent.setup();
+    render(<ConnectApp />);
+    await user.click(await screen.findByRole("button", { name: "Add collection" }));
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Add collection" })).not.toBeInTheDocument());
+    expect(localStorage.getItem(key)).not.toBeNull();
+    await user.click(screen.getByRole("button", { name: "Add collection" }));
+    expect(screen.getByRole("button", { name: "Retry creation" })).toBeInTheDocument();
+  });
+
   it("renames from overflow and confirms destructive collection actions in a modal", async () => {
     overview.hosted_collections = [hostedCollection()];
     const user = userEvent.setup();

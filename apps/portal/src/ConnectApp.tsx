@@ -287,6 +287,10 @@ function ConnectWorkspace({ onFeedbackContext }: { onFeedbackContext(view: Conne
     return succeeded;
   }, [refreshAfterMutation, reportError]);
 
+  const [collectionCreation, setCollectionCreation] = useState<{ open: boolean; start: CollectionLocation; serial: number }>({ open: false, start: "", serial: 0 });
+  const addCollection = useCallback((start: CollectionLocation) => setCollectionCreation(current => ({ open: true, start, serial: current.serial + 1 })), []);
+  const closeCollectionCreation = useCallback(() => setCollectionCreation(current => ({ ...current, open: false })), []);
+
   const perform = useCallback<PerformOperation>((id, action, inlineErrors, optimistic, receipt) => {
     if (busyRef.current.has(id)) return Promise.resolve(false);
     const result = performRequest(id, action, inlineErrors, optimistic, receipt);
@@ -440,13 +444,13 @@ function ConnectWorkspace({ onFeedbackContext }: { onFeedbackContext(view: Conne
       {activeView === "home" && <HomePage data={data} collections={collections} applications={homeApplications} origins={environmentOrigins} navigate={navigate} />}
       {activeView === "overview" && (selectedCollection
         ? <CollectionOverview error={mutationError} editorOrigin={editorOrigin} origins={environmentOrigins} collection={selectedCollection} applications={selectedApplications} busy={busy} perform={perform} />
-        : <Collections error={mutationError} key={data.user.id} editorOrigin={editorOrigin} data={data} rows={collections} busy={busy} perform={perform} navigate={navigate} />)}
+        : <Collections error={mutationError} key={data.user.id} editorOrigin={editorOrigin} data={data} rows={collections} busy={busy} perform={perform} navigate={navigate} onAdd={addCollection} />)}
       {activeView === "storage" && selectedCollection && <Storage error={mutationError} editorOrigin={editorOrigin} collection={selectedCollection} data={data} busy={busy} perform={perform} onRefresh={() => void refresh()} />}
       {activeView === "access" && !refreshError && selectedCollection && <AppAccess key={selectedCollection.id} error={mutationError} collectionName={selectedCollection.name} groups={selectedApplications} client={management} busy={busy} perform={perform}>
         <section><SectionTitle title={t(i18n)({ message: "Your person record", context: "Connect interface" })} /><div className="connect-row"><div><strong><Trans>Use an existing person or create a note</Trans></strong><small><Trans>Link your account to an editable record in this collection. Collection access is approved separately.</Trans></small></div>{editorOrigin && <a href={`${editorSurfaceUrls(selectedCollection.id, editorOrigin).settings}#your-person`}><Trans>Choose or create my person record</Trans></a>}</div></section>
         {selectedCollection.kind !== "local" && selectedCollection.source.access.can_manage_members && <CollectionSharingPanel error={mutationError} key={selectedCollection.id} sharingAvailable={data.collection_sharing_available === true} seatLimit={seatLimit(data, selectedCollection.source.access.relationship)} navigate={navigate} collection={selectedCollection.source} busy={busy} perform={perform} />}
       </AppAccess>}
-      {activeView === "collections" && <Collections error={mutationError} key={data.user.id} editorOrigin={editorOrigin} data={data} rows={collections} busy={busy} perform={perform} navigate={navigate} />}
+      {activeView === "collections" && <Collections error={mutationError} key={data.user.id} editorOrigin={editorOrigin} data={data} rows={collections} busy={busy} perform={perform} navigate={navigate} onAdd={addCollection} />}
       {activeView === "applications" && !refreshError && <AppAccess error={mutationError} editorOrigin={editorOrigin} groups={applications} client={management} busy={busy} perform={perform} />}
       {activeView === "computers" && <Computers error={mutationError} data={data} collectionCounts={computerCollectionCounts} busy={busy} perform={perform} />}
       {activeView === "account" && <AccountManagement client={management} overview={data} sessions={sessions} sessionsError={sessionsError} onOverviewRefresh={afterMutation => afterMutation ? refreshAfterMutation() : refresh()} onSignedOut={endSession} onDeleted={() => { clearOverviewPreview(); lifecycleRef.current?.abort(); setAccountDeleted(true); }} />}
@@ -454,6 +458,7 @@ function ConnectWorkspace({ onFeedbackContext }: { onFeedbackContext(view: Conne
       {activeView === "feedback" && !feedbackEnabled && <Page title={t(i18n)({ message: "Feedback unavailable", context: "Connect interface" })} intro={t(i18n)({ message: "This deployment has not configured a feedback destination." })}><section><Empty title={t(i18n)({ message: "Feedback is unavailable", context: "Connect interface" })} body={t(i18n)({ message: "Contact the person who operates this mdbase Connect deployment." })} /></section></Page>}
       </>}
     </main>
+    {data && <AddCollectionDialog key={`${data.user.id}:${collectionCreation.serial}`} open={collectionCreation.open} start={collectionCreation.start} data={data} busy={busy} perform={perform} onClose={closeCollectionCreation} />}
     <CommandPalette open={keyboard.open} commands={commands} onClose={keyboard.close} returnFocusRef={keyboard.invoker} showAll={["navigation", "commands"]} groupLabel={group => keyboard.groupLabels[group]} label={t(i18n)({ message: "Commands", context: "Connect interface" })} placeholder={t(i18n)`Search collections, apps, computers, sessions and actions`} emptyState={<><strong><Trans>No results</Trans></strong><p><Trans>Try an object name, its location, or an action such as Rename. Clear the search to browse.</Trans></p></>} />
     <KeyboardShortcuts keyboard={keyboard} commands={commands} />
   </div>;
@@ -761,7 +766,9 @@ function Storage({ error, collection, data, busy, perform, editorOrigin, onRefre
   </Page>;
 }
 
-const Collections = memo(function Collections({ error, data, rows, busy, perform, navigate, editorOrigin }: {
+type CollectionLocation = "" | "cloud" | "native";
+
+const Collections = memo(function Collections({ error, data, rows, busy, perform, navigate, editorOrigin, onAdd }: {
   editorOrigin?: string;
   data: ManagementOverview;
   rows: CollectionRow[];
@@ -769,17 +776,11 @@ const Collections = memo(function Collections({ error, data, rows, busy, perform
   error?: string;
   perform: PerformOperation;
   navigate(view: ConnectView, collectionId?: string): void;
+  onAdd(location: CollectionLocation): void;
 }) {
   useLocaleRevision();
-  const [creating, setCreating] = useState(false);
-  const [intent, setIntent] = useState<CollectionCreationIntent | null>(() => readCollectionCreation(data.user.id));
-  const [name, setName] = useState(() => readCollectionCreation(data.user.id)?.displayName ?? "");
-  const [creationError, setCreationError] = useState<string | null>(null);
-  const [creationConfirmed, setCreationConfirmed] = useState(false);
-  const [location, setLocation] = useState<"" | "cloud" | "native" | "quota" | "conflict">("");
   const [query, setQuery] = useState("");
   const filter = useRef<HTMLInputElement>(null);
-  const cloud = location === "cloud";
   const [initialIds] = useState(() => new Set(rows.map(collection => collection.id)));
   const locale = i18n.locale;
   const searchableRows = useMemo(() => rows.map(collection => ({
@@ -791,15 +792,53 @@ const Collections = memo(function Collections({ error, data, rows, busy, perform
     const visible = terms.length ? searchableRows.filter(({ text }) => terms.every(term => text.includes(term))) : searchableRows;
     return visible.map(({ collection }) => <CollectionSummary error={error} key={collection.id} className={initialIds.has(collection.id) ? "" : "is-new"} collection={collection} navigate={navigate} editorOrigin={editorOrigin} busy={busy} perform={perform} />);
   }, [searchableRows, query, locale, initialIds, error, navigate, editorOrigin, busy, perform]);
+  return <Page title={t(i18n)({ message: "Collections", context: "Connect interface" })} intro={rows.length ? t(i18n)({ message: "Open a collection in the editor or manage how it syncs." }) : undefined} action={rows.length > 0 && <button data-command="create" className="mdbase-button is-secondary" onClick={() => onAdd("")}><Plus aria-hidden="true" /><Trans>Add collection</Trans></button>}>
+    <section className={rows.length >= 100 ? "connect-collections-list is-large" : "connect-collections-list"} aria-label={t(i18n)({ message: "Collections", context: "Connect interface" })}>
+      {(rows.length >= 10 || query) && <ListFilter label={t(i18n)`Filter collections`} value={query} onChange={setQuery} inputRef={filter} />}
+      {visibleRows}
+      {rows.length > 0 && visibleRows.length === 0 && <Empty title={t(i18n)`No collections match`} body={t(i18n)`Try another collection or computer name.`} action={<button className="mdbase-button is-tertiary" onClick={() => { setQuery(""); filter.current?.focus(); }}><Trans>Clear filter</Trans></button>} />}
+      {rows.length === 0 && <><Empty icon={false} title={t(i18n)({ message: "No collections", context: "Connect interface" })} body={t(i18n)`Choose where your first collection lives.`} /><CollectionLocationChoices canCreate={data.collection_creation_available === true} command onChoose={onAdd} /></>}
+    </section>
+  </Page>;
+});
+
+function CollectionLocationChoices({ canCreate, command = false, onChoose }: { canCreate: boolean; command?: boolean; onChoose(location: "cloud" | "native"): void }) {
+  return <div className="connect-location-choices">
+    <button data-command={command && canCreate ? "create" : undefined} data-autofocus={canCreate || undefined} className="connect-location-choice" disabled={!canCreate} onClick={() => onChoose("cloud")}><Cloud aria-hidden="true" /><span><strong><Trans>New collection</Trans></strong><small><Trans>Starts with a cloud copy, so apps can use it from any device. Add it to a computer later.</Trans></small></span></button>
+    <button data-command={command && !canCreate ? "create" : undefined} data-autofocus={!canCreate || undefined} className="connect-location-choice" onClick={() => onChoose("native")}><Computer aria-hidden="true" /><span><strong><Trans>A folder on this computer</Trans></strong><small><Trans>Choose a Markdown folder in the desktop app. It syncs from there.</Trans></small></span></button>
+  </div>;
+}
+
+/**
+ * The app shell renders this outside the current view, so a failed overview
+ * refresh (for example while offline) replaces the page behind it without
+ * closing the dialog or losing what it shows. It mounts afresh for each open.
+ */
+function AddCollectionDialog({ open, start, data, busy, perform, onClose }: {
+  open: boolean;
+  start: CollectionLocation;
+  data: ManagementOverview;
+  busy: BusyOperations;
+  perform: PerformOperation;
+  onClose(): void;
+}) {
+  useLocaleRevision();
+  const [intent, setIntent] = useState<CollectionCreationIntent | null>(() => readCollectionCreation(data.user.id));
+  const [name, setName] = useState(() => intent?.displayName ?? "");
+  const [creationError, setCreationError] = useState<string | null>(null);
+  const [creationConfirmed, setCreationConfirmed] = useState(false);
+  const [location, setLocation] = useState<CollectionLocation | "quota" | "conflict">(() => intent ? "cloud" : start);
+  const cloud = location === "cloud";
   const canCreate = data.collection_creation_available === true;
-  function choose(location: "" | "cloud" | "native" = "") {
-    const pending = readCollectionCreation(data.user.id);
-    setIntent(pending);
-    setName(pending?.displayName ?? "");
-    setLocation(pending ? "cloud" : location);
-    setCreationError(null);
-    setCreationConfirmed(false);
-    setCreating(true);
+  const creatingNow = busy.has("create-collection");
+  function cancel() {
+    // Cancel drops the saved request: the user chose not to create it, and a
+    // collection an earlier attempt did create still appears in the list.
+    // Escape, the backdrop and the close button keep it for a later retry.
+    if (intent) {
+      try {finishCollectionCreation(intent);} catch {/* If storage refuses, the next open offers the same request again, which stays safe. */}
+    }
+    onClose();
   }
   function validateName() {
     const error = !name.trim() ? t(i18n)`Enter a collection name.` : /[\u0000-\u001f\u007f-\u009f\u2028\u2029\ud800-\udfff]/u.test(name) ? t(i18n)({ message: "Use a single-line collection name." }) : null;
@@ -808,7 +847,7 @@ const Collections = memo(function Collections({ error, data, rows, busy, perform
   }
   async function create(event: FormEvent) {
     event.preventDefault();
-    if (!cloud || !canCreate || busy.has("create-collection") || !validateName()) return;
+    if (!cloud || !canCreate || creatingNow || !validateName()) return;
     let original: CollectionCreationIntent;
     try {
       // Another tab can finish the request and clear or replace the saved intent.
@@ -839,40 +878,28 @@ const Collections = memo(function Collections({ error, data, rows, busy, perform
       }
       setCreationConfirmed(true);
       try {finishCollectionCreation(original);} catch {setCreationError(t(i18n)({ message: "Created, but this browser could not clear its request. Retrying will use the same collection." })); return;}
-      setIntent(null); setCreating(false); setName("");
+      setIntent(null); onClose();
     }, true, undefined, t(i18n)`Created ${original.displayName}`);
   }
-  const choices = <div className="connect-location-choices">
-    <button data-command={!rows.length && canCreate ? "create" : undefined} data-autofocus={canCreate || undefined} className="connect-location-choice" disabled={!canCreate} onClick={() => choose("cloud")}><Cloud aria-hidden="true" /><span><strong><Trans>New collection</Trans></strong><small><Trans>Starts with a cloud copy, so apps can use it from any device. Add it to a computer later.</Trans></small></span></button>
-    <button data-command={!rows.length && !canCreate ? "create" : undefined} data-autofocus={!canCreate || undefined} className="connect-location-choice" onClick={() => choose("native")}><Computer aria-hidden="true" /><span><strong><Trans>A folder on this computer</Trans></strong><small><Trans>Choose a Markdown folder in the desktop app. It syncs from there.</Trans></small></span></button>
-  </div>;
-  return <Page title={t(i18n)({ message: "Collections", context: "Connect interface" })} intro={rows.length ? t(i18n)({ message: "Open a collection in the editor or manage how it syncs." }) : undefined} action={rows.length > 0 && <button data-command="create" className="mdbase-button is-secondary" onClick={() => choose()}><Plus aria-hidden="true" /><Trans>Add collection</Trans></button>}>
-    <section className={rows.length >= 100 ? "connect-collections-list is-large" : "connect-collections-list"} aria-label={t(i18n)({ message: "Collections", context: "Connect interface" })}>
-      {(rows.length >= 10 || query) && <ListFilter label={t(i18n)`Filter collections`} value={query} onChange={setQuery} inputRef={filter} />}
-      {visibleRows}
-      {rows.length > 0 && visibleRows.length === 0 && <Empty title={t(i18n)`No collections match`} body={t(i18n)`Try another collection or computer name.`} action={<button className="mdbase-button is-tertiary" onClick={() => { setQuery(""); filter.current?.focus(); }}><Trans>Clear filter</Trans></button>} />}
-      {rows.length === 0 && <><Empty icon={false} title={t(i18n)({ message: "No collections", context: "Connect interface" })} body={t(i18n)`Choose where your first collection lives.`} />{choices}</>}
-    </section>
-    <Dialog open={creating} title={t(i18n)({ message: "Add collection", context: "Connect interface" })} closeDisabled={busy.has("create-collection")} onClose={() => setCreating(false)}>
-      {!location && choices}
-      {location === "quota" && <CollectionQuotaNotice data={data} message={creationError} />}
-      {location === "conflict" && <p role="alert">{creationError}</p>}
-      {(location === "quota" || location === "conflict") && <footer className="mdbase-dialog-actions">
-        <button className="mdbase-button is-primary" type="button" data-autofocus onClick={() => setCreating(false)}><Trans>Back to collections</Trans></button>
-      </footer>}
-      {cloud && <form className="connect-edit-form" noValidate onSubmit={event => void create(event)}>
-        <p className="connect-muted"><Trans>Starts with a cloud copy</Trans></p>
-        <label><span><Trans>Collection name</Trans></span><input className="mdbase-field" autoFocus maxLength={200} value={name} disabled={intent !== null || busy.has("create-collection")} aria-invalid={Boolean(creationError)} aria-describedby="collection-create-error" onBlur={validateName} onChange={event => setName(event.target.value)} /></label>
-        <p className="connect-field-error" role={creationError ? "alert" : undefined} id="collection-create-error">{creationError}</p>
-        {!canCreate && <p><Trans>Creating collections is unavailable on this server.</Trans></p>}
-        {busy.has("create-collection") ? <p role="status"><Trans>Creating your collection. This can take a moment.</Trans></p>
-          : intent && !creationConfirmed && <p role="status"><Trans>Your collection may already exist. Retry to finish setting up the same collection.</Trans></p>}
-        <footer className="mdbase-dialog-actions"><button className="mdbase-button is-tertiary" type="button" disabled={busy.has("create-collection")} onClick={() => setCreating(false)}><Trans>Cancel</Trans></button><button className="mdbase-button is-primary" data-autofocus={intent !== null || undefined} disabled={!canCreate || busy.has("create-collection")}>{busy.has("create-collection") ? t(i18n)({ message: "Creating…", context: "Connect interface" }) : intent ? t(i18n)({ message: "Retry creation", context: "Connect interface" }) : t(i18n)({ message: "Create", context: "Connect interface" })}</button></footer>
-      </form>}
-      {location === "native" && <div className="connect-edit-form"><p><Trans>Choose or create a folder in the desktop app. Collection files stay on this computer.</Trans></p><DesktopLink href="mdbase-connect://open"><Trans>Open desktop app</Trans></DesktopLink></div>}
-    </Dialog>
-  </Page>;
-});
+  return <Dialog open={open} title={t(i18n)({ message: "Add collection", context: "Connect interface" })} closeDisabled={creatingNow} onClose={onClose}>
+    {!location && <CollectionLocationChoices canCreate={canCreate} onChoose={next => { setLocation(next); setCreationError(null); }} />}
+    {location === "quota" && <CollectionQuotaNotice data={data} message={creationError} />}
+    {location === "conflict" && <p role="alert">{creationError}</p>}
+    {(location === "quota" || location === "conflict") && <footer className="mdbase-dialog-actions">
+      <button className="mdbase-button is-primary" type="button" data-autofocus onClick={onClose}><Trans>Back to collections</Trans></button>
+    </footer>}
+    {cloud && <form className="connect-edit-form" noValidate onSubmit={event => void create(event)}>
+      <p className="connect-muted"><Trans>Starts with a cloud copy</Trans></p>
+      <label><span><Trans>Collection name</Trans></span><input className="mdbase-field" autoFocus maxLength={200} value={name} disabled={intent !== null || creatingNow} aria-invalid={Boolean(creationError)} aria-describedby="collection-create-error" onBlur={validateName} onChange={event => setName(event.target.value)} /></label>
+      <p className="connect-field-error" role={creationError ? "alert" : undefined} id="collection-create-error">{creationError}</p>
+      {!canCreate && <p><Trans>Creating collections is unavailable on this server.</Trans></p>}
+      {creatingNow ? <p role="status"><Trans>Creating your collection. This can take a moment.</Trans></p>
+        : intent && !creationConfirmed && <p role="status"><Trans>Your collection may already exist. Retry to finish setting up the same collection.</Trans></p>}
+      <footer className="mdbase-dialog-actions"><button className="mdbase-button is-tertiary" type="button" disabled={creatingNow} onClick={cancel}><Trans>Cancel</Trans></button><button className="mdbase-button is-primary" data-autofocus={intent !== null || undefined} disabled={!canCreate || creatingNow}>{creatingNow ? t(i18n)({ message: "Creating…", context: "Connect interface" }) : intent ? t(i18n)({ message: "Retry creation", context: "Connect interface" }) : t(i18n)({ message: "Create", context: "Connect interface" })}</button></footer>
+    </form>}
+    {location === "native" && <div className="connect-edit-form"><p><Trans>Choose or create a folder in the desktop app. Collection files stay on this computer.</Trans></p><DesktopLink href="mdbase-connect://open"><Trans>Open desktop app</Trans></DesktopLink></div>}
+  </Dialog>;
+}
 
 function CollectionQuotaNotice({ data, message }: { data: ManagementOverview; message: string | null }) {
   const limit = data.subscription?.limits.max_hosted_collections;
