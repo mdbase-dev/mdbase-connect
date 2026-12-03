@@ -1920,6 +1920,89 @@ mod review_r3 {
                 .any(|r| r.acknowledged.is_some())
         }
 
+        const ORIGINAL_HEADER_NOTE: &str = "---\nstate: old\ntitle: X\n---\nbody";
+
+        fn assert_note_on_both_replicas(peer: &Node, holder: &Node, expected: &str) {
+            for node in [peer, holder] {
+                assert_eq!(record_text(node).as_deref(), Some(expected));
+                assert_eq!(fs::read_to_string(node.file()).unwrap(), expected);
+                assert!(node.r.store().hold(&RID).unwrap().is_none());
+                assert!(node.r.store().conflicts(Some(&RID)).unwrap().is_empty());
+            }
+        }
+
+        fn outside_save_repeats_blue(later_state: &str) {
+            let (_svc, mut peer, mut holder) = open_pair(later_state, ORIGINAL_HEADER_NOTE);
+            let blue = ORIGINAL_HEADER_NOTE.replace("old", "blue");
+            let first = acknowledge_change(&mut peer, &mut holder, ORIGINAL_HEADER_NOTE, &blue);
+            let later = ORIGINAL_HEADER_NOTE.replace("old", later_state);
+            let second = peer.change(Some(&blue), &later).mutation;
+            peer.drive();
+            holder.drive();
+            holder.no_callback();
+            assert!(ack_pending(&holder));
+
+            // §14 attributes a save containing the delivery to the acknowledged buffer.
+            // A second writer can produce identical bytes by editing the still-old file.
+            let outside_base = fs::read_to_string(holder.file()).unwrap();
+            assert_eq!(outside_base, ORIGINAL_HEADER_NOTE);
+            let outside = outside_base.replace("old", "blue").replace("X", "typed");
+            fs::write(holder.file(), outside).unwrap();
+            let mut reloaded = fs::read_to_string(holder.file()).unwrap();
+            clean(&mut holder, &reloaded);
+            observe_pair(&mut peer, &mut holder);
+            assert!(holder.r.store().hold(&RID).unwrap().is_none());
+            answer_requests(&mut holder, &mut reloaded);
+            let expected = later.replace("X", "typed");
+            assert_eq!(reloaded, expected);
+            save_file(&mut peer, &mut holder, &reloaded);
+            assert_note_on_both_replicas(&peer, &holder, &expected);
+            for receipt in [first, second] {
+                assert_eq!(holder.publication(receipt), Some(PublishState::Published));
+            }
+        }
+
+        #[test]
+        fn an_outside_save_that_repeats_the_delivered_change_is_read_as_the_editors_save() {
+            outside_save_repeats_blue("old");
+        }
+
+        #[test]
+        fn an_outside_save_repeating_the_delivery_preserves_a_third_peer_value_without_conflict() {
+            outside_save_repeats_blue("green");
+        }
+
+        #[test]
+        fn a_previous_holders_delayed_save_is_attributed_to_the_new_holders_delivery() {
+            let (_svc, mut peer, mut holder) =
+                open_pair("former-holder-save", ORIGINAL_HEADER_NOTE);
+            let file = fs::read_to_string(holder.file()).unwrap();
+            let pending_save = file.replace("old", "blue").replace("X", "typed");
+            holder.report(holder.s, &pending_save).unwrap();
+            holder.r.close(holder.s);
+
+            holder.s = session(&mut holder.r);
+            clean(&mut holder, &file);
+            let blue = file.replace("old", "blue");
+            acknowledge_change(&mut peer, &mut holder, &file, &blue);
+            peer.change(Some(&blue), &file);
+            peer.drive();
+            holder.drive();
+            holder.no_callback();
+            assert!(ack_pending(&holder));
+            assert_eq!(fs::read_to_string(holder.file()).unwrap(), file);
+
+            holder.advance(500);
+            save_file(&mut peer, &mut holder, &pending_save);
+            let expected = file.replace("X", "typed");
+            assert_eq!(record_text(&peer).as_deref(), Some(expected.as_str()));
+            assert_eq!(fs::read_to_string(holder.file()).unwrap(), pending_save);
+            holder.r.close(holder.s);
+            holder.advance(5_001);
+            observe_pair(&mut peer, &mut holder);
+            assert_note_on_both_replicas(&peer, &holder, &expected);
+        }
+
         #[test]
         fn typing_in_the_changed_header_does_not_undo_a_later_peer_edit() {
             let base = "---\nstate: old\ntitle: X\n---\nbody";
