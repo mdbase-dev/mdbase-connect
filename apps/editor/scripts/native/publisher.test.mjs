@@ -12,7 +12,7 @@ import { assertDispatch, assertCheckout, assertAncestor, deploymentFor } from '.
 import { loadOriginals, productionPin, compareInstalled, protectedHashes } from './originals.mjs';
 import { authenticateProduction, stagingArchive } from './authentication.mjs';
 import { prepareInstall, productionSdkTargets } from './install-inputs.mjs';
-import { capturePrevious, rollback } from './rollback.mjs';
+import { capturePrevious, crawlConcurrency, rollback } from './rollback.mjs';
 import { assertArtifactMetadata, assertArtifactRun, assertArtifactDirectory } from './artifact.mjs';
 import { inventoryDirectory } from './native-publish-bytes.mjs';
 import { sourcePolicy, assertHostingSource, verifyHosting, verifyPublication, DEPLOYMENT_VERIFY_MS, ALIAS_SETTLE_MS } from './hosting.mjs';
@@ -378,6 +378,42 @@ it('rolls production back, verifies the previous id and every transitive asset, 
  assert.equal((await rollback(htmlPrevious,{...options,fetchImpl:staleHeaders('/','text/html')},{source,settleMs:100})).ok,false,'documents must match exactly');
  await assert.rejects(capturePrevious({...options,fetchImpl:async(url,init)=>url===plan.origin+'/assets/entry.js'?new Response('missing',{status:404}):options.fetchImpl(url,init)}),/bytes unavailable/);
  assert.equal(createReceipt({plan,verification:{ok:false},previous,rollback:report}).status,'failed-or-incomplete');
+});
+it('snapshots the previous deployment with bounded concurrency and a path-sorted, order-independent result',async()=>{
+ const previousId='87654321-1234-4234-8234-123456789abc',previousUrl='https://87654321.mdbase-editor.pages.dev';
+ // 40 assets in the index, each naming one more: 80 delayed probes plus the shell.
+ const names=Array.from({length:40},(_,i)=>`/assets/c${String(i).padStart(2,'0')}.js`);
+ const bodies={'/':names.map(name=>`<script type="module" src="${name}"></script>`).join(''),
+  '/.well-known/mdbase-app.json':'{}','/mdbase-shell-sw.js':'self','/mdbase-shell-runtime.js':'self'};
+ for(const name of names)bodies[name]=`new URL("./${name.slice(8,11)}-w.wasm",import.meta.url)`;
+ const delayMs=40;
+ const snapshot=async delayFor=>{
+  let open=0,peak=0;
+  const fetchImpl=async url=>{
+   if(url.includes('api.cloudflare.com'))return Response.json({success:true,result:{name:'mdbase-editor',production_branch:'main',canonical_deployment:{id:previousId,url:previousUrl,environment:'production'}}});
+   const path=new URL(url).pathname;
+   open++;peak=Math.max(peak,open);
+   try{await new Promise(resolve=>setTimeout(resolve,delayFor(path)));}finally{open--;}
+   return new Response(bodies[path]??'asset '+path);
+  };
+  const started=performance.now();
+  const previous=await capturePrevious({accountId:'a'.repeat(32),apiToken:'test-double',fetchImpl});
+  return {previous,peak,elapsed:performance.now()-started};
+ };
+ const steady=await snapshot(()=>delayMs);
+ const paths=steady.previous.probes.map(p=>p.path);
+ assert.equal(paths.length,1+4+80-1,'index, shell paths, 40 chunks and 40 discovered workers');
+ assert.deepEqual(paths,[...paths].sort(),'probes are sorted by path');
+ assert.equal(steady.peak,crawlConcurrency,'the crawl keeps exactly the bound in flight');
+ // 84 probes (each 40 ms) plus the index and recheck: ~3.5 s one at a time, ~0.5 s eight at a time.
+ const sequential=(paths.length+1)*delayMs,ideal=Math.ceil((paths.length-1)/crawlConcurrency)*delayMs;
+ assert.ok(steady.elapsed>=ideal,`never more than the bound at once (${Math.round(steady.elapsed)} ms)`);
+ assert.ok(steady.elapsed<sequential/3,`wall time scales with concurrency (${Math.round(steady.elapsed)} ms vs ${sequential} ms sequential)`);
+ // Different completion orders give the same snapshot.
+ const shuffled=await snapshot(path=>(createHash('sha256').update(path).digest()[0]%8)*10);
+ assert.deepEqual(shuffled.previous,steady.previous);
+ const reversed=await snapshot(path=>Math.max(0,60-path.length));
+ assert.deepEqual(reversed.previous,steady.previous);
 });
 it('binds immutable artifact metadata AND the exact workflow/run attempt/manual ref',()=>{
  assertArtifactMetadata(metadata,expected);assertArtifactRun(run,expected);
