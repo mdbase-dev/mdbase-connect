@@ -365,6 +365,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   const noteSessions = useRef(new NoteSessionStore());
   function savedNoteReadOnly(session?: NoteSession) {
     return mutationScope.current.isFrozen || !canEditNotes ||
+      !!(session?.snapshot.room && session.snapshot.room.status !== "live") ||
       !!(session?.reviewingDraft || session?.deleted || session?.deletedElsewhere || session?.restoring);
   }
   const noteReadOnly = savedNoteReadOnly(noteSessions.current.active);
@@ -595,7 +596,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
       if (active) setDocument(session.document);
     }
     if (session.reproject(from !== path)) {
-      session.replaced += 1;
+      if (!snapshot.room && !previous.room) session.replaced += 1;
       if (active) setDraft(session.draft);
     }
     if (!session.reviewingDraft && snapshot.state === "conflict" && snapshot.remote && previous.state !== "conflict") {
@@ -2660,6 +2661,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
                 onChange={(properties) => editNewNote(isNew.id, { properties })}
                 onValidityChange={(propertiesValid) => editNewNote(isNew.id, { propertiesValid })} />
             </section> : undefined}
+            room={isNew ? undefined : session?.roomEditor} heading={session?.draft.source.kind === "heading"}
             onTitleCommit={isNew ? () => void writeNewNote(isNew.id) : focused && session ? changed => { if (changed) void nameUntitledNote(session); } : undefined}
             remoteApplyToken={session?.replaced} autoFocus={focused && editorAutoFocus}
             currentPath={shown.path} linkTargets={around.linkTargets} recentPaths={recentPaths} getLinkSuggestions={getLinkOptions} linkTypes={linkTypeNames} onCreateLinked={linking.onCreate}

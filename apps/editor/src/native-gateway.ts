@@ -108,6 +108,7 @@ export class NativeEditorGateway implements CollectionGateway {
   private membershipDowngrade = false;
   private readonly stops: Array<() => void> = [];
   private readonly scopeLifetime = new AbortController();
+  private readonly accountNames = new Map<string, string>();
   private readonly plans = new Map<string, TypePackPlan>();
 
   /** `declaration` is the bundled app declaration; with it the summary reports
@@ -165,6 +166,8 @@ export class NativeEditorGateway implements CollectionGateway {
     if (people) this.peopleDirectory = async (options: { signal?: AbortSignal } = {}) => {
       const directory = await people.directory({ members: "omit", signal: this.signal(options.signal) });
       this.check();
+      for (const person of [directory.account, ...(directory.members ?? [])])
+        if (person.accountId) this.accountNames.set(person.accountId, person.name);
       return directory;
     };
   }
@@ -635,15 +638,17 @@ export class NativeEditorGateway implements CollectionGateway {
     const isPrivate = this.isPrivate();
     const legacy = isPrivate || draft ? undefined : legacyNoteDraft(server, this.connection.id, path);
     const importDraft = draft ?? (legacy?.draft && !legacy.matches(await this.read(path)) ? legacy.draft : undefined);
+    const room = this.operations().includes("update") && this.client.hello.features.includes("room-v1") && this.syncState() !== "offline"
+      ? await import("./note-room") : undefined;
     const lease = await this.client.records.open(id ?? { path }, {
-      autosave: { idleMs: 650 }, requireLive: true, timeoutMs: NOTE_SESSION_TIMEOUT_MS,
+      room: room?.liveRooms, autosave: { idleMs: 650 }, requireLive: true, timeoutMs: NOTE_SESSION_TIMEOUT_MS,
       signal: this.scopeLifetime.signal,
       ...(isPrivate ? {} : { checkpoint: { scope: `mdbase-editor:${server}`, importDraft } })
     });
     try {
       this.check();
       legacy?.finish(lease.session.getSnapshot(), !!importDraft);
-      return lease;
+      return room ? { ...lease, roomEditor: new room.NoteRoom(lease, this.client, id => this.accountNames.get(id)) } : lease;
     } catch (error) { lease.release(); throw error; }
   }
 

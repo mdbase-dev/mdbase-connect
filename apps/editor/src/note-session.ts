@@ -1,10 +1,11 @@
+import type { EditorLease } from "./note-room";
 import { PropertyEdits, type FieldPatch } from "./property-edits";
-import { MdbaseError, type RecordSessionSnapshot, type PlainValue, type RecordLease, type RecordSession } from "@mdbase-dev/sdk";
+import { MdbaseError, type RecordSessionSnapshot, type PlainValue, type RecordSession } from "@mdbase-dev/sdk";
 import { t } from "@lingui/core/macro";
 import type { CollectionTypeDescriptor, JsonObject } from "./connect-types";
 import type { CollectionGateway, NoteDocument, TitleSource } from "./model";
 import { noteDocument } from "./next-editor-records";
-import { editableNote, newNoteEditorKey, persistedBody, sameFieldValue, titlePatch } from "./note";
+import { editableNote, headingBodyFrom, newNoteEditorKey, persistedBody, sameFieldValue, titlePatch } from "./note";
 
 export type SaveState = "saved" | "waiting" | "saving" | "conflict" | "recovery" | "error";
 export type NoteActivity = "saving" | "properties" | "renaming" | "moving" | "deleting" | "validating";
@@ -42,7 +43,7 @@ export class NoteSession {
   replaced = 0;
 
   constructor(
-    private readonly lease: RecordLease,
+    private readonly lease: EditorLease,
     private readonly types: () => CollectionTypeDescriptor[]
   ) {
     this.editorSessionKey = newNoteEditorKey(this.snapshot.record);
@@ -50,6 +51,7 @@ export class NoteSession {
   }
 
   get snapshot() { return this.lease.session.getSnapshot(); }
+  get roomEditor() { return this.lease.roomEditor; }
   get path() { return displayedRecord(this.snapshot).path; }
   get document() { return noteDocument(displayedRecord(this.snapshot), this.snapshot.state === "saved_on_device"); }
   get remoteDocument() { return this.snapshot.remote && noteDocument(this.snapshot.remote); }
@@ -64,7 +66,7 @@ export class NoteSession {
   }
   get windowWriting() {
     const { checkpoint, dirty, recovery } = this.snapshot;
-    return this.propertyEdits.dirty ||
+    return this.propertyEdits.dirty || (dirty && !!this.roomEditor?.text && this.roomEditor.text.toString() !== this.snapshot.body) ||
       ((dirty || !!recovery) && !(checkpoint?.stored && !checkpoint.problem));
   }
   get deletedElsewhere() { return this.snapshot.state === "deleted"; }
@@ -75,8 +77,21 @@ export class NoteSession {
     return state === "unsaved" ? "waiting" : state;
   }
 
-  subscribe(listener: () => void) { return this.lease.session.subscribe(listener); }
-  setBody(body: string) { this.lease.session.setBody(body); }
+  subscribe(listener: () => void) {
+    let text = this.roomEditor?.text;
+    text?.observe(listener);
+    const stop = this.lease.session.subscribe(() => {
+      const next = this.roomEditor?.text;
+      if (text !== next) { text?.unobserve(listener); text = next; text?.observe(listener); }
+      listener();
+    });
+    return () => { stop(); text?.unobserve(listener); };
+  }
+  setBody(body: string) {
+    const room = this.roomEditor;
+    if (room?.text) room.replace(room.text.toString(), body);
+    else this.lease.session.setBody(body);
+  }
   patchFrontmatter(patch: Parameters<RecordSession["patchFrontmatter"]>[0]) { this.lease.session.patchFrontmatter(patch); }
   handoffFields(patch: FieldPatch, against: JsonObject) {
     const values = this.snapshot.frontmatter;
@@ -137,7 +152,7 @@ export class NoteSession {
   }
 
   private project() {
-    return editableNote({ ...this.document, body: this.snapshot.body, frontmatter: this.snapshot.frontmatter }, this.types());
+    return editableNote({ ...this.document, body: this.roomEditor?.text?.toString() ?? this.snapshot.body, frontmatter: this.snapshot.frontmatter }, this.types());
   }
 
   edit(draft: Draft): void {
@@ -146,7 +161,14 @@ export class NoteSession {
     const previous = this.draft;
     this.draft = draft;
     try {
-      if (body !== this.snapshot.body) this.setBody(body);
+      const room = this.roomEditor;
+      if (room?.text && titleChanged && draft.source.kind !== "frontmatter") {
+        const content = room.text.toString();
+        const prefix = content.slice(0, headingBodyFrom(content));
+        const newline = content.includes("\r\n") ? "\r\n" : "\n";
+        const ending = prefix ? prefix.slice(prefix.trimEnd().length) : newline + (content ? newline : "");
+        room.replace(prefix, `# ${draft.title.trim() || "Untitled"}${ending}`);
+      } else if (!room?.text && body !== this.snapshot.body) this.setBody(body);
       const { frontmatter } = this.snapshot;
       const patch = titlePatch(draft.title, draft.source, frontmatter);
       if (titleChanged && !matchesTitlePatch(frontmatter, patch)) this.patchFrontmatter(patch as Record<string, PlainValue>);
@@ -162,8 +184,9 @@ export class NoteSession {
    * (an adopted remote version, "Use latest", discard). Returns whether it did.
    */
   reproject(metadataChanged = false): boolean {
-    if (!metadataChanged && this.projects(this.draft)) return false;
+    if (!this.roomEditor?.text && !metadataChanged && this.projects(this.draft)) return false;
     const next = this.project();
+    if (this.roomEditor?.text && (this.draft.title.trim() || "Untitled") === next.title) next.title = this.draft.title;
     if (next.body === this.draft.body && next.title === this.draft.title &&
         JSON.stringify(next.source) === JSON.stringify(this.draft.source)) return false;
     this.draft = next;

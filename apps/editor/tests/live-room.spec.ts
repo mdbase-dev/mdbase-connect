@@ -1,0 +1,20 @@
+import { expect, test } from "@playwright/test";
+import { openLocalCollection } from "./local-collection";
+
+test("two pages editing a local note share typing and a relative selection", async ({ context, page }) => {
+  await openLocalCollection(page, 2);
+  const peer = await context.newPage();
+  await openLocalCollection(peer, 2);
+  const body = page.getByRole("textbox", { name: "Note body", exact: true });
+  const other = peer.getByRole("textbox", { name: "Note body", exact: true });
+  await body.press("Control+End");
+  await page.keyboard.insertText(" Shared draft.");
+  await expect(other).toContainText(" Shared draft.");
+  await expect(other.locator(".cm-roomCaret")).toHaveCount(1);
+  await other.press("Control+Home");
+  await peer.keyboard.insertText("From the other page. ");
+  await expect(body).toContainText("From the other page. ");
+  await body.press("Control+z");
+  await expect(other).not.toContainText(" Shared draft.");
+  await expect(other).toContainText("From the other page. ");
+});

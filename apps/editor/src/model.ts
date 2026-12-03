@@ -273,7 +273,7 @@ export interface CollectionGateway {
   create(input: CreateNoteInput): Promise<NoteDocument>;
   duplicate(document: NoteDocument, destination: string, id: string): Promise<NoteDocument>;
   restore(document: DeletedNote): Promise<NoteDocument>;
-  openNote(path: string, id?: string, draft?: ImportedNoteDraft): Promise<import("@mdbase-dev/sdk").RecordLease>;
+  openNote(path: string, id?: string, draft?: ImportedNoteDraft): Promise<import("./note-room").EditorLease>;
   /** Revision-checked write of only the changed parts, against `base`. */
   update(base: NoteDocument, change: import("./connect-types").MdbaseRecordChange): Promise<NoteDocument>;
   updateProperties(path: NoteLocation, patch: JsonObject, revision: string): Promise<NoteDocument>;

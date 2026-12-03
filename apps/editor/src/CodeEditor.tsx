@@ -68,6 +68,8 @@ type EditorVariant = "writer" | "source";
 export type MarkdownFormat = "bold" | "italic" | "code" | "link";
 
 interface CodeEditorProps {
+  room?: import("./note-room").NoteRoom;
+  heading?: boolean;
   value: string;
   onChange?: (value: string) => void | boolean;
   label: string;
@@ -158,6 +160,7 @@ export { internalLinkAt } from "./code-editor-writer-interactions";
 export { linkCompletion, mentionScope } from "./code-editor-completions";
 
 export function CodeEditor({
+  room, heading = false,
   value,
   onChange,
   label,
@@ -222,6 +225,9 @@ export function CodeEditor({
   valueIsCurrentRef.current = valueIsCurrent;
   const lastChange = useRef<{ doc: Text; value: string } | undefined>(undefined);
   const syncing = useRef(false);
+  const roomMode = useRef(new Compartment());
+  const roomText = room?.text;
+  const bound = useRef(false);
   const historyMode = useRef(new Compartment());
   const vimMode = useRef(new Compartment());
   const wrapping = useRef(new Compartment());
@@ -346,6 +352,7 @@ export function CodeEditor({
     if (!parentRef.current) return;
     const extensions: Extension[] = [
       remoteChangeLines,
+      roomMode.current.of(emptyExtension),
       vimMode.current.of(emptyExtension),
       historyMode.current.of([history()]),
       Prec.highest(attachmentCapture(() => onUploadAttachmentRef.current)),
@@ -399,7 +406,8 @@ export function CodeEditor({
     const focusBeforeMount = parentRef.current.ownerDocument.activeElement;
     const view = new EditorView({ parent: parentRef.current, state,
       dispatchTransactions(transactions, editor) {
-        if (!syncing.current && transactions.some(transaction => transaction.docChanged)) {
+        if (bound.current && editor.state.readOnly && transactions.some(tr => tr.docChanged && !tr.annotation(Transaction.remote))) return;
+        if (!bound.current && !syncing.current && transactions.some(transaction => transaction.docChanged)) {
           const doc = transactions[transactions.length - 1].newDoc;
           const next = doc.sliceString(0, doc.length, lineSeparator);
           if (onChangeRef.current?.(next) === false) return;
@@ -444,6 +452,18 @@ export function CodeEditor({
     // Runtime preferences are reconfigured by the effects below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useLayoutEffect(() => {
+    const view = viewRef.current;
+    if (!view || !room || !roomText) return;
+    bound.current = true;
+    const stop = room.bind(view, roomMode.current, heading);
+    return () => {
+      stop();
+      if (viewRef.current === view) view.dispatch({ effects: roomMode.current.reconfigure(emptyExtension) });
+      bound.current = false;
+    };
+  }, [room, roomText, heading]);
 
   useEffect(() => {
     let cancelled = false;
@@ -546,7 +566,7 @@ export function CodeEditor({
 
   useEffect(() => {
     const view = viewRef.current;
-    if (!view) return;
+    if (!view || bound.current) return;
     if (valueIsCurrentRef.current && !valueIsCurrentRef.current(value, remoteApplyToken)) return;
     let externalReset = false;
     if (remoteApplyToken !== undefined && appliedRemoteToken.current !== remoteApplyToken) {
@@ -579,7 +599,7 @@ export function CodeEditor({
       const timeout = setTimeout(() => { if (viewRef.current === view) view.dispatch({ effects: remoteChange.of(Decoration.none) }); }, 900);
       return () => clearTimeout(timeout);
     }
-  }, [value, remoteApplyToken]);
+  }, [value, remoteApplyToken, roomText]);
 
   useEffect(() => {
     const view = viewRef.current;

@@ -37,6 +37,14 @@ export function summaryFromDocument(document: NoteDocument): NoteSummary {
   return { ...document, file: { ...document.file, path: document.path } };
 }
 
+const titleHeading = /^#\s+(.+?)(?:\r?\n|$)/;
+export function headingBodyFrom(body: string): number {
+  const heading = body.match(titleHeading);
+  if (!heading) return 0;
+  const end = heading[0].length;
+  return end + (body.startsWith("\r\n", end) ? 2 : body.startsWith("\n", end) ? 1 : 0);
+}
+
 export function editableNote(
   note: NoteDocument,
   types: CollectionTypeDescriptor[] = []
@@ -55,9 +63,9 @@ export function editableNote(
     };
   }
 
-  const heading = body.match(/^#\s+(.+?)(?:\r?\n|$)/);
+  const heading = body.match(titleHeading);
   if (heading) {
-    const content = body.slice(heading[0].length).replace(/^\r?\n/, "");
+    const content = body.slice(headingBodyFrom(body));
     return { title: heading[1].trim(), body: content, source: { kind: "heading" } };
   }
 
