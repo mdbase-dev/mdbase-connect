@@ -185,14 +185,11 @@ export function useAttachmentUpload(input: {
       input.setNotice(files.map(file => attachmentUploadFailure(file.name, undefined).message).join(" "), "error");
       return;
     }
-    const occupiedPaths = reservedPaths.current;
-    const references: string[] = [];
-    const failures: string[] = [];
     input.setNotice(undefined);
     // The notice that follows plays the mark's saved or error reaction, so the progress ends quietly.
     const markProgress = trackMdbaseMarkProgress();
     try {
-      await attachEach(files, session, occupiedPaths, references, failures, token, markProgress.update);
+      await attachEach(files, session, token, markProgress.update);
     } finally {
       markProgress.cancel();
     }
@@ -259,12 +256,12 @@ export function useAttachmentUpload(input: {
   async function attachEach(
     files: readonly File[],
     session: NoteSession,
-    occupiedPaths: Set<string>,
-    references: string[],
-    failures: string[],
     token: ReturnType<CollectionMutationScope["token"]>,
     reportProgress: (fraction: number) => void
   ) {
+    const occupiedPaths = reservedPaths.current;
+    const references: string[] = [];
+    const failures: string[] = [];
     for (const [index, source] of files.entries()) {
       if (!input.scope.isCurrent(token)) {
         failures.push(new FrozenCollectionError().message);
