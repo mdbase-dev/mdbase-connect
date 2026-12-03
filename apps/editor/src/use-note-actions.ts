@@ -408,7 +408,8 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
     const session = base.id ? noteSessions.current.byId(base.id) : undefined;
     if (!session || session.deleted) return false;
     try {
-      await session.replacementBase(base);
+      // The Source input keeps the revision it opened on, even if the room flushes a newer one.
+      await session.replacementBase();
       if (!mutationScope.current.isCurrent(token)) return false;
       const updated = await runNoteOperation(session, "properties", () => gateway.updateDocument(base, source, base.revision));
       if (!mutationScope.current.isCurrent(token)) return false;

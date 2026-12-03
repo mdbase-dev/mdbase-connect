@@ -6239,6 +6239,7 @@ msgstr "この連絡先には別の明示的な型があります。まずエデ
 msgid "This contract does not expose simple top-level properties. Configure its field references in YAML."
 msgstr "この契約は単純な最上位プロパティを公開していません。YAML でフィールド参照を設定してください。"
 
+#: src/App.tsx
 #: src/use-note-comments.ts
 msgid "This edit cannot be made here: its passage is no longer in the note’s text."
 msgstr "この編集はここでは適用できません。対象の箇所がノートの本文にもうありません。"
@@ -6297,6 +6298,7 @@ msgstr "これは mdbase にあるこのノートの最も古いバージョン�
 #: src/next-editor-records.ts
 #: src/note-session.ts
 #: src/use-note-actions.ts
+#: src/use-note-comments.ts
 msgid "This item changed elsewhere. Review the latest version before trying again."
 msgstr "この項目は別の場所で変更されました。もう一度試す前に最新版を確認してください。"
 

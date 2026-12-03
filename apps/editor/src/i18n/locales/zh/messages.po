@@ -6239,6 +6239,7 @@ msgstr "此联系人具有其他显式类型。请先在编辑器中审阅其类
 msgid "This contract does not expose simple top-level properties. Configure its field references in YAML."
 msgstr "此契约未公开简单的顶层属性。请在 YAML 中配置其字段引用。"
 
+#: src/App.tsx
 #: src/use-note-comments.ts
 msgid "This edit cannot be made here: its passage is no longer in the note’s text."
 msgstr "无法在此应用这项修改：其所针对的文字已不在笔记正文中。"
@@ -6297,6 +6298,7 @@ msgstr "这是 mdbase 中此笔记最早的版本。"
 #: src/next-editor-records.ts
 #: src/note-session.ts
 #: src/use-note-actions.ts
+#: src/use-note-comments.ts
 msgid "This item changed elsewhere. Review the latest version before trying again."
 msgstr "此项已在别处更改。请查看最新版本后再重试。"
 

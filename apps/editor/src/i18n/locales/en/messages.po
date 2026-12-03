@@ -6239,6 +6239,7 @@ msgstr "This contact has another explicit type. Review its type declarations in 
 msgid "This contract does not expose simple top-level properties. Configure its field references in YAML."
 msgstr "This contract does not expose simple top-level properties. Configure its field references in YAML."
 
+#: src/App.tsx
 #: src/use-note-comments.ts
 msgid "This edit cannot be made here: its passage is no longer in the note’s text."
 msgstr "This edit cannot be made here: its passage is no longer in the note’s text."
@@ -6297,6 +6298,7 @@ msgstr "This is the earliest version mdbase has for this note."
 #: src/next-editor-records.ts
 #: src/note-session.ts
 #: src/use-note-actions.ts
+#: src/use-note-comments.ts
 msgid "This item changed elsewhere. Review the latest version before trying again."
 msgstr "This item changed elsewhere. Review the latest version before trying again."
 

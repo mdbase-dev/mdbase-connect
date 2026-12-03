@@ -6239,6 +6239,7 @@ msgstr "이 연락처에는 다른 명시적 유형이 있습니다. 먼저 편�
 msgid "This contract does not expose simple top-level properties. Configure its field references in YAML."
 msgstr "이 계약은 간단한 최상위 속성을 제공하지 않습니다. YAML에서 필드 참조를 설정하세요."
 
+#: src/App.tsx
 #: src/use-note-comments.ts
 msgid "This edit cannot be made here: its passage is no longer in the note’s text."
 msgstr "이 편집은 여기에서 적용할 수 없습니다. 해당 구절이 더 이상 노트 본문에 없습니다."
@@ -6297,6 +6298,7 @@ msgstr "mdbase에 있는 이 노트의 가장 오래된 버전입니다."
 #: src/next-editor-records.ts
 #: src/note-session.ts
 #: src/use-note-actions.ts
+#: src/use-note-comments.ts
 msgid "This item changed elsewhere. Review the latest version before trying again."
 msgstr "이 항목이 다른 곳에서 변경되었습니다. 다시 시도하기 전에 최신 버전을 확인하세요."
 
