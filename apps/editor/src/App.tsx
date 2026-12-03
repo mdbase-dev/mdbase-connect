@@ -165,7 +165,6 @@ import { SettingsView } from "./settings/SettingsView";
 import { buildToastItems } from "./Toasts";
 type ToastTone = NonNullable<ToastItem["tone"]>;
 import { NEW_TYPE_SOURCE } from "./type-presentation";
-import { composeRecordSource } from "./record-source";
 import { useCollectionIndex } from "./use-collection-index";
 import { CollectionSaveWarning } from "@mdbase-dev/ui/collections";
 import { signalMdbaseMark } from "@mdbase-dev/ui/mark-activity";
@@ -2878,7 +2877,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
         {inspector === "comments" ? <NoteCommentsPanel key={document.path} title={draft?.title || t`Untitled`} comments={noteComments}
           onOpenRecord={navigateToNote} onOpenSettings={() => selectSurface("settings")} onClose={() => setInspector(undefined)} />
         : inspector === "history" && noteHistory ? <NoteHistoryPanel key={document.path} history={noteHistory} gateway={gateway}
-          path={document.path} title={draft?.title || t`Untitled`} current={document.document ?? composeRecordSource(document.frontmatter, document.body ?? "")}
+          path={document.path} title={draft?.title || t`Untitled`} current={document.document}
           onRestore={noteReadOnly ? undefined : (source) => restoreVersion(document, source)}
           onAuthorize={() => void connectCollection()} onClose={() => setInspector(undefined)} />
         : <noteProperties.Component

@@ -1,3 +1,4 @@
+import { replaceDocumentFrontmatter } from "./record-source";
 import { describe, expect, it } from "vitest";
 import type { CollectionTypeDescriptor } from "./connect-types";
 import {
@@ -172,6 +173,7 @@ function document(frontmatter: Record<string, unknown>, body: string, noteTypes:
     frontmatter,
     effectiveFrontmatter: structuredClone(frontmatter),
     body,
+    document: replaceDocumentFrontmatter(body, frontmatter),
     types: noteTypes,
     revision: "rev-1",
     file: { name: "note.md", folder: "Notes", size: 0, mtime: "" }

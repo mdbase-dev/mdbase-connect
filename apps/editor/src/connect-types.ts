@@ -140,7 +140,7 @@ export interface RecordDocument<Frontmatter extends JsonObject = JsonObject> {
   frontmatter: Frontmatter;
   effectiveFrontmatter: Frontmatter;
   body?: string;
-  document?: string;
+  document: string;
   file: Partial<CollectionFileMetadata> & { path?: string };
   contract?: DataContractViewIdentity;
 }

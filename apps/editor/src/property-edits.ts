@@ -1,14 +1,9 @@
 import type { NoteDocument } from "./model";
 import { frontmatterPatch } from "./note";
-import { composeRecordSource } from "./record-source";
 
 export interface HeldFieldConflict { values: NoteDocument["frontmatter"]; keys: string[] }
 export type FieldPatch = ReturnType<typeof frontmatterPatch>;
 type SaveSource = (text: string, base: NoteDocument) => Promise<NoteDocument | false> | NoteDocument | false;
-
-export function sourceOf(note: NoteDocument) {
-  return note.document ?? composeRecordSource(note.frontmatter, note.body ?? "");
-}
 
 /** Only mounted panel inputs can hold writing outside the record session. */
 export class PropertyEdits {
@@ -28,7 +23,7 @@ export class PropertyEdits {
 
   editSource(note: NoteDocument, text: string) {
     const base = this.source?.base ?? note;
-    this.source = !this.savingSource && text === sourceOf(base) ? undefined : { base, text };
+    this.source = !this.savingSource && text === base.document ? undefined : { base, text };
     this.changed();
   }
 

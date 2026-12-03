@@ -396,7 +396,7 @@ describe("typed note properties", () => {
     await user.click(screen.getByRole("button", { name: "Property options" }));
     await user.click(screen.getByRole("menuitem", { name: "Edit as source" }));
     const editor = screen.getByLabelText("Complete record source");
-    const normalized = sourceNote.document!.replace(/\r\n/g, "\n");
+    const normalized = sourceNote.document.replace(/\r\n/g, "\n");
     expect(editor).toHaveValue(normalized);
     fireEvent.change(editor, { target: { value: `${normalized}More.\n` } });
     fireEvent.blur(editor);
@@ -632,6 +632,7 @@ const eventNote: NoteDocument = {
     starts_at: "2026-07-21T05:15:30.000Z"
   },
   body: "# Planning\n",
+  document: '---\nevent_date: "2026-07-21"\nstarts_at: "2026-07-21T05:15:30.000Z"\n---\n# Planning\n',
   types: ["event"],
   revision: "revision-1",
   file: { name: "planning.md", folder: "Events", size: 0, mtime: "" }
@@ -674,6 +675,7 @@ const contactNote: NoteDocument = {
     contacts: [{ kind: "email", value: "ada@example.com" }]
   },
   body: "# Ada\n",
+  document: "---\nprofile: { display_name: Ada }\ncontacts: [{ kind: email, value: ada@example.com }]\n---\n# Ada\n",
   types: ["contact"],
   revision: "revision-2",
   file: { name: "ada.md", folder: "People", size: 0, mtime: "" }
@@ -698,6 +700,7 @@ const schemaLedNote: NoteDocument = {
   frontmatter: {},
   effectiveFrontmatter: { status: "draft" },
   body: "",
+  document: "",
   types: ["note"],
   revision: "revision-3",
   file: { name: "missing.md", folder: "Notes", size: 0, mtime: "" }

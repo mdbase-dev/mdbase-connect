@@ -15,7 +15,7 @@ import { CodeEditor } from "./CodeEditor";
 import { ConflictResolver } from "./ConflictResolver";
 import { Menu, useMenuTrigger } from "@mdbase-dev/ui/menu";
 import type { NoteDocument } from "./model";
-import { type PropertyEdits, sourceOf, type FieldPatch, type HeldFieldConflict } from "./property-edits";
+import { type PropertyEdits, type FieldPatch, type HeldFieldConflict } from "./property-edits";
 import { frontmatterPatch, noteWordCount, sameFieldValue } from "./note";
 import { useDelayedBusy } from "./use-delayed-busy";
 import { isEmptyValue, PropertyList, type PropertyInfo } from "@mdbase-dev/ui/properties";
@@ -75,7 +75,7 @@ export function PropertiesPanel({
   const raw = held?.text ?? (edits.raw && sameFieldValue(edits.raw.values, values)
     ? edits.raw.text : JSON.stringify(draft, null, 2));
   const rawError = edits.raw?.error;
-  const source = edits.source?.text ?? sourceOf(note);
+  const source = edits.source?.text ?? note.document;
   const contract = useMemo(() => mergedSchema(note.types, types), [note.types, types, i18n.locale]);
   const linkRules = useMemo(() => recordLinkProperties(note.types, types), [note.types, types]);
   const links = useMemo(() => linking && { ...linking, properties: linkRules }, [linking, linkRules]);

@@ -90,7 +90,6 @@ export class NextEditorRecords {
   }
 
   restore(deleted: DeletedNote, signal?: AbortSignal): Promise<NoteDocument> {
-    if (deleted.document === undefined) throw unsupported(t`The original complete note source is unavailable.`);
     const version = { path: deleted.path, doc: deleted.document };
     return this.write("update", deleted.recordId, options => this.client.submit([{
       kind: "document", id: deleted.recordId, base: version, new: version, ifRevision: deleted.revision,
@@ -298,6 +297,7 @@ export class NextEditorRecords {
 }
 
 export function noteDocument(record: RecordView, pending = record.state.state === "pending"): NoteDocument {
+  requireSource(record);
   return { ...(pending ? { pendingSync: true as const } : {}),
       id: record.id, path: record.path, revision: record.revision, types: [...record.types],
       frontmatter: record.frontmatter, effectiveFrontmatter: record.effective ?? record.frontmatter,
@@ -315,9 +315,12 @@ function recordId(target: NoteLocation) {
 }
 
 const noteInclude = { body: true, effective: true, document: true };
-function completeSource(record: RecordView): asserts record is RecordView & { body: string; document: string } {
+function requireSource(record: RecordView): asserts record is RecordView & { body: string; document: string } {
   if (record.body === undefined || record.document === undefined)
     throw unsupported(t`Mdbase did not return the complete note source. No source was reconstructed.`);
+}
+function completeSource(record: RecordView): asserts record is RecordView & { body: string; document: string } {
+  requireSource(record);
   if (revisionOf(record.document) !== record.revision)
     throw unsupported(t`The complete note source does not match its native revision. No source was reconstructed or submitted.`);
 }

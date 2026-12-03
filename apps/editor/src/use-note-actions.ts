@@ -11,7 +11,7 @@ import { noteTitle, safeRenamePath, summaryFromDocument } from "./note";
 import { recoveredNote, type NoteSession, type NoteSessionStore, type Draft, type NoteActivity } from "./note-session";
 import { updateMutationActivity } from "./note-mutation-presentation";
 import { pendingNoteRequestId, type RenamePlan, type PendingRenameRecovery } from "./pending-note-mutation";
-import { composeRecordSource, replaceDocumentFrontmatter } from "./record-source";
+import { replaceDocumentFrontmatter } from "./record-source";
 import { forgetRecentPath, rememberRecentPath } from "./recent-notes";
 import { linkMention, type UnlinkedMention } from "./unlinked-mentions";
 import { forgetInWorkspace, renameInWorkspace, type Workspace } from "./workspace";
@@ -212,7 +212,7 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
         const next = bulkFrontmatter(note, change);
         if (JSON.stringify(next) === JSON.stringify(note.frontmatter)) return;
         const updated = await replace({ id: note.id, path, revision: note.revision,
-          document: replaceDocumentFrontmatter(note.document ?? composeRecordSource(note.frontmatter, note.body ?? ""), next) });
+          document: replaceDocumentFrontmatter(note.document, next) });
         if (!mutationScope.current.isCurrent(token)) throw new StaleCollectionOperationError();
         await syncAfterWrite(session);
         return { kind: "properties", document: note, revision: updated.revision };
@@ -568,7 +568,7 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
           } else {
             const { session, note } = await actionDocument(path, change.document.id);
             await runNoteOperation(session, "properties", () => gateway.updateDocument(note,
-              replaceDocumentFrontmatter(note.document ?? composeRecordSource(note.frontmatter, note.body ?? ""), change.document.frontmatter), change.revision));
+              replaceDocumentFrontmatter(note.document, change.document.frontmatter), change.revision));
             if (!mutationScope.current.isCurrent(token)) throw new StaleCollectionOperationError();
             await syncAfterWrite(session);
           }
