@@ -32,6 +32,10 @@ export function summaryFromDocument(document: NoteDocument): NoteSummary {
   return { ...document, file: { ...document.file, path: document.path } };
 }
 
+// The heading's text is on the '#' line itself. An empty '#' line is not a
+// title, or retitling would replace the paragraph below it.
+const titleHeading = /^#[ \t]+(\S.*?)(?:\r?\n|$)/;
+
 export function editableNote(
   note: NoteDocument,
   types: CollectionTypeDescriptor[] = []
@@ -50,7 +54,7 @@ export function editableNote(
     };
   }
 
-  const heading = body.match(/^#\s+(.+?)(?:\r?\n|$)/);
+  const heading = body.match(titleHeading);
   if (heading) {
     const content = body.slice(heading[0].length).replace(/^\r?\n/, "");
     return { title: heading[1].trim(), body: content, source: { kind: "heading" } };
@@ -233,7 +237,7 @@ function opaqueFilename(path: string): boolean {
 }
 
 function markdownHeading(body: string): string | undefined {
-  return body.match(/^#\s+(.+?)(?:\r?\n|$)/)?.[1].trim() || undefined;
+  return body.match(titleHeading)?.[1].trim() || undefined;
 }
 
 export interface FolderTreeNode {
