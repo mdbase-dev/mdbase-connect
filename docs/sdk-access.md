@@ -65,6 +65,11 @@ action it did not list, the SDK returns
 `app.reauthorize()` from a user gesture. After the person approves the
 collection again, retry the original file access request.
 
+A Private relay running replica API 1.0 or 1.1 cannot report the scope of a
+file grant. On that connection, `files.grant` is `null` and `requestAccess`
+returns `{status: "unavailable", reason: "private_relay"}` for required and
+optional actions. Reporting the grant scope requires replica API 1.2 or later.
+
 In the browser's unsynced collection, asking for an optional file action
 returns `{status: "unavailable", reason: "until_connected"}`. A request for
 required actions still returns the connection's current actions.

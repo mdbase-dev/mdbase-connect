@@ -365,14 +365,26 @@ function searchContext(
   return { kind, text, ranges: textRanges(text, query) };
 }
 
+export function firstBodyMatch(body: string, query: string): SearchTextRange | undefined {
+  return firstMatch(body, highlightTokens(parseSearchQuery(query).words));
+}
+
+function firstMatch(value: string, tokens: string[]): SearchTextRange | undefined {
+  const folded = foldWithOffsets(value);
+  let first: SearchTextRange | undefined;
+  for (const token of tokens) {
+    const at = folded.text.indexOf(token);
+    if (at < 0) continue;
+    const from = folded.start?.[at] ?? at;
+    if (!first || from < first.from) first = { from, to: folded.end?.[at + token.length - 1] ?? at + token.length };
+  }
+  return first;
+}
+
 function searchExcerpt(value: string, query: string[], maximumLength = 104): string {
   const text = value.replace(/\s+/g, " ").trim();
   if (text.length <= maximumLength) return text;
-  const folded = foldWithOffsets(text);
-  const matches = query.map((token) => folded.text.indexOf(token))
-    .filter((index) => index >= 0)
-    .map((index) => folded.start?.[index] ?? index);
-  const anchor = matches.length ? Math.min(...matches) : 0;
+  const anchor = firstMatch(text, query)?.from ?? 0;
   let from = Math.max(0, anchor - Math.floor(maximumLength * 0.34));
   let to = Math.min(text.length, from + maximumLength);
   if (to === text.length) from = Math.max(0, to - maximumLength);

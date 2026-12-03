@@ -60,15 +60,44 @@ describe("original collection people control bridge", () => {
     vi.mocked(f.authority.request).mockImplementationOnce(() => new Promise(resolve => {release = resolve;}));
     const pending = f.people.current({signal: caller.signal});
     await vi.waitFor(() => expect(f.authority.request).toHaveBeenCalledOnce());
+    await expect(f.control.journal.load(f.ui.signal)).rejects.toMatchObject({reason: "busy"});
+    caller.abort();
+    await expect(pending).rejects.toMatchObject({reason: "people_fenced"});
+    vi.useFakeTimers();
     try {
-      await expect(f.people.members()).rejects.toMatchObject({code: "unavailable", reason: "people_busy"});
-      await expect(f.control.journal.load(f.ui.signal)).rejects.toMatchObject({reason: "busy"});
-      caller.abort(); await expect(pending).rejects.toMatchObject({reason: "people_fenced"});
-      await expect(f.people.current()).rejects.toMatchObject({reason: "people_busy"});
+      const outcome = f.people.members().catch(error => error);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(await outcome).toMatchObject({code: "unavailable", reason: "people_busy", message: expect.stringContaining("still in progress")});
       expect(f.authority.request).toHaveBeenCalledOnce();
-    } finally {release(identity);}
+    } finally {vi.useRealTimers(); release(identity);}
     await vi.waitFor(async () => expect(await f.control.journal.load(f.ui.signal)).toBeNull());
     expect(await f.people.members()).toHaveLength(1);
+  });
+  it("waits for the first metadata read before sending a concurrent one", async () => {
+    const f = fixture();
+    let release!: (value: unknown) => void;
+    vi.mocked(f.authority.request).mockImplementationOnce(() => new Promise(resolve => {release = resolve;}));
+    const current = f.people.current();
+    await vi.waitFor(() => expect(f.authority.request).toHaveBeenCalledOnce());
+    const members = f.people.members();
+    release(identity);
+    await expect(current).resolves.toMatchObject({name: identity.name});
+    await expect(members).resolves.toHaveLength(1);
+    expect(f.authority.request).toHaveBeenCalledTimes(2);
+  });
+  it("cancels a waiting people read without dispatching it", async () => {
+    const f = fixture(), caller = new AbortController();
+    let release!: (value: unknown) => void;
+    vi.mocked(f.authority.request).mockImplementationOnce(() => new Promise(resolve => {release = resolve;}));
+    const current = f.people.current();
+    await vi.waitFor(() => expect(f.authority.request).toHaveBeenCalledOnce());
+    const members = f.people.members({signal: caller.signal});
+    caller.abort();
+    try {
+      await expect(members).rejects.toBeDefined();
+    } finally {release(identity);}
+    await current;
+    expect(f.authority.request).toHaveBeenCalledOnce();
   });
   it.each([0])("rechecks ORIGINAL caller at successful delivery cut %s", async depth => {
     const f = fixture(), caller = new AbortController(), receive = f.channel.port2.onmessage!;

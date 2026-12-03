@@ -1,11 +1,12 @@
 # ADR 0015: Live rooms
 
-- Status: proposed (second draft). Steps 1 to 4 of the build order exist: the
-  SDK room module, tested against an in-memory log and stream, the contracts,
-  the log service's envelope check, and the replica serving rooms. No app joins
-  a room and the module is not built into the package.
+- Status: proposed (second draft). Steps 1 to 6 of the build order exist: the
+  SDK room module, the contracts, the log service's envelope check, the replica
+  serving rooms, room mode in the SDK's record session behind the
+  `@mdbase-dev/sdk/room` entry point, and the editor binding in
+  `@mdbase-dev/ui/room`. No app joins a room yet.
 - Date: 2026-12-01, revised 2026-12-02 after building the module, writing the
-  contracts and building the replica's part
+  contracts, building the replica's part and building the SDK's
 
 The contracts are now the authority for everything they cover:
 `runtime/docs/contracts/room-profile.md` for what participants agree on (§2 to
@@ -402,7 +403,7 @@ local view. The room saves again after that write's entry.
 - *A checkpoint can be too large for an entry.* The edits, `data` and the
   record's document after them share one entry of at most 1 MiB sealed, and
   one that does not fit is rejected with `too_large`. The room must not save
-  it again unchanged; step 5 has to turn that into text handed back (§10).
+  it again unchanged; the SDK ends the room and hands its text back (§10).
 - *`reset` also covers what a replica could not deliver.* A replica whose
   apply is recovering answers no session and empties its push queue, so it
   holds its rooms and resets them when it serves again. A device that wakes
@@ -418,17 +419,67 @@ record. It is given the pushes above as three inputs (`entry`, `receive`,
 knows nothing of keys, policy or the replica client, so the same module runs
 against `MemoryReplica` and a real replica once each serves the methods.
 
-`MdbaseRecordSession` (what the Editor already uses for autosave) gains a room
-mode that replaces its autosave timer with §6 and owns the ordinary write of
-handed-back text, with the conflict handling it already has. Yjs ships behind
-a separate SDK entry point so apps that never edit bodies do not load it.
+The SDK's record session (`records.open`) has a room mode, asked for with
+`records.open(ref, { room: liveRooms })`. It joins the record's room whenever
+it has no draft of its own, and in a room it replaces the autosave of the body
+with §6 and keeps writing frontmatter itself. Those writes name the fields
+they change and not the record's revision, which every checkpoint moves. It
+owns the ordinary write of handed-back text: an `update` with `body`,
+`body_base` and `body_base_text` and no `if_revision`, merged by lines, with
+the conflict handling the session already has when the merge is refused. A
+checkpoint that was on its way when the room closed decides what that text is
+merged against: the checkpoint's body when it landed or is still pending on
+the device, the shadow when it was refused. The room knows a checkpoint has
+landed by its own entry, which carries the room data it sent. When the
+replica's answer for the checkpoint was lost, the session asks for its receipt
+before it chooses, and when the replica cannot say either, the record does: it
+has the checkpoint's body or it does not. A room does not count as saved while
+a checkpoint is on its way or its entry has not arrived, and sends no other
+checkpoint meanwhile, so text taken back in that time is saved again. Text written on top of a body
+write that is still pending also names the revision that write leaves, as an
+offline save does today: if the log refuses the pending write, a merge alone
+would remove its text from the later one, so the two are refused together and
+the session asks. Releasing the last lease sends one more checkpoint of
+unsaved text before leaving, so that text keeps its identity for the peers who
+hold it, and the leave follows the replica's answer to it, because a replica
+takes a checkpoint only from a member. `flush` has the room save and,
+when the room cannot within its time, takes the text back and writes it that
+way. Yjs is an optional peer dependency that only the
+`@mdbase-dev/sdk/room` entry point imports, so apps that ask for no room do
+not load it. `docs/sdk-record-editing.md` is the guide.
 
-**The editor binding** belongs in `@mdbase-dev/ui`, which already has a
-CodeMirror entry and takes CodeMirror and the SDK as peers, so the SDK stays
-free of any editor. The binding must bind the room's text to a **range** of
-the editor's document, not the whole of it: Obsidian's buffer holds the
-frontmatter too. `y-codemirror.next` binds a whole document, so this is our
-own sync extension. Remote cursors are drawn from presence.
+The Editor does not use `records.open`. It has its own
+`MdbaseRecordSession` class (`apps/editor/src/record-session.ts`), which an
+earlier draft of this section took for the SDK's. Step 7 has to move the
+Editor to `records.open` or give that class the same room mode; the first
+removes a second implementation of the same rules.
+
+**The editor binding** is `roomBinding` in `@mdbase-dev/ui/room`, so the SDK
+stays free of any editor. It needs only the room's Yjs text, not the SDK.
+`y-codemirror.next` binds a whole document, so this is our own sync extension:
+
+- *Ranges.* The room's text can be a part of the editor's document, from a
+  position to the end: Obsidian's buffer holds the frontmatter too. And the
+  document can be a part of the text: the Editor shows a note's heading in a
+  title field, so its document begins after it. Each start is read when the
+  editor is bound and again after a change that reaches before it. A change
+  at or after a start is mapped to its exact place on the other side; one
+  that crosses a start makes the binding read both parts again and carry the
+  difference over.
+- *Undo is the editor's own history.* Changes that come from the text are
+  dispatched as remote changes outside the history, as `@codemirror/collab`
+  does, so undo takes back only what was typed here, and vim mode and
+  Obsidian keep the history they have. `y-codemirror.next` needs Yjs's undo
+  manager in place of it; that was the plan in the first draft of this
+  section and is not needed.
+- *Line breaks.* CodeMirror counts every line break as one character, and a
+  room's text holds the note's own, so a text with `\r\n` is mapped position
+  by position. In such a text a change from others is carried over as one
+  replacement, which can leave a cursor beside an identical neighbouring
+  line a line off.
+- *Cursors* are drawn from presence: the binding gives the app this
+  editor's selection as Yjs relative positions in a plain value
+  (`replica-client-api.md` §11) and draws the values the app hands back.
 
 **Contracts.** Made with this revision:
 
@@ -463,23 +514,41 @@ own sync extension. Remote cursors are drawn from presence.
   question 8.
 - **A checkpoint over the entry limit.** A checkpoint's entry holds its edits,
   its `data` and the whole document, in at most 1 MiB sealed. One that does not
-  fit is rejected with `too_large` every time, so a note that long cannot be
-  saved through a room. The room module does not handle that receipt yet
-  (§9).
+  fit is rejected with `too_large` every time, so a save that large cannot go
+  through a room. The room ends for that session and its text is handed back
+  to be written as an ordinary edit, which has no `data`; the session then
+  joins again.
 - **Closing.** The module's `close` hands back what is not saved, and `flush`
-  resolves when the log has it. The write without `if_revision` described in
-  the first item is the record session's to make and is not built.
+  resolves when the log has it. A session that closes sends a last checkpoint
+  first. When that does not land, the record session makes the write without
+  `if_revision` described in the first item, from the draft it retains for the
+  next time the record is opened. If a peer that held the same text saves in
+  between, the text can be saved twice, as in the first item.
+- **Losing the right to write.** A session that may no longer write the record
+  cannot save what it typed. The room ends for it and the text stays its
+  draft, which the replica refuses until the person may write again.
+- **Frontmatter beside a room.** A frontmatter write and a checkpoint are two
+  mutations of one record, so one delays the other: a checkpoint is refused
+  while the session's replica has the frontmatter write pending, and saves
+  again once its entry arrives.
+- **Memory.** A session's retained-data budget does not count the room's two
+  documents. A room's body is at most 1 MiB and a replica serves at most 16
+  records with rooms.
 - **A reset among people editing together.** Text handed back after a reset
   has lost its Yjs identity. After a long absence nobody else still holds it
   unsaved. After the log lost its tail they do: the participants were typing
   together a moment before, each holds the others' unsaved text, and what was
   typed in the last seconds before the loss can be saved twice.
 - **A crashed tab** loses what it typed since its last delivered update or
-  checkpoint, unless the app opted the record into the SDK's draft checkpoints
-  (ADR 0014). Those keep the draft as text with the revision it was made
-  against, and on reopen the person chooses. Keeping the draft is then an
-  ordinary edit typed into the live document, so the room needs no storage of
-  its own and no Yjs state is persisted.
+  checkpoint. The SDK's draft checkpoints (ADR 0014) do not cover text typed
+  in a room yet (open question 2): they keep the session's own draft, which is
+  frontmatter and text a room handed back. The intent is that they keep the
+  room's text as text with the revision it was made against, and on reopen the
+  person chooses, so that the room needs no storage of its own and no Yjs
+  state is persisted. Until then, text taken back while a checkpoint of it is
+  on its way is kept only if the page lives until that checkpoint settles.
+  Storing it as a draft against the checkpoint's body was tried and removed:
+  when the checkpoint is refused, keeping that draft undoes a peer's text.
 
 ## 11. Evidence
 
@@ -546,7 +615,7 @@ unanswered asks announces its document (§5).
 editor performance on a large note; signatures; role changes during a
 session; everything in a real replica (`room-entry`, the reset, a checkpoint's
 rejection); a real stream's timing against the constants in §3 and §6; the
-range binding and anything in Obsidian.
+binding under a real room and anything in Obsidian.
 
 ## Alternatives considered
 
@@ -581,17 +650,35 @@ range binding and anything in Obsidian.
 - **A server-side participant.** The hosted replica could be a permanent
   checkpointer for hosted collections. Private collections have nothing
   equivalent, and the feature must be the same for both.
+- **In Obsidian, the editor owns the file while a room is bound.** No fence:
+  the replica never writes the file and reads only its frontmatter, and the
+  plugin puts confirmed frontmatter into its own buffer from its record
+  session. Dropped because:
+  - The replica cannot tell an old frontmatter saved late from a new edit
+    that restores it. A property goes from A to B in the log. Either Obsidian
+    saves A before it has seen B, or it shows B, the person sets A again, and
+    it saves. The file, the base and the log are the same in both. Taking A
+    undoes the other person's change in the first case; leaving it loses this
+    person's in the second. The fence's result says which buffer took which
+    change.
+  - A collection without sync confirms a write only once the file has it, and
+    the plugin would put a change into the buffer only once it is confirmed.
+  - The plugin already offers the fence, reports its open files and applies
+    what it is sent. The missing half is in the replica and the daemon.
 
 ## Open questions
 
-1. **Typing during a join.** The draft makes the editor read-only until state
-   arrives. If that proves noticeable, keystrokes made against the confirmed
-   body can be applied to the document once it arrives, as an ordinary edit.
+1. **Typing during a join.** The editor is read-only until state arrives: the
+   record session refuses `setBody` from the moment it asks for the room. If
+   that proves noticeable, keystrokes made against the confirmed body can be
+   applied to the document once it arrives, as an ordinary edit.
 2. **Draft checkpoints in a room.** ADR 0014 advances a draft's base only on an
    acknowledged save by this session. In a room another member may save this
-   session's text. The room module has to tell the draft checkpoint that the
-   text is saved when the shadow comes to contain it, or a reload offers a
-   draft that is already in the record.
+   session's text. As built, the draft checkpoint holds only the session's
+   own draft (frontmatter, and text a room handed back), so text typed in a
+   room is not on the device until a checkpoint is. Storing it needs the room
+   to tell the draft checkpoint when the shadow comes to contain it, or a
+   reload offers a draft that is already in the record.
 3. **Message size.** State transfer is framed at 12 KiB and paced at one frame
    per 50 ms, so a 1 MiB note takes several seconds to join. Whether the
    64 KiB profile limit is worth negotiating depends on measured join times.
@@ -623,36 +710,382 @@ Obsidian is where most notes are written, and its editor is CodeMirror 6, so a
 plugin can be a room participant with the same module and profile as the web
 apps. A person in Obsidian and a person in the Editor would share a room. It
 is the last step of the build order because more is missing there than
-elsewhere:
+elsewhere.
 
-- **The stream link.** The Obsidian runtime host does not yet tell its replica
-  when a stream connection comes and goes, so neither presence nor rooms have a
-  stream there.
-- **The editor fence.** The plugin side of the fence exists
-  (`replica-client-api.md` §14). The replica side does not: `fence_report`
-  answers "not yet" and `fence_apply` is never sent.
+The plugin (`mdbase-dev/mdbase-obsidian`, read at `755db233`) syncs a vault in
+one of two ways, and neither is the shared file-backed host of
+`runtime/packages/obsidian-runtime`:
+
+- **Attached to the daemon.** The plugin is an SDK client of the daemon on
+  this machine. The daemon's replica owns the files.
+- **Owning the sync itself.** The plugin runs the SDK's application host in an
+  iframe and mirrors the vault from TypeScript.
+
+What is there, and what is missing:
+
+- **The stream.** Both ways already give the replica a stream transport: the
+  daemon has its own, and the application host has the SDK's. No new host
+  interface is needed. Both are tested with the SDK the plugin uses, in this
+  repository, where a daemon and a log service can be run: two SDK clients
+  connected as the plugin connects, over one daemon's localhost link, see
+  each other's presence and share a room; and the SDK's application host
+  shares presence and a room with a daemon on another device through the
+  log service's browser socket. Neither runs the plugin's own code, which
+  adds its connect options on one side and its hidden page on the other.
+- **The editor fence.** The contract (`replica-client-api.md` §14) and its
+  frames exist. The replica does not serve it: `fence_report` and
+  `fence_result` answer `unavailable`, `fence` is not offered in the
+  handshake, and nothing produces a `fence_apply`. The daemon's host queue has
+  no operation for one.
 - **Obsidian saves the buffer every 2 seconds.** With a room bound to the
   editor, the file then holds peers' typing before any checkpoint has put it
   in the log. Ingest would capture it as an outside change, and the same text
-  would arrive twice. The file layer needs a rule: while a session of this
-  replica holds a room for a record, a body change read from its file is not
-  captured, and a confirmed body change is not published into its editor,
-  because the room already carries both. Frontmatter goes through the fence as
-  usual. The replica knows which records have a room from `room_join`.
+  would arrive twice. The rule belongs in the replica, which knows from
+  `room_join` which records a local session holds a room for: while there is
+  one, a body change read from the record's file is not captured, and a
+  confirmed body change is not published into its editor, because the room
+  already carries both. Frontmatter goes through the fence as usual, so the
+  replica has to split what it read from the file into frontmatter and body
+  with Core's parser, not by position.
 - **A crash leaves the file ahead of the log.** On restart there is no room,
-  so ingest captures the difference as an ordinary edit, with the limits of
-  §10.
-- **The buffer is the whole file.** The binding must map the room's text to
-  the body's range (§9).
-- **Undo.** The room's undo has to replace Obsidian's own history for a bound
-  note. How cleanly Obsidian allows that is not checked.
+  so ingest must capture the difference as an ordinary edit, with the limits
+  of §10. This is the rule's acceptance test, because the obvious
+  implementation fails it: a file observation that was set aside must not be
+  acknowledged as known, or the reconciliation at startup takes the log's
+  body for the newer one and writes it over the file.
+- **The buffer is the whole file.** The binding maps the room's text to the
+  body's range (`editorFrom`, §9), and asks where the body begins after every
+  change made in the editor: a block typed at the top of a file becomes
+  frontmatter when its closing line is typed, and leaves the room's text then.
+  While a block is not valid, as when its closing line is being edited, the
+  answer "no block" sends the YAML to everyone as body, and a checkpoint can
+  write it there. The plugin answers what Core would read (below).
+- **Undo** needs nothing: the binding of step 6 keeps the editor's own
+  history, and Obsidian's undo stays in place.
+- **The plugin does not edit through `records.open`** and pins an SDK without
+  rooms. Attached to the daemon, the SDK client and the editor are in the
+  same window. Owning the sync, the client is in the iframe and the editor in
+  its parent, so the binding needs a client port beside the editor.
+
+Another client on the same machine can join a room for a note that Obsidian
+has open without a binding, as during a staged rollout of the plugin. The
+file rule below decides it: Obsidian's saves of that file are edits from
+outside.
+
+A review of the fence and the file rule against the code found cases that
+both have to cover. Those that need only Obsidian have been run in it (below).
+
+- **One editor holds the file.** Other sessions on the machine may join the
+  room; a second session that declares the file is refused. The file rule
+  ends when that editor leaves, not when the room is empty, or an edit made
+  to the file afterwards is never captured.
+- **A daemon that restarts while Obsidian keeps the note open** has lost the
+  session and not the editor. What it kept about the file has to be read
+  before the reconciliation at startup, which would otherwise write the log's
+  body over the file or capture the file's.
+- **Rename and delete.** The fence names one path. A record deleted, or
+  renamed by the daemon, during a room closes the note's views in Obsidian,
+  and what was typed since the last save is written to neither path. It is
+  in the room if the binding sent it. Where the plugin renames through
+  Obsidian, the views follow and so does the save. A future wire method for
+  renaming through the editor could carry its buffer across the move.
+- **Two panes or windows on one note** are several editors that Obsidian
+  keeps level, with one save. The plugin's fence reports one hash for a
+  path, which fits. The binding does not: a change it makes in one view is
+  replayed in the others, so a binding in each would send it once per view,
+  and a binding in one sees the person's typing in another pane only as that
+  replay. Which view is bound is decided below (the plugin).
+- **A fence request that fails** is not an answer of "not open". Only an
+  explicit answer from the holder can release the current text change.
+- **A collection without sync** shows a write as confirmed only once the file
+  has it (`replica-client-api.md` §6). A field changed by another app on the
+  machine therefore has to reach the buffer before it is confirmed, or the
+  write waits on a save that only its confirmation would cause.
+- **Waiting for publication.** While people type, the bytes the fence
+  expects may never be on disk as a whole. What ends a `wait: published` has
+  to be the effect of the write, and it has to survive a restart: the waits
+  for ordinary files live in memory, while the fence keeps its mutation outcomes
+  with the file obligations.
+- **Where the plugin owns the sync**, its own code writes the vault and the
+  open editors. A rule in the replica does not reach it; the same rule has
+  to be in that code.
+
+### What Obsidian does
+
+Measured in Obsidian 1.14.4, in a vault made for it: one note in a pane, in a
+split and in a second window. A plugin recorded every change of every view
+and every write of the file, and stood in for a peer by dispatching changes
+into an editor, as the binding does. No room and no daemon took part.
+
+- **Any change is saved 2 seconds later, whoever made it.** A change
+  dispatched by a plugin starts the same timer as a typed one. While changes
+  keep arriving, a save happens about every 2.1 seconds with whatever the
+  buffer holds then. The file therefore holds states that were never the
+  whole of anyone's edit, and the bytes a fence expects are on disk only when
+  nothing arrived in the 2 seconds before a save.
+- **A save outlives the plugin.** A change dispatched 200 ms before the
+  plugin was disabled was saved on time. The file rule cannot take the end of
+  the binding for the end of the saves.
+- **One note has several editors and one save.** A change in one view is
+  replayed in the note's other views about 10 ms later, as a transaction of
+  the same ranges whose user event is `set`. One write follows, with the text
+  they all hold.
+- **A property committed in the Properties view** changes every view at once
+  (`set`, the range of the value), not while it is typed, and writes the
+  whole buffer immediately, without the 2 second wait.
+- **A write to the file from outside** reaches every view within
+  milliseconds. With nothing unsaved, the views take the file's text and
+  nothing is written back. With a change unsaved, a view that itself
+  received a change since the last save merges the file's text with its own,
+  also while changes keep arriving, and nothing is lost. A view that only
+  followed another takes the file's text without the unsaved change, and is
+  brought level by the next save, up to 2 seconds later. A write of the
+  frontmatter alone, as the fence makes, behaves the same. A binding in a
+  view that follows would see unsaved text deleted and typed again, and send
+  both to the room.
+- **A delete or a rename from outside closes the note's views.** A change
+  not yet saved is written nowhere: Obsidian does not save to the old path. A
+  rename through Obsidian (`vault.rename`, which the plugin uses where it
+  owns the sync) carries the views, and the pending save goes to the new
+  path.
+
+Not run: the daemon restarting while the note stays open, which has nothing
+to observe until the replica serves the fence (8.2), and a real room, which
+needs the binding (8.4). Obsidian's side of both is the above: it keeps
+saving every 2 seconds whether a daemon is there or not.
+
+### Serving the fence (8.2)
+
+What the fence is for, in the code as it is. The replica replaces a file's
+text A with B while Obsidian has the note open. Obsidian usually notices and
+merges B into what it holds. When its save lands first, the file holds A with
+the typing, ingest reads that against B, and the log records B's reversal as
+the person's edit: no conflict, no hold. Delivered to the buffer first, B is
+in what Obsidian saves.
+
+- **Who holds a fence.** A session of the app that hosts the replica on this
+  machine, which includes the plugin’s link, on a file-backed replica with sync and an immediate store.
+  One session holds a path: a report naming a path another session holds is
+  refused whole. The claim ends with the session. Only a record's file is
+  held. A report may name other files a view shows, a type's definition
+  among them; they are not claimed and are written as before. Only mirrored
+  paths may be held. Excluding a folder ends its claims and returns its files
+  to ordinary publication.
+- **A write of a held path goes to the buffer**, as `fence_apply` against the
+  last verified file text, one delivery at a time for a path. A removal or move uses
+  ordinary conditional publication against the known file and ends the source claim. After
+  `applied` the replica queues later changes until a save shows the delivery,
+  the owner reports its buffer clean at the verified file, or the path is
+  released. The next delivery starts from the verified file. After `buffer_changed` it merges
+  the returned buffer, the document it was changing and its target with
+  Core's record merge and asks again against the returned buffer. Where they
+  overlap it asks nothing more. The write stays outstanding, the editor's
+  text reaches the file with its next save, and that read is merged against
+  what the file held before the write: the overlap then makes the hold an
+  edit from outside makes (`replica-client-api.md` §8.1), with the file's
+  bytes as `mine`. No hold is made from a buffer. `not_open` from the
+  session that holds the path is the only answer after which the replica
+  writes the file itself. An answer that failed, cannot be read or is late
+  is not that answer, and neither is a session that has gone. Reporting the
+  path again revokes any earlier permission and offers a failed or expired
+  request again. A request in flight or an overlap still waits.
+- **What the replica keeps.** What it knows of a file stays what it read or
+  wrote there. What an editor accepted is not that, and is kept apart: a durable obligation for the file at that path, made in the transaction
+  that changes its wanted state. It records the last verified file and the
+  ordered targets whose mutations still await publication. It also keeps the
+  last acknowledged logical target and the hash of the buffer which accepted
+  it until a live read shows that buffer or a save built on the delivery,
+  the owner confirms its clean buffer matches the file, or the path is released. This permits
+  a delayed save to arrive before the editor reports after a restart. The new
+  process verifies its stored file text by reading the live path. When an unsettled
+  read cannot supply the indexed bytes, or the live file has become non-text,
+  the row waits for verified text. Ordinary ingest retains its evidence.
+  At most 16 targets wait on a path. Adding another ends the oldest receipt
+  as unpublished. A target removed on expiry, failure, or pruning passes the
+  pieces it still has to show to its successor. Each such mutation
+  keeps its own deadline and outcome, including the result of ordinary sibling files. Without it, a
+  restart between `applied` and the save finds a file that is neither what
+  it wrote nor what it wants and holds the person's typing as of unknown
+  origin.
+- **When the write has reached the file.** A document is two pieces of
+  source: what comes before the body, with the frontmatter block and its
+  delimiters, and the body. Core's parser divides them. A read of the file
+  shows a write when each piece the write changed reads exactly as the write
+  left it; a piece it did not change may hold anything. So a change of a
+  field is shown while the body is being typed in, a change of the body
+  while a property is being edited, and a write of both needs both: a save
+  from before it can carry the new body with the old field. The pieces are
+  compared as text, not field by field: a write can change a comment or the
+  order of keys and no field. Writes of one record wait in order, and a
+  read that shows a later one has shown those before it. A save of the
+  acknowledged buffer captures only the person's difference from its logical
+  target. A later save also uses that target when Core’s merge of the delivery
+  and the save against the previous file is clean and equals the save. That
+  reads the save as the editor's buffer with the delivery in it. A writer that
+  made the same change by itself on the old file writes the same bytes, and
+  its copy of that change is then taken for the delivery's: a later write of
+  the value stands over it and no conflict is recorded. Reading it the other
+  way would have every save typed beside a delivered change put that change
+  back after a peer had changed it again. Otherwise
+  the changed source pieces distinguish a save built on the delivery from earlier typing. When it shows some changed pieces and the others still have
+  their old file text, those pieces remain owed. The acknowledgement waits. When the owner reports clean after acknowledging and that report matches the
+  verified file, in either arrival order, the replica reoffers the missing piece, including a reversal made before the save. A read of unchanged
+  live bytes can show such a target. Evidence from a file the store replaced
+  is an ordinary external edit and proves nothing about the live path. A read that shows
+  neither is an edit from outside and is merged as one; when the file then
+  holds exactly the document the replica wants, the file is at or past the
+  write, and it counts as published whatever the merge made of it. Core
+  merges a field's entry whole, with its comment, so an edit of a value
+  made at the same time as a write of that entry's comment keeps the old
+  comment, as it does between two devices. Nothing weaker counts. A piece
+  rewritten since proves nothing by itself, and a write whose file never
+  reaches the wanted document has its wait for publication run out
+  (`replica-client-api.md` §6). The path obligation survives expiry and a
+  handoff to ordinary publication. If publication fails, the next live read
+  drives the outstanding change again. The obligation ends when the file has
+  reached the wanted state and the editor's delivery has reached the file,
+  or the holder has gone and the file has reached that state. When a later write deletes the record, verified
+  absence at its former path publishes the preceding writes and the delete in order.
+- **When the session is gone**, by a disconnect or because the daemon
+  restarted, the replica cannot ask. A save outlives the plugin by at most
+  Obsidian's 2 seconds, so an outstanding write waits 5 seconds for a
+  session to hold the path again and is then settled against the file as an
+  ordinary write is. An Obsidian that stays open without the plugin is an
+  editor without a fence, like any other.
+- **Order.** Collections with sync first: there a receipt does not depend on
+  the file. A collection without sync confirms only what is published (§6),
+  so the fence is offered there once a write through it stays pending until
+  the file shows it. The released plugin already asks for `fence`, so the
+  replica offers it only where all of this holds.
+
+### The file rule (8.3)
+
+Decided after reading the plugin (`324d03d`) against the SDK it is about to
+pin (0.7.8), with experiments on the binding and the record session.
+
+- **When the rule holds.** For a record whose path one session holds through
+  the fence and whose room that same session is in. Nothing else turns it
+  on. A plugin without rooms never joins a room, and another app's session
+  that joins one holds no path. With either, the file is captured and written
+  as it is today, and the room's members get what Obsidian saved as an entry.
+  That settles the case left open above: Obsidian without a binding is an
+  editor from outside, and its saves are edits from outside.
+- **What it does.** The two pieces of a document (above) are treated
+  differently. A change of the part before the body is captured, and is
+  written through the fence, as without a room. A body read from the file
+  that differs from the record's is set aside: it is not captured, and it is
+  not taken as what the file is known to hold. A confirmed change of the body
+  is not sent to the editor and not written to the file, because the room
+  has applied the entry to its text. A file whose body is the record's is
+  known, as always, so what the replica knows of the file follows the room
+  whenever typing pauses for longer than a save.
+- **When it ends.** When that session leaves the room, stops holding the
+  path, or is gone. The file is then read as any file is: what differs from
+  what the replica last knew of it is an edit from outside, merged by lines.
+  After an ordinary leave that is nothing, because the room's last checkpoint
+  and Obsidian's last save carry the same text. After a crash, or a room that
+  ended with text it could not save, it is the text the log lacks, with the
+  limits of §10.
+- **A restart, or a plugin that reconnects.** The replica keeps what it last
+  knew of the file as it does for a write through the fence, and waits the
+  same 5 seconds for a session to hold the path and join the room again
+  before it reads the file as above. Without the wait, what Obsidian saves
+  while the plugin reconnects would be captured as an edit and then arrive
+  again from the room.
+- **Another program that writes the file** while the rule holds is not
+  captured by the replica either. Obsidian reloads the file into the buffer,
+  the binding sends the difference to the room, and it is saved as the
+  person's typing. A program that writes an old copy of the file takes back
+  what was typed since, in the room as it would in the file.
+- **How the plugin knows.** A replica with this rule admits the hello marker
+  `room-file-v1`. `fence` and `room-v1` without it are a replica that would
+  capture every save of a bound note, so the plugin binds nothing there.
+
+### The plugin (8.4)
+
+- **No record session.** `records.open` holds a person's unsaved text and
+  writes it. In Obsidian the buffer's home is the file, and the replica
+  writes what the file holds. A session in a room would write once too
+  often: text the room hands back becomes the session's draft and goes out
+  as an `update`, while Obsidian saves the same text to the file and the
+  replica captures it there. With SDK 0.7.8 a dirty reset left the session
+  `unsaved` with the text, and one `flush` wrote it. So the plugin joins the
+  room itself. The room entry point (`@mdbase-dev/sdk/room`) gains
+  `joinRoom(client, record)`: the call the record session makes, returning
+  the handle it drives (the Yjs text, the status, whether this member may
+  write, whether everything is saved, `flush`, `close`). Whoever takes the
+  handle calls its `listen` once, and what the replica sent meanwhile is
+  applied then, in order: a caller is never told about a room it does not
+  yet hold. A second join for the same record on one client waits for the
+  first to leave. Text handed back when a room ends
+  is in the buffer already and reaches the log through the file (above), so
+  the plugin drops it. Frontmatter is not the room's: Properties and the
+  YAML block are saved to the file and captured from it.
+- **When a note joins.** A note shown in a Markdown view, in Source mode or
+  Live Preview, in a vault attached to a daemon that admits `fence`,
+  `room-v1` and `room-file-v1`, whose path the plugin's session holds. It
+  joins when its buffer has nothing unsaved and its body is the record's
+  confirmed body, with no write of the record pending on the device. When
+  the room is live the plugin looks again. A buffer that is as it was is
+  bound, in one transaction with `showRoomText`, which brings in what others
+  have typed and not saved. If the person typed meanwhile, the plugin leaves
+  the room and tries again at the next pause. Nothing is blocked and nothing
+  is asked: until a note is bound it is edited as today, and it stays so
+  after a refusal (16 rooms, 16 members, a body over 1 MiB, no right to
+  write). Reading mode, canvas cards and embedded editors are never bound.
+- **One binding for a note.** Obsidian keeps a note's views level by
+  replaying each change in the others (above). The room is joined once for
+  the record and its text is bound in one view, the one the person last put
+  the cursor in; when they go to another view of the note, the binding goes
+  there first. A change replayed into the bound view from another view is
+  then the person's typing and goes to the room, and a change the binding
+  dispatches is replayed in the others by Obsidian. For such a note the
+  fence reports and applies to the bound view alone. Known limit: for up to
+  2 seconds after the binding moved to a view that had only followed, a
+  write of the file from outside makes that view drop the unsaved text and
+  take it again at the next save, and the room sees it deleted and typed
+  again.
+- **Where the body begins** is what Core says of the buffer as it is, after
+  every change: there is a block when the buffer begins with a `---` line
+  and a later line is `---`, and the body follows that line. The buffer is
+  what Obsidian saves and the file is what the replica reads, so no other
+  answer agrees with the record. The plugin applies Core's rule itself and
+  is tested with Core's cases. Known limits, both of them states the file
+  already passes through: while a block's closing line is being edited its
+  YAML is body, in the room as in the file; and a `---` typed above a note
+  that has a rule further down makes everything between them frontmatter
+  until the block is finished or undone, which takes that text out of the
+  room and puts it back as new text.
+- **Rename and delete.** The room is the record's, so a rename through
+  Obsidian changes nothing for it; the plugin reports the new path at once
+  so that the same session holds it. A rename or delete from outside closes
+  the note's views (above), the binding ends with them and the plugin leaves
+  the room, which saves what the binding had sent.
+- **A connection that returns.** The SDK joins the room again on the new
+  connection. The plugin reports its open paths on every new connection, not
+  only the first, so that the session holds the path again within the
+  replica's 5 seconds.
+- **Cursors.** A bound note joins presence for the record with the state
+  `{ selection }`, the value the binding's `onSelection` gives or null, and
+  draws the peers whose state has one. The Editor uses the same state, so
+  each draws the other's. A cursor is keyed by the peer's `session`, named by
+  the account's display name where the plugin has it and by the app's label
+  otherwise, and coloured from a fixed palette by the session's first byte.
+  Nothing a peer sends chooses a colour or a name.
+- **No setting.** Live editing is on where the three markers are, and absent
+  with an older daemon without a notice. The status bar shows whether the
+  open note is live.
+- **Size.** The plugin's bundle has a budget of 5 MiB, and the SDK 0.7.8
+  alone puts it 9,795 bytes over. The room entry point, the binding and Yjs
+  add 106,977. Encoding the embedded sync host in Base85 in place of Base64
+  frees about 234,000, and comes first.
 
 ## Build order
 
 1. **The room module in the SDK**, with the simulation's scenarios as its
    tests and a real CodeMirror binding. **Done** (§11). It runs against an
    in-memory log and stream behind the module's port, not `MemoryReplica`.
-   The module is left out of the package build until a replica serves rooms.
+   It is built into the package from step 5.
 2. **Contracts.** **Done** (§9).
 3. **Log service**: accept `sig` on ephemeral messages. **Done** in the code
    (the envelope shape rule in `mdbn-wire`, checked by the log conformance
@@ -662,9 +1095,26 @@ elsewhere:
    room messages are signed and verified; `room-entry` comes from the apply
    path, after the durability barrier; `reset`; `submit` key 11; relay between
    local sessions. The hosted replica serves neither.
-5. **SDK**: room mode in `MdbaseRecordSession`, `MemoryReplica` serving the
-   room methods, the Yjs entry point.
-6. **UI package**: the CodeMirror range binding in `@mdbase-dev/ui`.
-7. **Editor**: adopt room mode, show remote cursors from presence.
-8. **Obsidian** (above): the stream link, the replica side of the fence, the
-   file-layer rule, then the plugin.
+5. **SDK**: room mode in the record session, `MemoryReplica` serving the
+   room methods, the Yjs entry point. **Done** (§9).
+6. **UI package**: the CodeMirror range binding, `@mdbase-dev/ui/room`.
+   **Done** (§9). Its tests run two editors on two copies of a Yjs text. The
+   room module's editor scenarios (§11) pass with it in place of
+   `y-codemirror.next` when run by hand; nothing runs the two together in CI
+   until step 7.
+7. **Editor**: adopt room mode, which means editing through `records.open`
+   (§9), and show remote cursors from presence.
+8. **Obsidian** (above), as five changes:
+   1. A test that presence and a room reach a peer through each of the
+      plugin's two ways of syncing. **Done**, in this repository (above).
+      The native log gateway did not serve browser sockets, so the SDK's
+      application host had never been run against it; it does now.
+   2. Replica and daemon: serve the fence of §14.
+   3. Replica: the file rule (above), behind `room-file-v1`, with the crash
+      case and the restart as its tests.
+   4. Notes of a vault attached to the daemon (above), as four changes:
+      the plugin's embedded sync host in Base85; `joinRoom` in the SDK's
+      room entry point; the plugin on that SDK, reporting its paths on every
+      connection and applying the fence to one view; the binding, presence
+      and the status, with a run in Obsidian against a daemon.
+   5. Plugin: the same for a vault whose sync the plugin owns.

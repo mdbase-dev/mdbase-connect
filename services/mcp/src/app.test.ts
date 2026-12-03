@@ -895,6 +895,34 @@ describe("open OAuth endpoints", () => {
     } finally { await app.close(); await db.end(); }
   });
 
+  it("echoes a long client state such as Gemini's and rejects one over 8,192 characters", async () => {
+    const upstream = await fakeUpstream(globalThis.fetch, { native: true });
+    vi.stubGlobal("fetch", upstream.fetch);
+    const db = await createDatabase("memory");
+    const { app, oauth } = await buildApp({ db, config: testConfig(), view: TEST_VIEW });
+    try {
+      const { client_id: clientId } = await oauth.registerClient({ redirect_uris: ["https://client.example/callback"] }) as { client_id: string };
+      const authorize = (state: string) => {
+        const query = authorizeQuery(clientId);
+        query.set("state", state);
+        return app.inject({ method: "GET", url: `/oauth/authorize?${query}` });
+      };
+      const tooLong = await authorize("s".repeat(8_193));
+      expect(tooLong.statusCode).toBe(400);
+      expect(tooLong.json()).toMatchObject({ error: "invalid_request" });
+      expect(upstream.fetch).not.toHaveBeenCalled();
+
+      const state = "g".repeat(8_192);
+      expect((await authorize(state)).statusCode).toBe(302);
+      const callback = await app.inject({
+        method: "GET",
+        url: `/oauth/connect/callback?${new URLSearchParams({ state: upstream.authorizationProofs[0]!.binding.state!, code: "first-upstream-code" })}`
+      });
+      expect(callback.statusCode).toBe(302);
+      expect(new URL(callback.headers.location!).searchParams.get("state")).toBe(state);
+    } finally { await app.close(); await db.end(); }
+  });
+
   it("prunes a set one refresh lifetime after its latest refresh token expires", async () => {
     const fixture = await nativeOAuth();
     const { db, oauth, gateway } = fixture;

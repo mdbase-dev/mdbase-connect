@@ -235,6 +235,11 @@ msgstr "Ações da pasta {0}"
 
 #. placeholder {0}: resultCount.toLocaleString(displayLocale())
 #: src/NoteList.tsx
+msgid "{0} found"
+msgstr "{0} encontrados"
+
+#. placeholder {0}: resultCount.toLocaleString(displayLocale())
+#: src/NoteList.tsx
 msgid "{0} found · relevance"
 msgstr "{0} encontrados · relevância"
 
@@ -1349,6 +1354,10 @@ msgstr "Cancelar"
 msgid "Cancel conversion"
 msgstr "Cancelar conversão"
 
+#: src/LargeFileDownload.tsx
+msgid "Cancel download"
+msgstr "Cancelar download"
+
 #: src/TypeBrowser.tsx
 msgid "Catalog"
 msgstr "Catálogo"
@@ -2399,6 +2408,14 @@ msgstr "Documentação"
 msgid "Done"
 msgstr "Concluído"
 
+#: src/LargeFileDownload.tsx
+msgid "Download"
+msgstr "Baixar"
+
+#: src/LargeFileDownload.tsx
+msgid "Downloading…"
+msgstr "Baixando…"
+
 #: src/WorkspaceChrome.tsx
 msgid "Drag to resize · Double-click to reset"
 msgstr "Arraste para redimensionar · Clique duas vezes para redefinir"
@@ -2575,6 +2592,10 @@ msgstr "Coleção inteira"
 #: src/SchemaValueEditor.tsx
 msgid "Entry {0} value"
 msgstr "Valor da entrada {0}"
+
+#: src/NoteHistoryPanel.tsx
+msgid "Estimated maximum changes"
+msgstr "Número máximo estimado de alterações"
 
 #: src/PropertiesPanel.tsx
 msgid "Exact Markdown source, including YAML frontmatter and body."
@@ -5220,6 +5241,7 @@ msgstr "Pesquisar"
 msgid "Search filters"
 msgstr "Filtros de pesquisa"
 
+#: src/native-gateway.ts
 #: src/NoteList.tsx
 msgid "Search is incomplete."
 msgstr "A pesquisa está incompleta."
@@ -5830,6 +5852,10 @@ msgstr "As definições mudaram enquanto eram revisadas."
 msgid "The destination folder “{to}” already exists. Choose another name or move its notes individually; folders are not merged automatically."
 msgstr "A pasta de destino “{to}” já existe. Escolha outro nome ou mova suas notas individualmente; pastas não são mescladas automaticamente."
 
+#: src/native-gateway.ts
+msgid "The download stopped receiving data. Try again."
+msgstr "O download parou de receber dados. Tente novamente."
+
 #: src/YourPersonPanel.tsx
 msgid "The Editor can link a person record only to an identity you let it read. Approve the Editor again for this collection and allow “See your account identity and display name”."
 msgstr "O Editor só pode vincular um registro de pessoa a uma identidade que você permitiu que ele lesse. Aprove o Editor novamente para esta coleção e permita “Ver a identidade e o nome de exibição da sua conta”."
@@ -6277,6 +6303,10 @@ msgstr "Este arquivo excede o limite de download."
 #: src/native-gateway.ts
 msgid "This file has no native confirmation metadata. Reload its preview."
 msgstr "Este arquivo não tem metadados de confirmação nativa. Recarregue a prévia."
+
+#: src/LargeFileDownload.tsx
+msgid "This file is too large to download in this browser. Use Chrome, Edge or another Chromium browser, or mdbase Desktop."
+msgstr "Este arquivo é grande demais para ser baixado neste navegador. Use o Chrome, o Edge ou outro navegador Chromium, ou o mdbase Desktop."
 
 #: src/native-file-download.ts
 #: src/native-gateway.ts
@@ -6736,7 +6766,7 @@ msgstr "Enviar arquivos (solicita acesso)…"
 msgid "Upload files…"
 msgstr "Enviar arquivos…"
 
-#. placeholder {0}: files[0]!.name
+#. placeholder {0}: uploadedFiles[0]!.path
 #: src/AttachmentUpload.tsx
 msgid "Uploaded “{0}”."
 msgstr "“{0}” enviado."

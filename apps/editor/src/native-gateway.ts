@@ -18,7 +18,7 @@ import {
 import type { CollectionDescription, DataContractSelector, JsonObject, MdbaseDiagnostic, MdbaseFileSource, PendingMutationSummary, TypePackAssessment, TypePackProvision } from "./connect-types";
 import type { MdbaseRecordChange } from "./record-session";
 import { NativeNoteObservation } from "./native-note-observation";
-import { downloadNativeFile, type NativeFileSelection } from "./native-file-download";
+import { downloadNativeFile, streamNativeFile, type NativeFileSelection } from "./native-file-download";
 import { fileAssetKey } from "./file-reference-resolution";
 import { NextEditorRecords } from "./next-editor-records";
 import { bodySearchWhere, tagSearchWhere } from "./body-search";
@@ -31,6 +31,7 @@ import type {
   ConnectionSummary,
   CreateNoteInput,
   DeletePreflight,
+  DocumentReplacement,
   EditorCollectionDescription,
   FileListRequest,
   FileReadRequest,
@@ -38,6 +39,7 @@ import type {
   Backlink,
   LinkTarget,
   MutationOperationOptions,
+  DeletedNote,
   NoteDocument,
   NoteHistoryReader,
   NoteObservation,
@@ -66,9 +68,11 @@ const INSTALLED_BY = "dev.mdbase.editor";
 /** Reviewed plans kept for apply, newest last. */
 const PLAN_MEMORY = 8;
 const RECEIPT_TIMEOUT_MS = 30_000;
+const DOWNLOAD_STALL_MS = 45_000;
 /** The replica holds a history read for up to 5 minutes while it indexes the log on first use. */
 const HISTORY_TIMEOUT_MS = 330_000;
 /** Referring records per backlinks page; record views carry no body. */
+const FILE_PAGE_SIZE = 500;
 const BACKLINKS_PAGE = 500;
 /** The replica caps a query page at 1,000 rows and may return a smaller page to fit its byte budget. */
 const SEARCH_PAGE = 1_000;
@@ -118,7 +122,10 @@ export class NativeEditorGateway implements CollectionGateway {
           reason: t`Editor adds the files you choose to this collection.`, signal: this.fileLifetime.signal
         });
         this.check();
-        return result.status === "granted" && !result.actions.includes("add") ? "declined" : result.status;
+        if (result.status === "granted") return result.actions.includes("add") ? "granted" : "declined";
+        if (result.status === "declined" || result.status === "cancelled") return result.status;
+        // The request ended without an answer: the caller reports that it failed.
+        throw new Error("The attachment access request was not answered.");
       };
     }
     if (connection.id !== this.client.collection) throw new Error(t`The editor requires its original SDK collection client.`);
@@ -373,6 +380,7 @@ export class NativeEditorGateway implements CollectionGateway {
         do {
           const page = await this.client.backlinks({ path }, { limit: BACKLINKS_PAGE, signal, ...(cursor ? { cursor } : {}) });
           this.check();
+          if (!page.complete) throw new Error(t`The collection did not return a complete list of notes.`);
           for (const backlink of page.backlinks) {
             const fields = backlink.links.flatMap((link) => link.field ? [link.field] : []);
             paths.push({ path: backlink.record.path, fields: [...new Set(fields)] });
@@ -421,6 +429,7 @@ export class NativeEditorGateway implements CollectionGateway {
     for (let start = 0; start < links.length; start += RESOLVE_LINKS_BATCH) {
       const page = await this.client.resolveLinks(from, links.slice(start, start + RESOLVE_LINKS_BATCH), { signal });
       this.check();
+      if (!page.complete) throw new Error(t`Search is incomplete.`);
       for (const resolution of page.resolutions) {
         switch (resolution.kind) {
           case "record": targets.push({ kind: "note", path: resolution.path! }); break;
@@ -448,27 +457,68 @@ export class NativeEditorGateway implements CollectionGateway {
     const ids = new Set<string>();
     const cursors = new Set<string>();
     let cursor: string | undefined;
-    do {
-      const page = await this.connection.files.listPage({ limit: 500, signal: current, ...(cursor ? { cursor } : {}) });
+    for (;;) {
+      const page = await this.connection.files.listPage({ limit: FILE_PAGE_SIZE, signal: current, ...(cursor ? { cursor } : {}) });
       this.check();
       for (const file of page.files) {
         if (ids.has(file.id)) throw new Error(t`The collection listed a file twice.`);
         ids.add(file.id);
         files.push(collectionFile(file));
       }
+      if (page.complete) {
+        if (page.files.length === FILE_PAGE_SIZE && !page.cursor) {
+          console.warn("The runtime returned a full final file page. The file inventory may be incomplete.");
+        }
+        break;
+      }
       cursor = page.cursor;
-      if (cursor) {
-        if (cursors.has(cursor)) throw new Error(t`The collection repeated a file page.`);
-        cursors.add(cursor);
-        onProgress?.({ files: [...files], complete: false });
-      } else if (!page.complete) throw new Error(t`The collection did not return every file.`);
-    } while (cursor);
+      if (!cursor) throw new Error(t`The collection did not return every file.`);
+      if (cursors.has(cursor)) throw new Error(t`The collection repeated a file page.`);
+      cursors.add(cursor);
+      onProgress?.({ files: [...files], complete: false });
+    }
     onProgress?.({ files: [...files], complete: true });
     return files;
   }
 
   async readFile(file: CollectionFile, { signal, onProgress }: FileReadRequest = {}): Promise<Blob> {
-    const current = AbortSignal.any([this.signal(signal), this.fileLifetime.signal]);
+    const bytes = await this.withFileSelection(file, this.signal(signal), onProgress, downloadNativeFile);
+    return new Blob([bytes as BlobPart]);
+  }
+
+  /** Files beyond the preview limit can take minutes, so the download has no
+   * overall deadline. It fails only when the source sends nothing for 45 s;
+   * time spent in `write` does not count. */
+  async downloadFile(file: CollectionFile, write: (chunk: Uint8Array) => Promise<void>, { signal, onProgress }: FileReadRequest): Promise<void> {
+    this.check();
+    signal?.throwIfAborted();
+    const stalled = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const resetDeadline = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => stalled.abort(), DOWNLOAD_STALL_MS);
+    };
+    resetDeadline();
+    try {
+      await this.withFileSelection(file, signal ? AbortSignal.any([signal, stalled.signal]) : stalled.signal, onProgress,
+        (...args) => streamNativeFile(...args, async chunk => {
+          clearTimeout(timer);
+          await write(chunk);
+          resetDeadline();
+        }));
+    } catch (error) {
+      if (stalled.signal.aborted && !signal?.aborted)
+        throw new EditorGatewayError({ code: "unavailable", recovery: "none", message: t`The download stopped receiving data. Try again.` });
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async withFileSelection<T>(file: CollectionFile, signal: AbortSignal, onProgress: FileReadRequest["onProgress"],
+    read: (...args: Parameters<typeof downloadNativeFile>) => Promise<T>
+  ): Promise<T> {
+    const current = AbortSignal.any([signal, this.fileLifetime.signal]);
     if (file.confirmedSeq === undefined)
       throw new Error(t`This file has no native confirmation metadata. Reload its preview.`);
     const key = fileAssetKey(file);
@@ -484,7 +534,7 @@ export class NativeEditorGateway implements CollectionGateway {
     };
     check();
     try {
-      const bytes = await downloadNativeFile({
+      const result = await read({
         downloadStream: (ref, options) => this.connection.files.downloadStream(ref, {
           ...options,
           ...(onProgress ? { onProgress: (progress: wire.TransferProgress) => {
@@ -493,7 +543,7 @@ export class NativeEditorGateway implements CollectionGateway {
         })
       }, selected, { signal: current, isCurrent });
       check();
-      return new Blob([bytes as BlobPart]);
+      return result;
     } catch (error) {
       check();
       throw error;
@@ -573,9 +623,11 @@ export class NativeEditorGateway implements CollectionGateway {
   }
 
   async create(input: CreateNoteInput): Promise<NoteDocument> { await this.checkWritable(); return this.records.create(input); }
-  async restore(document: NoteDocument, id?: string): Promise<NoteDocument> { await this.checkWritable(); return this.records.restore(document, id); }
+  async duplicate(document: NoteDocument, id: string): Promise<NoteDocument> { await this.checkWritable(); return this.records.duplicate(document, id); }
+  async restore(document: DeletedNote): Promise<NoteDocument> { await this.checkWritable(); return this.records.restore(document); }
   async update(base: NoteDocument, change: MdbaseRecordChange): Promise<NoteDocument> { await this.checkWritable(); return this.records.update(base, change); }
   async updateProperties(path: string, patch: JsonObject, revision: string): Promise<NoteDocument> { await this.checkWritable(); return this.records.updateProperties(path, patch, revision); }
+  async updateDocuments(changes: DocumentReplacement[]): Promise<NoteDocument[]> { await this.checkWritable(); return this.records.updateDocuments(changes); }
   async updateDocument(path: string, document: string, revision: string): Promise<NoteDocument> { await this.checkWritable(); return this.records.updateDocument(path, document, revision); }
 
   async preflightRename(from: string, to: string, revision: string): Promise<RenamePreflight> {
@@ -600,7 +652,7 @@ export class NativeEditorGateway implements CollectionGateway {
     return { brokenLinkPaths, operation: { path, deleted: false, dryRun: true, wouldDelete: true, brokenLinks: brokenLinkPaths.map((broken) => ({ path: broken })) } };
   }
 
-  async delete(path: string, revision: string, options: MutationOperationOptions = {}): Promise<void> {
+  async delete(path: string, revision: string, options: MutationOperationOptions = {}): Promise<string> {
     await this.checkWritable();
     return this.records.delete(path, revision, options.signal);
   }
@@ -609,7 +661,7 @@ export class NativeEditorGateway implements CollectionGateway {
     return this.records.pendingMutations().map((pending) => ({
       requestId: pending.mutationId,
       operation: pending.operation,
-      fingerprint: pending.recordId,
+      fingerprint: pending.recordIds.join(","),
       status: "outcome_unknown",
       createdAt: pending.createdAt
     }));

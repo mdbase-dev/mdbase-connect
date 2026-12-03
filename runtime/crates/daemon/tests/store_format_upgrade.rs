@@ -5,7 +5,7 @@
 //! (`store-file/src/sql_schema.rs`); rows are canonical CBOR blobs. The dumps
 //! here hold the schema and rows, not that number.
 //!
-//! - `fixtures/store-format-v5.sql` is a dump of the current on-disk format
+//! - `fixtures/store-format-v6.sql` is a dump of the current on-disk format
 //!   (schema and rows), pinned. [`current_writer_still_produces_the_pinned_format`]
 //!   fails as soon as the schema or any row encoding changes. Whoever changes
 //!   it must keep this file as the N-1 fixture (with an open test like the one
@@ -47,8 +47,9 @@ use mdbn_wire::intent::{Delete, Mutation, Op, OpClock, Source};
 use mdbn_wire::snapshot::EntityKind;
 
 /// The format the current code writes.
-const PINNED: &str = include_str!("fixtures/store-format-v5.sql");
+const PINNED: &str = include_str!("fixtures/store-format-v6.sql");
 /// The format before it (N-1).
+const V5: &str = include_str!("fixtures/store-format-v5.sql");
 const V4: &str = include_str!("fixtures/store-format-v4.sql");
 const V3: &str = include_str!("fixtures/store-format-v3.sql");
 /// The format before that.
@@ -204,10 +205,28 @@ fn tail() -> TailRow {
     }
 }
 
+fn editor_write() -> mdbn_replica::store::EditorWrite {
+    mdbn_replica::store::EditorWrite {
+        path: "Notes/Alpha.md".into(),
+        disk: Some("old".into()),
+        acknowledged: Some(mdbn_replica::store::AcknowledgedBuffer {
+            logical: "new".into(),
+            buffer: mdbn_wire::hash::sha256(b"new with typing"),
+        }),
+        steps: vec![mdbn_replica::store::EditorTarget {
+            changed: [false, true],
+            target: Some("new".into()),
+            expected: Some("new with typing".into()),
+            mutation: B16([0x70; 16]),
+        }],
+    }
+}
+
 /// Write the fixture's logical content with the current code.
 fn populate(store: &mut SqlStore<SqliteIndex>) {
     store
         .commit(Tx {
+            editor_writes_put: vec![editor_write()],
             head: Some(HEAD),
             records_put: records(),
             resources_put: vec![resource()],
@@ -379,17 +398,26 @@ fn current_writer_still_produces_the_pinned_format() {
         );
         panic!(
             "the on-disk store format changed (schema or row encoding). Do not just \
-             re-pin: keep tests/fixtures/store-format-v5.sql as the N-1 fixture with \
+             re-pin: keep tests/fixtures/store-format-v6.sql as the N-1 fixture with \
              a test proving the current code opens it and keeps its data and head \
-             (an upgrade path), then pin the new format as store-format-v6.sql. The \
+             (an upgrade path), then pin the new format as store-format-v7.sql. The \
              current dump is printed above."
         );
     }
 }
 
 fn legacy_schema() -> String {
-    statements(V4)
+    statements(PINNED)
         .filter(|s| s.starts_with("CREATE "))
+        .map(|s| {
+            statements(V4)
+                .find(|old| {
+                    old.split_once('(')
+                        .zip(s.split_once('('))
+                        .is_some_and(|((a, _), (b, _))| a == b)
+                })
+                .unwrap_or(s)
+        })
         .map(|s| format!("{s}\n"))
         .collect()
 }
@@ -416,6 +444,44 @@ fn pinned_earlier_states_open_with_data_and_sync_position() {
         assert_eq!(dump(&path, false), legacy_schema(), "from {version}");
         assert_writable(&path);
     }
+}
+
+#[test]
+fn prior_format_gains_an_empty_editor_write_table() {
+    let dir = scratch("v5");
+    let path = dir.join("index.sqlite");
+    load(&path, statements(V5));
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .pragma_update(None, "user_version", 2)
+        .unwrap();
+    let mut store = open(&path);
+    assert_fixture_content(&store);
+    assert!(store.editor_writes().unwrap().is_empty());
+    let mut row = editor_write();
+    row.steps.push(mdbn_replica::store::EditorTarget {
+        mutation: B16([0x71; 16]),
+        changed: [true, true],
+        target: None,
+        expected: None,
+    });
+    let outcome = (
+        B16([0x71; 16]),
+        mdbn_replica::store::EditorOutcome::Pending {
+            deadline: 1_700_000_300_001,
+            paths: vec!["notes/alpha.md".into()],
+        },
+    );
+    store
+        .commit(Tx {
+            editor_writes_put: vec![row.clone()],
+            editor_outcomes_put: vec![outcome.clone()],
+            ..Tx::default()
+        })
+        .unwrap();
+    drop(store);
+    assert_eq!(open(&path).editor_writes().unwrap(), vec![row]);
+    assert_eq!(open(&path).editor_outcomes().unwrap(), vec![outcome]);
 }
 
 #[test]

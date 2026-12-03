@@ -6,7 +6,8 @@ import { SqliteIndex } from "../src/app-storage/sqlite-index.js";
 // Real sqlite-wasm in memory for SQL semantics; fake pools do NOT qualify OPFS.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 let sqlite3: any;
-beforeAll(async () => { sqlite3 = await (sqlite3InitModule as unknown as (o: object) => Promise<unknown>)({ print: () => {}, printErr: () => {} }); });
+const initSqlite = () => (sqlite3InitModule as unknown as (o: object) => Promise<typeof sqlite3>)({ print: () => {}, printErr: () => {} });
+beforeAll(async () => { sqlite3 = await initSqlite(); });
 afterEach(() => vi.restoreAllMocks());
 const scope = { account: "00000000-0000-4000-8000-000000000001", installation: "00000000-0000-4000-8000-000000000002", collection: "00000000-0000-4000-8000-000000000003" };
 function memory() {
@@ -73,23 +74,55 @@ describe("app SQLite namespaces and fences", () => {
     const db = new sqlite3.oo1.DB(":memory:");
     const candidate = SqliteIndex.open(sqlite3, db, { synchronous: "FULL" });
     expect(db.selectValue("PRAGMA synchronous")).toBe(2);
-    expect(db.selectValue("PRAGMA page_size")).toBe(65536);
-    expect(db.selectValue("PRAGMA cache_size")).toBe(-65536);
-    expect(db.selectValue("PRAGMA wal_autocheckpoint")).toBe(2048);
+    expect(db.selectValue("PRAGMA page_size")).toBe(32768);
+    expect(db.selectValue("PRAGMA cache_size")).toBe(-11264);
+    expect(db.selectValue("PRAGMA wal_autocheckpoint")).toBe(512);
     expect(candidate.info.durability).toBe("Disposable");
     candidate.close();
     const other = new sqlite3.oo1.DB(":memory:");
     expect(() => SqliteIndex.open(sqlite3, other, { synchronous: "FULL", verifyPragmas: true })).toThrow("requested storage profile");
     other.close();
   });
-  it("reopens an existing app database with its original pages and checkpoint interval", () => {
-    const db = new sqlite3.oo1.DB(":memory:");
-    db.exec("PRAGMA page_size=32768; CREATE TABLE existing(id INTEGER PRIMARY KEY)");
-    const index = SqliteIndex.open(sqlite3, db, { synchronous: "FULL" });
-    expect(db.selectValue("PRAGMA page_size")).toBe(32768);
-    expect(db.selectValue("PRAGMA wal_autocheckpoint")).toBe(4096);
-    index.close();
+  it("leaves room for the runtime while indexing 10,000 rows in a fresh file", async () => {
+    // The default WASM VFS can evict pages from a named file. A :memory:
+    // database would keep the entire table inside SQLite's linear memory.
+    const fresh = await initSqlite();
+    const db = new fresh.oo1.DB("/indexed-budget.db", "c");
+    const index = SqliteIndex.open(fresh, db, { synchronous: "FULL", verifyPragmas: true });
+    try {
+      db.exec(`
+        CREATE TABLE notes(id INTEGER PRIMARY KEY, path TEXT, body TEXT);
+        CREATE INDEX note_paths ON notes(path);
+        WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM ids WHERE i < 10000)
+        INSERT INTO notes SELECT i, printf('notes/%05d.md', i), printf('%03000d', i) FROM ids;
+      `);
+      expect(db.selectValue("SELECT sum(length(body)) FROM notes")).toBe(30_000_000);
+      // The 10k hosted-folder benchmark needs up to 14 MiB for runtime.wasm.
+      expect(fresh.wasm.heap8u().byteLength).toBeLessThanOrEqual(18 * 1024 * 1024);
+    } finally {
+      index.close();
+    }
   });
+  it.each([[32768, -11264, 512], [65536, -65536, 2048], [4096, -65536, 4096]])(
+    "selects the FULL profile for a reopened database with %i-byte pages",
+    (pageSize, cacheSize, frames) => {
+      const path = `/existing-${pageSize}.db`;
+      const previous = new sqlite3.oo1.DB(path, "c");
+      previous.exec(`PRAGMA page_size=${pageSize}; CREATE TABLE notes(id INTEGER PRIMARY KEY); INSERT INTO notes VALUES(42)`);
+      previous.close();
+
+      const db = new sqlite3.oo1.DB(path);
+      const index = SqliteIndex.open(sqlite3, db, { synchronous: "FULL", verifyPragmas: true });
+      try {
+        expect(db.selectValue("PRAGMA page_size")).toBe(pageSize);
+        expect(db.selectValue("PRAGMA cache_size")).toBe(cacheSize);
+        expect(db.selectValue("PRAGMA wal_autocheckpoint")).toBe(frames);
+        expect(db.selectValue("SELECT id FROM notes")).toBe(42);
+      } finally {
+        index.close();
+      }
+    },
+  );
   it("legacy index still selects NORMAL and rejects unknown profile text", () => {
     const db = new sqlite3.oo1.DB(":memory:");
     db.exec("PRAGMA page_size=4096; CREATE TABLE existing(id INTEGER PRIMARY KEY)");

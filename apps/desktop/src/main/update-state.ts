@@ -50,13 +50,24 @@ export async function removeOldRuntimeCopies(userDataDirectory: string): Promise
 export class UpdateStateStore {
   readonly path: string;
   private state: PersistedUpdateState | null = null;
+  private pending: Promise<unknown> = Promise.resolve();
 
   constructor(path: string) {
     this.path = path;
   }
 
-  async load(): Promise<PersistedUpdateState> {
-    if (this.state) return structuredClone(this.state);
+  private enqueue(operation: () => Promise<PersistedUpdateState>): Promise<PersistedUpdateState> {
+    const result = this.pending.then(operation);
+    this.pending = result.catch(() => undefined);
+    return result;
+  }
+
+  load(): Promise<PersistedUpdateState> {
+    return this.enqueue(async () => structuredClone(await this.read()));
+  }
+
+  private async read(): Promise<PersistedUpdateState> {
+    if (this.state) return this.state;
     try {
       const parsed = JSON.parse(await readFile(this.path, "utf8")) as unknown;
       this.state = parsePersistedState(parsed);
@@ -65,25 +76,26 @@ export class UpdateStateStore {
         const quarantine = `${this.path}.invalid-${Date.now()}`;
         await rename(this.path, quarantine).catch(() => undefined);
       }
-      this.state = freshState();
-      await this.write();
+      const initial = freshState();
+      await this.write(initial);
+      this.state = initial;
     }
-    return structuredClone(this.state);
+    return this.state;
   }
 
-  async update(
+  update(
     change: (current: PersistedUpdateState) => PersistedUpdateState | void
   ): Promise<PersistedUpdateState> {
-    const current = await this.load();
-    const next = change(current) ?? current;
-    const validated = parsePersistedState(next);
-    await this.write(validated);
-    this.state = validated;
-    return structuredClone(validated);
+    return this.enqueue(async () => {
+      const current = structuredClone(await this.read());
+      const next = parsePersistedState(change(current) ?? current);
+      await this.write(next);
+      this.state = next;
+      return structuredClone(next);
+    });
   }
 
-  private async write(state = this.state): Promise<void> {
-    if (!state) throw new Error("Update state has not been initialized.");
+  private async write(state: PersistedUpdateState): Promise<void> {
     const parent = dirname(this.path);
     await mkdir(parent, { recursive: true, mode: 0o700 });
     await chmod(parent, 0o700).catch(() => undefined);

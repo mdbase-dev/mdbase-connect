@@ -64,6 +64,38 @@ describe("NextEditorRecords (SDK stand-in, not LAB)", () => {
     expect(replace).toHaveBeenCalledWith(expect.objectContaining({ id: f.record.id }), source, expect.objectContaining({ ifRevision: base.revision }));
   });
 
+  it("submits bulk property replacements together and reads back every original record", async () => {
+    const f = await fixture();
+    const other = f.replica.seed({ path: "notes/other.md", body: "Second" });
+    const bases = await Promise.all([f.record, other].map(record => f.adapter.read(record.path)));
+    const submit = vi.spyOn(f.client, "submit");
+    const changes = bases.map(note => ({ path: note.path, revision: note.revision,
+      document: "---\nstatus: done\n---\n" + note.body }));
+    const updated = await f.adapter.updateDocuments(changes);
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(submit.mock.calls[0][0]).toEqual(bases.map((note, i) => ({
+      kind: "document", id: [f.record.id, other.id][i], ifRevision: note.revision,
+      base: { path: note.path, doc: note.document }, new: { path: note.path, doc: changes[i].document },
+    })));
+    expect(updated.map(note => [note.path, note.frontmatter.status])).toEqual(bases.map(note => [note.path, "done"]));
+  });
+
+  it("recovers the whole receipt when one bulk readback is interrupted, without a second submit", async () => {
+    const f = await fixture();
+    const other = f.replica.seed({ path: "notes/other.md", body: "Second" });
+    const bases = await Promise.all([f.record, other].map(record => f.adapter.read(record.path)));
+    const submit = vi.spyOn(f.client, "submit");
+    const reads = vi.spyOn(f.client, "readMany").mockRejectedValueOnce(new Error("Interrupted readback"));
+    await expect(f.adapter.updateDocuments(bases.map(note => ({ path: note.path, revision: note.revision,
+      document: "---\ntitle: Edited\n---\n" + note.body })))).rejects.toThrow("Interrupted readback");
+    const [pending] = f.adapter.pendingMutations();
+    expect(pending.recordIds).toEqual([f.record.id, other.id]);
+    await f.adapter.recover(pending.mutationId);
+    expect(reads).toHaveBeenLastCalledWith(pending.recordIds, expect.anything());
+    expect(f.adapter.pendingMutations()).toEqual([]);
+    expect(submit).toHaveBeenCalledTimes(1);
+  });
+
   it("rejects an unobserved revision instead of reading a fresh base for a stale edit", async () => {
     const f = await fixture();
     const update = vi.spyOn(f.client, "update");
@@ -95,12 +127,16 @@ describe("NextEditorRecords (SDK stand-in, not LAB)", () => {
     const f = await fixture();
     const created = await f.adapter.create({ title: "Heading", body: "Text", path: "notes/new.md", properties: {} });
     expect(created.body).toContain("# Heading");
-    await f.adapter.delete(created.path, created.revision);
-    // SDK811's shared synthetic fixture now honors document creation; no
-    // app-side parser bridge. This remains SDK stand-in, not native/LAB proof.
-    const create = vi.spyOn(f.client, "create");
-    const restored = await f.adapter.restore(created);
-    expect(create).toHaveBeenCalledWith({ id: expect.any(String), path: created.path, document: created.document }, expect.objectContaining({ mutationId: expect.any(String) }));
+    const original = await f.client.get({ path: created.path });
+    const recordId = await f.adapter.delete(created.path, created.revision);
+    expect(await f.client.find(original.id)).toBeNull();
+    const deleted = { ...created, recordId, restoreIntent: crypto.randomUUID() };
+    const restored = await f.adapter.restore(deleted);
+    expect((await f.client.get(original.id, { include: { document: true } })).document).toBe(created.document);
+    expect((await f.client.get({ path: created.path })).id).toBe(original.id);
+    await f.adapter.restore(deleted);
+    const copy = await f.adapter.duplicate({ ...restored, path: "notes/copy.md" }, crypto.randomUUID());
+    expect((await f.client.get({ path: copy.path })).id).not.toBe(original.id);
     expect(restored.body).toBe(created.body);
     expect(restored.frontmatter).toEqual(created.frontmatter);
   });
@@ -178,6 +214,23 @@ describe("NextEditorRecords (SDK stand-in, not LAB)", () => {
     vi.spyOn(f.client, "awaitReceipt").mockImplementation(async mutation => ({ mutation, state: "pending" }));
     expect(await f.adapter.updateProperties(base.path, { status: "done" }, base.revision)).toMatchObject({ pendingSync: true, frontmatter: { status: "done" } });
     expect(f.adapter.pendingMutations()).toEqual([]);
+  });
+
+  it("reads the saved note without requesting an already confirmed receipt again", async () => {
+    const f = await fixture();
+    const create = f.client.create.bind(f.client);
+    vi.spyOn(f.client, "create").mockImplementation(async (...args) => {
+      const write = await create(...args);
+      await write.confirmed;
+      expect(write.state).toBe("confirmed");
+      return write;
+    });
+    const wait = vi.spyOn(f.client, "awaitReceipt");
+    const get = vi.spyOn(f.client, "get");
+    const note = await f.adapter.create({ title: "Heading", path: "notes/new.md", body: "", properties: {} });
+    expect(note.path).toBe("notes/new.md");
+    expect(wait).not.toHaveBeenCalled();
+    expect(get).toHaveBeenCalledTimes(1);
   });
 
   it("retains a confirmed create when readback fails so recovery cannot create a duplicate", async () => {

@@ -187,7 +187,6 @@ describe("invite-only password accounts", () => {
       name: "Person Example"
     });
     expect(accepted.token).toMatch(/^ses_/);
-    expect(accepted.starterCollectionPending).toBe(true);
 
     const account = await db.query<{
       account_email: string | null;

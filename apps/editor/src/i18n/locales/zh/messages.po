@@ -235,6 +235,11 @@ msgstr "{0} 文件夹操作"
 
 #. placeholder {0}: resultCount.toLocaleString(displayLocale())
 #: src/NoteList.tsx
+msgid "{0} found"
+msgstr "找到 {0} 项"
+
+#. placeholder {0}: resultCount.toLocaleString(displayLocale())
+#: src/NoteList.tsx
 msgid "{0} found · relevance"
 msgstr "找到 {0} 项 · 按相关性排序"
 
@@ -1349,6 +1354,10 @@ msgstr "取消"
 msgid "Cancel conversion"
 msgstr "取消转换"
 
+#: src/LargeFileDownload.tsx
+msgid "Cancel download"
+msgstr "取消下载"
+
 #: src/TypeBrowser.tsx
 msgid "Catalog"
 msgstr "资源目录"
@@ -2399,6 +2408,14 @@ msgstr "文档"
 msgid "Done"
 msgstr "完成"
 
+#: src/LargeFileDownload.tsx
+msgid "Download"
+msgstr "下载"
+
+#: src/LargeFileDownload.tsx
+msgid "Downloading…"
+msgstr "正在下载…"
+
 #: src/WorkspaceChrome.tsx
 msgid "Drag to resize · Double-click to reset"
 msgstr "拖动调整大小 · 双击重置"
@@ -2575,6 +2592,10 @@ msgstr "整个集合"
 #: src/SchemaValueEditor.tsx
 msgid "Entry {0} value"
 msgstr "条目 {0} 的值"
+
+#: src/NoteHistoryPanel.tsx
+msgid "Estimated maximum changes"
+msgstr "预计更改数量上限"
 
 #: src/PropertiesPanel.tsx
 msgid "Exact Markdown source, including YAML frontmatter and body."
@@ -5220,6 +5241,7 @@ msgstr "搜索"
 msgid "Search filters"
 msgstr "搜索筛选条件"
 
+#: src/native-gateway.ts
 #: src/NoteList.tsx
 msgid "Search is incomplete."
 msgstr "搜索结果不完整。"
@@ -5830,6 +5852,10 @@ msgstr "检查期间定义已更改。"
 msgid "The destination folder “{to}” already exists. Choose another name or move its notes individually; folders are not merged automatically."
 msgstr "目标文件夹“{to}”已存在。请选择其他名称，或逐一移动其中的笔记；文件夹不会自动合并。"
 
+#: src/native-gateway.ts
+msgid "The download stopped receiving data. Try again."
+msgstr "下载已停止接收数据。请重试。"
+
 #: src/YourPersonPanel.tsx
 msgid "The Editor can link a person record only to an identity you let it read. Approve the Editor again for this collection and allow “See your account identity and display name”."
 msgstr "Editor 只能将人员记录关联到你允许它读取的身份。请重新批准 Editor 访问此集合，并允许“查看你的账户身份和显示名称”。"
@@ -6277,6 +6303,10 @@ msgstr "此文件超出了下载大小限制。"
 #: src/native-gateway.ts
 msgid "This file has no native confirmation metadata. Reload its preview."
 msgstr "此文件没有原生确认元数据。请重新加载预览。"
+
+#: src/LargeFileDownload.tsx
+msgid "This file is too large to download in this browser. Use Chrome, Edge or another Chromium browser, or mdbase Desktop."
+msgstr "此文件太大，无法在此浏览器中下载。请使用 Chrome、Edge 或其他基于 Chromium 的浏览器，或使用 mdbase Desktop。"
 
 #: src/native-file-download.ts
 #: src/native-gateway.ts
@@ -6736,7 +6766,7 @@ msgstr "上传文件（将请求权限）…"
 msgid "Upload files…"
 msgstr "上传文件…"
 
-#. placeholder {0}: files[0]!.name
+#. placeholder {0}: uploadedFiles[0]!.path
 #: src/AttachmentUpload.tsx
 msgid "Uploaded “{0}”."
 msgstr "已上传“{0}”。"

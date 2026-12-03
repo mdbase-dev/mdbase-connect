@@ -235,6 +235,11 @@ msgstr "Actions du dossier {0}"
 
 #. placeholder {0}: resultCount.toLocaleString(displayLocale())
 #: src/NoteList.tsx
+msgid "{0} found"
+msgstr "{0} trouvé(s)"
+
+#. placeholder {0}: resultCount.toLocaleString(displayLocale())
+#: src/NoteList.tsx
 msgid "{0} found · relevance"
 msgstr "{0} trouvé(s) · pertinence"
 
@@ -1349,6 +1354,10 @@ msgstr "Annuler"
 msgid "Cancel conversion"
 msgstr "Annuler la conversion"
 
+#: src/LargeFileDownload.tsx
+msgid "Cancel download"
+msgstr "Annuler le téléchargement"
+
 #: src/TypeBrowser.tsx
 msgid "Catalog"
 msgstr "Catalogue"
@@ -2399,6 +2408,14 @@ msgstr "Documentation"
 msgid "Done"
 msgstr "Terminé"
 
+#: src/LargeFileDownload.tsx
+msgid "Download"
+msgstr "Télécharger"
+
+#: src/LargeFileDownload.tsx
+msgid "Downloading…"
+msgstr "Téléchargement…"
+
 #: src/WorkspaceChrome.tsx
 msgid "Drag to resize · Double-click to reset"
 msgstr "Faites glisser pour redimensionner · Double-cliquez pour réinitialiser"
@@ -2575,6 +2592,10 @@ msgstr "Collection entière"
 #: src/SchemaValueEditor.tsx
 msgid "Entry {0} value"
 msgstr "Valeur de l’entrée {0}"
+
+#: src/NoteHistoryPanel.tsx
+msgid "Estimated maximum changes"
+msgstr "Nombre maximal estimé de modifications"
 
 #: src/PropertiesPanel.tsx
 msgid "Exact Markdown source, including YAML frontmatter and body."
@@ -5220,6 +5241,7 @@ msgstr "Rechercher"
 msgid "Search filters"
 msgstr "Filtres de recherche"
 
+#: src/native-gateway.ts
 #: src/NoteList.tsx
 msgid "Search is incomplete."
 msgstr "La recherche est incomplète."
@@ -5830,6 +5852,10 @@ msgstr "Les définitions ont changé pendant leur examen."
 msgid "The destination folder “{to}” already exists. Choose another name or move its notes individually; folders are not merged automatically."
 msgstr "Le dossier de destination « {to} » existe déjà. Choisissez un autre nom ou déplacez ses notes individuellement ; les dossiers ne sont pas fusionnés automatiquement."
 
+#: src/native-gateway.ts
+msgid "The download stopped receiving data. Try again."
+msgstr "Le téléchargement ne reçoit plus de données. Réessayez."
+
 #: src/YourPersonPanel.tsx
 msgid "The Editor can link a person record only to an identity you let it read. Approve the Editor again for this collection and allow “See your account identity and display name”."
 msgstr "L’éditeur ne peut lier un document de personne qu’à une identité que vous l’autorisez à lire. Approuvez de nouveau l’éditeur pour cette collection et autorisez « Voir l’identité et le nom d’affichage de votre compte »."
@@ -6277,6 +6303,10 @@ msgstr "Ce fichier dépasse la limite de téléchargement."
 #: src/native-gateway.ts
 msgid "This file has no native confirmation metadata. Reload its preview."
 msgstr "Ce fichier n’a aucune métadonnée de confirmation native. Rechargez son aperçu."
+
+#: src/LargeFileDownload.tsx
+msgid "This file is too large to download in this browser. Use Chrome, Edge or another Chromium browser, or mdbase Desktop."
+msgstr "Ce fichier est trop volumineux pour être téléchargé dans ce navigateur. Utilisez Chrome, Edge ou un autre navigateur Chromium, ou mdbase Desktop."
 
 #: src/native-file-download.ts
 #: src/native-gateway.ts
@@ -6736,7 +6766,7 @@ msgstr "Importer des fichiers (demande un accès)…"
 msgid "Upload files…"
 msgstr "Importer des fichiers…"
 
-#. placeholder {0}: files[0]!.name
+#. placeholder {0}: uploadedFiles[0]!.path
 #: src/AttachmentUpload.tsx
 msgid "Uploaded “{0}”."
 msgstr "« {0} » importé."

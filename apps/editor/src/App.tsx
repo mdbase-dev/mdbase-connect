@@ -156,7 +156,7 @@ import { BodySearch, bodySearchTerms, EXCERPT_READS, searchBudgetExceeded } from
 import { parseSearchQuery } from "./search-query";
 import { initialEditorSurface, loadPreferences, savePreferences, type EditorPreferences } from "./preferences";
 import { takeQuickCapture } from "./quick-capture";
-import { activeEditorSelection, revealMarkdownLine } from "./code-editor-reveal";
+import { activeEditorSelection, revealMarkdownLine, type NotePassage } from "./code-editor-reveal";
 import { forgetRecentPath, rememberRecentPath, useRecentPaths } from "./recent-notes";
 import { buildEditorCommands, command, commandDefinitions, commandShortcuts, isCommandId, matchesCommandShortcut, sequencePrefixes, useShortcuts, type CommandDefinition, type CommandId, type EditorCommand } from "./editor-commands";
 import { unlinkedMentions } from "./unlinked-mentions";
@@ -233,6 +233,7 @@ interface Confirmation {
 }
 
 interface NoteNavigationOptions {
+  passage?: NotePassage;
   keepList?: boolean;
   historyIndex?: number;
 }
@@ -287,6 +288,10 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   const [noteLoading, setNoteLoading] = useState(false);
   const [noteTitleVisible, setNoteTitleVisible] = useState(true);
   const [pendingNotePath, setPendingNotePath] = useState<string>();
+  const [requestedPassage, setRequestedPassage] = useState<{ path: string; passage: NotePassage }>();
+  const passageHandled = useCallback((passage: NotePassage) => {
+    setRequestedPassage(current => current?.passage === passage ? undefined : current);
+  }, []);
   const [noteOpenFailure, setNoteOpenFailure] = useState<{ path: string; options: NoteNavigationOptions; message: string }>();
   /** Notes not written yet: the one open in the editor, and any left before they could be saved. */
   const newNoteState = useRef<{ notes: NewNote[]; open?: string }>({ notes: [] });
@@ -932,6 +937,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   }
 
   function navigateToNote(path: string, options: NoteNavigationOptions = {}) {
+    setRequestedPassage(options.passage && { path, passage: options.passage });
     setEditorAutoFocus(!options.keepList && (!matchMedia("(pointer: coarse)").matches || Boolean(globalThis.document.querySelector(".app-shell[data-keyboard]"))));
     closeNewNote();
     const generation = ++navigationGeneration.current;
@@ -960,6 +966,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
 
   /** Abandons the note being opened, if any: a read that arrives later is not shown. */
   function cancelNoteNavigation() {
+    setRequestedPassage(undefined);
     navigationGeneration.current += 1;
     setNoteLoading(false);
     setNoteOpenFailure(undefined);
@@ -995,15 +1002,15 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
 
   /** Changes the tabs or panes, and shows what the focused pane's active tab holds if that changed. A file
    * open in a pane stays there while another pane has the focus. */
-  function changeTabs(change: (current: Workspace) => Workspace) {
+  function changeTabs(change: (current: Workspace) => Workspace, passage?: NotePassage) {
     const previous = latestWorkspace.current;
     changeWorkspace(change);
-    tabsChanged(previous, latestWorkspace.current);
+    tabsChanged(previous, latestWorkspace.current, passage);
   }
 
   /** Shows what the focused pane's active tab holds after the tabs or panes changed, here or in the
    * panel workspace (a tab clicked, dragged or closed there). */
-  function tabsChanged(previous: Workspace, next: Workspace) {
+  function tabsChanged(previous: Workspace, next: Workspace, passage?: NotePassage) {
     const leaving = activeTab(previous), arriving = activeTab(next);
     const paneChanged = !focusedPane(previous).tabs.some((tab) => tab.id === arriving.id);
     const restored = leaving.id !== arriving.id && paneChanged ? backgroundFiles[arriving.id] : undefined;
@@ -1020,7 +1027,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     const cached = path ? noteSessions.current.get(path) : undefined;
     // A pane that gains the focus shows its own note, never another pane's while its own loads.
     if (!path || paneChanged && (!cached || cached.deleted)) showNoNote();
-    if (path) navigateToNote(path, { historyIndex: arriving.history.index, keepList: paneChanged });
+    if (path) navigateToNote(path, { historyIndex: arriving.history.index, keepList: paneChanged, passage });
     if (restored) setSelectedCollectionFile(restored);
   }
 
@@ -1041,21 +1048,21 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   const panelLayout = useMemo(() => ({ compactBelow: mobileLayout ? Number.MAX_SAFE_INTEGER : 0, compactHeaderHeight: 0, headerHeight: tabsShown ? 37 : 0 }), [mobileLayout, tabsShown]);
 
   /** Phones show one note at a time, so a note asked for in a new tab opens in place there. */
-  function openInNewTab(path: string) {
+  function openInNewTab(path: string, passage?: NotePassage) {
     if (mobileLayout) {
-      navigateToNote(path);
+      navigateToNote(path, { passage });
       return;
     }
-    changeTabs((current) => openTab(current, path));
+    changeTabs((current) => openTab(current, path), passage);
   }
 
   /** Opens a note in the next pane, splitting the editor if it has one pane, and focuses it. */
-  function openNoteBeside(path: string) {
+  function openNoteBeside(path: string, passage?: NotePassage) {
     if (mobileLayout) {
-      navigateToNote(path);
+      navigateToNote(path, { passage });
       return;
     }
-    changeTabs((current) => openBeside(current, path));
+    changeTabs((current) => openBeside(current, path), passage);
   }
 
   /** A click or the keyboard reaching a pane gives it the focus. */
@@ -1141,6 +1148,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   const searchContexts = useMemo(() => new Map(
     searchedResults?.map((result) => [result.note.path, result]) ?? []
   ), [searchedResults, i18n.locale]);
+  const searchPassage = (path: string) => searchContexts.get(path)?.context.kind === "body" ? { query: deferredSearch } : undefined;
   const taggedPaths = noteFilter?.kind === "tag" ? bodySearch.tagged(noteFilter.value) : undefined;
   const visibleNotes = useMemo(() => {
     if (!noteFilter) return searchedNotes;
@@ -1333,6 +1341,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     setDescription(undefined);
     setDocument(undefined);
     setDraft(undefined);
+    setRequestedPassage(undefined);
     setPendingNotePath(undefined);
     setNoteOpenFailure(undefined);
     setSelectedCollectionFile(undefined);
@@ -2429,6 +2438,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     return <div className="editor-slot" onPointerDownCapture={() => focusEditorPane(index)} onFocusCapture={() => focusEditorPane(index)}>
       {file ? <Suspense fallback={<PaneSkeleton label={t`Loading file viewer`} leadingActions={leadingActions} variant="canvas" />}><FileWorkspace
         file={file.file}
+        gateway={gateway}
         asset={file.asset}
         background={!focused}
         leadingActions={leadingActions}
@@ -2556,6 +2566,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
           </div>}
           {/* A new note and the saved note it becomes share this editor: same place, same key, so the caret stays where it is. */}
           <MarkdownNoteEditor footer={deletedElsewhere ? undefined : <BacklinksPanel key={shown.path} id={ids.backlinks} mentions={isNew || !focused ? [] : mentions} onLinkMention={focused && !isNew && canEditNotes && !mutationsFrozen ? (mention) => void linkUnlinkedMention(mention) : undefined} linking={linkingMention} notes={around.backlinks.notes} types={typeDescriptors} loading={around.backlinks.loading} error={around.backlinks.error} onRetry={around.backlinks.retry} mentionsLoading={contentIndexing || (!isNew && focused && deferredMentions !== mentionInput)} mentionsError={contentError} onFindMentions={focused && !isNew && !contentComplete && !contentIndexing && !contentError ? () => setMentionsOpen(true) : undefined} onRetryMentions={() => void loadContentIndex()} onOpen={navigateToNote} />} editorKey={shown.key} titleId={ids.title}
+            passage={focused && requestedPassage && requestedPassage.path === shown.path ? requestedPassage.passage : undefined} onPassageHandled={passageHandled}
             draft={shown} preferences={preferences} documentId={paneDocumentId(pane, shown.key)} readOnly={readOnly}
             provenance={mobileLayout ? <>
               {notePathControl}
@@ -2584,7 +2595,12 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
               else editPane({ body });
             }}
             valueIsCurrent={!isNew && session ? (body, token) => session.draft.body === body && session.replaced === token : undefined}
-            onOpenLink={(path, options) => options?.where === "tab" ? openInNewTab(path) : options?.where === "beside" ? openNoteBeside(path) : navigateToNote(path)}
+            onOpenLink={(path, options) => {
+              const passage = options?.anchor ? { anchor: options.anchor } : undefined;
+              if (options?.where === "tab") openInNewTab(path, passage);
+              else if (options?.where === "beside") openNoteBeside(path, passage);
+              else navigateToNote(path, { passage });
+            }}
             onCreateLink={createLinkedNote} onPreviewLink={notePreviewController.request}
             onDismissLinkPreview={notePreviewController.dismiss} onOpenFile={setOpenFileAsset} onOpenFileLink={navigateToFile}
             onVisibleFileEmbeds={around.updateVisibleFiles} onVisibleNoteEmbeds={around.updateVisibleNotes} {...(focused && !isNew ? noteComments.editor : {})} />
@@ -2707,10 +2723,10 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
         onSelect={(path, options) => {
           if (peekPath && options?.keyboard) { setPeekPath(path); return; }
           setPeekPath(undefined);
-          navigateToNote(path, { keepList: options?.keyboard });
+          navigateToNote(path, { keepList: options?.keyboard, passage: searchPassage(path) });
         }}
         onSelectFile={navigateToFile}
-        onOpenInNewTab={mobileLayout ? undefined : openInNewTab}
+        onOpenInNewTab={mobileLayout ? undefined : path => openInNewTab(path, searchPassage(path))}
         filter={noteFilter}
         tags={tagFacets}
         filterTypes={typeFacets}
@@ -2911,8 +2927,8 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
         : quickOpenResults({ notes: allNotes, getSearchIndex, recentPaths, types: typeDescriptors,
           commands: getPaletteCommands(),
           onCreate: canCreateNotes && !mutationsFrozen ? title => openNewNote({ ...newNoteContext(noteFilter, typeDescriptors), title }) : undefined,
-          onSelect: path => { setSearch(""); setNoteFilter(undefined); setSurface("notes"); navigateToNote(path); },
-          onOpenInNewTab: mobileLayout ? undefined : path => { setSearch(""); setNoteFilter(undefined); setSurface("notes"); openInNewTab(path); }
+          onSelect: (path, passage) => { setSearch(""); setNoteFilter(undefined); setSurface("notes"); navigateToNote(path, { passage }); },
+          onOpenInNewTab: mobileLayout ? undefined : (path, passage) => { setSearch(""); setNoteFilter(undefined); setSurface("notes"); openInNewTab(path, passage); }
         }, query);
     }} />
     {shortcutsOpen && <ShortcutHelp canRename={canRenameNotes && !mutationsFrozen && Boolean(selectedPath) && !selectedCollectionFile && !openNew} onClose={() => setShortcutsOpen(false)} onCustomize={() => {

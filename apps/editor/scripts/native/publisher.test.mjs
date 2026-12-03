@@ -143,13 +143,14 @@ it('derives the staging frozen install without changing any other dependency',as
   for(const [key,entry] of Object.entries(parsed.packages))if(key!=='@mdbase-dev/sdk-staging@file:apps/editor/vendor/sdk-staging.tgz')
    assert.notEqual(entry.resolution.integrity,'sha512-staging',key);
   const stagingPath='file:apps/editor/vendor/sdk-staging.tgz',alias='@mdbase-dev/sdk-staging@'+stagingPath;
+  const importers=parse(originalLock).importers;
   for(const target of targets) {
    const rewritten=JSON.parse(await readFile(join(f.root,target.manifest),'utf8'));
    assert.equal(rewritten[target.section][target.name],target.stagingSpec,target.manifest);
-   assert.deepEqual(parsed.importers[target.importer][target.section][target.name],{specifier:target.stagingSpec,version:alias},target.importer);
+   const version=importers[target.importer][target.section][target.name].version.replace('file:'+plan.sdkTrust.production.path,alias);
+   assert.deepEqual(parsed.importers[target.importer][target.section][target.name],{specifier:target.stagingSpec,version},target.importer);
   }
-  const restored=lock.replaceAll("version: '"+alias+"'",'version: '+stagingPath)
-   .replaceAll("'@mdbase-dev/sdk': '"+alias+"'","'@mdbase-dev/sdk': "+stagingPath)
+  const restored=lock.replace(/^( +(?:version|'@mdbase-dev\/sdk'): )'@mdbase-dev\/sdk-staging@(file:[^']+)'$/gm,'$1$2')
    .replaceAll(alias,'@mdbase-dev/sdk@'+stagingPath)
    .replaceAll('sdk-staging.tgz',plan.sdkTrust.production.path.split('/').at(-1))
    .replaceAll('sha512-staging',plan.sdkTrust.production.sri);
@@ -161,6 +162,21 @@ it('derives the staging frozen install without changing any other dependency',as
    assert.deepEqual(rewritten,original,manifest);
   }
  }finally{await rm(f.root,{recursive:true,force:true});}
+});
+it('accepts only the exact production SDK file and balanced pnpm peer groups',()=>{
+ const path='apps/editor/vendor/sdk-production.tgz',file='file:'+path;
+ const dependency=(name,specifier,version)=>
+  `      '${name}':\n        specifier: ${specifier}\n        version: ${version}\n`;
+ const lock=version=>'importers:\n  apps/editor:\n    dependencies:\n'+
+  dependency('@mdbase-dev/sdk','file:vendor/sdk-production.tgz',version);
+ for(const suffix of ['','(yjs@13.6.33)','(@scope/wrapper@1.0.0(yjs@13.6.33))(peer@2.0.0)'])
+  assert.equal(productionSdkTargets(lock(file+suffix),path).length,1);
+ for(const version of [file+'.other(yjs@13.6.33)','file:apps/editor/vendor/other.tgz(yjs@13.6.33)'])
+  assert.throws(()=>productionSdkTargets(lock(version),path),/lock entry mismatch/);
+ for(const suffix of ['()','(peer)','(@1)','(peer@)','(peer@1','(peer@1))','(peer@1)junk','(peer@1)(bad name@2)'])
+  assert.throws(()=>productionSdkTargets(lock(file+suffix),path),/Invalid pnpm peer suffix/);
+ for(const version of [file+'(peer@1)','@mdbase-dev/sdk@'+file+'(peer@1)'])
+  assert.throws(()=>productionSdkTargets(lock(file)+dependency('other','1.0.0',version),path),/Unexpected dependency/);
 });
 it('swaps every workspace manifest referencing the production SDK tarball so frozen pnpm install agrees',async()=>{
  const root=await mkdtemp(join(tmpdir(),'editor-staging-workspace-'));
@@ -233,14 +249,16 @@ it('rewrites only the vendored SDK entry when a registry SDK shares its integrit
  const root=await mkdtemp(join(tmpdir(),'editor-shared-sri-'));
  try {
   const productionSri='sha512-shared',file='file:apps/editor/vendor/sdk-production.tgz';
+  const peers='(@scope/wrapper@1.0.0(yjs@13.6.33))(peer@2.0.0)';
   await mkdir(join(root,'apps/editor/vendor'),{recursive:true});
   await writeFile(join(root,'apps/editor/package.json'),JSON.stringify({dependencies:{'@mdbase-dev/sdk':'file:vendor/sdk-production.tgz'}}));
   const lock=["lockfileVersion: '9.0'",'','importers:','','  apps/editor:','    dependencies:',"      '@mdbase-dev/sdk':",
-   '        specifier: file:vendor/sdk-production.tgz','        version: '+file,'','  packages/app-ui:','    dependencies:',
+   '        specifier: file:vendor/sdk-production.tgz','        version: '+file+peers,'','  packages/app-ui:','    dependencies:',
    "      '@mdbase-dev/sdk':",'        specifier: 0.1.0-beta.188','        version: 0.1.0-beta.188','','packages:','',
    "  '@mdbase-dev/sdk@0.1.0-beta.188':",`    resolution: {integrity: ${productionSri}}`,'',
    `  '@mdbase-dev/sdk@${file}':`,`    resolution: {integrity: ${productionSri}, tarball: ${file}}`,'    version: 0.1.0-beta.188','',
-   'snapshots:','',"  '@mdbase-dev/sdk@0.1.0-beta.188': {}",'',`  '@mdbase-dev/sdk@${file}': {}`,''].join('\n');
+   'snapshots:','',"  '@mdbase-dev/sdk@0.1.0-beta.188': {}",'',`  '@mdbase-dev/sdk@${file}${peers}': {}`,'',
+   '  consumer@1.0.0:','    dependencies:',`      '@mdbase-dev/sdk': ${file}${peers}`,''].join('\n');
   await writeFile(join(root,'pnpm-lock.yaml'),lock);
   const bytes=Buffer.from('authenticated staging archive');
   const plan={target:'staging',sdkTrust:{lockSha256:sha(lock),production:{path:'apps/editor/vendor/sdk-production.tgz',sri:productionSri},
@@ -252,7 +270,9 @@ it('rewrites only the vendored SDK entry when a registry SDK shares its integrit
    '@mdbase-dev/sdk@0.1.0-beta.188':{resolution:{integrity:productionSri}},
    [alias]:{resolution:{integrity:'sha512-staging',tarball:'file:apps/editor/vendor/sdk-staging.tgz'},version:'0.1.0-beta.188'}});
   assert.equal(staged.importers['packages/app-ui'].dependencies['@mdbase-dev/sdk'].version,'0.1.0-beta.188');
-  assert.equal(staged.importers['apps/editor'].dependencies['@mdbase-dev/sdk'].version,alias);
+  assert.equal(staged.importers['apps/editor'].dependencies['@mdbase-dev/sdk'].version,alias+peers);
+  assert.deepEqual(staged.snapshots[alias+peers],{});
+  assert.equal(staged.snapshots['consumer@1.0.0'].dependencies['@mdbase-dev/sdk'],alias+peers);
   for(const broken of [lock.replace(`integrity: ${productionSri}, tarball`,'integrity: sha512-other, tarball'),
    lock+`\n  '@mdbase-dev/sdk@${file}':\n    resolution: {integrity: ${productionSri}, tarball: ${file}}\n`]) {
    await writeFile(join(root,'pnpm-lock.yaml'),broken);

@@ -6,7 +6,7 @@ import { type MdbaseErrorContext, MdbaseError, isMdbaseError, mdbaseError } from
 import { decode, modelResourcePlan } from "../app-host/collection-setup-journal.js";
 import type { ModelResourceSetupJournal, ModelSetupIntent } from "../app-host/collection-setup-types.js";
 import { catalogFingerprint, localCommitSignal, statusStamp } from "../app-host/collection-readiness.js";
-import { AppCollectionControlError, resourceDecisions, type AppResourceAssessment, type AppResourceDecisions, type AppResourceSetupPort } from "../app-host/collection-control.js";
+import { waitForControlSlot, resourceDecisions, type AppResourceAssessment, type AppResourceDecisions, type AppResourceSetupPort } from "../app-host/collection-control.js";
 import { versionRelation } from "../semver.js";
 import { setupPlan, setupRecords, type MdbaseSetupPlan, type MdbaseSetupPlanOptions, type MdbaseSetupRecord } from "./setup.js";
 import type { AppReplicaScope } from "../app-host/owner.js";
@@ -80,15 +80,6 @@ export function withoutPacks(manifest: unknown, ids: ReadonlySet<string>): unkno
   if (!ids.size || !Array.isArray(packs)) return manifest;
   return { ...m, provisions: { ...m.provisions, type_packs: packs.filter(p => !(typeof p?.manifest?.id === "string" && ids.has(p.manifest.id))) } };
 }
-/** How long one request waits for this tab's control slot (held by people
- * metadata, or by another tab's setup in progress) before it reports busy. */
-const SLOT_WAIT_MS = 15000;
-const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, reject) => {
-  if (signal.aborted) { reject(signal.reason); return; }
-  const abort = () => { clearTimeout(timer); reject(signal.reason); };
-  const timer = setTimeout(() => { signal.removeEventListener("abort", abort); resolve(); }, ms);
-  signal.addEventListener("abort", abort, { once: true });
-});
 /** A control request refused `busy` was never started: wait for the slot and
  * send it again. Still refused after SLOT_WAIT_MS: `configuration_busy_timeout`,
  * a recoverable problem. Never start a second automatic 15-second wait. */
@@ -98,14 +89,8 @@ function patient<T extends object>(target: T): T {
     if (typeof value !== "function") return value;
     return async (...args: unknown[]) => {
       const signal = args.find((arg): arg is AbortSignal => arg instanceof AbortSignal);
-      const until = Date.now() + SLOT_WAIT_MS;
-      for (let delay = 25; ; delay = Math.min(delay * 2, 500)) {
-        try { return await (value as (...a: unknown[]) => Promise<unknown>).apply(target, args); } catch (error) {
-          if (!(error instanceof AppCollectionControlError && error.reason === "busy") || !signal) throw error;
-          if (Date.now() + delay > until) throw failure("busy_timeout");
-          await sleep(delay, signal);
-        }
-      }
+      const run = () => (value as (...a: unknown[]) => Promise<unknown>).apply(target, args);
+      return signal ? waitForControlSlot(run, signal, () => failure("busy_timeout")) : run();
     };
   } });
 }

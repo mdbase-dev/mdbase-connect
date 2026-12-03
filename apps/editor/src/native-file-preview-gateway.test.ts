@@ -61,6 +61,28 @@ async function fixture(overrides: Partial<FileView> = {}) {
 const cancelled = (pending: Promise<unknown>) => expect(pending).rejects.toMatchObject({ code: "cancelled", recovery: "none" });
 
 describe("native file preview gateway public-interface controls", () => {
+  it.each([false, true])("lists attachment pages and flags a full legacy terminal page (legacy=%s)", async legacy => {
+    const f = await fixture({ contentProfile: "ordinary_blob", mediaType: "application/octet-stream" });
+    const sample = f.file;
+    const list = f.list.mockClear();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const files = Array.from({ length: 1200 }, (_, n) => ({
+      ...sample, id: `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`,
+      path: `attachments/t8-attachment-${String(n).padStart(4, "0")}.bin`
+    }));
+    list.mockImplementation(async options => {
+      const start = options?.cursor ? Number(options.cursor) : 0;
+      expect(options?.limit).toBe(500);
+      const end = start + 500;
+      return { files: files.slice(start, end), ...(legacy || end >= files.length
+        ? { complete: true } : { complete: false, cursor: String(end) }) };
+    });
+    const expected = files.slice(0, legacy ? 500 : 1200).map(file => file.path);
+    expect((await f.gateway.listFiles()).map(file => file.path)).toEqual(expected);
+    expect(list.mock.calls.map(([options]) => options?.cursor)).toEqual(legacy ? [undefined] : [undefined, "500", "1000"]);
+    expect(warn.mock.calls.filter(([message]) => String(message).includes("file inventory may be incomplete"))).toHaveLength(legacy ? 1 : 0);
+  });
+
   it.each(["unindexed_markdown_blob", "unindexed_markdown_attachment_v1", "ordinary_blob", undefined] as const)(
     "preserves inventory metadata without inferring profile: %s", async contentProfile => {
       const f = await fixture({ contentProfile });
@@ -181,6 +203,53 @@ describe("native file preview gateway public-interface controls", () => {
     expect(f.get).not.toHaveBeenCalled();
     expect(f.download).not.toHaveBeenCalled();
     expect(f.downloadStream).not.toHaveBeenCalled();
+  });
+
+  it("streams a file one byte above the preview limit to the destination and waits for verification", async () => {
+    const block = new Uint8Array(1024 * 1024);
+    const f = await fixture({ size: 64 * block.length + 1, contentProfile: "ordinary_blob" });
+    const firstWrite = deferred<void>();
+    let total = 0;
+    const write = vi.fn(async (chunk: Uint8Array) => { total += chunk.length; await firstWrite.promise; });
+    const done = vi.fn();
+    const pending = f.gateway.downloadFile(f.selected, write, {}).then(done);
+    expect(f.downloadStream).toHaveBeenCalledExactlyOnceWith(f.file.id, {
+      revision: f.file.digest, signal: expect.any(AbortSignal)
+    });
+    f.metadata.resolve(f.file);
+    f.controller.enqueue(block);
+    await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+    for (let i = 1; i < 64; i++) f.controller.enqueue(block);
+    f.controller.enqueue(Uint8Array.of(42));
+    expect(f.read).toHaveBeenCalledTimes(1);
+    firstWrite.resolve();
+    await vi.waitFor(() => expect(total).toBe(f.file.size));
+    expect(done).not.toHaveBeenCalled();
+    f.controller.close();
+    await pending;
+    expect(f.download).not.toHaveBeenCalled();
+    expect(f.get).not.toHaveBeenCalled();
+  });
+
+  it("lets a download run past 45 s while chunks arrive and reports a 45 s stall", async () => {
+    const f = await fixture({ size: 3, contentProfile: "ordinary_blob" });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const write = vi.fn(async (_chunk: Uint8Array) => {});
+      const pending = f.gateway.downloadFile(f.selected, write, {});
+      void pending.catch(() => {});
+      f.metadata.resolve(f.file);
+      for (const byte of [1, 2]) {
+        vi.advanceTimersByTime(44_000);
+        f.controller.enqueue(Uint8Array.of(byte));
+        await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(byte));
+      }
+      vi.advanceTimersByTime(45_000);
+      await expect(pending).rejects.toMatchObject({ code: "unavailable", message: "The download stopped receiving data. Try again." });
+      expect(f.cancel).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("preserves ordinary binary media bytes", async () => {

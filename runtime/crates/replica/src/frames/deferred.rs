@@ -167,7 +167,7 @@ impl Frames {
     }
     pub(super) fn deferred_pump(&mut self, api: &mut dyn ClientApi) {
         for mut held in std::mem::take(&mut self.deferred) {
-            if !self.sessions.contains_key(&held.session) {
+            if !self.sessions.contains(&held.session) {
                 continue;
             }
             let result = held.call.poll(api, held.session);

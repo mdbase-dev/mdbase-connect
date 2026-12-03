@@ -312,6 +312,75 @@ pub(super) fn settle(nodes: &mut [&mut Node]) {
 }
 
 #[test]
+fn catchup_read_preserves_a_newer_head_reported_while_it_was_in_flight() {
+    use crate::log::{LogClient, LogPush, LogRequest};
+
+    let svc = FakeLogService::new();
+    let mut writer = node(&svc, 1, MemStore::new());
+    let mut reader = node(&svc, 2, MemStore::new());
+    settle(&mut [&mut writer, &mut reader]);
+    let session = reader.session().unwrap();
+    let report_head = |reader: &mut Node, head: crate::store::Head| {
+        reader
+            .r
+            .on_authenticated_log_push(&session, |_| {
+                Ok(LogPush::Head {
+                    collection: COL,
+                    head: head.seq,
+                    head_chain: head.chain,
+                })
+            })
+            .unwrap();
+    };
+    let take_read = |reader: &mut Node| {
+        let calls = reader.r.take_authenticated_log_calls(&session).unwrap();
+        assert_eq!(calls.len(), 1, "one catch-up read");
+        let (call, scope) = calls.into_iter().next().unwrap();
+        assert!(matches!(call.request, LogRequest::Read(_)));
+        (scope, reader.log.call(call.request))
+    };
+
+    writer.create(30, "first.md", "first");
+    writer.pump();
+    report_head(&mut reader, writer.r.head());
+    let (scope, first_page) = take_read(&mut reader);
+    writer.create(31, "second.md", "second");
+    writer.pump();
+    report_head(&mut reader, writer.r.head());
+    reader
+        .r
+        .on_authenticated_log_reply(scope, |_, _| first_page)
+        .unwrap();
+
+    assert_eq!(reader.doc(30).as_deref(), Some("first"));
+    let (scope, second_page) = take_read(&mut reader);
+    reader
+        .r
+        .on_authenticated_log_reply(scope, |_, _| second_page)
+        .unwrap();
+    assert_eq!(reader.r.head(), writer.r.head());
+    assert_eq!(reader.doc(31).as_deref(), Some("second"));
+
+    // A hint already present when the read began can be retired by its reply.
+    let mut ahead = writer.r.head();
+    ahead.seq += 1;
+    report_head(&mut reader, ahead);
+    let (scope, current) = take_read(&mut reader);
+    reader
+        .r
+        .on_authenticated_log_reply(scope, |_, _| current)
+        .unwrap();
+    assert!(
+        reader
+            .r
+            .take_authenticated_log_calls(&session)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(reader.r.head(), writer.r.head());
+}
+
+#[test]
 fn retained_tail_is_exact_and_own_handover_survives_reopen() {
     use crate::Store;
     let svc = FakeLogService::new();
@@ -3817,6 +3886,73 @@ fn install_rejects_unsafe_rows() {
     assert!(why.contains("row path"), "refused for its row path: {why}");
 }
 
+#[test]
+fn list_files_pages_a_filtered_inventory_in_path_order() {
+    use crate::api::ListFiles;
+    use mdbn_wire::attachment::FileContent;
+    use mdbn_wire::intent::{BlobRef, MediaClass};
+    use mdbn_wire::unindexed_markdown::FileKindV1;
+
+    let svc = FakeLogService::new();
+    let mut a = node(&svc, 1, MemStore::new());
+    settle(&mut [&mut a]);
+    let expected: Vec<_> = (0..1200)
+        .map(|n| format!("attachments/t8-attachment-{n:04}.bin"))
+        .collect();
+    let content = FileContent::Blob(BlobRef {
+        plain_hash: B32([7; 32]),
+        size: 1,
+        blob_id: B32([8; 32]),
+        id_epoch: 1,
+        part_size: 8 << 20,
+    });
+    let mut tx = crate::store::Tx::default();
+    for (n, path) in expected
+        .iter()
+        .map(String::as_str)
+        .chain(["attachments/0010.png", "elsewhere/0000.bin"])
+        .enumerate()
+    {
+        let id = B16((2000 - n as u128).to_be_bytes());
+        tx.files_put.push(super::apply_void_inventory::file_row(
+            id,
+            path,
+            FileKindV1::Ordinary,
+            content.clone(),
+        ));
+    }
+    crate::Store::commit(a.r.store_mut(), tx).unwrap();
+    for (limit, sizes) in [(500, [500, 500, 200]), (600, [600, 600, 0])] {
+        let mut request = ListFiles {
+            limit: Some(limit),
+            folder: Some("attachments/".into()),
+            media: Some(vec![MediaClass::Other]),
+            cursor: None,
+        };
+        let mut paths = Vec::new();
+        for size in sizes {
+            let page = a.r.list_files(a.s, request.clone()).unwrap();
+            assert_eq!(page.files.len(), size);
+            assert_eq!(page.complete, size < limit as usize);
+            assert_eq!(page.cursor.is_some(), !page.complete);
+            if paths.is_empty() {
+                let changed_filter = ListFiles {
+                    folder: None,
+                    cursor: page.cursor.clone(),
+                    ..request.clone()
+                };
+                assert_eq!(
+                    a.r.list_files(a.s, changed_filter).unwrap_err().code(),
+                    Some(ErrorCode::InvalidRequest)
+                );
+            }
+            request.cursor = page.cursor;
+            paths.extend(page.files.into_iter().map(|f| f.path));
+        }
+        assert_eq!(paths, expected);
+    }
+}
+
 /// A grant scoped to folders sees and touches only files inside them.
 #[test]
 fn folder_scoped_grant_sees_only_its_files() {
@@ -3940,6 +4076,7 @@ fn owner_repro_faulted_public_ingest_must_not_commit() {
     assert!(a.r.requires_reopen());
     let before = a.r.store().data().borrow().commits;
     a.r.ingest(vec![crate::store::Observation {
+        from_replaced_file: false,
         token: crate::store::ObservationId(999),
         path: "while-faulted.md".into(),
         base: None,

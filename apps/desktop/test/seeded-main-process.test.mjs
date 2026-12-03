@@ -42,6 +42,8 @@ async function desktop(t, hidden) {
   let verificationUri = approval;
   let online = true;
   let deferRequests = false;
+  let confirmation = 1;
+  const dialogs = [];
   const pending = [];
 
   const transport = fakeControl(({ method, params }, respond) => {
@@ -105,7 +107,7 @@ async function desktop(t, hidden) {
     Menu: { buildFromTemplate: (items) => items },
     nativeImage: { createFromBitmap: () => ({}) },
     nativeTheme: { shouldUseDarkColors: false },
-    dialog: { showErrorBox: (title, detail) => assert.fail(`${title}: ${detail}`) },
+    dialog: { showMessageBox: async (_window, options) => { dialogs.push(options); return { response: confirmation }; }, showErrorBox: (title, detail) => assert.fail(`${title}: ${detail}`) },
     shell: { openExternal: async (url) => { opened.push(url); } },
     ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) },
     contextBridge: { exposeInMainWorld(name, value) { assert.equal(name, "mdbaseConnect"); api = value; } },
@@ -176,7 +178,8 @@ async function desktop(t, hidden) {
 
   return {
     api, app, autoUpdater, clock, boot: boot.promise, finishStartup, trusted, window, tray,
-    handlers, outbound, opened, commands, fetches, pending,
+    handlers, outbound, opened, commands, fetches, pending, dialogs,
+    set confirmation(value) { confirmation = value; },
     get menu() { return menu; },
     get sender() { return sender; },
     set sender(value) { sender = value; },
@@ -389,3 +392,18 @@ for (const seed of seeds) {
     assert.equal(closing.prevented, false);
   });
 }
+
+test("reconnect sends only the individually confirmed local folder", async t => {
+  const d = await desktop(t, false);
+  d.finishStartup();
+  await d.boot;
+  const folder = { id: collectionId, path: "/research/Original notes" };
+  assert.equal(await d.api.reconnectFolder(folder, 3), false);
+  assert.equal(d.dialogs[0].defaultId, 1);
+  assert.ok(d.dialogs[0].detail.includes(folder.path));
+  assert.deepEqual(d.outbound.filter(x => x.method === "collection.recover_legacy_folder"), []);
+  d.confirmation = 0;
+  assert.equal(await d.api.reconnectFolder(folder, 3), true);
+  assert.deepEqual(d.outbound.filter(x => x.method === "collection.recover_legacy_folder"),
+    [{ method: "collection.recover_legacy_folder", params: { folder, epoch: 3 } }]);
+});

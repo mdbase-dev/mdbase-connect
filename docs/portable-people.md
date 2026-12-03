@@ -12,6 +12,10 @@ TaskNotes pack rc.15 (task type v3); `tasknotes-model` rc.13 and
 `tasknotes-spec` rc.5. Existing published versions are unchanged.
 Catalog publication and coordinated server/client rollout still require review.
 
+Device-token identity and member reads use one read-only PostgreSQL snapshot
+for collection access checks and profile data. A request sees the policy
+committed when its snapshot starts, including during policy delivery.
+
 ## Verification
 
 - Complete Connect JavaScript and Rust workspace tests and type/architecture checks.

@@ -235,6 +235,11 @@ msgstr "フォルダー操作 {0} 件"
 
 #. placeholder {0}: resultCount.toLocaleString(displayLocale())
 #: src/NoteList.tsx
+msgid "{0} found"
+msgstr "検索結果 {0} 件"
+
+#. placeholder {0}: resultCount.toLocaleString(displayLocale())
+#: src/NoteList.tsx
 msgid "{0} found · relevance"
 msgstr "検索結果 {0} 件 · 関連度順"
 
@@ -1349,6 +1354,10 @@ msgstr "キャンセル"
 msgid "Cancel conversion"
 msgstr "変換をキャンセル"
 
+#: src/LargeFileDownload.tsx
+msgid "Cancel download"
+msgstr "ダウンロードをキャンセル"
+
 #: src/TypeBrowser.tsx
 msgid "Catalog"
 msgstr "カタログ"
@@ -2399,6 +2408,14 @@ msgstr "ドキュメント"
 msgid "Done"
 msgstr "完了"
 
+#: src/LargeFileDownload.tsx
+msgid "Download"
+msgstr "ダウンロード"
+
+#: src/LargeFileDownload.tsx
+msgid "Downloading…"
+msgstr "ダウンロード中…"
+
 #: src/WorkspaceChrome.tsx
 msgid "Drag to resize · Double-click to reset"
 msgstr "ドラッグでサイズ変更 · ダブルクリックでリセット"
@@ -2575,6 +2592,10 @@ msgstr "コレクション全体"
 #: src/SchemaValueEditor.tsx
 msgid "Entry {0} value"
 msgstr "エントリ {0} の値"
+
+#: src/NoteHistoryPanel.tsx
+msgid "Estimated maximum changes"
+msgstr "変更行数の推定上限"
 
 #: src/PropertiesPanel.tsx
 msgid "Exact Markdown source, including YAML frontmatter and body."
@@ -5220,6 +5241,7 @@ msgstr "検索"
 msgid "Search filters"
 msgstr "検索フィルター"
 
+#: src/native-gateway.ts
 #: src/NoteList.tsx
 msgid "Search is incomplete."
 msgstr "検索はまだ完了していません。"
@@ -5830,6 +5852,10 @@ msgstr "確認中に定義が変更されました。"
 msgid "The destination folder “{to}” already exists. Choose another name or move its notes individually; folders are not merged automatically."
 msgstr "移動先のフォルダー「{to}」はすでに存在します。別の名前を選ぶか、ノートを個別に移動してください。フォルダーは自動的には統合されません。"
 
+#: src/native-gateway.ts
+msgid "The download stopped receiving data. Try again."
+msgstr "ダウンロードがデータを受信しなくなりました。もう一度お試しください。"
+
 #: src/YourPersonPanel.tsx
 msgid "The Editor can link a person record only to an identity you let it read. Approve the Editor again for this collection and allow “See your account identity and display name”."
 msgstr "エディターが人物レコードをリンクするには、閲覧を許可された識別情報が必要です。このコレクションでエディターを再度承認し、「アカウントの識別情報と表示名を閲覧」を許可してください。"
@@ -6277,6 +6303,10 @@ msgstr "このファイルはダウンロードの上限を超えています。
 #: src/native-gateway.ts
 msgid "This file has no native confirmation metadata. Reload its preview."
 msgstr "このファイルにはネイティブの確認メタデータがありません。プレビューを再読み込みしてください。"
+
+#: src/LargeFileDownload.tsx
+msgid "This file is too large to download in this browser. Use Chrome, Edge or another Chromium browser, or mdbase Desktop."
+msgstr "このファイルは大きすぎるため、このブラウザではダウンロードできません。Chrome、Edge などの Chromium ベースのブラウザ、または mdbase Desktop を使用してください。"
 
 #: src/native-file-download.ts
 #: src/native-gateway.ts
@@ -6736,7 +6766,7 @@ msgstr "ファイルをアップロード（許可をリクエスト）…"
 msgid "Upload files…"
 msgstr "ファイルをアップロード…"
 
-#. placeholder {0}: files[0]!.name
+#. placeholder {0}: uploadedFiles[0]!.path
 #: src/AttachmentUpload.tsx
 msgid "Uploaded “{0}”."
 msgstr "「{0}」をアップロードしました。"

@@ -233,7 +233,7 @@ export function useAttachmentUpload(input: {
         return;
       }
       input.setNotice(uploadedFiles.length === 1
-        ? t`Uploaded “${files[0]!.name}”.`
+        ? t`Uploaded “${uploadedFiles[0]!.path}”.`
         : plural(uploadedFiles.length, { one: "Uploaded # file.", other: "Uploaded # files." }), "success");
     } finally {
       if (input.scope.owns(token)) setUpload(undefined);

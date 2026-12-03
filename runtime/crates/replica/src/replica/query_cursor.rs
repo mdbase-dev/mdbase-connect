@@ -74,6 +74,8 @@ enum Payload {
 pub(super) enum PathList {
     /// `list_resources`: tracked definition paths.
     Resources,
+    /// `list_files`: visible file paths.
+    Files,
     /// `backlinks`: referring record paths.
     Backlinks,
 }
@@ -82,12 +84,17 @@ impl PathList {
     fn prefix(self) -> &'static str {
         match self {
             PathList::Resources => "r1.",
+            PathList::Files => "f1.",
             PathList::Backlinks => "b1.",
         }
     }
     fn invalid(self) -> crate::api::ApiError {
         match self {
             PathList::Resources => resource_invalid(),
+            PathList::Files => ErrorCode::InvalidRequest.err_with_reason(
+                "invalid_file_cursor",
+                "file cursor method, session or selection changed",
+            ),
             PathList::Backlinks => ErrorCode::InvalidRequest.err_with_reason(
                 "invalid_backlinks_cursor",
                 "backlinks cursor method, session or selection changed",
@@ -97,6 +104,10 @@ impl PathList {
     fn full(self) -> crate::api::ApiError {
         match self {
             PathList::Resources => resource_full(),
+            PathList::Files => ErrorCode::TooLarge.err_with_reason(
+                "file_list_budget_exceeded",
+                "file continuation exceeds its fixed budget",
+            ),
             PathList::Backlinks => ErrorCode::TooLarge.err_with_reason(
                 "backlinks_budget_exceeded",
                 "backlinks continuation exceeds its fixed budget",
@@ -459,10 +470,8 @@ impl<S: Store> Replica<S> {
         self.finish_path_page(session, PathList::Resources, current, position, after)
     }
 
-    /// Backlinks are recomputed from the layered local view on every page, so
-    /// pending changes need no qualification: the view version alone says
-    /// whether the next page continues the same answer.
-    fn backlinks_stamp(&self, session: SessionId) -> Stamp {
+    /// File and backlink pages are recomputed against the current local view.
+    fn local_path_stamp(&self, session: SessionId) -> Stamp {
         Stamp {
             generation: None,
             head: self.head,
@@ -470,6 +479,27 @@ impl<S: Store> Replica<S> {
             store_generation: self.store_generation,
             grant: self.sessions.get(&session).and_then(super::Session::grant),
         }
+    }
+
+    pub(super) fn begin_files_page(
+        &mut self,
+        session: SessionId,
+        folder: Option<&str>,
+        params: &crate::api::ListFiles,
+    ) -> ApiResult<PathPosition> {
+        let bytes = mdbn_wire::cbor::encode(&Cbor::Array(vec![
+            folder.map_or(Cbor::Null, |f| Cbor::Text(f.into())),
+            params.media.as_ref().map_or(Cbor::Null, Wire::to_cbor),
+            params.limit.map_or(Cbor::Null, |n| Cbor::Uint(n.into())),
+        ]))
+        .map_err(|_| PathList::Files.invalid())?;
+        self.begin_path_page(
+            session,
+            PathList::Files,
+            self.local_path_stamp(session),
+            mdbn_wire::hash::sha256(&bytes),
+            params.cursor.as_deref(),
+        )
     }
 
     pub(super) fn begin_backlinks_page(
@@ -480,7 +510,7 @@ impl<S: Store> Replica<S> {
         limit: u32,
         cursor: Option<&str>,
     ) -> ApiResult<PathPosition> {
-        let stamp = self.backlinks_stamp(session);
+        let stamp = self.local_path_stamp(session);
         let bytes = mdbn_wire::cbor::encode(&Cbor::Array(vec![
             Cbor::Text("mdbase/backlinks-invocation/v1".into()),
             target.to_cbor(),
@@ -492,14 +522,15 @@ impl<S: Store> Replica<S> {
         self.begin_path_page(session, PathList::Backlinks, stamp, fingerprint, cursor)
     }
 
-    pub(super) fn finish_backlinks_page(
+    pub(super) fn finish_local_path_page(
         &mut self,
         session: SessionId,
+        list: PathList,
         position: PathPosition,
         after: Option<String>,
     ) -> ApiResult<Option<String>> {
-        let current = self.backlinks_stamp(session);
-        self.finish_path_page(session, PathList::Backlinks, current, position, after)
+        let current = self.local_path_stamp(session);
+        self.finish_path_page(session, list, current, position, after)
     }
 
     fn begin_path_page(
@@ -622,12 +653,12 @@ impl<S: Store> Replica<S> {
                 || !q.group_by.is_empty()
                 || !q.summaries.is_empty())
         {
-            return self.run_query(query, include);
+            return self.run_query(session, query, include, now);
         }
         let stamp = match self.cursor_stamp(session) {
             Ok(s) => s,
             Err(e) if saved.is_none() && e.problem().reason.as_deref() == Some("cursor_stale") => {
-                return self.run_query(query, include);
+                return self.run_query(session, query, include, now);
             }
             Err(e) => return Err(e),
         };
@@ -648,22 +679,9 @@ impl<S: Store> Replica<S> {
             else {
                 return Err(invalid("cursor method changed"));
             };
-            QueryEnv {
-                now_ms: env.now_ms,
-                today: env.today.clone(),
-                tz: env.tz.clone(),
-            }
+            env.clone()
         } else {
-            let tz = self.host.zones.default_zone();
-            QueryEnv {
-                now_ms: now,
-                today: self
-                    .host
-                    .zones
-                    .local_date(now, &tz)
-                    .unwrap_or_else(|| super::utc_date(now)),
-                tz,
-            }
+            self.query_env(session, now, q.timezone.as_deref(), &self.catalog)?
         };
         let view = StoreView::new(&self.store, self.catalog.clone());
         let lv = LayerView {
@@ -680,7 +698,7 @@ impl<S: Store> Replica<S> {
             && (!plan.order.is_empty()
                 || mdbn_core::query::profile::lower(&plan, &self.catalog).is_err())
         {
-            return self.run_query(query, include);
+            return self.run_query(session, query, include, now);
         }
         // A `where` the index cannot express (a body search) is decided record
         // by record. Where that whole answer exceeds this host's request
@@ -689,7 +707,7 @@ impl<S: Store> Replica<S> {
         let residual_frontier = match saved.as_ref().map(|s| &s.payload) {
             Some(Payload::Residual { frontier, .. }) => Some(Some(frontier)),
             None if mdbn_core::query::profile::lower(&plan, &self.catalog).is_err() => {
-                match self.run_query(query, include) {
+                match self.run_query(session, query, include, now) {
                     Err(e)
                         if e.problem().reason.as_deref() == Some("query_budget_exceeded")
                             && !plan.requirements.links =>
@@ -738,7 +756,9 @@ impl<S: Store> Replica<S> {
         })?;
         let mut page = match page {
             Ok(p) => p,
-            Err(_) if saved.is_none() => return self.run_query_per_record(query, include),
+            Err(_) if saved.is_none() => {
+                return self.run_query_mode(session, query, include, now, false);
+            }
             Err(_) => return Err(stale()),
         };
         self.trace_query("check_after");

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import test from "node:test";
 
+import { accountState, collectionOf, runCli, syncState } from "./hosted-canary.mjs";
 import { markerSha256, runCanary } from "../hosted-read-canary.mjs";
 
 const COLLECTION = "01900000-0000-7000-8000-000000000000";
@@ -12,6 +13,7 @@ const NAME = "Status marker";
 const MARKER_PATH = "status/canary.md";
 const DOCUMENT = "---\ntype: status\n---\noperational\n";
 const SECRET = "super-secret-response-value";
+const STAGE_BUDGET_MS = 10_000;
 
 // A fake `mdbase` CLI. `status` answers "connecting" twice before the account
 // relay and hosted log report online, so polling is exercised on every run.
@@ -28,7 +30,7 @@ const fail = (code, reason) => {
   process.stdout.write(JSON.stringify({error:{code,reason,message:"${SECRET}"}}));
   process.exit(1);
 };
-if (mode === "timeout" && command === "status") setTimeout(() => {}, 10000);
+if (mode === "timeout" && command === "status") setInterval(() => {}, 10000);
 else if (mode === "cli-failure" && command === "daemon start") { process.stderr.write("${SECRET}"); process.exit(1); }
 else if (mode === "signal" && command === "daemon start") process.kill(process.pid, "SIGTERM");
 else if (mode === "output-limit" && command === "status") process.stdout.write("${SECRET}".repeat(60000));
@@ -40,12 +42,13 @@ else if (mode === "invalid-start" && command === "daemon start") process.stdout.
 else if (command === "daemon start") process.stdout.write(JSON.stringify({readiness:{ready:true},started:mode !== "already-running"}));
 else if (command === "daemon stop") process.stdout.write(JSON.stringify({stopped:true}));
 else if (command === "status") {
-  // A status call slower than the time left before the deadline.
-  if (mode === "slow-offline") Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 400);
   let calls = 0;
   try { calls = Number(readFileSync(counter, "utf8")); } catch {}
   writeFileSync(counter, String(calls + 1));
-  const ready = calls >= 2 && mode !== "log-offline";
+  // Only the happy path needs a warm-up sequence. Each classification fixture
+  // reports the state under test on its very first call.
+  const ready = (mode !== "success" || calls >= 2) && mode !== "log-offline";
+  if (mode === "slow-offline" && calls > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
   const collection = {
     id: "${COLLECTION}", name: mode === "renamed" ? "Other" : "${NAME}",
     root: process.env.FAKE_ROOT, mode: mode === "local" ? "local" : "synced",
@@ -61,7 +64,7 @@ else if (command === "status") {
     readiness: {ready:true}, pid: 1, target: "isolated_profile", state_dir: stateDir,
     started_at_ms: 1, secret_backend: mode === "insecure" ? "insecure-test-file" : "keychain",
     account: {
-      signed_in: mode !== "signed-out", online: calls >= 1 && mode !== "account-offline" && mode !== "slow-offline",
+      signed_in: mode !== "signed-out", online: (mode !== "success" || calls >= 1) && mode !== "account-offline" && mode !== "slow-offline",
       server: mode === "other-origin" ? "https://connect-lab.example" : "${ORIGIN}",
       account_id: "${SECRET}", environment: "production",
       ...(mode === "account-error" ? {last_error: "${SECRET}"} : {})
@@ -95,7 +98,7 @@ function argumentsFor({ stateDir, cli }, overrides = {}) {
     "expected-collection-name": NAME,
     "marker-path": MARKER_PATH,
     "expected-marker-sha256": markerSha256(Buffer.from(DOCUMENT, "utf8")),
-    "timeout-ms": "3000",
+    "timeout-ms": String(4 * STAGE_BUDGET_MS), // Four CLI stages before shutdown.
     ...overrides
   };
   return Object.entries(values).flatMap(([name, value]) => [`--${name}`, value]);
@@ -207,8 +210,6 @@ test("classifies probe failures with fixed codes and always stops an owned daemo
     ["insecure", "registration", "insecure_secret_backend"],
     ["signed-out", "registration", "not_signed_in"],
     ["other-origin", "registration", "origin_mismatch"],
-    ["account-error", "registration", "account_error"],
-    ["account-offline", "registration", "account_offline"],
     ["malformed", "registration", "malformed_json"],
     ["output-limit", "registration", "output_limit"],
     ["missing", "connections", "missing_collection"],
@@ -216,11 +217,9 @@ test("classifies probe failures with fixed codes and always stops an owned daemo
     ["local", "connections", "collection_mismatch"],
     ["failed", "describe", "collection_failed"],
     ["held", "describe", "holds_present"],
-    ["log-offline", "describe", "log_offline"],
-    ["behind", "describe", "not_caught_up"]
   ]) {
     const options = await fixture(t);
-    const result = await invoke(options, { "timeout-ms": "1500" }, { FAKE_CLI_MODE: mode });
+    const result = await invoke(options, {}, { FAKE_CLI_MODE: mode });
     assert.equal(result.code, 1, mode);
     assert.equal(result.json.status, "failed", mode);
     assert.deepEqual(result.json.error, { stage, code }, mode);
@@ -228,6 +227,24 @@ test("classifies probe failures with fixed codes and always stops an owned daemo
     assert.equal(result.json.stages.at(-1).name, "shutdown", mode);
     assert.equal((await calls(options)).at(-1), "daemon stop", mode);
     assertPrivate(result, options);
+  }
+});
+
+test("classifies each waiting state from the CLI observation at that stage", async (t) => {
+  const expected = { expectedOrigin: ORIGIN, collectionId: COLLECTION, expectedCollectionName: NAME };
+  for (const [mode, stage, waiting] of [
+    ["account-error", "registration", "account_error"],
+    ["account-offline", "registration", "account_offline"],
+    ["log-offline", "describe", "log_offline"],
+    ["behind", "describe", "not_caught_up"]
+  ]) {
+    const options = await fixture(t);
+    const environmentVariables = { ...process.env, FAKE_ROOT: options.collectionRoot, FAKE_CLI_MODE: mode };
+    const status = await runCli({ ...options, environmentVariables }, stage, ["status"], STAGE_BUDGET_MS);
+    const observed = stage === "registration"
+      ? accountState(status, expected)
+      : syncState(collectionOf(status, expected, stage));
+    assert.deepEqual(observed, { waiting }, mode);
   }
 });
 
@@ -250,7 +267,7 @@ test("reports a failed shutdown after an otherwise operational probe", async (t)
 
 test("a deadline that expires during a poll reports why the probe was waiting", async (t) => {
   const options = await fixture(t);
-  const result = await invoke(options, { "timeout-ms": "1000" }, { FAKE_CLI_MODE: "slow-offline" });
+  const result = await invoke(options, { "timeout-ms": "5000" }, { FAKE_CLI_MODE: "slow-offline" });
   assert.equal(result.code, 1);
   assert.deepEqual(result.json.error, { stage: "registration", code: "account_offline" });
   assert.equal((await calls(options)).at(-1), "daemon stop");
@@ -258,9 +275,10 @@ test("a deadline that expires during a poll reports why the probe was waiting", 
 
 test("bounds a hanging CLI by the probe deadline", async (t) => {
   const options = await fixture(t);
-  const result = await invoke(options, { "timeout-ms": "300" }, { FAKE_CLI_MODE: "timeout" });
+  const result = await invoke(options, { "timeout-ms": "5000" }, { FAKE_CLI_MODE: "timeout" });
   assert.equal(result.code, 1);
   assert.deepEqual(result.json.error, { stage: "registration", code: "timeout" });
+  assert.equal((await calls(options)).at(-1), "daemon stop");
 });
 
 test("rejects a changed, missing, or escaping marker without reflecting it", async (t) => {

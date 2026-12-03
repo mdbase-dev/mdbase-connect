@@ -235,6 +235,11 @@ msgstr "{0} folder actions"
 
 #. placeholder {0}: resultCount.toLocaleString(displayLocale())
 #: src/NoteList.tsx
+msgid "{0} found"
+msgstr "{0} found"
+
+#. placeholder {0}: resultCount.toLocaleString(displayLocale())
+#: src/NoteList.tsx
 msgid "{0} found · relevance"
 msgstr "{0} found · relevance"
 
@@ -1349,6 +1354,10 @@ msgstr "Cancel"
 msgid "Cancel conversion"
 msgstr "Cancel conversion"
 
+#: src/LargeFileDownload.tsx
+msgid "Cancel download"
+msgstr "Cancel download"
+
 #: src/TypeBrowser.tsx
 msgid "Catalog"
 msgstr "Catalog"
@@ -2399,6 +2408,14 @@ msgstr "Documentation"
 msgid "Done"
 msgstr "Done"
 
+#: src/LargeFileDownload.tsx
+msgid "Download"
+msgstr "Download"
+
+#: src/LargeFileDownload.tsx
+msgid "Downloading…"
+msgstr "Downloading…"
+
 #: src/WorkspaceChrome.tsx
 msgid "Drag to resize · Double-click to reset"
 msgstr "Drag to resize · Double-click to reset"
@@ -2575,6 +2592,10 @@ msgstr "Entire collection"
 #: src/SchemaValueEditor.tsx
 msgid "Entry {0} value"
 msgstr "Entry {0} value"
+
+#: src/NoteHistoryPanel.tsx
+msgid "Estimated maximum changes"
+msgstr "Estimated maximum changes"
 
 #: src/PropertiesPanel.tsx
 msgid "Exact Markdown source, including YAML frontmatter and body."
@@ -5220,6 +5241,7 @@ msgstr "Search"
 msgid "Search filters"
 msgstr "Search filters"
 
+#: src/native-gateway.ts
 #: src/NoteList.tsx
 msgid "Search is incomplete."
 msgstr "Search is incomplete."
@@ -5830,6 +5852,10 @@ msgstr "The definitions changed while they were being reviewed."
 msgid "The destination folder “{to}” already exists. Choose another name or move its notes individually; folders are not merged automatically."
 msgstr "The destination folder “{to}” already exists. Choose another name or move its notes individually; folders are not merged automatically."
 
+#: src/native-gateway.ts
+msgid "The download stopped receiving data. Try again."
+msgstr "The download stopped receiving data. Try again."
+
 #: src/YourPersonPanel.tsx
 msgid "The Editor can link a person record only to an identity you let it read. Approve the Editor again for this collection and allow “See your account identity and display name”."
 msgstr "The Editor can link a person record only to an identity you let it read. Approve the Editor again for this collection and allow “See your account identity and display name”."
@@ -6277,6 +6303,10 @@ msgstr "This file exceeds the download limit."
 #: src/native-gateway.ts
 msgid "This file has no native confirmation metadata. Reload its preview."
 msgstr "This file has no native confirmation metadata. Reload its preview."
+
+#: src/LargeFileDownload.tsx
+msgid "This file is too large to download in this browser. Use Chrome, Edge or another Chromium browser, or mdbase Desktop."
+msgstr "This file is too large to download in this browser. Use Chrome, Edge or another Chromium browser, or mdbase Desktop."
 
 #: src/native-file-download.ts
 #: src/native-gateway.ts
@@ -6736,7 +6766,7 @@ msgstr "Upload files (asks for access)…"
 msgid "Upload files…"
 msgstr "Upload files…"
 
-#. placeholder {0}: files[0]!.name
+#. placeholder {0}: uploadedFiles[0]!.path
 #: src/AttachmentUpload.tsx
 msgid "Uploaded “{0}”."
 msgstr "Uploaded “{0}”."

@@ -6,7 +6,7 @@ use super::{SCHEMA, corrupt, idx_err, st, staging_schema};
 use crate::index::{Batch, BatchMode, IndexStorage, SqlValue};
 use mdbn_replica::store::{StoreError, StoreResult};
 
-const VERSION: i64 = 2;
+const VERSION: i64 = 3;
 
 pub(super) fn migrate(index: &mut impl IndexStorage) -> StoreResult<()> {
     let result = index
@@ -63,6 +63,10 @@ pub(super) fn migrate(index: &mut impl IndexStorage) -> StoreResult<()> {
                     .iter()
                     .map(|s| st(s, vec![])),
             ),
+            3 => stmts.push(st(
+                "CREATE TABLE IF NOT EXISTS st_editor_write(kind INTEGER NOT NULL, key BLOB NOT NULL, row BLOB NOT NULL, PRIMARY KEY(kind,key)) WITHOUT ROWID",
+                vec![],
+            )),
             _ => unreachable!("missing SQL store migration"),
         }
     }

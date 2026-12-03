@@ -1,10 +1,10 @@
 import { decode, encode, fromHex, toHex, type CborValue } from "../cbor.js";
 import { mdbaseError } from "../errors.js";
-import type { JsonObject } from "../plain.js";
+import { toValue, type JsonObject, type JsonValue } from "../plain.js";
 import { revisionOf } from "../values.js";
-import { MAX_BYTES, problem } from "./witness.js";
+import { problem } from "./witness.js";
 import type { Problem } from "../wire.js";
-import type { RecordCheckpointEntry, RecordCheckpointStore, RecordRecoveryRef } from "./types.js";
+import type { RecordCheckpointEntry, RecordCheckpointStore, RecordCheckpointOptions, RecordRecoveryRef } from "./types.js";
 
 export interface DraftBase {
     body: string | null;
@@ -17,17 +17,86 @@ export interface StoredDraft {
     base: DraftBase;
     body: string;
     patch: PackedPatch;
-    capture: { ref: RecordRecoveryRef; body: string; patch: PackedPatch } | null;
+    /** `loose`: the write named no revision of the whole record. */
+    capture: { ref: RecordRecoveryRef; body: string; patch: PackedPatch; loose?: true } | null;
 }
 
 // Retain exact native field types, including integral floats, large integers and unsets.
 export function packPatch(patch: Map<string, CborValue | undefined>): PackedPatch {
     return [...patch].map(([k, v]) => [k, v === undefined ? null : toHex(encode(v))]);
 }
-export function unpackPatch(patch: PackedPatch): Map<string, CborValue | undefined> {
-    return new Map(patch.map(([k, v]) => [k, v === null ? undefined : decode(fromHex(v))]));
+function invalidDraft() {
+    return mdbaseError("invalid_request", "The stored record draft cannot be read.");
 }
-
+function object(value: unknown): value is Record<string, unknown> {
+    if (value === null || typeof value !== "object") return false;
+    const prototype = Object.getPrototypeOf(value);
+    return prototype === null || Object.getPrototypeOf(prototype) === null && !Array.isArray(value);
+}
+function json(value: unknown): value is JsonValue {
+    if (Array.isArray(value)) return value.every(json);
+    if (object(value)) return Object.values(value).every(json);
+    return value === null || typeof value === "string" || typeof value === "boolean" || Number.isFinite(value);
+}
+function nullableText(value: unknown): value is string | null {
+    return value === null || typeof value === "string";
+}
+function unpackPatch(patch: unknown) {
+    if (!Array.isArray(patch)) throw invalidDraft();
+    const fields = new Map<string, CborValue | undefined>();
+    for (const pair of patch) {
+        if (!Array.isArray(pair) || pair.length !== 2) throw invalidDraft();
+        const [key, hex] = pair;
+        if (typeof key !== "string" || !nullableText(hex) || fields.has(key)) throw invalidDraft();
+        const value = hex === null ? undefined : decode(fromHex(hex));
+        if (value !== undefined && !fieldValue(value)) throw invalidDraft();
+        fields.set(key, value);
+    }
+    return fields;
+}
+/** A value `patchFrontmatter` stages: text-keyed data, no byte strings. */
+function fieldValue(value: CborValue): boolean {
+    if (value instanceof Uint8Array) return false;
+    if (Array.isArray(value)) return value.every(fieldValue);
+    if (value instanceof Map) return [...value].every(([key, v]) => typeof key === "string" && fieldValue(v));
+    return true;
+}
+function decodeCapture(value: unknown, recordId: string) {
+    if (value === null) return null;
+    if (!object(value) || typeof value.body !== "string" || (value.loose !== undefined && value.loose !== true))
+        throw invalidDraft();
+    const ref = value.ref;
+    if (!object(ref) || ref.recordId !== recordId || typeof ref.mutationId !== "string" ||
+        !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(ref.mutationId) || !nullableText(ref.baseRevision))
+        throw invalidDraft();
+    // The log names a mutation in lower case, and a receipt is matched by that name.
+    return {body: value.body, patch: unpackPatch(value.patch), loose: value.loose,
+        ref: {recordId, mutationId: ref.mutationId.toLowerCase(), baseRevision: ref.baseRevision}};
+}
+function importCheckpoint(input: NonNullable<RecordCheckpointOptions["importDraft"]>): StoredDraft {
+    const {fields = {}, baseFrontmatter = {}, recovery} = input;
+    if (!object(fields) || !Object.values(fields).every(v => v === undefined || json(v))) throw invalidDraft();
+    const patch = packPatch(new Map(Object.entries(fields).map(([key, v]) => [key, v === undefined ? undefined : toValue(v)])));
+    return {version: 1, body: input.body, patch,
+        base: {body: input.baseBody, revision: input.baseRevision ?? null, frontmatter: baseFrontmatter},
+        capture: recovery === undefined ? null : {body: input.body, patch,
+            ref: {recordId: recovery.recordId, mutationId: recovery.mutationId, baseRevision: recovery.baseRevision}}};
+}
+/** Decode the same v1 shape for storage and imports before the session takes ownership. */
+export function readDraft(entry: RecordCheckpointEntry | null, imported: RecordCheckpointOptions["importDraft"], id: string) {
+    if (!entry && imported === undefined) return null;
+    try {
+        const packedImport = entry ? null : importCheckpoint(imported!);
+        const draft: unknown = entry ? JSON.parse(entry.value) : packedImport;
+        if (!object(draft) || draft.version !== 1 || typeof draft.body !== "string" || !object(draft.base)) throw invalidDraft();
+        const {body, revision, frontmatter} = draft.base;
+        if (!nullableText(body) || !nullableText(revision) || !object(frontmatter) || !Object.values(frontmatter).every(json)) throw invalidDraft();
+        return {packedImport, body: draft.body, base: {body, revision, frontmatter: frontmatter as JsonObject},
+            patch: unpackPatch(draft.patch), capture: decodeCapture(draft.capture, id)};
+    } catch {
+        throw entry ? invalidDraft() : mdbaseError("invalid_request", "The imported record draft cannot be read.");
+    }
+}
 function stale() {
     return mdbaseError("conflict", "The stored draft changed in another editor.");
 }
@@ -46,8 +115,8 @@ function openDatabase(): Promise<IDBDatabase> {
             db.onclose = invalidate;
             resolve(db);
         };
-        request.onerror = () => { database = undefined; reject(request.error); };
-    });
+        request.onerror = () => reject(request.error);
+    }).catch(error => { database = undefined; throw error; });
 }
 
 export const browserDraftStore: RecordCheckpointStore = {
@@ -89,6 +158,8 @@ export const browserDraftStore: RecordCheckpointStore = {
 export class DraftCheckpoint {
     private tail: Promise<void> = Promise.resolve();
     private revision: string | null;
+    /** Another window owns the observed revision. Only a review choice may replace it. */
+    displaced = false;
     private contentHash: string | null;
     private version = 0;
     private storedVersion: number;
@@ -97,10 +168,10 @@ export class DraftCheckpoint {
     private events?: AbortController;
     problem: Problem | null = null;
 
-    private constructor(
+    constructor(
         private readonly store: RecordCheckpointStore,
         private readonly key: string,
-        private initial: RecordCheckpointEntry | null,
+        initial: RecordCheckpointEntry | null,
         private readonly keepDraft: () => Promise<void>,
         private readonly publish: () => void,
     ) {
@@ -108,23 +179,18 @@ export class DraftCheckpoint {
         this.contentHash = initial ? revisionOf(initial.value) : null;
         this.storedVersion = initial ? this.version : -1;
     }
-    static async open(store: RecordCheckpointStore, key: string, keepDraft: () => Promise<void>, publish: () => void) {
-        return new DraftCheckpoint(store, key, await store.read(key), keepDraft, publish);
-    }
     get stored(): boolean {
         return this.storedVersion === this.version;
     }
-    read(recordId: string): StoredDraft | null {
-        const entry = this.initial;
-        this.initial = null;
-        if (!entry) return null;
-        if (entry.value.length * 2 > MAX_BYTES) throw mdbaseError("invalid_request", "The stored draft exceeds the record session budget.");
-        const draft: StoredDraft = JSON.parse(entry.value);
-        if (draft.version !== 1 || typeof draft.body !== "string" || (draft.base?.body !== null && typeof draft.base?.body !== "string") ||
-            (draft.capture && draft.capture.ref.recordId !== recordId)) {
-            throw mdbaseError("invalid_request", "The stored record draft cannot be read.");
-        }
-        return draft;
+    /** Another editor's draft is stored: one this session never read. */
+    get competing(): boolean {
+        return this.displaced && this.revision !== null;
+    }
+    /** Stop writing. What is stored stays as it is. */
+    detach(): void {
+        clearTimeout(this.timer);
+        this.timer = undefined;
+        this.events?.abort();
     }
     resume(): void {
         if (typeof window === "undefined") return;
@@ -152,21 +218,45 @@ export class DraftCheckpoint {
             if (version !== this.version) this.flushBackground();
         });
     };
-    async write(draft: StoredDraft | null, checkCurrent = false): Promise<void> {
+    async write(draft: StoredDraft | null, action?: "mine" | "theirs" | "resend" | "review", signal?: AbortSignal): Promise<void> {
         clearTimeout(this.timer);
         this.timer = undefined;
         const version = this.version;
         const payload = draft === null ? null : JSON.stringify(draft);
         const pending = this.tail.then(async () => {
-            if (payload !== null && payload.length * 2 > MAX_BYTES)
-                throw mdbaseError("invalid_request", "The draft exceeds the record checkpoint budget.");
+            signal?.throwIfAborted();
+            // A draft the other editor stored was never shown here. A choice made
+            // before this write learnt of it is not a choice to replace it.
+            if (this.displaced && (action !== "theirs" && (action !== "mine" || this.revision !== null))) throw stale();
             const hash = payload === null ? null : revisionOf(payload);
-            if (checkCurrent || hash !== this.contentHash) {
+            if (action === "review") {
+                // Display the stored edits without claiming their generation. The choice claims it.
+                this.contentHash = hash;
+            } else if (this.displaced && action === "theirs") {
+                // Discard this window's draft. The other window still owns its copy.
+                this.revision = null;
+                this.contentHash = null;
+            } else if (action || hash !== this.contentHash) {
                 const next = payload === null ? null : { revision: crypto.randomUUID(), value: payload };
-                await this.store.replace(this.key, this.revision, next);
+                try {
+                    await this.store.replace(this.key, this.revision, next);
+                } catch (error) {
+                    // What is stored is no longer the draft as it stands, typed again or not.
+                    this.storedVersion = -1;
+                    // Host stores need only reject a mismatch. Check the generation
+                    // to distinguish that refusal from a storage failure.
+                    const held = await this.store.read(this.key).catch(() => undefined);
+                    if (held !== undefined && (held?.revision ?? null) !== this.revision) {
+                        this.revision = held?.revision ?? null;
+                        this.displaced = true;
+                        throw stale();
+                    }
+                    throw error;
+                }
                 this.revision = next?.revision ?? null;
                 this.contentHash = hash;
             }
+            this.displaced = false;
             this.storedVersion = draft ? version : -1;
             this.problem = null;
         });

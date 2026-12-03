@@ -73,7 +73,10 @@ reaches the SDK separately.
 Files are a collection-scoped index and an on-demand asset pipeline, not note
 fields. `FileInventoryController` progressively lists descriptors, owns request
 generations and cancellation, exposes failures instead of silently dropping
-them, and reconciles accepted uploads and file watch events. Native file changes
+them, and reconciles accepted uploads and file watch events. The native gateway
+follows file cursors until the runtime marks the inventory complete. A full
+terminal page without a cursor is ambiguous on older runtimes, so the gateway
+logs a warning and stops. Native file changes
 carry no descriptor, so the Editor coalesces them into a file inventory refresh
 instead of rereading their IDs as notes. Notes and files
 share the virtualized collection browser and folder tree while retaining

@@ -486,7 +486,9 @@ export class FilesApi {
           onProgress({ id: open.transfer, phase: "receiving", done: Math.min(done, size), total: size });
         });
       inflight.add(p);
-      void p.finally(() => inflight.delete(p)).catch(() => {});
+      // Keep a refused chunk for the next race or final wait, even if it
+      // settles while the next Blob slice is being read.
+      void p.then(() => inflight.delete(p), () => {});
       if (inflight.size >= 4) await Promise.race(inflight);
     }
     await Promise.all(inflight);

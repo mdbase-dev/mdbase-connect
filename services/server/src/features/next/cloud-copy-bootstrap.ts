@@ -198,7 +198,7 @@ export function registerCloudCopyRoutes(app: FastifyInstance, options: {
         const owner = await authenticate(client, body, connector, digest);
         await currentIdentity(client,connector,body.device_id,owner);
         const exists = await existingFor(client, collection, connector.user_id);
-        await requireInstallationScope(client,connector,exists?collection:undefined,!exists);
+        await requireInstallationScope(client,connector,exists?collection:undefined,exists?"locked":"create");
         return { device: owner, exists };
       }));
       if (!exists) {
@@ -208,7 +208,7 @@ export function registerCloudCopyRoutes(app: FastifyInstance, options: {
         await inTransaction(options.db, async (client) => {
           await lock(client, collection);
           await currentIdentity(client, connector, body.device_id, device);
-          await requireInstallationScope(client,connector,undefined,true);
+          await requireInstallationScope(client,connector,undefined,"create");
           // Created concurrently: the retry path rechecks the enrolled device.
           if (await existingFor(client, collection, connector.user_id)) throw new CreateError(503, "not_ready");
           await registerNextCollection(client, {

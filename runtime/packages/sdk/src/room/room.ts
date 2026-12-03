@@ -15,6 +15,7 @@
  */
 import * as Y from "yjs";
 import { mdbaseError } from "../errors.js";
+import type { RoomUnsaved } from "../records/room.js";
 import { Frames, type Message } from "./messages.js";
 import { applyEntry, encodeData, forward, FROM_LOG, FROM_PEER, liveDoc, seed, shadowDoc, textOf } from "./profile.js";
 
@@ -47,18 +48,7 @@ export interface RoomCheckpoint {
   data: Uint8Array;
 }
 
-/**
- * Text a room showed that the log lacks, handed back when the room can no
- * longer save it as a checkpoint. Its owner writes it as an ordinary edit of
- * `base`, which the writer merges by lines. A checkpoint that was on its way
- * may still land with some of it.
- */
-export interface RoomUnsaved {
-  /** The confirmed body the text was typed against. */
-  base: string;
-  /** The body as the room showed it. */
-  body: string;
-}
+export type { RoomUnsaved };
 
 export interface RoomPort {
   /** Send one message to everyone else on the stream. At most once. */
@@ -122,10 +112,10 @@ interface Documents {
 const NO_UPDATE = new Uint8Array([0, 0]);
 
 const nonce = (): number => crypto.getRandomValues(new Uint32Array(1))[0]!;
-const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((v, i) => v === b[i]);
+export const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((v, i) => v === b[i]);
 
 export class Room {
-  private readonly self: RoomMember;
+  private self: RoomMember;
   private readonly port: RoomPort;
   private head: { position: number; revision: string };
   /** The confirmed body, kept only while there is no document to hold it. */
@@ -135,6 +125,9 @@ export class Room {
   private docs: Documents | null = null;
   private state: RoomStatus = "joining";
   private listeners = new Set<() => void>();
+  /** `saved` as its listeners were last told. */
+  private toldSaved = true;
+  private savedListeners = new Set<() => void>();
 
   private frames = new Frames();
   private outbox: Uint8Array[] = [];
@@ -151,9 +144,13 @@ export class Room {
   private inFlight = false;
   /** A checkpoint settled against this position and its entry has not arrived. */
   private awaitingEntry = false;
+  /** The room data of a checkpoint that is on its way to the log, or is
+   * there and its entry has not arrived: the log may hold text the shadow
+   * does not show yet. Its entry carries the same data. */
+  private landing: Uint8Array | null = null;
   private waiters: { resolve: () => void; reject: (error: unknown) => void }[] = [];
 
-  constructor(options: RoomOptions) {
+  constructor(options: RoomOptions, private readonly deliverPeerTimeout: (apply: () => void) => void = apply => apply()) {
     if (new TextEncoder().encode(options.head.body).length > MAX_ROOM_BODY) {
       throw mdbaseError("too_large", "a room holds a body of at most 1 MiB", { details: { limit: MAX_ROOM_BODY } });
     }
@@ -176,10 +173,11 @@ export class Room {
     return this.docs ? textOf(this.docs.live) : null;
   }
 
-  /** Whether this session has nothing left to save: the log holds everything
-   * its document shows. A viewer never has anything to save. */
+  /** Whether this session has nothing left to save: the log holds what its
+   * document shows, and no save of other text is on its way there. A viewer
+   * never has anything to save. */
   get saved(): boolean {
-    return !this.self.writer || !this.ahead();
+    return !this.self.writer || (!this.ahead() && !this.landing);
   }
 
   /** Called when `status` or `text` changes. */
@@ -188,12 +186,19 @@ export class Room {
     return () => this.listeners.delete(listener);
   }
 
+  /** Called when `saved` changes. */
+  subscribeSaved(listener: () => void): () => void {
+    this.savedListeners.add(listener);
+    return () => this.savedListeners.delete(listener);
+  }
+
   /** A confirmed entry changed the record. Entries arrive in log order. */
   entry(entry: RoomEntry): void {
     if (this.state === "closed") return;
     if (entry.position <= this.head.position) throw mdbaseError("invalid_request", "room entries arrive in log order");
     this.head = { position: entry.position, revision: entry.revision };
     this.awaitingEntry = false;
+    if (this.landing && entry.room && sameBytes(entry.room, this.landing)) this.landing = null;
     const docs = this.docs;
     if (!docs) {
       if (entry.body !== undefined) this.body = entry.body;
@@ -209,6 +214,7 @@ export class Room {
       docs.position = entry.position;
     }
     this.review();
+    this.note();
   }
 
   /** A room message from `from`, already opened and verified by the replica. */
@@ -296,14 +302,23 @@ export class Room {
   }
 
   /** Who else this replica can reach on the stream, and whether it can reach
-   * the log service at all. */
-  roster(members: RoomMember[], link: boolean): void {
+   * the log service at all. `self` is this session when that changed: it may
+   * write now or no longer, or its replica gave it another ID. */
+  roster(members: RoomMember[], link: boolean, self: RoomMember = this.self): void {
     if (this.state === "closed") return;
     const back = link && !this.link;
+    const writer = self.writer !== this.self.writer;
     this.members = members;
     this.link = link;
+    this.self = self;
     if (this.asking && !this.writers().length) this.seed();
     else if (back && this.docs) this.resync();
+    if (writer) {
+      // A writer saves at the next pause. A viewer waits for someone to.
+      this.disarm();
+      if (this.ahead()) this.arm();
+      this.note();
+    }
   }
 
   /** Resolves when the log holds everything this document does. Saves at once
@@ -327,9 +342,25 @@ export class Room {
     this.head = { position: head.position, revision: head.revision };
     this.body = head.body;
     this.awaitingEntry = false;
+    this.landing = null;
     this.settle(unsaved, "the room's document was dropped before it was saved");
     this.start();
     return unsaved;
+  }
+
+  /** Send a checkpoint of unsaved text now, if one can be made. */
+  save(): void {
+    if (this.self.writer && this.state !== "closed") this.checkpoint();
+  }
+
+  /** Ask the others for what this session missed, after messages to it may
+   * have been lost. */
+  resync(): void {
+    const docs = this.docs;
+    if (!docs || this.resyncing) return;
+    const request = nonce();
+    this.resyncing = { nonce: request, timer: setTimeout(() => (this.resyncing = null), ASK_MS) };
+    this.post({ t: "sync", nonce: request, anchor: docs.anchor, vector: Y.encodeStateVector(docs.live) });
   }
 
   /** Leave the room. `flush` first to leave nothing unsaved. */
@@ -360,6 +391,14 @@ export class Room {
   private set(status: RoomStatus): void {
     this.state = status;
     for (const listener of [...this.listeners]) listener();
+    this.note();
+  }
+
+  /** Tell whoever watches `saved` if it changed. */
+  private note(): void {
+    if (this.saved === this.toldSaved) return;
+    this.toldSaved = this.saved;
+    for (const listener of [...this.savedListeners]) listener();
   }
 
   private writers(): RoomMember[] {
@@ -380,10 +419,13 @@ export class Room {
     const asking = this.asking!;
     // Members can be listed and gone. They must not hold a joiner forever.
     if (asking.asks === ASKS) {
-      this.seed();
-      // If they are there after all, the record now has two documents. Say
-      // which this one is, so that whoever holds the earlier one moves.
-      return this.resync();
+      return this.deliverPeerTimeout(() => {
+        // A peer's answer may already be buffered ahead of this timeout.
+        if (this.asking !== asking) return;
+        this.seed();
+        // If the others are there after all, say which document we hold.
+        this.resync();
+      });
     }
     asking.asks++;
     this.post({ t: "sync", nonce: asking.nonce, anchor: null, position: this.head.position });
@@ -435,6 +477,7 @@ export class Room {
         this.pump();
       }
       this.arm();
+      this.note();
     });
     this.docs = docs;
     this.body = null;
@@ -454,6 +497,7 @@ export class Room {
     }
     docs.unsaved.push(update);
     this.arm();
+    this.note();
     return true;
   }
 
@@ -531,14 +575,6 @@ export class Room {
   /** How many writers come before this one, by device ID. */
   private rank(except?: RoomMember): number {
     return this.writers().filter((member) => member.id !== except?.id && member.id < this.self.id).length;
-  }
-
-  private resync(): void {
-    const docs = this.docs;
-    if (!docs || this.resyncing) return;
-    const request = nonce();
-    this.resyncing = { nonce: request, timer: setTimeout(() => (this.resyncing = null), ASK_MS) };
-    this.post({ t: "sync", nonce: request, anchor: docs.anchor, vector: Y.encodeStateVector(docs.live) });
   }
 
   // ---- writing back ----
@@ -643,28 +679,33 @@ export class Room {
     this.disarm();
     const docs = this.docs;
     // The entry that settles each of these calls `review`.
-    if (!docs || this.inFlight || this.awaitingEntry || docs.position !== this.head.position) return;
+    if (!docs || this.inFlight || this.landing || this.awaitingEntry || docs.position !== this.head.position) return;
     const base = textOf(docs.shadow).toString();
     const body = textOf(docs.live).toString();
     if (base === body) return this.review();
+    const data = encodeData(docs.anchor, this.unsaved(docs));
     this.inFlight = true;
+    this.landing = data;
     const at = this.head.position;
-    const settle = (after: () => void): void => {
+    const settle = (landed: boolean, after: () => void): void => {
       this.inFlight = false;
+      // A checkpoint the log took stays `landing` until its entry arrives.
+      if (!landed || this.docs !== docs) this.landing = null;
       if (this.docs === docs) after();
       // The room has another document since, which may be waiting to save.
       else this.review();
+      this.note();
     };
-    this.port.checkpoint({ base, body, ifRevision: this.head.revision, data: encodeData(docs.anchor, this.unsaved(docs)) }).then(
-      () =>
-        settle(() => {
-          // Confirmed or refused, a newer entry exists. Wait for it unless it
-          // is already here.
-          this.awaitingEntry = this.head.position === at;
+    this.port.checkpoint({ base, body, ifRevision: this.head.revision, data }).then(
+      (outcome) =>
+        settle(outcome === "confirmed", () => {
+          // Refused: a newer entry exists. Wait for it unless it is already
+          // here.
+          this.awaitingEntry = outcome === "refused" && this.head.position === at;
           this.review();
         }),
       (error: unknown) =>
-        settle(() => {
+        settle(false, () => {
           for (const waiter of this.waiters.splice(0)) waiter.reject(error);
           if (this.state === "moving") this.set("live");
           this.deadline ??= setTimeout(() => this.checkpoint(), MAX_MS + this.rank() * GRACE_MS);

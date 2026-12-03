@@ -205,14 +205,14 @@ importers:
         specifier: 0.4.0
         version: 0.4.0(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
       '@mdbase-dev/sdk':
-        specifier: file:vendor/sdk-54b36a1b-production-0.2.109.tgz
-        version: file:apps/editor/vendor/sdk-54b36a1b-production-0.2.109.tgz
+        specifier: file:vendor/sdk-82a51a46-production-0.7.14.tgz
+        version: file:apps/editor/vendor/sdk-82a51a46-production-0.7.14.tgz(yjs@13.6.33)
       '@mdbase-dev/sdk-self-hosted':
         specifier: file:vendor/sdk-self-hosted-9df3f92db395da1a1c61744f74846f756b6852511619e696c7c6bb9c32a7308f.tgz
         version: '@mdbase-dev/sdk@file:apps/editor/vendor/sdk-self-hosted-9df3f92db395da1a1c61744f74846f756b6852511619e696c7c6bb9c32a7308f.tgz'
       '@mdbase-dev/ui':
-        specifier: 0.4.0
-        version: 0.4.0(@codemirror/commands@6.11.1)(@codemirror/language@6.12.4)(@codemirror/state@6.7.5)(@codemirror/view@6.43.12)(@lezer/common@1.5.2)(@lezer/markdown@1.7.2)(@lingui/core@6.9.0(@babel/core@7.29.7(supports-color@10.2.2)))(@lingui/react@6.9.0(@babel/core@7.29.7(supports-color@10.2.2))(react@19.3.0))(@mdbase-dev/i18n@packages+i18n)(@mdbase-dev/sdk@file:apps/editor/vendor/sdk-54b36a1b-production-0.2.109.tgz)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
+        specifier: 0.7.7
+        version: 0.7.7(@codemirror/commands@6.11.1)(@codemirror/language@6.12.4)(@codemirror/state@6.7.5)(@codemirror/view@6.43.12)(@lezer/common@1.5.2)(@lezer/markdown@1.7.2)(@lingui/core@6.9.0(@babel/core@7.29.7(supports-color@10.2.2)))(@lingui/react@6.9.0(@babel/core@7.29.7(supports-color@10.2.2))(react@19.3.0))(@mdbase-dev/i18n@packages+i18n)(@mdbase-dev/sdk@file:apps/editor/vendor/sdk-82a51a46-production-0.7.14.tgz(yjs@13.6.33))(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(yjs@13.6.33)
       '@mdbase/connect-ui':
         specifier: workspace:*
         version: link:../../packages/ui
@@ -430,8 +430,8 @@ importers:
         specifier: workspace:*
         version: link:../i18n
       '@mdbase-dev/sdk':
-        specifier: file:../../apps/editor/vendor/sdk-54b36a1b-production-0.2.109.tgz
-        version: file:apps/editor/vendor/sdk-54b36a1b-production-0.2.109.tgz
+        specifier: file:../../apps/editor/vendor/sdk-82a51a46-production-0.7.14.tgz
+        version: file:apps/editor/vendor/sdk-82a51a46-production-0.7.14.tgz(yjs@13.6.33)
       '@rolldown/plugin-babel':
         specifier: ^0.2.4
         version: 0.2.4(@babel/core@7.29.7(supports-color@10.2.2))(@babel/runtime@7.29.7)(rolldown@1.2.14)(vite@8.3.4(@types/node@24.19.0)(esbuild@0.28.1)(jiti@2.7.0)(terser@5.49.0)(tsx@4.23.1)(yaml@2.9.1))
@@ -462,6 +462,9 @@ importers:
       vitest:
         specifier: ^4.1.11
         version: 4.1.12(@types/node@24.19.0)(jsdom@29.1.1(@noble/hashes@2.4.0))(vite@8.3.4(@types/node@24.19.0)(esbuild@0.28.1)(jiti@2.7.0)(terser@5.49.0)(tsx@4.23.1)(yaml@2.9.1))
+      yjs:
+        specifier: 13.6.33
+        version: 13.6.33
 
   packages/i18n:
     dependencies:
@@ -620,8 +623,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/protocol
       '@mdbase-dev/sdk':
-        specifier: file:../../apps/editor/vendor/sdk-54b36a1b-production-0.2.109.tgz
-        version: file:apps/editor/vendor/sdk-54b36a1b-production-0.2.109.tgz
+        specifier: file:../../apps/editor/vendor/sdk-82a51a46-production-0.7.14.tgz
+        version: file:apps/editor/vendor/sdk-82a51a46-production-0.7.14.tgz(yjs@13.6.33)
       '@modelcontextprotocol/ext-apps':
         specifier: ^1.7.5
         version: 1.7.5(@modelcontextprotocol/sdk@1.32.1(@cfworker/json-schema@4.1.6)(supports-color@10.2.2)(zod@4.6.6))(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(zod@4.6.6)
@@ -2315,10 +2318,15 @@ packages:
       react-dom:
         optional: true
 
-  '@mdbase-dev/sdk@file:apps/editor/vendor/sdk-54b36a1b-production-0.2.109.tgz':
-    resolution: {integrity: sha512-xvj3S4HhK5nUjIy5Co0rXYFrfRj9BcD0N/iBX6DwttsLI+SCsSWVqR8huMlgfysiLpOok/FiIYiEgu++ZTbrwA==, tarball: file:apps/editor/vendor/sdk-54b36a1b-production-0.2.109.tgz}
-    version: 0.2.109
+  '@mdbase-dev/sdk@file:apps/editor/vendor/sdk-82a51a46-production-0.7.14.tgz':
+    resolution: {integrity: sha512-4rs6qWVYF0FYH+eLO1tyhHDntbUOD+SmNjKkotPtF+Fg7kwOXmMFLh0mgWsL/Xu7AEeJn6fCTTL66k7ypiJOUw==, tarball: file:apps/editor/vendor/sdk-82a51a46-production-0.7.14.tgz}
+    version: 0.7.14
     engines: {node: '>=20'}
+    peerDependencies:
+      yjs: ^13.6.0
+    peerDependenciesMeta:
+      yjs:
+        optional: true
     bundledDependencies:
       - '@mdbase-dev/connect-protocol'
 
@@ -2329,9 +2337,9 @@ packages:
     bundledDependencies:
       - '@mdbase-dev/connect-protocol'
 
-  '@mdbase-dev/ui@0.4.0':
-    resolution: {integrity: sha512-D2VgtMyapdYI+1bxzmu7omYLaxsJlTY4wCDHn5ErZp8PePKznfsoLJQYzdRuXDnadlJKpcm8tqCbqm00uOCHvQ==}
-    version: 0.4.0
+  '@mdbase-dev/ui@0.7.7':
+    resolution: {integrity: sha512-ElFKxEuKVUArUInyp02kUR7d9gCfmQYFhFQmUoAERYEYgugh4CO3j6vd89K+wHeW0QOxjfJ4t64GZkESwzOJRg==}
+    version: 0.7.7
     peerDependencies:
       '@codemirror/commands': ^6.0.0
       '@codemirror/language': ^6.0.0
@@ -2345,6 +2353,7 @@ packages:
       '@mdbase-dev/sdk': '>=0.1.0-beta.188'
       react: ^19.2.0
       react-dom: ^19.2.0
+      yjs: ^13.6.0
     peerDependenciesMeta:
       '@codemirror/commands':
         optional: true
@@ -2361,6 +2370,8 @@ packages:
       '@mdbase-dev/sdk':
         optional: true
       react-dom:
+        optional: true
+      yjs:
         optional: true
 
   '@messageformat/date-skeleton@1.1.0':
@@ -4461,6 +4472,9 @@ packages:
     resolution: {integrity: sha512-FFUtZMpoZ8RqHS3XeXEmHWLA4thH+ZxCv2lOiPIn1Xc7CxrqhWzNSDzD+/chS/zbYezmiwWLdQC09JdQKmthOw==}
     engines: {node: '>=20'}
 
+  isomorphic.js@0.2.5:
+    resolution: {integrity: sha512-PIeMbHqMt4DnUP3MA/Flc0HElYjMXArsw1qwJZcm9sqR8mq3l8NYizFMty0pWwE/tzIGH3EKK5+jes5mAr85yw==}
+
   jest-get-type@29.6.3:
     resolution: {integrity: sha512-zrteXnqYxfQh7l5FHyL38jL39di8H8rHoecLH3JNxH3BwOrBsNeabdap5e0I23lD4HHI8W5VFBZqG4Eaq5LNcw==}
     engines: {node: ^14.15.0 || ^16.10.0 || >=18.0.0}
@@ -4577,6 +4591,11 @@ packages:
   levn@0.4.1:
     resolution: {integrity: sha512-+bT2uH4E5LGE7h/n3evcS/sQlJXCpIp6ym8OWJ5eV6+67Dsql/LaaT7qJBAt2rzfoa/5QBGBhxDix1dMt2kQKQ==}
     engines: {node: '>= 0.8.0'}
+
+  lib0@0.2.120:
+    resolution: {integrity: sha512-/a2eRImR8sZbmMVKe2we1/KukDQkuPyPf8yol6epvCu2PH6hurjcRI3mdGFFAi0uGoRJGyns99JquZgxwW1tQg==}
+    engines: {node: '>=16'}
+    hasBin: true
 
   light-my-request@6.6.0:
     resolution: {integrity: sha512-CHYbu8RtboSIoVsHZ6Ye4cj4Aw/yg2oAFimlF7mNvfDV192LR7nDiKtSIfCuLT7KokPSTn/9kfVLm5OGN0A28A==}
@@ -6373,6 +6392,10 @@ packages:
   yargs@16.2.2:
     resolution: {integrity: sha512-Nt9ZJjXTv5R8MHbqby/wXQ6Gi0Bb3TcYZkR1bzuL4yB2OxWPkXknz513gEF0GoA6tn00UpbPvERW8rzCuWCA6w==}
     engines: {node: '>=10'}
+
+  yjs@13.6.33:
+    resolution: {integrity: sha512-q/UYvr1gOk4XII+Cu1CW2dINjYqJJFifTzogEaIARznrvX7uOlHsdTEXcnOBMuIsrCGEEKdNxi74kyMLZlKVfw==}
+    engines: {node: '>=16.0.0', npm: '>=8.0.0'}
 
   yocto-queue@0.1.0:
     resolution: {integrity: sha512-rVksvsnNCdJ/ohGc6xgPwyN8eheCxsiLM8mxuE/t/mOVqJewPuO1miLpTHQiRgTKCLexL4MeAFVagts7HmNZ2Q==}
@@ -8222,11 +8245,13 @@ snapshots:
       react: 19.3.0
       react-dom: 19.3.0(react@19.3.0)
 
-  '@mdbase-dev/sdk@file:apps/editor/vendor/sdk-54b36a1b-production-0.2.109.tgz':
+  '@mdbase-dev/sdk@file:apps/editor/vendor/sdk-82a51a46-production-0.7.14.tgz(yjs@13.6.33)':
     dependencies:
       '@noble/ciphers': 2.4.0
       '@noble/curves': 2.4.0
       '@noble/hashes': 2.4.0
+    optionalDependencies:
+      yjs: 13.6.33
 
   '@mdbase-dev/sdk@file:apps/editor/vendor/sdk-self-hosted-9df3f92db395da1a1c61744f74846f756b6852511619e696c7c6bb9c32a7308f.tgz':
     dependencies:
@@ -8234,7 +8259,7 @@ snapshots:
       '@noble/curves': 2.4.0
       '@noble/hashes': 2.4.0
 
-  '@mdbase-dev/ui@0.4.0(@codemirror/commands@6.11.1)(@codemirror/language@6.12.4)(@codemirror/state@6.7.5)(@codemirror/view@6.43.12)(@lezer/common@1.5.2)(@lezer/markdown@1.7.2)(@lingui/core@6.9.0(@babel/core@7.29.7(supports-color@10.2.2)))(@lingui/react@6.9.0(@babel/core@7.29.7(supports-color@10.2.2))(react@19.3.0))(@mdbase-dev/i18n@packages+i18n)(@mdbase-dev/sdk@file:apps/editor/vendor/sdk-54b36a1b-production-0.2.109.tgz)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)':
+  '@mdbase-dev/ui@0.7.7(@codemirror/commands@6.11.1)(@codemirror/language@6.12.4)(@codemirror/state@6.7.5)(@codemirror/view@6.43.12)(@lezer/common@1.5.2)(@lezer/markdown@1.7.2)(@lingui/core@6.9.0(@babel/core@7.29.7(supports-color@10.2.2)))(@lingui/react@6.9.0(@babel/core@7.29.7(supports-color@10.2.2))(react@19.3.0))(@mdbase-dev/i18n@packages+i18n)(@mdbase-dev/sdk@file:apps/editor/vendor/sdk-82a51a46-production-0.7.14.tgz(yjs@13.6.33))(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(yjs@13.6.33)':
     dependencies:
       '@fontsource/azeret-mono': 5.3.0
       '@fontsource/ibm-plex-sans': 5.3.0
@@ -8251,8 +8276,9 @@ snapshots:
       '@codemirror/view': 6.43.12
       '@lezer/common': 1.5.2
       '@lezer/markdown': 1.7.2
-      '@mdbase-dev/sdk': file:apps/editor/vendor/sdk-54b36a1b-production-0.2.109.tgz
+      '@mdbase-dev/sdk': file:apps/editor/vendor/sdk-82a51a46-production-0.7.14.tgz(yjs@13.6.33)
       react-dom: 19.3.0(react@19.3.0)
+      yjs: 13.6.33
 
   '@messageformat/date-skeleton@1.1.0': {}
 
@@ -10477,6 +10503,8 @@ snapshots:
 
   isexe@4.0.0: {}
 
+  isomorphic.js@0.2.5: {}
+
   jest-get-type@29.6.3: {}
 
   jest-validate@29.7.0:
@@ -10609,6 +10637,10 @@ snapshots:
     dependencies:
       prelude-ls: 1.2.1
       type-check: 0.4.0
+
+  lib0@0.2.120:
+    dependencies:
+      isomorphic.js: 0.2.5
 
   light-my-request@6.6.0:
     dependencies:
@@ -12373,6 +12405,10 @@ snapshots:
       y18n: 5.0.8
       yargs-parser: 20.2.9
     optional: true
+
+  yjs@13.6.33:
+    dependencies:
+      lib0: 0.2.120
 
   yocto-queue@0.1.0: {}
 

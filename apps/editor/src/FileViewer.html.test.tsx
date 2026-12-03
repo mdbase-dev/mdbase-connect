@@ -29,7 +29,7 @@ function ViewerHarness({ store, selected, modal = false }: {
   const asset = useFileAsset(store, selected)!;
   return modal
     ? <FileViewer asset={asset.status === "ready" ? asset : undefined} onClose={() => {}} />
-    : <FileWorkspace file={selected} asset={asset} onBack={() => {}} onRetry={() => void store.retry(selected)} />;
+    : <FileWorkspace gateway={{ downloadFile: async () => {} }} file={selected} asset={asset} onBack={() => {}} onRetry={() => void store.retry(selected)} />;
 }
 
 beforeEach(() => {

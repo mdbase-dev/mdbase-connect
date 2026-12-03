@@ -54,6 +54,19 @@ describe("ConnectApp", () => {
     await waitFor(() => expect(alert).not.toBeInTheDocument());
   });
 
+  it("describes the Editor role for a native Cloud copy invitation", async () => {
+    history.replaceState(null, "", "/access?collection=native");
+    overview.collection_sharing_available = true;
+    overview.native_collections = [{ id: "native", display_name: "Cloud notes", sync: "cloud_copy", computer_ids: [],
+      access: { relationship: "owner", role: "owner", can_manage_members: true } }];
+    const user = userEvent.setup();
+    render(<ConnectApp />);
+    await user.click(await screen.findByRole("button", { name: "Invite person" }));
+    await chooseOption(user, screen.getByRole("combobox", { name: "Role" }), "editor");
+    expect(screen.getByText("Can edit notes and manage types")).toBeInTheDocument();
+    expect(screen.queryByText(/rename this collection/i)).not.toBeInTheDocument();
+  });
+
   it.each(["owner", "member"] as const)("offers portal collection deletion only to the native collection owner: %s", async relationship => {
     history.replaceState(null, "", "/?collection=native");
     overview.native_collections = [{ id: "native", display_name: "Cloud notes", sync: "cloud_copy", computer_ids: [],
@@ -1619,7 +1632,7 @@ describe("ConnectApp", () => {
     else expect(alert).toHaveTextContent(`You're using ${used}.`);
     expect(alert).toHaveTextContent("delete a synced collection you own if Delete is available.");
     expect(Boolean(dialog.queryByRole("link", { name: "Upgrade to Plus" }))).toBe(upgrade);
-    expect(dialog.queryByText(/couldn't confirm whether/)).not.toBeInTheDocument();
+    expect(dialog.queryByText(/Your collection may already exist/)).not.toBeInTheDocument();
     expect(dialog.queryByRole("button", { name: "Retry creation" })).not.toBeInTheDocument();
     await user.click(dialog.getByRole("button", { name: "Back to collections" }));
     await user.click(add);
@@ -1628,7 +1641,7 @@ describe("ConnectApp", () => {
   });
 
   it.each([
-    ["server failure", Response.json({ error: { code: "unavailable" } }, { status: 503 }), "Something went wrong on mdbase. Try again."],
+    ["server failure", Response.json({ error: { code: "unavailable" } }, { status: 503 }), null],
     ["rate limit", Response.json({ error: { code: "rate_limited", message: "Try again later." } }, { status: 429 }), "Try again later."],
     ["account not ready", Response.json({ error: { code: "account_not_ready", message: "Try again later." } }, { status: 409 }), "Try again later."],
     ["network failure", new TypeError("Failed to fetch"), "Check your connection and try again."],
@@ -1666,7 +1679,7 @@ describe("ConnectApp", () => {
 
     if (expected) expect(dialog.getByRole("alert")).toHaveTextContent(expected);
     else expect(dialog.queryByRole("alert")).not.toBeInTheDocument();
-    expect(dialog.getByRole("status")).toHaveTextContent("We couldn't confirm whether the collection was created. Retrying won't create a second copy.");
+    expect(dialog.getByRole("status")).toHaveTextContent("Your collection may already exist. Retry to finish setting up the same collection.");
     expect(input).toHaveValue("Field notes");
     expect(input).toBeDisabled();
     expect(screen.getByRole("button", { name: "Retry creation" })).toBeInTheDocument();
@@ -1783,7 +1796,7 @@ describe("ConnectApp", () => {
     await user.click(await screen.findByRole("button",{name:"Add collection"}));
     expect(screen.getByLabelText("Collection name")).toHaveValue("Uncertain name");
     expect(screen.getByLabelText("Collection name")).toBeDisabled();
-    expect(screen.getByText(/couldn't confirm whether the collection was created/)).toBeInTheDocument();
+    expect(screen.getByText(/Your collection may already exist/)).toBeInTheDocument();
     expect(screen.getByRole("button",{name:"Retry creation"})).toBeDisabled();
     expect(screen.queryByRole("combobox", { name: "Location" })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Open desktop app" })).not.toBeInTheDocument();
@@ -1810,6 +1823,74 @@ describe("ConnectApp", () => {
     expect(dialog.queryByRole("status")).not.toBeInTheDocument();
     expect(dialog.getByRole("button", { name: "Retry creation" })).toBeEnabled();
     expect(localStorage.getItem(key)).not.toBeNull();
+  });
+
+  it.each(["retry", "cancel"] as const)("keeps the creation dialog open while offline, then lets the user %s", async next => {
+    history.replaceState(null, "", "/collections");
+    const key = `mdbase.connect.collection-creation:${overview.user.id}`;
+    const user = userEvent.setup();
+    render(<ConnectApp />);
+    await user.click(await screen.findByRole("button", { name: "Add collection" }));
+    await user.click(screen.getByRole("button", { name: /New collection/ }));
+    await user.type(screen.getByLabelText("Collection name"), "Field notes");
+
+    const online = vi.mocked(fetch).getMockImplementation()!;
+    const creations: unknown[] = [];
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (new URL(String(input)).pathname === "/v1/account/collections" && init?.method === "POST") creations.push(JSON.parse(String(init.body)));
+      throw new TypeError("Failed to fetch");
+    });
+    await user.click(screen.getByRole("button", { name: "Create" }));
+
+    // The readback fails too, and the page behind shows that, but the dialog stays.
+    expect(await screen.findByText("We couldn't load Collections")).toBeInTheDocument();
+    const dialog = within(screen.getByRole("dialog", { name: "Add collection" }));
+    expect(dialog.getByRole("alert")).toHaveTextContent("Check your connection and try again.");
+    expect(dialog.getByLabelText("Collection name")).toHaveValue("Field notes");
+    expect(creations).toHaveLength(1);
+    expect(localStorage.getItem(key)).not.toBeNull();
+
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (new URL(String(input)).pathname === "/v1/account/collections" && init?.method === "POST") {
+        creations.push(JSON.parse(String(init.body)));
+        return Response.json({ collection_id: overview.collections[0]!.id });
+      }
+      return online(input, init);
+    });
+    if (next === "retry") {
+      await user.click(dialog.getByRole("button", { name: "Retry creation" }));
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Add collection" })).not.toBeInTheDocument());
+      expect(creations).toHaveLength(2);
+      expect(creations[1]).toEqual(creations[0]);
+      expect(await screen.findByRole("button", { name: "Add collection" })).toBeInTheDocument();
+    } else {
+      await user.click(dialog.getByRole("button", { name: "Cancel" }));
+      expect(localStorage.getItem(key)).toBeNull();
+      fireEvent(window, new Event("online"));
+      await user.click(await screen.findByRole("button", { name: "Add collection" }));
+      await user.click(screen.getByRole("button", { name: /New collection/ }));
+      expect(screen.getByLabelText("Collection name")).toHaveValue("");
+      expect(screen.getByLabelText("Collection name")).toBeEnabled();
+      expect(screen.getByRole("button", { name: "Create" })).toBeEnabled();
+      expect(screen.queryByRole("button", { name: "Retry creation" })).not.toBeInTheDocument();
+      expect(creations).toHaveLength(1);
+    }
+    expect(localStorage.getItem(key)).toBeNull();
+  });
+
+  it("keeps a saved creation request when the dialog is dismissed rather than cancelled", async () => {
+    history.replaceState(null, "", "/collections");
+    const account = overview.user.id;
+    const key = `mdbase.connect.collection-creation:${account}`;
+    localStorage.setItem(key, JSON.stringify({ accountId: account, requestId: "11111111-1111-4111-a111-111111111111", displayName: "Uncertain name", timezone: "UTC" }));
+    const user = userEvent.setup();
+    render(<ConnectApp />);
+    await user.click(await screen.findByRole("button", { name: "Add collection" }));
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Add collection" })).not.toBeInTheDocument());
+    expect(localStorage.getItem(key)).not.toBeNull();
+    await user.click(screen.getByRole("button", { name: "Add collection" }));
+    expect(screen.getByRole("button", { name: "Retry creation" })).toBeInTheDocument();
   });
 
   it("renames from overflow and confirms destructive collection actions in a modal", async () => {
@@ -1899,6 +1980,7 @@ describe("ConnectApp", () => {
     await user.click(screen.getByRole("button", { name: "Invite person" }));
     await user.type(screen.getByLabelText("Email address"), "new@example.com");
     await chooseOption(user, screen.getByRole("combobox", { name: "Role" }), "editor");
+    expect(screen.getByText(/rename this collection/i)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Create invitation" }));
 
     const link = await screen.findByLabelText("Collection invitation link");
@@ -1975,8 +2057,9 @@ describe("ConnectApp", () => {
     expect(screen.queryByRole("heading", { name: "People & sharing" })).not.toBeInTheDocument();
   });
 
-  it("accepts a fragment-bound collection invitation without retaining the token", async () => {
-    history.replaceState(null, "", "/?collection=collection#delete_token=keep&collection-invitation=cinv_private-token");
+  it.each(["initial load", "already on Home"])("accepts a fragment-bound collection invitation on %s without retaining the token", async route => {
+    const fragment = "#delete_token=keep&collection-invitation=cinv_private-token";
+    history.replaceState(null, "", route === "initial load" ? `/${fragment}` : "/");
     const originalFetch = vi.mocked(fetch).getMockImplementation()!;
     vi.mocked(fetch).mockImplementation(async (input, init) => {
       const path = new URL(String(input)).pathname;
@@ -1997,6 +2080,11 @@ describe("ConnectApp", () => {
     const user = userEvent.setup();
     render(<ConnectApp />);
 
+    if (route === "already on Home") {
+      await screen.findByRole("heading", { name: "Home" });
+      expect(screen.queryByRole("button", { name: "Accept" })).not.toBeInTheDocument();
+      act(() => { location.hash = fragment; });
+    }
     expect(await screen.findByText("A collection was shared with you")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Accept" }));
     await waitFor(() => expect(location.hash).toBe("#delete_token=keep"));

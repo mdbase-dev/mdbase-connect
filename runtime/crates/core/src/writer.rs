@@ -29,7 +29,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::ops::Range;
 
-use crate::doc::{Document, LineEnding, RecordFormat};
+use crate::doc::{Document, LineEnding, RecordFormat, body_needs_block};
 use crate::value::{Map, Value};
 use crate::yaml::emit::{EntryStyle, emit_entry};
 use crate::yaml::parse::{Kind, Node, ScalarStyle};
@@ -177,14 +177,12 @@ pub fn write(
     let eol = doc.line_ending();
     let body_text = body.unwrap_or_else(|| doc.body());
     if effective.is_empty() {
-        let mut out = String::with_capacity(doc.source().len());
-        out.push_str(doc.prefix());
-        if let Some(y) = doc.frontmatter_source() {
-            out.push_str(y);
-        }
-        out.push_str(doc.delimiter_after_yaml());
-        out.push_str(body_text);
-        return Ok(out);
+        return Ok(with_existing_delimiters(
+            doc,
+            doc.bom_prefix(),
+            doc.frontmatter_source().unwrap_or_default(),
+            body_text,
+        ));
     }
 
     // The mapping the frontmatter must parse to afterwards.
@@ -208,22 +206,40 @@ pub fn write(
         None => reemit_all(&expected, eol)?,
     };
 
-    let mut out = String::with_capacity(doc.source().len() + 64);
-    if doc.has_frontmatter() {
-        out.push_str(doc.prefix());
-        out.push_str(&yaml);
-        out.push_str(doc.delimiter_after_yaml());
-    } else {
-        // A Markdown record without frontmatter gains a block.
-        out.push_str(doc.prefix());
-        out.push_str("---");
-        out.push_str(eol.as_str());
-        out.push_str(&yaml);
-        out.push_str("---");
-        out.push_str(eol.as_str());
+    Ok(with_existing_delimiters(
+        doc,
+        doc.bom_prefix(),
+        &yaml,
+        body_text,
+    ))
+}
+
+/// Reuse the selected block's delimiters. Whole-block merges retain the first
+/// version's BOM even when the block comes from the second version (spec note N22).
+pub(crate) fn with_existing_delimiters(
+    doc: &Document,
+    bom: &str,
+    yaml: &str,
+    body: &str,
+) -> String {
+    if !doc.has_frontmatter() {
+        return new_markdown(bom, yaml, body, doc.line_ending());
     }
-    out.push_str(body_text);
-    Ok(out)
+    let close = doc.delimiter_after_yaml();
+    // The closing line owns its line ending, even when the body starts with one.
+    let end = if close == "---" && !body.is_empty() {
+        doc.line_ending().as_str()
+    } else {
+        ""
+    };
+    [bom, doc.opening_delimiter(), yaml, close, end, body].concat()
+}
+
+fn new_markdown(bom: &str, yaml: &str, body: &str, eol: LineEnding) -> String {
+    if yaml.is_empty() && !body_needs_block(body, bom) {
+        return [bom, body].concat();
+    }
+    format!("{bom}---{e}{yaml}---{e}{body}", e = eol.as_str())
 }
 
 /// Render a new document from a mapping and a body (create). Keys are written
@@ -240,8 +256,7 @@ pub fn render_new(
     let yaml = reemit_all(frontmatter, eol)?;
     Ok(match format {
         RecordFormat::YamlDocument => yaml,
-        RecordFormat::Markdown if frontmatter.is_empty() => body.to_owned(),
-        RecordFormat::Markdown => format!("---{e}{yaml}---{e}{body}", e = eol.as_str()),
+        RecordFormat::Markdown => new_markdown("", &yaml, body, eol),
     })
 }
 

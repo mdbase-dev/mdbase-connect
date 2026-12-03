@@ -216,6 +216,10 @@ impl Method {
     pub const SHUTDOWN: &'static str = "shutdown";
     /// `[CollectionStatus]`.
     pub const COLLECTION_LIST: &'static str = "collection.list";
+    /// Local folder hints from a previously paired beta connector.
+    pub const LEGACY_FOLDERS: &'static str = "collection.legacy_folders";
+    /// Reconnect one explicitly confirmed local folder from the old connector.
+    pub const RECOVER_LEGACY_FOLDER: &'static str = "collection.recover_legacy_folder";
     /// [`AddCollection`] → [`CollectionStatus`].
     pub const COLLECTION_ADD: &'static str = "collection.add";
     /// `{collection}` → `{}`. Unregisters; never deletes files.

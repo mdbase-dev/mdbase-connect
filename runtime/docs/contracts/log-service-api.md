@@ -577,6 +577,10 @@ error model (`replica-client-api.md` §9).
 | `unavailable` | the actor is restarting, moving or overloaded | wait `retry_after_ms`, with jitter |
 | `upgrade_required` | the API version is no longer supported | surface `upgrade_required` |
 
+For ordinary log catch-up reads, replicas wait up to five minutes after a
+`rate_limited` or `unavailable` hint before trying one read again. An omitted
+hint uses the configured retry interval.
+
 ## 11. Quotas and backpressure
 
 Quotas are per collection, set by the control plane per plan (§12). Initial values:

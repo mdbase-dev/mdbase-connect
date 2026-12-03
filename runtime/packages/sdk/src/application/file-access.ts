@@ -1,5 +1,5 @@
 import {mdbaseError} from "../errors.js";
-import type {FileAccessGate,FileAction} from "../files.js";
+import {bindFileAccess,type FileAccessGate,type FileAction,type FilesApi} from "../files.js";
 import type {AppWebSignInSnapshot} from "../app-host/web-sign-in-session.js";
 import type {compileApplicationManifest} from "./manifest.js";
 
@@ -43,6 +43,9 @@ const refused=(action:FileAction,declared:boolean)=>declared
 export function fileAccessGate(declaration:FileAccessDeclaration,consented:()=>readonly FileAction[]):FileAccessGate{
   const allows=(action:FileAction)=>declaration.required.includes(action)||(declaration.optional.includes(action)&&consented().includes(action));
   return Object.freeze({allows,check(action:FileAction){if(!allows(action))throw refused(action,declaration.optional.includes(action));}});
+}
+export function bindApplicationFileAccess(files:FilesApi,declaration:FileAccessDeclaration|null,consented:()=>readonly FileAction[]):void{
+  if(declaration)bindFileAccess(files,fileAccessGate(declaration,consented));
 }
 /** Validate synchronously, in the user gesture. Returns the actions still to
  * ask for (empty: already allowed). */

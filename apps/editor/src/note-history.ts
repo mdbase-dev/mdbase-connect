@@ -135,6 +135,7 @@ export interface RestoreChangeSummary {
   removed: number;
   preview: RestoreDiffLine[];
   omitted: number;
+  estimated?: true;
 }
 
 const MAX_LCS_LINES = 240;
@@ -146,9 +147,21 @@ export function restoreChangeSummary(current: string, target: string, maxPreview
   if (current === target) return { added: 0, removed: 0, preview: [], omitted: 0 };
   const from = current.split("\n");
   const to = target.split("\n");
-  const changes = from.length <= MAX_LCS_LINES && to.length <= MAX_LCS_LINES
-    ? lcsChanges(from, to)
-    : boundedChanges(from, to);
+  // Matching ends cannot affect the shortest edit sequence.
+  let start = 0;
+  let fromEnd = from.length;
+  let toEnd = to.length;
+  while (start < fromEnd && start < toEnd && from[start] === to[start]) start++;
+  while (fromEnd > start && toEnd > start && from[fromEnd - 1] === to[toEnd - 1]) {
+    fromEnd--;
+    toEnd--;
+  }
+  const before = from.slice(start, fromEnd);
+  const after = to.slice(start, toEnd);
+  const changes = before.length <= MAX_LCS_LINES && after.length <= MAX_LCS_LINES
+    ? lcsChanges(before, after)
+    : sparseChanges(before, after);
+  if (!changes) return { added: after.length, removed: before.length, estimated: true, preview: [], omitted: 0 };
   let added = 0;
   let removed = 0;
   for (const line of changes) {
@@ -186,13 +199,26 @@ function lcsChanges(from: readonly string[], to: readonly string[]): RestoreDiff
   return out;
 }
 
-function boundedChanges(from: readonly string[], to: readonly string[]): RestoreDiffLine[] {
-  let prefix = 0;
-  while (prefix < from.length && prefix < to.length && from[prefix] === to[prefix]) prefix += 1;
-  let suffix = 0;
-  while (suffix < from.length - prefix && suffix < to.length - prefix && from[from.length - suffix - 1] === to[to.length - suffix - 1]) suffix += 1;
-  return [
-    ...from.slice(prefix, from.length - suffix).map((text): RestoreDiffLine => ({ kind: "removed", text })),
-    ...to.slice(prefix, to.length - suffix).map((text): RestoreDiffLine => ({ kind: "added", text }))
-  ];
+/** For long notes, walk the two versions once. A line absent from the other
+ * version must be an edit. If shared lines no longer align, the remaining
+ * matches are ambiguous without a full diff. */
+function sparseChanges(from: readonly string[], to: readonly string[]): RestoreDiffLine[] | undefined {
+  const fromLines = new Set(from);
+  const toLines = new Set(to);
+  const changes: RestoreDiffLine[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < from.length || j < to.length) {
+    if (i < from.length && j < to.length && from[i] === to[j]) {
+      i++;
+      j++;
+    } else if (i < from.length && (j === to.length || !toLines.has(from[i]!))) {
+      changes.push({ kind: "removed", text: from[i++]! });
+    } else if (j < to.length && (i === from.length || !fromLines.has(to[j]!))) {
+      changes.push({ kind: "added", text: to[j++]! });
+    } else {
+      return undefined;
+    }
+  }
+  return changes;
 }

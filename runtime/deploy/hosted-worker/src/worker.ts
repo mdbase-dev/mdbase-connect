@@ -59,6 +59,8 @@ import { FrameReader, MAX_APP_BUFFERED, MAX_APP_SESSIONS, MAX_APP_SOCKETS, evide
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 /** Socket-independent hosted polling fallback; committed CP policy also wakes it. */
 const REFRESH_MS = 30_000;
+/** Wall time one alarm may spend on back-to-back log catch-up wakes (connect#1993). */
+const CATCHUP_ALARM_MS = 10_000;
 /** Both caught failures and unfinished opens back off (capped at 16 min).
  * Only consecutive unfinished opens on the same deployment can park the actor. */
 const OPEN_BACKOFF_STEPS = 5;
@@ -1019,16 +1021,22 @@ export class HostedCollection extends DurableObject<Env> {
     }
     if (!await this.alarms.allowed() || !this.engine || !this.collection) return;
     const engine = this.engine;
+    const started = Date.now();
     try {
-      await this.withSyncTurn(async () => {
-        if (this.engine !== engine) return;
-        engine.tick(Date.now(), cold);
-        if (this.escrow || Date.now() - this.lastRefresh >= REFRESH_MS) {
-          this.lastRefresh = Date.now();
-          engine.refresh();
-        }
-        await this.sync(engine);
-      });
+      for (let first = true; ; first = false) {
+        const applied = engine.appliedHead();
+        // One wake per turn, so an activation or client sync can run between slices.
+        await this.withSyncTurn(async () => {
+          if (this.engine !== engine) return;
+          engine.tick(Date.now(), first && cold);
+          if (first && (this.escrow || Date.now() - this.lastRefresh >= REFRESH_MS)) {
+            this.lastRefresh = Date.now();
+            engine.refresh();
+          }
+          await this.sync(engine);
+        });
+        if (!this.catchupContinues(engine, applied, started)) break;
+      }
     }
     catch (error) {
       // A warm engine learns of deletion through its next log token.
@@ -1036,6 +1044,19 @@ export class HostedCollection extends DurableObject<Env> {
       await this.retireForVerdict(error);
       return;
     }
+  }
+
+  /** Whether this alarm runs the engine's next wake itself (connect#1993). Log
+   * catch-up applies the replica's per-wake budget (64 items) and asks to wake
+   * again at once. Taking a new alarm for each slice held a large backlog, and the
+   * key grant a newly enrolled device waits for behind it, to one slice every 3–5 s.
+   * Only a wake that moved the applied head continues, so a stalled read or a retry
+   * never spins, and the wall-time budget keeps CPU far inside the 30 s limit. */
+  private catchupContinues(engine: Engine, applied: string, started: number): boolean {
+    if (this.engine !== engine || !this.alarms.current || this.pitrClosed) return false;
+    if (Date.now() - started >= CATCHUP_ALARM_MS || engine.appliedHead() === applied) return false;
+    const next = engine.nextWakeup();
+    return next !== null && next <= Date.now();
   }
 
   private async appEngine(collection: string): Promise<Engine | null> {
@@ -1192,6 +1213,9 @@ export class HostedCollection extends DurableObject<Env> {
           if (coldSyncGeneration !== generation) {
             await this.withSyncTurn(async () => {
               if (this.engine !== engine || this.logGen !== generation) return;
+              // An activation is a wake: it gets a fresh apply budget, so a new
+              // device's enrolment is not left for the next alarm (connect#1993).
+              engine.tick(Date.now(), false);
               engine.refresh();
               await this.sync(engine);
             });

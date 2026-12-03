@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from "./test/locale";
+import { EditorView } from "@codemirror/view";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MdbaseError } from "@mdbase-dev/sdk";
@@ -30,6 +31,38 @@ describe("App with the native Editor gateway", () => {
     await screen.findByRole("textbox", { name: "Note body" });
     return client;
   }
+
+  it.each([
+    ["[[Target#Details|Read more]]", "## Details"],
+    ["[[Target#^decision|Read more]]", "Agreed on Friday. ^decision"],
+    ["body search", "needle"]
+  ])("selects and scrolls to the passage opened from %s", async (source, selected) => {
+    const { mdbase, connection } = await readyFixture({
+      where: (expr, record) => expr === 'file.body.lower().contains("needle")' && record.body.includes("needle")
+    }, replica => {
+      replica.seed({ path: "Target.md", frontmatter: { title: "Target" },
+        body: "Introduction.\n".repeat(70) + "## Details\nFind the needle here.\nAgreed on Friday. ^decision" });
+      replica.seed({ path: "Source.md", frontmatter: { title: "Source" }, body: "Start here.\n\n" + source });
+    });
+    gateway = new NativeEditorGateway(mdbase, connection);
+    render(<App gateway={gateway} />);
+    await screen.findByRole("textbox", { name: "Note body" }, { timeout: 10_000 });
+    await userEvent.click(await screen.findByRole("option", { name: /^Source/ }));
+    const scroll = vi.spyOn(EditorView, "scrollIntoView");
+    if (source === "body search") {
+      fireEvent.change(await screen.findByRole("combobox", { name: "Search notes and files" }), { target: { value: "needle" } });
+      fireEvent.click(await screen.findByRole("option", { name: /Target.*needle/i }));
+    } else {
+      fireEvent.click(await screen.findByRole("link", { name: "Read more" }));
+    }
+    await waitFor(() => {
+      const view = EditorView.findFromDOM(screen.getByRole("textbox", { name: "Note body" }))!;
+      const { from, to } = view.state.selection.main;
+      expect(view.state.sliceDoc(from, to)).toBe(selected);
+      expect(scroll).toHaveBeenCalledWith(from, { y: "center" });
+    });
+    scroll.mockRestore();
+  });
 
   it("renames the open note on the replica and in the workspace", async () => {
     const client = await openPlan();
@@ -108,7 +141,7 @@ describe("App with the native Editor gateway", () => {
         expect(await gateway.listFiles()).toEqual([]);
         return;
       }
-      expect(await screen.findByText("Uploaded “refs.bib”.")).toBeVisible();
+      expect(await screen.findByText("Uploaded “Attachments/refs.bib”.")).toBeVisible();
       expect(await screen.findByRole("option", { name: /^refs\.bib/ })).toBeVisible();
       expect(await gateway.listFiles()).toEqual([expect.objectContaining({ path: "Attachments/refs.bib", size: source.size })]);
     } finally {
@@ -116,13 +149,19 @@ describe("App with the native Editor gateway", () => {
     }
   });
 
-  it.each(["Upload files (asks for access)…", "Request attachment access"])(
-    "offers %s on an ordinary installation and keeps the picker closed after a refusal", async label => {
+  it.each([
+    ["Upload files (asks for access)…", "declined", "Attachment access was declined."],
+    ["Request attachment access", "declined", "Attachment access was declined."],
+    // The SDK could not learn the answer: nothing says access was given.
+    ["Request attachment access", "outcome_unknown", "Couldn’t request attachment access. Try again."]
+  ] as const)(
+    "offers %s on an ordinary installation and keeps the picker closed after %s", async (label, status, notice) => {
       const { mdbase, connection } = await readyFixture({}, replica => {
         replica.seed({ path: "Notes/plan.md", body: "Plan" });
       });
       vi.spyOn(connection.files, "grant", "get").mockReturnValue({ actions: ["list", "read"], scope: { kind: "collection" } });
-      const requestAccess = vi.fn(async () => ({ status: "declined" as const }));
+      // Older SDKs do not type the unanswered outcome.
+      const requestAccess = vi.fn(async () => ({ status, requestId: null })) as unknown as NonNullable<typeof mdbase.requestAccess>;
       const reauthorize = vi.fn(mdbase.reauthorize);
       const gateway = new NativeEditorGateway({ ...mdbase, requestAccess, reauthorize }, connection);
       try {
@@ -133,7 +172,7 @@ describe("App with the native Editor gateway", () => {
         await screen.findByRole("textbox", { name: "Note body" });
         await user.click(screen.getByRole("button", { name: label.startsWith("Upload") ? "New menu" : "More note actions" }));
         await user.click(screen.getByRole("menuitem", { name: label }));
-        expect(await screen.findByText("Attachment access was declined.")).toBeVisible();
+        expect(await screen.findByText(notice)).toBeVisible();
         expect(requestAccess).toHaveBeenCalledOnce();
         expect(reauthorize).not.toHaveBeenCalled();
         expect(picker).not.toHaveBeenCalled();
@@ -181,7 +220,7 @@ describe("App with the native Editor gateway", () => {
         expect(await drained).toBe(true);
       });
       if (action === "upload") {
-        expect(await screen.findByText("Uploaded “paper.txt”.")).toBeVisible();
+        expect(await screen.findByText("Uploaded “Attachments/paper.txt”.")).toBeVisible();
         await user.click(screen.getByRole("button", { name: "New menu" }));
         expect(screen.getByRole("menuitem", { name: "Upload files…" })).toBeEnabled();
       } else {
