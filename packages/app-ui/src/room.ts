@@ -54,6 +54,7 @@ type RoomPosition = { [key: string]: unknown };
 export interface RoomPeer {
   /** One cursor is drawn per key. */
   key: string;
+  /** Shown beside the caret. An empty name draws the caret alone. */
   name: string;
   /** A CSS colour chosen by the app. Not from the peer. */
   color: string;
@@ -345,6 +346,7 @@ class Caret extends WidgetType {
     caret.style.cssText = this.style;
     // The app says who is here in its own words; the caret is only where.
     caret.setAttribute("aria-hidden", "true");
+    if (!this.name) return caret;
     const name = caret.appendChild(document.createElement("span"));
     name.className = "cm-roomCaretName";
     name.textContent = this.name;
