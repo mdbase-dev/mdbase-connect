@@ -2808,6 +2808,7 @@ msgstr "Risolvi le modifiche in conflitto nell’app desktop sui computer che co
 msgid "Restored {0}."
 msgstr "{0} ripristinata."
 
+#: src/authorization-view.tsx
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Retry creation"

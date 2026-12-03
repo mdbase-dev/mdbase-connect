@@ -2808,6 +2808,7 @@ msgstr "このコレクションを保存しているコンピューターのデ
 msgid "Restored {0}."
 msgstr "{0} を復元しました。"
 
+#: src/authorization-view.tsx
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Retry creation"

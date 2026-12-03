@@ -582,6 +582,7 @@ function SupportedApprovalForm({
   const [creatingCollection, setCreatingCollection] = useState(false);
   const [showAlternateCollections, setShowAlternateCollections] = useState(false);
   const [collectionName, setCollectionName] = useState("");
+  const [creationIntent, setCreationIntent] = useState<CollectionCreationIntent | null>(null);
   const [error, setError] = useState("");
   const [lostCollection, setLostCollection] = useState("");
   const collectionChoicesRef = useRef<HTMLDivElement>(null);
@@ -805,14 +806,18 @@ function SupportedApprovalForm({
     try {
       const { user } = await api<{ user: { id: string } }>("/v1/me");
       // Add collection's retry-safe intent: a lost response retries the original request.
-      const original: CollectionCreationIntent = readCollectionCreation(user.id)
+      const original: CollectionCreationIntent = (creationIntent?.accountId === user.id ? creationIntent : readCollectionCreation(user.id))
         ?? { accountId: user.id, requestId: crypto.randomUUID(), displayName, timezone: browserCollectionTimezone() };
-      keepCollectionCreation(original);
+      if (!creationIntent || creationIntent.accountId !== user.id) keepCollectionCreation(original);
+      setCreationIntent(original);
+      setCollectionName(original.displayName);
+      if (displayName !== original.displayName) return;
       const { collection: created } = await api<{ collection: { id: string; display_name: string } }>("/v1/account/collections", {
         method: "POST",
         body: JSON.stringify({ account_id: original.accountId, request_id: original.requestId, display_name: original.displayName, timezone: original.timezone })
       });
       finishCollectionCreation(original);
+      setCreationIntent(null);
       const collection: AvailableCollection = { ...created, connector_name: t(i18n)({ message: "Cloud copy", context: "Collection storage mode" }),
         spec_version: "0.3.0", contracts: [], types: [], kind: request.account_backend === "next" ? "cloud_copy" : "hosted" };
       setCreatedCollections((current) => [...current, collection]);
@@ -912,6 +917,7 @@ function SupportedApprovalForm({
                       autoFocus
                       maxLength={200}
                       value={collectionName}
+                      readOnly={creationIntent !== null}
                       disabled={submitting !== null}
                       placeholder={t(i18n)`Workouts`}
                       onChange={(event) => setCollectionName(event.target.value)}
@@ -924,6 +930,11 @@ function SupportedApprovalForm({
                       type="button"
                       disabled={submitting !== null}
                       onClick={() => {
+                        if (creationIntent) {
+                          try { finishCollectionCreation(creationIntent); }
+                          catch (error) { setError(message(error)); return; }
+                          setCreationIntent(null);
+                        }
                         focusCreateTriggerOnCancel.current = true;
                         setCreatingCollection(false);
                         setCollectionName("");
@@ -931,7 +942,7 @@ function SupportedApprovalForm({
                       }}
                     ><Trans>Cancel</Trans></button>
                     <button className="mdbase-button" disabled={submitting !== null || !collectionName.trim()}>
-                      {submitting === "creating" ? t(i18n)({ message: "Creating…", context: "Application access approval" }) : t(i18n)({ message: "Create collection", context: "Application access approval" })}
+                      {submitting === "creating" ? t(i18n)({ message: "Creating…", context: "Application access approval" }) : creationIntent ? t(i18n)({ message: "Retry creation", context: "Connect interface" }) : t(i18n)({ message: "Create collection", context: "Application access approval" })}
                     </button>
                   </div>
                 </form>

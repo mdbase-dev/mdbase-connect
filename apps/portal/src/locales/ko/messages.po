@@ -2808,6 +2808,7 @@ msgstr "이 컬렉션이 저장된 컴퓨터의 데스크톱 앱에서 변경 �
 msgid "Restored {0}."
 msgstr "{0}을(를) 복원했습니다."
 
+#: src/authorization-view.tsx
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Retry creation"

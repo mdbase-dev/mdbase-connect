@@ -2808,6 +2808,7 @@ msgstr "在存有此集合的电脑上，使用桌面应用解决更改冲突，
 msgid "Restored {0}."
 msgstr "已恢复 {0}。"
 
+#: src/authorization-view.tsx
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Retry creation"

@@ -2808,6 +2808,7 @@ msgstr "Löse die widersprüchlichen Änderungen in der Desktop-App auf den Comp
 msgid "Restored {0}."
 msgstr "{0} wiederhergestellt."
 
+#: src/authorization-view.tsx
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Retry creation"

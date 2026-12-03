@@ -2808,6 +2808,7 @@ msgstr "Resolve the conflicting changes in the desktop app on the computers hold
 msgid "Restored {0}."
 msgstr "Restored {0}."
 
+#: src/authorization-view.tsx
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Retry creation"

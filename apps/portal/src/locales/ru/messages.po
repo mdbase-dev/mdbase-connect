@@ -2808,6 +2808,7 @@ msgstr "Устраните конфликтующие изменения в на
 msgid "Restored {0}."
 msgstr "Восстановлено: {0}."
 
+#: src/authorization-view.tsx
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Retry creation"
