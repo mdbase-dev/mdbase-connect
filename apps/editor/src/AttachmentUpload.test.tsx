@@ -8,7 +8,7 @@ import { closeNativeFixtures, readyFixture } from "./test/native-fixture";
 import { NativeEditorGateway } from "./native-gateway";
 import { UnconfirmedFileUpload } from "./gateway";
 import { FileInventoryController } from "./file-inventory-controller";
-import { NoteSession, noteRecordAdapter } from "./note-session";
+import { NoteSession } from "./note-session";
 
 afterEach(closeNativeFixtures);
 
@@ -19,8 +19,8 @@ async function harness() {
   const inventory = new FileInventoryController(gateway);
   const scope = new CollectionMutationScope();
   scope.changeOwner(gateway.sessionSnapshot().connections[0]!.collectionId);
-  let active: NoteSession | undefined = new NoteSession({ path: "Notes/note.md", revision: "1", body: "# Note\n\nBody",
-    types: [], frontmatter: {}, effectiveFrontmatter: {}, file: { path: "Notes/note.md" } }, () => [], noteRecordAdapter(gateway));
+  await gateway.create({ path: "Notes/note.md", title: "Note", body: "Body", properties: {} });
+  let active: NoteSession | undefined = new NoteSession(await gateway.openNote("Notes/note.md"), () => []);
   const setNotice = vi.fn();
   const hook = renderHook(() => useAttachmentUpload({ gateway, inventory, scope,
     activeSession: () => active, setNotice }));

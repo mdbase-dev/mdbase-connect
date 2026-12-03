@@ -7,6 +7,8 @@ msgstr ""
 "X-Generator: @lingui/cli\n"
 "Language: de\n"
 
+#: src/App.tsx
+#: src/note-session.ts
 #: src/use-note-actions.ts
 msgid "Recover the unsaved edits in this note before changing it."
 msgstr "Stellen Sie die nicht gespeicherten Änderungen an dieser Notiz wieder her, bevor Sie sie bearbeiten."
@@ -36,7 +38,7 @@ msgstr " Die Verschiebung wird möglicherweise noch ausgeführt. Stellen Sie den
 msgid ", {0} of {1} required"
 msgstr ", {0} von {1} erforderlich"
 
-#. placeholder {0}: session.draft.title || session.document.path
+#. placeholder {0}: session.draft.title || path
 #: src/App.tsx
 msgid "“{0}” changed elsewhere. Your edits are still here."
 msgstr "„{0}“ wurde an anderer Stelle geändert. Ihre Änderungen sind noch vorhanden."
@@ -46,6 +48,12 @@ msgstr "„{0}“ wurde an anderer Stelle geändert. Ihre Änderungen sind noch 
 #: src/code-editor-reference-diagnostics.ts
 msgid "“{0}” has no “{1}” section or block."
 msgstr "„{0}“ enthält keinen Abschnitt oder Block „{1}“."
+
+#. placeholder {0}: created.path
+#. placeholder {1}: gatewayError(error)
+#: src/App.tsx
+msgid "“{0}” was created, but could not be opened. {1}"
+msgstr "„{0}“ wurde erstellt, konnte aber nicht geöffnet werden. {1}"
 
 #: src/LinkPropertyEditor.tsx
 msgid "“{raw}” does not lead to a note."
@@ -1411,6 +1419,8 @@ msgid "Check the server address with the person who gave you the code. Pairing l
 msgstr "Prüfen Sie die Serveradresse zusammen mit der Person, die Ihnen den Code gegeben hat. Nach der Kopplung kann dieser Editor während der Verbindung Notizen lesen und bearbeiten."
 
 #: src/gateway.ts
+#: src/note-session.ts
+#: src/pending-note-mutation.ts
 msgid "Check whether this change went through before trying again."
 msgstr "Prüfen Sie vor einem erneuten Versuch, ob die Änderung übernommen wurde."
 
@@ -1745,6 +1755,7 @@ msgctxt "editor text size"
 msgid "Compact"
 msgstr "Kompakt"
 
+#: src/App.tsx
 #: src/ConflictResolver.tsx
 msgid "Compare your edits with the latest version before choosing which one to save."
 msgstr "Vergleichen Sie Ihre Änderungen mit der neuesten Version, bevor Sie entscheiden, welche gespeichert werden soll."
@@ -2001,16 +2012,11 @@ msgstr "Der Pfad konnte nicht kopiert werden. Die Zwischenablage ist nicht verf�
 
 #. placeholder {0}: input.path
 #. placeholder {0}: linked.path
+#. placeholder {0}: write.input.path
 #. placeholder {1}: gatewayError(error)
 #: src/App.tsx
 msgid "Couldn’t create “{0}”. {1}"
 msgstr "„{0}“ konnte nicht erstellt werden. {1}"
-
-#. placeholder {0}: session.draft.title || path
-#. placeholder {1}: session.error
-#: src/use-note-actions.ts
-msgid "Couldn’t delete “{0}”. {1}"
-msgstr "„{0}“ konnte nicht gelöscht werden. {1}"
 
 #. placeholder {0}: gatewayError(error)
 #: src/use-note-actions.ts
@@ -2055,12 +2061,6 @@ msgstr "Die Dateiauswahl konnte nicht geöffnet werden."
 msgid "Couldn’t preview {filename}"
 msgstr "Vorschau für {filename} konnte nicht angezeigt werden"
 
-#. placeholder {0}: session.document.path
-#. placeholder {1}: gatewayError(error)
-#: src/App.tsx
-msgid "Couldn’t reload rewritten links in “{0}”. {1}"
-msgstr "Umgeschriebene Links in „{0}“ konnten nicht neu geladen werden. {1}"
-
 #. placeholder {0}: session.draft.title || session.document.path
 #: src/use-note-actions.ts
 msgid "Couldn’t rename “{0}”. {message}"
@@ -2076,7 +2076,7 @@ msgstr "Der Anhangzugriff konnte nicht angefragt werden. Versuche es erneut."
 msgid "Couldn’t restore “{0}”. {1}"
 msgstr "„{0}“ konnte nicht wiederhergestellt werden. {1}"
 
-#. placeholder {0}: session.draft.title || session.document.path
+#. placeholder {0}: session.draft.title || path
 #: src/App.tsx
 msgid "Couldn’t save “{0}”. {message}"
 msgstr "„{0}“ konnte nicht gespeichert werden. {message}"
@@ -2085,11 +2085,6 @@ msgstr "„{0}“ konnte nicht gespeichert werden. {message}"
 #: src/use-note-actions.ts
 msgid "Couldn’t undo that change. {0}"
 msgstr "Diese Änderung konnte nicht rückgängig gemacht werden. {0}"
-
-#. placeholder {0}: session.draft.title || session.document.path
-#: src/use-note-actions.ts
-msgid "Couldn’t update properties for “{0}”. {message}"
-msgstr "Eigenschaften für „{0}“ konnten nicht aktualisiert werden. {message}"
 
 #. placeholder {0}: session.draft.title || session.document.path
 #: src/use-note-actions.ts
@@ -2350,6 +2345,7 @@ msgid "Discard unsaved changes?"
 msgstr "Ungespeicherte Änderungen verwerfen?"
 
 #: direct/DirectEditor.tsx
+#: src/App.tsx
 msgid "Discard unsaved text"
 msgstr "Ungespeicherten Text verwerfen"
 
@@ -2479,10 +2475,6 @@ msgctxt "settings view"
 msgid "Editing"
 msgstr "Bearbeitung"
 
-#: src/App.tsx
-msgid "Editing is paused until you restore or discard these edits. They stay in this browser for up to seven days, or until saved or discarded. Restoring does not overwrite a newer version without review."
-msgstr "Die Bearbeitung ist pausiert, bis Sie diese Änderungen wiederherstellen oder verwerfen. Sie bleiben in diesem Browser bis zu sieben Tage oder bis zum Speichern oder Verwerfen erhalten. Beim Wiederherstellen wird eine neuere Version nicht ohne Prüfung überschrieben."
-
 #: src/native-gateway.ts
 msgid "Editor adds the files you choose to this collection."
 msgstr "Der Editor fügt die ausgewählten Dateien dieser Sammlung hinzu."
@@ -2594,10 +2586,6 @@ msgstr "Geschätzte Höchstzahl der Änderungen"
 #: src/PropertiesPanel.tsx
 msgid "Exact Markdown source, including YAML frontmatter and body."
 msgstr "Exakter Markdown-Quelltext einschließlich YAML-Frontmatter und Inhalt."
-
-#: src/record-session.ts
-msgid "Exact recovery of the interrupted write is unavailable. No new write was attempted."
-msgstr "Der unterbrochene Schreibvorgang kann nicht exakt wiederhergestellt werden. Es wurde kein neuer Schreibvorgang gestartet."
 
 #: src/TypeBrowser.tsx
 msgid "Existing note contents and fields stay unchanged."
@@ -3181,6 +3169,7 @@ msgstr "Späteste zuerst"
 msgid "Latest title"
 msgstr "Neuester Titel"
 
+#: src/App.tsx
 #: src/ConflictResolver.tsx
 msgid "Latest version"
 msgstr "Neueste Version"
@@ -3583,7 +3572,7 @@ msgstr "„{basename}“ verschieben"
 msgid "Move {0, plural, one {# note} other {# notes}} and update {1, plural, one {# link} other {# links}}?"
 msgstr "{0, plural, one {# Notiz} other {# Notizen}} verschieben und {1, plural, one {# Link} other {# Links}} aktualisieren?"
 
-#. placeholder {0}: paths.length
+#. placeholder {0}: notes.length
 #: src/MoveNoteDialog.tsx
 msgid "Move {0} notes"
 msgstr "{0} Notizen verschieben"
@@ -3923,6 +3912,7 @@ msgid "No validation issues."
 msgstr "Keine Validierungsprobleme."
 
 #: src/collection-browser.ts
+#: src/ConflictResolver.tsx
 msgid "No value"
 msgstr "Kein Wert"
 
@@ -3989,10 +3979,6 @@ msgstr "Notizverlauf"
 #: src/App.tsx
 msgid "note link"
 msgstr "Notizlink"
-
-#: src/App.tsx
-msgid "Note moved elsewhere"
-msgstr "Notiz wurde verschoben"
 
 #: src/App.tsx
 msgid "note path"
@@ -4201,10 +4187,6 @@ msgstr "Dateien öffnen"
 #: src/QuickOpen.tsx
 msgid "Open in new tab"
 msgstr "In neuem Tab öffnen"
-
-#: src/App.tsx
-msgid "Open moved note"
-msgstr "Verschobene Notiz öffnen"
 
 #: src/ConnectionScreens.tsx
 msgid "open notes"
@@ -4590,10 +4572,6 @@ msgid "Properties"
 msgstr "Eigenschaften"
 
 #: src/PropertiesPanel.tsx
-msgid "Properties could not be saved."
-msgstr "Eigenschaften konnten nicht gespeichert werden."
-
-#: src/PropertiesPanel.tsx
 msgid "Properties format"
 msgstr "Eigenschaftenformat"
 
@@ -4706,11 +4684,6 @@ msgstr "Frontmatter des Datensatzes muss eine YAML-Zuordnung sein."
 #: src/PropertiesPanel.tsx
 msgid "Record source"
 msgstr "Datensatzquelltext"
-
-#. placeholder {0}: move.from
-#: src/App.tsx
-msgid "Recover the unsaved edits in “{0}” before moving this folder."
-msgstr "Stellen Sie die nicht gespeicherten Änderungen in „{0}“ wieder her, bevor Sie diesen Ordner verschieben."
 
 #: src/App.tsx
 msgid "Recover unsaved edits before moving this note."
@@ -4947,6 +4920,7 @@ msgstr "Bereichsgröße ändern"
 msgid "Resize types sidebar"
 msgstr "Typseitenleiste in der Größe ändern"
 
+#: src/gateway.ts
 #: src/next-editor-records.ts
 msgid "Resolve this note's protected edit before changing it."
 msgstr "Klären Sie die geschützte Änderung an dieser Notiz, bevor Sie sie bearbeiten."
@@ -5043,7 +5017,10 @@ msgstr "Notizen erneut laden"
 msgid "Retry opening editor"
 msgstr "Editor erneut öffnen"
 
-#: src/PropertiesPanel.tsx
+#: src/App.tsx
+msgid "Retry opening note"
+msgstr "Notiz erneut öffnen"
+
 #: src/WorkspaceChrome.tsx
 msgid "Retry save"
 msgstr "Speichern erneut versuchen"
@@ -5662,6 +5639,11 @@ msgstr "Der Katalog enthält {label} {identity} mehrfach."
 msgid "The catalog has no published types."
 msgstr "Der Katalog enthält keine veröffentlichten Typen."
 
+#. placeholder {0}: gatewayError(error)
+#: src/App.tsx
+msgid "The change was applied, but syncing the note failed. {0}"
+msgstr "Die Änderung wurde übernommen, aber die Notiz konnte nicht synchronisiert werden. {0}"
+
 #: src/collection-mutation-scope.ts
 msgid "The collection changed before this operation completed."
 msgstr "Die Sammlung wurde geändert, bevor dieser Vorgang abgeschlossen war."
@@ -5808,10 +5790,6 @@ msgstr "Das Vertragsfeld"
 msgid "The current file does not confirm this upload. Resolve its original operation before trying again."
 msgstr "Die aktuelle Datei bestätigt diesen Upload nicht. Klären Sie den ursprünglichen Vorgang, bevor Sie es erneut versuchen."
 
-#: src/next-editor-records.ts
-msgid "The current note is protected. Keep the original operation for recovery before reporting it as saved."
-msgstr "Die aktuelle Notiz ist geschützt. Bewahren Sie den ursprünglichen Vorgang zur Wiederherstellung auf, bevor Sie sie als gespeichert melden."
-
 #: src/TypeBrowser.tsx
 msgid "the current rules"
 msgstr "die aktuellen Regeln"
@@ -5895,6 +5873,7 @@ msgid "The folder “{0}” is no longer listed. Folder filter cleared."
 msgstr "Der Ordner „{0}“ wird nicht mehr aufgeführt. Der Ordnerfilter wurde aufgehoben."
 
 #: src/App.tsx
+#: src/folder-change.ts
 msgid "The folder’s notes changed. Review the folder change again."
 msgstr "Die Notizen des Ordners wurden geändert. Prüfen Sie die Ordneränderung erneut."
 
@@ -5932,6 +5911,7 @@ msgid "The note change was rejected."
 msgstr "Die Notizänderung wurde abgelehnt."
 
 #: direct/RecordWorkspace.tsx
+#: src/App.tsx
 msgid "The note changed elsewhere. Copy your text before reopening it."
 msgstr "Die Notiz wurde an anderer Stelle geändert. Kopieren Sie Ihren Text, bevor Sie sie erneut öffnen."
 
@@ -5992,18 +5972,6 @@ msgstr "Der Personeneintrag, der Ihr Konto beansprucht, ist ungültig."
 #: src/YourPersonPanel.tsx
 msgid "The record's display name belongs to this collection and is not synchronised with your account."
 msgstr "Der Anzeigename des Datensatzes gehört zu dieser Sammlung und wird nicht mit Ihrem Konto synchronisiert."
-
-#: src/App.tsx
-msgid "The recovery copy could not be removed from this browser."
-msgstr "Die Wiederherstellungskopie konnte nicht aus diesem Browser entfernt werden."
-
-#: src/use-note-actions.ts
-msgid "The renamed note is no longer available to restore."
-msgstr "Die umbenannte Notiz ist nicht mehr zur Wiederherstellung verfügbar."
-
-#: src/next-editor-records.ts
-msgid "The saved note changed its record identity."
-msgstr "Die gespeicherte Notiz hat ihre Datensatzidentität gewechselt."
 
 #: src/type-schema.ts
 msgid "The schema path does not identify an object field."
@@ -6299,6 +6267,9 @@ msgid "This is the earliest version mdbase has for this note."
 msgstr "Dies ist die älteste Version dieser Notiz in mdbase."
 
 #: src/gateway.ts
+#: src/next-editor-records.ts
+#: src/note-session.ts
+#: src/use-note-actions.ts
 msgid "This item changed elsewhere. Review the latest version before trying again."
 msgstr "Dieses Element wurde an anderer Stelle geändert. Prüfen Sie vor einem erneuten Versuch die aktuelle Version."
 
@@ -6309,10 +6280,6 @@ msgstr "Dieses Element überschreitet die Größenbeschränkung."
 #: src/gateway.ts
 msgid "This item no longer exists."
 msgstr "Dieses Element existiert nicht mehr."
-
-#: src/App.tsx
-msgid "This note already moved elsewhere."
-msgstr "Diese Notiz wurde bereits an eine andere Stelle verschoben."
 
 #: src/next-editor-records.ts
 msgid "This note change has a conflict. Resolve it before continuing."
@@ -6326,32 +6293,18 @@ msgstr "Diese Notizänderung ist nicht bestätigt. Prüfen Sie den unterbrochene
 msgid "This note changed after it was opened. Reload before saving."
 msgstr "Diese Notiz wurde nach dem Öffnen geändert. Laden Sie sie vor dem Speichern neu."
 
-#: src/App.tsx
 #: src/ConflictResolver.tsx
 msgid "This note changed elsewhere"
 msgstr "Diese Notiz wurde an anderer Stelle geändert"
-
-#: src/use-note-actions.ts
-msgid "This note finished saving after Source was opened. Your source draft is preserved; close and reopen the panel to start from the latest record."
-msgstr "Das Speichern dieser Notiz wurde abgeschlossen, nachdem der Quelltext geöffnet wurde. Ihr Quelltextentwurf bleibt erhalten; schließen und öffnen Sie den Bereich erneut, um mit dem neuesten Datensatz zu beginnen."
 
 #. placeholder {0}: reference.anchor
 #: src/code-editor-reference-diagnostics.ts
 msgid "This note has no “{0}” section or block."
 msgstr "Diese Notiz enthält keinen Abschnitt oder Block „{0}“."
 
-#: src/use-note-actions.ts
-msgid "This note moved before the rename check could begin."
-msgstr "Diese Notiz wurde verschoben, bevor die Prüfung der Umbenennung beginnen konnte."
-
-#: src/use-note-actions.ts
-msgid "This note moved before the rename could begin."
-msgstr "Diese Notiz wurde verschoben, bevor die Umbenennung beginnen konnte."
-
-#. placeholder {0}: session.movedTo
-#: src/App.tsx
-msgid "This note moved to {0}."
-msgstr "Diese Notiz wurde nach {0} verschoben."
+#: src/gateway.ts
+msgid "This note is too large or too many notes are open."
+msgstr "Diese Notiz ist zu groß oder es sind zu viele Notizen geöffnet."
 
 #: src/App.tsx
 msgid "This note was deleted in another app or on another device."
@@ -6373,10 +6326,6 @@ msgstr "Dieses Paket steht im Konflikt mit Sammlungsdefinitionen."
 msgid "This property is not declared by the note’s type."
 msgstr "Diese Eigenschaft ist vom Typ der Notiz nicht deklariert."
 
-#: src/record-session.ts
-msgid "This record changed elsewhere. Local changes are kept until the conflict is resolved."
-msgstr "Dieser Datensatz wurde an anderer Stelle geändert. Lokale Änderungen bleiben erhalten, bis der Konflikt gelöst ist."
-
 #: src/YourPersonPanel.tsx
 msgid "This record is already a person record. Reload these settings."
 msgstr "Dieser Datensatz ist bereits ein Personendatensatz. Laden Sie diese Einstellungen neu."
@@ -6384,10 +6333,6 @@ msgstr "Dieser Datensatz ist bereits ein Personendatensatz. Laden Sie diese Eins
 #: src/YourPersonPanel.tsx
 msgid "This record is already linked to another account. Linking it to yours means you will both see its assignments as your own. Only continue if this record really represents you."
 msgstr "Dieser Datensatz ist bereits mit einem anderen Konto verknüpft. Wenn Sie ihn mit Ihrem Konto verknüpfen, sehen Sie beide seine Zuweisungen als Ihre eigenen. Fahren Sie nur fort, wenn dieser Datensatz wirklich Sie repräsentiert."
-
-#: src/record-session.ts
-msgid "This record no longer exists. Local changes are kept."
-msgstr "Dieser Datensatz existiert nicht mehr. Lokale Änderungen bleiben erhalten."
 
 #. placeholder {0}: formatList(conversionImpact)
 #. placeholder {0}: formatList(impact)
@@ -6936,6 +6881,7 @@ msgstr "Sie haben keine Berechtigung, {name} hochzuladen."
 
 #: src/App.tsx
 #: src/native-gateway.ts
+#: src/use-note-actions.ts
 msgid "You have view access, so changes can't be saved."
 msgstr "Sie haben nur Lesezugriff. Änderungen können nicht gespeichert werden."
 
@@ -7000,6 +6946,7 @@ msgstr "Ihre Kommentare werden nicht signiert."
 msgid "Your deletion from {date} isn’t confirmed yet. Check again to finish saving it."
 msgstr "Ihre Löschung vom {date} ist noch nicht bestätigt. Prüfen Sie sie erneut, um das Speichern abzuschließen."
 
+#: src/App.tsx
 #: src/ConflictResolver.tsx
 msgid "Your edits"
 msgstr "Ihre Änderungen"

@@ -1,4 +1,5 @@
 import { connectionNotice } from "@mdbase-dev/ui/connection-notice";
+import type { NoteLocation } from "./model";
 import { EditorGatewayError, UnconfirmedFileUpload } from "./gateway";
 import { t } from "@lingui/core/macro";
 import { isAlias, isMap, isScalar, parseDocument } from "yaml";
@@ -17,10 +18,12 @@ import {
   type wire
 } from "@mdbase-dev/sdk";
 import type { CollectionDescription, DataContractSelector, JsonObject, MdbaseDiagnostic, MdbaseFileSource, PendingMutationSummary, TypePackAssessment, TypePackProvision } from "./connect-types";
-import type { MdbaseRecordChange } from "./record-session";
+import type { MdbaseRecordChange } from "./connect-types";
 import { NativeNoteObservation } from "./native-note-observation";
 import { downloadNativeFile, streamNativeFile, type NativeFileSelection } from "./native-file-download";
 import { fileAssetKey } from "./file-reference-resolution";
+import { connectServerUrl } from "./connect-endpoint";
+import { legacyNoteDraft, purgePrivateDrafts } from "./legacy-note-draft";
 import { NextEditorRecords } from "./next-editor-records";
 import { bodySearchWhere, tagSearchWhere } from "./body-search";
 import type {
@@ -31,16 +34,16 @@ import type {
   CollectionSessionSnapshot,
   ConnectionSummary,
   CreateNoteInput,
-  DeletePreflight,
-  DocumentReplacement,
   EditorCollectionDescription,
   FileListRequest,
   FileReadRequest,
   FileUploadRequest,
   Backlink,
+  ImportedNoteDraft,
   LinkTarget,
   MutationOperationOptions,
   DeletedNote,
+  DocumentReplacement,
   NoteDocument,
   NoteHistoryReader,
   NoteObservation,
@@ -50,6 +53,9 @@ import type {
 } from "./model";
 import type { EditorSyncState } from "./app-state-types";
 import { EDITOR_APP_ID } from "./note-history";
+
+// The SDK reserves one quarter for reads, leaving 3 s to await the receipt.
+const NOTE_SESSION_TIMEOUT_MS = 4000;
 
 type CollectionOperation = CollectionDescription["operations"][number];
 
@@ -102,7 +108,7 @@ export class NativeEditorGateway implements CollectionGateway {
   private disposed = false;
   private membershipDowngrade = false;
   private readonly stops: Array<() => void> = [];
-  private readonly fileLifetime = new AbortController();
+  private readonly scopeLifetime = new AbortController();
   private readonly plans = new Map<string, TypePackPlan>();
 
   /** `declaration` is the bundled app declaration; with it the summary reports
@@ -120,7 +126,7 @@ export class NativeEditorGateway implements CollectionGateway {
         this.check();
         if (this.role() === "viewer" || !fileGrant(this.client.hello)?.actions.includes("add")) return "declined";
         const result = await request({ files: ["add"] }, {
-          reason: t`Editor adds the files you choose to this collection.`, signal: this.fileLifetime.signal
+          reason: t`Editor adds the files you choose to this collection.`, signal: this.scopeLifetime.signal
         });
         this.check();
         if (result.status === "granted") return result.actions.includes("add") ? "granted" : "declined";
@@ -130,6 +136,7 @@ export class NativeEditorGateway implements CollectionGateway {
       };
     }
     if (connection.id !== this.client.collection) throw new Error(t`The editor requires its original SDK collection client.`);
+    if (this.isPrivate()) purgePrivateDrafts(connectServerUrl(), connection.id);
     this.records = new NextEditorRecords(this.client, () => this.current());
     let membership = this.membershipRole();
     this.membershipDowngrade = membership === "viewer";
@@ -172,7 +179,7 @@ export class NativeEditorGateway implements CollectionGateway {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    this.fileLifetime.abort("The editor collection scope was retired");
+    this.scopeLifetime.abort("The editor collection scope was retired");
     for (const stop of this.stops) stop();
     this.records.dispose();
     const snapshot = this.sessionSnapshot();
@@ -451,7 +458,7 @@ export class NativeEditorGateway implements CollectionGateway {
     return result.records[0]?.path;
   }
 
-  read(path: string): Promise<NoteDocument> { return this.records.read(path); }
+  read(path: string, id?: string): Promise<NoteDocument> { return this.records.read(path, id); }
 
   async listFiles({ signal, onProgress }: FileListRequest = {}): Promise<CollectionFile[]> {
     const current = this.signal(signal);
@@ -520,7 +527,7 @@ export class NativeEditorGateway implements CollectionGateway {
   private async withFileSelection<T>(file: CollectionFile, signal: AbortSignal, onProgress: FileReadRequest["onProgress"],
     read: (...args: Parameters<typeof downloadNativeFile>) => Promise<T>
   ): Promise<T> {
-    const current = AbortSignal.any([signal, this.fileLifetime.signal]);
+    const current = AbortSignal.any([signal, this.scopeLifetime.signal]);
     if (file.confirmedSeq === undefined)
       throw new Error(t`This file has no native confirmation metadata. Reload its preview.`);
     const key = fileAssetKey(file);
@@ -626,37 +633,49 @@ export class NativeEditorGateway implements CollectionGateway {
     }
   }
 
+  async openNote(path: string, id?: string, draft?: ImportedNoteDraft) {
+    this.check();
+    const server = connectServerUrl();
+    const isPrivate = this.isPrivate();
+    const legacy = isPrivate || draft ? undefined : legacyNoteDraft(server, this.connection.id, path);
+    const importDraft = draft ?? (legacy?.draft && !legacy.matches(await this.read(path)) ? legacy.draft : undefined);
+    const lease = await this.client.records.open(id ?? { path }, {
+      autosave: { idleMs: 650 }, requireLive: true, timeoutMs: NOTE_SESSION_TIMEOUT_MS,
+      signal: this.scopeLifetime.signal,
+      ...(isPrivate ? {} : { checkpoint: { scope: `mdbase-editor:${server}`, importDraft } })
+    });
+    try {
+      this.check();
+      legacy?.finish(lease.session.getSnapshot(), !!importDraft);
+      return lease;
+    } catch (error) { lease.release(); throw error; }
+  }
+
   async create(input: CreateNoteInput): Promise<NoteDocument> { await this.checkWritable(); return this.records.create(input); }
-  async duplicate(document: NoteDocument, id: string): Promise<NoteDocument> { await this.checkWritable(); return this.records.duplicate(document, id); }
+  async duplicate(document: NoteDocument, destination: string, id: string): Promise<NoteDocument> { await this.checkWritable(); return this.records.duplicate(document, destination, id); }
   async restore(document: DeletedNote): Promise<NoteDocument> { await this.checkWritable(); return this.records.restore(document); }
   async update(base: NoteDocument, change: MdbaseRecordChange): Promise<NoteDocument> { await this.checkWritable(); return this.records.update(base, change); }
-  async updateProperties(path: string, patch: JsonObject, revision: string): Promise<NoteDocument> { await this.checkWritable(); return this.records.updateProperties(path, patch, revision); }
+  async updateProperties(path: NoteLocation, patch: JsonObject, revision: string): Promise<NoteDocument> { await this.checkWritable(); return this.records.updateProperties(path, patch, revision); }
+  async updateDocument(path: NoteLocation, document: string, revision: string): Promise<NoteDocument> { await this.checkWritable(); return this.records.updateDocument(path, document, revision); }
   async updateDocuments(changes: DocumentReplacement[]): Promise<NoteDocument[]> { await this.checkWritable(); return this.records.updateDocuments(changes); }
-  async updateDocument(path: string, document: string, revision: string): Promise<NoteDocument> { await this.checkWritable(); return this.records.updateDocument(path, document, revision); }
 
-  async preflightRename(from: string, to: string, revision: string): Promise<RenamePreflight> {
-    const result = await this.records.preflightRename(from, to, revision);
+  async preflightRename(from: NoteLocation, to: string): Promise<RenamePreflight> {
+    const result = await this.records.preflightRename(from, to);
     const affectedPaths = uniquePaths(result.rewrites);
     const brokenPaths = uniquePaths(result.broken);
     return {
       affectedPaths,
       warnings: brokenPaths.map((path) => t`A link in ${path} will stay broken.`),
-      operation: { from, to, dryRun: true, wouldRename: true, referencesAffected: result.rewrites.map((rewrite) => ({ path: rewrite.path, ...(rewrite.field ? { field: rewrite.field } : {}) })) }
+      operation: { from: from.path, to, dryRun: true, wouldRename: true, referencesAffected: result.rewrites.map((rewrite) => ({ path: rewrite.path, ...(rewrite.field ? { field: rewrite.field } : {}) })) }
     };
   }
 
-  async rename(from: string, to: string, revision: string, updateRefs = true, options: MutationOperationOptions = {}): Promise<NoteDocument> {
+  async rename(from: NoteLocation, to: string, updateRefs = true, options: MutationOperationOptions = {}): Promise<NoteDocument> {
     await this.checkWritable();
-    return this.records.rename(from, to, revision, updateRefs, options.signal);
+    return this.records.rename(from, to, updateRefs, options.signal);
   }
 
-  async preflightDelete(path: string, revision: string): Promise<DeletePreflight> {
-    const result = await this.records.preflightDelete(path, revision);
-    const brokenLinkPaths = uniquePaths(result.broken);
-    return { brokenLinkPaths, operation: { path, deleted: false, dryRun: true, wouldDelete: true, brokenLinks: brokenLinkPaths.map((broken) => ({ path: broken })) } };
-  }
-
-  async delete(path: string, revision: string, options: MutationOperationOptions = {}): Promise<string> {
+  async delete(path: NoteLocation, revision: string, options: MutationOperationOptions = {}): Promise<string> {
     await this.checkWritable();
     return this.records.delete(path, revision, options.signal);
   }
@@ -776,9 +795,8 @@ export class NativeEditorGateway implements CollectionGateway {
 
   private summary(): ConnectionSummary {
     const missing = this.missingCapabilities();
-    const entry = this.entry();
     return { collectionId: this.connection.id, role: this.role(), displayName: this.connection.displayName, operations: this.operations(), fileActions: this.fileActions(),
-      ...(entry?.kind === "private" || entry?.mode === "private" ? { private: true as const } : {}),
+      ...(this.isPrivate() ? { private: true as const } : {}),
       ...(missing.length ? { missingCapabilities: missing } : {}) };
   }
 
@@ -811,6 +829,11 @@ export class NativeEditorGateway implements CollectionGateway {
 
   private membershipRole() {
     return this.entry()?.role;
+  }
+
+  private isPrivate() {
+    const entry = this.entry();
+    return entry?.kind === "private" || entry?.mode === "private";
   }
 
   private entry() {

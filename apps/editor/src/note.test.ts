@@ -1,9 +1,11 @@
+import { replaceDocumentFrontmatter } from "./record-source";
 import { describe, expect, it } from "vitest";
 import type { CollectionTypeDescriptor } from "./connect-types";
 import {
   createdBody,
   editableNote,
   folderTree,
+  frontmatterPatch,
   markdownPlainText,
   noteExcerpt,
   noteHeadings,
@@ -19,7 +21,6 @@ import {
   types
 } from "./note";
 import { fieldReferencePatch } from "./field-reference";
-import { frontmatterPatch } from "./draft-recovery";
 import type { NoteDocument, NoteSummary } from "./model";
 
 describe("note editing", () => {
@@ -148,10 +149,10 @@ describe("collection helpers", () => {
     ]);
   });
 
-  it("creates null removals for persisted property patches", () => {
+  it("keeps removals distinct from null in SDK field patches", () => {
     expect(frontmatterPatch({ keep: 1, remove: true }, { keep: 2, add: "yes" })).toEqual({
       keep: 2,
-      remove: null,
+      remove: undefined,
       add: "yes"
     });
   });
@@ -181,6 +182,7 @@ function document(frontmatter: Record<string, unknown>, body: string, noteTypes:
     frontmatter,
     effectiveFrontmatter: structuredClone(frontmatter),
     body,
+    document: replaceDocumentFrontmatter(body, frontmatter),
     types: noteTypes,
     revision: "rev-1",
     file: { name: "note.md", folder: "Notes", size: 0, mtime: "" }

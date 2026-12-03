@@ -93,6 +93,8 @@ for (const colorScheme of ["light", "dark"] as const) {
           await page.screenshot({ path: testInfo.outputPath("phone-loading-frame.png") });
         } finally { release(); }
         await expect(opening).toHaveCount(0);
+        // The workspace continues fetching chunks after the opening screen leaves.
+        await page.waitForLoadState("networkidle");
       } finally {
         await context.unrouteAll({ behavior: "wait" });
         await context.close();

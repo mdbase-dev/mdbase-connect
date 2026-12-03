@@ -7,6 +7,8 @@ msgstr ""
 "X-Generator: @lingui/cli\n"
 "Language: zh\n"
 
+#: src/App.tsx
+#: src/note-session.ts
 #: src/use-note-actions.ts
 msgid "Recover the unsaved edits in this note before changing it."
 msgstr "更改此笔记前，请先恢复其中未保存的编辑。"
@@ -36,7 +38,7 @@ msgstr " 移动操作可能仍在执行；重试前请先恢复待处理的操�
 msgid ", {0} of {1} required"
 msgstr "，已匹配 {1} 个必填字段中的 {0} 个"
 
-#. placeholder {0}: session.draft.title || session.document.path
+#. placeholder {0}: session.draft.title || path
 #: src/App.tsx
 msgid "“{0}” changed elsewhere. Your edits are still here."
 msgstr "“{0}”已在其他地方更改。你的编辑仍然保留。"
@@ -46,6 +48,12 @@ msgstr "“{0}”已在其他地方更改。你的编辑仍然保留。"
 #: src/code-editor-reference-diagnostics.ts
 msgid "“{0}” has no “{1}” section or block."
 msgstr "“{0}”中没有“{1}”章节或块。"
+
+#. placeholder {0}: created.path
+#. placeholder {1}: gatewayError(error)
+#: src/App.tsx
+msgid "“{0}” was created, but could not be opened. {1}"
+msgstr "已创建“{0}”，但无法打开。{1}"
 
 #: src/LinkPropertyEditor.tsx
 msgid "“{raw}” does not lead to a note."
@@ -1411,6 +1419,8 @@ msgid "Check the server address with the person who gave you the code. Pairing l
 msgstr "请与提供配对码的人核对服务器地址。配对后，此编辑器可以在连接期间读取和编辑笔记。"
 
 #: src/gateway.ts
+#: src/note-session.ts
+#: src/pending-note-mutation.ts
 msgid "Check whether this change went through before trying again."
 msgstr "请先检查此更改是否已生效，再重试。"
 
@@ -1745,6 +1755,7 @@ msgctxt "editor text size"
 msgid "Compact"
 msgstr "紧凑"
 
+#: src/App.tsx
 #: src/ConflictResolver.tsx
 msgid "Compare your edits with the latest version before choosing which one to save."
 msgstr "先将你的编辑与最新版本进行比较，再选择要保存的版本。"
@@ -2001,16 +2012,11 @@ msgstr "无法复制路径。剪贴板访问不可用。"
 
 #. placeholder {0}: input.path
 #. placeholder {0}: linked.path
+#. placeholder {0}: write.input.path
 #. placeholder {1}: gatewayError(error)
 #: src/App.tsx
 msgid "Couldn’t create “{0}”. {1}"
 msgstr "无法创建“{0}”。{1}"
-
-#. placeholder {0}: session.draft.title || path
-#. placeholder {1}: session.error
-#: src/use-note-actions.ts
-msgid "Couldn’t delete “{0}”. {1}"
-msgstr "无法删除“{0}”。{1}"
 
 #. placeholder {0}: gatewayError(error)
 #: src/use-note-actions.ts
@@ -2055,12 +2061,6 @@ msgstr "无法打开文件选择器。"
 msgid "Couldn’t preview {filename}"
 msgstr "无法预览 {filename}"
 
-#. placeholder {0}: session.document.path
-#. placeholder {1}: gatewayError(error)
-#: src/App.tsx
-msgid "Couldn’t reload rewritten links in “{0}”. {1}"
-msgstr "无法重新加载“{0}”中改写后的链接。{1}"
-
 #. placeholder {0}: session.draft.title || session.document.path
 #: src/use-note-actions.ts
 msgid "Couldn’t rename “{0}”. {message}"
@@ -2076,7 +2076,7 @@ msgstr "无法请求附件权限。请重试。"
 msgid "Couldn’t restore “{0}”. {1}"
 msgstr "无法恢复“{0}”。{1}"
 
-#. placeholder {0}: session.draft.title || session.document.path
+#. placeholder {0}: session.draft.title || path
 #: src/App.tsx
 msgid "Couldn’t save “{0}”. {message}"
 msgstr "无法保存“{0}”。{message}"
@@ -2085,11 +2085,6 @@ msgstr "无法保存“{0}”。{message}"
 #: src/use-note-actions.ts
 msgid "Couldn’t undo that change. {0}"
 msgstr "无法撤销该更改。{0}"
-
-#. placeholder {0}: session.draft.title || session.document.path
-#: src/use-note-actions.ts
-msgid "Couldn’t update properties for “{0}”. {message}"
-msgstr "无法更新“{0}”的属性。{message}"
 
 #. placeholder {0}: session.draft.title || session.document.path
 #: src/use-note-actions.ts
@@ -2350,6 +2345,7 @@ msgid "Discard unsaved changes?"
 msgstr "放弃未保存的更改？"
 
 #: direct/DirectEditor.tsx
+#: src/App.tsx
 msgid "Discard unsaved text"
 msgstr "丢弃未保存的文本"
 
@@ -2479,10 +2475,6 @@ msgctxt "settings view"
 msgid "Editing"
 msgstr "编辑"
 
-#: src/App.tsx
-msgid "Editing is paused until you restore or discard these edits. They stay in this browser for up to seven days, or until saved or discarded. Restoring does not overwrite a newer version without review."
-msgstr "编辑已暂停，直到你恢复或放弃这些编辑。这些编辑会在此浏览器中保留最多七天，或直到保存或放弃。恢复时不会未经审阅就覆盖较新的版本。"
-
 #: src/native-gateway.ts
 msgid "Editor adds the files you choose to this collection."
 msgstr "编辑器会将您选择的文件添加到此集合。"
@@ -2594,10 +2586,6 @@ msgstr "预计更改数量上限"
 #: src/PropertiesPanel.tsx
 msgid "Exact Markdown source, including YAML frontmatter and body."
 msgstr "完整的 Markdown 源码，包含 YAML 前置元数据和正文。"
-
-#: src/record-session.ts
-msgid "Exact recovery of the interrupted write is unavailable. No new write was attempted."
-msgstr "无法恢复原先中断的写入操作。未尝试新的写入。"
 
 #: src/TypeBrowser.tsx
 msgid "Existing note contents and fields stay unchanged."
@@ -3181,6 +3169,7 @@ msgstr "最晚优先"
 msgid "Latest title"
 msgstr "最新标题"
 
+#: src/App.tsx
 #: src/ConflictResolver.tsx
 msgid "Latest version"
 msgstr "最新版本"
@@ -3583,7 +3572,7 @@ msgstr "移动“{basename}”"
 msgid "Move {0, plural, one {# note} other {# notes}} and update {1, plural, one {# link} other {# links}}?"
 msgstr "移动 {0, plural, other {# 篇笔记}} 并更新 {1, plural, other {# 个链接}}？"
 
-#. placeholder {0}: paths.length
+#. placeholder {0}: notes.length
 #: src/MoveNoteDialog.tsx
 msgid "Move {0} notes"
 msgstr "移动 {0} 篇笔记"
@@ -3923,6 +3912,7 @@ msgid "No validation issues."
 msgstr "没有验证问题。"
 
 #: src/collection-browser.ts
+#: src/ConflictResolver.tsx
 msgid "No value"
 msgstr "无值"
 
@@ -3989,10 +3979,6 @@ msgstr "笔记历史"
 #: src/App.tsx
 msgid "note link"
 msgstr "笔记链接"
-
-#: src/App.tsx
-msgid "Note moved elsewhere"
-msgstr "笔记已在别处移动"
 
 #: src/App.tsx
 msgid "note path"
@@ -4201,10 +4187,6 @@ msgstr "打开文件"
 #: src/QuickOpen.tsx
 msgid "Open in new tab"
 msgstr "在新标签页中打开"
-
-#: src/App.tsx
-msgid "Open moved note"
-msgstr "打开移动后的笔记"
 
 #: src/ConnectionScreens.tsx
 msgid "open notes"
@@ -4590,10 +4572,6 @@ msgid "Properties"
 msgstr "属性"
 
 #: src/PropertiesPanel.tsx
-msgid "Properties could not be saved."
-msgstr "无法保存属性。"
-
-#: src/PropertiesPanel.tsx
 msgid "Properties format"
 msgstr "属性格式"
 
@@ -4706,11 +4684,6 @@ msgstr "记录的前置元数据必须是 YAML 映射。"
 #: src/PropertiesPanel.tsx
 msgid "Record source"
 msgstr "记录源码"
-
-#. placeholder {0}: move.from
-#: src/App.tsx
-msgid "Recover the unsaved edits in “{0}” before moving this folder."
-msgstr "移动此文件夹前，请先恢复“{0}”中未保存的编辑。"
 
 #: src/App.tsx
 msgid "Recover unsaved edits before moving this note."
@@ -4947,6 +4920,7 @@ msgstr "调整窗格大小"
 msgid "Resize types sidebar"
 msgstr "调整类型侧边栏大小"
 
+#: src/gateway.ts
 #: src/next-editor-records.ts
 msgid "Resolve this note's protected edit before changing it."
 msgstr "请先处理此笔记中受保护的编辑，再进行更改。"
@@ -5043,7 +5017,10 @@ msgstr "重试加载笔记"
 msgid "Retry opening editor"
 msgstr "重试打开编辑器"
 
-#: src/PropertiesPanel.tsx
+#: src/App.tsx
+msgid "Retry opening note"
+msgstr "重新打开笔记"
+
 #: src/WorkspaceChrome.tsx
 msgid "Retry save"
 msgstr "重试保存"
@@ -5662,6 +5639,11 @@ msgstr "资源目录中存在重复的 {label} {identity}。"
 msgid "The catalog has no published types."
 msgstr "资源目录中没有已发布的类型。"
 
+#. placeholder {0}: gatewayError(error)
+#: src/App.tsx
+msgid "The change was applied, but syncing the note failed. {0}"
+msgstr "更改已应用，但笔记同步失败。{0}"
+
 #: src/collection-mutation-scope.ts
 msgid "The collection changed before this operation completed."
 msgstr "此操作完成前，集合已更改。"
@@ -5808,10 +5790,6 @@ msgstr "契约字段"
 msgid "The current file does not confirm this upload. Resolve its original operation before trying again."
 msgstr "当前文件无法确认此次上传。请先处理原始操作，再重试。"
 
-#: src/next-editor-records.ts
-msgid "The current note is protected. Keep the original operation for recovery before reporting it as saved."
-msgstr "当前笔记受保护。请保留原始操作以便恢复，之后才能报告为已保存。"
-
 #: src/TypeBrowser.tsx
 msgid "the current rules"
 msgstr "当前规则"
@@ -5895,6 +5873,7 @@ msgid "The folder “{0}” is no longer listed. Folder filter cleared."
 msgstr "列表中已没有“{0}”文件夹。已清除文件夹筛选条件。"
 
 #: src/App.tsx
+#: src/folder-change.ts
 msgid "The folder’s notes changed. Review the folder change again."
 msgstr "文件夹中的笔记已更改。请重新检查文件夹更改。"
 
@@ -5932,6 +5911,7 @@ msgid "The note change was rejected."
 msgstr "笔记更改已被拒绝。"
 
 #: direct/RecordWorkspace.tsx
+#: src/App.tsx
 msgid "The note changed elsewhere. Copy your text before reopening it."
 msgstr "这篇笔记已在其他地方更改。请先复制文本，再重新打开笔记。"
 
@@ -5992,18 +5972,6 @@ msgstr "声明你账户的人员记录无效。"
 #: src/YourPersonPanel.tsx
 msgid "The record's display name belongs to this collection and is not synchronised with your account."
 msgstr "此记录的显示名称属于此集合，不会与你的账户同步。"
-
-#: src/App.tsx
-msgid "The recovery copy could not be removed from this browser."
-msgstr "无法从此浏览器中移除恢复副本。"
-
-#: src/use-note-actions.ts
-msgid "The renamed note is no longer available to restore."
-msgstr "重命名后的笔记已不可用，无法恢复。"
-
-#: src/next-editor-records.ts
-msgid "The saved note changed its record identity."
-msgstr "已保存笔记的记录标识发生了变化。"
 
 #: src/type-schema.ts
 msgid "The schema path does not identify an object field."
@@ -6299,6 +6267,9 @@ msgid "This is the earliest version mdbase has for this note."
 msgstr "这是 mdbase 中此笔记最早的版本。"
 
 #: src/gateway.ts
+#: src/next-editor-records.ts
+#: src/note-session.ts
+#: src/use-note-actions.ts
 msgid "This item changed elsewhere. Review the latest version before trying again."
 msgstr "此项已在别处更改。请查看最新版本后再重试。"
 
@@ -6309,10 +6280,6 @@ msgstr "此项超出大小限制。"
 #: src/gateway.ts
 msgid "This item no longer exists."
 msgstr "此项已不存在。"
-
-#: src/App.tsx
-msgid "This note already moved elsewhere."
-msgstr "此笔记已移至其他位置。"
 
 #: src/next-editor-records.ts
 msgid "This note change has a conflict. Resolve it before continuing."
@@ -6326,32 +6293,18 @@ msgstr "此笔记更改尚未确认。请先检查中断的操作，再重试。
 msgid "This note changed after it was opened. Reload before saving."
 msgstr "此笔记在打开后发生了更改。请在保存前重新加载。"
 
-#: src/App.tsx
 #: src/ConflictResolver.tsx
 msgid "This note changed elsewhere"
 msgstr "此笔记已在其他位置更改"
-
-#: src/use-note-actions.ts
-msgid "This note finished saving after Source was opened. Your source draft is preserved; close and reopen the panel to start from the latest record."
-msgstr "此笔记在打开“源码”后完成了保存。你的源码草稿已保留；请关闭并重新打开面板，以最新记录为起点。"
 
 #. placeholder {0}: reference.anchor
 #: src/code-editor-reference-diagnostics.ts
 msgid "This note has no “{0}” section or block."
 msgstr "此笔记中没有“{0}”小节或块。"
 
-#: src/use-note-actions.ts
-msgid "This note moved before the rename check could begin."
-msgstr "重命名检查开始前，此笔记已被移动。"
-
-#: src/use-note-actions.ts
-msgid "This note moved before the rename could begin."
-msgstr "重命名开始前，此笔记已被移动。"
-
-#. placeholder {0}: session.movedTo
-#: src/App.tsx
-msgid "This note moved to {0}."
-msgstr "此笔记已移至 {0}。"
+#: src/gateway.ts
+msgid "This note is too large or too many notes are open."
+msgstr "这篇笔记太大，或打开的笔记过多。"
 
 #: src/App.tsx
 msgid "This note was deleted in another app or on another device."
@@ -6373,10 +6326,6 @@ msgstr "此包与集合定义冲突。"
 msgid "This property is not declared by the note’s type."
 msgstr "笔记的类型未声明此属性。"
 
-#: src/record-session.ts
-msgid "This record changed elsewhere. Local changes are kept until the conflict is resolved."
-msgstr "此记录已在别处更改。本地更改将保留至冲突解决。"
-
 #: src/YourPersonPanel.tsx
 msgid "This record is already a person record. Reload these settings."
 msgstr "此记录已是人员记录。请重新加载这些设置。"
@@ -6384,10 +6333,6 @@ msgstr "此记录已是人员记录。请重新加载这些设置。"
 #: src/YourPersonPanel.tsx
 msgid "This record is already linked to another account. Linking it to yours means you will both see its assignments as your own. Only continue if this record really represents you."
 msgstr "此记录已关联到其他账户。将其关联到你的账户后，你们都会将分配给此记录的事项视为分配给自己。请仅在此记录确实代表你时继续。"
-
-#: src/record-session.ts
-msgid "This record no longer exists. Local changes are kept."
-msgstr "此记录已不存在。本地更改已保留。"
 
 #. placeholder {0}: formatList(conversionImpact)
 #. placeholder {0}: formatList(impact)
@@ -6936,6 +6881,7 @@ msgstr "你没有上传 {name} 的权限。"
 
 #: src/App.tsx
 #: src/native-gateway.ts
+#: src/use-note-actions.ts
 msgid "You have view access, so changes can't be saved."
 msgstr "您只有查看权限，无法保存更改。"
 
@@ -7000,6 +6946,7 @@ msgstr "你的评论将不带署名。"
 msgid "Your deletion from {date} isn’t confirmed yet. Check again to finish saving it."
 msgstr "你在 {date} 所做的删除尚未确认。请再次检查以完成保存。"
 
+#: src/App.tsx
 #: src/ConflictResolver.tsx
 msgid "Your edits"
 msgstr "你的编辑"

@@ -1,3 +1,4 @@
+import { draftCheckpoints } from "./draft-checkpoints";
 import { holdWorkspaceModule, navigateToEditor, openLocalCollection, reloadLocalCollection, largeCollectionTest, waitForLocalWorkspace } from "./local-collection";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -396,11 +397,10 @@ test("recovers unsent note edits after reload without silently saving them", asy
   await page.clock.pauseAt(new Date(time.getTime() + 1_000));
   const draft = "Writing that never reached autosave.";
   await replaceOpeningNoteBody(body, draft);
-  // Reach the 300ms recovery checkpoint, without reaching the 650ms autosave.
-  await page.clock.runFor(350);
-  await expect.poll(() => page.evaluate((text) => Object.keys(localStorage)
-    .filter((key) => key.startsWith("mdbase-editor:draft:v1:"))
-    .some((key) => JSON.parse(localStorage.getItem(key)!).body.endsWith(text)), draft)).toBe(true);
+  // Let the SDK persist the draft before the 650 ms autosave can submit it.
+  await page.clock.runFor(250);
+  await expect.poll(async () => (await page.evaluate(draftCheckpoints))
+    .some(row => row.body.endsWith(draft) && row.capture === null)).toBe(true);
   await page.reload();
   await page.clock.resume();
   await waitForLocalWorkspace(page);

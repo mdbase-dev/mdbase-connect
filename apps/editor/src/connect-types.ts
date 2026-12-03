@@ -1,18 +1,15 @@
 import {
   CHANGE_EVENT_KINDS,
   MdbaseConnectError,
-  connectError,
   connectProblem,
   type CollectionChange as WireCollectionChange,
   type CollectionChangesPage as WireCollectionChangesPage,
   type CollectionFileDescriptor as WireFileDescriptor,
   type CollectionOperation,
   type ConnectProblem,
-  type ConnectProblemCode,
   type ContractRequirement,
   type FileChangePayload,
   type JsonObject,
-  type KnownConnectProblem,
   type MdbaseDiagnostic,
   type MutationOperationIdentifier,
   type RecordChangePayload,
@@ -32,7 +29,6 @@ import {
 export {
   MdbaseConnectError,
   PERSON_CONTRACT,
-  connectError,
   connectProblem,
   sameIdentity
 };
@@ -41,9 +37,7 @@ export type {
   AccountProfile,
   CollectionOperation,
   ConnectProblem,
-  ConnectProblemCode,
   JsonObject,
-  KnownConnectProblem,
   MdbaseDiagnostic,
   PeopleDirectory,
   PersonRecord,
@@ -54,30 +48,6 @@ export type {
 export interface MdbaseRecordChange {
   body?: string;
   patch?: JsonObject;
-}
-
-export interface ConnectSuccess<Value> {
-  ok: true;
-  value: Value;
-}
-
-export interface ConnectFailure<Code extends ConnectProblemCode = ConnectProblemCode> {
-  ok: false;
-  problem: ConnectProblem<Code>;
-}
-
-export type ConnectOutcome<Value, Code extends ConnectProblemCode = ConnectProblemCode> =
-  | ConnectSuccess<Value>
-  | ConnectFailure<Code>;
-
-export function connectSuccess<Value>(value: Value): ConnectSuccess<Value> {
-  return { ok: true, value };
-}
-
-export function connectFailure<Code extends ConnectProblemCode = ConnectProblemCode>(
-  problem: ConnectProblem<Code>
-): ConnectFailure<Code> {
-  return { ok: false, problem };
 }
 
 export interface ConnectRequestOptions {
@@ -150,6 +120,7 @@ export interface DataContractViewIdentity {
 }
 
 export interface QueryRecord<Frontmatter extends JsonObject = JsonObject> {
+  id?: string;
   path: string;
   revision?: string;
   frontmatter?: Frontmatter;
@@ -162,13 +133,14 @@ export interface QueryRecord<Frontmatter extends JsonObject = JsonObject> {
 }
 
 export interface RecordDocument<Frontmatter extends JsonObject = JsonObject> {
+  id?: string;
   path: string;
   revision: string;
   types: string[];
   frontmatter: Frontmatter;
   effectiveFrontmatter: Frontmatter;
   body?: string;
-  document?: string;
+  document: string;
   file: Partial<CollectionFileMetadata> & { path?: string };
   contract?: DataContractViewIdentity;
 }
@@ -270,14 +242,6 @@ export interface PendingMutationSummary {
   fingerprint: string;
   status: "pending" | "recovering" | "outcome_unknown";
   createdAt: string;
-}
-
-export interface DeletePreflightResult {
-  path: string;
-  deleted: false;
-  dryRun: true;
-  wouldDelete: true;
-  brokenLinks?: Array<{ path: string }>;
 }
 
 export interface RenamePreflightResult {

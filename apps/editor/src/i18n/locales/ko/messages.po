@@ -7,6 +7,8 @@ msgstr ""
 "X-Generator: @lingui/cli\n"
 "Language: ko\n"
 
+#: src/App.tsx
+#: src/note-session.ts
 #: src/use-note-actions.ts
 msgid "Recover the unsaved edits in this note before changing it."
 msgstr "변경하기 전에 이 노트의 저장되지 않은 편집 내용을 복구하세요."
@@ -36,7 +38,7 @@ msgstr " 이동이 아직 적용 중일 수 있습니다. 다시 시도하기 �
 msgid ", {0} of {1} required"
 msgstr ", 필수 {1}개 중 {0}개"
 
-#. placeholder {0}: session.draft.title || session.document.path
+#. placeholder {0}: session.draft.title || path
 #: src/App.tsx
 msgid "“{0}” changed elsewhere. Your edits are still here."
 msgstr "“{0}”이(가) 다른 곳에서 변경되었습니다. 편집 내용은 그대로 있습니다."
@@ -46,6 +48,12 @@ msgstr "“{0}”이(가) 다른 곳에서 변경되었습니다. 편집 내용�
 #: src/code-editor-reference-diagnostics.ts
 msgid "“{0}” has no “{1}” section or block."
 msgstr "“{0}”에 “{1}” 섹션 또는 블록이 없습니다."
+
+#. placeholder {0}: created.path
+#. placeholder {1}: gatewayError(error)
+#: src/App.tsx
+msgid "“{0}” was created, but could not be opened. {1}"
+msgstr "“{0}”을(를) 만들었지만 열지 못했습니다. {1}"
 
 #: src/LinkPropertyEditor.tsx
 msgid "“{raw}” does not lead to a note."
@@ -1411,6 +1419,8 @@ msgid "Check the server address with the person who gave you the code. Pairing l
 msgstr "코드를 준 사람과 서버 주소를 확인하세요. 페어링하면 연결된 동안 이 편집기에서 노트를 읽고 수정할 수 있습니다."
 
 #: src/gateway.ts
+#: src/note-session.ts
+#: src/pending-note-mutation.ts
 msgid "Check whether this change went through before trying again."
 msgstr "다시 시도하기 전에 변경 사항이 반영되었는지 확인하세요."
 
@@ -1745,6 +1755,7 @@ msgctxt "editor text size"
 msgid "Compact"
 msgstr "간결하게"
 
+#: src/App.tsx
 #: src/ConflictResolver.tsx
 msgid "Compare your edits with the latest version before choosing which one to save."
 msgstr "저장할 항목을 선택하기 전에 편집 내용을 최신 버전과 비교하세요."
@@ -2001,16 +2012,11 @@ msgstr "경로를 복사하지 못했습니다. 클립보드에 접근할 수 �
 
 #. placeholder {0}: input.path
 #. placeholder {0}: linked.path
+#. placeholder {0}: write.input.path
 #. placeholder {1}: gatewayError(error)
 #: src/App.tsx
 msgid "Couldn’t create “{0}”. {1}"
 msgstr "“{0}”을(를) 만들지 못했습니다. {1}"
-
-#. placeholder {0}: session.draft.title || path
-#. placeholder {1}: session.error
-#: src/use-note-actions.ts
-msgid "Couldn’t delete “{0}”. {1}"
-msgstr "“{0}”을(를) 삭제하지 못했습니다. {1}"
 
 #. placeholder {0}: gatewayError(error)
 #: src/use-note-actions.ts
@@ -2055,12 +2061,6 @@ msgstr "파일 선택 창을 열 수 없습니다."
 msgid "Couldn’t preview {filename}"
 msgstr "{filename}의 미리보기를 표시하지 못했습니다."
 
-#. placeholder {0}: session.document.path
-#. placeholder {1}: gatewayError(error)
-#: src/App.tsx
-msgid "Couldn’t reload rewritten links in “{0}”. {1}"
-msgstr "“{0}”의 다시 작성된 링크를 새로고침하지 못했습니다. {1}"
-
 #. placeholder {0}: session.draft.title || session.document.path
 #: src/use-note-actions.ts
 msgid "Couldn’t rename “{0}”. {message}"
@@ -2076,7 +2076,7 @@ msgstr "첨부 권한을 요청할 수 없습니다. 다시 시도하세요."
 msgid "Couldn’t restore “{0}”. {1}"
 msgstr "“{0}”을(를) 복원하지 못했습니다. {1}"
 
-#. placeholder {0}: session.draft.title || session.document.path
+#. placeholder {0}: session.draft.title || path
 #: src/App.tsx
 msgid "Couldn’t save “{0}”. {message}"
 msgstr "“{0}”을(를) 저장하지 못했습니다. {message}"
@@ -2085,11 +2085,6 @@ msgstr "“{0}”을(를) 저장하지 못했습니다. {message}"
 #: src/use-note-actions.ts
 msgid "Couldn’t undo that change. {0}"
 msgstr "변경사항을 실행 취소하지 못했습니다. {0}"
-
-#. placeholder {0}: session.draft.title || session.document.path
-#: src/use-note-actions.ts
-msgid "Couldn’t update properties for “{0}”. {message}"
-msgstr "“{0}”의 속성을 업데이트하지 못했습니다. {message}"
 
 #. placeholder {0}: session.draft.title || session.document.path
 #: src/use-note-actions.ts
@@ -2350,6 +2345,7 @@ msgid "Discard unsaved changes?"
 msgstr "저장하지 않은 변경 사항을 버릴까요?"
 
 #: direct/DirectEditor.tsx
+#: src/App.tsx
 msgid "Discard unsaved text"
 msgstr "저장하지 않은 텍스트 버리기"
 
@@ -2479,10 +2475,6 @@ msgctxt "settings view"
 msgid "Editing"
 msgstr "편집"
 
-#: src/App.tsx
-msgid "Editing is paused until you restore or discard these edits. They stay in this browser for up to seven days, or until saved or discarded. Restoring does not overwrite a newer version without review."
-msgstr "이 편집 내용을 복원하거나 버릴 때까지 편집이 일시 중지됩니다. 이 내용은 저장하거나 버릴 때까지 최대 7일 동안 이 브라우저에 보관됩니다. 복원해도 검토 없이 최신 버전을 덮어쓰지 않습니다."
-
 #: src/native-gateway.ts
 msgid "Editor adds the files you choose to this collection."
 msgstr "편집기는 선택한 파일을 이 컬렉션에 추가합니다."
@@ -2594,10 +2586,6 @@ msgstr "예상 최대 변경 수"
 #: src/PropertiesPanel.tsx
 msgid "Exact Markdown source, including YAML frontmatter and body."
 msgstr "YAML 프런트매터와 본문을 포함한 정확한 Markdown 원본입니다."
-
-#: src/record-session.ts
-msgid "Exact recovery of the interrupted write is unavailable. No new write was attempted."
-msgstr "중단된 쓰기 작업을 원래대로 복구할 수 없습니다. 새 쓰기는 시도하지 않았습니다."
 
 #: src/TypeBrowser.tsx
 msgid "Existing note contents and fields stay unchanged."
@@ -3181,6 +3169,7 @@ msgstr "늦은 순"
 msgid "Latest title"
 msgstr "최신 제목"
 
+#: src/App.tsx
 #: src/ConflictResolver.tsx
 msgid "Latest version"
 msgstr "최신 버전"
@@ -3583,7 +3572,7 @@ msgstr "‘{basename}’ 이동"
 msgid "Move {0, plural, one {# note} other {# notes}} and update {1, plural, one {# link} other {# links}}?"
 msgstr "{0, plural, other {노트 #개를 이동하고}} {1, plural, other {링크 #개를 업데이트하시겠습니까?}}"
 
-#. placeholder {0}: paths.length
+#. placeholder {0}: notes.length
 #: src/MoveNoteDialog.tsx
 msgid "Move {0} notes"
 msgstr "노트 {0}개 이동"
@@ -3923,6 +3912,7 @@ msgid "No validation issues."
 msgstr "검증 문제가 없습니다."
 
 #: src/collection-browser.ts
+#: src/ConflictResolver.tsx
 msgid "No value"
 msgstr "값 없음"
 
@@ -3989,10 +3979,6 @@ msgstr "노트 기록"
 #: src/App.tsx
 msgid "note link"
 msgstr "노트 링크"
-
-#: src/App.tsx
-msgid "Note moved elsewhere"
-msgstr "다른 곳에서 이동한 노트"
 
 #: src/App.tsx
 msgid "note path"
@@ -4201,10 +4187,6 @@ msgstr "파일 열기"
 #: src/QuickOpen.tsx
 msgid "Open in new tab"
 msgstr "새 탭에서 열기"
-
-#: src/App.tsx
-msgid "Open moved note"
-msgstr "이동한 노트 열기"
 
 #: src/ConnectionScreens.tsx
 msgid "open notes"
@@ -4590,10 +4572,6 @@ msgid "Properties"
 msgstr "속성"
 
 #: src/PropertiesPanel.tsx
-msgid "Properties could not be saved."
-msgstr "속성을 저장하지 못했습니다."
-
-#: src/PropertiesPanel.tsx
 msgid "Properties format"
 msgstr "속성 형식"
 
@@ -4706,11 +4684,6 @@ msgstr "레코드 프런트매터는 YAML 매핑이어야 합니다."
 #: src/PropertiesPanel.tsx
 msgid "Record source"
 msgstr "레코드 원본"
-
-#. placeholder {0}: move.from
-#: src/App.tsx
-msgid "Recover the unsaved edits in “{0}” before moving this folder."
-msgstr "이 폴더를 이동하기 전에 “{0}”의 저장되지 않은 편집 내용을 복구하세요."
 
 #: src/App.tsx
 msgid "Recover unsaved edits before moving this note."
@@ -4947,6 +4920,7 @@ msgstr "창 크기 조절"
 msgid "Resize types sidebar"
 msgstr "유형 사이드바 크기 조절"
 
+#: src/gateway.ts
 #: src/next-editor-records.ts
 msgid "Resolve this note's protected edit before changing it."
 msgstr "변경하기 전에 이 노트의 보호된 편집 내용을 해결하세요."
@@ -5043,7 +5017,10 @@ msgstr "노트 다시 시도"
 msgid "Retry opening editor"
 msgstr "편집기 열기 다시 시도"
 
-#: src/PropertiesPanel.tsx
+#: src/App.tsx
+msgid "Retry opening note"
+msgstr "노트 열기 다시 시도"
+
 #: src/WorkspaceChrome.tsx
 msgid "Retry save"
 msgstr "저장 다시 시도"
@@ -5662,6 +5639,11 @@ msgstr "카탈로그에 중복된 {label} {identity}이(가) 있습니다."
 msgid "The catalog has no published types."
 msgstr "카탈로그에 게시된 유형이 없습니다."
 
+#. placeholder {0}: gatewayError(error)
+#: src/App.tsx
+msgid "The change was applied, but syncing the note failed. {0}"
+msgstr "변경 사항을 적용했지만 노트를 동기화하지 못했습니다. {0}"
+
 #: src/collection-mutation-scope.ts
 msgid "The collection changed before this operation completed."
 msgstr "작업이 완료되기 전에 컬렉션이 변경되었습니다."
@@ -5808,10 +5790,6 @@ msgstr "계약 필드"
 msgid "The current file does not confirm this upload. Resolve its original operation before trying again."
 msgstr "현재 파일에서는 업로드가 확인되지 않았습니다. 다시 시도하기 전에 원래 작업을 해결하세요."
 
-#: src/next-editor-records.ts
-msgid "The current note is protected. Keep the original operation for recovery before reporting it as saved."
-msgstr "현재 노트는 보호되어 있습니다. 저장된 것으로 알리기 전에 복구할 수 있도록 원래 작업을 유지하세요."
-
 #: src/TypeBrowser.tsx
 msgid "the current rules"
 msgstr "현재 규칙"
@@ -5895,6 +5873,7 @@ msgid "The folder “{0}” is no longer listed. Folder filter cleared."
 msgstr "“{0}” 폴더가 목록에서 사라져 폴더 필터를 해제했습니다."
 
 #: src/App.tsx
+#: src/folder-change.ts
 msgid "The folder’s notes changed. Review the folder change again."
 msgstr "폴더의 노트가 변경되었습니다. 폴더 변경사항을 다시 검토하세요."
 
@@ -5932,6 +5911,7 @@ msgid "The note change was rejected."
 msgstr "노트 변경이 거부되었습니다."
 
 #: direct/RecordWorkspace.tsx
+#: src/App.tsx
 msgid "The note changed elsewhere. Copy your text before reopening it."
 msgstr "다른 곳에서 이 노트가 변경되었습니다. 다시 열기 전에 텍스트를 복사하세요."
 
@@ -5992,18 +5972,6 @@ msgstr "계정을 주장하는 사람 레코드가 유효하지 않습니다."
 #: src/YourPersonPanel.tsx
 msgid "The record's display name belongs to this collection and is not synchronised with your account."
 msgstr "레코드 표시 이름은 이 컬렉션에 속하며 계정과 동기화되지 않습니다."
-
-#: src/App.tsx
-msgid "The recovery copy could not be removed from this browser."
-msgstr "이 브라우저에서 복구 사본을 제거하지 못했습니다."
-
-#: src/use-note-actions.ts
-msgid "The renamed note is no longer available to restore."
-msgstr "이름이 변경된 노트를 더 이상 복원할 수 없습니다."
-
-#: src/next-editor-records.ts
-msgid "The saved note changed its record identity."
-msgstr "저장된 노트의 레코드 ID가 변경되었습니다."
 
 #: src/type-schema.ts
 msgid "The schema path does not identify an object field."
@@ -6299,6 +6267,9 @@ msgid "This is the earliest version mdbase has for this note."
 msgstr "mdbase에 있는 이 노트의 가장 오래된 버전입니다."
 
 #: src/gateway.ts
+#: src/next-editor-records.ts
+#: src/note-session.ts
+#: src/use-note-actions.ts
 msgid "This item changed elsewhere. Review the latest version before trying again."
 msgstr "이 항목이 다른 곳에서 변경되었습니다. 다시 시도하기 전에 최신 버전을 확인하세요."
 
@@ -6309,10 +6280,6 @@ msgstr "이 항목은 크기 제한을 초과합니다."
 #: src/gateway.ts
 msgid "This item no longer exists."
 msgstr "이 항목은 더 이상 존재하지 않습니다."
-
-#: src/App.tsx
-msgid "This note already moved elsewhere."
-msgstr "이 노트는 이미 다른 곳으로 이동했습니다."
 
 #: src/next-editor-records.ts
 msgid "This note change has a conflict. Resolve it before continuing."
@@ -6326,32 +6293,18 @@ msgstr "이 노트 변경은 확인되지 않았습니다. 다시 시도하기 �
 msgid "This note changed after it was opened. Reload before saving."
 msgstr "노트를 연 후 변경되었습니다. 저장하기 전에 새로고침하세요."
 
-#: src/App.tsx
 #: src/ConflictResolver.tsx
 msgid "This note changed elsewhere"
 msgstr "이 노트가 다른 곳에서 변경됨"
-
-#: src/use-note-actions.ts
-msgid "This note finished saving after Source was opened. Your source draft is preserved; close and reopen the panel to start from the latest record."
-msgstr "원본을 연 후 노트 저장이 완료되었습니다. 원본 초안은 보존되어 있습니다. 최신 레코드로 시작하려면 패널을 닫았다가 다시 여세요."
 
 #. placeholder {0}: reference.anchor
 #: src/code-editor-reference-diagnostics.ts
 msgid "This note has no “{0}” section or block."
 msgstr "이 노트에는 “{0}” 섹션이나 블록이 없습니다."
 
-#: src/use-note-actions.ts
-msgid "This note moved before the rename check could begin."
-msgstr "이름 변경을 확인하기 전에 노트가 이동했습니다."
-
-#: src/use-note-actions.ts
-msgid "This note moved before the rename could begin."
-msgstr "이름을 바꾸기 전에 노트가 이동했습니다."
-
-#. placeholder {0}: session.movedTo
-#: src/App.tsx
-msgid "This note moved to {0}."
-msgstr "이 노트는 {0}(으)로 이동했습니다."
+#: src/gateway.ts
+msgid "This note is too large or too many notes are open."
+msgstr "노트가 너무 크거나 열려 있는 노트가 너무 많습니다."
 
 #: src/App.tsx
 msgid "This note was deleted in another app or on another device."
@@ -6373,10 +6326,6 @@ msgstr "이 팩은 컬렉션 정의와 충돌합니다."
 msgid "This property is not declared by the note’s type."
 msgstr "이 속성은 노트 유형에 선언되어 있지 않습니다."
 
-#: src/record-session.ts
-msgid "This record changed elsewhere. Local changes are kept until the conflict is resolved."
-msgstr "이 레코드가 다른 곳에서 변경되었습니다. 충돌이 해결될 때까지 로컬 변경 사항은 유지됩니다."
-
 #: src/YourPersonPanel.tsx
 msgid "This record is already a person record. Reload these settings."
 msgstr "이 레코드는 이미 사람 레코드입니다. 설정을 새로고침하세요."
@@ -6384,10 +6333,6 @@ msgstr "이 레코드는 이미 사람 레코드입니다. 설정을 새로고�
 #: src/YourPersonPanel.tsx
 msgid "This record is already linked to another account. Linking it to yours means you will both see its assignments as your own. Only continue if this record really represents you."
 msgstr "이 레코드는 이미 다른 계정에 연결되어 있습니다. 내 계정에 연결하면 양쪽 모두 레코드 할당을 자신의 것으로 보게 됩니다. 이 레코드가 실제로 나를 나타내는 경우에만 계속하세요."
-
-#: src/record-session.ts
-msgid "This record no longer exists. Local changes are kept."
-msgstr "이 레코드는 더 이상 존재하지 않습니다. 로컬 변경 사항은 유지됩니다."
 
 #. placeholder {0}: formatList(conversionImpact)
 #. placeholder {0}: formatList(impact)
@@ -6936,6 +6881,7 @@ msgstr "{name}을(를) 업로드할 권한이 없습니다."
 
 #: src/App.tsx
 #: src/native-gateway.ts
+#: src/use-note-actions.ts
 msgid "You have view access, so changes can't be saved."
 msgstr "보기 권한만 있어 변경 사항을 저장할 수 없습니다."
 
@@ -7000,6 +6946,7 @@ msgstr "댓글에 서명이 포함되지 않습니다."
 msgid "Your deletion from {date} isn’t confirmed yet. Check again to finish saving it."
 msgstr "{date}의 삭제가 아직 확인되지 않았습니다. 저장을 완료하려면 다시 확인하세요."
 
+#: src/App.tsx
 #: src/ConflictResolver.tsx
 msgid "Your edits"
 msgstr "편집 내용"
