@@ -425,7 +425,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       # Built fixture images, keyed by their fully pinned Dockerfile, so a slow
-      # snapshot mirror cannot fail the lane. Only main writes the cache.
+      # snapshot mirror cannot fail the lane. Only linux-packages-fixture-cache
+      # (main pushes) writes the cache.
       - name: Restore Linux package fixture images
         id: linux-fixtures
         if: matrix.shard == 'linux-packages'
@@ -441,11 +442,54 @@ jobs:
         env:
           MDBASE_CONNECT_ENV: test
           MDBASE_CONNECT_SECRET_BACKEND: insecure-test-file
+
+  # Main pushes reuse the queue's qualification, so the system suites above never
+  # run on main and cannot write main-scoped caches. This job is the only writer
+  # of the Linux package fixture images: on a miss it runs the suite (which builds
+  # the images and seeds the deb with its packages' dependencies) and saves them.
+  # It is not part of qualification, and its failure leaves the run green.
+  linux-packages-fixture-cache:
+    name: Save Linux package fixture images
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Look up Linux package fixture images
+        id: linux-fixtures
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/linux-packages-fixtures.tar
+          key: linux-packages-fixtures-${{ hashFiles('apps/desktop/test/linux-packages/Dockerfile') }}
+          lookup-only: true
+      - if: steps.linux-fixtures.outputs.cache-hit != 'true'
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        with:
+          version: 11.15.1
+      - if: steps.linux-fixtures.outputs.cache-hit != 'true'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - name: Prefetch pinned Electron through authenticated release assets
+        if: steps.linux-fixtures.outputs.cache-hit != 'true'
+        uses: ./.github/actions/prefetch-electron
+        with:
+          token: ${{ github.token }}
+      - if: steps.linux-fixtures.outputs.cache-hit != 'true'
+        run: pnpm install --frozen-lockfile
+      - name: Build and seed Linux package fixture images
+        if: steps.linux-fixtures.outputs.cache-hit != 'true'
+        run: node test/system/run.mjs --suite linux-packages --no-prepare
+        env:
+          MDBASE_CONNECT_ENV: test
+          MDBASE_CONNECT_SECRET_BACKEND: insecure-test-file
       - name: Export Linux package fixture images
-        if: matrix.shard == 'linux-packages' && github.ref == 'refs/heads/main' && steps.linux-fixtures.outputs.cache-hit != 'true'
+        if: steps.linux-fixtures.outputs.cache-hit != 'true'
         run: node apps/desktop/test/linux-packages/image.mjs --save "$RUNNER_TEMP/linux-packages-fixtures.tar"
       - name: Save Linux package fixture images
-        if: matrix.shard == 'linux-packages' && github.ref == 'refs/heads/main' && steps.linux-fixtures.outputs.cache-hit != 'true'
+        if: steps.linux-fixtures.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/linux-packages-fixtures.tar

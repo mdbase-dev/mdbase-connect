@@ -64,15 +64,17 @@ export function fixtureImage(target) {
 
 /** apt downloads a package's dependencies when it installs it. Download them once
  * into the deb image's archive cache, under a tag named by the image (Dockerfile)
- * and the packages' dependency fields (a changed dependency forces a reseed). The
- * lifecycle then runs without a network, and a cached image never needs the
- * mirror. The packages themselves are mounted, not committed. */
+ * and the packages' distinct dependency fields. A changed dependency forces a
+ * reseed, and a release's one package shares the suite's seed when their
+ * dependencies match. The lifecycle then runs without a network, and a cached
+ * image never needs the mirror. The packages are mounted, not committed. */
 export function debFixtureImage(packages) {
   const base = fixtureImage("deb");
   const seeds = packages.map((_, index) => `/seed/${index}.deb`);
   const mounts = packages.flatMap((path, index) => ["--volume", `${resolve(path)}:${seeds[index]}:ro`]);
   const depends = docker(["run", "--rm", "--network", "none", ...mounts, base,
-    "sh", "-c", 'for package; do dpkg-deb --field "$package" Pre-Depends Depends; done', "depends", ...seeds]);
+    "sh", "-c", 'for package; do dpkg-deb --field "$package" Pre-Depends Depends; done | sort -u',
+    "depends", ...seeds]);
   const tag = `${fixtureTag("deb")}-${createHash("sha256").update(depends).digest("hex").slice(0, 16)}`;
   return localImage(tag) ?? retrying("Linux package dependency download", () => {
     const container = docker(["create", ...mounts, base,
