@@ -3067,3 +3067,60 @@ fn a_truncated_record_can_settle_as_undecodable_bytes() {
     );
     assert_eq!(s.disk_revision("a.md"), Some(revision(b"A")));
 }
+
+#[test]
+fn review_r3_atomic_replacement_inside_explicit_editor_observation() {
+    let w = World::new(ReplaceStrategy::Exchange, CaseSensitivity::Sensitive);
+    let mut s = w.open();
+    assert!(publish(&mut s, write("a.md", RExpect::Absent, "indexed")).is_empty());
+    w.p.fs.write_in_place("a.md", b"target").unwrap();
+    let changed = Rc::new(Cell::new(false));
+    for n in w.p.fs.ops()..w.p.fs.ops() + 12 {
+        let changed = changed.clone();
+        w.p.fs.before_op(n, move |fs| {
+            if fs.log().last().is_some_and(|l| l.ends_with(" read a.md")) && !changed.replace(true)
+            {
+                fs.write_replace("a.md", b"typed while being read").unwrap();
+            }
+        });
+    }
+    let observed = s.observe_editor_file("a.md").unwrap();
+    assert!(changed.get());
+    assert!(observed.iter().all(|o| text(o) != Some("target")));
+    w.clock.advance(1000);
+    let new = s.observe_editor_file("a.md").unwrap();
+    assert!(
+        new.iter()
+            .any(|o| !o.from_replaced_file && text(o) == Some("typed while being read"))
+    );
+    assert_eq!(s.disk_revision("a.md"), Some(revision(b"indexed")));
+}
+
+#[test]
+fn review_r3_an_editor_reread_does_not_reaffirm_a_move_after_the_source_returns() {
+    let w = World::new(ReplaceStrategy::Exchange, CaseSensitivity::Sensitive);
+    let mut s = w.open();
+    publish(&mut s, write("a.md", RExpect::Absent, "A"));
+    w.p.fs.rename_over("a.md", "b.md");
+    s.on_events(&[event("a.md"), event("b.md")]);
+    w.clock.advance(150);
+    let mut moved = s.observe(None).unwrap();
+    w.clock.advance(300);
+    moved.extend(s.observe(None).unwrap());
+    assert_eq!(moved.len(), 1);
+    assert_eq!(moved[0].moved_from.as_deref(), Some("a.md"));
+    w.p.fs.write_replace("a.md", b"new source typing").unwrap();
+    let reread = s.observe_editor_file("b.md").unwrap();
+    assert_eq!(reread.len(), 1);
+    let dest = &reread[0];
+    assert_eq!(dest.path, "b.md");
+    assert_eq!(dest.now, Some(Observed::Text("A".into())));
+    assert_eq!(dest.moved_from, None);
+    assert_ne!(dest.token, moved[0].token);
+    s.commit(Tx {
+        ack_observations: vec![dest.token],
+        ..Tx::default()
+    })
+    .unwrap();
+    assert_eq!(s.disk_revision("a.md"), Some(revision(b"A")));
+}

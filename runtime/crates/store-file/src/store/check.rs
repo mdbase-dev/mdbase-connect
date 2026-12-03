@@ -182,11 +182,15 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
 
     /// Is an outstanding observation already reporting exactly this?
     fn reported_observation(&self, path: &str, rev: Option<Hash>) -> Option<(u64, &Outstanding)> {
-        self.outstanding_at.get(path)?.iter().find_map(|token| {
-            let o = self.outstanding.get(token)?;
-            (o.known_after.as_ref().map(|k| k.rev) == rev && o.evidence.is_none())
-                .then_some((*token, o))
-        })
+        self.outstanding_at
+            .get(path)?
+            .iter()
+            .rev()
+            .find_map(|token| {
+                let o = self.outstanding.get(token)?;
+                (o.known_after.as_ref().map(|k| k.rev) == rev && o.evidence.is_none())
+                    .then_some((*token, o))
+            })
     }
 
     pub(super) fn already_reported(&self, path: &str, rev: Option<Hash>) -> bool {
@@ -293,9 +297,9 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
             );
         }
         // It exists: not missing (any more).
-        if self.missing.remove(path).is_some() {
-            // Came back (vim-style save, swap window): compare as usual.
-        }
+        // A returned file can satisfy a conditional publish which failed while
+        // it was away, even when its contents and metadata are unchanged.
+        let returned = self.missing.remove(path).is_some();
         let revalidate_resource = known.as_ref().is_some_and(|known| {
             self.outstanding_at
                 .get(path)
@@ -311,6 +315,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
         if let Some(k) = &known
             && Self::meta_unchanged(k, &meta)
             && !revalidate_resource
+            && !returned
             && !editor_read
         {
             return Ok(found);
@@ -320,15 +325,29 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
         };
         let rev = seen.rev;
         if editor_read && let Some((token, original)) = self.reported_observation(path, Some(rev)) {
-            out.push(Observation {
-                from_replaced_file: false,
-                token: ObservationId(token),
-                path: path.into(),
-                base: original.base,
-                now: Some(self.observed(path, &seen)),
-                moved_from: original.moved_from.clone(),
-                provenance: Provenance::Normal,
-            });
+            if original.moved_from.is_some() {
+                // The move token also acknowledges the old source's absence.
+                // Only the destination has been read in this exchange.
+                self.emit(
+                    changes,
+                    out,
+                    path,
+                    known.as_ref().map(|k| k.rev),
+                    Some(seen),
+                    None,
+                    known.and_then(|k| k.id),
+                )?;
+            } else {
+                out.push(Observation {
+                    from_replaced_file: false,
+                    token: ObservationId(token),
+                    path: path.into(),
+                    base: original.base,
+                    now: Some(self.observed(path, &seen)),
+                    moved_from: None,
+                    provenance: Provenance::Normal,
+                });
+            }
             return Ok(found);
         }
         match known {
@@ -336,7 +355,9 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
                 // Same bytes, new metadata (touch, our swap): just remember it.
                 let st = self.state_from(k.id, rev, &seen.meta, k.ours);
                 self.set_disk(changes, path, Some(st));
-                if (editor_read || revalidate_resource) && !self.already_reported(path, Some(rev)) {
+                if (editor_read || returned || revalidate_resource)
+                    && !self.already_reported(path, Some(rev))
+                {
                     self.emit(changes, out, path, Some(k.rev), Some(seen), None, k.id)?;
                 }
             }

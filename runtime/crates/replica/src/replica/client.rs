@@ -1619,6 +1619,7 @@ impl<S: Store> ClientApi for Replica<S> {
         }
         let catalog = self.layer.catalog().unwrap_or_else(|| self.catalog.clone());
         let mut paths = std::collections::BTreeMap::new();
+        let mut reported = Vec::new();
         let settings = self.store.settings().map_err(store_err)?;
         for editor in editors {
             mdbn_core::paths::check_path(&editor.path)
@@ -1641,6 +1642,9 @@ impl<S: Store> ClientApi for Replica<S> {
                     "another editor session holds this path",
                 ));
             }
+            // Resolve the publication key before accepting any part of the report.
+            let record = self.read_holder_at(&editor.path).map_err(store_err)?;
+            reported.push((editor.path.clone(), record, editor.buffer));
             paths.insert(key, editor.path);
         }
         let claims = self
@@ -1653,13 +1657,22 @@ impl<S: Store> ClientApi for Replica<S> {
             .filter(|k| !paths.contains_key(*k))
             .cloned()
             .collect();
-        let reported: Vec<_> = paths.values().cloned().collect();
         *claims = paths;
         for key in ended {
             self.editor_claim_ended(&key);
         }
-        for path in reported {
-            self.editor_claim_reported(&path).map_err(store_err)?;
+        for (path, record, buffer) in reported {
+            self.editor_claim_reported(&path, record, buffer);
+        }
+        // As with a committed mutation, subsequent file delivery has its own
+        // outcome. A store error during delivery cannot retroactively reject a report.
+        if let Err(error) = self.materialize() {
+            self.incident(
+                mdbn_wire::client::IncidentKind::Integrity,
+                Some(mdbn_wire::common::Value::Text(format!(
+                    "editor delivery: {error}"
+                ))),
+            );
         }
         Ok(())
     }

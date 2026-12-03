@@ -801,6 +801,7 @@ impl FileBase {
         Some(EditorWrite {
             path: path.into(),
             disk,
+            acknowledged: None,
             steps: Vec::new(),
         })
     }
@@ -823,8 +824,19 @@ pub struct EditorWrite {
     /// Verified text, or None until a live read supplies admitted record text.
     /// A verified removal ends the path row.
     pub disk: Option<String>,
+    /// Logical target and hash of a delivered buffer the file has yet to show.
+    pub acknowledged: Option<AcknowledgedBuffer>,
     /// Ordered targets with a live mutation wait.
     pub steps: Vec<EditorTarget>,
+}
+
+/// Last editor acknowledgement, independent of publication receipts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcknowledgedBuffer {
+    /// Source the delivered change stood for, excluding concurrent typing.
+    pub logical: String,
+    /// Exact buffer the editor accepted, including any merged typing.
+    pub buffer: Hash,
 }
 
 /// Source-piece proof for one target. Absence supersedes every earlier target.

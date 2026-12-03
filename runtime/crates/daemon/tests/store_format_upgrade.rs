@@ -209,6 +209,10 @@ fn editor_write() -> mdbn_replica::store::EditorWrite {
     mdbn_replica::store::EditorWrite {
         path: "Notes/Alpha.md".into(),
         disk: Some("old".into()),
+        acknowledged: Some(mdbn_replica::store::AcknowledgedBuffer {
+            logical: "new".into(),
+            buffer: mdbn_wire::hash::sha256(b"new with typing"),
+        }),
         steps: vec![mdbn_replica::store::EditorTarget {
             changed: [false, true],
             target: Some("new".into()),

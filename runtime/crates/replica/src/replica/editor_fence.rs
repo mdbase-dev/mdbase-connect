@@ -37,10 +37,7 @@ enum Delivery {
         logical: String,
         target: String,
     },
-    Applied {
-        logical: String,
-        buffer: String,
-    },
+    Applied,
     Failed,
     Overlap,
     Grace(i64),
@@ -78,7 +75,13 @@ impl<S: Store> Replica<S> {
         if let Some((_, doc)) = self.wanted(path)?
             && Some(sha256(doc.as_bytes())) == indexed
         {
-            return Ok(FileBase::Text(doc));
+            return Ok(
+                if self.record_write_admission().check_source(&doc).is_ok() {
+                    FileBase::Text(doc)
+                } else {
+                    FileBase::Unverified
+                },
+            );
         }
         Ok(self.store.editor_file_base(path)?.verified(indexed))
     }
@@ -128,7 +131,12 @@ impl<S: Store> Replica<S> {
     /// different key of the same mutation fails. Its files still need delivery.
     pub(super) fn editor_changes(&self, tx: &mut Tx) -> Result<EditorChanges, StoreError> {
         let mut ordinary = super::disk::Before::new();
-        if tx.settings.is_some() || tx.clear_confirmed {
+        let inclusion = match tx.stage {
+            crate::store::Stage::Swap => Some(self.install_rows.inclusion()),
+            _ if tx.settings.is_some() || tx.clear_confirmed => Some(&tx.settings),
+            _ => None,
+        };
+        if let Some(settings) = inclusion.cloned() {
             let paths: BTreeSet<_> = self
                 .sessions
                 .values()
@@ -137,7 +145,7 @@ impl<S: Store> Replica<S> {
                 .chain(self.editor_publications.paths.values().map(|r| &r.path))
                 .collect();
             for path in paths {
-                if !self.store.mirrors_path(path, &tx.settings)? {
+                if !self.store.mirrors_path(path, &settings)? {
                     if self.editor_row(path).is_some()
                         && let Some(id) = self.read_holder_at(path)?
                     {
@@ -295,15 +303,14 @@ impl<S: Store> Replica<S> {
         {
             // Include the unshown pieces of a path whose last receipt already ended.
             let view = self.wanted(path)?;
-            let before = if prior.is_some() && row.steps.is_empty() {
-                row.disk.as_deref()
-            } else {
-                None
+            let mut changed = row.changed(view.as_ref().map(|(_, text)| text.as_str()), target);
+            if prior.is_some() && row.steps.is_empty() {
+                let owed = row.changed(row.disk.as_deref(), target);
+                changed = [changed[0] || owed[0], changed[1] || owed[1]];
             }
-            .or_else(|| view.as_ref().map(|(_, text)| text.as_str()));
             let step = EditorTarget {
                 mutation: m,
-                changed: row.changed(before, target),
+                changed,
                 target: target.map(str::to_owned),
                 expected: target.map(str::to_owned),
             };
@@ -525,19 +532,36 @@ impl<S: Store> Replica<S> {
         }
     }
 
-    pub(super) fn editor_claim_reported(&mut self, path: &str) -> Result<(), StoreError> {
+    pub(super) fn editor_claim_reported(
+        &mut self,
+        path: &str,
+        record: Option<B16>,
+        buffer: mdbn_wire::common::Hash,
+    ) {
         let key = path_key(path);
         if matches!(
             self.editor_publications.deliveries.get(&key),
-            Some(Delivery::Asked { .. } | Delivery::Applied { .. } | Delivery::Overlap)
+            Some(Delivery::Asked { .. } | Delivery::Applied | Delivery::Overlap)
         ) {
-            return Ok(());
+            return;
         }
+        let reclaimed = matches!(self.editor_publications.deliveries.get(&key), Some(Delivery::Grace(until)) if self.now() < *until)
+            && self
+                .editor_row(path)
+                .and_then(|r| r.acknowledged.as_ref())
+                .is_some_and(|ack| ack.buffer == buffer);
         self.abandon_delivery(&key);
-        if self.wait_for_editor_base(path)? {
-            return Ok(());
+        if reclaimed {
+            self.editor_publications
+                .deliveries
+                .insert(key, Delivery::Applied);
         }
-        self.deliver(path)
+        if let Some(id) = record
+            && self.editor_row(path).is_some()
+        {
+            self.before
+                .insert(DiskKey::Record(id), self.editor_shown(path));
+        }
     }
 
     pub(super) fn next_editor_wakeup(&self) -> Option<i64> {
@@ -580,7 +604,11 @@ impl<S: Store> Replica<S> {
         target: String,
     ) -> Result<Option<mdbn_core::plan::admission::RecordWriteTooLarge>, StoreError> {
         let key = path_key(path);
-        if let Err(error) = self.record_write_admission().check_source(&target) {
+        let admission = self.record_write_admission();
+        if let Err(error) = admission
+            .check_source(&logical)
+            .and_then(|()| admission.check_source(&target))
+        {
             self.editor_publications
                 .deliveries
                 .insert(key, Delivery::Failed);
@@ -648,10 +676,22 @@ impl<S: Store> Replica<S> {
         };
         let Some(disk) = &row.disk else { return Ok(()) };
         let mutation = row.steps.last().map(|s| s.mutation);
-        let (base, expected) = match self.editor_publications.deliveries.get(&key) {
-            None => (disk.clone(), wanted.clone()),
-            Some(Delivery::Applied { logical, buffer }) if *logical != wanted => {
-                let merge = self.editor_merge(path, logical, &wanted, buffer);
+        let delivery = self.editor_publications.deliveries.get(&key);
+        let (base, expected) = match (&row.acknowledged, delivery) {
+            (None, None) => (disk.clone(), wanted.clone()),
+            (Some(ack), None | Some(Delivery::Applied)) => {
+                if delivery.is_some() && ack.logical == wanted {
+                    return Ok(());
+                }
+                // After reconnect, a different live buffer returns its text via
+                // buffer_changed. The logical target is the base of that merge.
+                let buffer = row
+                    .steps
+                    .iter()
+                    .filter_map(|s| s.expected.as_ref())
+                    .find(|text| sha256(text.as_bytes()) == ack.buffer)
+                    .unwrap_or(&ack.logical);
+                let merge = self.editor_merge(path, &ack.logical, &wanted, buffer);
                 if !merge.conflicts.is_empty() {
                     return self.wait_for_file(path);
                 }
@@ -674,6 +714,7 @@ impl<S: Store> Replica<S> {
             .unwrap_or_else(|| EditorWrite {
                 path: path.into(),
                 disk: None,
+                acknowledged: None,
                 steps: Vec::new(),
             });
         row.disk = None;
@@ -765,15 +806,6 @@ impl<S: Store> Replica<S> {
             return Ok(false);
         }
         let key = path_key(path);
-        if self.wait_for_editor_base(path)? {
-            return Ok(true);
-        }
-        if let Some(Delivery::Released(target)) = self.editor_publications.deliveries.get(&key) {
-            if target == wanted || self.owner(path).is_none() {
-                return Ok(false);
-            }
-            self.editor_publications.deliveries.remove(&key);
-        }
         if self.editor_row(path).is_none() {
             let base = self.known_disk(path)?;
             let absent = base == FileBase::Absent;
@@ -784,14 +816,19 @@ impl<S: Store> Replica<S> {
                 editor_writes_put: vec![row],
                 ..Tx::default()
             })?;
-            if self.wait_for_editor_base(path)? {
-                return Ok(true);
-            }
         }
-        if self
-            .editor_row(path)
-            .is_some_and(|r| r.disk.as_deref() == Some(wanted) && r.steps.is_empty())
-        {
+        if self.wait_for_editor_base(path)? {
+            return Ok(true);
+        }
+        if let Some(Delivery::Released(target)) = self.editor_publications.deliveries.get(&key) {
+            if target == wanted || self.owner(path).is_none() {
+                return Ok(false);
+            }
+            self.editor_publications.deliveries.remove(&key);
+        }
+        if self.editor_row(path).is_some_and(|r| {
+            r.disk.as_deref() == Some(wanted) && r.steps.is_empty() && r.acknowledged.is_none()
+        }) {
             let mut tx = Tx::default();
             Self::end_editor_file(&mut tx, key, false);
             self.commit_editor(tx)?;
@@ -835,9 +872,7 @@ impl<S: Store> Replica<S> {
             return Err(ErrorCode::InvalidRequest.err("settled editor callback"));
         };
         let path = row.path.clone();
-        if self.owner(&path) != Some(session)
-            || mutation.is_some_and(|m| !row.steps.iter().any(|s| s.mutation == m))
-        {
+        if self.owner(&path) != Some(session) {
             self.deliver(&path).map_err(store_err)?;
             return Err(ErrorCode::InvalidRequest.err("stale editor callback"));
         }
@@ -848,13 +883,26 @@ impl<S: Store> Replica<S> {
                     .insert(key, Delivery::Failed);
             }
             FenceResult::Applied => {
-                self.editor_publications.deliveries.insert(
-                    key,
-                    Delivery::Applied {
-                        logical,
-                        buffer: target,
-                    },
-                );
+                let mut row = row.clone();
+                let already_on_disk = row.disk.as_ref() == Some(&target);
+                row.acknowledged = Some(crate::store::AcknowledgedBuffer {
+                    logical,
+                    buffer: sha256(target.as_bytes()),
+                });
+                self.commit_editor(Tx {
+                    editor_writes_put: vec![row],
+                    ..Tx::default()
+                })
+                .map_err(store_err)?;
+                self.editor_publications
+                    .deliveries
+                    .insert(key, Delivery::Applied);
+                if already_on_disk {
+                    // A retry can acknowledge text the editor already saved. A
+                    // no-op buffer transaction need not schedule another save.
+                    let observed = self.store.observe_editor_file(&path).map_err(store_err)?;
+                    self.ingest(observed);
+                }
                 self.deliver(&path).map_err(store_err)?;
             }
             FenceResult::NotOpen => {
@@ -1093,44 +1141,87 @@ impl<S: Store> Replica<S> {
             return Ok(false);
         }
         let disk = row.disk.as_deref().unwrap_or(text);
-        let unchanged = text == disk;
         let key = path_key(path);
-        let mut through = row.published_prefix(Some(text));
-        let base = through
+        let observed = sha256(text.as_bytes());
+        let prefix = row.published_prefix(Some(text));
+        let delivered = row.acknowledged.as_ref();
+        enum Save<'a> {
+            Known,
+            Partial,
+            Edit(&'a str),
+        }
+        let save = if let Some(ack) = delivered
+            && ack.buffer == observed
+        {
+            Save::Edit(&ack.logical)
+        } else if text == disk {
+            Save::Known
+        } else if let Some(base) = prefix
             .checked_sub(1)
             .and_then(|i| row.steps[i].target.as_deref())
-            .unwrap_or(disk);
-        let merged = (!unchanged).then(|| self.editor_merge(path, base, &target, text));
-        let clean = merged.as_ref().is_none_or(|m| m.conflicts.is_empty());
-        let exact = clean
-            && merged
-                .as_ref()
-                .map_or(target.as_str(), |m| m.document.as_str())
-                == text;
-        if exact {
-            through = row.steps.len();
-        } else if unchanged && through == 0 && row.disk.is_some() {
-            if let Some(token) = token {
-                self.ack(token)?;
+        {
+            Save::Edit(base)
+        } else if let Some(ack) = delivered {
+            let changed = row.changed(Some(disk), Some(&ack.logical));
+            let differs = row.changed(Some(text), Some(&ack.logical));
+            let from_disk = row.changed(Some(text), Some(disk));
+            let shown = (0..2).any(|i| changed[i] && !differs[i]);
+            if shown && (0..2).any(|i| changed[i] && differs[i] && !from_disk[i]) {
+                Save::Partial
+            } else if shown {
+                Save::Edit(&ack.logical)
+            } else {
+                Save::Edit(disk)
             }
-            return Ok(true);
+        } else {
+            Save::Edit(disk)
+        };
+
+        // Core accounts for a concurrent edit which takes the file past the
+        // target. Capture only that edit, based on the target it actually shows.
+        let (shown, edit, clean) = match save {
+            Save::Known | Save::Partial => (text == target, None, true),
+            Save::Edit(base) if base == text => (text == target, None, true),
+            Save::Edit(base) => {
+                let merge = self.editor_merge(path, base, &target, text);
+                let clean = merge.conflicts.is_empty();
+                if clean && merge.document == text {
+                    (true, (text != target).then(|| target.clone()), true)
+                } else {
+                    (
+                        false,
+                        (!clean || merge.document != target).then(|| base.to_owned()),
+                        clean,
+                    )
+                }
+            }
+        };
+        let was_partial = matches!(save, Save::Partial);
+        let new_observation = disk != text || prefix > 0;
+        // The live path supplies the single proof that an acknowledged buffer
+        // reached the file. Receipt expiry, a later request and recovery cannot.
+        if delivered.is_some_and(|ack| ack.buffer == observed) {
+            row.acknowledged = None;
+            if matches!(
+                self.editor_publications.deliveries.get(&key),
+                Some(Delivery::Applied)
+            ) {
+                self.abandon_delivery(&key);
+            }
         }
-        let released = matches!(
-            self.editor_publications.deliveries.get(&key),
-            Some(Delivery::Released(_))
-        );
         let mut tx = Tx::default();
-        let base = through
-            .checked_sub(1)
-            .and_then(|i| row.steps[i].target.clone())
-            .unwrap_or_else(|| disk.to_owned());
-        let captured = clean && merged.as_ref().is_some_and(|m| m.document == target);
-        let change = !unchanged && text != base && !(through == 0 && captured);
+        let through = if shown { row.steps.len() } else { prefix };
         for step in row.steps.drain(..through) {
             self.complete_key(&mut tx, step.mutation, path, true);
         }
         row.disk = Some(text.to_owned());
-        if exact {
+        let end = shown
+            && (row.acknowledged.is_none()
+                || matches!(
+                    self.editor_publications.deliveries.get(&key),
+                    Some(Delivery::Released(_))
+                ));
+        if end {
             Self::end_editor_file(&mut tx, key.clone(), false);
         } else {
             tx.editor_writes_put.push(row);
@@ -1139,10 +1230,10 @@ impl<S: Store> Replica<S> {
             DiskKey::Record(id),
             Some(Shown {
                 path: path.to_owned(),
-                rev: sha256(text.as_bytes()),
+                rev: observed,
             }),
         );
-        if change {
+        if let Some(base) = edit {
             let version = |doc: String| DocVersion {
                 path: path.to_owned(),
                 doc: Text::Inline(doc),
@@ -1159,15 +1250,26 @@ impl<S: Store> Replica<S> {
             tx.ack_observations.extend(token);
             self.commit_editor(tx)?;
         }
-        let reset = match self.editor_publications.deliveries.get(&key) {
-            Some(Delivery::Failed | Delivery::Overlap) => through > 0 || !unchanged,
-            Some(Delivery::Grace(_) | Delivery::Released(_)) => exact,
-            _ => false,
-        };
-        if reset {
-            self.editor_publications.deliveries.remove(&key);
-        }
-        if !released && !exact && clean {
+        if !end && clean {
+            if matches!(
+                self.editor_publications.deliveries.get(&key),
+                Some(Delivery::Failed)
+            ) || (new_observation
+                && matches!(
+                    self.editor_publications.deliveries.get(&key),
+                    Some(Delivery::Overlap)
+                ))
+            {
+                self.abandon_delivery(&key);
+            }
+            if was_partial
+                && matches!(
+                    self.editor_publications.deliveries.get(&key),
+                    Some(Delivery::Applied)
+                )
+            {
+                self.abandon_delivery(&key);
+            }
             self.deliver(path)?;
         }
         self.push_published();

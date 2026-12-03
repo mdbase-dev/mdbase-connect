@@ -144,7 +144,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
             self.check_folder(&dir, found, &settings, now_ms, &mut checked, changes, out)
                 .await?;
         }
-        self.settle_moves(changes, out).await?;
+        self.settle_moves(&settings, changes, out).await?;
         self.reoffer_outstanding(out).await?;
         Ok(())
     }

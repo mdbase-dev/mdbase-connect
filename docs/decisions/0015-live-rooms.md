@@ -891,7 +891,10 @@ in what Obsidian saves.
 - **What the replica keeps.** What it knows of a file stays what it read or
   wrote there. What an editor accepted is not that, and is kept apart: a durable obligation for the file at that path, made in the transaction
   that changes its wanted state. It records the last verified file and the
-  ordered targets whose mutations still await publication. When an unsettled
+  ordered targets whose mutations still await publication. It also keeps the
+  last acknowledged logical target and the hash of the buffer which accepted
+  it until a live read shows that buffer or the obligation ends. This permits
+  a delayed save to arrive before the editor reports after a restart. When an unsettled
   read cannot supply the indexed bytes, or the live file has become non-text,
   the row waits for verified text. Ordinary ingest retains its evidence.
   At most 16 targets wait on a path. Adding another ends the oldest receipt
@@ -911,7 +914,12 @@ in what Obsidian saves.
   from before it can carry the new body with the old field. The pieces are
   compared as text, not field by field: a write can change a comment or the
   order of keys and no field. Writes of one record wait in order, and a
-  read that shows a later one has shown those before it. A read of unchanged
+  read that shows a later one has shown those before it. A save of the
+  acknowledged buffer captures only the person's difference from its logical
+  target. A save showing none of the delivered change uses the previous file
+  as its base. When it shows some changed pieces and the others still have
+  their old file text, those pieces remain owed. The next exchange checks the
+  live buffer, so an intentional reversal can be merged and captured once. A read of unchanged
   live bytes can show such a target. Evidence from a file the store replaced
   is an ordinary external edit and proves nothing about the live path. A read that shows
   neither is an edit from outside and is merged as one; when the file then
@@ -923,8 +931,10 @@ in what Obsidian saves.
   rewritten since proves nothing by itself, and a write whose file never
   reaches the wanted document has its wait for publication run out
   (`replica-client-api.md` §6). The path obligation survives expiry and a
-  handoff to ordinary publication until a read or verified write shows the
-  wanted state. When a later write deletes the record, verified
+  handoff to ordinary publication. If publication fails, the next live read
+  drives the outstanding change again. The obligation ends when the file has
+  reached the wanted state and the editor's delivery has reached the file,
+  or the holder has gone and the file has reached that state. When a later write deletes the record, verified
   absence at its former path publishes the preceding writes and the delete in order.
 - **When the session is gone**, by a disconnect or because the daemon
   restarted, the replica cannot ask. A save outlives the plugin by at most

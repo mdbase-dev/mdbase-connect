@@ -1535,7 +1535,7 @@ impl<I: IndexStorage> Store for SqlStore<I> {
                 let Cbor::Array(items) = editor_cbor(r.first())? else {
                     return Err(corrupt("editor path row"));
                 };
-                let [path, disk, Cbor::Array(steps)] = items.as_slice() else {
+                let [path, disk, ack, Cbor::Array(steps)] = items.as_slice() else {
                     return Err(corrupt("editor path columns"));
                 };
                 let steps = steps
@@ -1558,6 +1558,19 @@ impl<I: IndexStorage> Store for SqlStore<I> {
                 Ok(mdbn_replica::store::EditorWrite {
                     path: w(path, "path")?,
                     disk: opt_w(disk, "disk")?,
+                    acknowledged: match ack {
+                        Cbor::Null => None,
+                        Cbor::Array(pair) => {
+                            let [logical, buffer] = pair.as_slice() else {
+                                return Err(corrupt("editor acknowledgement columns"));
+                            };
+                            Some(mdbn_replica::store::AcknowledgedBuffer {
+                                logical: w(logical, "logical")?,
+                                buffer: w(buffer, "buffer")?,
+                            })
+                        }
+                        _ => return Err(corrupt("editor acknowledgement")),
+                    },
                     steps,
                 })
             },
@@ -1924,6 +1937,9 @@ impl<I: IndexStorage> SqlStore<I> {
             let value = Cbor::Array(vec![
                 row.path.to_cbor(),
                 opt_c(&row.disk),
+                row.acknowledged.as_ref().map_or(Cbor::Null, |ack| {
+                    Cbor::Array(vec![ack.logical.to_cbor(), ack.buffer.to_cbor()])
+                }),
                 Cbor::Array(steps),
             ]);
             let key = mdbn_core::paths::path_key(&row.path);

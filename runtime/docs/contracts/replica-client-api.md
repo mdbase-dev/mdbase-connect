@@ -1847,7 +1847,7 @@ hosting app, including the daemon's approved localhost link. A report replaces
 that session's set of open record paths. Other files in a mixed report, including
 type definitions, keep their ordinary publication and ingest behavior. If another
 session holds any reported record path, the replica refuses the entire report and
-preserves the previous claims. Closing the session releases its claims.
+preserves the previous claims. A failed report also preserves outstanding callbacks. Closing the session releases its claims.
 
 | Direction | Message | Meaning |
 |---|---|---|
@@ -1866,9 +1866,14 @@ request at a time. A removal or move uses the ordinary conditional file
 operation against the last verified file and ends the source claim. A move
 destination follows its own claim. The first request uses the last verified
 file text as its base. A retry or successor uses the buffer returned or
-acknowledged by the editor as its precondition. Only a file read or verified
+acknowledged by the editor as its precondition. After restart, if only the
+buffer hash is known, the first request can name the stored logical target as
+its base and the editor returns `buffer_changed` for a mismatch as usual.
+A matching buffer hash reported within the reclaim interval resumes the wait
+until the wanted document changes. Only a file read or verified
 file write advances the known file state. After `applied`, a successor is
-asked only when the logical target changes. The replica merges that change
+asked when the logical target changes or a partial save needs the editor to
+confirm what it still holds. The replica merges that change
 with the acknowledged buffer to preserve typing. On `buffer_changed` the
 replica merges the returned text with the request's base and target using Core's
 record merge. It asks again against the returned buffer when the changes merge.
@@ -1894,6 +1899,17 @@ earlier outstanding writes and the delete in order. A save that wins the
 conditional removal goes through ordinary external-edit ingest (§8.1). A save
 that lands after removal goes through ordinary ingest for a new file.
 
+The path row retains the last acknowledged logical target and the hash of the
+buffer the editor accepted, across receipt expiry and restart. A live save of
+that buffer proves only the pieces it shows. Any typing it carried is captured
+once, relative to the logical target. For another save, a piece showing the
+delivered change establishes that target as the base for the person's edits.
+A save showing none of the delivered change uses the last verified file as
+its base. If it shows some changed pieces and the others still have their old
+file text, those other pieces remain owed. The receipt waits. The replica asks
+the editor again, so a genuine reversal returned in its live buffer can be
+merged and captured on a file read.
+
 After the file shows a newer target, a later save of older text is an ordinary
 external edit. A live read can prove an ordered prefix even when its text equals
 the previous disk text. Evidence from a file the store replaced at that path
@@ -1909,9 +1925,12 @@ still had to show. Later writes can still publish. The obligation to bring the f
 the wanted state survives expiry and handoff to ordinary publication. After a
 disconnect or restart an editor has five seconds on the host clock to reclaim
 the path. The replica then reconciles it by ordinary conditional publication.
-A verified write or read at the wanted state ends the obligation. While the
+An obligation ends when the live file reaches the wanted state and either
+the file has shown the acknowledged buffer or the holder has released the path. If ordinary
+conditional publication fails, the next live read drives the obligation again,
+even when the receipt has already failed. While the
 live file is settling and its indexed text cannot be recovered, the obligation
-and receipts are durable. A live read of non-text bytes also leaves the path
+and receipts are durable. An oversized indexed record or a live read of non-text bytes also leaves the path
 guarded with an unverified base. Ordinary ingest keeps its evidence, and receipt
 deadlines continue to run. The replica waits for verified text before asking
 the editor or publishing to the path.
