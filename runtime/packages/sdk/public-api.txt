@@ -4484,6 +4484,7 @@ MdbaseAppGrants@app-grant/client.ts
   people: (collection: string, client: Pick<MdbaseClient, 'queryContract' | 'readyForRead' | 'currentSession'>) => MdbasePeopleClient
   prepareAuthorization: (o?: MdbasePrepareAuthorizationOptions) => Promise<MdbasePreparedAuthorization>
   setup: (client: MdbaseClient) => MdbasePrivateSetup
+  timers: (client: Pick<MdbaseClient, 'collection' | 'currentSession'>, options: { readonly scope: Readonly<AppReplicaScope>; readonly generation: string; readonly criteria: readonly string[]; readonly signal: AbortSignal; isCurrent(): boolean; }) => Promise<TimersApi>
   verifiedStoredNativeGrant: (completion: NativeCompletion) => Promise<boolean>
   waitForAvailable: (collection: string, o?: MdbaseWaitOptions) => Promise<CollectionAvailability>
   static new (options: MdbaseAppGrantsOptions): MdbaseAppGrants
@@ -5938,6 +5939,7 @@ StoredAppGrant@app-grant/grant-store.ts
   readonly refreshExpiresAt: number
   readonly refreshKey: CryptoKey
   readonly signingPrivateKey?: CryptoKey | undefined
+  readonly timerChannel?: AppInstallationTimerChannel | undefined
   readonly version: 1
 
 StoredAppIdentity@app-grant/grant-store.ts

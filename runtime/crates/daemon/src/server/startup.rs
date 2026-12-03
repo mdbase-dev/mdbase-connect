@@ -47,6 +47,7 @@ pub async fn run_with(
         authority: crate::authority::Authority::default(),
         confirmer: std::sync::RwLock::new(Arc::from(confirmer)),
         grant_publications: Default::default(),
+        grant_reports: Default::default(),
         self_weak: std::sync::OnceLock::new(),
         online: std::sync::atomic::AtomicBool::new(false),
         link: std::sync::Mutex::new(None),
