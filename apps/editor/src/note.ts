@@ -11,6 +11,11 @@ import {
 
 export const LARGE_NOTE_LENGTH = 100_000;
 
+/** A note keeps its editor and undo history when creation completes. */
+export function newNoteEditorKey(note: { id: string }): string {
+  return `new-note-${note.id}`;
+}
+
 /** A type name as a reader sees it: `obsidian_base` → "Obsidian base". The name itself stays the identifier everywhere else. */
 export function typeDisplayName(name: string): string {
   const words = name.replace(/[_-]+/g, " ").trim();

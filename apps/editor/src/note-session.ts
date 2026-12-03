@@ -4,8 +4,7 @@ import { t } from "@lingui/core/macro";
 import type { CollectionTypeDescriptor, JsonObject } from "./connect-types";
 import type { CollectionGateway, NoteDocument, TitleSource } from "./model";
 import { noteDocument } from "./next-editor-records";
-import { newNoteEditorKey } from "./new-note";
-import { editableNote, persistedBody, sameFieldValue, titlePatch } from "./note";
+import { editableNote, newNoteEditorKey, persistedBody, sameFieldValue, titlePatch } from "./note";
 
 export type SaveState = "saved" | "waiting" | "saving" | "conflict" | "recovery" | "error";
 export type NoteActivity = "saving" | "properties" | "renaming" | "moving" | "deleting" | "validating";

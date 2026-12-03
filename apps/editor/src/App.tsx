@@ -63,7 +63,7 @@ import { ConnectScreen } from "./ConnectionScreens";
 import type { LeaveIntent } from "@mdbase-dev/ui/collections";
 import type { EditorCollectionSwitcher } from "./editor-collections";
 import { ConflictResolver } from "./ConflictResolver";
-import { frontmatterPatch } from "./note";
+import { frontmatterPatch, newNoteEditorKey } from "./note";
 import { ConfirmDialog } from "@mdbase-dev/ui/confirm-dialog";
 import { CommandPalette, shortcutLabel, type Command } from "@mdbase-dev/ui/command-palette";
 import { Toaster, type ToastItem } from "@mdbase-dev/ui/toast";
@@ -128,7 +128,6 @@ import {
   changedNewNote,
   newNoteBlocker,
   newNoteContext,
-  newNoteEditorKey,
   newNoteForm,
   newNoteInput,
   newNotePath,
