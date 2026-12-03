@@ -7556,7 +7556,7 @@ fn an_in_flight_save_after_a_body_delivery_captures_only_the_typed_suffix() {
 }
 
 #[test]
-fn a_live_buffer_resolves_a_partial_save_and_captures_the_reversal_once() {
+fn a_clean_partial_save_reoffers_the_missing_piece_and_any_queued_peer_change() {
     use crate::api::{FenceResult, Push};
     let old = "---\nstate: draft\n---\nFirst";
     let delivered = "---\nstate: done\n---\nSecond";
@@ -7580,6 +7580,20 @@ fn a_live_buffer_resolves_a_partial_save_and_captures_the_reversal_once() {
             app_document(&mut peer, delivered, &delivered.replace("Second", "Third"));
             settle(&mut [&mut peer, &mut n]);
         }
+        assert!(
+            n.r.take_pushes()
+                .iter()
+                .all(|(_, p)| !matches!(p, Push::FenceApply { .. }))
+        );
+        n.r.fence_report(
+            editor,
+            vec![crate::api::FenceEditor {
+                path: "a.md".into(),
+                dirty: false,
+                buffer: h(partial),
+            }],
+        )
+        .unwrap();
         let mut buffer = partial.to_owned();
         for _ in 0..6 {
             let Some((id, apply)) = n.r.take_pushes().into_iter().find_map(|(_, p)| match p {
@@ -7600,9 +7614,9 @@ fn a_live_buffer_resolves_a_partial_save_and_captures_the_reversal_once() {
             n.r.fence_result(editor, id, answer).unwrap();
         }
         let final_text = if successor {
-            partial.replace("Second", "Third")
+            delivered.replace("Second", "Third")
         } else {
-            partial.to_owned()
+            delivered.to_owned()
         };
         assert_eq!(buffer, final_text);
         editor_save(&mut n, &buffer);
@@ -7618,7 +7632,7 @@ fn a_live_buffer_resolves_a_partial_save_and_captures_the_reversal_once() {
             .flat_map(|tx| &tx.pending_put)
             .filter(|p| p.mutation.source == mdbn_wire::intent::Source::External)
             .count();
-        assert_eq!(external, 1);
+        assert_eq!(external, 0);
     }
 }
 

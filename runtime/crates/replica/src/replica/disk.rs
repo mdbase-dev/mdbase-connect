@@ -1383,7 +1383,7 @@ impl<S: Store> Replica<S> {
         if editor_base.is_some()
             && o.moved_from.is_none()
             && let (Some(id), Some(text)) = (id, text.as_deref())
-            && self.ingest_editor_save(id, &o.path, text, Some(o.token), None)?
+            && self.ingest_editor_save(id, &o.path, text, Some(o.token))?
         {
             return Ok(());
         }
@@ -1768,11 +1768,7 @@ impl<S: Store> Replica<S> {
             refs: Vec::new(),
             submitted: false,
         });
-        // A capture from a verified editor save has already staged this path
-        // and its receipts, including when a callback confirms the observation.
-        if tx.editor_writes_put.is_empty() && tx.editor_writes_del.is_empty() {
-            self.stage_editor_writes(&mut tx, &effects, id)?;
-        }
+        self.stage_editor_writes(&mut tx, &effects, id)?;
         let editor_writes = self.editor_changes(&mut tx)?;
         self.store.commit(tx)?;
         self.before.extend(before);

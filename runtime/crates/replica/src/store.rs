@@ -893,7 +893,7 @@ impl EditorWrite {
             true
         });
     }
-    fn pieces<'a>(&self, text: &'a str) -> (&'a str, &'a str) {
+    pub(crate) fn pieces<'a>(&self, text: &'a str) -> (&'a str, &'a str) {
         let body = mdbn_core::doc::Document::parse_at(&self.path, text)
             .body()
             .len();

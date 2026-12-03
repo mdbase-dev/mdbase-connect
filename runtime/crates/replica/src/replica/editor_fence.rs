@@ -747,7 +747,7 @@ impl<S: Store> Replica<S> {
                 if let Some(id) = id
                     && self.store.hold(&id)?.is_none()
                 {
-                    self.ingest_editor_save(id, path, &text, None, None)?;
+                    self.ingest_editor_save(id, path, &text, None)?;
                 } else {
                     let mut row = self.editor_row(path).unwrap().clone();
                     row.disk = Some(text);
@@ -872,26 +872,6 @@ impl<S: Store> Replica<S> {
             return Err(ErrorCode::InvalidRequest.err("settled editor callback"));
         };
         let path = row.path.clone();
-        if let FenceResult::BufferChanged(buffer) = &result {
-            self.record_write_admission()
-                .check_source(buffer)
-                .map_err(super::record_admission::record_too_large)?;
-        }
-        // Only a partial save can have a question in flight alongside an
-        // acknowledgement. Its identity edit checks whether the live editor
-        // holds the partial text we actually read.
-        if let Some(ack) = &row.acknowledged {
-            if result == FenceResult::Applied && row.disk.as_ref() == Some(&target) {
-                let logical = ack.logical.clone();
-                if let Some((id, _)) = self.wanted(&path).map_err(store_err)? {
-                    self.ingest_editor_save(id, &path, &target, None, Some(&logical))
-                        .map_err(store_err)?;
-                }
-            } else if result == FenceResult::NotOpen {
-                self.release_to_file(&path).map_err(store_err)?;
-            }
-            return Ok(());
-        }
         match result {
             FenceResult::Failed => {
                 self.editor_publications
@@ -916,7 +896,6 @@ impl<S: Store> Replica<S> {
                     let observed = self.store.observe_editor_file(&path).map_err(store_err)?;
                     self.ingest(observed);
                 }
-                self.deliver(&path).map_err(store_err)?;
             }
             FenceResult::NotOpen => {
                 let Some((_, wanted)) = self.wanted(&path).map_err(store_err)? else {
@@ -932,6 +911,9 @@ impl<S: Store> Replica<S> {
                 self.editor_publications
                     .deliveries
                     .insert(key.clone(), Delivery::Failed);
+                self.record_write_admission()
+                    .check_source(&buffer)
+                    .map_err(super::record_admission::record_too_large)?;
                 let merge = self.editor_merge(&path, &base, &target, &buffer);
                 if merge.conflicts.is_empty() {
                     if let Some(e) = self
@@ -1163,7 +1145,6 @@ impl<S: Store> Replica<S> {
         path: &str,
         text: &str,
         token: Option<crate::store::ObservationId>,
-        confirmed: Option<&str>,
     ) -> Result<bool, StoreError> {
         let Some(mut row) = self.editor_row(path).cloned() else {
             return Ok(false);
@@ -1179,73 +1160,63 @@ impl<S: Store> Replica<S> {
         let observed = sha256(text.as_bytes());
         let prefix = row.published_prefix(Some(text));
         let delivered = row.acknowledged.as_ref();
-        enum Save<'a> {
-            Partial,
-            Edit(&'a str),
-        }
-        let save = if let Some(logical) = confirmed {
-            Save::Edit(logical)
-        } else if let Some(ack) = delivered
+        let base = if let Some(ack) = delivered
             && ack.buffer == observed
         {
-            Save::Edit(&ack.logical)
+            ack.logical.as_str()
         } else if text == disk {
-            Save::Edit(disk)
+            disk
         } else if let Some(base) = prefix
             .checked_sub(1)
             .and_then(|i| row.steps[i].target.as_deref())
         {
-            Save::Edit(base)
+            base
         } else if let Some(ack) = delivered {
-            let changed = row.changed(Some(disk), Some(&ack.logical));
-            let differs = row.changed(Some(text), Some(&ack.logical));
-            let from_disk = row.changed(Some(text), Some(disk));
-            let shown = (0..2).any(|i| changed[i] && !differs[i]);
-            if shown && (0..2).any(|i| changed[i] && differs[i] && !from_disk[i]) {
-                Save::Partial
+            let (old_head, old_body) = row.pieces(disk);
+            let (head, body) = row.pieces(text);
+            let (new_head, new_body) = row.pieces(&ack.logical);
+            let pieces = [(old_head, head, new_head), (old_body, body, new_body)];
+            let shown = pieces
+                .iter()
+                .any(|(old, saved, new)| old != new && saved == new);
+            if shown
+                && pieces
+                    .iter()
+                    .any(|(old, saved, new)| old != new && saved == old)
+            {
+                // The mixed save proves only the pieces it shows. It adds no edit.
+                text
             } else if shown {
-                Save::Edit(&ack.logical)
+                ack.logical.as_str()
             } else {
-                Save::Edit(disk)
+                disk
             }
         } else {
-            Save::Edit(disk)
+            disk
         };
 
         // Core accounts for a concurrent edit which takes the file past the
         // target. Capture only that edit, based on the target it actually shows.
-        let (shown, edit, clean) = match save {
-            Save::Partial => (text == target, None, true),
-            Save::Edit(base) if base == text => (text == target, None, true),
-            Save::Edit(base) => {
-                let merge = self.editor_merge(path, base, &target, text);
-                let clean = merge.conflicts.is_empty();
-                if clean && merge.document == text {
-                    (true, (text != target).then(|| target.clone()), true)
-                } else {
-                    (
-                        false,
-                        (!clean || merge.document != target).then(|| base.to_owned()),
-                        clean,
-                    )
-                }
+        let (shown, edit, clean) = if base == text {
+            (text == target, None, true)
+        } else {
+            let merge = self.editor_merge(path, base, &target, text);
+            let clean = merge.conflicts.is_empty();
+            if clean && merge.document == text {
+                (true, (text != target).then(|| target.clone()), true)
+            } else {
+                (
+                    false,
+                    (!clean || merge.document != target).then(|| base.to_owned()),
+                    clean,
+                )
             }
         };
-
-        let was_partial = matches!(save, Save::Partial);
         let new_observation = disk != text || prefix > 0;
-        if delivered.is_some_and(|ack| {
-            ack.buffer == observed
-                || matches!(save, Save::Edit(base) if base == ack.logical && text != disk)
-                || confirmed.is_some()
-        }) {
+        if delivered
+            .is_some_and(|ack| ack.buffer == observed || (text != disk && base == ack.logical))
+        {
             row.acknowledged = None;
-            if matches!(
-                self.editor_publications.deliveries.get(&key),
-                Some(Delivery::Asked { .. })
-            ) {
-                self.abandon_delivery(&key);
-            }
         }
         let mut tx = Tx::default();
         let through = if shown { row.steps.len() } else { prefix };
@@ -1299,12 +1270,6 @@ impl<S: Store> Replica<S> {
                 ))
             {
                 self.abandon_delivery(&key);
-            }
-            if was_partial
-                && !self.editor_publications.deliveries.contains_key(&key)
-                && let Some(session) = self.owner(path)
-            {
-                self.ask(path, session, None, text.into(), text.into(), text.into())?;
             }
             self.deliver(path)?;
         }

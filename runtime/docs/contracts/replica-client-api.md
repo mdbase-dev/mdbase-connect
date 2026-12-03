@@ -1864,8 +1864,8 @@ and an overlap continues to wait for the file.
 A change from text to text at a held record path goes to its editor, one
 request at a time. A removal or move uses the ordinary conditional file
 operation against the last verified file and ends the source claim. A move
-destination follows its own claim. Each delivery starts from the verified file. An editor whose buffer
-already hashes to `expected` answers `applied` without editing, even when its
+destination follows its own claim. Each delivery starts from the verified file.
+An editor whose buffer already hashes to `expected` answers `applied` without editing, even when its
 buffer differs from `base`. After `applied`, further targets queue until a live
 read shows the acknowledged buffer or a save built on the delivered change,
 the owner confirms it holds the verified file, or the path is released.
@@ -1910,9 +1910,9 @@ once, relative to the logical target. For another save, a piece showing the
 delivered change establishes that target as the base for the person's edits.
 A save showing none of the delivered change uses the last verified file as
 its base. If it shows some changed pieces and the others still have their old
-file text, those other pieces remain owed. The receipt waits. The replica asks
-the editor again, so a genuine reversal returned in its live buffer can be
-merged and captured on a file read.
+file text, those other pieces remain owed. The acknowledgement waits for further file evidence or a clean report matching
+the file. Publication still requires file evidence. A delivered change, or a piece of it, that
+the person reverts before the editor has saved it is offered again.
 
 After the file shows a newer target, a later save of older text is an ordinary
 external edit. A live read can prove an ordered prefix even when its text equals

@@ -937,6 +937,60 @@ mod review_r3 {
         use super::*;
 
         #[test]
+        fn a_field_reverted_before_save_is_offered_again_and_later_typing_is_captured_once() {
+            for restart in [false, true] {
+                let old = "---\nstate: draft\n---\nFirst";
+                let target = "---\nstate: done\n---\nSecond";
+                let partial = "---\nstate: draft\n---\nSecond";
+                let (svc, mut peer, mut holder) = open_pair("partial-typing", old);
+                acknowledge_change(&mut peer, &mut holder, old, target);
+                let seq = holder.r.head().seq;
+                save_file(&mut peer, &mut holder, partial);
+                holder.no_callback();
+                assert_eq!(holder.r.head().seq, seq);
+                if restart {
+                    let (dir, now) = (holder.dir.clone(), holder.now.clone());
+                    drop(holder);
+                    holder = reopen(&svc, dir, 2, now);
+                }
+                let typed = format!("{partial}!");
+                save_file(&mut peer, &mut holder, &typed);
+                holder.no_callback();
+                assert_eq!(holder.r.head().seq, seq + 1);
+                holder
+                    .r
+                    .fence_report(
+                        holder.s,
+                        vec![FenceEditor {
+                            path: PATH.into(),
+                            dirty: false,
+                            buffer: revision(typed.as_bytes()),
+                        }],
+                    )
+                    .unwrap();
+                let (cb, req) = holder.callback();
+                let wanted = format!("{target}!");
+                assert_eq!(
+                    (req.base, req.expected),
+                    (revision(typed.as_bytes()), revision(wanted.as_bytes()))
+                );
+                holder
+                    .r
+                    .fence_result(holder.s, cb, FenceResult::Applied)
+                    .unwrap();
+                save_file(&mut peer, &mut holder, &wanted);
+                for n in [&peer, &holder] {
+                    assert_eq!(n.r.store().record(&RID).unwrap().unwrap().doc, wanted);
+                    assert_eq!(fs::read_to_string(n.file()).unwrap(), wanted);
+                }
+                assert_eq!(holder.r.head().seq, seq + 1);
+                // The same field reversal after the delivery has been saved sticks.
+                save_file(&mut peer, &mut holder, &typed);
+                assert_eq!(peer.r.store().record(&RID).unwrap().unwrap().doc, typed);
+                assert_eq!(holder.r.head().seq, seq + 2);
+            }
+        }
+        #[test]
         fn a_noop_delivery_publishes_from_a_read_without_another_editor_save() {
             let (_svc, mut peer, mut holder) = open_pair("noop-after-failure", "A");
             peer.change(Some("A"), "B");
@@ -1095,18 +1149,16 @@ mod review_r3 {
             );
         }
         #[test]
-        fn partial_save_then_matching_live_buffer_with_no_new_save() {
+        fn a_mixed_save_waits_for_the_original_buffers_save_without_a_request() {
             let old = "---\nstate: red\n---\nbody";
             let wanted = "---\nstate: blue\n---\nnew";
             let partial = "---\nstate: red\n---\nnew";
             let (_svc, mut a, mut b) = open_pair("partial-confirm", old);
             let m = acknowledge_change(&mut a, &mut b, old, wanted);
-            let mut buffer = wanted.to_owned();
             save_file(&mut a, &mut b, partial);
-            b.report(b.s, &buffer).unwrap();
-            answer_requests(&mut b, &mut buffer);
-            assert_eq!(buffer, wanted);
-            save_file(&mut a, &mut b, &buffer);
+            b.report(b.s, wanted).unwrap();
+            b.no_callback();
+            save_file(&mut a, &mut b, wanted);
             assert_eq!(b.publication(m), Some(PublishState::Published));
             assert!(b.r.store().editor_writes().unwrap().is_empty());
         }

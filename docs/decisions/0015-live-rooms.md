@@ -921,8 +921,8 @@ in what Obsidian saves.
   acknowledged buffer captures only the person's difference from its logical
   target. A save showing none of the delivered change uses the previous file
   as its base. When it shows some changed pieces and the others still have
-  their old file text, those pieces remain owed. The next exchange checks the
-  live buffer, so an intentional reversal can be merged and captured once. A read of unchanged
+  their old file text, those pieces remain owed. The acknowledgement waits. A clean report at the
+  file reoffers the missing piece, including a reversal made before the save. A read of unchanged
   live bytes can show such a target. Evidence from a file the store replaced
   is an ordinary external edit and proves nothing about the live path. A read that shows
   neither is an edit from outside and is merged as one; when the file then
