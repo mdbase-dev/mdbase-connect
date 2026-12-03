@@ -3903,6 +3903,7 @@ msgstr "Изменение сохранено, но не удалось обно
 msgid "Your choices are being checked with the collection’s main copy. The app does not have access yet."
 msgstr "Ваш выбор проверяется по основной копии коллекции. Приложение пока не получило доступ."
 
+#: src/authorization-view.tsx
 #: src/ConnectApp.tsx
 msgid "Your collection may already exist. Retry to finish setting up the same collection."
 msgstr "Возможно, коллекция уже создана. Повторите попытку, чтобы завершить настройку этой же коллекции."

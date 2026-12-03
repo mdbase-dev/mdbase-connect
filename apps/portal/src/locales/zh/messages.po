@@ -3903,6 +3903,7 @@ msgstr "更改已保存，但无法刷新账户详情。请重新加载以查看
 msgid "Your choices are being checked with the collection’s main copy. The app does not have access yet."
 msgstr "正在与集合的主副本核对你的选择。应用尚未获得访问权限。"
 
+#: src/authorization-view.tsx
 #: src/ConnectApp.tsx
 msgid "Your collection may already exist. Retry to finish setting up the same collection."
 msgstr "集合可能已创建。请重试以完成同一集合的设置。"

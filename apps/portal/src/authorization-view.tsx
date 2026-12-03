@@ -806,9 +806,10 @@ function SupportedApprovalForm({
     try {
       const { user } = await api<{ user: { id: string } }>("/v1/me");
       // Add collection's retry-safe intent: a lost response retries the original request.
-      const original: CollectionCreationIntent = (creationIntent?.accountId === user.id ? creationIntent : readCollectionCreation(user.id))
+      const saved = creationIntent?.accountId === user.id ? creationIntent : readCollectionCreation(user.id);
+      const original = saved
         ?? { accountId: user.id, requestId: crypto.randomUUID(), displayName, timezone: browserCollectionTimezone() };
-      if (!creationIntent || creationIntent.accountId !== user.id) keepCollectionCreation(original);
+      if (!saved) keepCollectionCreation(original);
       setCreationIntent(original);
       setCollectionName(original.displayName);
       if (displayName !== original.displayName) return;
@@ -923,6 +924,7 @@ function SupportedApprovalForm({
                       onChange={(event) => setCollectionName(event.target.value)}
                     />
                   </label>
+                  {creationIntent && <p role="status"><Trans>Your collection may already exist. Retry to finish setting up the same collection.</Trans></p>}
                   <small><Trans>Creates a plain mdbase collection with a cloud copy. App access is still approved separately.</Trans></small>
                   <div>
                     <button

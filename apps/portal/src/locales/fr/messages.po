@@ -3903,6 +3903,7 @@ msgstr "Votre modification a été enregistrée, mais les détails du compte n�
 msgid "Your choices are being checked with the collection’s main copy. The app does not have access yet."
 msgstr "Vos choix sont vérifiés auprès de la copie principale de la collection. L’application n’y a pas encore accès."
 
+#: src/authorization-view.tsx
 #: src/ConnectApp.tsx
 msgid "Your collection may already exist. Retry to finish setting up the same collection."
 msgstr "Votre collection existe peut-être déjà. Réessayez pour terminer la configuration de cette même collection."

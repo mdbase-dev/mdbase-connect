@@ -194,11 +194,17 @@ it("can cancel a refused saved creation and submit a fresh request from approval
   try {
     render(<Authorization requestId={requestId} />);
     await act(() => vi.advanceTimersByTimeAsync(0));
-    for (const name of ["Old", "Fresh"]) {
+    for (const name of ["Different", "Fresh"]) {
       fireEvent.click(screen.getByRole("button", { name: "New collection" }));
       fireEvent.change(screen.getByRole("textbox", { name: "New collection name" }), { target: { value: name } });
       fireEvent.click(screen.getByRole("button", { name: "Create collection" }));
       await act(() => vi.advanceTimersByTimeAsync(0));
+      if (name === "Different") {
+        expect(submissions).toHaveLength(0);
+        expect(screen.getByRole("textbox", { name: "New collection name" })).toHaveValue("Old");
+        fireEvent.click(screen.getByRole("button", { name: "Retry creation" }));
+        await act(() => vi.advanceTimersByTimeAsync(0));
+      }
       expect(screen.getByRole("alert")).toHaveTextContent("Collection unavailable.");
       fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     }
