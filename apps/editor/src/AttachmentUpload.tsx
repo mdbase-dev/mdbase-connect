@@ -230,6 +230,7 @@ export function useAttachmentUpload(input: {
     const uploadedFiles: CollectionFile[] = [];
     const references: string[] = [];
     const failures: string[] = [];
+    let stopMessage: string | undefined;
     const markProgress = trackMdbaseMarkProgress();
     input.setNotice(undefined);
     try {
@@ -242,7 +243,7 @@ export function useAttachmentUpload(input: {
           const uploaded = await uploadOne(transfer, source, session, folder, token, fraction =>
             markProgress.update((index + fraction) / files.length));
           if (uploaded instanceof AttachmentUploadStopped) {
-            failures.push(uploaded.message);
+            stopMessage = uploaded.message;
             break;
           }
           if (!input.scope.owns(token)) return;
@@ -258,17 +259,19 @@ export function useAttachmentUpload(input: {
       const announce = (...args: Parameters<typeof input.setNotice>) => {
         if (!activeTransfer.current || activeTransfer.current === transfer) input.setNotice(...args);
       };
-      const failed = failures.join(" ");
+      const summary = [...failures, stopMessage].filter(Boolean).join(" ");
+      const announceProblem = (message: string) => failures.length ? announce(message) : announce(message, "info");
       const uploaded = uploadedFiles.length;
       const total = files.length;
       if (!uploaded) {
-        announce(failed);
+        announceProblem(summary);
         return;
       }
       if (session) {
         if (input.scope.isFrozen || input.activeSession() !== session || session.deleted) {
           const changed = plural(references.length, { one: `The file was uploaded, but the note changed before its link could be inserted.`, other: `The files were uploaded, but the note changed before its link could be inserted.` });
-          announce(failed ? `${changed} ${failed}` : changed, failed ? "error" : "success");
+          if (summary) announceProblem(`${changed} ${summary}`);
+          else announce(changed, "success");
           return;
         }
         const id = ++sequence.current;
@@ -277,8 +280,8 @@ export function useAttachmentUpload(input: {
           applied: () => setInsertion(current => current?.id === id ? undefined : current)
         });
       }
-      if (failed) {
-        announce(`${t`Uploaded ${uploaded} of ${total} files.`} ${failed}`);
+      if (summary) {
+        announceProblem(`${t`Uploaded ${uploaded} of ${total} files.`} ${summary}`);
       } else if (session) {
         announce(total === 1
           ? t`Uploaded “${files[0]!.name}”. The collection file is committed; the note link is saving separately.`
