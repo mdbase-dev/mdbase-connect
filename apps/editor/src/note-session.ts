@@ -5,7 +5,7 @@ import { t } from "@lingui/core/macro";
 import type { CollectionTypeDescriptor, JsonObject } from "./connect-types";
 import type { CollectionGateway, NoteDocument, TitleSource } from "./model";
 import { noteDocument } from "./next-editor-records";
-import { editableNote, headingBodyFrom, newNoteEditorKey, persistedBody, sameFieldValue, titlePatch } from "./note";
+import { NOTE_SESSION_TIMEOUT_MS, editableNote, headingBodyFrom, newNoteEditorKey, persistedBody, sameFieldValue, titlePatch } from "./note";
 
 export type SaveState = "saved" | "waiting" | "saving" | "conflict" | "recovery" | "error";
 export type NoteActivity = "saving" | "properties" | "renaming" | "moving" | "deleting" | "validating";
@@ -99,19 +99,33 @@ export class NoteSession {
   }
   /** A newly created note keeps accepting text in its creation buffer until
    * the session can take it, including while the first room join is pending. */
-  async waitForRoom() {
+  waitForRoom(timeoutMs?: number) {
+    return this.waitUntil(() => !this.snapshot.room || this.snapshot.room.status === "live", timeoutMs);
+  }
+
+  /** A record watch and the room-entry stream can deliver the same write
+   * separately. A command taking these bytes waits for the displayed text. */
+  async waitForShownContent(note: NoteDocument) {
+    const matches = () => (this.snapshot.room ? this.roomEditor?.text?.toString() : this.snapshot.body) === note.body &&
+      sameFieldValue(this.snapshot.frontmatter, note.frontmatter);
+    if (!await this.waitUntil(matches, NOTE_SESSION_TIMEOUT_MS) || this.lifetime.aborted || !matches())
+      throw new Error(t`This item changed elsewhere. Review the latest version before trying again.`);
+    this.assertShown(note);
+    this.assertDecided();
+  }
+
+  private waitUntil(ready: () => boolean, timeoutMs?: number): Promise<boolean> {
     const signal = this.lifetime;
-    if (signal.aborted) return false;
-    const waiting = () => this.snapshot.room && this.snapshot.room.status !== "live";
-    if (!waiting()) return true;
-    return new Promise<boolean>(resolve => {
+    if (signal.aborted || ready()) return Promise.resolve(!signal.aborted);
+    return new Promise(resolve => {
       const finish = () => {
-        if (!signal.aborted && waiting()) return;
+        clearTimeout(timer);
         signal.removeEventListener("abort", finish);
         stop();
-        resolve(!signal.aborted);
+        resolve(!signal.aborted && ready());
       };
-      const stop = this.lease.session.subscribe(finish);
+      const stop = this.subscribe(() => { if (ready()) finish(); });
+      const timer = timeoutMs === undefined ? undefined : setTimeout(finish, timeoutMs);
       signal.addEventListener("abort", finish, { once: true });
     });
   }
@@ -193,16 +207,17 @@ export class NoteSession {
     return editableNote({ ...this.document, body: this.roomEditor?.text?.toString() ?? this.snapshot.body, frontmatter: this.snapshot.frontmatter }, this.types());
   }
 
-  edit(draft: Draft): void {
+  edit(draft: Draft, createRoomHeading = false): void {
     const titleChanged = draft.title !== this.draft.title;
-    const body = persistedBody(draft.title, draft.body, draft.source);
+    const body = createRoomHeading ? persistedBody(draft.title, this.snapshot.body, { kind: "heading" })
+      : persistedBody(draft.title, draft.body, draft.source);
     const previous = this.draft;
     this.draft = draft;
     try {
       const room = this.roomEditor;
-      if (room?.text && titleChanged && draft.source.kind !== "frontmatter") {
+      if (room?.text && (titleChanged || createRoomHeading) && draft.source.kind !== "frontmatter") {
         const content = room.text.toString();
-        const prefix = content.slice(0, headingBodyFrom(content));
+        const prefix = createRoomHeading ? "" : content.slice(0, headingBodyFrom(content));
         const newline = content.includes("\r\n") ? "\r\n" : "\n";
         const ending = prefix ? prefix.slice(prefix.trimEnd().length) : newline + (content ? newline : "");
         room.replace(prefix, `# ${draft.title.trim() || "Untitled"}${ending}`);

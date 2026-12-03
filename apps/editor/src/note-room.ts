@@ -2,7 +2,7 @@
 import { liveRooms, roomText } from "@mdbase-dev/sdk/room";
 import type { MdbaseClient, Peer, PlainValue, RecordLease } from "@mdbase-dev/sdk";
 import { roomBinding, showRoomPeers, showRoomText, type RoomPeer, type RoomSelection } from "@mdbase-dev/ui/room";
-import { Transaction, type Compartment } from "@codemirror/state";
+import { StateEffect, Transaction, type Compartment } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { changedSpan } from "./changed-span";
 
@@ -88,32 +88,38 @@ export class NoteRoom {
     }
     let current: RoomSelection | null = null;
     function firstParagraph(changes: readonly Transaction[]): boolean {
-      if (!textFrom || view.state.doc.length || !changes.some(tr => tr.docChanged)) return false;
-      const last = changes[changes.length - 1];
-      if (!last.newDoc.length) return false;
+      if (!textFrom) return false;
+      const index = changes.findIndex(tr => tr.docChanged);
+      const first = changes[index];
+      if (!first) return false;
       const content = text.toString();
       const from = textFrom(content);
-      if (changes.some(tr => tr.annotation(Transaction.remote))) {
-        // A peer inserted the separator at the old range boundary. Once it
-        // exists, hide it in this pane just as a newly opened pane would.
-        if (last.newDoc.toString() === content.slice(from).replace(/\r\n?/g, "\n")) return false;
-        view.update(changes);
-        install();
-        return true;
+      if (first.annotation(Transaction.remote)) {
+        // The remote insertion can include the separator at the old boundary.
+        if (first.newDoc.toString() === content.slice(from).replace(/\r\n?/g, "\n")) return false;
+        view.update(changes.slice(0, index + 1));
+      } else {
+        const eol = content.endsWith("\r\n") ? "\r\n" : "\n";
+        if (!from || from !== content.length || content.endsWith(eol + eol)) return false;
+        const ending = content.endsWith(eol) ? eol.length : 0;
+        const at = from - ending;
+        // The edit creates a Markdown paragraph outside the old body range.
+        // Keep the original CM history and selection, and put the delimiter
+        // and the typing in one Y.Text run so concurrent insertions stay whole.
+        view.update([...changes.slice(0, index + 1), first.state.update({ effects: mode.reconfigure([]) })]);
+        text.doc!.transact(() => {
+          if (ending) text.delete(at, ending);
+          text.insert(at, eol + eol + first.newDoc.sliceString(0, first.newDoc.length, eol));
+        });
       }
-      const eol = content.endsWith("\r\n") ? "\r\n" : "\n";
-      if (!from || from !== content.length || content.endsWith(eol + eol)) return false;
-      const ending = content.endsWith(eol) ? eol.length : 0;
-      const at = from - ending;
-      // The edit creates a Markdown paragraph outside the old body range.
-      // Keep the original CM history and selection, and put the delimiter
-      // and the typing in one Y.Text run so concurrent insertions stay whole.
-      view.update([...changes, last.state.update({ effects: mode.reconfigure([]) })]);
-      text.doc!.transact(() => {
-        if (ending) text.delete(at, ending);
-        text.insert(at, eol + eol + last.newDoc.sliceString(0, last.newDoc.length, eol));
-      });
       install();
+      // Later transactions were built against the old projection.
+      for (const tr of changes.slice(index + 1)) {
+        const correction = tr.startState.changes(changedSpan(tr.startState.doc.toString(), view.state.doc.toString()));
+        const after = correction.mapDesc(tr.changes, true);
+        view.dispatch({ ...tr, changes: tr.changes.map(correction), selection: tr.selection?.map(after),
+          effects: StateEffect.mapEffects(tr.effects, after), filter: false });
+      }
       return true;
     }
     const install = () => {

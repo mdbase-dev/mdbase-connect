@@ -1,3 +1,4 @@
+import { NOTE_SESSION_TIMEOUT_MS } from "./note";
 import type { NoteLocation } from "./model";
 import { EditorGatewayError } from "./gateway";
 import { t } from "@lingui/core/macro";
@@ -52,9 +53,6 @@ import type {
 } from "./model";
 import type { EditorSyncState } from "./app-state-types";
 import { EDITOR_APP_ID } from "./note-history";
-
-// The SDK reserves one quarter for reads, leaving 3 s to await the receipt.
-const NOTE_SESSION_TIMEOUT_MS = 4000;
 
 type CollectionOperation = CollectionDescription["operations"][number];
 

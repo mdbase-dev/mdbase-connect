@@ -63,7 +63,7 @@ import { ConnectScreen } from "./ConnectionScreens";
 import type { LeaveIntent } from "@mdbase-dev/ui/collections";
 import type { EditorCollectionSwitcher } from "./editor-collections";
 import { ConflictResolver } from "./ConflictResolver";
-import { frontmatterPatch, headingBodyFrom, newNoteEditorKey } from "./note";
+import { frontmatterPatch, newNoteEditorKey } from "./note";
 import { ConfirmDialog } from "@mdbase-dev/ui/confirm-dialog";
 import { CommandPalette, shortcutLabel, type Command } from "@mdbase-dev/ui/command-palette";
 import { Toaster, type ToastItem } from "@mdbase-dev/ui/toast";
@@ -890,10 +890,10 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   }
 
   /** An edit to a saved note, from whichever pane shows it. */
-  function changeSessionDraft(session: NoteSession, change: (current: Draft) => Draft) {
+  function changeSessionDraft(session: NoteSession, change: (current: Draft) => Draft, createRoomHeading = false) {
     if (savedNoteReadOnly(session)) return false;
     const next = change(session.draft);
-    try { session.edit(next); }
+    try { session.edit(next, createRoomHeading); }
     catch (error) {
       if (!isSessionBudgetRefusal(error)) throw error;
       setNotice(gatewayError(error));
@@ -2676,20 +2676,23 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
                 onChange={(properties) => editNewNote(isNew.id, { properties })}
                 onValidityChange={(propertiesValid) => editNewNote(isNew.id, { propertiesValid })} />
             </section> : undefined}
-            room={isNew ? undefined : session?.roomEditor} roomTextFrom={session?.draft.source.kind === "heading" ? headingBodyFrom : undefined}
+            session={isNew ? undefined : session}
             onTitleCommit={isNew ? () => void writeNewNote(isNew.id) : focused && session ? changed => { if (changed) void nameUntitledNote(session); } : undefined}
             remoteApplyToken={session?.replaced} autoFocus={focused && editorAutoFocus}
             currentPath={shown.path} linkTargets={around.linkTargets} recentPaths={recentPaths} getLinkSuggestions={getLinkOptions} linkTypes={linkTypeNames} onCreateLinked={linking.onCreate}
             embeddedFiles={around.embeddedFiles} embeddedNotes={around.embeddedNotes} files={fileInventory.files} notes={allNotes}
             onUploadAttachment={focused && !isNew && !readOnly && canStartUpload && !attachments.disabled ? attachments : undefined}
             insertion={focused && !isNew && attachments.insertion?.editorKey === shown.key ? attachments.insertion : undefined} onTitleVisibilityChange={focused ? setNoteTitleVisible : noop}
-            onTitleChange={(title) => editPane({ title })} onBodyChange={(body) => {
-              if (isNew || !session || body.length < LARGE_NOTE_LENGTH) return editPane({ body });
+            onTitleChange={(title, createHeading) => createHeading && session
+              ? changeSessionDraft(session, current => ({ ...current, title }), true) : editPane({ title })} onBodyChange={(body, pathTitle) => {
+              const change = () => pathTitle !== undefined && session
+                ? changeSessionDraft(session, () => ({ body, title: pathTitle, source: { kind: "path", title: pathTitle } }))
+                : editPane({ body });
+              if (isNew || !session || body.length < LARGE_NOTE_LENGTH) return change();
               let accepted = false;
-              startTransition(() => { accepted = editPane({ body }) !== false; });
+              startTransition(() => { accepted = change() !== false; });
               return accepted;
             }}
-            valueIsCurrent={!isNew && session ? (body, token) => session.draft.body === body && session.replaced === token : undefined}
             onOpenLink={(path, options) => {
               const passage = options?.anchor ? { anchor: options.anchor } : undefined;
               if (options?.where === "tab") openInNewTab(path, passage);

@@ -10,7 +10,7 @@ import type { CreateLinkedRecord } from "./LinkPropertyEditor";
 import type { LinkSuggestion } from "./links";
 import type { CollectionFile, NoteSummary } from "./model";
 import type { ResolvedNoteEmbed } from "./note-embeds";
-import type { Draft } from "./note-session";
+import type { Draft, NoteSession } from "./note-session";
 import type { NotePreviewAnchor, NotePreviewSource } from "./NotePreview";
 import type { EditorPreferences } from "./preferences";
 import type { ResolvedFileReference } from "./use-file-assets";
@@ -19,11 +19,11 @@ import type { ParsedEmbeds } from "./code-editor-embed-positions";
 import type { NotePassage } from "./code-editor-reveal";
 import type { LinkOpening } from "./code-editor-writer-interactions";
 
+import { headingBodyFrom } from "./note";
 import { noteWriter } from "./workspace-chunks";
 
 interface MarkdownNoteEditorProps {
-  room?: import("./note-room").NoteRoom;
-  roomTextFrom?: (text: string) => number;
+  session?: NoteSession;
   editorKey: string;
   /** The title field's id, unique on the page: each editor pane has its own. */
   titleId?: string;
@@ -44,10 +44,9 @@ interface MarkdownNoteEditorProps {
   insertion?: { id: number; text: string; block?: boolean };
   onUploadAttachment?: AttachmentUploadGesture;
   remoteApplyToken?: number;
-  valueIsCurrent?: (value: string, remoteApplyToken: number | undefined) => boolean;
-  onTitleChange: (title: string) => void;
+  onTitleChange: (title: string, createRoomHeading?: boolean) => void;
   onTitleVisibilityChange: (visible: boolean) => void;
-  onBodyChange: (body: string) => void | boolean;
+  onBodyChange: (body: string, pathTitle?: string) => void | boolean;
   onOpenLink: (path: string, options?: LinkOpening) => void;
   onCreateLink: (target: string, label: string | undefined, format: "wikilink" | "markdown") => void;
   onPreviewLink: (path: string, anchor: NotePreviewAnchor, source: NotePreviewSource) => void;
@@ -149,8 +148,8 @@ function NoteHeader({ title, titleId, readOnly, provenance, titlePlaceholder, fo
   </>;
 }
 
-export function MarkdownNoteEditor({ room, roomTextFrom, editorKey, titleId = "note-title", draft, preferences, documentId, currentPath, linkTargets, recentPaths,
-  getLinkSuggestions, linkTypes, onCreateLinked, embeddedFiles, embeddedNotes, files, notes, insertion, onUploadAttachment, remoteApplyToken, valueIsCurrent, onTitleChange, onTitleVisibilityChange, onBodyChange,
+export function MarkdownNoteEditor({ session, editorKey, titleId = "note-title", draft, preferences, documentId, currentPath, linkTargets, recentPaths,
+  getLinkSuggestions, linkTypes, onCreateLinked, embeddedFiles, embeddedNotes, files, notes, insertion, onUploadAttachment, remoteApplyToken, onTitleChange, onTitleVisibilityChange, onBodyChange,
   onOpenLink, onCreateLink, onPreviewLink, onDismissLinkPreview, onOpenFile, onOpenFileLink,
   onVisibleFileEmbeds, onVisibleNoteEmbeds, footer, autoFocus = true, readOnly = false, provenance,
   titlePlaceholder, focusTitle, titleProperties, onTitleCommit,
@@ -159,18 +158,31 @@ export function MarkdownNoteEditor({ room, roomTextFrom, editorKey, titleId = "n
   const titleCaret = useRef<TitleCaret | undefined>(undefined);
   // A title can autosave before blur. Only committing a net edit may name the file.
   const titleEdit = useRef<{ key: string; before: string }>(undefined);
-  const header = <NoteHeader title={draft.title} titleId={titleId} readOnly={readOnly} provenance={provenance} titlePlaceholder={titlePlaceholder} focusTitle={focusTitle} caret={titleCaret} editorKey={editorKey}
+  const room = session?.roomEditor;
+  const projection = useRef<{ session?: NoteSession; pathTitle?: string }>({});
+  if (projection.current.session !== session) projection.current = { session };
+  // The body range belongs to this pane until it leaves the note, including
+  // a room hand-back. Parsing the person's typing never moves their caret.
+  const source = session?.draft.source;
+  if (room?.text && source?.kind === "path") projection.current.pathTitle = draft.title;
+  if (source?.kind === "frontmatter") projection.current.pathTitle = undefined;
+  const pathTitle = projection.current.pathTitle;
+  const shownTitle = pathTitle ?? draft.title;
+  const currentBody = () => pathTitle !== undefined && session
+    ? room?.text?.toString() ?? session.snapshot.body : session?.draft.body;
+  const header = <NoteHeader title={shownTitle} titleId={titleId} readOnly={readOnly} provenance={provenance} titlePlaceholder={titlePlaceholder} focusTitle={focusTitle} caret={titleCaret} editorKey={editorKey}
     properties={titleProperties} onTitleChange={value => {
-      if (titleEdit.current?.key !== editorKey) titleEdit.current = { key: editorKey, before: draft.title };
-      onTitleChange(value);
+      if (titleEdit.current?.key !== editorKey) titleEdit.current = { key: editorKey, before: shownTitle };
+      projection.current.pathTitle = undefined;
+      onTitleChange(value, pathTitle !== undefined);
     }} onTitleCommit={() => {
       const edit = titleEdit.current;
       titleEdit.current = undefined;
-      onTitleCommit?.(edit?.key === editorKey && edit.before.trim() !== draft.title.trim());
+      onTitleCommit?.(edit?.key === editorKey && edit.before.trim() !== shownTitle.trim());
     }} onTitleVisibilityChange={onTitleVisibilityChange} />;
   return <article className="writing-surface" style={{ "--editor-font-size": `${preferences.fontSize}px` } as CSSProperties}>
     <Suspense fallback={<div className="note-loading"><div className="note-header">{header}</div><div className="body-editor code-editor-loading" role="status" aria-label={t`Loading note editor`} aria-busy="true"><span className="sr-only"><Trans>Preparing editor…</Trans></span><SkeletonLines count={5} /></div></div>}>
-      <noteWriter.Component room={room} roomTextFrom={roomTextFrom} key={editorKey} value={draft.body} onChange={onBodyChange} label={t`Note body`} language="markdown" readOnly={readOnly}
+      <noteWriter.Component room={room} roomTextFrom={pathTitle === undefined && source?.kind === "heading" ? headingBodyFrom : undefined} key={editorKey} value={pathTitle === undefined ? draft.body : currentBody() ?? draft.body} onChange={body => onBodyChange(body, pathTitle)} label={t`Note body`} language="markdown" readOnly={readOnly}
         variant="writer" placeholder={t`Start writing`} vimEnabled={preferences.vim} lineWrapping={preferences.lineWrapping}
         typewriter={preferences.focusMode && preferences.typewriterScrolling} quietMarkdown={preferences.quietMarkdown} autoFocus={autoFocus} className="body-editor" documentId={documentId}
         currentPath={currentPath} linkTargets={linkTargets} recentPaths={recentPaths} getLinkSuggestions={getLinkSuggestions} linkTypes={linkTypes} onCreateLinked={onCreateLinked}
@@ -178,7 +190,7 @@ export function MarkdownNoteEditor({ room, roomTextFrom, editorKey, titleId = "n
         onDismissLinkPreview={onDismissLinkPreview} embeddedFiles={embeddedFiles} embeddedNotes={embeddedNotes}
         onOpenFile={onOpenFile} files={files} notes={notes} onOpenFileLink={onOpenFileLink}
         onVisibleFileEmbeds={onVisibleFileEmbeds} onVisibleNoteEmbeds={onVisibleNoteEmbeds} insertion={insertion}
-        remoteApplyToken={remoteApplyToken} valueIsCurrent={valueIsCurrent} header={header} footer={footer} onUploadAttachment={onUploadAttachment}
+        remoteApplyToken={remoteApplyToken} valueIsCurrent={session && ((body, token) => currentBody() === body && session.replaced === token)} header={header} footer={footer} onUploadAttachment={onUploadAttachment}
         passage={passage} onPassageHandled={onPassageHandled} commentAnchors={commentAnchors} activeComment={activeComment} commentReveal={commentReveal}
         onCommentAnchor={onCommentAnchor} commentCard={commentCard} />
     </Suspense>

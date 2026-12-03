@@ -9,6 +9,8 @@ import {
   recordDisplayField
 } from "./field-reference";
 
+// Shared by session writes and waits for a live pane. The SDK reserves one quarter for reads.
+export const NOTE_SESSION_TIMEOUT_MS = 4000;
 export const LARGE_NOTE_LENGTH = 100_000;
 
 /** A note keeps its editor and undo history when creation completes. */

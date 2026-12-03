@@ -110,6 +110,7 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
     const shown = document?.id === id ? document : listed;
     if (session && shown?.revision) session.assertShown({ id, path, revision: shown.revision });
     const note = session ? await session.flush() : await gateway.read(path, id);
+    if (session?.snapshot.room) await session.waitForShownContent(note);
     if (!mutationScope.current.isCurrent(token)) throw new StaleCollectionOperationError();
     if (note.id !== id || note.path !== path || (!session && shown?.revision && note.revision !== shown.revision))
       throw new Error(t`This item changed elsewhere. Review the latest version before trying again.`);

@@ -1,6 +1,7 @@
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { EditorView } from "@codemirror/view";
-import { undo } from "@codemirror/commands";
+import { Transaction } from "@codemirror/state";
+import { redo, undo } from "@codemirror/commands";
 import { App } from "./App";
 import { NativeEditorGateway } from "./native-gateway";
 import { noteWriter } from "./workspace-chunks";
@@ -486,7 +487,7 @@ it("writes the creation buffer as an ordinary update if its joining lease is rel
   await a.controls.findByRole("button", { name: "Untitled.md" });
 });
 
-it.each(["Attach file…", "Duplicate", "Delete"] as const)("handles %s while a dirty room is moving to the next anchor", async command => {
+it.each(["Attach file…", "Return selection", "Return after release", "Return during timeout", "Duplicate", "Delete"] as const)("handles %s while a dirty room is moving to the next anchor", async command => {
   const f = await workspace();
   const a = await f.mount(f.client);
   const id = a.session.getSnapshot().record.id;
@@ -505,6 +506,13 @@ it.each(["Attach file…", "Duplicate", "Delete"] as const)("handles %s while a 
   act(() => a.view.dispatch({ changes: { from: 4, insert: "!" } }));
   const peer = await f.replica.client();
   onTestFinished(() => peer.close());
+  const picker = vi.spyOn(HTMLInputElement.prototype, "click");
+  const upload = vi.spyOn(a.gateway, "uploadFile");
+  if (command === "Return selection" || command === "Return after release" || command === "Return during timeout") {
+    fireEvent.click(a.controls.getByRole("button", { name: "More note actions" }));
+    fireEvent.click(a.controls.getByRole("menuitem", { name: "Attach file…" }));
+    await waitFor(() => expect(picker.mock.instances.some(input => input instanceof HTMLInputElement && input.type === "file")).toBe(true));
+  }
   const joining = f.mount(peer);
   try {
     await waitFor(() => expect(a.session.getSnapshot().room?.status).toBe("moving"));
@@ -515,10 +523,26 @@ it.each(["Attach file…", "Duplicate", "Delete"] as const)("handles %s while a 
       expect(attach).toBeDisabled();
       fireEvent.click(attach);
       expect(click).not.toHaveBeenCalled();
+    } else if (command === "Return selection" || command === "Return after release" || command === "Return during timeout") {
+      const input = picker.mock.instances.find((element): element is HTMLInputElement => element instanceof HTMLInputElement && element.type === "file")!;
+      fireEvent.change(input, { target: { files: [new File(["chosen"], "return.txt", { type: "text/plain" })] } });
+      expect(upload).not.toHaveBeenCalled();
+      if (command === "Return after release") act(() => a.lease.release());
+      if (command !== "Return selection") {
+        await a.controls.findByText("Couldn’t upload return.txt.", {}, { timeout: 6000 });
+        expect(upload).not.toHaveBeenCalled();
+        expect(f.replica.allRecords[0].body).not.toContain("return.txt");
+        return;
+      }
     } else {
       await runCommand(a, command);
     }
   } finally { frames.mockRestore(); resume.resolve(); await joining; }
+  if (command === "Return selection") {
+    await waitFor(() => expect(f.replica.allRecords[0].body).toContain("return.txt"), { timeout: 3500 });
+    expect(upload).toHaveBeenCalledOnce();
+    return;
+  }
   if (command === "Delete") {
     await waitFor(() => expect(f.replica.allRecords.some(r => r.id === id)).toBe(false));
     fireEvent.click(await a.controls.findByRole("button", { name: "Undo" }));
@@ -574,4 +598,173 @@ it("preserves deliberate blank lines in a first paragraph and undoes only the lo
   await waitFor(() => expect(f.replica.allRecords[0].body).toBe("# Alpha\r\n\r\nFirst\r\n\r\nSecond!"));
   act(() => { expect(undo(a.view)).toBe(true); });
   await waitFor(() => expect(f.replica.allRecords[0].body).toBe("# Alpha\r\n\r\n!"));
+});
+
+it("keeps a heading typed in the body in both open panes until the title control creates its own heading", async () => {
+  const f = await workspace("");
+  const a = await f.mount(f.client);
+  const peer = await f.replica.client();
+  onTestFinished(() => peer.close());
+  const b = await f.mount(peer);
+  const typed = "# Alpha\n\nBody";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let expected = "";
+    for (const ch of typed) {
+      const pos = a.view.state.selection.main.head;
+      act(() => a.view.dispatch({ changes: { from: pos, insert: ch }, selection: { anchor: pos + 1 }, userEvent: "input.type" }));
+      expected += ch;
+      expect(a.view.state.doc.toString()).toBe(expected);
+      await waitFor(() => expect(b.view.state.doc.toString()).toBe(expected));
+    }
+    await waitFor(() => expect(f.replica.allRecords[0].body).toBe(typed));
+    if (!attempt) {
+      act(() => a.view.dispatch({ changes: { from: 0, to: typed.length } }));
+      await waitFor(() => expect(b.view.state.doc.toString()).toBe(""));
+    }
+  }
+  const reader = await f.replica.client();
+  onTestFinished(() => reader.close());
+  const later = await f.mount(reader);
+  expect(later.container.querySelector(".title-input")).toHaveValue("Alpha");
+  expect(later.view.state.doc.toString()).toBe("Body");
+  fireEvent.change(a.container.querySelector(".title-input")!, { target: { value: "Named" } });
+  await waitFor(() => expect(f.replica.allRecords[0].body).toBe("# Named\n\n" + typed));
+  expect(a.view.state.doc.toString()).toBe(typed);
+});
+
+it.each(["start", "end"])("maps a local edit at the %s of a remote first paragraph in one dispatch", async edge => {
+  const f = await workspace("# Alpha");
+  const a = await f.mount(f.client);
+  const peer = await f.replica.client();
+  onTestFinished(() => peer.close());
+  const b = await f.mount(peer);
+  const view = b.view as unknown as { dispatchTransactions: (transactions: readonly Transaction[], editor: EditorView) => void };
+  const dispatch = view.dispatchTransactions.bind(view);
+  let combined = false;
+  vi.spyOn(view, "dispatchTransactions").mockImplementation((transactions, editor) => {
+    const remote = transactions.at(-1);
+    if (combined || !remote?.docChanged || !remote.annotation(Transaction.remote)) return dispatch(transactions, editor);
+    combined = true;
+    const pos = remote.changes.mapPos(0, edge === "start" ? -1 : 1);
+    const local = remote.state.update({ changes: { from: pos, insert: "B" }, selection: { anchor: pos + 1 }, userEvent: "input.type" });
+    dispatch([...transactions, local], editor);
+  });
+  act(() => a.view.dispatch({ changes: { from: 0, insert: "A" } }));
+  const body = edge === "start" ? "BA" : "AB";
+  await waitFor(() => {
+    expect(combined).toBe(true);
+    expect(b.view.state.doc.toString()).toBe(body);
+    expect(a.view.state.doc.toString()).toBe(body);
+    expect(f.replica.allRecords[0].body).toBe("# Alpha\n\n" + body);
+    expect(b.view.state.selection.main.head).toBe(body.indexOf("B") + 1);
+  });
+});
+
+it.each(["\r\n", "\r\n\r\n"])("records the first paste and redo byte-for-byte with UI 0.7.7 after %j", async ending => {
+  const f = await workspace("# Alpha" + ending);
+  const a = await f.mount(f.client);
+  act(() => a.view.dispatch({ changes: { from: 0, insert: "first\nsecond" }, userEvent: "input.paste" }));
+  const prefix = "# Alpha\r\n\r\n";
+  // UI 0.7.7 takes line endings from inside its range. The UI fix uses the preceding text for an empty range.
+  await waitFor(() => expect(f.replica.allRecords[0].body).toBe(prefix + (ending === "\r\n" ? "first\r\nsecond" : "first\nsecond")));
+  act(() => expect(undo(a.view)).toBe(true));
+  await waitFor(() => expect(f.replica.allRecords[0].body).toBe(prefix));
+  act(() => expect(redo(a.view)).toBe(true));
+  await waitFor(() => expect(f.replica.allRecords[0].body).toBe(prefix + "first\nsecond"));
+});
+
+it.each(["Delete", "Duplicate"] as const)("refuses %s when the watched revision is still absent from the clean pane", async command => {
+  await unseenRoomCommand(command, false);
+});
+it.each(["Delete", "Duplicate"] as const)("refuses %s when its flush reads a revision still absent from the dirty pane", async command => {
+  await unseenRoomCommand(command, true);
+});
+
+async function unseenRoomCommand(command: "Delete" | "Duplicate", dirty: boolean, releaseSoon = false) {
+  const f = await workspace("Original");
+  const a = await f.mount(f.client);
+  const peer = await f.replica.client();
+  onTestFinished(() => peer.close());
+  const id = a.session.getSnapshot().record.id;
+  // Deliver record watches and source reads independently of room-entry notifications.
+  const transport = f.replica as unknown as { push(connection: unknown, event: string, ...rest: unknown[]): void };
+  const push = transport.push.bind(transport);
+  const entries: (() => void)[] = [];
+  let holding = !dirty;
+  vi.spyOn(transport, "push").mockImplementation((...args) => {
+    if (holding && args[1] === "room_entry") entries.push(() => push(...args));
+    else push(...args);
+  });
+  const replace = async () => { await (await peer.update(id, { body: "Peer version" })).confirmed; };
+  if (dirty) {
+    act(() => a.view.dispatch({ changes: { from: 8, insert: "!" } }));
+    const read = f.client.get.bind(f.client);
+    vi.spyOn(f.client, "get").mockImplementation(async (...args) => {
+      if (!holding && !a.session.getSnapshot().dirty && f.replica.allRecords[0]?.body === "Original!" && new Error().stack?.includes("RecordSessionImpl.drive")) {
+        holding = true;
+        expect(a.view.state.doc.toString()).toBe("Original!");
+        await replace();
+      }
+      return read(...args);
+    });
+  } else {
+    await act(replace);
+    await waitFor(() => expect(a.session.getSnapshot().record.body).toBe("Peer version"));
+  }
+  const action = vi.spyOn(a.gateway, command === "Delete" ? "delete" : "duplicate");
+  const release = () => { holding = false; entries.splice(0).forEach(send => send()); };
+  try {
+    await runCommand(a, command);
+    await waitFor(() => expect(entries.length).toBeGreaterThan(0));
+    expect(a.view.state.doc.toString()).toBe(dirty ? "Original!" : "Original");
+    if (releaseSoon) {
+      expect(action).not.toHaveBeenCalled();
+      act(release);
+      await waitFor(() => expect(f.replica.allRecords.find(r => r.path === "one copy.md")?.body).toBe("Peer version"));
+    } else {
+      await a.controls.findByText(/This item changed elsewhere\. Review the latest version before trying again\./, {}, { timeout: 6000 });
+      expect(action).not.toHaveBeenCalled();
+      expect(f.replica.allRecords.find(r => r.id === id)?.body).toBe("Peer version");
+      expect(f.replica.allRecords.some(r => r.path === "one copy.md")).toBe(false);
+    }
+  } finally { release(); }
+}
+
+it("copies the shown room text once the delayed entry reaches the pane", async () => {
+  await unseenRoomCommand("Duplicate", false, true);
+});
+
+it("keeps a body-typed heading under the caret through hand-back and rejoin", async () => {
+  const f = await workspace("");
+  const a = await f.mount(f.client);
+  const markdown = "# Body heading\n\n" + "x".repeat(370_000);
+  act(() => a.view.dispatch({ changes: { from: 0, insert: markdown }, selection: { anchor: 5 } }));
+  await act(async () => { expect((await a.session.flush()).ok).toBe(true); });
+  await waitFor(() => expect(a.session.getSnapshot().room?.status).toBe("live"));
+  expect(a.view.state.doc.toString() === markdown).toBe(true);
+  expect(a.view.state.selection.main.head).toBe(5);
+  act(() => a.view.dispatch({ changes: { from: 5, insert: "!" } }));
+  await waitFor(() => expect(f.replica.allRecords[0].body.startsWith("# Bod!y heading\n\n")).toBe(true));
+});
+
+it("refuses a copy whose body matches but whose saved fields differ from the displayed fields", async () => {
+  const f = await workspace("Original");
+  const a = await f.mount(f.client);
+  const resume = deferred<void>();
+  const submit = f.client.submit.bind(f.client);
+  vi.spyOn(f.client, "submit").mockImplementationOnce(async (...args) => { await resume.promise; return submit(...args); });
+  const check = NoteSession.prototype.waitForShownContent;
+  vi.spyOn(NoteSession.prototype, "waitForShownContent").mockImplementationOnce(function (this: NoteSession, note) {
+    a.session.patchFrontmatter({ topic: "Not yet saved" });
+    return check.call(this, note);
+  });
+  const copy = vi.spyOn(a.gateway, "duplicate");
+  try {
+    await runCommand(a, "Duplicate");
+    await a.controls.findByText(/This item changed elsewhere\. Review the latest version before trying again\./, {}, { timeout: 6000 });
+    expect(a.session.getSnapshot().frontmatter.topic).toBe("Not yet saved");
+    expect(copy).not.toHaveBeenCalled();
+    expect(f.replica.allRecords).toHaveLength(1);
+  } finally { resume.resolve(); }
+  await waitFor(() => expect(f.replica.allRecords[0].frontmatter.get("topic")).toBe("Not yet saved"));
 });

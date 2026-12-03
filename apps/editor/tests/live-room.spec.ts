@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { openLocalCollection } from "./local-collection";
+import { openLocalCollection, seedLocalCollection } from "./local-collection";
 
 test("two pages editing a local note share typing and a relative selection", async ({ context, page }) => {
   await openLocalCollection(page, 2);
@@ -42,4 +42,21 @@ test("a second opener sees the whole paragraph typed through note creation", asy
   await page.getByRole("option", { name: /Garden notes 2/ }).click();
   await page.getByRole("option", { name: /Shared paragraph/ }).click();
   await expect(body(page)).toContainText(paragraph + " More.");
+});
+
+test("typing a Markdown heading in the body preserves every keystroke and its saved bytes", async ({ context, page }) => {
+  await seedLocalCollection(context, 2);
+  const reader = await context.newPage();
+  await reader.goto("https://editor.mdbase.dev/tests/fixtures/seed.html");
+  await reader.evaluate(() => window.headingTestRecord(""));
+  await openLocalCollection(page, 2);
+  await page.getByRole("option", { name: /heading/i }).first().click();
+  const body = page.getByRole("textbox", { name: "Note body", exact: true });
+  await body.click();
+  await page.keyboard.type("# Alpha");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("Body");
+  await expect.poll(() => reader.evaluate(() => window.headingTestRecord())).toBe("# Alpha\n\nBody");
+  await expect(body).toContainText("# Alpha");
 });
