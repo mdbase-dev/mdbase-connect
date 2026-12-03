@@ -7667,3 +7667,57 @@ fn a_displaced_write_with_the_live_base_revision_proves_no_fenced_target() {
     );
     assert_eq!(n.file("a.md").as_deref(), Some("A"));
 }
+
+#[test]
+fn a_peer_edit_racing_a_local_unlink_can_be_restored_without_an_editor() {
+    // Both holds expose empty mine. Only the unlink expects absence.
+    for local_text in [None, Some("")] {
+        let svc = FakeLogService::new();
+        let mut peer = node(&svc, 1);
+        let mut local = node(&svc, 2);
+        create(&mut peer, 1, "a.md", "A");
+        settle(&mut [&mut peer, &mut local]);
+        local.disk.borrow_mut().user_write("a.md", local_text);
+        peer.disk.borrow_mut().user_write("a.md", Some("B"));
+        settle(&mut [&mut peer]);
+        settle(&mut [&mut local, &mut peer]);
+        let hold = local.r.list_holds(local.s).unwrap().remove(0);
+        assert_eq!(local.file("a.md").as_deref(), local_text);
+        assert_eq!(
+            hold.theirs,
+            Some(mdbn_wire::snapshot::TextOrBlob::Text("B".into()))
+        );
+        local
+            .r
+            .resolve_hold(local.s, hold.id, HoldResolution::TakeTheirs)
+            .unwrap();
+        settle(&mut [&mut local, &mut peer]);
+        assert_eq!(local.file("a.md").as_deref(), Some("B"));
+        assert!(local.r.list_holds(local.s).unwrap().is_empty());
+    }
+}
+
+#[test]
+fn repeating_a_clean_report_before_a_request_is_answered_commits_no_row() {
+    let (mut n, editor) = fenced_note(&FakeLogService::new(), "A");
+    app_document(&mut n, "A", "B");
+    let (cb, _) = editor_apply(&mut n, editor);
+    n.disk.borrow_mut().keep_committed = true;
+    n.r.fence_report(
+        editor,
+        vec![crate::api::FenceEditor {
+            path: "a.md".into(),
+            buffer: h("A"),
+            dirty: false,
+        }],
+    )
+    .unwrap();
+    assert!(n.disk.borrow().committed.is_empty());
+    n.r.fence_result(editor, cb, crate::api::FenceResult::Applied)
+        .unwrap();
+    assert!(
+        n.r.store().editor_writes().unwrap()[0]
+            .acknowledged
+            .is_some()
+    );
+}

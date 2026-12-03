@@ -1645,10 +1645,25 @@ impl<S: Store> ClientApi for Replica<S> {
             }
             // Resolve the publication key before accepting any part of the report.
             let record = self.read_holder_at(&editor.path).map_err(store_err)?;
-            self.stage_clean_editor_report(&mut tx, &editor.path, editor.dirty, editor.buffer)
-                .map_err(store_err)?;
             reported.push((editor.path.clone(), record));
-            paths.insert(key, editor.path);
+            paths.insert(
+                key,
+                super::editor_fence::EditorClaim {
+                    path: editor.path,
+                    clean_buffer: (!editor.dirty).then_some(editor.buffer),
+                },
+            );
+        }
+        for editor in paths.values() {
+            if let Some(stored) = self.editor_row(&editor.path) {
+                let mut row = std::borrow::Cow::Borrowed(stored);
+                if self
+                    .confirm_clean_file(&mut row, editor, None)
+                    .map_err(store_err)?
+                {
+                    tx.editor_writes_put.push(row.into_owned());
+                }
+            }
         }
         if !tx.editor_writes_put.is_empty() {
             self.commit_editor(tx).map_err(store_err)?;

@@ -2042,10 +2042,22 @@ impl<S: Store> Replica<S> {
         let current = self
             .read_view_doc(&DiskKey::Record(id))
             .map_err(store_err)?;
-        let disk_shown = Some(Shown {
-            path: hold.path.clone(),
-            rev: rev(&mine),
-        });
+        // A held unlink also represents mine as empty text. The index
+        // distinguishes an absent path from a file containing zero bytes.
+        let disk_shown = if mine.is_empty()
+            && self
+                .store
+                .disk_revision(&hold.path)
+                .map_err(store_err)?
+                .is_none()
+        {
+            None
+        } else {
+            Some(Shown {
+                path: hold.path.clone(),
+                rev: rev(&mine),
+            })
+        };
         let doc_op = |new: Option<(String, String)>| {
             Op::Document(Document {
                 id,

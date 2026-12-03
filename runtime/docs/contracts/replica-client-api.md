@@ -1873,9 +1873,11 @@ The next delivery starts from the file and covers the outstanding changes.
 After a restart the replica verifies its stored file text with a live read
 before using it as a base or as proof. A settling file waits for that read.
 
-A report from the owning session with `dirty = false` and a buffer hash matching
-the verified file ends the acknowledgement. A report during an unanswered
-request leaves that request in flight. When a path changes owners, a save still
+The owning session's latest report with `dirty = false` ends the acknowledgement
+when its buffer hash matches the verified file. The report may arrive before
+the live read of that save or after it. A newer dirty report withdraws the
+clean report. A clean report can confirm only an acknowledgement already in
+force when the report arrived because `applied` supersedes earlier reports. When a path changes owners, a save still
 in flight from the previous owner is ordinary outside input and merges like
 any other edit from outside. Only a live read or verified file write advances
 the known file state. On `buffer_changed` the
@@ -1893,11 +1895,15 @@ text before the body (including a BOM and frontmatter delimiters) and the body.
 Each changed piece must match the expected text. A piece the write left alone
 may hold anything. For successive writes to one record, a read publishes the
 longest prefix whose last target matches the file on every piece changed in
-that prefix. A read can also include an intervening edit from outside. Core
+that prefix. While an acknowledgement is outstanding, its delivery and the verified file
+determine the base of the person’s edit. An earlier matching target proves its
+receipt independently. A read can also include an intervening edit from outside. Core
 merges that edit using its ordinary record merge. When the file holds exactly
 the resulting document, it has reached the replica’s document at or after the
 write and the write is published. Deleting the record ends its path claim and
-invalidates its callback. A verified outside unlink also ends the claim, including when the unlink produces a conflict hold. The replica removes the file conditionally against
+invalidates its callback. A verified outside unlink also ends the claim, including when the unlink produces a conflict hold.
+Choosing the peer's version of that hold restores the file conditionally on
+the path still being absent. The replica removes the file conditionally against
 its last known revision. Verified absence at the former path publishes all
 earlier outstanding writes and the delete in order. A save that wins the
 conditional removal goes through ordinary external-edit ingest (§8.1). A save

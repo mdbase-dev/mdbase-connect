@@ -1076,6 +1076,9 @@ mod review_r3 {
         }
         fn save_file(a: &mut Node, b: &mut Node, text: &str) {
             fs::write(b.file(), text).unwrap();
+            observe_pair(a, b);
+        }
+        fn observe_pair(a: &mut Node, b: &mut Node) {
             for _ in 0..3 {
                 b.observe();
                 b.advance(1000);
@@ -1504,6 +1507,393 @@ mod review_r3 {
             assert_eq!(buffer, merged);
             assert_eq!(fs::read_to_string(peer.file()).unwrap(), merged);
             assert_eq!(fs::read_to_string(holder.file()).unwrap(), merged);
+        }
+
+        fn clean(n: &mut Node, buf: &str) {
+            n.r.fence_report(
+                n.s,
+                vec![FenceEditor {
+                    path: PATH.into(),
+                    dirty: false,
+                    buffer: revision(buf.as_bytes()),
+                }],
+            )
+            .unwrap();
+        }
+        const OLD: &str = "---\ncolor: red\n---\napple";
+        const BOTH: &str = "---\ncolor: blue\n---\npear";
+        const MIXED: &str = "---\ncolor: red\n---\npear";
+
+        #[test]
+        fn a_clean_mixed_save_reoffers_the_missing_field_in_either_order() {
+            for report_first in [false, true] {
+                let (_svc, mut a, mut b) = open_pair("h-order", OLD);
+                let m = acknowledge_change(&mut a, &mut b, OLD, BOTH);
+                b.advance(2_000);
+                fs::write(b.file(), MIXED).unwrap();
+                if report_first {
+                    clean(&mut b, MIXED);
+                }
+                observe_pair(&mut a, &mut b);
+                if !report_first {
+                    clean(&mut b, MIXED);
+                }
+                let mut buffer = MIXED.to_string();
+                answer_requests(&mut b, &mut buffer);
+                if buffer != MIXED {
+                    save_file(&mut a, &mut b, &buffer);
+                    clean(&mut b, &buffer);
+                }
+                b.advance(300_001);
+                b.observe();
+                assert_eq!(buffer, BOTH);
+                assert_eq!(b.publication(m), Some(PublishState::Published));
+            }
+        }
+
+        #[test]
+        fn taking_the_peers_text_after_an_outside_unlink_restores_the_file_and_publishes() {
+            let (_s, mut a, mut b) = open_pair("unlink-pending", "A");
+            let m = acknowledge_change(&mut a, &mut b, "A", "B");
+            fs::remove_file(b.file()).unwrap();
+            for _ in 0..5 {
+                b.observe();
+                b.advance(2000);
+                a.drive();
+            }
+            let hold = b.r.store().hold(&RID).unwrap().unwrap();
+            assert!(!b.file().exists());
+            assert_eq!(b.publication(m), Some(PublishState::Publishing));
+            b.r.resolve_hold(b.s, hold.id, r::api::HoldResolution::TakeTheirs)
+                .unwrap();
+            observe_pair(&mut a, &mut b);
+            assert_eq!(fs::read(b.file()).unwrap(), b"B");
+            assert_eq!(b.publication(m), Some(PublishState::Published));
+        }
+
+        #[test]
+        fn typing_on_the_acknowledged_body_publishes_both_writes_without_a_hold() {
+            let (_s, mut a, mut b) = open_pair("prefix-edit", OLD);
+            let head_only = OLD.replace("red", "blue");
+            let one = a.change(Some(OLD), &head_only).mutation;
+            a.drive();
+            b.drive();
+            let (cb, _) = b.callback();
+            b.r.fence_result(b.s, cb, FenceResult::Failed).unwrap();
+            let two = a.change(Some(&head_only), BOTH).mutation;
+            a.drive();
+            b.drive();
+            b.report(b.s, OLD).unwrap();
+            let (cb, req) = b.callback();
+            assert_eq!(req.expected, revision(BOTH.as_bytes()));
+            b.r.fence_result(b.s, cb, FenceResult::Applied).unwrap();
+            let typed = format!("{BOTH} with cream");
+            save_file(&mut a, &mut b, &typed);
+            clean(&mut b, &typed);
+            assert!(b.r.store().hold(&RID).unwrap().is_none());
+            assert_eq!(b.publication(one), Some(PublishState::Published));
+            assert_eq!(a.r.store().record(&RID).unwrap().unwrap().doc, typed);
+            assert_eq!(b.publication(two), Some(PublishState::Published));
+        }
+
+        #[test]
+        fn a_matching_body_receipt_does_not_turn_a_peers_field_into_typing() {
+            let original = "---\nstate: old\ntitle: X\n---\napple";
+            let first = original.replace("apple", "pear");
+            let delivered = first.replace("old", "new");
+            let (_s, mut a, mut b) = open_pair("field-reversal", original);
+            a.change(Some(original), &first);
+            a.drive();
+            b.drive();
+            let (cb, _) = b.callback();
+            b.r.fence_result(b.s, cb, FenceResult::Failed).unwrap();
+            a.change(Some(&first), &delivered);
+            a.drive();
+            b.drive();
+            b.report(b.s, original).unwrap();
+            let (cb, req) = b.callback();
+            assert_eq!(req.expected, revision(delivered.as_bytes()));
+            b.r.fence_result(b.s, cb, FenceResult::Applied).unwrap();
+            let reverted = a.change(Some(&delivered), &first).mutation;
+            a.drive();
+            b.drive();
+            let typed = delivered.replace("title: X", "title: typed");
+            let expected = first.replace("title: X", "title: typed");
+            save_file(&mut a, &mut b, &typed);
+            assert_eq!(a.r.store().record(&RID).unwrap().unwrap().doc, expected);
+            assert_eq!(b.publication(reverted), Some(PublishState::Publishing));
+        }
+
+        #[test]
+        fn a_dirty_or_stale_clean_report_cannot_confirm_the_file() {
+            let (_s, mut a, mut b) = open_pair("stale-clean", "A");
+            let m = acknowledge_change(&mut a, &mut b, "A", "B");
+            a.change(Some("B"), "C");
+            a.drive();
+            b.drive();
+            b.report(b.s, "A").unwrap();
+            b.no_callback();
+            clean(&mut b, "different buffer");
+            b.no_callback();
+            b.advance(2000);
+            fs::write(b.file(), "B").unwrap();
+            clean(&mut b, "A"); // old clean report arrives while the physical file has changed
+            b.no_callback();
+            assert_eq!(b.publication(m), Some(PublishState::Publishing));
+            observe_pair(&mut a, &mut b);
+            let (cb, req) = b.callback();
+            assert_eq!((req.base, req.expected), (revision(b"B"), revision(b"C")));
+            b.r.fence_result(b.s, cb, FenceResult::Applied).unwrap();
+            save_file(&mut a, &mut b, "C");
+            assert_eq!(b.publication(m), Some(PublishState::Published));
+        }
+
+        #[test]
+        fn a_clean_properties_save_allows_the_next_change_in_either_order() {
+            let original = "---\nstate: old\ntitle: X\n---\napple";
+            let delivered = original.replace("old", "blue");
+            let typed = delivered.replace("title: X", "title: typed");
+            let latest = typed.replace("blue", "green");
+            for early in [false, true] {
+                let (_s, mut a, mut b) = open_pair("clean-independent", original);
+                let first = acknowledge_change(&mut a, &mut b, original, &delivered);
+                b.report(b.s, &typed).unwrap(); // editor is dirty; typing leaves the delivered field intact
+                b.advance(2000);
+                fs::write(b.file(), &typed).unwrap();
+                if early {
+                    clean(&mut b, &typed);
+                }
+                observe_pair(&mut a, &mut b);
+                if !early {
+                    clean(&mut b, &typed);
+                }
+                let mut buf = typed.clone();
+                answer_requests(&mut b, &mut buf);
+                assert_eq!(b.publication(first), Some(PublishState::Published));
+                assert_eq!(a.r.store().record(&RID).unwrap().unwrap().doc, typed);
+                let next = a.change(Some(&typed), &latest).mutation;
+                a.drive();
+                b.drive();
+                answer_requests(&mut b, &mut buf);
+                if buf != typed {
+                    save_file(&mut a, &mut b, &buf);
+                    clean(&mut b, &buf);
+                }
+                b.advance(300001);
+                observe_pair(&mut a, &mut b);
+                assert_eq!(buf, latest);
+                assert_eq!(b.publication(next), Some(PublishState::Published));
+            }
+        }
+
+        #[test]
+        fn typing_on_the_old_file_is_captured_once_while_a_delivery_is_unsaved() {
+            let (_s, mut a, mut b) = open_pair("no-delivered", OLD);
+            let first = OLD.replace("red", "blue");
+            let next = OLD.replace("red", "green");
+            let m = acknowledge_change(&mut a, &mut b, OLD, &first);
+            let last = a.change(Some(&first), &next).mutation;
+            a.drive();
+            b.drive();
+            b.no_callback();
+            let seq = a.r.head().seq;
+            let stale = format!("{OLD} typing");
+            save_file(&mut a, &mut b, &stale);
+            b.report(b.s, &first).unwrap();
+            b.no_callback();
+            assert_eq!(b.publication(m), Some(PublishState::Publishing));
+            assert_eq!(b.r.head().seq, seq + 1);
+            save_file(&mut a, &mut b, &first);
+            let mut buf = first;
+            answer_requests(&mut b, &mut buf);
+            let expected = format!("{next} typing");
+            assert_eq!(buf, expected);
+            save_file(&mut a, &mut b, &buf);
+            clean(&mut b, &buf);
+            for n in [&a, &b] {
+                assert_eq!(n.r.store().record(&RID).unwrap().unwrap().doc, expected);
+                assert_eq!(fs::read_to_string(n.file()).unwrap(), expected);
+                assert!(n.r.store().hold(&RID).unwrap().is_none());
+                assert_eq!(n.r.head().seq, seq + 1);
+            }
+            assert_eq!(b.publication(last), Some(PublishState::Published));
+        }
+
+        #[test]
+        fn a_newer_report_withdraws_clean_confirmation_before_the_file_is_read() {
+            for dirty in [false, true] {
+                let (_svc, mut peer, mut holder) = open_pair("withdraw-clean", OLD);
+                acknowledge_change(&mut peer, &mut holder, OLD, BOTH);
+                fs::write(holder.file(), MIXED).unwrap();
+                clean(&mut holder, MIXED);
+                if dirty {
+                    holder.report(holder.s, MIXED).unwrap();
+                } else {
+                    clean(&mut holder, BOTH);
+                }
+                observe_pair(&mut peer, &mut holder);
+                holder.no_callback();
+                assert!(
+                    holder.r.store().editor_writes().unwrap()[0]
+                        .acknowledged
+                        .is_some()
+                );
+                clean(&mut holder, MIXED);
+                // The person typed after that report. The fresh request is
+                // based on MIXED, so an ordinary retry preserves the addition.
+                let mut typed = format!("{MIXED}!");
+                answer_requests(&mut holder, &mut typed);
+                assert_eq!(typed, format!("{BOTH}!"));
+                save_file(&mut peer, &mut holder, &typed);
+                assert_eq!(peer.r.store().record(&RID).unwrap().unwrap().doc, typed);
+            }
+        }
+
+        #[test]
+        fn the_exact_merged_buffer_identifies_its_edit_even_when_no_source_piece_matches() {
+            let initial = "---\nstate: old\ntitle: X\n---\napple";
+            let blue = initial.replace("old", "blue");
+            let green = initial.replace("old", "green");
+            let (_svc, mut peer, mut holder) = open_pair("merged-hash", initial);
+            let first = peer.change(Some(initial), &blue).mutation;
+            peer.drive();
+            holder.drive();
+            let mut buffer = initial.replace("title: X", "title: typed");
+            answer_requests(&mut holder, &mut buffer);
+            assert_eq!(buffer, blue.replace("title: X", "title: typed"));
+            let next = peer.change(Some(&blue), &green).mutation;
+            peer.drive();
+            holder.drive();
+            holder.no_callback();
+            save_file(&mut peer, &mut holder, &buffer);
+            let wanted = green.replace("title: X", "title: typed");
+            assert_eq!(peer.r.store().record(&RID).unwrap().unwrap().doc, wanted);
+            assert_eq!(holder.publication(next), Some(PublishState::Publishing));
+            answer_requests(&mut holder, &mut buffer);
+            assert_eq!(buffer, wanted);
+            save_file(&mut peer, &mut holder, &buffer);
+            for m in [first, next] {
+                assert_eq!(holder.publication(m), Some(PublishState::Published));
+            }
+        }
+
+        #[test]
+        fn a_clean_report_before_a_retry_applies_cannot_confirm_the_later_acknowledgement() {
+            let initial = "---\nstate: old\n---\nbody";
+            let blue = initial.replace("old", "blue");
+            let green = blue.replace("blue", "green");
+            let typed = format!("{initial}!");
+            let accepted = format!("{blue}!");
+            let (_svc, mut peer, mut holder) = open_pair("clean-before-applied", initial);
+            peer.change(Some(initial), &blue);
+            peer.drive();
+            holder.drive();
+            let (id, _) = holder.callback();
+            holder
+                .r
+                .fence_result(holder.s, id, FenceResult::BufferChanged(typed.clone()))
+                .unwrap();
+            let (id, req) = holder.callback();
+            assert_eq!(req.base, revision(typed.as_bytes()));
+            assert_eq!(req.expected, revision(accepted.as_bytes()));
+            // The editor saves X before it receives the retry; the watcher
+            // delivers that save only after the editor has accepted blue + X.
+            fs::write(holder.file(), &typed).unwrap();
+            clean(&mut holder, &typed);
+            holder
+                .r
+                .fence_result(holder.s, id, FenceResult::Applied)
+                .unwrap();
+            peer.change(Some(&blue), &green);
+            peer.drive();
+            holder.drive();
+            assert!(
+                holder.r.store().editor_writes().unwrap()[0]
+                    .acknowledged
+                    .is_some()
+            );
+            holder.no_callback();
+            observe_pair(&mut peer, &mut holder);
+            let pending = holder.r.take_pushes();
+            assert!(
+                !pending
+                    .iter()
+                    .any(|(_, p)| matches!(p, Push::FenceApply { .. })),
+                "after observing X, before saving the acknowledged buffer: {pending:?}"
+            );
+            save_file(&mut peer, &mut holder, &accepted);
+            let mut buffer = accepted;
+            answer_requests(&mut holder, &mut buffer);
+            assert_eq!(buffer, format!("{green}!"));
+        }
+
+        #[test]
+        fn a_clean_report_can_be_confirmed_by_a_later_reread_of_the_known_text() {
+            let (_svc, mut peer, mut holder) = open_pair("confirm-reread", "A");
+            acknowledge_change(&mut peer, &mut holder, "A", "B");
+            fs::write(holder.file(), "X").unwrap();
+            clean(&mut holder, "A");
+            holder.no_callback();
+            fs::write(holder.file(), "A").unwrap();
+            let read = holder.r.store_mut().observe_editor_file(PATH).unwrap();
+            holder.r.ingest(read);
+            let (_, request) = holder.callback();
+            assert_eq!(
+                (request.base, request.expected),
+                (revision(b"A"), revision(b"B"))
+            );
+        }
+
+        #[test]
+        fn rereading_the_logical_target_waits_for_the_typing_in_its_acknowledged_buffer() {
+            let (_svc, mut peer, mut holder) = open_pair("reread-with-unsaved-typing", "A");
+            peer.change(Some("A"), "B");
+            peer.drive();
+            holder.drive();
+            let (id, _) = holder.callback();
+            holder
+                .r
+                .fence_result(holder.s, id, FenceResult::Failed)
+                .unwrap();
+            peer.change(Some("B"), "A");
+            peer.drive();
+            holder.drive();
+            holder.report(holder.s, "A!").unwrap();
+            let mut buffer = "A!".to_string();
+            answer_requests(&mut holder, &mut buffer);
+            assert_eq!(buffer, "A!");
+            let read = holder.r.store_mut().observe_editor_file(PATH).unwrap();
+            holder.r.ingest(read);
+            assert_eq!(
+                holder.r.store().editor_writes().unwrap()[0]
+                    .acknowledged
+                    .as_ref()
+                    .unwrap()
+                    .buffer,
+                revision(b"A!")
+            );
+            save_file(&mut peer, &mut holder, &buffer);
+            assert_eq!(peer.r.store().record(&RID).unwrap().unwrap().doc, "A!");
+        }
+
+        #[test]
+        fn saving_an_expired_target_adds_no_duplicate_external_edit() {
+            let (_svc, mut peer, mut holder) = open_pair("expired-target-capture", "A");
+            let m = peer.change(Some("A"), "B").mutation;
+            peer.drive();
+            holder.drive();
+            let (id, _) = holder.callback();
+            holder
+                .r
+                .fence_result(holder.s, id, FenceResult::Failed)
+                .unwrap();
+            holder.advance(300_001);
+            let seq = peer.r.head().seq;
+            save_file(&mut peer, &mut holder, "B");
+            assert_eq!(peer.r.head().seq, seq);
+            assert_eq!(holder.r.head().seq, seq);
+            assert_eq!(holder.publication(m), Some(PublishState::NotPublished));
+            assert!(holder.r.store().editor_writes().unwrap().is_empty());
         }
     }
 }

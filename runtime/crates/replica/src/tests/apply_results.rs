@@ -1974,4 +1974,35 @@ fn historical_apply_does_not_store_oversized_editor_steps() {
             .all(|(a, b)| a.unwrap_or(0) <= limit && b.unwrap_or(0) <= limit),
         "fence step target and expected byte lengths {sizes:?}"
     );
+    d.r.materialize().unwrap();
+    assert!(
+        d.r.take_pushes()
+            .iter()
+            .all(|(_, push)| !matches!(push, Push::FenceApply { .. }))
+    );
+    let disk = d.disk.borrow();
+    let writes: Vec<_> = disk
+        .committed
+        .iter()
+        .flat_map(|tx| &tx.publish)
+        .filter_map(|op| match op {
+            crate::store::Publish::Write {
+                path: dest,
+                expect,
+                content: crate::store::Content::Text(text),
+                ..
+            } if dest == path && text == &large => Some(expect),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        writes,
+        vec![&crate::store::Expect::Revision(mdbn_wire::hash::sha256(
+            orig.as_bytes()
+        ))]
+    );
+    assert_eq!(
+        d.r.store.disk_revision(path).unwrap(),
+        Some(mdbn_wire::hash::sha256(large.as_bytes()))
+    );
 }

@@ -12,11 +12,12 @@ use mdbn_core::{
 };
 use mdbn_wire::{
     client::PublishState,
-    common::{B16, Text},
+    common::{B16, Hash, Text},
     entry::Effect,
     hash::sha256,
     intent::{DocVersion, Document, Op},
 };
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 const RECLAIM_MS: i64 = 5_000;
@@ -26,6 +27,13 @@ pub(crate) struct EditorPublications {
     outcomes: BTreeMap<B16, EditorOutcome>,
     deliveries: BTreeMap<String, Delivery>,
     next: u64,
+}
+#[derive(Debug, Clone)]
+pub(crate) struct EditorClaim {
+    pub(super) path: String,
+    // Only the latest clean report can confirm a delivery. A dirty report
+    // withdraws it and applying another delivery supersedes it.
+    pub(super) clean_buffer: Option<Hash>,
 }
 enum Delivery {
     Asked {
@@ -135,7 +143,7 @@ impl<S: Store> Replica<S> {
                 .sessions
                 .values()
                 .filter_map(|s| s.editors.as_ref())
-                .flat_map(|paths| paths.values())
+                .flat_map(|paths| paths.values().map(|editor| &editor.path))
                 .chain(self.editor_publications.paths.values().map(|r| &r.path))
                 .collect();
             for path in paths {
@@ -404,7 +412,7 @@ impl<S: Store> Replica<S> {
             .filter_map(|s| s.editors.as_ref())
             .flat_map(|p| p.iter())
             .filter(|(k, _)| !self.editor_publications.paths.contains_key(*k))
-            .map(|(k, p)| (k.clone(), (p, None)))
+            .map(|(k, editor)| (k.clone(), (&editor.path, None)))
             .collect();
         if claimed.is_empty() {
             return Ok(());
@@ -434,7 +442,7 @@ impl<S: Store> Replica<S> {
             base: &store,
             layer,
         };
-        for (key, path) in self
+        for (key, editor) in self
             .sessions
             .values()
             .filter_map(|s| s.editors.as_ref())
@@ -450,7 +458,7 @@ impl<S: Store> Replica<S> {
             if let Some(error) = store.error() {
                 return Err(error);
             }
-            self.stage_target(tx, path, target.as_deref(), None)?;
+            self.stage_target(tx, &editor.path, target.as_deref(), None)?;
         }
         Ok(())
     }
@@ -534,30 +542,55 @@ impl<S: Store> Replica<S> {
         }
     }
 
-    pub(super) fn stage_clean_editor_report(
+    // A report can arrive on either side of the live read it describes. A
+    // report processed on its own must still verify the file at the path.
+    pub(super) fn confirm_clean_file(
         &self,
-        tx: &mut Tx,
-        path: &str,
-        dirty: bool,
-        buffer: mdbn_wire::common::Hash,
-    ) -> Result<(), StoreError> {
-        if !dirty
-            && !matches!(
-                self.editor_publications.deliveries.get(&path_key(path)),
-                Some(Delivery::Asked { .. })
-            )
-            && let Some(row) = self.editor_row(path)
-            && row.acknowledged.is_some()
-            && let Some(disk) = &row.disk
-            && sha256(disk.as_bytes()) == buffer
-            && matches!(self.store.editor_file_base(path)?, FileBase::Text(live) if &live == disk)
-        {
-            let mut row = row.clone();
-            row.acknowledged = None;
-            tx.editor_writes_put.push(row);
+        row: &mut Cow<'_, EditorWrite>,
+        editor: &EditorClaim,
+        observed: Option<Hash>,
+    ) -> Result<bool, StoreError> {
+        let Some(buffer) = editor.clean_buffer else {
+            return Ok(false);
+        };
+        if row.acknowledged.is_none() {
+            return Ok(false);
         }
-        Ok(())
+        let matches = match observed {
+            Some(hash) => hash == buffer,
+            None => {
+                row.disk
+                    .as_ref()
+                    .is_some_and(|s| sha256(s.as_bytes()) == buffer)
+                    && matches!(self.store.editor_file_base(&editor.path)?, FileBase::Text(live) if Some(&live) == row.disk.as_ref())
+            }
+        };
+        if matches {
+            row.to_mut().acknowledged = None;
+        }
+        Ok(matches)
     }
+    fn observe_editor_text(
+        &self,
+        mut row: EditorWrite,
+        text: &str,
+        observed: Hash,
+    ) -> Result<EditorWrite, StoreError> {
+        if row.disk.as_deref() != Some(text) {
+            row.disk = Some(text.to_owned());
+        }
+        let key = path_key(&row.path);
+        let mut row = Cow::Owned(row);
+        if let Some(editor) = self
+            .sessions
+            .values()
+            .find_map(|s| s.editors.as_ref()?.get(&key))
+        {
+            self.confirm_clean_file(&mut row, editor, Some(observed))?;
+        }
+        Ok(row.into_owned())
+    }
+
     pub(super) fn editor_claim_reported(&mut self, path: &str, record: Option<B16>) {
         let key = path_key(path);
         if matches!(
@@ -749,8 +782,8 @@ impl<S: Store> Replica<S> {
                 {
                     self.ingest_editor_save(id, path, &text, None)?;
                 } else {
-                    let mut row = self.editor_row(path).unwrap().clone();
-                    row.disk = Some(text);
+                    let row = self.editor_row(path).unwrap().clone();
+                    let row = self.observe_editor_text(row, &text, sha256(text.as_bytes()))?;
                     self.commit_editor(Tx {
                         editor_writes_put: vec![row],
                         ..Tx::default()
@@ -890,6 +923,11 @@ impl<S: Store> Replica<S> {
                     ..Tx::default()
                 })
                 .map_err(store_err)?;
+                self.sessions
+                    .get_mut(&session)
+                    .and_then(|s| s.editors.as_mut()?.get_mut(&key))
+                    .expect("a matched editor callback has a live claim")
+                    .clean_buffer = None;
                 if already_on_disk {
                     // A retry can acknowledge text the editor already saved. A
                     // no-op buffer transaction need not schedule another save.
@@ -1166,11 +1204,6 @@ impl<S: Store> Replica<S> {
             ack.logical.as_str()
         } else if text == disk {
             disk
-        } else if let Some(base) = prefix
-            .checked_sub(1)
-            .and_then(|i| row.steps[i].target.as_deref())
-        {
-            base
         } else if let Some(ack) = delivered {
             let (old_head, old_body) = row.pieces(disk);
             let (head, body) = row.pieces(text);
@@ -1191,6 +1224,11 @@ impl<S: Store> Replica<S> {
             } else {
                 disk
             }
+        } else if let Some(base) = prefix
+            .checked_sub(1)
+            .and_then(|i| row.steps[i].target.as_deref())
+        {
+            base
         } else {
             disk
         };
@@ -1223,7 +1261,7 @@ impl<S: Store> Replica<S> {
         for step in row.steps.drain(..through) {
             self.complete_key(&mut tx, step.mutation, path, true);
         }
-        row.disk = Some(text.to_owned());
+        let row = self.observe_editor_text(row, text, observed)?;
         let end = shown
             && (row.acknowledged.is_none()
                 || matches!(
