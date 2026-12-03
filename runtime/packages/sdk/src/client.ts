@@ -1375,14 +1375,30 @@ export class MdbaseClient {
 
   /**
    * One page of a query, evaluated by the replica (body predicates and links
-   * included, §4). Pass `result.cursor` back as `query.cursor` for the next.
+   * included, §4). Pass `result.cursor` back as `query.cursor` for the next:
+   * more pages follow exactly while there is a cursor, and a page may hold
+   * fewer than `limit` records. A page is empty only when nothing more
+   * matches.
    * `o.include` adds the body and other parts to each record; `o.signal`
    * cancels the read.
    * `o.contract` is not supported by the live replica dispatch. Supplying it
    * returns `invalid_request` with reason `unknown_param`; no contract filter
    * is applied. The option remains encoded unchanged for API compatibility.
    */
-  query(query: Query, o: RecordReadOptions & { contract?: string } = {}): Promise<QueryResult> {
+  async query(query: Query, o: RecordReadOptions & { contract?: string } = {}): Promise<QueryResult> {
+    let result = await this.queryPage(query, o);
+    // A page whose where terms the index cannot answer ends at the request's
+    // source budget, and may have read only records that do not match
+    // (replica-client-api §4): follow its cursor, so one page never answers
+    // "nothing" while matches may follow (connect#2511).
+    while (result.records.length === 0 && result.hasMore === true && result.cursor !== undefined) {
+      o.signal?.throwIfAborted();
+      result = await this.queryPage({ ...query, cursor: result.cursor }, o);
+    }
+    return this.firstQueryResult(result);
+  }
+
+  private queryPage(query: Query, o: RecordReadOptions & { contract?: string }): Promise<QueryResult> {
     return this.call(
       "query",
       params([
@@ -1391,7 +1407,7 @@ export class MdbaseClient {
         [2, o.contract],
       ]),
       { codec: queryResult, retry: true, ...(o.signal ? { signal: o.signal } : {}) },
-    ).then(result => this.firstQueryResult(result));
+    );
   }
 
   private firstQueryResult<T>(result: T): T {
