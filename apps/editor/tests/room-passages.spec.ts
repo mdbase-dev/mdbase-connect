@@ -39,9 +39,9 @@ for (const whole of [true, false]) {
     await composer.getByRole("button", { name: "Comment", exact: true }).click();
     const passage = () => reader.evaluate(async () => (await window.readPassageComments()).find(record => record.motivation === "commenting"));
     await expect.poll(passage).toMatchObject({ target: { quote: { exact: "One" }, text_position: { start: 11, end: 14 } } });
-    const proseLine = body(page).locator(".cm-line").last();
-    await expect(proseLine.locator(".cm-comment")).toHaveText("One");
-    await expect(proseLine.locator(".cm-suggest-delete")).toHaveText("two");
+    const comment = body(page).locator('[data-comment]:not([data-comment="comments/change.md"])');
+    await expect(comment).toHaveText("One");
+    await expect(body(page).locator('[data-comment="comments/change.md"]')).toHaveText(["two", "2"]);
     await page.getByRole("button", { name: "Accept", exact: true }).click();
     await expect.poll(async () => (await read(reader, notePath))?.body).toBe(heading + "One 2 three.");
     await expect.poll(async () => (await read(reader, "comments/change.md"))?.fields).toMatchObject({ status: "resolved", suggestion: { outcome: "accepted" } });
@@ -139,8 +139,6 @@ for (const posting of ["original", "reopened"]) {
     await openLocalCollection(peer, 2);
     await peer.getByRole("option", { name: /heading/i }).first().click();
     await expect(body(peer)).toHaveAttribute("contenteditable", "true");
-    await expect(body(peer).locator(".cm-line")).toHaveCount(1);
-    await expect(body(page).locator(".cm-line")).toHaveCount(2);
     const writer = posting === "original" ? page : peer;
     await writer.bringToFront();
     await body(writer).press("Control+End");
@@ -154,6 +152,7 @@ for (const posting of ["original", "reopened"]) {
     await expect.poll(() => reader.evaluate(() => window.readPassageComments())).toMatchObject([
       { target: { quote: { exact: "One" }, text_position: { start: 9, end: 12 } } }
     ]);
-    for (const pane of [page, peer]) await expect(body(pane).locator(".cm-line").last().locator(".cm-comment")).toHaveText("One");
+    for (const pane of [page, peer]) await expect(body(pane).locator("[data-comment]")).toHaveText("One");
+    expect((await read(reader, notePath))?.body).toBe("# Title\n\nOne two.");
   });
 }

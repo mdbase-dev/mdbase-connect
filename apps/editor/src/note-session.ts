@@ -70,7 +70,7 @@ export class NoteSession {
   }
   get windowWriting() {
     const { checkpoint, dirty, recovery } = this.snapshot;
-    return this.propertyEdits.dirty || (dirty && !!this.roomEditor?.text && this.roomEditor.text.toString() !== this.snapshot.body) ||
+    return this.propertyEdits.dirty || (dirty && this.markdown !== this.snapshot.body) ||
       ((dirty || !!recovery) && !(checkpoint?.stored && !checkpoint.problem));
   }
   get deletedElsewhere() { return this.snapshot.state === "deleted"; }
