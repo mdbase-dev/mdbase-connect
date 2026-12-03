@@ -56,9 +56,12 @@ export class NoteSession {
   get remoteDocument() { return this.snapshot.remote && noteDocument(this.snapshot.remote); }
   get pendingRequestId() { return this.snapshot.state === "recovery" ? this.snapshot.recovery?.mutationId : undefined; }
   get dirty() { return this.snapshot.dirty; }
-  get needsReview() { return !!this.snapshot.checkpoint?.needsReview; }
+  get reviewingDraft() { return !!this.snapshot.checkpoint?.needsReview; }
+  get awaitingChoice() {
+    return this.reviewingDraft || (this.snapshot.state === "conflict" && !!this.snapshot.remote) || !!this.propertyEdits.raw?.conflict;
+  }
   get saveDue() {
-    return !this.needsReview && (this.snapshot.state === "unsaved" || this.snapshot.state === "saving");
+    return !this.reviewingDraft && (this.snapshot.state === "unsaved" || this.snapshot.state === "saving");
   }
   get windowWriting() {
     const { checkpoint, dirty, recovery } = this.snapshot;
@@ -69,7 +72,7 @@ export class NoteSession {
 
   get saveState(): SaveState {
     const { state } = this.snapshot;
-    if (this.needsReview || state === "deleted" || state === "saved_on_device") return "saved";
+    if (this.reviewingDraft || state === "deleted" || state === "saved_on_device") return "saved";
     return state === "unsaved" ? "waiting" : state;
   }
 
@@ -99,10 +102,14 @@ export class NoteSession {
       throw new Error(t`This item changed elsewhere. Review the latest version before trying again.`);
   }
 
+  assertDecided() {
+    if (this.awaitingChoice) throw new Error(t`Recover the unsaved edits in this note before changing it.`);
+  }
+
   /** A clean command uses the displayed version. Typing may advance it only by its own write. */
   async flush(shown = this.document) {
     this.assertShown(shown);
-    if (this.needsReview) throw new Error(t`Recover the unsaved edits in this note before changing it.`);
+    this.assertDecided();
     const due = () => this.dirty || !!this.snapshot.recovery || this.snapshot.state === "saving";
     if (!due()) {
       if (this.snapshot.state === "saved_on_device") throw new Error(t`Check whether this change went through before trying again.`);
@@ -113,7 +120,7 @@ export class NoteSession {
     try {
       do {
         const result = await this.sync();
-        if (this.snapshot.recovery || result.saved || this.needsReview)
+        if (this.snapshot.recovery || result.saved || this.awaitingChoice)
           throw new Error(t`Check whether this change went through before trying again.`);
         if (!due()) {
           const settled = this.snapshot.lastReceipt;
@@ -228,7 +235,7 @@ export class NoteSessionStore {
   }
 
   releaseIfUnused(session: NoteSession, shown: readonly string[]) {
-    if (shown.includes(session.path) || session.needsReview || session.windowWriting || session.activity || session.deleted ||
+    if (shown.includes(session.path) || session.awaitingChoice || session.windowWriting || session.activity || session.deleted ||
         session.mutationController || session.saveDue) return false;
     this.delete(session);
     return true;

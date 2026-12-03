@@ -89,7 +89,7 @@ describe("note sessions", () => {
       note.setBody("First edit");
       await note.save();
       expect(note.snapshot.body).toBe("Later typing");
-      expect(note.needsReview).toBe(false);
+      expect(note.reviewingDraft).toBe(false);
       await note.flush();
       expect((await gateway.read("one.md")).body).toBe("Later typing");
     } finally { note.release(); }

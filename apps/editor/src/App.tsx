@@ -365,7 +365,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   const typeDescriptorsRef = useRef<CollectionTypeDescriptor[]>(emptyTypeDescriptors);
   const workspaceCollectionId = useRef<string | undefined>(undefined);
   const noteSessions = useRef(new NoteSessionStore());
-  const noteReadOnly = mutationsFrozen || !canEditNotes || Boolean(noteSessions.current.active?.needsReview) || Boolean(noteSessions.current.active?.deletedElsewhere)
+  const noteReadOnly = mutationsFrozen || !canEditNotes || Boolean(noteSessions.current.active?.reviewingDraft) || Boolean(noteSessions.current.active?.deletedElsewhere)
     || Boolean(noteSessions.current.active?.restoring);
   const linkCreations = useRef(new Set<string>());
   /** The record being filled in beside the link that will point at it. */
@@ -597,10 +597,10 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
       session.replaced += 1;
       if (active) setDraft(session.draft);
     }
-    if (!session.needsReview && snapshot.state === "conflict" && snapshot.remote && previous.state !== "conflict") {
+    if (!session.reviewingDraft && snapshot.state === "conflict" && snapshot.remote && previous.state !== "conflict") {
       session.error = t`“${session.draft.title || path}” changed elsewhere. Your edits are still here.`;
       if (active) setNotice(session.error);
-    } else if (snapshot.problem && snapshot.problem.message !== previous.problem?.message && !session.needsReview) {
+    } else if (snapshot.problem && snapshot.problem.message !== previous.problem?.message && !session.reviewingDraft) {
       reportError({ code: "save_failed" });
       const message = gatewayError(new MdbaseError(snapshot.problem));
       session.error = message;
@@ -886,7 +886,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
 
   /** An edit to a saved note, from whichever pane shows it. */
   function changeSessionDraft(session: NoteSession, change: (current: Draft) => Draft) {
-    if (mutationScope.current.isFrozen || !canEditNotes || session.needsReview || session.deleted || session.deletedElsewhere || session.restoring) return false;
+    if (mutationScope.current.isFrozen || !canEditNotes || session.reviewingDraft || session.deleted || session.deletedElsewhere || session.restoring) return false;
     const next = change(session.draft);
     try { session.edit(next); }
     catch (error) {
@@ -1254,8 +1254,9 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     const previous = outsideWrites.current.get(session);
     const run = async () => {
       if (!mutationScope.current.isCurrent(token)) throw new StaleCollectionOperationError();
-      if ((activity === "moving" || activity === "renaming") && session.needsReview)
+      if ((activity === "moving" || activity === "renaming") && session.awaitingChoice)
         throw new Error(t`Recover unsaved edits before moving this note.`);
+      if (activity === "deleting") session.assertDecided();
       session.activity = activity;
       session.activityDetail = undefined;
       touchSession(session);
@@ -1657,7 +1658,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
         const createdFields = new Set([...Object.keys(created.frontmatter), ...Object.keys(fields)]);
         const sameFields = [...createdFields].every(key =>
           JSON.stringify(opened.frontmatter[key]) === JSON.stringify(created.frontmatter[key]));
-        if (opened.body === baseBody && sameFields && !session.dirty && !session.needsReview && !session.snapshot.recovery) {
+        if (opened.body === baseBody && sameFields && !session.dirty && !session.reviewingDraft && !session.snapshot.recovery) {
           session.setBody(body);
           if (Object.keys(fields).length) session.patchFrontmatter(fields);
           session.reproject();
@@ -1665,7 +1666,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
           // Only a fresh SDK lease can import a draft. Keep the editor's copy
           // until the checkpoint contains precisely the writing we handed over.
           const keepForCopy = () => new Error(t`The note changed elsewhere. Copy your text before reopening it.`);
-          if (!session.snapshot.checkpoint || session.dirty || session.needsReview || session.snapshot.recovery) throw keepForCopy();
+          if (!session.snapshot.checkpoint || session.dirty || session.reviewingDraft || session.snapshot.recovery) throw keepForCopy();
           write.status = "importing";
           setSessionTick(value => value + 1);
           noteSessions.current.delete(session);
@@ -1704,7 +1705,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
 
   /** A note still on its placeholder file name takes its name from the first title it is given. */
   async function nameUntitledNote(session: NoteSession) {
-    if (session.deleted || session.needsReview || mutationScope.current.isFrozen || !canRenameNotes) return;
+    if (session.deleted || session.reviewingDraft || mutationScope.current.isFrozen || !canRenameNotes) return;
     const from = session.path, title = session.draft.title;
     const path = titledPath(from, title, getTakenPaths());
     if (!path) return;
@@ -2524,7 +2525,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     const backgroundFailure = backgroundPath === undefined ? undefined : backgroundFailures[backgroundPath];
     const loading = focused ? noteLoading : Boolean(backgroundPath && !session && backgroundFailure === undefined);
     const deletedElsewhere = !isNew && Boolean(session?.deletedElsewhere);
-    const readOnly = focused ? (openNew ? mutationsFrozen || !canCreateNotes || openNewWrite === "importing" : noteReadOnly) : mutationsFrozen || !canEditNotes || Boolean(session?.needsReview || session?.restoring) || deletedElsewhere;
+    const readOnly = focused ? (openNew ? mutationsFrozen || !canCreateNotes || openNewWrite === "importing" : noteReadOnly) : mutationsFrozen || !canEditNotes || Boolean(session?.reviewingDraft || session?.restoring) || deletedElsewhere;
     const leadingActions = index === 0 ? editorLeadingActions : undefined;
     /** An edit reaches the note this pane shows, even one that arrives before the pane has the focus. */
     const editPane = (change: Partial<Pick<Draft, "title" | "body">>) => {
@@ -2615,7 +2616,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
             <span>{session.error}</span>
           </div>}
           {focused && !isNew && session?.snapshot.checkpoint?.problem && <p role="alert">{recoveryUnavailable()}</p>}
-          {focused && !isNew && session?.needsReview && <section className="conflict-resolver draft-recovery" role="status" aria-label={t`Unsaved draft found`}>
+          {focused && !isNew && session?.reviewingDraft && <section className="conflict-resolver draft-recovery" role="status" aria-label={t`Unsaved draft found`}>
             <strong><Trans>Unsaved edits from an earlier session are available.</Trans></strong>
             <p><Trans>Compare your edits with the latest version before choosing which one to save.</Trans></p>
             <details><summary><Trans>Review recovered text</Trans></summary>

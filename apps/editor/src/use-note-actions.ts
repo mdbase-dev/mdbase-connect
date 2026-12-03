@@ -105,7 +105,7 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
     const session = noteSessions.current.byId(id);
     if (session && session.path !== path)
       throw new Error(t`This item changed elsewhere. Review the latest version before trying again.`);
-    if (session?.needsReview) throw new Error(t`Recover the unsaved edits in this note before changing it.`);
+    session?.assertDecided();
     const listed = allNotes.find(item => item.id === id && item.path === path);
     const shown = document?.id === id ? document : listed;
     if (session && shown?.revision) session.assertShown({ id, path, revision: shown.revision });
@@ -496,7 +496,7 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
     if (mutationScope.current.isFrozen) return;
     const token = mutationScope.current.token();
     const path = note.path;
-    if (session?.propertyEdits.dirty) throw new Error(t`Recover the unsaved edits in this note before changing it.`);
+    if (session && (session.awaitingChoice || session.propertyEdits.dirty)) throw new Error(t`Recover the unsaved edits in this note before changing it.`);
     const position = noteOrder.indexOf(path);
     const next = position < 0 ? undefined : noteOrder[position + 1] ?? noteOrder[position - 1];
     if (session) session.deleted = true;
@@ -542,6 +542,14 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
     }
   }
 
+  function restoreDeleted(note: DeletedNote) {
+    const session = noteSessions.current.byId(note.recordId);
+    return runNoteOperation(session, "saving", () => {
+      session?.assertDecided();
+      return gateway.restore(note);
+    });
+  }
+
   async function undoRecovery() {
     const action = recoveryAction;
     if (!action || recoveryBusy || mutationScope.current.isFrozen || (action.kind === "delete" && action.pending)) return;
@@ -554,7 +562,7 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
           if (!mutationScope.current.isCurrent(token)) throw new StaleCollectionOperationError();
           const change = action.changes.find((item) => item.document.path === path)!;
           if (change.kind === "delete") {
-            const restored = await mutationScope.current.register(token, gateway.restore(change.document));
+            const restored = await restoreDeleted(change.document);
             if (!mutationScope.current.isCurrent(token)) throw new StaleCollectionOperationError();
             indexController.create(summaryFromDocument(restored)); onRestore(restored.path);
           } else {
@@ -587,7 +595,7 @@ export function useNoteActions({ gateway, mutationScope, noteSessions, indexCont
         if (!mutationScope.current.isCurrent(token)) return;
         setNotice(t`Restored unlinked mention.`, "success");
       } else if (action.kind === "delete") {
-        const restored = await mutationScope.current.register(token, gateway.restore(action.document));
+        const restored = await restoreDeleted(action.document);
         if (!mutationScope.current.isCurrent(token)) return;
         indexController.create(summaryFromDocument(restored));
         clearSelection();
