@@ -1687,8 +1687,8 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
       documentGeneration.current += 1;
       activateSession(session);
       recordNoteNavigation(session.document.path);
-      // A title given while the create was on its way names the file once the title is left.
-      if (latest && latest.title !== submitted.title && globalThis.document.activeElement?.id !== paneIds(latestWorkspace.current.focused).title) void nameUntitledNote(session);
+      // The saved note can take its title from a pasted heading or from the title input.
+      if (globalThis.document.activeElement?.id !== paneIds(latestWorkspace.current.focused).title) void nameUntitledNote(session);
     };
     try {
       await mutationScope.current.register(token, finish());

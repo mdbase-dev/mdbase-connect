@@ -139,3 +139,17 @@ test("outline skips a shorter marker inside a fenced code example", async ({ pag
   const headings = page.getByRole("navigation", { name: "Document outline" }).getByRole("button");
   await expect(headings).toHaveText(["Start", "After example"]);
 });
+
+test("a first heading pasted into a new note names the persisted file", async ({ page }) => {
+  await openLocalCollection(page, 2);
+  await page.getByRole("button", { name: "New note", exact: true }).click();
+  const body = page.getByRole("textbox", { name: "Note body", exact: true });
+  await body.click();
+  await page.keyboard.insertText("# First heading\n\nExact content");
+  await expect(page.getByRole("textbox", { name: "Note title" })).toHaveValue("First heading");
+  const path = page.locator(".path-button").first();
+  await expect(path).toHaveAttribute("aria-label", "First heading.md");
+  await page.reload();
+  await expect(path).toHaveAttribute("aria-label", "First heading.md");
+  await expect(body).toHaveText("Exact content");
+});
