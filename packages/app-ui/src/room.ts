@@ -203,7 +203,9 @@ class Binding {
     if (!edits.length) return;
     const breaks = before === null ? [] : lineBreaks(before);
     // A text whose every line ends with a carriage return keeps doing so.
-    const lineBreak = breaks.length && !/(^|[^\r])\n/.test(before!) ? "\r\n" : "\n";
+    // One without a line yet follows what the editor does not show.
+    const lines = before === null || before.includes("\n") ? before : content!.slice(0, this.textFrom);
+    const lineBreak = lines?.includes("\r\n") && !/(^|[^\r])\n/.test(lines) ? "\r\n" : "\n";
     this.text.doc!.transact(() => {
       // Positions are in the text as it was, so the last change goes first.
       for (let i = edits.length - 1; i >= 0; i--) {
