@@ -438,8 +438,10 @@ jobs:
         with:
           path: ${{ runner.temp }}/linux-packages-fixtures.tar
           key: ${{ steps.linux-fixtures-key.outputs.key }}
+      # A tag run restores main's entry as a restore-key match and reports no
+      # cache-hit; load the archive only when it is exactly this key's entry.
       - name: Load Linux package fixture images
-        if: matrix.shard == 'linux-packages' && steps.linux-fixtures.outputs.cache-hit == 'true'
+        if: matrix.shard == 'linux-packages' && steps.linux-fixtures.outputs.cache-matched-key == steps.linux-fixtures-key.outputs.key
         run: docker load --input "$RUNNER_TEMP/linux-packages-fixtures.tar"
       - name: Run ${{ matrix.shard }} system suites
         run: node test/system/run.mjs --suite "${{ matrix.suites }}" --no-prepare

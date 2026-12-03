@@ -107,6 +107,13 @@ test("the Linux package fixture cache entry names the Dockerfile and the deb's d
     // Every restore and save uses the computed entry, never a Dockerfile-only key.
     assert.doesNotMatch(workflow, /linux-packages-fixtures-\$\{\{ hashFiles/);
     assert.match(workflow, /image\.mjs --cache-key >> "\$GITHUB_OUTPUT"/);
+    // Tag runs restore main's entry without cache-hit; load only an exact match,
+    // never an older entry, and restore exactly the computed key.
+    assert.match(workflow, /Load Linux package fixture images\n\s+if: .* && steps\.linux-fixtures\.outputs\.cache-matched-key == steps\.linux-fixtures-key\.outputs\.key\n/);
+    const restore = workflow.match(/- name: Restore Linux package fixture images\n[\s\S]*?(?=\n\s+- )/)[0];
+    assert.match(restore, /key: \$\{\{ steps\.linux-fixtures-key\.outputs\.key \}\}/);
+    assert.doesNotMatch(restore, /restore-keys:/);
+    assert.doesNotMatch(workflow, /linux-fixtures\.outputs\.cache-hit == 'true'/);
   }
 });
 
