@@ -32,6 +32,13 @@ describe("App with the native Editor gateway", () => {
     return client;
   }
 
+  function dropCollectionFiles(...sources: (string | File)[]) {
+    const list = screen.getByRole("listbox", { name: "Collection notes and files" });
+    fireEvent.drop(list, {
+      dataTransfer: { types: ["Files"], files: sources.map(source => typeof source === "string" ? new File([source], source) : source) }
+    });
+  }
+
   it.each([
     ["[[Target#Details|Read more]]", "## Details"],
     ["[[Target#^decision|Read more]]", "Agreed on Friday. ^decision"],
@@ -146,6 +153,76 @@ describe("App with the native Editor gateway", () => {
       expect(await gateway.listFiles()).toEqual([expect.objectContaining({ path: "Attachments/refs.bib", size: source.size })]);
     } finally {
       await releaseCleanup?.();
+    }
+  });
+
+  it("stops an active transfer, keeps the confirmed file, and skips the rest of the batch", async () => {
+    const client = await openPlan();
+    const session = client.currentSession();
+    const request = session.request.bind(session);
+    let chunks = 0;
+    let activeSignal: AbortSignal | undefined;
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    vi.spyOn(session, "request").mockImplementation(async (method, params, options) => {
+      if (method === "upload_chunk" && ++chunks === 2) {
+        activeSignal = options?.signal;
+        await held;
+        activeSignal?.throwIfAborted();
+      }
+      return request(method, params, options);
+    });
+    try {
+      dropCollectionFiles("confirmed.txt", "sending.txt", "remaining.txt");
+      await waitFor(() => expect(chunks).toBe(2));
+      await userEvent.click(screen.getByRole("button", { name: "Stop upload" }));
+      expect(activeSignal?.aborted).toBe(true);
+      expect(screen.getByRole("option", { name: /^confirmed\.txt/ })).toBeVisible();
+      dropCollectionFiles("next.txt");
+      expect(await screen.findByRole("option", { name: /^next\.txt/ })).toBeVisible();
+      await act(async () => { release(); });
+      expect(chunks).toBe(3);
+      expect((await gateway.listFiles()).map(file => file.path).sort()).toEqual([
+        "Attachments/confirmed.txt", "Attachments/next.txt"
+      ]);
+    } finally {
+      await act(async () => { release(); });
+    }
+  });
+
+  it("stops waiting for the original upload, accepts another file, and reconciles the late confirmation", async () => {
+    const client = await openPlan();
+    const session = client.currentSession();
+    const request = session.request.bind(session);
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    let commits = 0;
+    vi.spyOn(session, "request").mockImplementation(async (method, params, options) => {
+      if (method === "commit_upload" && ++commits === 1) await held;
+      return request(method, params, options);
+    });
+    try {
+      dropCollectionFiles("first.txt", "remaining.txt");
+      await waitFor(() => expect(commits).toBe(1));
+      const stop = screen.getByRole("button", { name: "Stop waiting" });
+      expect(screen.getByText("Waiting for confirmation of “first.txt”…")).toBeVisible();
+      expect(screen.queryByText(/100%/)).toBeNull();
+      await userEvent.click(stop);
+      dropCollectionFiles(new File(["second selection"], "first.txt"));
+      expect(await screen.findByRole("option", { name: /^first \(2\)\.txt/ })).toBeVisible();
+      expect(screen.queryByRole("option", { name: /^first\.txt/ })).toBeNull();
+      await act(async () => { release(); });
+      expect(await screen.findByRole("option", { name: /^first\.txt/ })).toBeVisible();
+      expect(commits).toBe(2);
+      const contents = Object.fromEntries(await Promise.all((await gateway.listFiles()).map(async file =>
+        [file.path, await (await gateway.readFile(file)).text()]
+      )));
+      expect(contents).toEqual({
+        "Attachments/first.txt": "first.txt",
+        "Attachments/first (2).txt": "second selection"
+      });
+    } finally {
+      await act(async () => { release(); });
     }
   });
 

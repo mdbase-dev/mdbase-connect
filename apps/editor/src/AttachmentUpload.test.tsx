@@ -73,16 +73,17 @@ describe("shared attachment pipeline", () => {
       .toBe("Attachments/café (2).png");
   });
 
-  it("shares path reservations with the menu and publishes every committed file to the inventory", async () => {
+  it("accepts one menu or paste upload at a time and reserves a new path for the next selection", async () => {
     const { result, inventory, gateway } = await harness();
     const upload = vi.spyOn(gateway, "uploadFile");
     const screenshot = new File(["pixels"], "Screenshot.png", { type: "image/png" });
     let reference!: string;
     await act(async () => {
       const menu = result.current.attach([screenshot]);
-      const paste = result.current.uploadReference(screenshot);
+      await expect(result.current.uploadReference(screenshot)).rejects.toThrow();
+      expect(upload).toHaveBeenCalledTimes(1);
       await menu;
-      reference = await paste;
+      reference = await result.current.uploadReference(screenshot);
     });
     expect(upload.mock.calls.map(([path]) => path)).toEqual([
       "Notes/Attachments/Screenshot.png", "Notes/Attachments/Screenshot (2).png"

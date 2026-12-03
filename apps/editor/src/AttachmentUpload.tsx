@@ -110,7 +110,9 @@ export function useAttachmentUpload(input: {
       return Promise.resolve();
     }
     const token = input.scope.token();
-    return input.scope.register(token, performAttach(files, token));
+    const session = input.activeSession();
+    if (!session || files.length === 0) return Promise.resolve();
+    return input.scope.register(token, uploadBatch(files, token, session));
   }
 
   async function uploadFiles(files: readonly File[], folder?: string): Promise<void> {
@@ -121,7 +123,7 @@ export function useAttachmentUpload(input: {
     }
     const token = input.scope.token();
     try {
-      await input.scope.register(token, performDirectUpload(files, folder, token));
+      await input.scope.register(token, uploadBatch(files, token, undefined, folder));
     } catch (error) {
       input.setNotice(error instanceof StaleCollectionOperationError ? error.message : attachmentUploadFailure(files[0]!.name, error).message);
     }
@@ -171,140 +173,78 @@ export function useAttachmentUpload(input: {
     picker.click();
   }
 
-  async function performAttach(files: readonly File[], token: ReturnType<CollectionMutationScope["token"]>) {
-    const session = input.activeSession();
-    if (!session || files.length === 0) return;
-    const occupiedPaths = reservedPaths.current;
+  async function uploadBatch(
+    files: readonly File[],
+    token: ReturnType<CollectionMutationScope["token"]>,
+    session?: NoteSession,
+    folder = "Attachments"
+  ) {
+    const reserved = reservedPaths.current;
+    const uploadedFiles: CollectionFile[] = [];
     const references: string[] = [];
     const failures: string[] = [];
-    input.setNotice(undefined);
-    // The notice that follows plays the mark's saved or error reaction, so the progress ends quietly.
+    const mode = session ? "note" : "collection";
     const markProgress = trackMdbaseMarkProgress();
-    try {
-      await attachEach(files, session, occupiedPaths, references, failures, token, markProgress.update);
-    } finally {
-      markProgress.cancel();
-    }
-  }
-
-  async function performDirectUpload(
-    files: readonly File[],
-    folder: string | undefined,
-    token: ReturnType<CollectionMutationScope["token"]>
-  ) {
-    const occupiedPaths = reservedPaths.current;
-    const uploadedFiles: CollectionFile[] = [];
-    const failures: string[] = [];
-    const targetFolder = folder?.replace(/^\/+|\/+$/gu, "") || "Attachments";
     input.setNotice(undefined);
-    const markProgress = trackMdbaseMarkProgress();
     try {
       for (const [index, source] of files.entries()) {
         if (!input.scope.isCurrent(token)) {
           failures.push(new FrozenCollectionError().message);
           break;
         }
-        setUpload({ name: source.name, mode: "collection" });
+        setUpload({ name: source.name, mode });
         try {
-          const uploaded = await uploadToFolder(source, targetFolder, token, occupiedPaths, {
-            onProgress: (progress) => {
+          const uploaded = await uploadOne(source, session, folder, token, reserved, {
+            onProgress: progress => {
               if (!input.scope.isCurrent(token)) return;
-              setUpload({ name: source.name, mode: "collection", progress });
+              setUpload({ name: source.name, mode, progress });
               if (progress.totalBytes > 0) reportProgressFraction(markProgress.update, index, files.length, progress);
             }
           });
           if (!input.scope.owns(token)) return;
           uploadedFiles.push(uploaded);
-          markProgress.update((index + 1) / files.length);
+          if (session) references.push(attachmentReference(uploaded, session.document.path));
         } catch (error) {
           if (!input.scope.owns(token)) return;
           failures.push(attachmentUploadFailure(source.name, error).message);
-          markProgress.update((index + 1) / files.length);
         }
+        markProgress.update((index + 1) / files.length);
       }
-      // A transition can freeze input while draining the accepted upload. Keep
-      // its notice and progress tied to the collection that still owns it.
       if (!input.scope.owns(token)) return;
       const failed = failures.join(" ");
-      if (uploadedFiles.length === 0) {
+      const uploaded = uploadedFiles.length;
+      const total = files.length;
+      if (!uploaded) {
         input.setNotice(failed);
         return;
       }
-      if (failed) {
-        const uploaded = uploadedFiles.length;
-        const total = files.length;
-        input.setNotice(`${t`Uploaded ${uploaded} of ${total} files.`} ${failed}`);
-        return;
+      if (session) {
+        if (input.scope.isFrozen || input.activeSession() !== session || session.deleted) {
+          const changed = plural(references.length, { one: `The file was uploaded, but the note changed before its link could be inserted.`, other: `The files were uploaded, but the note changed before its link could be inserted.` });
+          input.setNotice(failed ? `${changed} ${failed}` : changed, failed ? "error" : "success");
+          return;
+        }
+        const id = ++sequence.current;
+        setInsertion({
+          id, editorKey: session.editorSessionKey, text: references.join("\n"), block: true,
+          applied: () => setInsertion(current => current?.id === id ? undefined : current)
+        });
       }
-      input.setNotice(uploadedFiles.length === 1
-        ? t`Uploaded “${uploadedFiles[0]!.path}”.`
-        : plural(uploadedFiles.length, { one: "Uploaded # file.", other: "Uploaded # files." }), "success");
+      if (failed) {
+        input.setNotice(`${t`Uploaded ${uploaded} of ${total} files.`} ${failed}`);
+      } else if (session) {
+        input.setNotice(total === 1
+          ? t`Uploaded “${files[0]!.name}”. The collection file is committed; the note link is saving separately.`
+          : plural(files.length, { one: "Uploaded # file. The collection file is committed; the note link is saving separately.", other: "Uploaded # files. The collection file is committed; the note link is saving separately." }), "success");
+      } else {
+        input.setNotice(uploaded === 1
+          ? t`Uploaded “${uploadedFiles[0]!.path}”.`
+          : plural(uploadedFiles.length, { one: "Uploaded # file.", other: "Uploaded # files." }), "success");
+      }
     } finally {
       if (input.scope.owns(token)) setUpload(undefined);
       markProgress.cancel();
     }
-  }
-
-  async function attachEach(
-    files: readonly File[],
-    session: NoteSession,
-    occupiedPaths: Set<string>,
-    references: string[],
-    failures: string[],
-    token: ReturnType<CollectionMutationScope["token"]>,
-    reportProgress: (fraction: number) => void
-  ) {
-    for (const [index, source] of files.entries()) {
-      if (!input.scope.isCurrent(token)) {
-        failures.push(new FrozenCollectionError().message);
-        break;
-      }
-      setUpload({ name: source.name, mode: "note" });
-      try {
-        const uploaded = await uploadToCollection(source, session, token, occupiedPaths, {
-          onProgress: (progress) => {
-            if (!input.scope.isCurrent(token)) return;
-            setUpload({ name: source.name, mode: "note", progress });
-            if (progress.totalBytes > 0) reportProgressFraction(reportProgress, index, files.length, progress);
-          }
-        });
-        if (!input.scope.owns(token)) return;
-        references.push(attachmentReference(uploaded, session.document.path));
-        reportProgress((index + 1) / files.length);
-      } catch (error) {
-        if (!input.scope.owns(token)) return;
-        // One rejected file must not drop the rest of the selection.
-        failures.push(attachmentUploadFailure(source.name, error).message);
-        reportProgress((index + 1) / files.length);
-      }
-    }
-
-    if (!input.scope.owns(token)) return;
-    setUpload(undefined);
-    const failed = failures.join(" ");
-    if (references.length === 0) {
-      input.setNotice(failed);
-      return;
-    }
-    if (input.scope.isFrozen || input.activeSession() !== session || session.deleted) {
-      const changed = plural(references.length, { one: `The file was uploaded, but the note changed before its link could be inserted.`, other: `The files were uploaded, but the note changed before its link could be inserted.` });
-      input.setNotice(failed ? `${changed} ${failed}` : changed, failed ? "error" : "success");
-      return;
-    }
-    const id = ++sequence.current;
-    setInsertion({
-      id, editorKey: session.editorSessionKey, text: references.join("\n"), block: true,
-      applied: () => setInsertion((current) => current?.id === id ? undefined : current)
-    });
-    if (failed) {
-      const uploaded = references.length;
-      const total = files.length;
-      input.setNotice(`${t`Uploaded ${uploaded} of ${total} files.`} ${failed}`);
-      return;
-    }
-    input.setNotice(files.length === 1
-      ? t`Uploaded “${files[0]!.name}”. The collection file is committed; the note link is saving separately.`
-      : plural(files.length, { one: "Uploaded # file. The collection file is committed; the note link is saving separately.", other: "Uploaded # files. The collection file is committed; the note link is saving separately." }), "success");
   }
 
   function uploadReference(source: File): Promise<string> {
@@ -313,7 +253,7 @@ export function useAttachmentUpload(input: {
       if (!session || session.deleted) throw new Error(t`The note is no longer editable.`);
       const markProgress = trackMdbaseMarkProgress();
       try {
-        const file = await uploadToCollection(source, session, token, reservedPaths.current, {
+        const file = await uploadOne(source, session, "Attachments", token, reservedPaths.current, {
           onProgress: (progress) => {
             if (input.scope.isCurrent(token) && progress.totalBytes > 0) {
               markProgress.update(Math.min(1, progress.transferredBytes / progress.totalBytes));
@@ -338,28 +278,17 @@ export function useAttachmentUpload(input: {
     });
   }
 
-  async function uploadToCollection(
+  async function uploadOne(
     source: File,
-    session: NoteSession,
-    token: ReturnType<CollectionMutationScope["token"]>,
-    reserved: Set<string>,
-    options: { onProgress: (progress: MdbaseFileProgress) => void }
-  ): Promise<CollectionFile> {
-    const folderIndex = session.document.path.lastIndexOf("/");
-    const noteFolder = folderIndex >= 0 ? session.document.path.slice(0, folderIndex) : "";
-    const targetFolder = noteFolder ? `${noteFolder}/Attachments` : "Attachments";
-    return uploadToFolder(source, targetFolder, token, reserved, options);
-  }
-
-  async function uploadToFolder(
-    source: File,
-    targetFolder: string,
+    session: NoteSession | undefined,
+    folder: string,
     token: ReturnType<CollectionMutationScope["token"]>,
     reserved: Set<string>,
     options: { onProgress: (progress: MdbaseFileProgress) => void }
   ): Promise<CollectionFile> {
     const occupied = new Set([...reserved, ...input.inventory.getSnapshot().files.map((file) => normalizedFilePath(file.path))]);
-    const path = availableFilePath(targetFolder, source.name, occupied);
+    const path = session ? availableAttachmentPath(session.document.path, source.name, occupied)
+      : availableFilePath(folder, source.name, occupied);
     const key = normalizedFilePath(path);
     reserved.add(key);
     try {
