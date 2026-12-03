@@ -1,7 +1,7 @@
 import type { CommentAnchor } from "@mdbase-dev/ui/comment-anchors";
 import type { EditorView } from "@codemirror/view";
 
-import { headingBodyFrom } from "./note";
+export interface PaneProjection { markdown: string; proseStart: number }
 
 export type NotePassage = { anchor: string } | { query: string };
 
@@ -14,16 +14,16 @@ const activeViews = new Map<string, { view: EditorView; positions: () => ReturnT
 
 /** Both projections end at the end of the Markdown. Their starts can differ
  * even in a pane hiding the title, e.g. after Enter at the first body position. */
-export function panePositions(headedMarkdown: string | undefined, paneLength: number) {
-  const markdown = headedMarkdown?.replace(/\r\n?/g, "\n") ?? "";
+export function panePositions(projection: PaneProjection | undefined, paneLength: number) {
+  const markdown = projection?.markdown.replace(/\r\n?/g, "\n") ?? "";
   const hidden = Math.max(0, markdown.length - paneLength);
-  const prose = headingBodyFrom(markdown);
+  const prose = projection?.markdown.slice(0, projection.proseStart).replace(/\r\n?/g, "\n").length ?? 0;
   const units = prose - hidden;
   const between = markdown.slice(Math.min(hidden, prose), Math.max(hidden, prose));
   const direction = Math.sign(units);
   const firstBreak = markdown.indexOf("\n");
   return { units, points: direction * Array.from(between).length, lines: direction * (between.split("\n").length - 1),
-    titleEnd: Math.max(0, (firstBreak < 0 ? prose : firstBreak) - hidden) };
+    titleEnd: Math.max(0, (firstBreak < 0 ? prose : Math.min(prose, firstBreak)) - hidden) };
 }
 
 export function paneAnchors(anchors: readonly CommentAnchor[], offset: number) {

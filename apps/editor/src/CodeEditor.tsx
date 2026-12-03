@@ -21,7 +21,7 @@ import { forEachDiagnostic, lintGutter, setDiagnosticsEffect, linter, lintKeymap
 import { closeSearchPanel, highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
 import { markdownAnchorLine } from "./markdown-fragments";
 import { firstBodyMatch } from "./note-search";
-import { paneAnchors, panePositions, registerActiveEditor, unregisterActiveEditor, type NotePassage } from "./code-editor-reveal";
+import { paneAnchors, panePositions, registerActiveEditor, unregisterActiveEditor, type NotePassage, type PaneProjection } from "./code-editor-reveal";
 import { changedSpan } from "./changed-span";
 import { Compartment, EditorSelection, EditorState, Prec, StateEffect, StateField, Transaction, type Extension, type Text } from "@codemirror/state";
 import {
@@ -69,7 +69,7 @@ export type MarkdownFormat = "bold" | "italic" | "code" | "link";
 
 interface CodeEditorProps {
   room?: import("./note-room").NoteRoom;
-  headedMarkdown?: string;
+  projection?: PaneProjection;
   roomTextFrom?: (text: string) => number;
   value: string;
   onChange?: (value: string) => void | boolean;
@@ -161,7 +161,7 @@ export { internalLinkAt } from "./code-editor-writer-interactions";
 export { linkCompletion, mentionScope } from "./code-editor-completions";
 
 export function CodeEditor({
-  room, roomTextFrom, headedMarkdown,
+  room, roomTextFrom, projection,
   value,
   onChange,
   label,
@@ -220,9 +220,9 @@ export function CodeEditor({
     return host;
   });
   const viewRef = useRef<EditorView | undefined>(undefined);
-  const heading = useRef(headedMarkdown);
-  heading.current = headedMarkdown;
-  const points = panePositions(headedMarkdown, viewRef.current?.state.doc.length ?? value.replace(/\r\n?/g, "\n").length).points;
+  const paneProjection = useRef(projection);
+  paneProjection.current = projection;
+  const points = panePositions(projection, viewRef.current?.state.doc.length ?? value.replace(/\r\n?/g, "\n").length).points;
   const anchors = useMemo(() => paneAnchors(proseAnchors, points), [proseAnchors, points]);
   const appliedRemoteToken = useRef<number | null>(null);
   const onChangeRef = useRef(onChange);
@@ -430,7 +430,7 @@ export function CodeEditor({
       view.scrollDOM.append(host);
       setFooterHost(host);
     }
-    if (documentId) registerActiveEditor(documentId, view, () => panePositions(heading.current, view.state.doc.length));
+    if (documentId) registerActiveEditor(documentId, view, () => panePositions(paneProjection.current, view.state.doc.length));
     if (anchors.length) showCommentAnchors(view, anchors, activeComment);
     requestAnimationFrame(() => {
       if (viewRef.current !== view) return;

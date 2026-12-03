@@ -18,8 +18,6 @@ import type { AttachmentUploadGesture } from "./AttachmentUpload";
 import type { ParsedEmbeds } from "./code-editor-embed-positions";
 import type { NotePassage } from "./code-editor-reveal";
 import type { LinkOpening } from "./code-editor-writer-interactions";
-
-import { headingBodyFrom } from "./note";
 import { noteWriter } from "./workspace-chunks";
 
 interface MarkdownNoteEditorProps {
@@ -148,6 +146,12 @@ function NoteHeader({ title, titleId, readOnly, provenance, titlePlaceholder, fo
   </>;
 }
 
+// The title model chooses the initial range. Once hidden, the original line
+// belongs to that range even while someone is replacing its title letters.
+function hiddenHeadingEnd(markdown: string): number {
+  return /^#(?:[ \t][^\r\n]*)?(?:\r?\n(?:\r?\n)?|$)/.exec(markdown)?.[0].length ?? 0;
+}
+
 export function MarkdownNoteEditor({ session, editorKey, titleId = "note-title", draft, preferences, documentId, currentPath, linkTargets, recentPaths,
   getLinkSuggestions, linkTypes, onCreateLinked, embeddedFiles, embeddedNotes, files, notes, insertion, onUploadAttachment, remoteApplyToken, onTitleChange, onTitleVisibilityChange, onBodyChange,
   onOpenLink, onCreateLink, onPreviewLink, onDismissLinkPreview, onOpenFile, onOpenFileLink,
@@ -161,20 +165,35 @@ export function MarkdownNoteEditor({ session, editorKey, titleId = "note-title",
   const room = session?.roomEditor;
   const text = room?.text;
   const range = useMemo<{ whole?: boolean }>(() => ({}), [session]);
-  if (text || range.whole !== undefined) range.whole ||= session?.draft.source.kind !== "heading";
+  if (text && range.whole === undefined) range.whole = session?.draft.source.kind !== "heading";
+  if (range.whole === false && session && !hiddenHeadingEnd(session.markdown)) range.whole = true;
   // The hidden heading starts at its original '#'. Inserting before that
   // character or deleting it makes the whole Markdown visible in this pane.
   useLayoutEffect(() => {
     if (!text || range.whole) return;
     const observe: Parameters<typeof text.observe>[0] = event => {
-      if (event.delta.length && !event.delta[0].retain) range.whole = true;
+      if (event.delta.length && (!event.delta[0].retain || !hiddenHeadingEnd(text.toString()))) range.whole = true;
     };
     text.observe(observe);
     return () => text.unobserve(observe);
   }, [range, text]);
-  const currentBody = () => range.whole ? session?.markdown : session?.draft.body;
+  const currentBody = () => {
+    if (!session || range.whole === undefined) return session?.draft.body;
+    const markdown = session.markdown;
+    return range.whole ? markdown : markdown.slice(hiddenHeadingEnd(markdown));
+  };
   const value = currentBody() ?? draft.body;
-  const headedMarkdown = (text || range.whole) && session?.draft.source.kind === "heading" ? session.markdown : undefined;
+  const hasHeading = session?.draft.source.kind === "heading";
+  const markdown = range.whole !== undefined && (!range.whole || hasHeading) ? session?.markdown : undefined;
+  const projection = markdown === undefined ? undefined : { markdown, proseStart: hasHeading ? markdown.length - session.draft.body.length : 0 };
+  function changeBody(body: string) {
+    if (session && range.whole === false && session.draft.source.kind !== "heading") {
+      // On hand-back, the ordinary draft includes the temporarily empty title line.
+      const markdown = session.markdown;
+      return onBodyChange(markdown.slice(0, hiddenHeadingEnd(markdown)) + body, true);
+    }
+    return onBodyChange(body, range.whole);
+  }
   const header = <NoteHeader title={draft.title} titleId={titleId} readOnly={readOnly} provenance={provenance} titlePlaceholder={titlePlaceholder} focusTitle={focusTitle} caret={titleCaret} editorKey={editorKey}
     properties={titleProperties} onTitleChange={value => {
       if (titleEdit.current?.key !== editorKey) titleEdit.current = { key: editorKey, before: draft.title };
@@ -186,7 +205,7 @@ export function MarkdownNoteEditor({ session, editorKey, titleId = "note-title",
     }} onTitleVisibilityChange={onTitleVisibilityChange} />;
   return <article className="writing-surface" style={{ "--editor-font-size": `${preferences.fontSize}px` } as CSSProperties}>
     <Suspense fallback={<div className="note-loading"><div className="note-header">{header}</div><div className="body-editor code-editor-loading" role="status" aria-label={t`Loading note editor`} aria-busy="true"><span className="sr-only"><Trans>Preparing editor…</Trans></span><SkeletonLines count={5} /></div></div>}>
-      <noteWriter.Component headedMarkdown={headedMarkdown} room={room} roomTextFrom={!range.whole && session?.draft.source.kind === "heading" ? headingBodyFrom : undefined} key={editorKey} value={value} onChange={body => onBodyChange(body, range.whole)} label={t`Note body`} language="markdown" readOnly={readOnly}
+      <noteWriter.Component projection={projection} room={room} roomTextFrom={range.whole === false ? hiddenHeadingEnd : undefined} key={editorKey} value={value} onChange={changeBody} label={t`Note body`} language="markdown" readOnly={readOnly}
         variant="writer" placeholder={t`Start writing`} vimEnabled={preferences.vim} lineWrapping={preferences.lineWrapping}
         typewriter={preferences.focusMode && preferences.typewriterScrolling} quietMarkdown={preferences.quietMarkdown} autoFocus={autoFocus} className="body-editor" documentId={documentId}
         currentPath={currentPath} linkTargets={linkTargets} recentPaths={recentPaths} getLinkSuggestions={getLinkSuggestions} linkTypes={linkTypes} onCreateLinked={onCreateLinked}
