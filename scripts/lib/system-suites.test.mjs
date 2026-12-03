@@ -115,6 +115,18 @@ test("the Linux package fixture cache entry names the Dockerfile and the deb's d
     assert.doesNotMatch(restore, /restore-keys:/);
     assert.doesNotMatch(workflow, /linux-fixtures\.outputs\.cache-hit == 'true'/);
   }
+  // Server CI stays strict: a failure there shows in qualification. Desktop
+  // Release reaches these steps only on a tag, where a cache failure must fall
+  // back to building the images, and an empty key must never load.
+  const fixtureSteps = workflow => ["Name the Linux package fixture cache entry",
+    "Restore Linux package fixture images", "Load Linux package fixture images"]
+    .map(name => workflow.match(new RegExp(`- name: ${name}\\n[\\s\\S]*?(?=\\n\\s+(?:#|- ))`))[0]);
+  const [serverCi, desktopRelease] = workflows;
+  for (const step of fixtureSteps(serverCi)) assert.doesNotMatch(step, /continue-on-error/);
+  for (const step of fixtureSteps(desktopRelease)) assert.match(step, /\n\s+continue-on-error: true\n/);
+  const [, desktopRestore, desktopLoad] = fixtureSteps(desktopRelease);
+  assert.match(desktopRestore, /if: .*steps\.linux-fixtures-key\.outputs\.key != ''/);
+  assert.match(desktopLoad, /if: .*steps\.linux-fixtures-key\.outputs\.key != '' && /);
 });
 
 test("a Linux package fixture build retries twice with backoff, then fails", async () => {
