@@ -2,7 +2,7 @@
 import { history, redo, undo } from "@codemirror/commands";
 import { Compartment, EditorState, type Extension, type Text } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { roomBinding, showRoomPeers, showRoomText, type RoomBindingOptions, type RoomRange, type RoomSelection } from "./room.js";
 
@@ -158,6 +158,16 @@ describe("an editor bound to a room's text", () => {
     expect(shown(view)).toBe("one\n");
     type(view, 0, "mine ");
     expect(theirs.toString()).toBe("one\ntheirs\n");
+  });
+
+  it("is removed without complaint after the host said the editor shows something else", () => {
+    const [mine, theirs] = room("one\n");
+    const view = editor(mine, { shows: () => false });
+    theirs.insert(0, "zero\n");
+    const complaint = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    view.destroy();
+    expect(complaint).not.toHaveBeenCalled();
+    complaint.mockRestore();
   });
 
   it("moves an editor to another text", () => {
