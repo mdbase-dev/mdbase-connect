@@ -147,6 +147,8 @@ describe("mdbase connect server", () => {
       url: "/v1/dev/session",
       payload: { name: "Acceptance user", email: "acceptance@example.com" }
     });
+    expect((await db.query("SELECT legacy_email_key FROM users WHERE email = $1", ["acceptance@example.com"])).rows)
+      .toEqual([{ legacy_email_key: "acceptance@example.com" }]);
     const setCookie = session.headers["set-cookie"]!;
     const cookie = (Array.isArray(setCookie) ? setCookie[0] : setCookie).split(";")[0];
     await db.query(
@@ -1661,6 +1663,8 @@ describe("mdbase connect server", () => {
       pending_authorizations: []
     }));
 
+    expect((await db.query("SELECT legacy_email_key FROM users WHERE email=$1", ["callumalpass@gmail.com"])).rows)
+      .toEqual([{ legacy_email_key: "callumalpass@gmail.com" }]);
     const developmentLogin = await app.inject({
       method: "POST",
       url: "/v1/dev/session",
