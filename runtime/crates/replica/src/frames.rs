@@ -22,7 +22,7 @@
 //! Wire shapes the contract leaves open (the `describe` result, `validate` result)
 //! are documented in the SDK frame-layer contract.
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 use mdbn_wire::cbor::{self, Cbor};
 use mdbn_wire::client::{
@@ -87,18 +87,10 @@ struct Held {
     started: Option<i64>,
 }
 
-/// Per-session frame state.
-#[derive(Debug, Default)]
-struct SessionState {
-    /// Replica → client requests awaiting the client's response (fence).
-    callbacks: BTreeMap<u64, CallbackId>,
-    next_callback: u64,
-}
-
 /// The frame layer for one replica. See the module docs.
 #[derive(Debug, Default)]
 pub struct Frames {
-    sessions: BTreeMap<SessionId, SessionState>,
+    sessions: BTreeSet<SessionId>,
     held: Vec<Held>,
     deferred: Vec<Deferred>,
     out: Vec<QueuedFrame>,
@@ -475,7 +467,7 @@ impl Frames {
         };
         let (session, response) = match result {
             Ok((s, hello)) => {
-                self.sessions.insert(s, SessionState::default());
+                self.sessions.insert(s);
                 (Some(s), response_bytes(id, Ok(hello.to_cbor())))
             }
             Err(e) => (None, response_bytes(id, Err(e))),
@@ -491,7 +483,7 @@ impl Frames {
 
     /// Feed one encoded frame received from `session`'s client.
     pub fn on_frame(&mut self, api: &mut dyn ClientApi, session: SessionId, frame: &[u8]) {
-        if !self.sessions.contains_key(&session) {
+        if !self.sessions.contains(&session) {
             return;
         }
         let parsed = cbor::decode(frame)
@@ -510,7 +502,7 @@ impl Frames {
 
     /// Close a session (transport closed): drops held requests and callbacks.
     pub fn close(&mut self, api: &mut dyn ClientApi, session: SessionId) {
-        if self.sessions.remove(&session).is_some() {
+        if self.sessions.remove(&session) {
             api.close(session);
             // Drop already serialized but unsent data when authorization or
             // apply recovery closes a session; never flush stale plaintext.
@@ -540,7 +532,7 @@ impl Frames {
 
     fn forward(&mut self, api: &mut dyn ClientApi, session: SessionId, push: Push) {
         if let Push::FileChunk(mut chunk) = push {
-            if self.sessions.contains_key(&session) {
+            if self.sessions.contains(&session) {
                 let stream = StreamId(chunk.stream);
                 self.out.push(QueuedFrame {
                     session,
@@ -553,16 +545,14 @@ impl Frames {
             return;
         }
         {
-            let Some(state) = self.sessions.get_mut(&session) else {
+            if !self.sessions.contains(&session) {
                 return;
             };
             match &push {
                 Push::FenceApply { id, .. } => {
-                    let rid = state.next_callback;
-                    state.next_callback += 1;
-                    state.callbacks.insert(rid, *id);
+                    // The replica owns the live exchange and validates its session.
                     let f = ClientFrame::Request(ClientRequest {
-                        id: rid,
+                        id: id.0,
                         method: "fence_apply".into(),
                         params: push_payload(&push),
                     });
@@ -657,7 +647,7 @@ impl Frames {
     }
 
     fn respond(&mut self, session: SessionId, id: u64, r: ApiResult<Cbor>) {
-        if !self.sessions.contains_key(&session) {
+        if !self.sessions.contains(&session) {
             return;
         }
         self.out.push(QueuedFrame {
@@ -668,21 +658,15 @@ impl Frames {
     }
 
     fn on_response(&mut self, api: &mut dyn ClientApi, session: SessionId, r: ClientResponse) {
-        let Some(cb) = self
-            .sessions
-            .get_mut(&session)
-            .and_then(|s| s.callbacks.remove(&r.id))
-        else {
-            return;
-        };
         let result = match (&r.result, &r.problem) {
             (Some(c), None) => fence_result(c),
-            // A client that failed the callback: treat the buffer as unknown.
-            _ => Some(FenceResult::NotOpen),
+            _ => None,
         };
-        if let Some(fr) = result {
-            let _ = api.fence_result(session, cb, fr);
-        }
+        let _ = api.fence_result(
+            session,
+            CallbackId(r.id),
+            result.unwrap_or(FenceResult::Failed),
+        );
     }
 
     fn on_request(&mut self, api: &mut dyn ClientApi, session: SessionId, r: ClientRequest) {
@@ -836,12 +820,18 @@ fn record_version_params(params: &Cbor) -> ApiResult<mdbn_wire::client::RecordVe
 
 fn fence_result(c: &Cbor) -> Option<FenceResult> {
     let m = fields(c).ok()?;
+    if field(m, 1).is_some_and(|buffer| {
+        !matches!(buffer, Cbor::Text(text)
+        if mdbn_core::plan::admission::RecordWriteAdmission::Synced.check_source(text).is_ok())
+    }) {
+        return None;
+    }
     match field(m, 0)? {
         Cbor::Uint(0) => Some(FenceResult::Applied),
         Cbor::Uint(1) => Some(FenceResult::NotOpen),
         Cbor::Uint(2) => match field(m, 1) {
             Some(Cbor::Text(b)) => Some(FenceResult::BufferChanged(b.clone())),
-            _ => Some(FenceResult::NotOpen),
+            _ => None,
         },
         _ => None,
     }

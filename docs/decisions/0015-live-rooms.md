@@ -787,15 +787,16 @@ both have to cover. Those that need only Obsidian have been run in it (below).
   renamed by the daemon, during a room closes the note's views in Obsidian,
   and what was typed since the last save is written to neither path. It is
   in the room if the binding sent it. Where the plugin renames through
-  Obsidian, the views follow and so does the save.
+  Obsidian, the views follow and so does the save. A future wire method for
+  renaming through the editor could carry its buffer across the move.
 - **Two panes or windows on one note** are several editors that Obsidian
   keeps level, with one save. The plugin's fence reports one hash for a
   path, which fits. The binding does not: a change it makes in one view is
   replayed in the others, so a binding in each would send it once per view,
   and a binding in one sees the person's typing in another pane only as that
   replay. Which view is bound is decided below (the plugin).
-- **A fence request that fails** is not an answer of "not open". The frame
-  layer reads it as one today, and "not open" permits writing the file.
+- **A fence request that fails** is not an answer of "not open". Only an
+  explicit answer from the holder can release the current text change.
 - **A collection without sync** shows a write as confirmed only once the file
   has it (`replica-client-api.md` §6). A field changed by another app on the
   machine therefore has to reach the buffer before it is confirmed, or the
@@ -803,7 +804,8 @@ both have to cover. Those that need only Obsidian have been run in it (below).
 - **Waiting for publication.** While people type, the bytes the fence
   expects may never be on disk as a whole. What ends a `wait: published` has
   to be the effect of the write, and it has to survive a restart: the waits
-  are kept in memory, and an unknown one is answered as published.
+  for ordinary files live in memory, while the fence keeps its mutation outcomes
+  with the file obligations.
 - **Where the plugin owns the sync**, its own code writes the vault and the
   open editors. A rule in the replica does not reach it; the same rule has
   to be in that code.
@@ -862,14 +864,19 @@ the person's edit: no conflict, no hold. Delivered to the buffer first, B is
 in what Obsidian saves.
 
 - **Who holds a fence.** A session of the app that hosts the replica on this
-  machine, which is what the plugin's link is, on a replica that keeps files.
+  machine, which includes the plugin’s link, on a file-backed replica with sync and an immediate store.
   One session holds a path: a report naming a path another session holds is
   refused whole. The claim ends with the session. Only a record's file is
   held. A report may name other files a view shows, a type's definition
-  among them; they are not claimed and are written as before.
+  among them; they are not claimed and are written as before. Only mirrored
+  paths may be held. Excluding a folder ends its claims and returns its files
+  to ordinary publication.
 - **A write of a held path goes to the buffer**, as `fence_apply` against the
-  document the replica last showed, one at a time for a path. After
-  `applied` the replica waits for the file. After `buffer_changed` it merges
+  last verified file text, one delivery at a time for a path. A removal or move uses
+  ordinary conditional publication against the known file and ends the source claim. After
+  `applied` the replica queues later changes until a save shows the delivery,
+  the owner reports its buffer clean at the verified file, or the path is
+  released. The next delivery starts from the verified file. After `buffer_changed` it merges
   the returned buffer, the document it was changing and its target with
   Core's record merge and asks again against the returned buffer. Where they
   overlap it asks nothing more. The write stays outstanding, the editor's
@@ -879,12 +886,24 @@ in what Obsidian saves.
   bytes as `mine`. No hold is made from a buffer. `not_open` from the
   session that holds the path is the only answer after which the replica
   writes the file itself. An answer that failed, cannot be read or is late
-  is not that answer, and neither is a session that has gone.
+  is not that answer, and neither is a session that has gone. Reporting the
+  path again revokes any earlier permission and offers a failed or expired
+  request again. A request in flight or an overlap still waits.
 - **What the replica keeps.** What it knows of a file stays what it read or
-  wrote there. What an editor accepted is not that, and is kept apart: one
-  outstanding write through the fence for a record and path, durable, made
-  in the transaction that makes the write necessary, with what the file
-  held, the target and what the editor was asked to hold. Without it, a
+  wrote there. What an editor accepted is not that, and is kept apart: a durable obligation for the file at that path, made in the transaction
+  that changes its wanted state. It records the last verified file and the
+  ordered targets whose mutations still await publication. It also keeps the
+  last acknowledged logical target and the hash of the buffer which accepted
+  it until a live read shows that buffer or a save built on the delivery,
+  the owner confirms its clean buffer matches the file, or the path is released. This permits
+  a delayed save to arrive before the editor reports after a restart. The new
+  process verifies its stored file text by reading the live path. When an unsettled
+  read cannot supply the indexed bytes, or the live file has become non-text,
+  the row waits for verified text. Ordinary ingest retains its evidence.
+  At most 16 targets wait on a path. Adding another ends the oldest receipt
+  as unpublished. A target removed on expiry, failure, or pruning passes the
+  pieces it still has to show to its successor. Each such mutation
+  keeps its own deadline and outcome, including the result of ordinary sibling files. Without it, a
   restart between `applied` and the save finds a file that is neither what
   it wrote nor what it wants and holds the person's typing as of unknown
   origin.
@@ -898,7 +917,21 @@ in what Obsidian saves.
   from before it can carry the new body with the old field. The pieces are
   compared as text, not field by field: a write can change a comment or the
   order of keys and no field. Writes of one record wait in order, and a
-  read that shows a later one has shown those before it. A read that shows
+  read that shows a later one has shown those before it. A save of the
+  acknowledged buffer captures only the person's difference from its logical
+  target. A later save also uses that target when Core’s merge of the delivery
+  and the save against the previous file is clean and equals the save. That
+  reads the save as the editor's buffer with the delivery in it. A writer that
+  made the same change by itself on the old file writes the same bytes, and
+  its copy of that change is then taken for the delivery's: a later write of
+  the value stands over it and no conflict is recorded. Reading it the other
+  way would have every save typed beside a delivered change put that change
+  back after a peer had changed it again. Otherwise
+  the changed source pieces distinguish a save built on the delivery from earlier typing. When it shows some changed pieces and the others still have
+  their old file text, those pieces remain owed. The acknowledgement waits. When the owner reports clean after acknowledging and that report matches the
+  verified file, in either arrival order, the replica reoffers the missing piece, including a reversal made before the save. A read of unchanged
+  live bytes can show such a target. Evidence from a file the store replaced
+  is an ordinary external edit and proves nothing about the live path. A read that shows
   neither is an edit from outside and is merged as one; when the file then
   holds exactly the document the replica wants, the file is at or past the
   write, and it counts as published whatever the merge made of it. Core
@@ -907,7 +940,12 @@ in what Obsidian saves.
   comment, as it does between two devices. Nothing weaker counts. A piece
   rewritten since proves nothing by itself, and a write whose file never
   reaches the wanted document has its wait for publication run out
-  (`replica-client-api.md` §6).
+  (`replica-client-api.md` §6). The path obligation survives expiry and a
+  handoff to ordinary publication. If publication fails, the next live read
+  drives the outstanding change again. The obligation ends when the file has
+  reached the wanted state and the editor's delivery has reached the file,
+  or the holder has gone and the file has reached that state. When a later write deletes the record, verified
+  absence at its former path publishes the preceding writes and the delete in order.
 - **When the session is gone**, by a disconnect or because the daemon
   restarted, the replica cannot ask. A save outlives the plugin by at most
   Obsidian's 2 seconds, so an outstanding write waits 5 seconds for a

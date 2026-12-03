@@ -242,6 +242,7 @@ struct Mock {
     pushes: Vec<(SessionId, Push)>,
     receipts: Vec<Receipt>,
     submit_receipts: Option<Vec<Receipt>>,
+    fence_callback: Option<(SessionId, CallbackId)>,
     fence_results: Vec<(CallbackId, FenceResult)>,
     closed: Vec<SessionId>,
     next_session: u64,
@@ -633,6 +634,7 @@ impl ClientApi for Mock {
     fn fence_report(&mut self, s: SessionId, editors: Vec<FenceEditor>) -> ApiResult<()> {
         // Ask the client to apply an edit to the first open file.
         if let Some(e) = editors.first() {
+            self.fence_callback = Some((s, CallbackId(77)));
             self.pushes.push((
                 s,
                 Push::FenceApply {
@@ -648,7 +650,11 @@ impl ClientApi for Mock {
         }
         Ok(())
     }
-    fn fence_result(&mut self, _: SessionId, id: CallbackId, r: FenceResult) -> ApiResult<()> {
+    fn fence_result(&mut self, s: SessionId, id: CallbackId, r: FenceResult) -> ApiResult<()> {
+        if self.fence_callback != Some((s, id)) {
+            return Err(ErrorCode::InvalidRequest.err("unknown callback"));
+        }
+        self.fence_callback = None;
         self.fence_results.push((id, r));
         Ok(())
     }
@@ -1580,40 +1586,72 @@ fn await_times_out_with_the_pending_receipt_and_can_be_cancelled() {
 
 #[test]
 fn fence_apply_round_trips_as_a_replica_request() {
-    let (mut api, mut f, s) = open();
-    let report = smap(vec![(
-        0,
-        Cbor::Array(vec![smap(vec![
-            (0, Cbor::Text("a.md".into())),
-            (1, Cbor::Bool(false)),
-            (2, B32([2; 32]).to_cbor()),
-        ])]),
-    )]);
-    f.on_frame(&mut api, s, &request(1, "fence_report", report));
-    let out = frames_out(&mut f);
-    let req = out
-        .iter()
-        .find_map(|fr| match fr {
-            ClientFrame::Request(r) => Some(r.clone()),
-            _ => None,
+    for (result, problem, expected) in [
+        (
+            Some(smap(vec![
+                (0, Cbor::Uint(2)),
+                (1, Cbor::Text("buf".into())),
+            ])),
+            None,
+            FenceResult::BufferChanged("buf".into()),
+        ),
+        (
+            Some(smap(vec![(0, Cbor::Uint(2))])),
+            None,
+            FenceResult::Failed,
+        ),
+        (
+            Some(smap(vec![(0, Cbor::Uint(1)), (1, Cbor::Bool(false))])),
+            None,
+            FenceResult::Failed,
+        ),
+        (
+            Some(smap(vec![
+                (0, Cbor::Uint(1)),
+                (
+                    1,
+                    Cbor::Text("x".repeat(mdbn_core::plan::admission::SYNCED_RECORD_MAX_BYTES + 1)),
+                ),
+            ])),
+            None,
+            FenceResult::Failed,
+        ),
+        (
+            None,
+            Some(ErrorCode::Unavailable.problem("failed")),
+            FenceResult::Failed,
+        ),
+    ] {
+        let (mut api, mut f, s) = open();
+        let report = smap(vec![(
+            0,
+            Cbor::Array(vec![smap(vec![
+                (0, Cbor::Text("a.md".into())),
+                (1, Cbor::Bool(false)),
+                (2, B32([2; 32]).to_cbor()),
+            ])]),
+        )]);
+        f.on_frame(&mut api, s, &request(1, "fence_report", report));
+        let out = frames_out(&mut f);
+        let req = out
+            .iter()
+            .find_map(|fr| match fr {
+                ClientFrame::Request(r) => Some(r.clone()),
+                _ => None,
+            })
+            .expect("fence_apply request");
+        assert_eq!(req.method, "fence_apply");
+        let answer = ClientFrame::Response(ClientResponse {
+            id: req.id,
+            result,
+            problem,
         })
-        .expect("fence_apply request");
-    assert_eq!(req.method, "fence_apply");
-    let answer = ClientFrame::Response(ClientResponse {
-        id: req.id,
-        result: Some(smap(vec![
-            (0, Cbor::Uint(2)),
-            (1, Cbor::Text("buf".into())),
-        ])),
-        problem: None,
-    })
-    .to_bytes()
-    .unwrap();
-    f.on_frame(&mut api, s, &answer);
-    assert_eq!(
-        api.fence_results,
-        vec![(CallbackId(77), FenceResult::BufferChanged("buf".into()))]
-    );
+        .to_bytes()
+        .unwrap();
+        f.on_frame(&mut api, s, &answer);
+        f.on_frame(&mut api, s, &answer);
+        assert_eq!(api.fence_results, vec![(CallbackId(77), expected)]);
+    }
 }
 
 #[test]

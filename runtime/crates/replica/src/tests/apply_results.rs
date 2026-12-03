@@ -1492,7 +1492,8 @@ fn failed_apply_on_disk_moves_memory_as_far_as_it_got() {
         seen_before(&mut d.r);
         if captured {
             // NATIVE is a file, not a record: the view shows nothing for it.
-            d.r.capture_before(DiskKey::Record(NATIVE));
+            let before = d.r.capture_before([DiskKey::Record(NATIVE)]).unwrap();
+            d.r.before.extend(before);
         }
         let seen = d.r.before.clone();
         let head = retain(&mut d.r);
@@ -1599,7 +1600,8 @@ fn seen_before<S: Store>(r: &mut Replica<S>) {
             ..Tx::default()
         },
     );
-    r.capture_before(DiskKey::Record(SEEN));
+    let before = r.capture_before([DiskKey::Record(SEEN)]).unwrap();
+    r.before.extend(before);
     assert!(matches!(
         r.before.get(&DiskKey::Record(SEEN)),
         Some(Some(_))
@@ -1798,19 +1800,6 @@ fn read_faults_by_read() {
         "stats",
         "changed",
     ];
-    // An applied entry that changes the catalog.
-    const ALL_CATALOG: &[&str] = &[
-        "before",
-        "catalog",
-        "head",
-        "log_time",
-        "policy",
-        "query_context",
-        "retaining",
-        "sem_ratchet",
-        "stats",
-        "changed",
-    ];
     let cases: [(&str, Setup, &str, Exceptions, Memory); 6] = [
         (
             "delegated file ops",
@@ -1818,28 +1807,14 @@ fn read_faults_by_read() {
             "file file record file record tombstone record_at file_at pending_get holds record \
              resources",
             // The text table reads a failed source record as a missing one and
-            // voids; then the capture of what the disk shows.
-            &[(2, "V7: text table"), (10, "applied")],
+            // voids. A failed disk before-state read aborts the entry.
+            &[(2, "V7: text table")],
             &[
                 (0, &[]),
                 // The void.
                 (2, &["head", "policy", "retaining"]),
                 (3, &[]),
                 (9, &["changed"]),
-                // Applied, and this replica's own entry is not counted.
-                (
-                    10,
-                    &[
-                        "before",
-                        "head",
-                        "log_time",
-                        "policy",
-                        "query_context",
-                        "retaining",
-                        "sem_ratchet",
-                        "changed",
-                    ],
-                ),
                 (11, &["before", "policy", "changed"]),
             ],
         ),
@@ -1848,11 +1823,10 @@ fn read_faults_by_read() {
             every_legacy_arm,
             "file record tombstone record file tombstone file record_at file_at record_at \
              file_at resources pending_get holds record record resources",
-            &[(14, "applied"), (15, "applied")],
+            &[],
             &[
                 (0, &[]),
                 (13, &["changed"]),
-                (14, ALL_CATALOG),
                 (16, &["before", "policy", "changed"]),
             ],
         ),
@@ -1869,14 +1843,12 @@ fn read_faults_by_read() {
                 (8, "applied"),
                 (9, "applied"),
                 (10, "applied"),
-                (13, "applied"),
             ],
             &[
                 (0, &[]),
                 (5, ALL),
                 (11, &["stats"]),
                 (12, &["stats", "changed"]),
-                (13, ALL),
                 (14, &["before", "policy", "stats", "changed"]),
             ],
         ),
@@ -1933,4 +1905,104 @@ fn read_faults_by_read() {
             "{name}"
         );
     }
+}
+
+#[test]
+fn historical_apply_does_not_store_oversized_editor_steps() {
+    use crate::api::{ClientApi, FenceEditor, SessionAuth};
+    use mdbn_wire::intent::{DocVersion, Document};
+    let mut n = node();
+    let mut c = legacy_setup(&mut n);
+    let mut d = on_disk(n);
+    let path = "taken.md";
+    let orig = "held\n";
+    assert_eq!(
+        d.r.store.disk_revision(path).unwrap(),
+        Some(mdbn_wire::hash::sha256(orig.as_bytes()))
+    );
+    let (s, h) =
+        d.r.hello(
+            SessionAuth::Host,
+            mdbn_wire::client::HelloParams {
+                versions: vec![Version { major: 1, minor: 0 }],
+                client_name: "review".into(),
+                client_version: "1".into(),
+                features: Some(vec!["fence".into()]),
+                timezone: None,
+            },
+        )
+        .unwrap();
+    assert!(h.features.iter().any(|s| s == "fence"));
+    d.r.fence_report(
+        s,
+        vec![FenceEditor {
+            path: path.into(),
+            dirty: false,
+            buffer: mdbn_wire::hash::sha256(orig.as_bytes()),
+        }],
+    )
+    .unwrap();
+    // Historical accepted records are replayed independently of current new-write admission.
+    let limit = mdbn_core::plan::admission::SYNCED_RECORD_MAX_BYTES;
+    let large = "x".repeat(limit + 1);
+    let doc = |s: &str| DocVersion {
+        path: path.into(),
+        doc: Text::Inline(s.into()),
+    };
+    c.payload.effects = vec![record(HOLDER, path, &large)];
+    c.payload.mutation.ops = vec![rt::Op::Legacy(Op::Document(Document {
+        id: HOLDER,
+        base: Some(doc(orig)),
+        new: Some(doc(&large)),
+        if_revision: None,
+    }))];
+    apply(&mut d.r, &c);
+    let rows = d.r.store.editor_writes().unwrap();
+    let sizes: Vec<_> = rows
+        .iter()
+        .flat_map(|r| r.steps.iter())
+        .map(|s| {
+            (
+                s.target.as_ref().map(String::len),
+                s.expected.as_ref().map(String::len),
+            )
+        })
+        .collect();
+    assert!(
+        sizes
+            .iter()
+            .all(|(a, b)| a.unwrap_or(0) <= limit && b.unwrap_or(0) <= limit),
+        "fence step target and expected byte lengths {sizes:?}"
+    );
+    d.r.materialize().unwrap();
+    assert!(
+        d.r.take_pushes()
+            .iter()
+            .all(|(_, push)| !matches!(push, Push::FenceApply { .. }))
+    );
+    let disk = d.disk.borrow();
+    let writes: Vec<_> = disk
+        .committed
+        .iter()
+        .flat_map(|tx| &tx.publish)
+        .filter_map(|op| match op {
+            crate::store::Publish::Write {
+                path: dest,
+                expect,
+                content: crate::store::Content::Text(text),
+                ..
+            } if dest == path && text == &large => Some(expect),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        writes,
+        vec![&crate::store::Expect::Revision(mdbn_wire::hash::sha256(
+            orig.as_bytes()
+        ))]
+    );
+    assert_eq!(
+        d.r.store.disk_revision(path).unwrap(),
+        Some(mdbn_wire::hash::sha256(large.as_bytes()))
+    );
 }

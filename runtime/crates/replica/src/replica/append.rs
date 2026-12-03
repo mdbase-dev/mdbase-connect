@@ -1294,7 +1294,7 @@ impl<S: Store> Replica<S> {
                 (!rest.is_empty()).then(|| super::lost_tail::encode_resurrected(&rest)),
             ));
         }
-        self.store.commit(tx)?;
+        let affected = self.rebuild_local_view_with_tx(&BTreeSet::new(), tx)?;
         self.refused = fence;
         if let Some((warn, paths)) = warnings {
             for (path, code) in paths {
@@ -1312,7 +1312,9 @@ impl<S: Store> Replica<S> {
             self.push_durable_receipt(r.clone());
             self.hosted_resolve(r);
         }
-        self.after_local_change()?;
+        self.status_dirty = true;
+        self.notify(&affected);
+        self.materialize()?;
         Ok(())
     }
 
@@ -1875,6 +1877,7 @@ impl<S: Store> Replica<S> {
             reverse_upload,
             install_native,
             install_text,
+            self.next_editor_wakeup(),
             self.attachment_read_deadline(),
             self.declared_setup_rpc_job.as_ref().map(|job| job.deadline),
             self.presence_next_wakeup(),

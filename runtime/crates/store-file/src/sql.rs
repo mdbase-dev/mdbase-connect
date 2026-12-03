@@ -998,6 +998,13 @@ impl<I: IndexStorage> SqlStore<I> {
     }
 }
 
+fn editor_cbor(value: Option<&SqlValue>) -> StoreResult<Cbor> {
+    let Some(SqlValue::Blob(bytes)) = value else {
+        return Err(corrupt("editor publication bytes"));
+    };
+    cbor::decode(bytes).map_err(|_| corrupt("editor publication CBOR"))
+}
+
 fn row0(r: &[SqlValue]) -> StoreResult<&SqlValue> {
     r.first().ok_or_else(|| corrupt("row"))
 }
@@ -1520,6 +1527,74 @@ impl<I: IndexStorage> Store for SqlStore<I> {
             |r| lreceipt_d(row0(r)?),
         )
     }
+    fn editor_writes(&self) -> StoreResult<Vec<mdbn_replica::store::EditorWrite>> {
+        self.all(
+            "SELECT row FROM st_editor_write WHERE kind=0 ORDER BY key",
+            vec![],
+            |r| {
+                let Cbor::Array(items) = editor_cbor(r.first())? else {
+                    return Err(corrupt("editor path row"));
+                };
+                let [path, disk, ack, Cbor::Array(steps)] = items.as_slice() else {
+                    return Err(corrupt("editor path columns"));
+                };
+                let steps = steps
+                    .iter()
+                    .map(|s| {
+                        let Cbor::Array(s) = s else {
+                            return Err(corrupt("editor target"));
+                        };
+                        let [m, a, b, target, expected] = s.as_slice() else {
+                            return Err(corrupt("editor target columns"));
+                        };
+                        Ok(mdbn_replica::store::EditorTarget {
+                            mutation: w(m, "mutation")?,
+                            changed: [w(a, "prefix")?, w(b, "body")?],
+                            target: opt_w(target, "target")?,
+                            expected: opt_w(expected, "expected")?,
+                        })
+                    })
+                    .collect::<StoreResult<_>>()?;
+                Ok(mdbn_replica::store::EditorWrite {
+                    path: w(path, "path")?,
+                    disk: opt_w(disk, "disk")?,
+                    acknowledged: match ack {
+                        Cbor::Null => None,
+                        Cbor::Array(pair) => {
+                            let [logical, buffer] = pair.as_slice() else {
+                                return Err(corrupt("editor acknowledgement columns"));
+                            };
+                            Some(mdbn_replica::store::AcknowledgedBuffer {
+                                logical: w(logical, "logical")?,
+                                buffer: w(buffer, "buffer")?,
+                            })
+                        }
+                        _ => return Err(corrupt("editor acknowledgement")),
+                    },
+                    steps,
+                })
+            },
+        )
+    }
+    fn editor_outcomes(&self) -> StoreResult<Vec<(Uuid, mdbn_replica::store::EditorOutcome)>> {
+        use mdbn_replica::store::EditorOutcome::*;
+        self.all(
+            "SELECT key,row FROM st_editor_write WHERE kind=1 ORDER BY key",
+            vec![],
+            |r| {
+                let outcome = match editor_cbor(r.get(1))? {
+                    Cbor::Bool(true) => Published,
+                    Cbor::Bool(false) => NotPublished,
+                    Cbor::Array(v) if v.len() == 2 => Pending {
+                        deadline: w(&v[0], "deadline")?,
+                        paths: w(&v[1], "paths")?,
+                    },
+                    _ => return Err(corrupt("editor mutation row")),
+                };
+                Ok((uuid_of(row0(r)?)?, outcome))
+            },
+        )
+    }
     fn holds(&self) -> StoreResult<Vec<Hold>> {
         self.all("SELECT row FROM st_hold ORDER BY id", vec![], hold_row)
     }
@@ -1557,8 +1632,7 @@ impl<I: IndexStorage> Store for SqlStore<I> {
             },
         )
     }
-    /// Snapshot-install staging is persistent: staged rows survive a reopen
-    /// until a swap or a discard (`Tx::stage`).
+
     fn stages(&self) -> bool {
         true
     }
@@ -1838,6 +1912,60 @@ impl<I: IndexStorage> SqlStore<I> {
             s.push(st(
                 "DELETE FROM st_lreceipt WHERE resolved < ?",
                 vec![SqlValue::Integer(tm)],
+            ));
+        }
+        for (key, _) in &tx.editor_writes_del {
+            s.push(st(
+                "DELETE FROM st_editor_write WHERE kind=0 AND key=?",
+                vec![blob(key.as_bytes().to_vec())],
+            ));
+        }
+        for row in &tx.editor_writes_put {
+            let steps = row
+                .steps
+                .iter()
+                .map(|p| {
+                    Cbor::Array(vec![
+                        p.mutation.to_cbor(),
+                        p.changed[0].to_cbor(),
+                        p.changed[1].to_cbor(),
+                        opt_c(&p.target),
+                        opt_c(&p.expected),
+                    ])
+                })
+                .collect();
+            let value = Cbor::Array(vec![
+                row.path.to_cbor(),
+                opt_c(&row.disk),
+                row.acknowledged.as_ref().map_or(Cbor::Null, |ack| {
+                    Cbor::Array(vec![ack.logical.to_cbor(), ack.buffer.to_cbor()])
+                }),
+                Cbor::Array(steps),
+            ]);
+            let key = mdbn_core::paths::path_key(&row.path);
+            s.push(st(
+                "INSERT OR REPLACE INTO st_editor_write(kind,key,row) VALUES(0,?,?)",
+                vec![blob(key.into_bytes()), blob(enc(value)?)],
+            ));
+        }
+        for m in &tx.editor_outcomes_del {
+            s.push(st(
+                "DELETE FROM st_editor_write WHERE kind=1 AND key=?",
+                vec![b(m)],
+            ));
+        }
+        for (m, o) in &tx.editor_outcomes_put {
+            use mdbn_replica::store::EditorOutcome::*;
+            let value = match o {
+                Pending { deadline, paths } => {
+                    Cbor::Array(vec![deadline.to_cbor(), paths.to_cbor()])
+                }
+                Published => Cbor::Bool(true),
+                NotPublished => Cbor::Bool(false),
+            };
+            s.push(st(
+                "INSERT OR REPLACE INTO st_editor_write(kind,key,row) VALUES(1,?,?)",
+                vec![b(m), blob(enc(value)?)],
             ));
         }
         for id in &tx.holds_del {

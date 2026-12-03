@@ -559,6 +559,7 @@ fn only_authenticated_resource_dependency_reads_arm_redelivery() {
 fn mirror_gate_blocks_resource_read_and_currentness_before_filesystem_io() {
     closed_mirror_effect(|s| {
         let observation = Observation {
+            from_replaced_file: false,
             token: mdbn_replica::store::ObservationId(1),
             path: "local.md".into(),
             base: None,
@@ -1336,6 +1337,24 @@ fn inner_abort_cannot_certify_outer_file_durability() {
         matches!(error, mdbn_replica::store::StoreError::Io(_)),
         "the forwarding site must downgrade an inner strong abort"
     );
+}
+
+#[test]
+fn editor_read_of_an_already_reported_save_preserves_its_token_and_base() {
+    let w = World::new(ReplaceStrategy::Exchange, CaseSensitivity::Sensitive);
+    let mut s = w.open();
+    assert!(publish(&mut s, write("a.md", RExpect::Absent, "old")).is_empty());
+    w.p.fs.write_replace("a.md", b"saved").unwrap();
+    s.request_rescan();
+    let queued = s.observe(None).unwrap();
+    assert_eq!(queued.len(), 1);
+    let read = s.observe_editor_file("a.md").unwrap();
+    assert_eq!(read.len(), 1);
+    assert_eq!(text(&read[0]), Some("saved"));
+    assert_eq!(read[0].token, queued[0].token);
+    assert_eq!(read[0].base, Some(revision(b"old")));
+    ack(&mut s, &read);
+    assert_eq!(s.disk_revision("a.md"), Some(revision(b"saved")));
 }
 
 #[test]
@@ -2922,4 +2941,186 @@ fn invalid_utf8_notice_survives_rescan_and_clears_on_repair_or_removal() {
     w.p.fs.unlink("bad.md");
     s.observe(Some(&["bad.md".into()])).unwrap();
     assert!(!s.stats.unsupported_paths.contains_key("bad.md"));
+}
+
+#[test]
+fn matching_base_revisions_can_describe_either_a_live_or_displaced_file() {
+    let observe = |displaced: bool| {
+        let w = World::new(ReplaceStrategy::Exchange, CaseSensitivity::Sensitive);
+        let mut s = w.open();
+        assert!(publish(&mut s, write("a.md", RExpect::Absent, "A")).is_empty());
+        let first = w.p.fs.ino("a.md").unwrap();
+        assert!(publish(&mut s, write("a.md", rev("A"), "B")).is_empty());
+        assert!(publish(&mut s, write("a.md", rev("B"), "A")).is_empty());
+        let current = w.p.fs.ino("a.md").unwrap();
+        assert_ne!(current, first);
+        w.p.fs
+            .write_inode(if displaced { first } else { current }, b"C");
+        s.on_events(&[event("a.md")]);
+        w.clock.advance(2_100);
+        let observations = s.observe(None).unwrap();
+        assert_eq!(observations.len(), 1, "{observations:?}");
+        let obs = observations.into_iter().next().unwrap();
+        assert_eq!(obs.base, s.disk_revision("a.md"));
+        assert_eq!(obs.from_replaced_file, displaced);
+        let mdbn_replica::store::FileBase::Text(visible) = s.editor_file_base("a.md").unwrap()
+        else {
+            panic!("expected live text")
+        };
+        (
+            (obs.path, obs.base, obs.now, obs.moved_from, obs.provenance),
+            visible,
+        )
+    };
+    let (late, live_path_after_late) = observe(true);
+    let (live, live_path_after_live) = observe(false);
+    assert_eq!(late, live);
+    assert_eq!(late.2, Some(Observed::Text("C".into())));
+    assert_eq!(late.4, Provenance::Normal);
+    assert_eq!(
+        (live_path_after_late.as_str(), live_path_after_live.as_str()),
+        ("A", "C")
+    );
+}
+
+#[test]
+fn an_editor_read_during_truncation_has_no_verified_text_to_offer() {
+    let world = World::new(ReplaceStrategy::Exchange, CaseSensitivity::Sensitive);
+    let mut store = world.open();
+    assert!(publish(&mut store, write("a.md", RExpect::Absent, "A")).is_empty());
+    world.p.fs.write_in_place("a.md", b"").unwrap();
+    assert_eq!(
+        store.editor_file_base("a.md").unwrap(),
+        mdbn_replica::store::FileBase::Text(String::new())
+    );
+    assert_eq!(store.disk_revision("a.md"), Some(revision(b"A")));
+    assert!(store.observe_editor_file("a.md").unwrap().is_empty());
+    world.p.fs.write_in_place("a.md", b"A typing").unwrap();
+    world.clock.advance(200);
+    let observed = store.observe(None).unwrap();
+    assert_eq!(observed.len(), 1);
+    assert_eq!(text(&observed[0]), Some("A typing"));
+    assert_eq!(observed[0].base, Some(revision(b"A")));
+}
+
+#[test]
+fn a_folder_exclusion_also_suppresses_explicit_editor_observations_of_records() {
+    use mdbn_wire::intent::FileInclusion;
+    let w = World::new(ReplaceStrategy::Exchange, CaseSensitivity::Sensitive);
+    let mut store = w.open();
+    let path = "notes/a.md";
+    assert!(publish(&mut store, write(path, RExpect::Absent, "A")).is_empty());
+    store
+        .commit(Tx {
+            settings: Some(FileInclusion {
+                include: vec![],
+                exclude: Some(vec!["notes".into()]),
+                max_size: None,
+            }),
+            ..Tx::default()
+        })
+        .unwrap();
+    assert!(
+        !store
+            .mirrors_path(path, &store.settings().unwrap())
+            .unwrap()
+    );
+    // Record publication still honors its normal revision precondition.
+    assert!(publish(&mut store, write(path, rev("A"), "B")).is_empty());
+    assert_eq!(store.disk_revision(path), Some(revision(b"B")));
+    w.p.fs.write_in_place(path, b"A typing").unwrap();
+    store.on_events(&[event(path)]);
+    for _ in 0..2 {
+        w.clock.advance(10_000);
+        assert!(store.observe_editor_file(path).unwrap().is_empty());
+        assert!(store.observe(None).unwrap().is_empty());
+    }
+    assert_eq!(store.disk_revision(path), Some(revision(b"B")));
+    assert_eq!(
+        store.editor_file_base(path).unwrap(),
+        mdbn_replica::store::FileBase::Text("A typing".into())
+    );
+}
+
+#[test]
+fn a_truncated_record_can_settle_as_undecodable_bytes() {
+    let w = World::new(ReplaceStrategy::Exchange, CaseSensitivity::Sensitive);
+    let mut s = w.open();
+    assert!(publish(&mut s, write("a.md", RExpect::Absent, "A")).is_empty());
+    w.p.fs.write_in_place("a.md", b"").unwrap();
+    assert!(s.observe_editor_file("a.md").unwrap().is_empty());
+    w.p.fs.write_in_place("a.md", &[0xff]).unwrap();
+    w.clock.advance(200);
+    let observed = s.observe(None).unwrap();
+    assert_eq!(observed.len(), 1);
+    assert!(matches!(
+        observed[0].now,
+        Some(Observed::Attachment {
+            size: 1,
+            class: mdbn_replica::store::AttachmentClass::Ordinary,
+            ..
+        })
+    ));
+    assert_eq!(
+        s.editor_file_base("a.md").unwrap(),
+        mdbn_replica::store::FileBase::Unverified
+    );
+    assert_eq!(s.disk_revision("a.md"), Some(revision(b"A")));
+}
+
+#[test]
+fn review_r3_atomic_replacement_inside_explicit_editor_observation() {
+    let w = World::new(ReplaceStrategy::Exchange, CaseSensitivity::Sensitive);
+    let mut s = w.open();
+    assert!(publish(&mut s, write("a.md", RExpect::Absent, "indexed")).is_empty());
+    w.p.fs.write_in_place("a.md", b"target").unwrap();
+    let changed = Rc::new(Cell::new(false));
+    for n in w.p.fs.ops()..w.p.fs.ops() + 12 {
+        let changed = changed.clone();
+        w.p.fs.before_op(n, move |fs| {
+            if fs.log().last().is_some_and(|l| l.ends_with(" read a.md")) && !changed.replace(true)
+            {
+                fs.write_replace("a.md", b"typed while being read").unwrap();
+            }
+        });
+    }
+    let observed = s.observe_editor_file("a.md").unwrap();
+    assert!(changed.get());
+    assert!(observed.iter().all(|o| text(o) != Some("target")));
+    w.clock.advance(1000);
+    let new = s.observe_editor_file("a.md").unwrap();
+    assert!(
+        new.iter()
+            .any(|o| !o.from_replaced_file && text(o) == Some("typed while being read"))
+    );
+    assert_eq!(s.disk_revision("a.md"), Some(revision(b"indexed")));
+}
+
+#[test]
+fn review_r3_an_editor_reread_does_not_reaffirm_a_move_after_the_source_returns() {
+    let w = World::new(ReplaceStrategy::Exchange, CaseSensitivity::Sensitive);
+    let mut s = w.open();
+    publish(&mut s, write("a.md", RExpect::Absent, "A"));
+    w.p.fs.rename_over("a.md", "b.md");
+    s.on_events(&[event("a.md"), event("b.md")]);
+    w.clock.advance(150);
+    let mut moved = s.observe(None).unwrap();
+    w.clock.advance(300);
+    moved.extend(s.observe(None).unwrap());
+    assert_eq!(moved.len(), 1);
+    assert_eq!(moved[0].moved_from.as_deref(), Some("a.md"));
+    w.p.fs.write_replace("a.md", b"new source typing").unwrap();
+    let reread = s.observe_editor_file("b.md").unwrap();
+    assert_eq!(reread.len(), 1);
+    let dest = &reread[0];
+    assert_eq!(dest.path, "b.md");
+    assert_eq!(dest.now, Some(Observed::Text("A".into())));
+    assert_eq!(dest.moved_from, None);
+    assert_ne!(dest.token, moved[0].token);
+    s.commit(Tx {
+        ack_observations: vec![dest.token],
+        ..Tx::default()
+    })
+    .unwrap();
+    assert_eq!(s.disk_revision("a.md"), Some(revision(b"A")));
 }

@@ -7,6 +7,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
     /// deletes and creates whose windows have passed.
     pub(super) async fn settle_moves(
         &mut self,
+        settings: &Option<FileInclusion>,
         changes: &mut Vec<Change>,
         out: &mut Vec<Observation>,
     ) -> StoreResult<()> {
@@ -23,8 +24,8 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
                 let rp = Self::rel(&path)?;
                 match self.observe_io(|| self.p.stat(&rp)).await? {
                     Ok(meta) if meta.kind == FileKind::File => {
-                        self.missing.remove(&path);
-                        self.dirty.insert(path.clone(), now_ms);
+                        self.check_path(&path, settings, changes, out, true, Some(meta), false)
+                            .await?;
                         continue;
                     }
                     _ => {
@@ -189,6 +190,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
                 },
             );
             out.push(Observation {
+                from_replaced_file: true,
                 token: ObservationId(id),
                 path: e.path.clone(),
                 base: e.base,

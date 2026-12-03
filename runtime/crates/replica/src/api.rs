@@ -715,6 +715,8 @@ pub struct FenceApply {
 /// A fence client's answer.
 #[derive(Debug, Clone, PartialEq)]
 pub enum FenceResult {
+    /// The request failed or its answer could not be decoded. Internal only.
+    Failed,
     /// Applied.
     Applied,
     /// No editor has the file open any more.

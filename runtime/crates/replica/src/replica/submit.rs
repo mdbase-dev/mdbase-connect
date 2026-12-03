@@ -592,13 +592,21 @@ impl<S: Store> Replica<S> {
         if local_owner.is_some() {
             self.session(session)?;
         }
-        self.store
-            .commit(Tx {
-                pending_put: vec![row],
-                meta: vec![(meta_keys::COUNTERS.into(), i64_meta(self.clock_floor))],
-                ..Tx::default()
-            })
+        let mut tx = Tx {
+            pending_put: vec![row],
+            meta: vec![(meta_keys::COUNTERS.into(), i64_meta(self.clock_floor))],
+            ..Tx::default()
+        };
+        self.stage_editor_writes(&mut tx, &effects_for_disk, id)
             .map_err(store_err)?;
+        let before = if local_owner.is_none() {
+            self.capture_effects(&effects_for_disk).map_err(store_err)?
+        } else {
+            Default::default()
+        };
+        let editor_writes = self.editor_changes(&mut tx).map_err(store_err)?;
+        self.store.commit(tx).map_err(store_err)?;
+        self.remember_editor_writes(editor_writes);
         if let Some(owner) = local_owner {
             if let Some((digest, bytes)) = local_blob {
                 self.local_web_store_body(owner, id, digest, bytes);
@@ -611,7 +619,7 @@ impl<S: Store> Replica<S> {
             self.stamp_published(&mut receipt);
             return Ok(receipt);
         }
-        self.capture_effects(&effects_for_disk);
+        self.before.extend(before);
         self.wait_published(id, &effects_for_disk);
         {
             let view = StoreView::new(&self.store, self.catalog.clone());

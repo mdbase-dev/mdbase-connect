@@ -601,7 +601,7 @@ impl<S: Store> Replica<S> {
                 .retain(|(session, p)| *session != id || matches!(p, Push::Closed(_)));
             self.pushes.push((id, Push::Closed(problem)));
             self.client_files_close(id);
-            self.sessions.remove(&id);
+            self.editor_session_ended(id);
             self.bases_discovery.remove(id);
             self.query_cursors.close(id);
             self.submitted_by.retain(|_, s| *s != id);
@@ -958,6 +958,15 @@ impl<S: Store> ClientApi for Replica<S> {
             return Err(ErrorCode::InvalidRequest
                 .err_with_reason("invalid_timezone", format!("unknown time zone {tz}")));
         }
+        let fence = matches!(auth, SessionAuth::Host)
+            && !self.local_only()
+            && !self.is_hosted()
+            && self.store.has_files()
+            && self.store.publishes_immediately()
+            && params
+                .features
+                .as_ref()
+                .is_some_and(|wanted| wanted.iter().any(|f| f == "fence"));
         let id = SessionId(self.next_session);
         self.next_session += 1;
         self.sessions.insert(
@@ -965,6 +974,7 @@ impl<S: Store> ClientApi for Replica<S> {
             Session {
                 auth,
                 tz: params.timezone.clone(),
+                editors: fence.then(Default::default),
                 status_sub: false,
                 holds_sub: false,
                 conflicts_sub: false,
@@ -1019,7 +1029,8 @@ impl<S: Store> ClientApi for Replica<S> {
                                 || (mtime_order_supported
                                     && f == CONTRACT_QUERY_ORDER_MTIME_FEATURE)
                         } else {
-                            GRANTABLE_FEATURES.contains(&f.as_str())
+                            (fence && f == "fence")
+                                || GRANTABLE_FEATURES.contains(&f.as_str())
                                 || (f == super::presence::FEATURE && !self.is_hosted())
                                 || (f == super::room::FEATURE && !self.is_hosted())
                                 || (mtime_order_supported
@@ -1041,7 +1052,7 @@ impl<S: Store> ClientApi for Replica<S> {
         self.local_web_close(session);
         self.hosted_drop_session(session);
         self.client_files_close(session);
-        self.sessions.remove(&session);
+        self.editor_session_ended(session);
         self.declared_setup_rpc_prune();
         self.bases_discovery.remove(session);
         self.query_cursors.close(session);
@@ -1601,17 +1612,99 @@ impl<S: Store> ClientApi for Replica<S> {
         self.room_leave_now(session, record)
     }
 
-    fn fence_report(&mut self, _session: SessionId, _editors: Vec<FenceEditor>) -> ApiResult<()> {
-        not_yet("fence")
+    fn fence_report(&mut self, session: SessionId, editors: Vec<FenceEditor>) -> ApiResult<()> {
+        self.host_only(session)?;
+        if self.session(session)?.editors.is_none() {
+            return Err(ErrorCode::Unavailable.err("editor fence was not negotiated"));
+        }
+        let catalog = self.layer.catalog().unwrap_or_else(|| self.catalog.clone());
+        let mut paths = std::collections::BTreeMap::new();
+        let mut reported = Vec::new();
+        let mut tx = crate::store::Tx::default();
+        let settings = self.store.settings().map_err(store_err)?;
+        for editor in editors {
+            mdbn_core::paths::check_path(&editor.path)
+                .map_err(|_| ErrorCode::InvalidRequest.err("invalid editor path"))?;
+            let key = mdbn_core::paths::path_key(&editor.path);
+            if !catalog.is_record_path(&editor.path)
+                || !self
+                    .store
+                    .mirrors_path(&editor.path, &settings)
+                    .map_err(store_err)?
+                || self.store.file_at(&key).map_err(store_err)?.is_some()
+            {
+                continue;
+            }
+            if self.sessions.iter().any(|(id, s)| {
+                *id != session && s.editors.as_ref().is_some_and(|p| p.contains_key(&key))
+            }) {
+                return Err(ErrorCode::Conflict.err_with_reason(
+                    "editor_path_claimed",
+                    "another editor session holds this path",
+                ));
+            }
+            // Resolve the publication key before accepting any part of the report.
+            let record = self.read_holder_at(&editor.path).map_err(store_err)?;
+            reported.push((editor.path.clone(), record));
+            paths.insert(
+                key,
+                super::editor_fence::EditorClaim {
+                    path: editor.path,
+                    clean_buffer: (!editor.dirty).then_some(editor.buffer),
+                },
+            );
+        }
+        for editor in paths.values() {
+            if let Some(stored) = self.editor_row(&editor.path) {
+                let mut row = std::borrow::Cow::Borrowed(stored);
+                if self
+                    .confirm_clean_file(&mut row, editor, None)
+                    .map_err(store_err)?
+                {
+                    tx.editor_writes_put.push(row.into_owned());
+                }
+            }
+        }
+        if !tx.editor_writes_put.is_empty() {
+            self.commit_editor(tx).map_err(store_err)?;
+        }
+        let claims = self
+            .sessions
+            .get_mut(&session)
+            .and_then(|s| s.editors.as_mut())
+            .expect("negotiated editor session");
+        let ended: Vec<_> = claims
+            .keys()
+            .filter(|k| !paths.contains_key(*k))
+            .cloned()
+            .collect();
+        *claims = paths;
+        for key in ended {
+            self.editor_claim_ended(&key);
+        }
+        for (path, record) in reported {
+            self.editor_claim_reported(&path, record);
+        }
+        // As with a committed mutation, subsequent file delivery has its own
+        // outcome. A store error during delivery cannot retroactively reject a report.
+        if let Err(error) = self.materialize() {
+            self.incident(
+                mdbn_wire::client::IncidentKind::Integrity,
+                Some(mdbn_wire::common::Value::Text(format!(
+                    "editor delivery: {error}"
+                ))),
+            );
+        }
+        Ok(())
     }
 
     fn fence_result(
         &mut self,
-        _session: SessionId,
-        _id: CallbackId,
-        _result: FenceResult,
+        session: SessionId,
+        id: CallbackId,
+        result: FenceResult,
     ) -> ApiResult<()> {
-        not_yet("fence")
+        self.answer_editor(session, id, result)
     }
 
     fn take_pushes(&mut self) -> Vec<(SessionId, Push)> {

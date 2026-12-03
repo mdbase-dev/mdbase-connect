@@ -256,6 +256,33 @@ impl<P: FilePlatform + 'static, M: Store, D: DiskDb> Store for FileStore<P, M, D
     fn local_receipt(&self, mutation: &Uuid) -> StoreResult<Option<LocalReceipt>> {
         self.inner.local_receipt(mutation)
     }
+    fn observe_editor_file(&mut self, path: &str) -> StoreResult<Vec<Observation>> {
+        let timers = self.timers.clone();
+        run_ready(&timers, self.editor_observation_task(path)).ok_or_else(suspended)?
+    }
+    fn editor_file_base(&self, path: &str) -> StoreResult<mdbn_replica::store::FileBase> {
+        use mdbn_replica::store::FileBase;
+        let rel = Self::rel(path)?;
+        let limit = mdbn_core::plan::admission::SYNCED_RECORD_MAX_BYTES;
+        match run_ready(&self.timers, self.p.read_range(&rel, 0, limit as u32 + 1))
+            .ok_or_else(suspended)?
+        {
+            Ok(bytes) if bytes.len() <= limit => {
+                Ok(String::from_utf8(bytes).map_or(FileBase::Unverified, FileBase::Text))
+            }
+            Ok(_) => Ok(FileBase::Unverified),
+            Err(e) if e.is_not_found() => Ok(FileBase::Absent),
+            Err(e) => Err(fs_err(e)),
+        }
+    }
+    fn editor_outcomes(
+        &self,
+    ) -> StoreResult<Vec<(mdbn_wire::common::Uuid, mdbn_replica::store::EditorOutcome)>> {
+        self.inner.editor_outcomes()
+    }
+    fn editor_writes(&self) -> StoreResult<Vec<mdbn_replica::store::EditorWrite>> {
+        self.inner.editor_writes()
+    }
     fn holds(&self) -> StoreResult<Vec<Hold>> {
         self.inner.holds()
     }
@@ -325,16 +352,21 @@ impl<P: FilePlatform + 'static, M: Store, D: DiskDb> Store for FileStore<P, M, D
         self.queued.take_results()
     }
 
+    fn mirrors_path(&self, path: &str, settings: &Option<FileInclusion>) -> StoreResult<bool> {
+        Ok(!self.excluded(&Self::rel(path)?, settings))
+    }
     fn has_files(&self) -> bool {
         true
+    }
+    /// Whether a file publication completes before the next client request.
+    fn publishes_immediately(&self) -> bool {
+        !self.cfg.queued_publication
     }
 
     fn files_read_only(&self) -> bool {
         self.strategy() == ReplaceStrategy::ReadOnly
     }
 
-    /// Snapshot-install staging lives in the inner store: staged rows are
-    /// never published to, or observed on, the disk.
     fn stages(&self) -> bool {
         self.inner.stages()
     }
