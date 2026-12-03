@@ -29,7 +29,11 @@ const QUERY_TIMEOUT_DIRECTIVE = "-- mdbase:query-timeout-ms ";
 const BACKGROUND_VALIDATION_ID = "0071_validate_native_background_grants";
 const MAX_MIGRATION_QUERY_TIMEOUT_MS = 600_000;
 
+type MigrationStep = <T>(name: string, work: () => Promise<T>) => Promise<T>;
+const runStep: MigrationStep = (_name, work) => work();
+
 interface MigrationOptions {
+  step?: MigrationStep;
   lock?: boolean;
   /** Only the approved isolated PostgreSQL test factory sets this. */
   isolatedTestSchema?: boolean;
@@ -135,24 +139,28 @@ export async function runControlPlaneMigrations(
   pool: DatabasePool,
   options: MigrationOptions = {}
 ): Promise<MigrationEvidence> {
-  const connection = await pool.connect();
+  const step = options.step ?? runStep;
+  const connection = await step("connect", () => pool.connect());
   let legacyContractScopedGrantsRetired = 0;
   try {
-    if (options.lock) await acquireMigrationLock(connection, options.isolatedTestSchema);
-    await ensureMigrationLedger(connection);
-    await establishLegacyBaseline(connection);
-    await applySqlMigrations(
+    if (options.lock) await step("migration_lock", () => acquireMigrationLock(connection, options.isolatedTestSchema));
+    await step("migration_ledger", () => ensureMigrationLedger(connection));
+    await step("legacy_baseline", () => establishLegacyBaseline(connection));
+    await step("sql_migrations", () => applySqlMigrations(
       connection,
-      options.directory ?? resolve(import.meta.dirname, "../migrations")
-    );
-    if (await tableExists(connection, "application_reconciliation_jobs")) {
-      legacyContractScopedGrantsRetired = await retireLegacyContractScopedGrants(
-        connection
-      );
-    }
-    if (await tableExists(connection, "account_creation_email_claims")) {
-      await backfillLegacyAccountCreationEmailClaims(connection);
-    }
+      options.directory ?? resolve(import.meta.dirname, "../migrations"),
+      step
+    ));
+    await step("legacy_grants", async () => {
+      if (await tableExists(connection, "application_reconciliation_jobs")) {
+        legacyContractScopedGrantsRetired = await retireLegacyContractScopedGrants(connection);
+      }
+    });
+    await step("legacy_email_claims", async () => {
+      if (await tableExists(connection, "account_creation_email_claims")) {
+        await backfillLegacyAccountCreationEmailClaims(connection);
+      }
+    });
   } finally {
     // End the owning session, including when a query's outcome is unknown.
     // PostgreSQL releases its session locks even after a failed migration.
@@ -232,7 +240,8 @@ async function establishLegacyBaseline(db: DatabaseQueryable): Promise<void> {
 
 async function applySqlMigrations(
   connection: DatabaseConnection,
-  directory: string
+  directory: string,
+  step: MigrationStep
 ): Promise<void> {
   const migrations = await sqlMigrations(directory);
   const applied = await connection.query<AppliedMigration>(
@@ -251,44 +260,46 @@ async function applySqlMigrations(
       continue;
     }
     if (id === POST_ROLLOUT_AUTHORITY_REPAIR) continue;
-    const queryTimeoutMs = migrationQueryTimeout(id, sql);
-    const skipIfTable = migrationDirectiveValue(
-      sql,
-      SKIP_IF_TABLE_DIRECTIVE
-    );
-    if (skipIfTable && await tableExists(connection, skipIfTable)) {
-      await recordMigration(connection, id, checksum);
-      continue;
-    }
-    const skipIfMissingTable = migrationDirectiveValue(
-      sql,
-      SKIP_IF_MISSING_TABLE_DIRECTIVE
-    );
-    if (
-      skipIfMissingTable
-      && !(await tableExists(connection, skipIfMissingTable))
-    ) {
-      await recordMigration(connection, id, checksum);
-      continue;
-    }
-    if (sql.trimStart().startsWith(NON_TRANSACTIONAL_DIRECTIVE)) {
-      await connection.query(sql);
-      await recordMigration(connection, id, checksum);
-      continue;
-    }
-    await connection.query("BEGIN");
-    try {
-      if (queryTimeoutMs !== undefined) {
-        await connection.query(`SET LOCAL statement_timeout = ${queryTimeoutMs}`);
+    await step(id, async () => {
+      const queryTimeoutMs = migrationQueryTimeout(id, sql);
+      const skipIfTable = migrationDirectiveValue(
+        sql,
+        SKIP_IF_TABLE_DIRECTIVE
+      );
+      if (skipIfTable && await tableExists(connection, skipIfTable)) {
+        await recordMigration(connection, id, checksum);
+        return;
       }
-      if (queryTimeoutMs === undefined) await connection.query(sql);
-      else await connection.query(sql, undefined, queryTimeoutMs);
-      await recordMigration(connection, id, checksum);
-      await connection.query("COMMIT");
-    } catch (error) {
-      await connection.query("ROLLBACK");
-      throw error;
-    }
+      const skipIfMissingTable = migrationDirectiveValue(
+        sql,
+        SKIP_IF_MISSING_TABLE_DIRECTIVE
+      );
+      if (
+        skipIfMissingTable
+        && !(await tableExists(connection, skipIfMissingTable))
+      ) {
+        await recordMigration(connection, id, checksum);
+        return;
+      }
+      if (sql.trimStart().startsWith(NON_TRANSACTIONAL_DIRECTIVE)) {
+        await connection.query(sql);
+        await recordMigration(connection, id, checksum);
+        return;
+      }
+      await connection.query("BEGIN");
+      try {
+        if (queryTimeoutMs !== undefined) {
+          await connection.query(`SET LOCAL statement_timeout = ${queryTimeoutMs}`);
+        }
+        if (queryTimeoutMs === undefined) await connection.query(sql);
+        else await connection.query(sql, undefined, queryTimeoutMs);
+        await recordMigration(connection, id, checksum);
+        await connection.query("COMMIT");
+      } catch (error) {
+        await connection.query("ROLLBACK");
+        throw error;
+      }
+    });
   }
 }
 
