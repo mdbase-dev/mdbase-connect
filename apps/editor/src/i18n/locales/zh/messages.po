@@ -5370,6 +5370,11 @@ msgstr "显示类型侧边栏"
 msgid "Sidebar layout controls"
 msgstr "侧边栏布局控件"
 
+#: src/SdkEditorRoot.tsx
+msgctxt "Browser-only work action"
+msgid "Sign in to sync"
+msgstr "登录以同步"
+
 #: src/App.tsx
 msgid "Sign out"
 msgstr "退出登录"

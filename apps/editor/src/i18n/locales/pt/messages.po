@@ -5370,6 +5370,11 @@ msgstr "Mostrar barra lateral de tipos"
 msgid "Sidebar layout controls"
 msgstr "Controles de layout da barra lateral"
 
+#: src/SdkEditorRoot.tsx
+msgctxt "Browser-only work action"
+msgid "Sign in to sync"
+msgstr "Entre para sincronizar"
+
 #: src/App.tsx
 msgid "Sign out"
 msgstr "Sair da conta"

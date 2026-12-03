@@ -5370,6 +5370,11 @@ msgstr "型のサイドバーを表示"
 msgid "Sidebar layout controls"
 msgstr "サイドバーの配置を調整"
 
+#: src/SdkEditorRoot.tsx
+msgctxt "Browser-only work action"
+msgid "Sign in to sync"
+msgstr "同期するにはログイン"
+
 #: src/App.tsx
 msgid "Sign out"
 msgstr "サインアウト"

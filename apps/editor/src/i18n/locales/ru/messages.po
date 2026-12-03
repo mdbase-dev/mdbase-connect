@@ -5370,6 +5370,11 @@ msgstr "Показать боковую панель типов"
 msgid "Sidebar layout controls"
 msgstr "Настройка расположения боковых панелей"
 
+#: src/SdkEditorRoot.tsx
+msgctxt "Browser-only work action"
+msgid "Sign in to sync"
+msgstr "Войти для синхронизации"
+
 #: src/App.tsx
 msgid "Sign out"
 msgstr "Выйти"
