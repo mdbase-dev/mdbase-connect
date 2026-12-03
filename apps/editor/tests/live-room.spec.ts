@@ -58,5 +58,10 @@ test("typing a Markdown heading in the body preserves every keystroke and its sa
   await page.keyboard.press("Enter");
   await page.keyboard.type("Body");
   await expect.poll(() => reader.evaluate(() => window.headingTestRecord())).toBe("# Alpha\n\nBody");
-  await expect(body).toContainText("# Alpha");
+  // The writer can hide Markdown punctuation. Edit the first line through
+  // the body and read the bytes back to prove the heading is still there.
+  await body.press("Control+Home");
+  await body.press("End");
+  await page.keyboard.insertText("!");
+  await expect.poll(() => reader.evaluate(() => window.headingTestRecord())).toBe("# Alpha!\n\nBody");
 });
