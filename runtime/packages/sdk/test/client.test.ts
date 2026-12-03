@@ -3,7 +3,8 @@ import type { GrantInfo, SyncStatus } from "../src/wire.js";
 import { isMdbaseError, LiveQuery, MdbaseClient, MdbaseError } from "../src/index.js";
 import { connect } from "../src/thin-client.js";
 import { MemoryReplica } from "../src/testing/index.js";
-import { clientFrame, problem } from "../src/wire.js";
+import { clientFrame, fenceReport, problem } from "../src/wire.js";
+import type { CborValue } from "../src/cbor.js";
 import { mdbaseError } from "../src/errors.js";
 import type { FramePort } from "../src/transport/port.js";
 
@@ -416,6 +417,29 @@ describe("local-only collection behavior", () => {
     const w = new Write({ ...r, state: "pending" });
     w.update(r);
     await expect(w.confirmed).resolves.toMatchObject({ state: "confirmed" });
+  });
+});
+
+describe("editor fence", () => {
+  it("sends a report once: one whose reply was lost is not sent again on the next connection", async () => {
+    const { replica, client } = setup();
+    const reports: string[][] = [];
+    const served = replica as unknown as { dispatch(c: unknown, method: string, p: unknown): Promise<unknown> };
+    const dispatch = served.dispatch.bind(replica);
+    vi.spyOn(served, "dispatch").mockImplementation((c, method, p) => {
+      if (method === "fence_report") reports.push(fenceReport.dec(p as CborValue).open.map(entry => entry.path));
+      return dispatch(c, method, p);
+    });
+    const c = await client();
+    try {
+      replica.loseNextResponse();
+      await expect(c.reportFence([{ path: "before.md", dirty: true, buffer: `sha256:${"00".repeat(32)}` }]))
+        .rejects.toMatchObject({ code: "unavailable" });
+      await until(() => c.link === "open");
+      await c.reportFence([]);
+      await c.getStatus();
+      expect(reports).toEqual([["before.md"], []]);
+    } finally { c.close(); }
   });
 });
 
