@@ -1562,6 +1562,7 @@ msgctxt "Application access approval"
 msgid "Edit records and files"
 msgstr "编辑记录和文件"
 
+#: src/authority-workflows.tsx
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Editor"
@@ -3789,6 +3790,7 @@ msgstr "通过 Google 验证"
 msgid "version {0} or later"
 msgstr "版本 {0} 或更高"
 
+#: src/authority-workflows.tsx
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Viewer"

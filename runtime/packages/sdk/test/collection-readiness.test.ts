@@ -45,8 +45,8 @@ const declared: AppCollectionReadinessRequirements = {
 };
 // Real SDK/session/watch/codec; explicit wire producer stand-ins for READ cuts.
 // Native fixture provenance does NOT turn these lifecycle tests into immutable-source acceptance.
-async function fixture() {
-  const replica = new MemoryReplica();
+async function fixture(options?: ConstructorParameters<typeof MemoryReplica>[0]) {
+  const replica = new MemoryReplica(options);
   const original = replica.connector();
   let catalog: DescribeResult = describeResult.dec(decode(native));
   let rows: ResourceView[] = ["_contracts/task.md", "_types/task.md"].map(
@@ -394,6 +394,26 @@ describe("original selected collection semantic readiness", () => {
         status: "incompatible",
         problem: { reason: "contract_mismatch" },
       });
+    } finally {
+      await assessor.close();
+      f.client.close();
+    }
+  });
+  it.each([
+    ["viewer", "records.edit", "edit_access_required", "choose_collection"],
+    ["viewer", "history.read", "capability_missing", "approve"],
+    ["editor", "records.edit", "capability_missing", "approve"],
+  ] as const)("explains a missing %s grant for %s", async (role, capability, reason, action) => {
+    const f = await fixture({role, capabilities: ["collection.read"]});
+    const assessor = f.make({...declared, requiredNativeCapabilities: ["collection.read", capability]});
+    try {
+      expect(await assessor.start()).toMatchObject({status: "incompatible", problem: {reason}});
+      const description = describeError({problem: {code: `readiness_${reason}`}});
+      expect(description?.action).toBe(action);
+      if (action === "choose_collection") {
+        expect(description?.message).toMatch(/ask the collection's owner for the Editor role/i);
+        expect(description?.actionLabel).toBe("Choose another collection");
+      }
     } finally {
       await assessor.close();
       f.client.close();
