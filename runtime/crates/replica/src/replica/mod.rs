@@ -613,6 +613,12 @@ pub struct Replica<S: Store> {
     /// The newest pointer's manifest when the last install was refused. While
     /// it is still the newest, nothing has changed and it is not fetched again.
     pub(crate) install_refused: Option<mdbn_wire::common::B32>,
+    /// The newest snapshot the first read offered this new replica, until it
+    /// installs it, holds a key to try, or has replayed past it (`snapshot.md` §8).
+    pub(crate) bootstrap_snapshot: Option<mdbn_wire::log_service::SnapshotPointer>,
+    /// The bootstrap install in flight: its control read-ahead commits with the
+    /// swap, and a refusal puts back the authority state it started from.
+    pub(crate) install_bootstrap: Option<snapshot::BootstrapInstall>,
     /// Entries between snapshots this replica builds (`snapshot.md` §5.3).
     pub snapshot_every: u64,
     /// Record text one in-memory snapshot build may hold.
@@ -1000,6 +1006,8 @@ impl<S: Store> Replica<S> {
             install_points: Vec::new(),
             install_offer: None,
             install_refused: None,
+            bootstrap_snapshot: None,
+            install_bootstrap: None,
             snapshot_every: snapshot::SNAPSHOT_EVERY,
             snapshot_record_bytes: u64::MAX,
             status_dirty: false,

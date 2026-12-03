@@ -25,7 +25,7 @@ use mdbn_wire::common::{B16, Bytes, Hash, Uuid};
 use mdbn_wire::entry::EntryPayload;
 use mdbn_wire::envelope::{Item, ItemKind};
 use mdbn_wire::intent::Op;
-use mdbn_wire::log_service::{AppendParams, AppendResult, ReadParams};
+use mdbn_wire::log_service::{AppendParams, AppendResult, ReadParams, SnapshotPointer};
 
 /// How long the escrow waits, after the last policy item (`issued_at`), for the
 /// hosted replica to grant the key to a newly enrolled device before granting it
@@ -1654,12 +1654,15 @@ impl<S: Store> Replica<S> {
                     self.begin_install();
                     return;
                 }
+                if self.bootstrap_install(r.snapshot) {
+                    return;
+                }
                 if r.head < self.head.seq {
                     self.on_lost_tail(super::lost_tail::Signal::HeadBelow(r.head));
                     return;
                 }
                 self.apply_items(r.items);
-                if self.apply_fault.is_some() {
+                if self.apply_fault.is_some() || self.bootstrap_install(None) {
                     return;
                 }
                 if self.rolling_back() {
@@ -1695,6 +1698,47 @@ impl<S: Store> Replica<S> {
             Err(LogError::Offline) => self.connection = Connection::Offline,
             Err(_) => {}
         }
+    }
+
+    /// A new replica starts from the newest snapshot instead of replaying the
+    /// whole log (`snapshot.md` §8), with the checks of a behind-retention
+    /// install. It remembers the pointer its first read offered and installs
+    /// once it holds a key to open the manifest: a device keyed in order stops
+    /// applying there, and one granted only after it joined waits for its key
+    /// at the first sealed entry first. A refused snapshot leaves it replaying.
+    /// The hosted replica replays.
+    fn bootstrap_install(&mut self, offered: Option<SnapshotPointer>) -> bool {
+        if self.head.seq == 0 && offered.is_some() {
+            self.bootstrap_snapshot = offered;
+        }
+        if !self.bootstrap_due() {
+            return false;
+        }
+        self.bootstrap_snapshot = None;
+        self.install_bootstrap = Some(super::snapshot::BootstrapInstall {
+            before: super::apply_checkpoint::Checkpoint::capture(self),
+            meta: Vec::new(),
+        });
+        self.begin_install();
+        true
+    }
+
+    /// Whether the remembered bootstrap snapshot should install now; forgets it
+    /// once it never will.
+    pub(crate) fn bootstrap_due(&mut self) -> bool {
+        let Some(p) = &self.bootstrap_snapshot else {
+            return false;
+        };
+        if p.seq <= self.head.seq
+            || self.install.is_some()
+            || self.install_refused == Some(p.manifest)
+            || self.is_hosted()
+            || !self.snapshot_install_available()
+        {
+            self.bootstrap_snapshot = None;
+            return false;
+        }
+        self.sealer.current_epoch().is_some()
     }
 
     fn on_verify_head(&mut self, reply: LogReply) {
