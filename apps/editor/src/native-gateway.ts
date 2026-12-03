@@ -586,6 +586,10 @@ export class NativeEditorGateway implements CollectionGateway {
     // aborts. Bound the UI's wait and preserve the original mutation identity.
     const settle = <T>(operation: Promise<T>) => Promise.race([operation, aborted]);
     try {
+      const size = "size" in bytes ? bytes.size : bytes.byteLength;
+      const confirming = () => onProgress?.({ phase: "confirming", transferredBytes: size, totalBytes: size });
+      // Empty files have no chunk acknowledgement. Their first write waits on the commit.
+      if (size === 0) confirming();
       const write = await settle(this.connection.files.upload(path, bytes, {
         signal, mutationId,
         ...(transferId ? { transferId } : {}),
@@ -600,6 +604,7 @@ export class NativeEditorGateway implements CollectionGateway {
       }));
       try {
         this.check();
+        confirming();
         const receipt = await settle(this.client.awaitReceipt(write.mutationId, { timeoutMs: RECEIPT_TIMEOUT_MS, signal: current }));
         this.check();
         if (receipt.mutation !== write.mutationId || receipt.state !== "confirmed" || receipt.status !== "applied"

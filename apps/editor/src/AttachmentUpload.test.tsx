@@ -93,6 +93,41 @@ describe("shared attachment pipeline", () => {
     expect(inventory.getSnapshot().files).toHaveLength(2);
   });
 
+  it("keeps confirmed note links when a stopped batch still has a file awaiting confirmation", async () => {
+    const { result, gateway, scope, inventory } = await harness();
+    const send = gateway.uploadFile.bind(gateway);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const upload = vi.spyOn(gateway, "uploadFile").mockImplementation(async (path, source, options) => {
+      if (path.endsWith("waiting.txt")) {
+        options?.onProgress?.({ phase: "uploading", transferredBytes: 1, totalBytes: 1 });
+        await gate;
+        options?.signal?.throwIfAborted();
+      }
+      return send(path, source, options);
+    });
+    const files = ["first.txt", "waiting.txt", "skipped.txt"].map(name => new File(["x"], name));
+    let batch!: Promise<void>;
+    try {
+      act(() => { batch = result.current.attach(files); });
+      await act(async () => { await vi.waitFor(() => expect(upload).toHaveBeenCalledTimes(2)); });
+      await act(async () => {
+        result.current.stop();
+        await batch;
+        await scope.drain();
+      });
+      expect(result.current.insertion?.text).toBe("[first.txt](<Attachments/first.txt>)");
+      expect(result.current.upload).toBeUndefined();
+      expect(upload.mock.calls[1]?.[2]?.signal?.aborted).toBe(false);
+      await act(async () => { release(); await upload.mock.results[1]!.value; });
+      expect(inventory.getSnapshot().files.map(file => file.path)).toEqual([
+        "Notes/Attachments/first.txt", "Notes/Attachments/waiting.txt"
+      ]);
+      expect(result.current.insertion?.text).toBe("[first.txt](<Attachments/first.txt>)");
+      expect(upload).toHaveBeenCalledTimes(2);
+    } finally { release(); }
+  });
+
   it("leaves file size/type validation to the gateway, reports errors, and reuses a failed reservation on retry", async () => {
     const { result, gateway, inventory } = await harness();
     const upload = vi.spyOn(gateway, "uploadFile");

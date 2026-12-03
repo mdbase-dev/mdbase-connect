@@ -190,7 +190,7 @@ describe("App with the native Editor gateway", () => {
     }
   });
 
-  it("stops waiting for the original upload, accepts another file, and reconciles the late confirmation", async () => {
+  it.each(["", "first.txt"])("stops waiting for the original upload and reconciles its bytes (%j) after the next file", async contents => {
     const client = await openPlan();
     const session = client.currentSession();
     const request = session.request.bind(session);
@@ -202,7 +202,7 @@ describe("App with the native Editor gateway", () => {
       return request(method, params, options);
     });
     try {
-      dropCollectionFiles("first.txt", "remaining.txt");
+      dropCollectionFiles(new File([contents], "first.txt"), "remaining.txt");
       await waitFor(() => expect(commits).toBe(1));
       const stop = screen.getByRole("button", { name: "Stop waiting" });
       expect(screen.getByText("Waiting for confirmation of “first.txt”…")).toBeVisible();
@@ -214,11 +214,11 @@ describe("App with the native Editor gateway", () => {
       await act(async () => { release(); });
       expect(await screen.findByRole("option", { name: /^first\.txt/ })).toBeVisible();
       expect(commits).toBe(2);
-      const contents = Object.fromEntries(await Promise.all((await gateway.listFiles()).map(async file =>
+      const readback = Object.fromEntries(await Promise.all((await gateway.listFiles()).map(async file =>
         [file.path, await (await gateway.readFile(file)).text()]
       )));
-      expect(contents).toEqual({
-        "Attachments/first.txt": "first.txt",
+      expect(readback).toEqual({
+        "Attachments/first.txt": contents,
         "Attachments/first (2).txt": "second selection"
       });
     } finally {

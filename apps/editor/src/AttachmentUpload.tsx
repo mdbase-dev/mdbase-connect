@@ -18,6 +18,12 @@ export interface AttachmentUploadFailure {
   retryable: boolean;
 }
 
+export class AttachmentUploadStopped extends Error {}
+
+function unconfirmedUpload(name: string): string {
+  return t`Couldn’t confirm whether ${name} was uploaded. Check the collection’s files before uploading again.`;
+}
+
 /** Translate transfer failures, never exposing provider/transport diagnostics in the note. */
 export function attachmentUploadFailure(name: string, error: unknown): AttachmentUploadFailure {
   const sdk = error instanceof MdbaseConnectError ? error : undefined;
@@ -42,7 +48,7 @@ export function attachmentUploadFailure(name: string, error: unknown): Attachmen
     return permanent(t`You don’t have permission to upload ${name}.`);
   }
   // An uncertain mutation outcome must be resolved, not uploaded again.
-  if (sdk?.outcomeUnknown || isMdbaseError(error, "outcome_unknown")) return permanent(t`Couldn’t confirm whether ${name} was uploaded. Check the collection’s files before uploading again.`);
+  if (sdk?.outcomeUnknown || isMdbaseError(error, "outcome_unknown")) return permanent(unconfirmedUpload(name));
   const timedOut = sdk?.code === "timeout" || failure?.name === "TimeoutError"
     || /timed? out|timeout/iu.test(diagnostic);
   const network = /failed to fetch|network(?:error| request| connection| error)|connection (?:lost|reset)/iu.test(diagnostic);
@@ -61,6 +67,20 @@ interface AttachmentUploadState {
   progress?: MdbaseFileProgress;
 }
 
+/** The foreground wait and the SDK transfer have independent lifetimes after submission. */
+class AttachmentOperation {
+  readonly controller = new AbortController();
+  confirming = false;
+  name = "";
+  private endWait!: (reason: AttachmentUploadStopped) => void;
+  readonly stopped = new Promise<AttachmentUploadStopped>(resolve => { this.endWait = resolve; });
+
+  stop() {
+    this.endWait(new AttachmentUploadStopped(this.confirming ? unconfirmedUpload(this.name) : t`The operation was cancelled.`));
+    if (!this.confirming) this.controller.abort();
+  }
+}
+
 export interface AttachmentUploadController {
   input: React.RefObject<HTMLInputElement | null>;
   uploadInput: React.RefObject<HTMLInputElement | null>;
@@ -68,6 +88,7 @@ export interface AttachmentUploadController {
   /** Links for the note editor whose key is `editorKey`; no other note may apply them. */
   insertion?: AttachmentInsertion;
   disabled: boolean;
+  stop(): void;
   attach(files: readonly File[]): Promise<void>;
   /** Upload files directly into the collection without modifying any note. */
   uploadFiles(files: readonly File[], folder?: string): Promise<void>;
@@ -99,10 +120,34 @@ export function useAttachmentUpload(input: {
   const fileInput = useRef<HTMLInputElement>(null);
   const directUploadInput = useRef<HTMLInputElement>(null);
   const sequence = useRef(0);
-  // Reserve across concurrent gestures, not just within one multi-file selection.
+  const activeTransfer = useRef<AttachmentOperation | undefined>(undefined);
+  // A submitted file may still claim its path after the foreground wait ends.
   const reservedPaths = useRef(new Set<string>());
   const [upload, setUpload] = useState<AttachmentUploadState>();
   const [insertion, setInsertion] = useState<AttachmentInsertion>();
+
+  function startTransfer() {
+    if (activeTransfer.current) {
+      input.setNotice(t`Uploading files…`, "info");
+      return;
+    }
+    const transfer = new AttachmentOperation();
+    activeTransfer.current = transfer;
+    return transfer;
+  }
+
+  function finishTransfer(transfer: AttachmentOperation) {
+    if (activeTransfer.current !== transfer) return;
+    activeTransfer.current = undefined;
+    setUpload(undefined);
+  }
+
+  function stop() {
+    const transfer = activeTransfer.current;
+    if (!transfer) return;
+    transfer.stop();
+    finishTransfer(transfer);
+  }
 
   function attach(files: readonly File[]): Promise<void> {
     if (input.scope.isFrozen) {
@@ -154,7 +199,7 @@ export function useAttachmentUpload(input: {
       input.setNotice(new FrozenCollectionError().message);
       return;
     }
-    if (upload) {
+    if (activeTransfer.current) {
       input.setNotice(t`Uploading files…`, "info");
       return;
     }
@@ -179,11 +224,11 @@ export function useAttachmentUpload(input: {
     session?: NoteSession,
     folder = "Attachments"
   ) {
-    const reserved = reservedPaths.current;
+    const transfer = startTransfer();
+    if (!transfer) return;
     const uploadedFiles: CollectionFile[] = [];
     const references: string[] = [];
     const failures: string[] = [];
-    const mode = session ? "note" : "collection";
     const markProgress = trackMdbaseMarkProgress();
     input.setNotice(undefined);
     try {
@@ -192,15 +237,13 @@ export function useAttachmentUpload(input: {
           failures.push(new FrozenCollectionError().message);
           break;
         }
-        setUpload({ name: source.name, mode });
         try {
-          const uploaded = await uploadOne(source, session, folder, token, reserved, {
-            onProgress: progress => {
-              if (!input.scope.isCurrent(token)) return;
-              setUpload({ name: source.name, mode, progress });
-              if (progress.totalBytes > 0) reportProgressFraction(markProgress.update, index, files.length, progress);
-            }
-          });
+          const uploaded = await uploadOne(transfer, source, session, folder, token, fraction =>
+            markProgress.update((index + fraction) / files.length));
+          if (uploaded instanceof AttachmentUploadStopped) {
+            failures.push(uploaded.message);
+            break;
+          }
           if (!input.scope.owns(token)) return;
           uploadedFiles.push(uploaded);
           if (session) references.push(attachmentReference(uploaded, session.document.path));
@@ -211,17 +254,20 @@ export function useAttachmentUpload(input: {
         markProgress.update((index + 1) / files.length);
       }
       if (!input.scope.owns(token)) return;
+      const announce = (...args: Parameters<typeof input.setNotice>) => {
+        if (!activeTransfer.current || activeTransfer.current === transfer) input.setNotice(...args);
+      };
       const failed = failures.join(" ");
       const uploaded = uploadedFiles.length;
       const total = files.length;
       if (!uploaded) {
-        input.setNotice(failed);
+        announce(failed);
         return;
       }
       if (session) {
         if (input.scope.isFrozen || input.activeSession() !== session || session.deleted) {
           const changed = plural(references.length, { one: `The file was uploaded, but the note changed before its link could be inserted.`, other: `The files were uploaded, but the note changed before its link could be inserted.` });
-          input.setNotice(failed ? `${changed} ${failed}` : changed, failed ? "error" : "success");
+          announce(failed ? `${changed} ${failed}` : changed, failed ? "error" : "success");
           return;
         }
         const id = ++sequence.current;
@@ -231,18 +277,18 @@ export function useAttachmentUpload(input: {
         });
       }
       if (failed) {
-        input.setNotice(`${t`Uploaded ${uploaded} of ${total} files.`} ${failed}`);
+        announce(`${t`Uploaded ${uploaded} of ${total} files.`} ${failed}`);
       } else if (session) {
-        input.setNotice(total === 1
+        announce(total === 1
           ? t`Uploaded “${files[0]!.name}”. The collection file is committed; the note link is saving separately.`
           : plural(files.length, { one: "Uploaded # file. The collection file is committed; the note link is saving separately.", other: "Uploaded # files. The collection file is committed; the note link is saving separately." }), "success");
       } else {
-        input.setNotice(uploaded === 1
+        announce(uploaded === 1
           ? t`Uploaded “${uploadedFiles[0]!.path}”.`
           : plural(uploadedFiles.length, { one: "Uploaded # file.", other: "Uploaded # files." }), "success");
       }
     } finally {
-      if (input.scope.owns(token)) setUpload(undefined);
+      finishTransfer(transfer);
       markProgress.cancel();
     }
   }
@@ -251,15 +297,15 @@ export function useAttachmentUpload(input: {
     const transfer = input.scope.run(async (token): Promise<{ reference: string } | { error: unknown }> => {
       const session = input.activeSession();
       if (!session || session.deleted) throw new Error(t`The note is no longer editable.`);
+      const owner = startTransfer();
+      if (!owner) return { error: new AttachmentUploadStopped(t`Uploading files…`) };
       const markProgress = trackMdbaseMarkProgress();
       try {
-        const file = await uploadOne(source, session, "Attachments", token, reservedPaths.current, {
-          onProgress: (progress) => {
-            if (input.scope.isCurrent(token) && progress.totalBytes > 0) {
-              markProgress.update(Math.min(1, progress.transferredBytes / progress.totalBytes));
-            }
-          }
-        });
+        const file = await uploadOne(owner, source, session, "Attachments", token, markProgress.update);
+        if (file instanceof AttachmentUploadStopped) {
+          if (input.scope.owns(token) && !activeTransfer.current) input.setNotice(file.message, "info");
+          return { error: file };
+        }
         if (input.scope.isFrozen || input.activeSession() !== session || session.deleted) {
           throw new Error(t`The file was uploaded, but the note changed before its link could be inserted.`);
         }
@@ -269,6 +315,7 @@ export function useAttachmentUpload(input: {
         // Publication/errors still belong to this widget, outside the scope's drain.
         return { error };
       } finally {
+        finishTransfer(owner);
         markProgress.cancel();
       }
     });
@@ -278,28 +325,42 @@ export function useAttachmentUpload(input: {
     });
   }
 
-  async function uploadOne(
+  function uploadOne(
+    transfer: AttachmentOperation,
     source: File,
     session: NoteSession | undefined,
     folder: string,
     token: ReturnType<CollectionMutationScope["token"]>,
-    reserved: Set<string>,
-    options: { onProgress: (progress: MdbaseFileProgress) => void }
-  ): Promise<CollectionFile> {
+    reportFraction: (fraction: number) => void
+  ): Promise<CollectionFile | AttachmentUploadStopped> {
+    const mode = session ? "note" : "collection";
+    transfer.name = source.name;
+    transfer.confirming = false;
+    setUpload({ name: source.name, mode });
+    const reserved = reservedPaths.current;
     const occupied = new Set([...reserved, ...input.inventory.getSnapshot().files.map((file) => normalizedFilePath(file.path))]);
     const path = session ? availableAttachmentPath(session.document.path, source.name, occupied)
       : availableFilePath(folder, source.name, occupied);
     const key = normalizedFilePath(path);
     reserved.add(key);
-    try {
-      // The gateway/SDK remains the authority for file permissions, sizes and media types.
-      const uploaded = await input.gateway.uploadFile(path, source, options);
+    const commit = input.gateway.uploadFile(path, source, {
+      signal: transfer.controller.signal,
+      onProgress: progress => {
+        if (activeTransfer.current !== transfer || !input.scope.owns(token)) return;
+        // Once all bytes are sent, a later transport notification cannot undo submission.
+        if (transfer.confirming) return;
+        transfer.confirming = progress.phase === "confirming" || (progress.phase === "uploading"
+          && progress.totalBytes > 0 && progress.transferredBytes >= progress.totalBytes);
+        setUpload({ name: source.name, mode, progress });
+        if (progress.totalBytes > 0) reportFraction(Math.min(1, progress.transferredBytes / progress.totalBytes));
+      }
+    }).then(uploaded => {
       if (!input.scope.owns(token)) throw new StaleCollectionOperationError();
       input.inventory.upsert(uploaded);
       return uploaded;
-    } finally {
-      reserved.delete(key);
-    }
+    }).finally(() => reserved.delete(key));
+    // The original promise keeps its path and publishes its verified readback even after Stop waiting.
+    return Promise.race([transfer.stopped, commit]);
   }
 
   function keepInsertionFor(editorKey: string | undefined) {
@@ -308,6 +369,7 @@ export function useAttachmentUpload(input: {
 
   function reset() {
     sequence.current += 1;
+    activeTransfer.current = undefined;
     reservedPaths.current = new Set();
     setUpload(undefined);
     setInsertion(undefined);
@@ -321,6 +383,7 @@ export function useAttachmentUpload(input: {
     upload,
     insertion,
     disabled: input.scope.isFrozen,
+    stop,
     attach,
     uploadFiles,
     pickFiles,
@@ -330,15 +393,6 @@ export function useAttachmentUpload(input: {
     keepInsertionFor,
     reset
   };
-}
-
-function reportProgressFraction(
-  reportProgress: (fraction: number) => void,
-  index: number,
-  total: number,
-  progress: MdbaseFileProgress
-) {
-  reportProgress((index + Math.min(1, progress.transferredBytes / progress.totalBytes)) / total);
 }
 
 export function attachmentMenuItem(
