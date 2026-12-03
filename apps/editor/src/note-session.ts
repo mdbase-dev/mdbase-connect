@@ -83,7 +83,8 @@ export class NoteSession {
     const values = this.snapshot.frontmatter;
     const keys = Object.keys(patch).filter(key => !sameFieldValue(values[key], against[key]));
     if (keys.length) return { values, keys };
-    this.patchFrontmatter(patch);
+    const changes = Object.entries(patch).filter(([key, value]) => !sameFieldValue(values[key], value));
+    if (changes.length) this.patchFrontmatter(Object.fromEntries(changes));
   }
   resolve(keep: "mine" | "theirs") { this.lease.session.resolve({ keep }); }
   reviewDraft(keep: "mine" | "theirs") { return this.lease.session.reviewDraft(keep); }

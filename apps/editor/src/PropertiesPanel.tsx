@@ -26,6 +26,11 @@ import { propertyInfos } from "./property-info";
 import { usePropertyRecords } from "./property-records";
 import { recordLinkProperties } from "./record-links";
 
+function copyField(target: JsonObject, source: JsonObject, key: string) {
+  if (Object.hasOwn(source, key)) target[key] = source[key];
+  else delete target[key];
+}
+
 interface PropertiesPanelProps {
   note: NoteDocument;
   types: CollectionTypeDescriptor[];
@@ -122,14 +127,22 @@ export function PropertiesPanel({
     if (!next) setListResetKey((value) => value + 1);
   }
 
-  function handoffValues(next: JsonObject, text: string, baseValues: JsonObject) {
+  function handoffValues(next: JsonObject, text: string, baseValues: JsonObject, answer?: typeof held) {
     const patch = frontmatterPatch(baseValues, next);
     const schemaInvalid = Object.keys(propertyValidationErrors(next, contract)).length > 0;
     if (schemaInvalid) {
       edits.raw = Object.keys(patch).length ? { text, values: next, baseValues, schemaInvalid } : undefined;
     } else {
       try {
+        // Choosing the displayed value still depends on that field matching it.
+        for (const key of answer?.conflict?.keys ?? []) patch[key] = next[key] as FieldPatch[string];
         const conflict = Object.keys(patch).length ? onSave(patch, baseValues) : undefined;
+        if (conflict && answer) {
+          for (const key of conflict.keys) {
+            copyField(next, answer.values, key);
+          }
+          text = JSON.stringify(next, null, 2);
+        }
         edits.raw = conflict ? { text, values: next, baseValues, conflict } :
           advancedRef.current?.contains(document.activeElement) ? { text, values: next, baseValues: next } : undefined;
       } catch (error) {
@@ -143,11 +156,9 @@ export function PropertiesPanel({
     if (!held || !conflict) return;
     const base = conflict.values;
     const chosen = { ...base };
-    for (const [key, value] of Object.entries(frontmatterPatch(held.baseValues, held.values))) {
-      if (!keepMine && conflict.keys.includes(key)) continue;
-      if (value === undefined) delete chosen[key]; else chosen[key] = value;
-    }
-    handoffValues(chosen, JSON.stringify(chosen, null, 2), base);
+    for (const key of Object.keys(frontmatterPatch(held.baseValues, held.values))) copyField(chosen, held.values, key);
+    for (const key of conflict.keys) copyField(chosen, keepMine ? held.values : base, key);
+    handoffValues(chosen, JSON.stringify(chosen, null, 2), base, held);
   }
 
   function changeField(name: string, value: unknown) {

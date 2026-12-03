@@ -1823,7 +1823,7 @@ it("reports the discarded invalid form after peer deletion made it read-only", a
   expect(screen.getByText("Invalid property edits were discarded.")).toBeVisible();
 });
 
-it("asks again when the peer changes the field after the first question was shown", async () => {
+it.each(["Keep my edits", "Use latest"])("%s asks again when the peer changes the field after the first question was shown", async answer => {
   const f = await opened();
   const raw = await advanced();
   change(raw, '{"topic":"Mine"');
@@ -1835,7 +1835,7 @@ it("asks again when the peer changes the field after the first question was show
   act(() => f.replica.editElsewhere(f.id, { frontmatter: { topic: "Peer two" } }));
   await waitFor(() => expect(f.session.getSnapshot().frontmatter.topic).toBe("Peer two"));
   const submit = vi.spyOn(f.client, "submit");
-  fireEvent.click(within(question).getByRole("button", { name: "Keep my edits" }));
+  fireEvent.click(within(question).getByRole("button", { name: answer }));
   expect(question).toHaveTextContent("Peer two");
   expect(question).toHaveTextContent("Mine");
   expect(submit).not.toHaveBeenCalled();
@@ -1843,6 +1843,7 @@ it("asks again when the peer changes the field after the first question was show
   await waitFor(() => expect(f.replica.allRecords[0].frontmatter.get("topic")).toBe("Mine"));
   expect(submit).toHaveBeenCalledTimes(1);
 });
+
 
 it("leaves a just-checkpointed edit according to the switch intent during an in-flight submit", async () => {
   const f = await opened();
