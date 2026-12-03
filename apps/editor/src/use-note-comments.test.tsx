@@ -171,7 +171,9 @@ for (const rooms of [true, false]) {
       motivation: "editing", target: { quote: { exact: "two" } }, suggestion: { replacement: "2" } };
     const fixture = await readyFixture({ rooms }, replica => {
       replica.seed({ path: notePath, body: "One two three." });
-      replica.seed({ path, body: "Change two", types: ["comment"], frontmatter: proposal });
+      for (const file of [path, "comments/other.md"]) {
+        replica.seed({ path: file, body: "Change two", types: ["comment"], frontmatter: proposal });
+      }
     });
     const gateway = new NativeEditorGateway(fixture.mdbase, fixture.connection);
     const reader = await fixture.replica.client();
@@ -194,7 +196,7 @@ for (const rooms of [true, false]) {
       if (race === "moved and replaced") {
         await (await reader.rename(await reader.get({ path }), archive)).confirmed;
         // Even identical Markdown at the old path belongs to a different id.
-        await (await reader.create({ path, document: clicked.document! })).confirmed;
+        await (await reader.rename(await reader.get({ path: "comments/other.md" }), path)).confirmed;
       } else {
         await (await reader.update(clicked.id!, { patch: { suggestion: { replacement: "Second choice" } } })).confirmed;
       }
