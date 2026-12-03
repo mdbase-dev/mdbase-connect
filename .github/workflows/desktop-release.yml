@@ -369,18 +369,29 @@ jobs:
         shell: bash
         run: scripts/ci/smoke-headless-cli.sh linux x64
 
-      # Built fixture images, keyed by their fully pinned Dockerfile, so a slow
-      # snapshot mirror cannot fail the lane. Server CI's main pushes write the
-      # cache; release tags read main's entry.
+      # Built fixture images, keyed by their fully pinned Dockerfile and the deb's
+      # dependency inputs, so a slow snapshot mirror cannot fail the lane. Server
+      # CI's main pushes write the cache; release tags read main's entry.
+      # Only tag runs reach these steps, so a failure in them must not stop a
+      # release: without a loaded entry, verify.mjs builds and seeds the images.
+      - name: Name the Linux package fixture cache entry
+        id: linux-fixtures-key
+        if: matrix.platform == 'linux'
+        continue-on-error: true
+        run: node apps/desktop/test/linux-packages/image.mjs --cache-key >> "$GITHUB_OUTPUT"
       - name: Restore Linux package fixture images
         id: linux-fixtures
-        if: matrix.platform == 'linux'
+        if: matrix.platform == 'linux' && steps.linux-fixtures-key.outputs.key != ''
+        continue-on-error: true
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/linux-packages-fixtures.tar
-          key: linux-packages-fixtures-${{ hashFiles('apps/desktop/test/linux-packages/Dockerfile') }}
+          key: ${{ steps.linux-fixtures-key.outputs.key }}
+      # A tag run restores main's entry as a restore-key match and reports no
+      # cache-hit; load the archive only when it is exactly this key's entry.
       - name: Load Linux package fixture images
-        if: matrix.platform == 'linux' && steps.linux-fixtures.outputs.cache-hit == 'true'
+        if: matrix.platform == 'linux' && steps.linux-fixtures-key.outputs.key != '' && steps.linux-fixtures.outputs.cache-matched-key == steps.linux-fixtures-key.outputs.key
+        continue-on-error: true
         run: docker load --input "$RUNNER_TEMP/linux-packages-fixtures.tar"
       - name: Verify Linux package CLI lifecycle
         if: matrix.platform == 'linux'

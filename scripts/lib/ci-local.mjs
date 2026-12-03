@@ -52,6 +52,7 @@ export const ciOnlySteps = [
   { prefix: "if [[ \"$GITHUB_EVENT_NAME\" == pull_request ]]", reason: "merge-queue qualification reuse" },
   { prefix: "docker load --input \"$RUNNER_TEMP/linux-packages-fixtures.tar\"", reason: "restores Actions-cached fixture images; locally image.mjs reuses or builds the same Dockerfile-keyed tags" },
   { prefix: "node apps/desktop/test/linux-packages/image.mjs --save", reason: "main-only export of fixture images to the Actions cache" },
+  { prefix: "node apps/desktop/test/linux-packages/image.mjs --cache-key", reason: "names the Actions cache entry for the fixture images; locally image.mjs reuses or builds the same tags" },
   { prefix: "rustup ", reason: "toolchain setup; rust-toolchain.toml selects it locally" },
   { prefix: "node scripts/ci/server-test-plan.mjs", reason: "pull-request path selection and full-suite matrix; ci:local applies serverTestPlan to its own diff" },
   { prefix: "node scripts/ci/runtime-reuse.mjs classify-native", reason: "merge-queue reuse of exact-tree native runtime test results" },

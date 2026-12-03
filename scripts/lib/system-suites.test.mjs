@@ -95,6 +95,40 @@ test("the Linux package fixtures resolve from pinned bases and dated or GA archi
   assert.doesNotMatch(dockerfile, /archive\.ubuntu\.com|deb\.debian\.org|^metalink=/m);
 });
 
+test("the Linux package fixture cache entry names the Dockerfile and the deb's dependency inputs", async () => {
+  const { cacheKey, fixtureTag } = await import("../../apps/desktop/test/linux-packages/image.mjs");
+  const dockerfileKey = fixtureTag("deb").split("-").at(-1);
+  const entry = cacheKey();
+  assert.match(entry, new RegExp(`^linux-packages-fixtures-${dockerfileKey}-[0-9a-f]{16}$`));
+  assert.equal(cacheKey(), entry);
+  const workflows = await Promise.all([".github/workflows/server-ci.yml", ".github/workflows/desktop-release.yml"]
+    .map(path => readFile(resolve(repoRoot, path), "utf8")));
+  for (const workflow of workflows) {
+    // Every restore and save uses the computed entry, never a Dockerfile-only key.
+    assert.doesNotMatch(workflow, /linux-packages-fixtures-\$\{\{ hashFiles/);
+    assert.match(workflow, /image\.mjs --cache-key >> "\$GITHUB_OUTPUT"/);
+    // Tag runs restore main's entry without cache-hit; load only an exact match,
+    // never an older entry, and restore exactly the computed key.
+    assert.match(workflow, /Load Linux package fixture images\n\s+if: .* && steps\.linux-fixtures\.outputs\.cache-matched-key == steps\.linux-fixtures-key\.outputs\.key\n/);
+    const restore = workflow.match(/- name: Restore Linux package fixture images\n[\s\S]*?(?=\n\s+- )/)[0];
+    assert.match(restore, /key: \$\{\{ steps\.linux-fixtures-key\.outputs\.key \}\}/);
+    assert.doesNotMatch(restore, /restore-keys:/);
+    assert.doesNotMatch(workflow, /linux-fixtures\.outputs\.cache-hit == 'true'/);
+  }
+  // Server CI stays strict: a failure there shows in qualification. Desktop
+  // Release reaches these steps only on a tag, where a cache failure must fall
+  // back to building the images, and an empty key must never load.
+  const fixtureSteps = workflow => ["Name the Linux package fixture cache entry",
+    "Restore Linux package fixture images", "Load Linux package fixture images"]
+    .map(name => workflow.match(new RegExp(`- name: ${name}\\n[\\s\\S]*?(?=\\n\\s+(?:#|- ))`))[0]);
+  const [serverCi, desktopRelease] = workflows;
+  for (const step of fixtureSteps(serverCi)) assert.doesNotMatch(step, /continue-on-error/);
+  for (const step of fixtureSteps(desktopRelease)) assert.match(step, /\n\s+continue-on-error: true\n/);
+  const [, desktopRestore, desktopLoad] = fixtureSteps(desktopRelease);
+  assert.match(desktopRestore, /if: .*steps\.linux-fixtures-key\.outputs\.key != ''/);
+  assert.match(desktopLoad, /if: .*steps\.linux-fixtures-key\.outputs\.key != '' && /);
+});
+
 test("a Linux package fixture build retries twice with backoff, then fails", async () => {
   const { buildFixtureForTest, buildRetryDelaysMs, fixtureTag, fixtureTargets } =
     await import("../../apps/desktop/test/linux-packages/image.mjs");
