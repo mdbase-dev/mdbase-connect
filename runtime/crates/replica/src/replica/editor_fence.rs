@@ -31,6 +31,8 @@ pub(crate) struct EditorPublications {
     outcomes: BTreeMap<B16, EditorOutcome>,
     deliveries: BTreeMap<String, Delivery>,
     exits: BTreeMap<String, RoomExit>,
+    // A peer moved an original whose physical source is inside the watcher's move window.
+    missing_room_sources: BTreeMap<String, i64>,
     // Physical predecessors of this replica's unsettled conditional body captures.
     captured_files: BTreeMap<B16, String>,
     next: u64,
@@ -137,7 +139,13 @@ impl<S: Store> Replica<S> {
             self.editor_publications.captured_files.remove(&mutation);
         }
         for (key, end_claim) in changes.removed {
-            self.editor_publications.paths.remove(&key);
+            if let Some(row) = self.editor_publications.paths.remove(&key)
+                && row.room_file.is_some()
+            {
+                self.editor_publications
+                    .missing_room_sources
+                    .remove(&row.path);
+            }
             self.editor_publications.exits.remove(&key);
             if end_claim {
                 self.end_editor_claim(&key);
@@ -153,6 +161,11 @@ impl<S: Store> Replica<S> {
                 self.abandon_delivery(&key);
             }
             if row.room_file.is_none() {
+                if self.room_file_row(&row.path).is_some() {
+                    self.editor_publications
+                        .missing_room_sources
+                        .remove(&row.path);
+                }
                 self.editor_publications.exits.remove(&key);
             }
             self.editor_publications.paths.insert(key, row);
@@ -557,6 +570,15 @@ impl<S: Store> Replica<S> {
                 self.reserve_editor_file(&key, now);
                 self.before
                     .insert(DiskKey::Record(id), self.editor_shown(&path));
+            } else if let Some(id) = self
+                .room_file_row(&path)
+                .map(|r| r.room_file.as_ref().unwrap().record)
+                && let Some(record) = self.store.record(&id)?
+                && self.wait_for_room_move(id, &record.path)?
+            {
+                // Reopen lost the native watcher's timers. Inspect the two known
+                // names so its ordinary pairing window starts before the next tick.
+                self.observe(Some(&[path, record.path]))?;
             } else if !self.unverified_editor_file(&path)
                 && (self.store.disk_revision(&path)?.is_none()
                     || matches!(self.store.editor_file_base(&path)?, FileBase::Absent))
@@ -733,6 +755,12 @@ impl<S: Store> Replica<S> {
                     .exits
                     .values()
                     .filter_map(|e| e.deadline),
+            )
+            .chain(
+                self.editor_publications
+                    .missing_room_sources
+                    .values()
+                    .copied(),
             )
             .min()
     }
@@ -1187,6 +1215,7 @@ impl<S: Store> Replica<S> {
         Ok(())
     }
     pub(super) fn expire_editor_writes(&mut self, now: i64) -> Result<(), StoreError> {
+        self.expire_room_moves(now)?;
         let expired: BTreeSet<_> = self
             .editor_publications
             .outcomes

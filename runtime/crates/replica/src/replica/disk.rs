@@ -180,6 +180,9 @@ impl<S: Store> Replica<S> {
                 .map(|(p, _)| p.as_str())
                 .or_else(|| was.as_ref().map(|w| w.path.as_str()));
             if let (Some(i), Some((new_path, _))) = (id, &now) {
+                if self.wait_for_room_move(i, new_path)? {
+                    continue;
+                }
                 self.bind_current_room_file(new_path, i)?;
             }
             if path.is_some_and(|p| self.editor_row(p).is_some())
@@ -609,6 +612,7 @@ impl<S: Store> Replica<S> {
         let mut stray = Vec::new();
         for (path, rev) in &known {
             if wanted.contains_key(path)
+                || self.awaiting_room_move(path)
                 || held.contains(path)
                 || self.refused.fenced(None, &[Some(path)])
             {

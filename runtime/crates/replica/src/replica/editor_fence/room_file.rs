@@ -42,6 +42,77 @@ impl<S: Store> Replica<S> {
             .find(|r| r.room_file.as_ref().is_some_and(|h| h.record == id))
     }
 
+    pub(in crate::replica) fn awaiting_room_move(&self, path: &str) -> bool {
+        self.editor_publications
+            .missing_room_sources
+            .contains_key(path)
+    }
+
+    pub(in crate::replica) fn wait_for_room_move(
+        &mut self,
+        id: B16,
+        current_path: &str,
+    ) -> Result<bool, StoreError> {
+        let Some(row) = self.room_row_for_record(id) else {
+            return Ok(false);
+        };
+        if row.path == current_path {
+            return Ok(false);
+        }
+        if self.awaiting_room_move(&row.path) {
+            return Ok(true);
+        }
+        let window = self.store.file_move_window_ms();
+        if window == 0
+            || self.store.disk_revision(&row.path)?.is_none()
+            || !matches!(self.store.editor_file_base(&row.path)?, FileBase::Absent)
+        {
+            return Ok(false);
+        }
+        let path = row.path.clone();
+        let until = self
+            .now()
+            .saturating_add(i64::try_from(window).unwrap_or(i64::MAX));
+        self.editor_publications
+            .missing_room_sources
+            .insert(path, until);
+        Ok(true)
+    }
+
+    pub(super) fn expire_room_moves(&mut self, now: i64) -> Result<(), StoreError> {
+        let due: Vec<_> = self
+            .editor_publications
+            .missing_room_sources
+            .iter()
+            .filter(|(_, until)| **until <= now)
+            .map(|(p, _)| p.clone())
+            .collect();
+        if due.is_empty() {
+            return Ok(());
+        }
+        // A tick can precede the watcher's scheduled scan. Give it the last
+        // opportunity to deliver its own correlated move or verified unlink.
+        self.observe(Some(&due))?;
+        for path in due {
+            if self
+                .editor_publications
+                .missing_room_sources
+                .remove(&path)
+                .is_none()
+            {
+                continue;
+            }
+            if let Some(id) = self
+                .room_file_row(&path)
+                .map(|r| r.room_file.as_ref().unwrap().record)
+            {
+                self.finish_editor_file(&path, None, false, true)?;
+                self.before.insert(DiskKey::Record(id), None);
+            }
+        }
+        self.materialize()
+    }
+
     /// A confirmed move ends ownership of the source. Hand the verified
     /// draft and the confirmed document to the existing record-wide choice.
     pub(in crate::replica) fn handoff_room_move(
@@ -1043,10 +1114,36 @@ impl<S: Store> Replica<S> {
         row.path = o.path.clone();
         row.steps.clear();
         row.acknowledged = None;
-        tx.editor_writes_put.push(row);
         let Some(record) = self.store.record(&id)? else {
             return self.store.release_disk_observation(o.token);
         };
+        if self.awaiting_room_move(&from) {
+            // The watcher's pair proves whose draft arrived. The record may
+            // already have moved onward while publication was waiting.
+            if o.path != record.path {
+                tx.publish.push(crate::store::Publish::Move {
+                    id,
+                    from: o.path.clone(),
+                    to: record.path.clone(),
+                    expect: crate::store::Expect::Revision(sha256(file.as_bytes())),
+                    content: None,
+                });
+            }
+            row.path.clone_from(&record.path);
+            for hold in &mut tx.holds_put {
+                hold.path.clone_from(&record.path);
+            }
+            tx.editor_writes_put.push(row.clone());
+            tx.ack_observations.push(o.token);
+            let deadline = self.start_room_exit(&old).deadline;
+            self.commit_editor(tx)?;
+            self.start_room_exit(&path_key(&record.path)).deadline = deadline;
+            if self.store.hold(&id)?.is_none() {
+                self.reconcile_room_save(id, row, file, None)?;
+            }
+            return Ok(());
+        }
+        tx.editor_writes_put.push(row);
         let version = |path| DocVersion {
             path,
             doc: Text::Inline(record.doc.clone()),
