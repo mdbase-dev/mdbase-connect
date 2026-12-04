@@ -71,7 +71,14 @@ fn open(
 
 #[test]
 fn room_snapshot_lookup_reads_the_staged_record_through_the_daemon_store() {
-    let mut store = open(&MemStore::new().data(), &Arc::new(Flaky::default()));
+    let dir = crate::testutil::TestDir::new("keyring-room");
+    let inner = mdbn_local_host::open_store(
+        dir.path(),
+        &Default::default(),
+        Box::new(mdbn_local_host::SystemClock),
+    )
+    .unwrap();
+    let mut store = KeychainKeyring::new(inner, None, &C).unwrap();
     let row = RecordRow {
         id: C,
         path: "room.md".into(),

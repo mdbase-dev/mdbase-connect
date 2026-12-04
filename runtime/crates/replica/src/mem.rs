@@ -1513,16 +1513,6 @@ impl Store for MemStore {
         !self.data.borrow().no_staging
     }
 
-    fn staged_record(&self, id: &Uuid) -> StoreResult<Option<RecordRow>> {
-        Ok(self
-            .data
-            .borrow()
-            .staging
-            .as_ref()
-            .and_then(|s| s.records.get(id))
-            .cloned())
-    }
-
     fn keyring_persistence(&self) -> crate::store::KeyringPersistence {
         if self.data.borrow().rebuild_keyring {
             crate::store::KeyringPersistence::RebuildOnOpen

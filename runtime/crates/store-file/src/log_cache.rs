@@ -215,10 +215,6 @@ impl<I: IndexStorage> Store for LogCache<I> {
     fn stages(&self) -> bool {
         self.0.stages()
     }
-    /// Read one document from the staged snapshot for a room file at swap.
-    fn staged_record(&self, id: &Uuid) -> StoreResult<Option<RecordRow>> {
-        self.0.staged_record(id)
-    }
     fn commit(&mut self, tx: Tx) -> StoreResult<CommitReport> {
         self.0.commit_rows(tx, self.query_index_supported())
     }
