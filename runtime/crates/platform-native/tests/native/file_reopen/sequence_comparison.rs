@@ -2420,3 +2420,48 @@ fn the_room_decides_a_paired_destination_from_its_latest_saved_header() {
         }
     }
 }
+
+#[test]
+#[ignore = "after an ordinary conflict and peer rename, Keep mine can leave the next peer edit unpublished"]
+fn a_released_editor_file_receives_the_next_edit_after_keep_mine() {
+    let mut pair = Pair::new(3065);
+    let dirs = [pair.peer.dir.clone(), pair.holder.dir.clone()];
+    let mine = DOCUMENT.replace("paragraph", "token00z paragraph");
+    let theirs = DOCUMENT.replace("paragraph", "token01z paragraph");
+    pair.step(Step::Link(false)).unwrap();
+    fs::write(pair.holder.file(), &mine).unwrap();
+    pair.holder.observe();
+    pair.peer.change(Some(DOCUMENT), &theirs);
+    pair.peer.drive();
+    pair.step(Step::Link(true)).unwrap();
+    observe_pair(&mut pair.peer, &mut pair.holder);
+    let conflict = pair.holder.r.store().hold(&RID).unwrap().unwrap();
+    assert_eq!(conflict.reason, w::client::HoldReason::Conflict);
+    assert_eq!(text(Some(&conflict.mine)), Some(mine.as_str()));
+    assert_eq!(text(conflict.theirs.as_ref()), Some(theirs.as_str()));
+
+    let mut evidence = Evidence::default();
+    replay_editor_call(
+        &mut pair,
+        &mut evidence,
+        "editor clean 17e5ec23cf46cb9d96b722f5eba7ac4c6a0155e8bbfba75c4326eb3a6d11f72d notes/a.md",
+    )
+    .unwrap();
+    pair.step(Step::Rename {
+        peer: true,
+        from: PATH.into(),
+        to: "notes/b.md".into(),
+    })
+    .unwrap();
+    final_checks(&mut pair, &mut evidence, 0).unwrap();
+    let latest = records(&pair.peer)[PATH].clone();
+    assert_eq!(latest.0, RID);
+    assert!(latest.1.contains(&format!("final{}z", RID.to_hex())));
+    assert_eq!(records(&pair.holder)[PATH], latest);
+    let saved = files(&pair.holder)[PATH].clone();
+    drop(pair);
+    for dir in dirs {
+        fs::remove_dir_all(dir).unwrap();
+    }
+    assert_eq!(saved, latest.1);
+}
