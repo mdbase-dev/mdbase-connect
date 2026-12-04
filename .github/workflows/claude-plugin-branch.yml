@@ -2,7 +2,9 @@ name: Claude plugin branch
 
 # Anthropic's directory cannot download this repository (its archive is over
 # the 50 MiB limit), so it follows the claude-plugin branch instead. That
-# branch's tree is exactly plugins/mdbase on main. See docs/claude-plugin.md.
+# branch's tree is the part of plugins/mdbase on main that Claude reads. The
+# images and ChatGPT manifests stay out: the directory refuses images it can't
+# check. See docs/claude-plugin.md.
 on:
   push:
     branches: [main]
@@ -24,13 +26,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Point claude-plugin at plugins/mdbase
+      - name: Point claude-plugin at the Claude files in plugins/mdbase
         run: |
-          tree=$(git rev-parse HEAD:plugins/mdbase)
+          tree=$(git ls-tree HEAD:plugins/mdbase \
+            | awk -F '\t' '$2 ~ /^(\.claude-plugin|\.mcp\.json|README\.md|skills)$/' \
+            | git mktree)
+          test "$(git ls-tree --name-only "$tree" | wc -l)" -eq 4
           git fetch --depth=1 origin claude-plugin
           parent=$(git rev-parse FETCH_HEAD)
           if [ "$(git rev-parse "$parent^{tree}")" = "$tree" ]; then
-            echo "claude-plugin already matches plugins/mdbase at $GITHUB_SHA"
+            echo "claude-plugin already matches $GITHUB_SHA"
             exit 0
           fi
           commit=$(git -c user.name="github-actions[bot]" \
