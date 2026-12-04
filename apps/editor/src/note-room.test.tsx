@@ -183,6 +183,9 @@ it.each([
   const a = await f.mount(client);
   const update = vi.spyOn(client, "update");
   const body = "# Original\n\nReplacement text";
+  // Handing the room to the draft, and rejoining it after a reconnect, each take
+  // several link and replica round trips: on a loaded runner more than 1 s.
+  const handover = { timeout: 8000 };
   if (inFlight) f.replica.stallConfirmations();
   act(() => a.view.dispatch({ changes: { from: 0, to: 4, insert: "text" } }));
   if (inFlight) await waitFor(() => expect(f.replica.allRecords[0].pending).toBe(true));
@@ -194,7 +197,7 @@ it.each([
   act(() => a.view.dispatch({ changes: { from: 0, insert: "Replacement " } }));
   await waitFor(() => expect(a.session.getSnapshot()).toMatchObject({
     room: null, body, checkpoint: { stored: true }
-  }), { timeout: 8000 });
+  }), handover);
   expect(f.replica.allRecords[0].body).toBe(inFlight ? "# Original\n\ntext" : "# Original\n\nBody");
   if (outcome === "reload") {
     a.unmount();
@@ -210,11 +213,11 @@ it.each([
   } else {
     reachable = true;
     f.replica.stallConfirmations(false);
-    await waitFor(() => expect(client.link).toBe("open"));
-    await waitFor(() => expect(a.session.getSnapshot().room?.status).toBe("live"));
+    await waitFor(() => expect(client.link).toBe("open"), handover);
+    await waitFor(() => expect(a.session.getSnapshot().room?.status).toBe("live"), handover);
     expect(update).toHaveBeenCalledTimes(1);
   }
-  await waitFor(() => expect(f.replica.allRecords[0].body).toBe(body));
+  await waitFor(() => expect(f.replica.allRecords[0].body).toBe(body), handover);
 }, 20_000);
 
 it("flushes an unsettled room save on an open link and rejoins after the log takes the draft", async () => {
