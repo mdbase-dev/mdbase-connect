@@ -1896,3 +1896,183 @@ fn a_room_move_uses_the_initial_walk_on_reopen() {
     }
     assert_eq!(costs[0], costs[1], "additional I/O must be constant");
 }
+
+#[derive(Clone, Copy)]
+enum OrdinaryChange {
+    Save,
+    Unlink,
+    SaveBeforeScan,
+}
+
+// Offline observation establishes a conflict. A write still awaiting its
+// first scan when the peer publishes establishes an unknown-provenance hold.
+fn ordinary_stale_choice(change: OrdinaryChange) -> Pair {
+    let mut pair = Pair::new(2575);
+    if !matches!(change, OrdinaryChange::SaveBeforeScan) {
+        pair.step(Step::Link(false)).unwrap();
+    }
+    match change {
+        OrdinaryChange::Unlink => {
+            fs::remove_file(pair.holder.file()).unwrap();
+            pair.holder.observe();
+            pair.holder.advance(3_001);
+            pair.holder.observe();
+        }
+        OrdinaryChange::Save | OrdinaryChange::SaveBeforeScan => {
+            fs::write(pair.holder.file(), "lemon").unwrap();
+            if matches!(change, OrdinaryChange::Save) {
+                pair.holder.observe();
+            }
+        }
+    }
+    pair.peer.change(Some(DOCUMENT), "apple");
+    pair.peer.drive();
+    if pair.online {
+        settle(&mut pair.peer, &mut pair.holder);
+    } else {
+        pair.step(Step::Link(true)).unwrap();
+    }
+    observe_pair(&mut pair.peer, &mut pair.holder);
+    let shown = pair.holder.r.list_holds(pair.holder.s).unwrap();
+    let [choice] = shown.as_slice() else {
+        panic!("expected one ordinary choice, got {shown:?}");
+    };
+    assert_eq!(choice.id, RID);
+    let (reason, mine) = match change {
+        OrdinaryChange::Unlink => (w::client::HoldReason::Conflict, ""),
+        OrdinaryChange::Save => (w::client::HoldReason::Conflict, "lemon"),
+        OrdinaryChange::SaveBeforeScan => (w::client::HoldReason::UnknownProvenance, "lemon"),
+    };
+    assert_eq!(choice.reason, reason);
+    assert_eq!(text(Some(&choice.mine)), Some(mine));
+    assert_eq!(text(choice.theirs.as_ref()), Some("apple"));
+    pair
+}
+
+fn ordinary_stale_answer(change: OrdinaryChange, later: Option<&str>, answers: &[usize]) {
+    let wanted = if later.is_some() { "citrus" } else { "apple" };
+    let mut losses = vec![];
+    for answer in answers {
+        let mut pair = ordinary_stale_choice(change);
+        let dirs = [pair.peer.dir.clone(), pair.holder.dir.clone()];
+        if let Some(later) = later {
+            pair.peer.change(Some("apple"), later);
+            pair.peer.drive();
+        } else {
+            pair.step(Step::Delete {
+                peer: true,
+                path: PATH.into(),
+            })
+            .unwrap();
+        }
+        settle(&mut pair.peer, &mut pair.holder);
+        let current = pair.holder.r.store().record(&RID).unwrap();
+        assert_eq!(current.as_ref().map(|r| r.doc.as_str()), later);
+        let how = match answer {
+            0 => r::api::HoldResolution::KeepMine,
+            1 => r::api::HoldResolution::KeepBoth,
+            2 => r::api::HoldResolution::TakeTheirs,
+            _ => unreachable!(),
+        };
+        let result = pair.holder.r.resolve_hold(pair.holder.s, RID, how);
+        settle_files(&mut pair).unwrap();
+        pair.written.insert(wanted.into());
+        let mut evidence = Evidence::default();
+        inspect(&mut pair, &mut evidence, false);
+        if !evidence.problems.is_empty() {
+            losses.push((*answer, format!("{result:?}"), evidence.problems));
+        }
+        drop(pair);
+        for dir in dirs {
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+    assert!(
+        losses.is_empty(),
+        "selected or unseen text disappeared: {losses:?}"
+    );
+}
+
+#[test]
+#[ignore = "#2575: a deletion confirmed after a body choice can discard its displayed peer text"]
+fn an_ordinary_body_choice_keeps_the_selected_peer_text_after_deletion() {
+    ordinary_stale_answer(OrdinaryChange::Save, None, &[1, 2]);
+}
+
+#[test]
+#[ignore = "#2575: an unlink choice can delete a peer edit made after the choice was shown"]
+fn an_ordinary_unlink_choice_keeps_a_later_unseen_peer_word() {
+    ordinary_stale_answer(OrdinaryChange::Unlink, Some("apple citrus"), &[0]);
+}
+
+#[test]
+#[ignore = "#2575: a body choice can overwrite a peer edit made after the choice was shown"]
+fn an_ordinary_body_choice_keeps_a_later_unseen_peer_word() {
+    ordinary_stale_answer(OrdinaryChange::Save, Some("apple citrus"), &[0]);
+}
+
+#[test]
+#[ignore = "#2575: a deletion confirmed after an unlink choice can discard its displayed peer text"]
+fn an_ordinary_unlink_choice_keeps_the_selected_peer_text_after_deletion() {
+    ordinary_stale_answer(OrdinaryChange::Unlink, None, &[1, 2]);
+}
+
+#[test]
+#[ignore = "#2575: settling a queued unlink answer can discard a peer edit confirmed after the answer"]
+fn an_ordinary_queued_unlink_answer_keeps_a_later_unseen_word() {
+    let mut losses = vec![];
+    for restart in [false, true] {
+        let mut pair = ordinary_stale_choice(OrdinaryChange::Unlink);
+        let dirs = [pair.peer.dir.clone(), pair.holder.dir.clone()];
+        let base = if restart {
+            pair.peer.change(Some("apple"), "apple amber");
+            settle(&mut pair.peer, &mut pair.holder);
+            "apple amber"
+        } else {
+            "apple"
+        };
+        pair.step(Step::Link(false)).unwrap();
+        let receipt = pair
+            .holder
+            .r
+            .resolve_hold(pair.holder.s, RID, r::api::HoldResolution::KeepMine)
+            .unwrap();
+        assert_eq!(receipt.state, w::client::ReceiptState::Pending);
+        let later = format!("{base} citrus");
+        pair.peer.change(Some(base), &later);
+        pair.peer.drive();
+        assert_eq!(
+            pair.peer.r.store().record(&RID).unwrap().unwrap().doc,
+            later
+        );
+        if restart {
+            pair = pair.restart();
+        } else {
+            pair.step(Step::Link(true)).unwrap();
+        }
+        settle_files(&mut pair).unwrap();
+        pair.written.insert("citrus".into());
+        if restart {
+            pair.written.insert("amber".into());
+        }
+        let mut evidence = Evidence::default();
+        inspect(&mut pair, &mut evidence, false);
+        if !evidence.problems.is_empty() {
+            losses.push((restart, evidence.problems));
+        }
+        drop(pair);
+        for dir in dirs {
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+    assert!(
+        losses.is_empty(),
+        "queued answer discarded unseen words: {losses:?}"
+    );
+}
+
+#[test]
+#[ignore = "#2575: an unknown-provenance choice can overwrite a peer edit made after display"]
+fn an_ordinary_unobserved_save_choice_keeps_a_later_unseen_peer_word() {
+    ordinary_stale_answer(OrdinaryChange::SaveBeforeScan, Some("apple citrus"), &[0]);
+}
