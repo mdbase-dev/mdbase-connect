@@ -174,10 +174,10 @@ export function deploymentLog(env: { LOG_URL?: string; LOG?: Fetcher }): Fetcher
 }
 
 /** What became of one call: answered (`sent`), failed in transport or with an HTTP
- * error (`failed`), refused the bearer (`refused`, log-service 401/403; also
- * failed to the engine), or never reached the engine (`dropped`: fenced, stale,
- * not sendable). */
-export type SendOutcome = "sent" | "failed" | "refused" | "dropped";
+ * error (`failed`), not answered before its deadline (`timed_out`), refused the
+ * bearer (`refused`, log-service 401/403), or never reached the engine (`dropped`:
+ * fenced, stale, not sendable). `timed_out` and `refused` are failed to the engine too. */
+export type SendOutcome = "sent" | "failed" | "timed_out" | "refused" | "dropped";
 
 export async function sendCall(
   log: Fetcher,
@@ -301,7 +301,7 @@ export async function sendCall(
     observe(httpStatus === undefined ? { outcome: "transport_error" } : { outcome: "http_error", http_status: httpStatus });
     if (!fence()) return markStale();
     engine.logFailed(id, false);
-    return httpStatus === 401 || httpStatus === 403 ? "refused" : "failed";
+    return httpStatus === 401 || httpStatus === 403 ? "refused" : signal.aborted ? "timed_out" : "failed";
   } finally {
     timeout.clear();
     if (isAppend) stale.settle(size, kept);
@@ -343,8 +343,17 @@ export class PumpReport {
   /** Successful reads, a subset of work. A fully rebuilt native engine with
    * unchanged applied progress can identify these as control replay, not activity. */
   reads = 0;
-  /** Calls that failed or were refused: the engine retries, so not idle. */
+  /** Calls that failed, timed out or were refused: the engine retries, so not idle. */
   failed = 0;
+  /** Rounds that sent calls, and the calls they sent (connect#2583). */
+  rounds = 0;
+  calls = 0;
+  /** Failed calls the log refused (401/403), and failed calls whose deadline passed. */
+  refused = 0;
+  timedOut = 0;
+  /** The slowest call's wall time and LS method. */
+  slowestMs = 0;
+  slowestMethod: string | null = null;
   /** True when the pump sent no work and nothing failed. */
   get quiet(): boolean { return this.work === 0 && this.failed === 0; }
 }
@@ -395,6 +404,7 @@ export async function pumpLog(
       calls = engine.logCalls();
       if (!calls.length) return;
     }
+    if (hooks.report) hooks.report.rounds++;
     // In order: the engine keeps one append in flight; reads and the rest are idempotent.
     for (let k = 0; k < calls.length; k++) {
       const c = calls[k];
@@ -408,10 +418,17 @@ export async function pumpLog(
       const outcome = await sendCall(log, engine, t, c, fence, stale, observeAppend, MAX_REPLY_BYTES, hooks.objectOrigins, nonces);
       note(timings, method, started);
       if (hooks.report) {
-        if (outcome === "failed" || outcome === "refused") hooks.report.failed++;
-        else if (outcome === "sent" && !QUIET_METHODS.has(method)) {
-          hooks.report.work++;
-          if (method === "read") hooks.report.reads++;
+        const report = hooks.report;
+        const ms = Date.now() - started;
+        report.calls++;
+        if (ms > report.slowestMs) { report.slowestMs = ms; report.slowestMethod = method; }
+        if (outcome === "failed" || outcome === "timed_out" || outcome === "refused") {
+          report.failed++;
+          if (outcome === "timed_out") report.timedOut++;
+          if (outcome === "refused") report.refused++;
+        } else if (outcome === "sent" && !QUIET_METHODS.has(method)) {
+          report.work++;
+          if (method === "read") report.reads++;
         }
       }
       if (outcome === "refused") {

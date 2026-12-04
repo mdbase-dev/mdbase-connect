@@ -327,3 +327,40 @@ test("nonce recovery never resends an append whose outcome is unknown", async ()
   assert.deepEqual(refusing.requests, ["/v1/rpc"]);
   assert.equal(stale2.count, 1);
 });
+
+test("sendCall reports a call its deadline ended as timed out, and fails it back to the engine", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const e = engineSpy();
+  const log = { async fetch(url, init) {
+    if (url.endsWith("/v1/nonce")) return new Response(nonce);
+    return new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason), { once: true }));
+  } };
+  const outcome = sendCall(log, e, "t", { id: 4, frame: frame("read") }, () => true, new StaleAppendStore());
+  for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
+  t.mock.timers.tick(15_000);
+  assert.equal(await outcome, "timed_out");
+  assert.deepEqual(e.seen, [["failed", 4]]);
+});
+
+test("the pump report counts rounds, calls, failures, refusals and timeouts, and the slowest call (connect#2583)", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  // Round 1: a read answered in 5 ms, a read failing (500) after 40 ms, and a head
+  // still unanswered at its deadline. Round 2: a refused read, which ends the pump.
+  const replies = [[5, 200], [40, 500], [15_000, "hang"], [2, 401]];
+  const log = { async fetch(url, init) {
+    if (url.endsWith("/v1/nonce")) return new Response(nonce);
+    const [ms, status] = replies.shift();
+    if (status === "hang") return new Promise((_, reject) => {
+      init.signal.addEventListener("abort", () => reject(init.signal.reason), { once: true });
+      t.mock.timers.tick(ms);
+    });
+    t.mock.timers.tick(ms);
+    return new Response(new Uint8Array([1]), { status });
+  } };
+  const report = new PumpReport();
+  const e = pumpEngine([[{ id: 1, frame: frame("read") }, { id: 2, frame: frame("read") }, { id: 3, frame: frame("head") }], [{ id: 4, frame: frame("read") }]]);
+  await pumpLog(log, e, async () => "t", () => true, new StaleAppendStore(), 64, undefined, undefined, undefined, { report });
+  assert.deepEqual({ rounds: report.rounds, calls: report.calls, failed: report.failed, refused: report.refused, timedOut: report.timedOut, slowestMs: report.slowestMs, slowestMethod: report.slowestMethod },
+    { rounds: 2, calls: 4, failed: 3, refused: 1, timedOut: 1, slowestMs: 15_000, slowestMethod: "head" });
+  assert.deepEqual(e.seen.filter(([kind]) => kind === "failed").map(([, id]) => id), [2, 3, 4]);
+});

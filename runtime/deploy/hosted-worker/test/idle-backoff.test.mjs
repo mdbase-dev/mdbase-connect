@@ -455,4 +455,7 @@ test("LAB invocation lines: the wait for the sync turn and each awaited sync ste
     [11, 7 + 13 * calls, 7, 0, 0, 0, 5], "the token is part of the pump");
   assert.equal(line.elapsed_ms, clock - started);
   assert.equal(line.elapsed_ms, line.turn_ms + line.pump_ms + line.schedule_ms, "nothing else awaited");
+  // The engine queued one round (subscribe, read); a nonce fetch precedes the first call.
+  assert.deepEqual([line.pump_rounds, line.pump_calls, line.pump_failed, line.pump_refused, line.pump_timed_out, line.pump_slowest_ms, line.pump_slowest_method],
+    [1, 2, 0, 0, 0, 26, "subscribe"]);
 });
