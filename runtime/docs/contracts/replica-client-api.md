@@ -1566,9 +1566,6 @@ Presence says who has a record open and what they are doing there. It is never
 an exclusive editing or write permit, and it never touches the log or the
 local store. Writer's local editor lease flow does not require it.
 
-A file-backed editor can request `room-file-v1` at hello. A session that
-both joins the room and holds its record path uses the file rule in §14.1.
-
 A producer that implements this section admits the hello marker `presence-v1`.
 The earlier marker `presence` named a producer whose methods returned
 `not_yet("presence")`; no producer admits it any more.
