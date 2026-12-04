@@ -2229,6 +2229,11 @@ impl<S: Store> Replica<S> {
             && (!self.bound_room(&hold.path, id)
                 || current.as_ref().is_some_and(|(path, _)| *path != hold.path));
         let room_release = header.is_some() || moved_room_choice;
+        let missing_source = room_release
+            && matches!(
+                self.store.editor_file_base(&hold.path).map_err(store_err)?,
+                crate::store::FileBase::Absent
+            );
         let mut release = Tx {
             holds_del: vec![id],
             ..Tx::default()
@@ -2239,10 +2244,17 @@ impl<S: Store> Replica<S> {
         if room_release {
             release.meta.push((header_hold_key(id), None));
         }
-        if let Some((row, _)) = &header {
+        if let Some((row, record)) = &header {
             let mut row = (*row).clone();
             if let Some(known) = row.disk.as_deref() {
-                row.disk = Some(row.with_body(&mine, row.pieces(known).1).ok_or_else(|| {
+                // An offline answer can race a pending file move. Only a
+                // confirmed header can become the agreement at a missing source.
+                let head = if matches!(how, HoldResolution::KeepMine) && missing_source {
+                    &record.doc
+                } else {
+                    &mine
+                };
+                row.disk = Some(row.with_body(head, row.pieces(known).1).ok_or_else(|| {
                     ErrorCode::Conflict.err("the saved header cannot represent the known body")
                 })?);
                 row.acknowledged = None;
@@ -2309,6 +2321,13 @@ impl<S: Store> Replica<S> {
             }
             other => other,
         };
+        // When the moved choice lost its source, publish the selected text
+        // at the record’s surviving name from a verified absence.
+        let (disk_shown, chosen_path) = if moved_room_choice && missing_source {
+            (None, current.as_ref().map_or(&hold.path, |(path, _)| path))
+        } else {
+            (disk_shown, &hold.path)
+        };
         let mut ops = match how {
             HoldResolution::TakeTheirs if dismiss.is_empty() => {
                 // Nothing to submit: releasing the hold is the whole decision.
@@ -2339,8 +2358,8 @@ impl<S: Store> Replica<S> {
             }
             // Theirs stays; only the dismissals are submitted.
             HoldResolution::TakeTheirs => Vec::new(),
-            HoldResolution::KeepMine => vec![doc_op(Some((hold.path.clone(), mine.clone())))?],
-            HoldResolution::Use(doc) => vec![doc_op(Some((hold.path.clone(), doc)))?],
+            HoldResolution::KeepMine => vec![doc_op(Some((chosen_path.clone(), mine.clone())))?],
+            HoldResolution::Use(doc) => vec![doc_op(Some((chosen_path.clone(), doc)))?],
             HoldResolution::Delete => vec![Op::Delete(mdbn_wire::intent::Delete {
                 id,
                 base_revision: None,

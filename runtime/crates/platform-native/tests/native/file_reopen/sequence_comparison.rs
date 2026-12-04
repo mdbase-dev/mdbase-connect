@@ -2236,3 +2236,133 @@ fn a_peer_delete_checks_the_indexed_source_of_an_unsettled_move() {
         }
     }
 }
+
+#[test]
+fn a_moved_room_header_answer_keeps_its_confirmed_ancestor_across_restart() {
+    for answer in 0..3 {
+        let mut pair = Pair::new(1716);
+        let dirs = [pair.holder.dir.clone(), pair.peer.dir.clone()];
+        let c = "new/folder/c.md";
+        pair.step(Step::Report(PATH.into())).unwrap();
+        pair.step(Step::Join(PATH.into())).unwrap();
+        let peer_edit = || Step::Edit {
+            peer: true,
+            header: true,
+            path: PATH.into(),
+        };
+        pair.step(peer_edit()).unwrap();
+        let peer_header = records(&pair.peer)[PATH].1.clone();
+        let mine = DOCUMENT.replace("initial", "lemon initial");
+        fs::write(pair.holder.file(), &mine).unwrap();
+        pair.holder.observe();
+        settle(&mut pair.peer, &mut pair.holder);
+        let first = pair.holder.r.store().hold(&RID).unwrap().unwrap();
+        assert_eq!(text(Some(&first.mine)), Some(mine.as_str()));
+        assert_eq!(text(first.theirs.as_ref()), Some(peer_header.as_str()));
+        pair.step(Step::Rename {
+            peer: false,
+            from: PATH.into(),
+            to: c.into(),
+        })
+        .unwrap();
+        pair.step(Step::Link(false)).unwrap();
+        pair.step(peer_edit()).unwrap();
+        pair.step(Step::Answer(false, RID, answer)).unwrap();
+        pair = pair.restart();
+        let mut evidence = Evidence::default();
+        final_checks(&mut pair, &mut evidence, answer).unwrap();
+        assert!(
+            evidence.problems.is_empty(),
+            "answer {answer}: {:?}",
+            evidence.problems
+        );
+        for node in [&pair.holder, &pair.peer] {
+            let docs = records(node);
+            let (name, (_, record)) = docs.iter().find(|(_, r)| r.0 == RID).unwrap();
+            assert_eq!(files(node)[name], *record);
+            assert!(record.contains(&format!("final{}z", RID.to_hex())));
+            if answer == 0 {
+                assert!(record.contains("lemon"));
+            }
+            if answer == 1 {
+                assert!(files(node).values().any(|text| text.contains("lemon")));
+            }
+        }
+        drop(pair);
+        for dir in dirs {
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+}
+
+#[test]
+fn answering_a_moved_room_choice_after_unlink_publishes_the_original_again() {
+    for answer in 0..3 {
+        let mut pair = Pair::new(3006);
+        let dirs = [pair.holder.dir.clone(), pair.peer.dir.clone()];
+        pair.step(Step::Report(PATH.into())).unwrap();
+        pair.step(Step::Join(PATH.into())).unwrap();
+        let mine = DOCUMENT.replace("paragraph", "lemon paragraph");
+        pair.holder.report(pair.holder.s, &mine).unwrap();
+        fs::write(pair.holder.file(), &mine).unwrap();
+        pair.holder.observe();
+        pair.step(Step::Report(PATH.into())).unwrap();
+        let c = "new/folder/c.md";
+        pair.step(Step::Rename {
+            peer: true,
+            from: PATH.into(),
+            to: c.into(),
+        })
+        .unwrap();
+        pair.step(Step::Delete {
+            peer: false,
+            path: PATH.into(),
+        })
+        .unwrap();
+        let choice = pair.holder.r.store().hold(&RID).unwrap().unwrap();
+        assert_eq!(choice.path, PATH);
+        assert_eq!(text(Some(&choice.mine)), Some(mine.as_str()));
+        assert_eq!(text(choice.theirs.as_ref()), Some(DOCUMENT));
+        assert!(!files(&pair.holder).contains_key(PATH));
+        pair.step(Step::Answer(false, RID, answer)).unwrap();
+        let path = records(&pair.peer)
+            .into_iter()
+            .find(|(_, (id, _))| *id == RID)
+            .unwrap()
+            .0;
+        let b = "notes/b.md";
+        pair.step(Step::Rename {
+            peer: true,
+            from: path,
+            to: b.into(),
+        })
+        .unwrap();
+        pair.step(Step::Edit {
+            peer: true,
+            header: false,
+            path: b.into(),
+        })
+        .unwrap();
+        let mut evidence = Evidence::default();
+        final_checks(&mut pair, &mut evidence, answer).unwrap();
+        assert!(
+            evidence.problems.is_empty(),
+            "answer {answer}: {:?}",
+            evidence.problems
+        );
+        for node in [&pair.holder, &pair.peer] {
+            let docs = records(node);
+            assert_eq!(docs[b].0, RID);
+            assert_eq!(files(node)[b], docs[b].1);
+            assert_eq!(docs[b].1.contains("lemon"), answer == 0);
+            assert_eq!(
+                files(node).values().any(|doc| doc.contains("lemon")),
+                answer != 2
+            );
+        }
+        drop(pair);
+        for dir in dirs {
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+}

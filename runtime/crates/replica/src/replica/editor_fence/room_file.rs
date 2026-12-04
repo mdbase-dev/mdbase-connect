@@ -1244,12 +1244,7 @@ impl<S: Store> Replica<S> {
         mutation: Option<B16>,
         changed_buffer: bool,
     ) -> Result<(), StoreError> {
-        if !self
-            .editor_publications
-            .paths
-            .values()
-            .any(|r| r.room_file.is_some())
-        {
+        if self.room_row_for_record(id).is_none() {
             return Ok(());
         }
         let Some(record) = self.store.record(&id)? else {
@@ -1261,6 +1256,9 @@ impl<S: Store> Replica<S> {
         else {
             return Ok(());
         };
+        let Some(mut row) = self.room_file_row(&record.path).cloned() else {
+            return Ok(());
+        };
         if changed_buffer
             && let Some(claim) = self
                 .sessions
@@ -1269,9 +1267,6 @@ impl<S: Store> Replica<S> {
         {
             claim.clean_buffer = None;
         }
-        let Some(mut row) = self.room_file_row(&record.path).cloned() else {
-            return Ok(());
-        };
         let mut tx = Tx::default();
         let mut waiting = Vec::new();
         for mut step in std::mem::take(&mut row.steps) {
