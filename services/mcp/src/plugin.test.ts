@@ -89,8 +89,9 @@ describe("mdbase Claude plugin", () => {
       url: (await read("mcp.json")).mcpServers.mdbase.url
     });
 
-    const packagedIcon = await readFile(new URL(manifest.icon, plugin));
-    expect(packagedIcon.equals(await readFile(new URL("assets/mdbase-app-icon-512.png", repository)))).toBe(true);
+    // The claude-plugin branch carries no images (the directory refuses images
+    // it can't check), so the listing icon is uploaded in the portal instead.
+    expect(manifest).not.toHaveProperty("icon");
     for (const field of ["documentationUrl", "supportUrl", "privacyPolicyUrl", "termsOfServiceUrl"]) {
       expect(new URL(manifest[field]).protocol).toBe("https:");
     }
