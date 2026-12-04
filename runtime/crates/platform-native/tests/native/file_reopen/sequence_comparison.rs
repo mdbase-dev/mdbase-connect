@@ -774,7 +774,7 @@ fn answer_seed_28_with_moved_file(late_word: bool) {
         pair.written.insert("neighbour".into());
         assert_eq!(
             pair.holder.r.list_holds(pair.holder.s).unwrap(),
-            [original.clone()]
+            std::slice::from_ref(&original)
         );
         assert_eq!(discarded_mine_file(&pair, &original), None);
     } else {
