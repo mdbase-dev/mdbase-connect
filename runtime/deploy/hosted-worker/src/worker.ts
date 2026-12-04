@@ -49,7 +49,7 @@ import { labHealth } from "./health.js";
 import { locationHint, namedStub } from "./do-location.ts";
 import { fetchAttachment } from "./object-reads.js";
 import { deploymentObjectOrigins, type ObjectOriginPolicy } from "./object-origins.ts";
-import { grantRecipients, hasGrantAppend, invocationLog, syncSteps, timed, wakeCollectionTag, wakeLog, type CatchupFacts, type SyncSteps } from "./wake-observe.ts";
+import { addPump, grantRecipients, hasGrantAppend, invocationLog, pumpCounts, syncSteps, timed, wakeCollectionTag, wakeLog, type CatchupFacts, type Observed } from "./wake-observe.ts";
 import { INSTALL_RETRY_MAX_STEPS, INSTALL_WAKE_MS, installRetryMs } from "./install-retry.ts";
 import { PIN_RESET_KEY, PinParked, isPinMismatch, pinLog, pinsDigest } from "./pin-reset.ts";
 import { readyDiagnostic, type ReadyDiagnostic, type ReadyTrace } from "./ready-diagnostic.ts";
@@ -741,7 +741,8 @@ export class HostedCollection extends DurableObject<Env> {
   }
 
   /** Move log traffic until quiet, deliver output, schedule the next wakeup. */
-  private async sync(engine: Engine, openingTimings?: CallTimings, steps?: SyncSteps): Promise<{ at: number; logDrained: boolean } | undefined> {
+  private async sync(engine: Engine, openingTimings?: CallTimings, observed?: Observed): Promise<{ at: number; logDrained: boolean } | undefined> {
+    const steps = observed?.steps;
     if (this.pitrClosed) { this.closePitrResources(); return; }
     const gen = this.logGen;
     const current = () => !this.pitrClosed && this.alarms.current && this.logGen === gen && this.engine === engine;
@@ -757,6 +758,7 @@ export class HostedCollection extends DurableObject<Env> {
     } : undefined, tag ? (call, observation) => {
       if (current() && hasGrantAppend(call.frame)) wakeLog(tag, this.escrow ? "escrow" : "hosted", "grant_append_outcome", observation);
     } : undefined, { tokenRefused: () => this.dropLogToken(), report, objectOrigins: this.objectOrigins, nonces: this.logNonces }));
+    if (observed) addPump(observed.pump, report);
     if (!current() || !await this.checkPinRebuild(engine) || !current()) return;
     if (!openingTimings) {
       await timed(steps, "cache", () => this.checkCache(engine, false));
@@ -956,7 +958,7 @@ export class HostedCollection extends DurableObject<Env> {
 
   async alarm(): Promise<void> {
     const start = this.env.LAB === "1" && !this.pitrClosed ? this.invocationStart() : null;
-    try { await this.runAlarm(start?.steps); }
+    try { await this.runAlarm(start ?? undefined); }
     catch (error) { this.noteTrap(error); throw error; }
     finally {
       if (start) {
@@ -970,7 +972,7 @@ export class HostedCollection extends DurableObject<Env> {
   private invocationStart(): InvocationStart {
     let startApplied: number | null = null;
     try { startApplied = this.engine?.catchupFacts()?.applied ?? null; } catch { /* Diagnostics only. */ }
-    return { cold: !this.engine, startApplied, steps: syncSteps(), started: Date.now() };
+    return { cold: !this.engine, startApplied, steps: syncSteps(), pump: pumpCounts(), started: Date.now() };
   }
 
   /** LAB only (connect#1850): one tagged `hosted_invocation` line at the end of an
@@ -992,12 +994,12 @@ export class HostedCollection extends DurableObject<Env> {
       invocationLog(true, tag, {
         kind, role: this.escrow ? "escrow" : "hosted", cold: start.cold,
         startApplied: start.startApplied ?? (start.cold ? this.openApplied : null),
-        facts, serving, installing, nextWakeup, alarm, steps: start.steps, started: start.started, now: Date.now(),
+        facts, serving, installing, nextWakeup, alarm, steps: start.steps, pump: start.pump, started: start.started, now: Date.now(),
       });
     } catch { /* Logging is not authority. */ }
   }
 
-  private async runAlarm(steps?: SyncSteps): Promise<void> {
+  private async runAlarm(observed?: Observed): Promise<void> {
     if (this.pitrClosed) {
       this.closePitrResources();
       await this.pitrWork!.trackClosed(() => this.ctx.storage.deleteAlarm());
@@ -1029,14 +1031,14 @@ export class HostedCollection extends DurableObject<Env> {
         // One wake per turn, so an activation or client sync can run between slices.
         const queued = Date.now();
         await this.withSyncTurn(async () => {
-          if (steps) steps.turn += Date.now() - queued;
+          if (observed) observed.steps.turn += Date.now() - queued;
           if (this.engine !== engine) return;
           engine.tick(Date.now(), first && cold);
           if (first && (this.escrow || Date.now() - this.lastRefresh >= REFRESH_MS)) {
             this.lastRefresh = Date.now();
             engine.refresh();
           }
-          await this.sync(engine, undefined, steps);
+          await this.sync(engine, undefined, observed);
         });
         if (!this.catchupContinues(engine, applied, started)) break;
       }
@@ -1222,7 +1224,7 @@ export class HostedCollection extends DurableObject<Env> {
               // device's enrolment is not left for the next alarm (connect#1993).
               engine.tick(Date.now(), false);
               engine.refresh();
-              await this.sync(engine, undefined, observed?.steps);
+              await this.sync(engine, undefined, observed ?? undefined);
             });
           }
         }
@@ -1478,8 +1480,8 @@ export class HostedCollection extends DurableObject<Env> {
   }
 }
 
-/** LAB only: what an observed alarm or activation started from, and its step durations. */
-type InvocationStart = { cold: boolean; startApplied: number | null; steps: SyncSteps; started: number };
+/** LAB only: what an observed alarm or activation started from, its step durations and its log pumps. */
+type InvocationStart = Observed & { cold: boolean; startApplied: number | null; started: number };
 
 /** A socket's attachment: no key material, ever (Noise state lives in the engine). */
 interface AppAttachment {
