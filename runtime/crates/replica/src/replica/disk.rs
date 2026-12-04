@@ -1872,7 +1872,13 @@ impl<S: Store> Replica<S> {
                 return Ok(rejected_receipt(m.id, problem));
             }
         };
-        let before = self.capture_effects(&effects)?;
+        let mut before = self.capture_effects(&effects)?;
+        if !tx.editor_writes_del.is_empty()
+            && !tx.editor_writes_put.is_empty()
+            && !tokens.is_empty()
+        {
+            self.stage_assigned_room_move(&mut tx, &effects, &mut before)?;
+        }
         let mut touches = mutation_keys(&m);
         touches.extend(effect_keys(&effects));
         touches.extend(super::path_keys(&effects));
@@ -2193,7 +2199,10 @@ impl<S: Store> Replica<S> {
                 rev: rev(&mine),
             })
         };
-        let header_row = if let Some(row) = self.room_file_row(&hold.path)
+        let room_row = self
+            .room_file_row(&hold.path)
+            .filter(|r| r.room_file.as_ref().is_some_and(|h| h.record == id));
+        let header_row = if let Some(row) = room_row
             && self
                 .store
                 .meta(&header_hold_key(id))
@@ -2204,8 +2213,10 @@ impl<S: Store> Replica<S> {
         } else {
             None
         };
-        let moved_room_choice = self.room_file_row(&hold.path).is_some()
-            && current.as_ref().is_some_and(|(path, _)| *path != hold.path);
+        let moved_room_choice = room_row.is_some()
+            && header_row.is_none()
+            && (!self.bound_room(&hold.path, id)
+                || current.as_ref().is_some_and(|(path, _)| *path != hold.path));
         let room_release = header_row.is_some() || moved_room_choice;
         let mut release = Tx {
             holds_del: vec![id],

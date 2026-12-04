@@ -589,18 +589,44 @@ fn queued_room_rename(tag: &str, left: bool, draft: bool) -> (FakeLogService, No
     (svc, peer, h, id)
 }
 
-fn assigned_source_choice(left: bool, draft: bool, restart: bool, answer: &str, delete: bool) {
-    let tag = format!("r7-log-assigned-{left}-{draft}-{restart}-{answer}-{delete}");
-    let (svc, mut peer, mut h, id) = queued_room_rename(&tag, left, draft);
-    let local = if draft && answer == "resaved" {
-        fs::write(h.file(), "lemon draft again").unwrap();
+const ASSIGNED: &str = "notes/a (2).md";
+
+fn assigned_source_choice(
+    left: bool,
+    draft: bool,
+    restart: bool,
+    resave: bool,
+    offline_answer: bool,
+    delete: bool,
+    answer: usize,
+) {
+    let tag =
+        format!("assigned-{left}-{draft}-{restart}-{resave}-{offline_answer}-{delete}-{answer}");
+    let (svc, mut peer, mut h, mover) = queued_room_rename(&tag, left, draft);
+    let at = h.dir.join("vault").join(ASSIGNED);
+    let mut mine = if draft { "lemon draft" } else { "lemon" };
+    assert_eq!(fs::read_to_string(&at).unwrap(), mine);
+    assert!(!h.file().exists());
+    if resave {
+        mine = "lemon draft again";
+        fs::write(&at, mine).unwrap();
         observe_pair(&mut peer, &mut h);
-        let deletion = h.r.store().hold(&RID).unwrap().unwrap();
-        assert_eq!(deletion.mine, w::snapshot::TextOrBlob::Text(String::new()));
-        "lemon draft again"
+    }
+    let deletion = h.r.store().hold(&RID).unwrap().unwrap();
+    assert_eq!(deletion.mine, w::snapshot::TextOrBlob::Text(String::new()));
+    assert_eq!(
+        deletion.theirs,
+        Some(w::snapshot::TextOrBlob::Text("apple".into()))
+    );
+    let how = if delete {
+        r::api::HoldResolution::KeepMine
     } else {
-        "lemon draft"
+        r::api::HoldResolution::TakeTheirs
     };
+    if offline_answer {
+        h.r.resolve_hold(h.s, RID, how.clone()).unwrap();
+        assert_eq!(fs::read_to_string(&at).unwrap(), mine);
+    }
     if restart {
         h = reopen_choice(&svc, h);
     }
@@ -609,111 +635,32 @@ fn assigned_source_choice(left: bool, draft: bool, restart: bool, answer: &str, 
     observe_pair(&mut peer, &mut h);
     h.advance(ROOM_FILE_RECLAIM_MS);
     observe_pair(&mut peer, &mut h);
-    let target = "notes/a (2).md";
-    for node in [&peer, &h] {
-        assert_eq!(node.r.store().record_at(target).unwrap(), Some(id));
-        assert_eq!(node.r.store().record_at(PATH).unwrap(), Some(RID));
-        assert_eq!(
-            fs::read_to_string(node.dir.join("vault").join(target)).unwrap(),
-            "lemon"
-        );
-    }
-    let v = |s: &str| DocVersion {
-        path: target.into(),
-        doc: Text::Inline(s.into()),
-    };
-    peer.op(Op::Document(Document {
-        id,
-        base: Some(v("lemon")),
-        new: Some(v("lemon peer")),
-        if_revision: None,
-    }));
-    observe_pair(&mut peer, &mut h);
-    for node in [&peer, &h] {
-        assert_eq!(
-            fs::read_to_string(node.dir.join("vault").join(target)).unwrap(),
-            "lemon peer"
-        );
-        assert_eq!(
-            node.r.store().record(&id).unwrap().unwrap().doc,
-            "lemon peer"
-        );
-    }
-
-    let choices = h.r.list_holds(h.s).unwrap();
-    assert_eq!(choices.len(), 1);
-    if draft {
-        let copy = &choices[0];
-        assert_ne!(copy.id, id);
-        assert_ne!(copy.id, RID);
-        assert_eq!(copy.path, PATH);
-        assert_eq!(copy.mine, w::snapshot::TextOrBlob::Text(local.into()));
-        assert!(copy.theirs.is_none());
-        assert_eq!(fs::read_to_string(h.file()).unwrap(), local);
-        if answer == "occupied" {
-            let receipt =
-                h.r.resolve_hold(h.s, copy.id, r::api::HoldResolution::KeepMine)
-                    .unwrap();
-            assert_eq!(
-                receipt.problem.unwrap().reason.as_deref(),
-                Some("path_taken")
-            );
-            assert_eq!(h.r.list_holds(h.s).unwrap(), choices);
-        }
-        let resolution = if answer == "copy" {
-            r::api::HoldResolution::KeepBoth
-        } else {
-            r::api::HoldResolution::TakeTheirs
-        };
-        h.r.resolve_hold(h.s, copy.id, resolution).unwrap();
+    if !offline_answer {
+        h.r.resolve_hold(h.s, RID, how).unwrap();
         observe_pair(&mut peer, &mut h);
     }
-    assert!(!h.file().exists());
-    let choices = h.r.list_holds(h.s).unwrap();
-    assert_eq!(choices.len(), 1);
-    assert_eq!(choices[0].id, RID);
-    assert_eq!(choices[0].path, PATH);
-    assert_eq!(
-        choices[0].mine,
-        w::snapshot::TextOrBlob::Text(String::new())
-    );
-    assert_eq!(
-        choices[0].theirs,
-        Some(w::snapshot::TextOrBlob::Text("apple".into()))
-    );
-    let resolution = if delete {
-        r::api::HoldResolution::KeepMine
-    } else {
-        r::api::HoldResolution::TakeTheirs
-    };
-    h.r.resolve_hold(h.s, RID, resolution).unwrap();
-    observe_pair(&mut peer, &mut h);
     for n in [&peer, &h] {
-        assert!(n.r.store().holds().unwrap().is_empty());
-        let records = n.r.confirmed_records().unwrap();
-        assert_eq!(
-            records.len(),
-            1 + usize::from(!delete) + usize::from(answer == "copy")
-        );
+        assert_eq!(n.r.store().record_at(ASSIGNED).unwrap(), Some(mover));
         assert_eq!(
             n.r.store().record_at(PATH).unwrap(),
             (!delete).then_some(RID)
         );
-        assert_eq!(n.r.store().record_at(target).unwrap(), Some(id));
-        assert_eq!(n.file().exists(), !delete);
-        assert!(!n.dir.join("vault").join(DEST).exists());
-        for record in records {
-            let expected = if record.id == id {
-                "lemon peer"
-            } else if record.id == RID {
-                "apple"
-            } else {
-                "lemon draft"
-            };
-            assert_eq!(record.doc, expected);
+    }
+    if draft {
+        let hold = h.r.store().hold(&mover).unwrap().unwrap();
+        assert_eq!(hold.path, ASSIGNED);
+        assert_eq!(hold.mine, w::snapshot::TextOrBlob::Text(mine.into()));
+        assert_eq!(
+            hold.theirs,
+            Some(w::snapshot::TextOrBlob::Text("lemon".into()))
+        );
+        state_after_peer_edit(&mut peer, &mut h, mover, answer);
+    } else {
+        for node in [&peer, &h] {
+            assert!(node.r.store().holds().unwrap().is_empty());
             assert_eq!(
-                fs::read_to_string(n.dir.join("vault").join(record.path)).unwrap(),
-                expected
+                fs::read_to_string(node.dir.join("vault").join(ASSIGNED)).unwrap(),
+                "lemon"
             );
         }
     }
@@ -722,9 +669,9 @@ fn assigned_source_choice(left: bool, draft: bool, restart: bool, answer: &str, 
 fn check_assigned_name(left: bool) {
     for restart in [false, true] {
         for delete in [false, true] {
-            assigned_source_choice(left, false, restart, "remove", delete);
-            for answer in ["occupied", "remove", "copy"] {
-                assigned_source_choice(left, true, restart, answer, delete);
+            assigned_source_choice(left, false, restart, false, false, delete, 0);
+            for answer in 0..3 {
+                assigned_source_choice(left, true, restart, false, false, delete, answer);
             }
         }
     }
@@ -743,73 +690,22 @@ fn an_exit_pending_note_renamed_onto_a_deletion_choice_gets_its_assigned_name() 
 #[test]
 fn saving_an_observed_room_rename_before_confirmation_keeps_the_draft_on_its_own_identity() {
     for restart in [false, true] {
-        assigned_source_choice(true, true, restart, "resaved", false);
-    }
-}
-
-// The holder moves B onto the name of A's queued deletion, then answers A
-// offline. The log has not yet selected B's path. A's local side is its unlink.
-#[test]
-fn answering_a_deletion_offline_leaves_the_other_notes_indexed_draft_alone() {
-    for left in [false, true] {
-        for delete in [false, true] {
-            let tag = format!("r7-answer-before-rename-{left}-{delete}");
-            let (_svc, mut peer, mut h, b) = queued_room_rename(&tag, left, true);
-            let choices = h.r.list_holds(h.s).unwrap();
-            assert_eq!(choices.len(), 1);
-            assert_eq!(choices[0].id, RID);
-            assert_eq!(h.r.store().disk_state(PATH).and_then(|row| row.id), Some(b));
-            let how = if delete {
-                r::api::HoldResolution::KeepMine
-            } else {
-                r::api::HoldResolution::TakeTheirs
-            };
-            let receipt = h.r.resolve_hold(h.s, RID, how).unwrap();
-            assert_eq!(receipt.state, w::client::ReceiptState::Pending);
-            assert_eq!(fs::read_to_string(h.file()).unwrap(), "lemon draft");
-            h.log.faults.offline = false;
-            h.r.on_log_push(LogPush::Reconnected);
-            observe_pair(&mut peer, &mut h);
-            h.advance(ROOM_FILE_RECLAIM_MS);
-            observe_pair(&mut peer, &mut h);
-            for node in [&peer, &h] {
-                assert_eq!(
-                    node.r.store().record(&RID).unwrap().map(|r| r.doc),
-                    (!delete).then(|| "apple".into())
-                );
-                assert!(
-                    node.r
-                        .confirmed_records()
-                        .unwrap()
-                        .iter()
-                        .all(|r| !r.doc.is_empty())
-                );
-                let record = node.r.store().record(&b).unwrap().unwrap();
-                assert_eq!(
-                    fs::read_to_string(node.dir.join("vault").join(record.path)).unwrap(),
-                    record.doc
-                );
-            }
-            let choices = h.r.list_holds(h.s).unwrap();
-            if h.r.store().record(&b).unwrap().unwrap().doc == "lemon draft" {
-                assert!(choices.is_empty());
-            } else {
-                assert_eq!(choices.len(), 1);
-                assert_ne!(choices[0].id, b);
-                assert_ne!(choices[0].id, RID);
-                assert_eq!(choices[0].path, PATH);
-                assert_eq!(
-                    choices[0].mine,
-                    w::snapshot::TextOrBlob::Text("lemon draft".into())
-                );
-                assert_eq!(fs::read_to_string(h.file()).unwrap(), "lemon draft");
-            }
+        for answer in 0..3 {
+            assigned_source_choice(true, true, restart, true, false, false, answer);
         }
     }
 }
 
-// Seed 337. The two physical actions are identical. Only the order in which
-// the holder acknowledges the file move and applies the peer rename changes.
+#[test]
+fn answering_a_deletion_offline_leaves_the_other_notes_indexed_draft_alone() {
+    for left in [false, true] {
+        for delete in [false, true] {
+            for answer in 0..3 {
+                assigned_source_choice(left, true, false, false, true, delete, answer);
+            }
+        }
+    }
+}
 
 #[test]
 fn a_peer_edit_at_the_old_name_counts_in_the_moved_files_room_history() {
@@ -862,13 +758,17 @@ fn a_second_paired_rename_uses_the_indexed_movers_identity_after_assignment() {
         for delete in [false, true] {
             let tag = format!("second-paired-after-assignment-{draft}-{delete}");
             let (_svc, mut peer, mut h, id) = queued_room_rename(&tag, false, draft);
-            fs::rename(h.file(), h.dir.join("vault").join(LAST)).unwrap();
+            fs::rename(
+                h.dir.join("vault").join(ASSIGNED),
+                h.dir.join("vault").join(LAST),
+            )
+            .unwrap();
             h.log.faults.offline = false;
             h.r.on_log_push(LogPush::Reconnected);
             settle(&mut peer, &mut h);
             assert_eq!(h.r.store().record_at(SUFFIX).unwrap(), Some(id));
             assert_eq!(
-                h.r.store().disk_state(PATH).and_then(|row| row.id),
+                h.r.store().disk_state(ASSIGNED).and_then(|row| row.id),
                 Some(id)
             );
             for _ in 0..3 {
@@ -982,7 +882,11 @@ fn second_rename_after_peer_replacement(stale: bool) -> (Node, Node, B16) {
         holder.advance(3_001);
     }
     assert_eq!(holder.r.store().pending_count().unwrap(), 1);
-    fs::rename(holder.file(), holder.dir.join("vault/notes/c.md")).unwrap();
+    fs::rename(
+        holder.dir.join("vault").join(ASSIGNED),
+        holder.dir.join("vault/notes/c.md"),
+    )
+    .unwrap();
     holder.log.faults.offline = false;
     holder.r.on_log_push(LogPush::Reconnected);
     settle(&mut peer, &mut holder);
@@ -991,7 +895,7 @@ fn second_rename_after_peer_replacement(stale: bool) -> (Node, Node, B16) {
         Some(mover)
     );
     assert_eq!(
-        holder.r.store().disk_state(PATH).and_then(|row| row.id),
+        holder.r.store().disk_state(ASSIGNED).and_then(|row| row.id),
         Some(mover)
     );
     for _ in 0..3 {
@@ -1004,27 +908,27 @@ fn second_rename_after_peer_replacement(stale: bool) -> (Node, Node, B16) {
 
 #[test]
 fn a_deliberate_body_replacement_on_a_second_rename_offers_both_documents() {
-    use r::api::HoldResolution::{KeepMine, TakeTheirs};
     use w::snapshot::TextOrBlob;
-    for (answer, wanted) in [(KeepMine, "lemon local"), (TakeTheirs, "peer word")] {
+    for answer in 0..3 {
         let (mut peer, mut holder, mover) = second_rename_after_peer_replacement(false);
         let choice = holder.r.store().hold(&mover).unwrap().unwrap();
         assert_eq!(choice.path, "notes/c.md");
         assert_eq!(choice.mine, TextOrBlob::Text("lemon local".into()));
         assert_eq!(choice.theirs, Some(TextOrBlob::Text("peer word".into())));
-        holder.r.resolve_hold(holder.s, mover, answer).unwrap();
+        holder
+            .r
+            .resolve_hold(holder.s, RID, r::api::HoldResolution::TakeTheirs)
+            .unwrap();
         observe_pair(&mut peer, &mut holder);
-        for node in [&peer, &holder] {
-            let row = node.r.store().record(&mover).unwrap().unwrap();
-            assert_eq!(
-                (row.path.as_str(), row.doc.as_str()),
-                ("notes/c.md", wanted)
-            );
-            assert_eq!(
-                fs::read_to_string(node.dir.join("vault").join(row.path)).unwrap(),
-                wanted
-            );
-            assert!(node.r.store().hold(&mover).unwrap().is_none());
+        let state = state_after_peer_edit(&mut peer, &mut holder, mover, answer);
+        let original = if answer == 0 {
+            "lemon local later"
+        } else {
+            "peer word later"
+        };
+        assert_eq!(state["notes/c.md"], original);
+        if answer == 1 {
+            assert!(state.values().any(|s| s == "lemon local"));
         }
     }
 }

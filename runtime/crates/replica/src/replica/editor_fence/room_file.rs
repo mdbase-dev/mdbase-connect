@@ -952,6 +952,74 @@ impl<S: Store> Replica<S> {
         Ok(ready)
     }
 
+    /// A matched local move can be assigned a free sibling because its
+    /// requested name already belongs to a different record. Carry the verified
+    /// file to that sibling with its identity before the other hold sees a save.
+    pub(in crate::replica) fn stage_assigned_room_move(
+        &self,
+        tx: &mut Tx,
+        effects: &[Effect],
+        before: &mut super::super::disk::Before,
+    ) -> Result<(), StoreError> {
+        let [row] = tx.editor_writes_put.as_mut_slice() else {
+            return Ok(());
+        };
+        let Some(history) = &row.room_file else {
+            return Ok(());
+        };
+        let id = history.record;
+        let Some(Effect::PutRecord(target)) = effects
+            .iter()
+            .find(|e| matches!(e,Effect::PutRecord(r) if r.id==id))
+        else {
+            return Ok(());
+        };
+        let key = DiskKey::Record(id);
+        let Some(Some(shown)) = self.before.get(&key) else {
+            return Ok(());
+        };
+        if target.path == row.path || shown.path != row.path {
+            return Ok(());
+        }
+        let FileBase::Text(file) = self.store.editor_file_base(&row.path)? else {
+            return Ok(());
+        };
+        let Text::Inline(doc) = &target.doc else {
+            return Ok(());
+        };
+        if sha256(file.as_bytes()) != shown.rev {
+            return Ok(());
+        }
+        tx.publish.push(crate::store::Publish::Move {
+            id,
+            from: row.path.clone(),
+            to: target.path.clone(),
+            expect: crate::store::Expect::Revision(shown.rev),
+            content: None,
+        });
+        row.path = target.path.clone();
+        if file != *doc && row.disk.as_ref() != Some(&file) {
+            tx.holds_put.push(Hold {
+                id,
+                path: row.path.clone(),
+                reason: HoldReason::Conflict,
+                since: self.now(),
+                base: row.disk.clone().map(TextOrBlob::Text),
+                mine: TextOrBlob::Text(file),
+                theirs: Some(TextOrBlob::Text(doc.clone())),
+                saves: 1,
+            });
+        }
+        before.insert(
+            key,
+            Some(Shown {
+                path: target.path.clone(),
+                rev: shown.rev,
+            }),
+        );
+        Ok(())
+    }
+
     /// Move the note with its verified file. A choice travels in the same
     /// transaction. A room file also carries its agreement and exit deadline.
     pub(in crate::replica) fn move_room_file(
@@ -963,7 +1031,6 @@ impl<S: Store> Replica<S> {
     ) -> Result<(), StoreError> {
         let from = row.path.clone();
         let old = path_key(&from);
-        let new = path_key(&o.path);
         let mut tx = Tx::default();
         if let Some(mut hold) = self.store.hold(&id)? {
             hold.path = o.path.clone();
@@ -1002,9 +1069,11 @@ impl<S: Store> Replica<S> {
             }),
         );
         self.queue_mutation_inner(m, vec![o.token], None, false, tx)?;
-        if !self.bound_room(&o.path, id) {
+        if let Some(row) = self.room_row_for_record(id)
+            && !self.bound_room(&row.path, id)
+        {
             self.editor_publications.exits.insert(
-                new,
+                path_key(&row.path),
                 RoomExit {
                     pending: Some(mutation),
                     deadline,

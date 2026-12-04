@@ -915,7 +915,7 @@ impl EditorWrite {
                 && ((self.room_file.is_some()
                     && indexed.is_some()
                     && indexed == o.base
-                    && matches!(o.now, Some(Observed::Text(_))))
+                    && matches!(o.now, None | Some(Observed::Text(_))))
                     || Some(mdbn_wire::hash::sha256(d.as_bytes())) == o.base
                     || (o.moved_from.is_none()
                         && matches!(&o.now,Some(Observed::Text(text)) if text == *d)))
