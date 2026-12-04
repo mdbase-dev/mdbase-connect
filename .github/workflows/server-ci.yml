@@ -237,6 +237,9 @@ jobs:
       # every run pays the same cost -- so this path gets a wider budget than
       # the cached path. It is still bounded: the 2026-08-19 hang ran 75
       # minutes unbounded.
+      - name: Fetch browser system packages from archive.ubuntu.com
+        if: needs.classify.outputs.run_full == 'true' && steps.playwright-cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/apt-primary-archive
       - name: Install Chromium (cache miss)
         if: needs.classify.outputs.run_full == 'true' && steps.playwright-cache.outputs.cache-hit != 'true'
         run: pnpm exec playwright install --with-deps chromium

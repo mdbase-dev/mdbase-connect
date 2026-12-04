@@ -1,0 +1,19 @@
+name: Primary Ubuntu archive for apt
+description: >-
+  azure.archive.ubuntu.com stalled browser system-package installs on 2026-12-03
+  (TaskNotes production smoke) and 2026-12-04 (Editor CI on main), while
+  archive.ubuntu.com served the same packages. Bound each request and retry it.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        set -euo pipefail
+        for f in /etc/apt/sources.list /etc/apt/sources.list.d/*; do
+          if [[ -f $f ]]; then sudo sed -i 's#azure\.archive\.ubuntu\.com#archive.ubuntu.com#g' "$f"; fi
+        done
+        if grep -rqs 'azure\.archive\.ubuntu\.com' /etc/apt/sources.list /etc/apt/sources.list.d; then
+          echo '::error::apt sources still name azure.archive.ubuntu.com'
+          exit 1
+        fi
+        printf 'Acquire::http::Timeout "30";\nAcquire::Retries "3";\n' | sudo tee /etc/apt/apt.conf.d/80primary-archive >/dev/null

@@ -101,6 +101,8 @@ jobs:
       - name: "Cache marker: playwright miss"
         if: steps.playwright-cache.outputs.cache-hit != 'true'
         run: echo 'Playwright cache miss.'
+      - name: Fetch browser system packages from archive.ubuntu.com
+        uses: ./.github/actions/apt-primary-archive
       # Linux WebKit exercises the real storage-unavailable screen. Mobile Chromium covers layout.
       # Its system libraries are not on the runner image, so even a cache hit
       # installs them.
@@ -445,6 +447,8 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
+      - name: Fetch browser system packages from archive.ubuntu.com
+        uses: ./.github/actions/apt-primary-archive
       # Browser packages come from a mirror that can take minutes per file, and a failed production smoke restores.
       - name: Isolated pinned browser tool with install scripts disabled
         timeout-minutes: 15
