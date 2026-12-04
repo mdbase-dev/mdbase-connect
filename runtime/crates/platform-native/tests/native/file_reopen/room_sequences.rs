@@ -35,6 +35,10 @@ enum Step {
         path: String,
     },
     Create(String),
+    SaveBuffer {
+        path: String,
+        doc: String,
+    },
     Report(String),
     Release,
     Join(String),
@@ -60,6 +64,13 @@ impl std::fmt::Display for Step {
             Self::Rename { peer, from, to } => write!(f, "{} renames {from} to {to}", who(*peer)),
             Self::Delete { peer, path } => write!(f, "{} deletes {path}", who(*peer)),
             Self::Create(path) => write!(f, "peer creates {path}"),
+            Self::SaveBuffer { path, doc } => {
+                write!(f, "holder saves buffer ")?;
+                for byte in doc.as_bytes() {
+                    write!(f, "{byte:02x}")?;
+                }
+                write!(f, " {path}")
+            }
             Self::Report(path) => write!(f, "editor reports {path} clean"),
             Self::Release => write!(f, "editor releases its path"),
             Self::Join(path) => write!(f, "editor joins the room at {path}"),
@@ -370,6 +381,13 @@ impl Pair {
                 }
             }
             Step::Create(path) => self.create(&path),
+            Step::SaveBuffer { path, doc } => {
+                self.written.insert(tag);
+                let file = h.dir.join("vault").join(path);
+                fs::create_dir_all(file.parent().unwrap()).unwrap();
+                fs::write(file, doc).unwrap();
+                h.observe();
+            }
             Step::Report(path) => {
                 let doc = files(h)[&path].clone();
                 h.r.fence_report(h.s, vec![claim(&path, false, &doc)])

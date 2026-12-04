@@ -1412,6 +1412,64 @@ fn final_checks(pair: &mut Pair, ev: &mut Evidence, preferred: usize) -> Result<
 // controls. They do not consume the input position that identifies typed words.
 const WATCHER_WAIT: &str = "watcher wait (ms) ";
 
+// Editor reports carry the actual buffer supplied by the holder. A main
+// control may have different bytes at that path by the time the report arrives.
+fn editor_call(pair: &Pair, step: &Step) -> Option<String> {
+    match step {
+        Step::Release => Some("editor release".into()),
+        Step::Report(path) => {
+            let buffer = revision(files(&pair.holder)[path].as_bytes());
+            Some(format!("editor clean {} {path}", buffer.to_hex()))
+        }
+        _ => None,
+    }
+}
+
+fn tape_bytes(hex: &str) -> Result<Vec<u8>, String> {
+    if !hex.is_ascii() || !hex.len().is_multiple_of(2) {
+        return Err("invalid hex bytes".into());
+    }
+    (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).map_err(|e| e.to_string()))
+        .collect()
+}
+
+fn replay_editor_call(pair: &mut Pair, literal: &str) -> Result<(), String> {
+    let claim = if literal == "editor release" {
+        None
+    } else {
+        let (dirty, args) = if let Some(args) = literal.strip_prefix("editor dirty ") {
+            (true, args)
+        } else {
+            (
+                false,
+                literal
+                    .strip_prefix("editor clean ")
+                    .ok_or("invalid editor report")?,
+            )
+        };
+        let (hash, path) = args.split_once(' ').ok_or("invalid editor buffer")?;
+        let bytes = tape_bytes(hash)?
+            .try_into()
+            .map_err(|_| "invalid buffer hash")?;
+        Some(FenceEditor {
+            path: path.into(),
+            dirty,
+            buffer: w::common::B32(bytes),
+        })
+    };
+    let path = claim.as_ref().map(|c| c.path.clone());
+    pair.holder
+        .r
+        .fence_report(pair.holder.s, claim.into_iter().collect())
+        .map_err(|e| format!("{e:?}"))?;
+    pair.claim = path;
+    pair.trace.push(literal.into());
+    settle(&mut pair.peer, &mut pair.holder);
+    Ok(())
+}
+
 fn comparison(
     seed: u64,
     preferred: usize,
@@ -1429,7 +1487,9 @@ fn comparison(
     let mut program = vec![];
     let result = (|| -> Result<(), String> {
         if room {
-            execute(&mut pair, &mut ev, Step::Report(PATH.into()))?;
+            let report = Step::Report(PATH.into());
+            program.push(editor_call(&pair, &report).unwrap());
+            execute(&mut pair, &mut ev, report)?;
             pair.step(Step::Join(PATH.into()))?;
         }
         let mut ordinary_index = 0;
@@ -1452,6 +1512,13 @@ fn comparison(
             let input = tape.map(|script| script[slot].as_str());
             if let Some(literal) = input {
                 program.push(literal.to_owned());
+                if literal.starts_with("editor ") {
+                    if profile == Profile::EditorControl {
+                        replay_editor_call(&mut pair, literal)?;
+                        ev.remember_records(&pair);
+                    }
+                    continue;
+                }
                 if let Some(ms) = literal.strip_prefix(WATCHER_WAIT) {
                     pair.step(Step::Advance(
                         ms.parse()
@@ -1525,15 +1592,52 @@ fn comparison(
                     _ => true,
                 });
             }
-            let selected = if let Some(literal) = input {
-                let Some(action) = choices.iter().find(|s| action_name(s) == literal) else {
-                    continue;
+            let mut selected =
+                if let Some(saved) = input.and_then(|s| s.strip_prefix("holder saves buffer ")) {
+                    let (data, path) = saved.split_once(' ').ok_or("invalid save")?;
+                    Step::SaveBuffer {
+                        path: path.into(),
+                        doc: String::from_utf8(tape_bytes(data)?).map_err(|e| e.to_string())?,
+                    }
+                } else if let Some(literal) = input {
+                    let Some(action) = choices.iter().find(|s| action_name(s) == literal) else {
+                        if profile == Profile::EditorControl {
+                            program.last_mut().unwrap().insert_str(0, "unavailable ");
+                        }
+                        continue;
+                    };
+                    action.clone()
+                } else {
+                    let action = choices[rng.pick(choices.len())].clone();
+                    program.push(action_name(&action));
+                    action
                 };
-                action.clone()
+            // A save through the claimed editor reports its dirty buffer before
+            // the physical write and acknowledges the clean buffer afterwards.
+            // Both controls replay the same keystroke; the editor control also
+            // receives exactly these calls, including the reported hashes.
+            let editor_save = if room
+                && let Step::Edit {
+                    peer: false,
+                    path,
+                    header,
+                } = &selected
+                && pair.claim.as_ref() == Some(path)
+            {
+                let saved = edited_note(&files(&pair.holder)[path], *header, index);
+                let hash = revision(saved.as_bytes()).to_hex();
+                let dirty = format!("editor dirty {hash} {path}");
+                let clean = format!("editor clean {hash} {path}");
+                selected = Step::SaveBuffer {
+                    path: path.clone(),
+                    doc: saved,
+                };
+                *program.last_mut().unwrap() = action_name(&selected);
+                program.insert(program.len() - 1, dirty.clone());
+                replay_editor_call(&mut pair, &dirty)?;
+                Some(clean)
             } else {
-                let action = choices[rng.pick(choices.len())].clone();
-                program.push(action_name(&action));
-                action
+                None
             };
             local_rename |= matches!(selected, Step::Rename { peer: false, .. });
             if selected == Step::Restart {
@@ -1543,6 +1647,11 @@ fn comparison(
                     continue;
                 }
                 ev.problems.insert(format!("action error {e}"));
+            }
+            if let Some(clean) = editor_save {
+                replay_editor_call(&mut pair, &clean)?;
+                program.push(clean);
+                ev.remember_records(&pair);
             }
             if debug {
                 eprintln!(
@@ -1589,6 +1698,8 @@ fn comparison(
                 if let Some(step) = next {
                     if let Step::Advance(ms) = step {
                         program.push(format!("{WATCHER_WAIT}{ms}"));
+                    } else if let Some(call) = editor_call(&pair, &step) {
+                        program.push(call);
                     }
                     execute(&mut pair, &mut ev, step)?;
                 }
@@ -1612,6 +1723,7 @@ fn comparison(
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Profile {
+    EditorControl,
     Ordinary,
     Room,
     FileManager,
@@ -1650,6 +1762,44 @@ fn explore(profile: Profile) {
         }
     });
 }
+// Run on the reference checkout with this same test harness. Input lines
+// come from PROGRAM in the room run on the candidate, including editor calls
+// and their buffer hashes. A missing file or choice cannot be acted on.
+#[test]
+#[ignore = "compare literal room programs on main with the same editor"]
+fn main_editor_controls() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let path = std::env::var("ROOM_SEQUENCE_EDITOR_TAPES").expect("path to room PROGRAM lines");
+    let tapes = fs::read_to_string(path).unwrap();
+    let programs: Vec<_> = tapes
+        .lines()
+        .filter_map(|s| s.strip_prefix("PROGRAM\t"))
+        .collect();
+    assert!(!programs.is_empty());
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                loop {
+                    let Some(line) = programs.get(next.fetch_add(1, Ordering::Relaxed)) else {
+                        break;
+                    };
+                    let mut fields = line.split('\t');
+                    let seed = fields.next().unwrap().parse().unwrap();
+                    let preferred = fields.next().unwrap().parse().unwrap();
+                    let tape: Vec<_> = fields.map(str::to_owned).collect();
+                    let (played, ev) =
+                        comparison(seed, preferred, false, Some(&tape), Profile::EditorControl);
+                    eprintln!("EDITOR\t{seed}\t{preferred}\t{:?}", ev.problems);
+                    for skipped in played.iter().filter_map(|s| s.strip_prefix("unavailable ")) {
+                        eprintln!("UNAVAILABLE\t{seed}\t{preferred}\t{skipped}");
+                    }
+                }
+            });
+        }
+    });
+}
+
 #[test]
 #[ignore = "cross-build ordinary file differential"]
 fn ordinary_sequences() {
