@@ -361,6 +361,15 @@ describe("a record session opened with a room that it cannot have", () => {
 });
 
 describe("MemoryReplica rooms", () => {
+    it("negotiates file ownership separately from room membership", async () => {
+        const memory = await fixture();
+        const { features } = (await memory.client()).hello;
+        expect(features).toContain("room-v1");
+        expect(features).not.toContain("room-file-v1");
+        const fileHost = await fixture({ features: ["room-v1", "room-file-v1"] });
+        expect((await fileHost.client()).hello.features).toContain("room-file-v1");
+    });
+
     it("refuses a checkpoint from a session that is not in the room", async () => {
         const f = await fixture();
         const c = await f.client();

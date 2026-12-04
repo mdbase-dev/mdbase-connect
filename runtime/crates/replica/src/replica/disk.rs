@@ -1508,9 +1508,7 @@ impl<S: Store> Replica<S> {
         {
             return self.hold_unknown(id, &o, t, HoldReason::SuspectWrite);
         }
-        let has_editor_base = editor_base.is_some();
-
-        if has_editor_base
+        if editor_base.is_some()
             && o.moved_from.is_none()
             && let (Some(id), Some(text)) = (id, text.as_deref())
             && self.ingest_editor_save(id, &o.path, text, Some(o.token))?
