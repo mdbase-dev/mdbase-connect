@@ -22,7 +22,7 @@ const google = `window.google = { accounts: { id: {
   }
 } } };`;
 
-export function reviewServer({ assets = dist, editorUrl = process.env.REVIEW_EDITOR_URL ?? "http://127.0.0.1:4802/?demo=300" } = {}) {
+export function reviewServer({ assets = dist, editorUrl = process.env.REVIEW_EDITOR_URL ?? "http://127.0.0.1:4802/" } = {}) {
   const sessions = new Map();
   const feedback = [];
   return createServer(async (request, response) => {
@@ -94,7 +94,7 @@ export function reviewServer({ assets = dist, editorUrl = process.env.REVIEW_EDI
           if (body.proof_id !== "review-external-proof" || body.terms_version !== "1" || body.privacy_version !== "1") return send(error("Accept the review agreements"), 400);
           data.user.name = body.name;
           signIn();
-          return send({ redirect_to: state.returnTo === "/" ? "/getting-started" : state.returnTo });
+          return send({ redirect_to: state.returnTo ?? "/" });
         }
         if (path === "/v1/auth/password/login" && method === "POST") { signIn(); return send({ ok: true }); }
         if (path === "/v1/auth/password/signup/verification" && method === "POST") return send({ verification: { email: state.verificationEmail ?? data.user.email } });
@@ -105,7 +105,7 @@ export function reviewServer({ assets = dist, editorUrl = process.env.REVIEW_EDI
           if (body.terms_version !== "1" || body.privacy_version !== "1") return send(error("Accept the review agreements"), 400);
           data.user.name = body.name;
           data.user.email = state.verificationEmail ?? data.user.email;
-          signIn(); return send({ redirect_to: "/getting-started" });
+          signIn(); return send({ user: data.user, onboarding: null }, 201);
         }
         if (!state.signedIn) return send(error("Your session expired. Sign in again."), 401);
         if (path === "/v1/me" && method === "GET") return state.name === "server-500"
@@ -138,12 +138,6 @@ export function reviewServer({ assets = dist, editorUrl = process.env.REVIEW_EDI
           state.pairing.collections.push({ collection_id: collection.id, display_name: displayName, role: "owner" });
           return collection;
         };
-        if (path === "/v1/onboarding/starter-collection" && method === "POST") {
-          if (state.onboarding === "failed") { state.onboarding = "ready"; return send(error("Starter collection could not be created."), 500); }
-          if (state.onboarding === "pending") return send({ status: "pending" });
-          if (!data.hosted_collections.length) createCollection("My first collection");
-          return send({ status: "ready", collection_id: data.hosted_collections[0].id, editor_url: editorUrl });
-        }
         if (["/v1/hosted/collections", "/v1/account/collections"].includes(path) && method === "POST") return send({ collection: createCollection(body.display_name, body.request_id) }, 201);
         const sharing = path.match(/^\/v1\/hosted\/collections\/([^/]+)\/(members|invitations)(?:\/([^/]+))?$/);
         if (sharing) {

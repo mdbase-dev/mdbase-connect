@@ -595,7 +595,10 @@ export const queryMetadata = struct<QueryMetadata>("query-metadata", [
 
 export interface QueryResult {
   records: RecordView[];
+  /** The next page's cursor; absent on the last page. */
   cursor?: string;
+  /** False while a snapshot install is still filling the replica's view. It
+   * does not say whether more pages follow: `cursor` and `hasMore` do. */
   complete: boolean;
   asOf: number;
   /** `select` output names in selection order. */
@@ -911,6 +914,8 @@ export interface SubmitParams {
   wait?: "pending" | "confirmed" | "published";
   validation?: ValidationLevel;
   source?: MutationSource;
+  /** Makes the one `update` a room checkpoint carrying these bytes (§15). */
+  room?: Uint8Array;
 }
 
 /** Validation level (spec 04). */
@@ -933,6 +938,7 @@ export const submitParams = struct<SubmitParams>("submit-params", [
   [8, "wait", enumOf("wait-for", ["pending", "confirmed", "published"] as const), "opt"],
   [9, "validation", validationLevel, "opt"],
   [10, "source", mutationSource, "opt"],
+  [11, "room", bytes, "opt"],
 ]);
 
 export type ConflictValue =
@@ -1339,6 +1345,116 @@ export const presencePush = struct<PresencePush>("presence", [
   [1, "peers", list(peer)],
 ]);
 
+// ------------------------------------------------------------------ rooms (§15)
+
+/** The confirmed record a room starts from. */
+export interface RoomHead {
+  /** The last log position that changed the record. */
+  seq: number;
+  revision: Hash;
+  body: string;
+}
+
+export const roomHead = struct<RoomHead>("room-head", [
+  [0, "seq", uint],
+  [1, "revision", hash],
+  [2, "body", tstr],
+]);
+
+/** Another member of a room. */
+export interface RoomMember {
+  /** A device ID, or this device's ID followed by a session pseudonym. */
+  id: Uint8Array;
+  writer: boolean;
+}
+
+export const roomMember = struct<RoomMember>("room-member", [
+  [0, "id", bytes],
+  [1, "writer", bool],
+]);
+
+export interface RoomJoinResult {
+  /** This session's member ID. */
+  member: Uint8Array;
+  writer: boolean;
+  head: RoomHead;
+  /** The other members reachable now. */
+  members: RoomMember[];
+  /** Whether the room's stream is joined. */
+  link: boolean;
+}
+
+export const roomJoinResult = struct<RoomJoinResult>("room-join-result", [
+  [0, "member", bytes],
+  [1, "writer", bool],
+  [2, "head", roomHead],
+  [3, "members", list(roomMember)],
+  [4, "link", bool],
+]);
+
+export interface RoomFramePush {
+  record: Uuid;
+  /** The sending member's ID. */
+  from: Uint8Array;
+  /** Whether the sender may write the record. */
+  writer: boolean;
+  frame: Uint8Array;
+}
+
+export const roomFramePush = struct<RoomFramePush>("room-frame", [
+  [0, "record", uuid],
+  [1, "from", bytes],
+  [2, "writer", bool],
+  [3, "frame", bytes],
+]);
+
+export interface RoomMembersPush {
+  record: Uuid;
+  members: RoomMember[];
+  link: boolean;
+  /** Whether this session may write the record. */
+  writer: boolean;
+}
+
+export const roomMembersPush = struct<RoomMembersPush>("room-members", [
+  [0, "record", uuid],
+  [1, "members", list(roomMember)],
+  [2, "link", bool],
+  [3, "writer", bool],
+]);
+
+export interface RoomEntryPush {
+  record: Uuid;
+  seq: number;
+  revision: Hash;
+  /** Present when the entry changed the body, and always on a reset. */
+  body?: string;
+  /** The entry's checkpoint data, when it is a room checkpoint. */
+  data?: Uint8Array;
+  /** The confirmed record moved without the entries between. */
+  reset?: boolean;
+}
+
+export const roomEntryPush = struct<RoomEntryPush>("room-entry", [
+  [0, "record", uuid],
+  [1, "seq", uint],
+  [2, "revision", hash],
+  [3, "body", tstr, "opt"],
+  [4, "data", bytes, "opt"],
+  [5, "reset", bool, "opt"],
+]);
+
+export interface RoomEndPush {
+  record: Uuid;
+  /** `removed` or `forbidden`. */
+  reason: string;
+}
+
+export const roomEndPush = struct<RoomEndPush>("room-end", [
+  [0, "record", uuid],
+  [1, "reason", tstr],
+]);
+
 // ------------------------------------------------------------------ editor fence (§14)
 
 export interface FenceApply {
@@ -1421,7 +1537,7 @@ export interface Mutation {
   onBehalf?: Uuid;
   conflictMode?: ConflictMode;
   validatedAt?: ValidationLevel;
-  room?: { stream: Uint8Array; state: Hash };
+  room?: { stream: Uint8Array; state: Hash; data?: Uint8Array };
 }
 
 /**
@@ -1446,9 +1562,10 @@ export const mutation = struct<Mutation>("mutation", [
   [
     10,
     "room",
-    struct<{ stream: Uint8Array; state: Hash }>("room-checkpoint", [
+    struct<{ stream: Uint8Array; state: Hash; data?: Uint8Array }>("room-checkpoint", [
       [0, "stream", b16],
       [1, "state", hash],
+      [2, "data", bytes, "opt"],
     ]),
     "opt",
   ],

@@ -310,6 +310,14 @@ impl<S: Store> Replica<S> {
     /// failure is this replica's (its store), not a snapshot's.
     fn install_abort(&mut self, mut kind: IncidentKind, why: &str) {
         self.install_retry = false;
+        if let Some(b) = self.install_bootstrap.take()
+            && let Err(reason) = b.before.restore_authority(self)
+        {
+            self.raise_fence(
+                crate::replica::apply_checkpoint::Fence::Store,
+                format!("{reason}: snapshot install: {why}"),
+            );
+        }
         if let Some(Install::Chunks(chunks)) = self.install.take() {
             self.cancel_install_chunks(chunks.in_flight);
         }
@@ -819,7 +827,6 @@ impl<S: Store> Replica<S> {
         let digest = self.install_rows.index.digest();
         let catalog = self.install_rows.catalog();
         let record_stamp = crate::plan::record_meta_stamp(&catalog);
-        self.install_rows.clear();
         if digest != manifest.state_digest {
             return self.install_fail("state digest mismatch");
         }
@@ -867,6 +874,10 @@ impl<S: Store> Replica<S> {
         } else {
             staged.clear_confirmed = true;
         }
+        if let Some(b) = self.install_bootstrap.as_mut() {
+            // The bootstrap's control read-ahead lands with the state it verified.
+            staged.meta.splice(0..0, std::mem::take(&mut b.meta));
+        }
         staged.head = Some(head);
         staged
             .meta
@@ -884,6 +895,20 @@ impl<S: Store> Replica<S> {
         staged
             .meta
             .push((LAST_MANIFEST.into(), manifest.to_bytes().ok()));
+        let changes = self
+            .stage_snapshot_editor_writes(&mut staged, self.install_rows.index.record_files())
+            .and_then(|()| self.editor_changes(&mut staged));
+        let editor_writes = match changes {
+            Ok(changes) => changes,
+            Err(e) => {
+                self.policy = policy_before;
+                return self.install_abort(
+                    IncidentKind::Integrity,
+                    &format!("staged editor document: {e}"),
+                );
+            }
+        };
+        self.install_rows.clear();
         if let Err(e) = self.store.commit(staged) {
             self.policy = policy_before;
             if !matches!(e, StoreError::CommitAborted(_)) {
@@ -891,7 +916,9 @@ impl<S: Store> Replica<S> {
             }
             return self.install_abort(IncidentKind::Integrity, &format!("store: {e}"));
         }
+        self.remember_editor_writes(editor_writes);
         // Swapped in: nothing after this is a reason to try another snapshot.
+        self.install_bootstrap = None;
         self.install_offer = None;
         self.install_refused = None;
         if base.is_some() {
@@ -933,6 +960,11 @@ impl<S: Store> Replica<S> {
         self.query_context = None;
         self.clear_incident(IncidentKind::Integrity);
         self.clear_incident(IncidentKind::WaitingForKey);
+        // Confirmed records were replaced without the entries between. During
+        // a lost-tail replay the rooms are told once, when it is over.
+        if !self.rolling_back() {
+            self.room_reconcile();
+        }
         // The install replaced confirmed state; the derived query index follows,
         // on a device once it has applied the tail it knows of, or sooner when
         // a query needs it (`flush_query_index`).

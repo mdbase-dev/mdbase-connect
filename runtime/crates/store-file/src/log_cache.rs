@@ -211,6 +211,7 @@ impl<I: IndexStorage> Store for LogCache<I> {
     fn own_retained(&self, after: u64, limit: u32) -> StoreResult<Vec<(u64, PendingRow)>> {
         self.0.own_retained(after, limit)
     }
+
     fn stages(&self) -> bool {
         self.0.stages()
     }

@@ -22,25 +22,23 @@
 // - no permanent CP deletion fact is known for this collection. Absence is NOT
 //   a current native floor/Gone observation, effect-time lease or startup permit.
 // The answer is only `{token, expires_at}`: no keys, no log URL.
-import { verify } from "node:crypto";
+import { requireDesktopSyncVersion } from "./desktop-sync-minimum.js";
 import type { FastifyInstance } from "fastify";
 import type { DatabaseConnection, DatabasePool } from "../../database-types.js";
 import { apiError } from "../../platform/http-errors.js";
-import { CreateError } from "./bootstrap-common.js";
+import { authenticate, CreateError } from "./bootstrap-common.js";
 import { requireCollectionNotDeleted } from "./collection-deletion.js";
 import { privateDeviceTarget, requireInstallationScope, requirePrivateDeviceScope, type PrivateDeviceGate } from "./installation-scope.js";
 import { requireInstallationDeviceConnector } from "../../platform/request-authentication.js";
 import { recordDeviceActivity } from "../usage/protocol-telemetry.js";
 import { LOG_TOKEN_LIFETIME_MS, type LogServiceClient } from "./log-service-client.js";
-import { ed25519PublicKeyObject } from "./policy-keys.js";
-import { domainHash, encodeCbor, uuidBytes, type RegisteredDeviceKind } from "./policy-wire.js";
+import { domainHash, encodeCbor, uuidBytes } from "./policy-wire.js";
 
 import { advertiseModeCapability, modeCapabilitySchema, requireModeMintCapability } from "./collection-mode-capability.js";
 
 const NIL = "00000000-0000-0000-0000-000000000000";
 
 interface Body { device_id: string; challenge: string; sig: string; capabilities?: string[] }
-interface Device { sign_pk: Buffer; kem_pk: Buffer; noise_pk: Buffer; kind: RegisteredDeviceKind }
 
 class Refused extends Error {
   constructor(readonly status: number, readonly code: string) { super(code); }
@@ -82,7 +80,7 @@ export function registerCollectionLogTokenRoute(app: FastifyInstance, options: {
       await client.query("BEGIN");
       await client.query("SET LOCAL lock_timeout = '5s'");
       await client.query("SET LOCAL statement_timeout = '5s'");
-      const answer = await refresh(client, connector, collection, device, request.body, options);
+      const answer = await refresh(client, connector, collection, device, request.body, request.headers["user-agent"], options);
       await client.query("COMMIT");
       void recordDeviceActivity(options.db, connector.id, collection).catch(() => undefined);
       return answer;
@@ -103,6 +101,7 @@ async function refresh(
   collection: string,
   deviceId: string,
   body: Body,
+  userAgent: string | undefined,
   options: { log: Pick<LogServiceClient, "mintToken">; now?: () => number; privateDevice?: PrivateDeviceGate }
 ): Promise<{ token: string; expires_at: number }> {
   if (connector.installation_device_id && connector.installation_device_id!==deviceId) throw new Refused(403,"invalid_proof");
@@ -111,21 +110,8 @@ async function refresh(
   // scope otherwise. Neither stands in for the other.
   if (await privateDeviceTarget(client,options.privateDevice,connector,collection)) await requirePrivateDeviceScope(client,options.privateDevice,connector,collection);
   else await requireInstallationScope(client,connector,collection);
-  // Proof, then the single-use challenge.
-  const device = (await client.query<Device>(
-    "SELECT sign_pk, kem_pk, noise_pk, kind FROM next_devices WHERE id = $1 AND connector_id = $2 AND user_id = $3",
-    [deviceId, connector.id, connector.user_id]
-  )).rows[0];
-  const challenge = Buffer.from(body.challenge, "hex");
-  const digest = collectionLogTokenDigest({ challenge, connector: connector.id, device: deviceId, collection });
-  if (!device || !verify(null, digest, ed25519PublicKeyObject(device.sign_pk), Buffer.from(body.sig, "hex"))) {
-    throw new Refused(403, "invalid_proof");
-  }
-  const used = await client.query(
-    "UPDATE next_device_challenges SET used_at = now() WHERE challenge = $1 AND connector_id = $2 AND used_at IS NULL AND expires_at > now()",
-    [challenge, connector.id]
-  );
-  if (used.rowCount !== 1) throw new Refused(403, "invalid_proof");
+  const device = await authenticate(client, { ...body, device_id: deviceId }, connector,
+    challenge => collectionLogTokenDigest({ challenge, connector: connector.id, device: deviceId, collection }));
   // Current identity, exact keys, locked through the mint.
   const identity = await client.query(
     `SELECT 1 FROM connectors c JOIN users u ON u.id = c.user_id
@@ -208,6 +194,7 @@ async function refresh(
     throw error;
   }
   await requireModeMintCapability(client, collection, body.capabilities);
+  requireDesktopSyncVersion(device.kind, userAgent);
   await advertiseModeCapability(client, deviceId, body.capabilities);
   const expiresAt = (options.now ?? Date.now)() + LOG_TOKEN_LIFETIME_MS;
   return {

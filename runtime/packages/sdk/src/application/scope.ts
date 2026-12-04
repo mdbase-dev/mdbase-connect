@@ -9,8 +9,8 @@ import {createApplicationPeopleReadiness} from "./people-readiness.js";
 import {createApplicationNotificationReadiness} from "./notification-readiness.js";
 import {declaredTimerCriteria} from "./timer-criteria.js";
 import type {MdbaseSetupPlan,MdbaseSetupPlanOptions} from "./setup.js";
-import {bindFileAccess,type FileAction} from "../files.js";
-import {fileAccessDeclaration,fileAccessGate} from "./file-access.js";
+import type {FileAction} from "../files.js";
+import {bindApplicationFileAccess,fileAccessDeclaration} from "./file-access.js";
 import {createApplicationFileReadiness} from "./file-readiness.js";
 
 /** SDK-private selected scope composition. All borrowed facets share the original
@@ -60,7 +60,7 @@ export class ApplicationScope {
       // Optional file actions follow the person's recorded choice (advisory on
       // an installation device: the replica does not narrow its own Host).
       const files=fileAccessDeclaration(this.compiled);
-      if(files)bindFileAccess(connection.files,fileAccessGate(files,()=>this.consented(connection.id)));
+      bindApplicationFileAccess(connection.files,files,()=>this.consented(connection.id));
       const lifetime=new AbortController(),signal=AbortSignal.any([this.signal,lifetime.signal]);constructing=lifetime;
       const current=()=>valid()&&connection.isCurrent();
       const binding={scope:connection.scope,generation:connection.generation,signal,isCurrent:current};

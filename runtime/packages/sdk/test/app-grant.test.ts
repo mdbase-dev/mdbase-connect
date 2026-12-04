@@ -10,6 +10,9 @@ import { resolveApplicationRegistration } from "../src/application/registration.
 import * as trust from "../src/application/packaged-trust.js";
 import { describeError } from "../src/describe-error.js";
 import { ApplicationPrivateCollections, appGrantRedirectUri } from "../src/application/private-collections.js";
+import { bindOriginalAppGrant, inheritOriginalAppGrant } from "../src/transport/original-session.js";
+import type { FramePort } from "../src/transport/port.js";
+import type { MdbaseClient } from "../src/client.js";
 
 const APP = "5cdfa020-c201-4da8-845a-f2cc9969eade";
 const COLLECTION = "0b4c1a52-58f1-4a9e-9f43-6a7f8d2f3e10";
@@ -26,7 +29,7 @@ function canonicalJson(value: unknown): string {
   return `{${Object.entries(value).filter(([, v]) => v !== undefined).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(",")}}`;
 }
 
-function fixture(o: { mobileCallback?: string; manifestId?: string; namespace?: string; registeredId?: string; store?: AppGrantStore | "default"; nativeAccount?: string; nativeRequest?: string } = {}) {
+function fixture(o: { mobileCallback?: string; manifestId?: string; namespace?: string; registeredId?: string; store?: AppGrantStore | "default"; nativeAccount?: string; nativeRequest?: string; token?: (n: number) => string; route?: (path: string, init: RequestInit | undefined) => Response | undefined } = {}) {
   const manifestId = o.manifestId ?? "dev.example.web";
   const registeredId = o.registeredId ?? APP;
   vi.spyOn(trust, "appReleaseTrust").mockReturnValue({
@@ -50,7 +53,8 @@ function fixture(o: { mobileCallback?: string; manifestId?: string; namespace?: 
   let preparedNoise = "";
   const requests: { path: string; body: URLSearchParams | null; headers: Headers }[] = [];
   let refreshCount = 0;
-  let refreshReply: () => Response = () => Response.json({ access_token: `a${++refreshCount}`, refresh_token: `r${refreshCount}`, collection_id: COLLECTION, expires_in: 30, refresh_expires_in: 3600 });
+  const token = o.token ?? ((n: number) => `a${n}`);
+  let refreshReply: () => Response = () => Response.json({ access_token: token(++refreshCount), refresh_token: `r${refreshCount}`, collection_id: COLLECTION, expires_in: 30, refresh_expires_in: 3600 });
   let availability: unknown = { state: "unavailable", reason: "device_offline" };
   let people: (resource: string, auth: string | null) => Response = () => Response.json({ error: { code: "approval_required" } }, { status: 403 });
   let listed: unknown[] = [];
@@ -79,7 +83,7 @@ function fixture(o: { mobileCallback?: string; manifestId?: string; namespace?: 
         collection_id: COLLECTION, grant_id: grantId, grant_signing_public_key: preparedBinding!.grant_signing_public_key,
         client_noise_public_key: preparedNoise,
       } } : {};
-      return Response.json({ access_token: "a0", refresh_token: "secret-refresh-0", collection_id: COLLECTION, expires_in: 30, refresh_expires_in: 3600, ...native });
+      return Response.json({ access_token: token(0), refresh_token: "secret-refresh-0", collection_id: COLLECTION, expires_in: 30, refresh_expires_in: 3600, ...native });
     }
     if (path === "/oauth/token") return refreshReply();
     const person = /^\/v1\/authorities\/([^/?]+)\/(identity|members)$/.exec(path);
@@ -91,7 +95,7 @@ function fixture(o: { mobileCallback?: string; manifestId?: string; namespace?: 
       return Response.json({ collection: COLLECTION, grant: "7f1c9a3e-2b4d-4c5e-8f6a-1b2c3d4e5f60", targets: [], availability });
     }
     if (path === "/v1/next/apps/collections") return Response.json({ collections: listed });
-    return new Response(null, { status: 404 });
+    return o.route?.(path, init) ?? new Response(null, { status: 404 });
   });
   const store = o.store === "default" ? undefined : o.store ?? memoryAppGrantStore();
   const grants = new MdbaseAppGrants({
@@ -456,7 +460,7 @@ it("a refresh in flight for an unlisted grant cannot resurrect it after the sign
   await vi.waitFor(() => expect(f.requests.some(r => r.path === "/oauth/token" && r.body!.get("grant_type") === "refresh_token")).toBe(true));
   // Private collections never listed/refreshed in this page: the old sign-out
   // forgot only IDs it knew, so this grant (and its refresh) survived.
-  const privates = new ApplicationPrivateCollections({ declaration: f.declaration, grants: async () => f.grants as never, onChange: () => {} });
+  const privates = new ApplicationPrivateCollections({fileAccess:null, declaration: f.declaration, grants: async () => f.grants as never, onChange: () => {} });
   const wiping = privates.forgetAll();
   release(Response.json({ access_token: "a9", refresh_token: "r9", collection_id: COLLECTION, expires_in: 30, refresh_expires_in: 3600 }));
   await wiping;
@@ -520,4 +524,46 @@ it("two vaults of one app keep separate grant identities, refresh tokens and set
   expect(await Reflect.get(restored.grants,"store").call(restored.grants).then((s:AppGrantStore)=>s.listGrants())).toHaveLength(1);
   expect(await restored.grants.availability(COLLECTION)).toEqual({state:"unavailable",reason:"device_offline"});
   expect(restored.requests.some(r=>r.path==="/oauth/token")).toBe(true);
+});
+
+it("schedules a Private collection's timers with the grant's own token and keeps the push channel across refresh", async () => {
+  const channelId = "66666666-6666-4666-8666-666666666666";
+  const token = (n: number) => `mdb_${String(n).padStart(43, "0")}`;
+  const seen: { path: string; method: string; auth: string | null; body: unknown }[] = [];
+  const f = fixture({ token, route: (path, init) => {
+    seen.push({ path, method: init?.method ?? "GET", auth: new Headers(init?.headers).get("authorization"), body: typeof init?.body === "string" ? JSON.parse(init.body) : null });
+    if (path === `/v1/next/collections/${COLLECTION}/timers/reminders`) return Response.json({ namespace: "reminders", timers: [] });
+    if (path === "/v1/notifications/channels") return Response.json({ channel_id: channelId });
+    return undefined;
+  } });
+  await f.grants.authorize({ popup: f.popup });
+  const stored = (await f.store.getGrant(COLLECTION))!;
+  const port = {} as FramePort, session = {};
+  bindOriginalAppGrant(port, stored); inheritOriginalAppGrant(port, session);
+  const client = { collection: COLLECTION, currentSession: () => session } as unknown as MdbaseClient;
+  const scope = { account: "11111111-1111-4111-8111-111111111111", installation: "22222222-2222-4222-8222-222222222222", collection: COLLECTION };
+  const life = new AbortController();
+  const timers = await f.grants.timers(client, { scope, generation: "55555555-5555-4555-8555-555555555555", criteria: ["reminder"], signal: life.signal, isCurrent: () => true });
+  try {
+    await expect(timers.list("reminders")).resolves.toEqual({ namespace: "reminders", timers: [] });
+    expect(seen[0]).toMatchObject({ method: "GET", auth: `Bearer ${token(1)}` });
+
+    await expect(timers.registerFcm({ token: "native_fcm_opaque_token_0123456789" })).resolves.toMatchObject({ channelId, criteria: ["reminder"] });
+    expect(seen[1]).toEqual({ path: "/v1/notifications/channels", method: "POST", auth: `Bearer ${token(2)}`,
+      body: { installation_id: scope.installation, criteria: ["reminder"], transport: "fcm", token: "native_fcm_opaque_token_0123456789" } });
+    const channel = { grantId: COLLECTION, kind: "fcm", targetDigest: expect.stringMatching(/^[0-9a-f]{64}$/), channelId, pending: null };
+    expect((await f.store.getGrant(COLLECTION))!.timerChannel).toEqual(channel);
+    expect(JSON.stringify((await f.store.getGrant(COLLECTION))!.timerChannel)).not.toContain("native_fcm_opaque_token");
+
+    // Every token refresh rewrites the stored grant; the channel stays with it.
+    await timers.list("reminders");
+    expect(seen[2]!.auth).toBe(`Bearer ${token(3)}`);
+    expect((await f.store.getGrant(COLLECTION))!.timerChannel).toEqual(channel);
+  } finally { timers.close(); life.abort(); }
+
+  // A forgotten grant fences its timers before any request.
+  const before = seen.length;
+  await f.grants.forget(COLLECTION);
+  await expect(f.grants.timers(client, { scope, generation: "55555555-5555-4555-8555-555555555556", criteria: ["reminder"], signal: new AbortController().signal, isCurrent: () => true })).rejects.toMatchObject({ code: "cancelled" });
+  expect(seen).toHaveLength(before);
 });

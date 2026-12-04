@@ -5,7 +5,7 @@
 //! production implementation over [`crate::crypto`]: epoch keys learned from
 //! `rekey`/`key_grant` items (checked against their commitments), age-v1
 //! STREAM sealing, Ed25519 `verify_strict`. [`PlainSealer`] is **test-only** (no
-//! cryptography) and compiled only under `cfg(test)` or the `testing` feature.
+//! cryptography) and compiled only under `cfg(test)` or the `test-fixtures` feature.
 //!
 //! Policy (who may sign what, and when a key is current) is not decided here: the
 //! replica applies [`crate::policy::PolicyState`] and tells the sealer the epoch in
@@ -424,10 +424,10 @@ pub trait Sealer {
     fn export(&self) -> Option<Zeroizing<Vec<u8>>>;
     /// Restore a keyring from [`Sealer::export`].
     fn import(&mut self, bytes: &[u8]) -> Result<(), SealError>;
-    /// **Test only** (`testing` feature): copies of every epoch key this sealer
+    /// **Test only** (`test-fixtures` feature): copies of every epoch key this sealer
     /// holds, for oracles that prove no key reaches the log service (sim gate 1).
-    /// Shipped crates can't enable `testing` (xtask arch rule, release-feature check).
-    #[cfg(any(test, feature = "testing"))]
+    /// Shipped crates can't enable `test-fixtures` (xtask arch rule, release-feature check).
+    #[cfg(any(test, feature = "test-fixtures"))]
     fn testing_epoch_keys(&self) -> Vec<(u64, Zeroizing<[u8; 32]>)> {
         Vec::new()
     }
@@ -1086,7 +1086,7 @@ impl Sealer for KeyringSealer {
         KeyEvent::Keyed { epoch: want }
     }
 
-    #[cfg(any(test, feature = "testing"))]
+    #[cfg(any(test, feature = "test-fixtures"))]
     fn testing_epoch_keys(&self) -> Vec<(u64, Zeroizing<[u8; 32]>)> {
         self.keys
             .iter()
@@ -1213,10 +1213,10 @@ impl Sealer for KeyringSealer {
     }
 }
 
-#[cfg(any(test, feature = "testing"))]
+#[cfg(any(test, feature = "test-fixtures"))]
 pub use plain::PlainSealer;
 
-#[cfg(any(test, feature = "testing"))]
+#[cfg(any(test, feature = "test-fixtures"))]
 mod plain {
     use mdbn_wire::common::{B16, B32, B64, Bytes, Hash, Uuid};
     use mdbn_wire::envelope::{
@@ -1461,7 +1461,7 @@ mod plain {
     }
 }
 
-#[cfg(any(test, feature = "testing"))]
+#[cfg(any(test, feature = "test-fixtures"))]
 pub use plain::ZeroVerifier;
 
 #[cfg(test)]

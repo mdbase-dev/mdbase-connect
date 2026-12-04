@@ -98,6 +98,7 @@ pub(crate) use client_unindexed_read::{ClientFileReadNeed, ClientFileReadPin};
 mod client_upload_resume;
 mod client_uploads;
 mod disk;
+mod editor_fence;
 pub mod gen0;
 mod handover;
 mod history;
@@ -126,6 +127,8 @@ mod lost_tail;
 mod original_history;
 mod orphans;
 mod presence;
+mod room;
+mod stream;
 pub use lost_tail::{RepairPhase, RepairStats, RepairStatus};
 pub use original_history::ObservedOriginalRecord;
 /// `REPAIR_REFS_WAIT` (§4.1), for tests and sim.
@@ -160,7 +163,7 @@ use crate::layer::Layer;
 use crate::log::{CallId, EndpointId, LogCall, LogRequest};
 use crate::plan::{Planner, StoreView, TouchIndex};
 use crate::seal::Sealer;
-use crate::store::{Head, Page, PendingRow, Store, StoreError, meta_keys};
+use crate::store::{Head, Page, PendingRow, Store, StoreError, Tx, meta_keys};
 
 pub use admission::{
     HostedAdmission, HostedAdmissionDenial, HostedBootstrapAdmission, HostedKeyOperationDenial,
@@ -419,6 +422,8 @@ pub struct Stats {
 pub(crate) struct Session {
     pub(crate) auth: SessionAuth,
     pub(crate) tz: Option<String>,
+    /// Reported editor paths by collection path key, only on a negotiated host session.
+    pub(crate) editors: Option<BTreeMap<String, editor_fence::EditorClaim>>,
     pub(crate) status_sub: bool,
     pub(crate) holds_sub: bool,
     pub(crate) conflicts_sub: bool,
@@ -534,6 +539,8 @@ pub struct Replica<S: Store> {
     pub(crate) connection: Connection,
     pub(crate) subscribed: bool,
     pub(crate) reading: bool,
+    /// Earliest retry of an ordinary log read after a transient service refusal.
+    read_retry_at: Option<i64>,
     pub(crate) caught_up: bool,
     pub(crate) moved_streak: u32,
     /// Send only the head row next: a batch was refused for one of its items.
@@ -559,7 +566,10 @@ pub struct Replica<S: Store> {
     pub(crate) view_version: u64,
     pub(crate) live: live::Live,
     presence: presence::Presence,
+    rooms: room::Rooms,
+    streams: stream::Streams,
     bases_discovery: bases::discovery::DiscoverySlots,
+    editor_publications: editor_fence::EditorPublications,
     pub(crate) before: disk::Before,
     pub(crate) retry_publish: disk::Before,
     pub(crate) publish_waits: disk::PublishWaits,
@@ -603,6 +613,12 @@ pub struct Replica<S: Store> {
     /// The newest pointer's manifest when the last install was refused. While
     /// it is still the newest, nothing has changed and it is not fetched again.
     pub(crate) install_refused: Option<mdbn_wire::common::B32>,
+    /// The newest snapshot the first read offered this new replica, until it
+    /// installs it, holds a key to try, or has replayed past it (`snapshot.md` §8).
+    pub(crate) bootstrap_snapshot: Option<mdbn_wire::log_service::SnapshotPointer>,
+    /// The bootstrap install in flight: its control read-ahead commits with the
+    /// swap, and a refusal puts back the authority state it started from.
+    pub(crate) install_bootstrap: Option<snapshot::BootstrapInstall>,
     /// Entries between snapshots this replica builds (`snapshot.md` §5.3).
     pub snapshot_every: u64,
     /// Record text one in-memory snapshot build may hold.
@@ -945,6 +961,7 @@ impl<S: Store> Replica<S> {
             connection: Connection::Connecting,
             subscribed: false,
             reading: false,
+            read_retry_at: None,
             caught_up: false,
             moved_streak: 0,
             append_probe: false,
@@ -960,7 +977,10 @@ impl<S: Store> Replica<S> {
             view_version: 0,
             live: live::Live::default(),
             presence: presence::Presence::default(),
+            rooms: room::Rooms::default(),
+            streams: stream::Streams::default(),
             bases_discovery: bases::discovery::DiscoverySlots::default(),
+            editor_publications: Default::default(),
             before: Default::default(),
             retry_publish: Default::default(),
             publish_waits: Default::default(),
@@ -986,6 +1006,8 @@ impl<S: Store> Replica<S> {
             install_points: Vec::new(),
             install_offer: None,
             install_refused: None,
+            bootstrap_snapshot: None,
+            install_bootstrap: None,
             snapshot_every: snapshot::SNAPSHOT_EVERY,
             snapshot_record_bytes: u64::MAX,
             status_dirty: false,
@@ -1083,6 +1105,7 @@ impl<S: Store> Replica<S> {
         // Whatever the view captured while rebuilding is replaced by what the disk holds.
         r.before.clear();
         r.load_regressed().map_err(OpenError::Store)?;
+        r.restore_editor_writes().map_err(OpenError::Store)?;
         r.reconcile_disk()
             .map_err(|e| OpenError::StoreAt("reconcile_disk", e))?;
         if r.local_only() {
@@ -1096,9 +1119,9 @@ impl<S: Store> Replica<S> {
         Ok(r)
     }
 
-    /// **Test only** (`testing` feature): the epoch keys this replica's sealer
+    /// **Test only** (`test-fixtures` feature): the epoch keys this replica's sealer
     /// holds, for key-exposure oracles (sim gate 1).
-    #[cfg(any(test, feature = "testing"))]
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub fn testing_epoch_keys(&self) -> Vec<(u64, zeroize::Zeroizing<[u8; 32]>)> {
         self.sealer.testing_epoch_keys()
     }
@@ -1263,6 +1286,7 @@ impl<S: Store> Replica<S> {
         self.append = append::AppendState::Idle;
         self.subscribed = false;
         self.reading = false;
+        self.read_retry_at = None;
         self.caught_up = false;
         self.queue_head_fetch();
         if self.head.seq > 0 {
@@ -1336,6 +1360,16 @@ impl<S: Store> Replica<S> {
         &mut self,
         changed: &BTreeSet<String>,
     ) -> Result<BTreeSet<B16>, StoreError> {
+        self.rebuild_local_view_with_tx(changed, Tx::default())
+    }
+
+    /// Removing a rejected pending layer can require a new file obligation.
+    /// Commit it with the rejection so reopening sees the same physical base.
+    fn rebuild_local_view_with_tx(
+        &mut self,
+        changed: &BTreeSet<String>,
+        mut tx: Tx,
+    ) -> Result<BTreeSet<B16>, StoreError> {
         let mut changed = changed.clone();
         let mut layer = Layer::default();
         let mut touch = TouchIndex::default();
@@ -1345,7 +1379,7 @@ impl<S: Store> Replica<S> {
         let mut conflicted = Vec::new();
         let mut last = None;
         let mut max_order = 0;
-        let mut rows_seen = 0u64;
+        let removed: BTreeSet<_> = tx.pending_del.iter().copied().collect();
         let catalog = self.catalog.clone();
         loop {
             let rows = self.store.pending(last, 256)?;
@@ -1354,7 +1388,9 @@ impl<S: Store> Replica<S> {
             };
             last = Some(l.order);
             for row in rows {
-                rows_seen += 1;
+                if removed.contains(&row.mutation.id) {
+                    continue;
+                }
                 max_order = max_order.max(row.order);
                 if self.local_only() && local_web::pending_owner(&row).is_some() {
                     continue;
@@ -1464,21 +1500,9 @@ impl<S: Store> Replica<S> {
                 keys_by_order.insert(row.order, keys);
             }
         }
-        let _ = rows_seen;
-        let mut tx = crate::store::Tx {
-            pending_put: updates,
-            ..crate::store::Tx::default()
-        };
+        tx.pending_put = updates;
         for (m, conflicts) in conflicted {
             self.prepare_conflict_holds(&m, &conflicts, &mut tx, &convert::inline_only)?;
-        }
-        let holds_changed = !tx.holds_put.is_empty();
-        if !tx.pending_put.is_empty() || holds_changed {
-            self.store.commit(tx)?;
-        }
-        if holds_changed {
-            self.status_dirty = true;
-            self.push_holds();
         }
         // Records no longer layered also changed in the local view.
         for id in self.layer.touched_ids() {
@@ -1486,10 +1510,20 @@ impl<S: Store> Replica<S> {
                 affected_ids.insert(convert::wuuid(&id));
             }
         }
-        // What the old local view showed, for publishing.
-        for id in &affected_ids {
-            self.capture_before(disk::DiskKey::Record(*id));
+        let before =
+            self.capture_before(affected_ids.iter().copied().map(disk::DiskKey::Record))?;
+        let holds_changed = !tx.holds_put.is_empty();
+        if !removed.is_empty() || !tx.pending_put.is_empty() || holds_changed {
+            self.stage_rebuilt_editor_writes(&mut tx, &layer)?;
+            let changes = self.editor_changes(&mut tx)?;
+            self.store.commit(tx)?;
+            self.remember_editor_writes(changes);
         }
+        if holds_changed {
+            self.status_dirty = true;
+            self.push_holds();
+        }
+        self.before.extend(before);
         self.layer = layer;
         self.touch = touch;
         self.pending_keys = keys_by_order;

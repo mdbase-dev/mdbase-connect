@@ -119,7 +119,8 @@ export class OAuthService {
       redirect_uri: z.url(),
       code_challenge: z.string().min(43).max(128),
       code_challenge_method: z.literal("S256"),
-      state: z.string().max(1_000).optional(),
+      // Clients' state is opaque to us and only echoed back; Gemini sends more than 1,000 characters.
+      state: z.string().max(8_192).optional(),
       scope: z.string().max(500).optional(),
       resource: z.url().optional()
     }).parse(input);

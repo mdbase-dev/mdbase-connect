@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
+import { openLocalCollection, seedLocalCollection } from "./local-collection";
+import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 
 type Milestone = { selector: string; text?: string; value?: string };
 type ProfileWindow = Window & { workspaceTiming: Promise<Record<string, number>> };
@@ -34,16 +35,31 @@ async function sample(page: Page, action: () => Promise<void>, milestones: Recor
   return page.evaluate(() => (window as ProfileWindow).workspaceTiming);
 }
 
-test("profiles the 10k workspace", { tag: "@performance" }, async ({ browser, baseURL }, testInfo) => {
+const profile = test.extend<{ populatedContexts: BrowserContext[] }>({
+  populatedContexts: [async ({ browser }, use) => {
+    const contexts: BrowserContext[] = [];
+    try {
+      for (let run = 0; run < 7; run += 1) {
+        const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: "block", reducedMotion: "reduce" });
+        contexts.push(context);
+        await seedLocalCollection(context, 10_000);
+      }
+      await use(contexts);
+    } finally {
+      await Promise.all(contexts.map(context => context.close()));
+    }
+  }, { timeout: 7 * 240_000 }]
+});
+
+profile("profiles the 10k workspace", { tag: "@performance" }, async ({ populatedContexts }, testInfo) => {
   test.setTimeout(120_000);
   const samples: Record<string, number>[] = [];
-  for (let run = 0; run < 7; run += 1) {
-    const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: "block", reducedMotion: "reduce" });
+  for (const context of populatedContexts) {
     const page = await context.newPage();
     try {
       const cdp = await context.newCDPSession(page);
       await cdp.send("Emulation.setCPUThrottlingRate", { rate: 4 });
-      await page.goto(`${baseURL}?demo=10000`);
+      await openLocalCollection(page, 10000);
       const title = page.getByRole("textbox", { name: "Note title", exact: true });
       const openingTitle = "The shape of useful tools";
       await expect(title).toHaveValue(openingTitle);
@@ -79,7 +95,7 @@ test("profiles the 10k workspace", { tag: "@performance" }, async ({ browser, ba
       await expect(page.getByRole("listbox", { name: "Search filters" }).getByRole("option", { name: "#workspace-profile 1" })).toBeVisible();
       samples.push({ ...folder, ...returnToAll, ...links, ...properties, ...edit, ...tags });
     } finally {
-      await context.close();
+      await page.close();
     }
   }
   const medians = Object.fromEntries(Object.keys(samples[0]).map(key => [

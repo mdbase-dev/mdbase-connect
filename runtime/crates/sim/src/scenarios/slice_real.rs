@@ -553,9 +553,8 @@ pub enum LostTail {
     /// A crashes just before the loss: B, which applied A's entries, is the holder
     /// that must repair them; A restarts afterwards.
     AuthorCrash,
-    /// B is partitioned before the loss and A keeps writing into the gap, so B's
-    /// lost entries can only come back by the fallback (roll back, resurrect at
-    /// new positions with `relocated_from`).
+    /// Both replicas have acknowledged the original tail. The control plane writes
+    /// at the restored head before either replica can re-append the missing bytes.
     Overwrite,
     /// Both devices lose their connection right after the loss, while the first
     /// regression probes are in flight: a probe without a reply is unknown, never
@@ -603,8 +602,10 @@ pub fn run_lost_tail(w: &mut World, variant: LostTail) -> String {
             w.crash(s.nodes[0]);
         }
         LostTail::Overwrite => {
-            w.log("world", "B is cut off before the loss");
-            w.partition(s.nodes[1], 3_000);
+            if !w.quiesce(200, 5, 60_000) {
+                w.shared
+                    .violate(Kind::Bug, "replicas did not settle before overwrite".into());
+            }
         }
     }
     let head = w
@@ -637,6 +638,28 @@ pub fn run_lost_tail(w: &mut World, variant: LostTail) -> String {
         &format!("LOST TAIL: {n} items, head {head} -> {new_head}"),
     );
     s.p.service.lose_tail(&s.p.collection, n);
+    if variant == LostTail::Overwrite {
+        // An ordinary, signed append by a writer that sees the restored head.
+        // Reaffirm the existing owner, changing only the log history.
+        use mdbn_wire::policy::{MemberSet, PolicyOp, Role};
+        let appended = s.p.append_policy(vec![PolicyOp::MemberSet(MemberSet {
+            account: mdbn_replica::testkit::TEST_OWNER,
+            role: Role::Owner,
+        })]);
+        if appended != Ok(new_head + 1)
+            || s.p.service.stored_head(&s.p.collection) != Some(new_head + 1)
+        {
+            w.shared.violate(
+                Kind::Bug,
+                format!("overwrite did not occupy the first lost position: {appended:?}"),
+            );
+        }
+        // Idle subscribers are not notified of the restore. A reconnect
+        // delivers the shortened head through the real subscribe reply.
+        for node in &s.nodes {
+            w.partition(*node, 400);
+        }
+    }
     if matches!(variant, LostTail::Compacted | LostTail::Unprovable) {
         // Compacted keeps exactly the new head retained; Unprovable compacts
         // through it, leaving the service with no entry at all.
@@ -671,11 +694,15 @@ pub fn run_lost_tail(w: &mut World, variant: LostTail) -> String {
     let mut regressed = 0;
     let mut lost_entries = 0;
     for n in &s.nodes {
-        if let Some(st) = w
-            .actor::<Node>(*n)
-            .and_then(|x| x.replica().map(|r| r.sync_status()))
-        {
-            for i in &st.incidents {
+        if let Some(rep) = w.actor::<Node>(*n).and_then(Node::replica) {
+            let held = rep
+                .repair_status()
+                .is_some_and(|s| s.phase == mdbn_replica::replica::RepairPhase::FallbackRequired);
+            let stats = rep.repair_stats();
+            w.shared.count("lost_tail.fallback_held", u64::from(held));
+            w.shared.count("lost_tail.rolled_back", stats.rolled_back);
+            w.shared.count("lost_tail.reappended", stats.reappended);
+            for i in &rep.sync_status().incidents {
                 match i.kind {
                     IncidentKind::LogRegressed => regressed += 1,
                     IncidentKind::Integrity if matches!(&i.details, Some(mdbn_wire::common::Value::Text(t)) if t.contains("regressed")) => {

@@ -23,7 +23,7 @@ export function updateMutationActivity(
 export function noteRowStatus(session: NoteSession): NoteRowStatus | undefined {
   if (session.deleted) return { label: t`Deleting`, tone: "busy", busy: true, disabled: true };
   if (session.pendingRequestId) return { label: t`Not confirmed yet`, tone: "error", busy: false };
-  if (session.remoteDocument) return { label: t`Changed elsewhere`, tone: "error", busy: false };
+  if (!session.reviewingDraft && session.remoteDocument) return { label: t`Changed elsewhere`, tone: "error", busy: false };
   if (session.saveState === "error") return { label: t`Save failed`, tone: "error", busy: false };
   if (session.activity === "saving" || session.activity === "properties" || session.saveState === "saving" && !session.activity) return { tone: "busy", busy: true };
   if (session.activity) {

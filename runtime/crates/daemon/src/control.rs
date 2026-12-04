@@ -216,6 +216,10 @@ impl Method {
     pub const SHUTDOWN: &'static str = "shutdown";
     /// `[CollectionStatus]`.
     pub const COLLECTION_LIST: &'static str = "collection.list";
+    /// Local folder hints from a previously paired beta connector.
+    pub const LEGACY_FOLDERS: &'static str = "collection.legacy_folders";
+    /// Reconnect one explicitly confirmed local folder from the old connector.
+    pub const RECOVER_LEGACY_FOLDER: &'static str = "collection.recover_legacy_folder";
     /// [`AddCollection`] → [`CollectionStatus`].
     pub const COLLECTION_ADD: &'static str = "collection.add";
     /// `{collection}` → `{}`. Unregisters; never deletes files.
@@ -409,6 +413,9 @@ pub struct AccountInfo {
     /// `authentication_required`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    /// Last minimum daemon version announced for a data-loss P1 fix.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_minimum_version: Option<String>,
     /// The paired account's ID (a UUID; not a secret), once signed in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_id: Option<String>,

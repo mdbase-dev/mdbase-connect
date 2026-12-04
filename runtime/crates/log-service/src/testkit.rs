@@ -299,8 +299,7 @@ impl Device {
         };
         sign_item(&self.sk, item)
     }
-    /// An ephemeral stream message.
-    pub fn ephemeral(&self, c: Uuid, stream: B16, epoch: u64, body: Vec<u8>) -> Vec<u8> {
+    fn ephemeral_item(&self, c: Uuid, stream: B16, epoch: u64, body: Vec<u8>) -> Item {
         Item {
             kind: ItemKind::Ephemeral,
             collection: c,
@@ -315,8 +314,16 @@ impl Device {
             body: Bytes(body),
             sig: None,
         }
-        .to_bytes()
-        .unwrap()
+    }
+    /// An ephemeral stream message.
+    pub fn ephemeral(&self, c: Uuid, stream: B16, epoch: u64, body: Vec<u8>) -> Vec<u8> {
+        self.ephemeral_item(c, stream, epoch, body)
+            .to_bytes()
+            .unwrap()
+    }
+    /// A signed ephemeral stream message, as rooms send (`sealed-envelope.md` §9).
+    pub fn ephemeral_signed(&self, c: Uuid, stream: B16, epoch: u64, body: Vec<u8>) -> Vec<u8> {
+        sign_item(&self.sk, self.ephemeral_item(c, stream, epoch, body))
     }
     /// A snapshot manifest object (signed, refs required).
     pub fn manifest(&self, c: Uuid, epoch: u64, refs: Vec<B32>, body: Vec<u8>) -> Vec<u8> {

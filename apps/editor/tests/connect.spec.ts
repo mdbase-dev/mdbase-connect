@@ -1,3 +1,4 @@
+import { openLocalCollection } from "./local-collection";
 import { expect, test } from "@playwright/test";
 
 test("old /connect bookmarks forward to the configured Connect portal without mounting management or authorizing content", async ({ page }) => {
@@ -39,8 +40,8 @@ for (const [link, pathname] of retiredLinks) {
 }
 
 test("Open Connect opens canonical Connect with collection context, never Editor /connect", async ({ page }) => {
-  await page.route("http://connect.test/**", route => route.fulfill({ contentType: "text/html", body: "<h1>Canonical Connect portal</h1>" }));
-  await page.goto("?demo=10&server=http%3A%2F%2Fconnect.test");
+  await page.route("https://connect.mdbase.dev/?collection=*", route => route.fulfill({ contentType: "text/html", body: "<h1>Canonical Connect portal</h1>" }));
+  await openLocalCollection(page, 10);
   const body = page.getByRole("textbox", { name: "Note body", exact: true });
   await expect(body).toBeVisible();
   await body.focus();
@@ -50,7 +51,7 @@ test("Open Connect opens canonical Connect with collection context, never Editor
   await page.getByRole("option", { name: /Open Connect/ }).click();
   await expect(page.getByRole("heading", { name: "Canonical Connect portal" })).toBeVisible();
   const target = new URL(page.url());
-  expect(target.origin).toBe("http://connect.test");
+  expect(target.origin).toBe("https://connect.mdbase.dev");
   expect(target.pathname).toBe("/");
   expect(target.searchParams.get("collection")).toBeTruthy();
   expect(target.searchParams.has("server")).toBe(false);

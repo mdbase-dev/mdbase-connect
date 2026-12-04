@@ -162,6 +162,10 @@ impl<S: Store> Replica<S> {
             if it.seq <= self.head.seq {
                 continue;
             }
+            // Keyed now: the snapshot ahead installs instead (`bootstrap_install`).
+            if self.bootstrap_due() {
+                break;
+            }
             if self.hosted_reindex_pending() && !repair_independent(&it) {
                 self.hosted_reindex_hold();
                 break;
@@ -280,6 +284,8 @@ impl<S: Store> Replica<S> {
         }
         self.close_sessions_with_problems(revoked_sessions);
         self.close_revoked_sessions();
+        // A control item may have changed what a session or a device may do.
+        self.room_notify_all();
         if self.head.seq >= self.head_known {
             self.head_known = self.head.seq;
             self.flush_query_index();
@@ -858,7 +864,12 @@ impl<S: Store> Replica<S> {
         why: String,
     ) -> String {
         self.discard_staged_key_grants();
-        if mutated && let Err(reason) = checkpoint.restore(self, true) {
+        // A bootstrap install's earlier pages are in memory only: its refusal
+        // restores the state it began from (`BootstrapInstall`).
+        if mutated
+            && self.install_bootstrap.is_none()
+            && let Err(reason) = checkpoint.restore(self, true)
+        {
             self.terminal_store_fault(&format!("{reason}: {why}"));
         }
         why
@@ -950,7 +961,9 @@ impl<S: Store> Replica<S> {
         if let Some(at) = genesis_head {
             meta.extend(self.genesis_meta(at));
         }
-        if let Err(e) = self.store.commit(Tx {
+        if let Some(bootstrap) = self.install_bootstrap.as_mut() {
+            bootstrap.meta.extend(meta);
+        } else if let Err(e) = self.store.commit(Tx {
             meta,
             ..Tx::default()
         }) {
@@ -2072,7 +2085,8 @@ impl<S: Store> Replica<S> {
         for (key, shown) in before {
             self.before.entry(key).or_insert(shown);
         }
-        self.capture_effects(&legacy_effects);
+        let extra = self.capture_effects(&legacy_effects)?;
+        self.before.extend(extra);
         self.policy.note_entry(p, payload.sem.major, instant);
         tx.meta.push(self.policy_meta());
         // Pure trusted projection observes EXACT post-resource effects and is
@@ -2088,6 +2102,7 @@ impl<S: Store> Replica<S> {
                 other => other,
             })?;
         let deferred_projection = query_context.is_some() && tx.query_index.is_none();
+        let room_changes = self.room_changes(&tx, &payload.mutation)?;
         if self.local_only() {
             let temporary_blob = if let Some(owner) = local_web_owner {
                 self.stage_local_web_publish(owner, &payload.mutation.id, &mut tx)?
@@ -2113,13 +2128,30 @@ impl<S: Store> Replica<S> {
                 })?;
             }
         } else {
+            // Confirming the same capture does not ask the editor to apply it
+            // again: it may already have saved a later view of the same record.
+            if !tx
+                .own_retained_put
+                .iter()
+                .any(|(_, pending)| pending.effects == legacy_effects)
+            {
+                self.stage_editor_writes(&mut tx, &legacy_effects, payload.mutation.id)?;
+            }
+            let editor_writes = self.editor_changes(&mut tx)?;
+            let pruned = tx.prune.is_some();
             self.commit_retained(head, tx, Verdict::Applied)?;
+            self.remember_editor_writes(editor_writes);
+            if pruned {
+                self.prune_editor_receipts()?;
+            }
         }
         if self.apply_fault.is_some() {
             // The head/receipt/own handover committed, but a defensive read
             // failed. No follow-up indexing/hold writes or queued output now.
             return Ok(Outcome::Applied);
         }
+        // Queued like every push of this window: delivered after its barrier.
+        self.room_applied(p, room_changes);
         self.query_context = query_context;
         if let Some(rest) = refused {
             self.refused_applied(rest);

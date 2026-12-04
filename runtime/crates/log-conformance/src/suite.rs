@@ -1188,6 +1188,39 @@ async fn objects_inline(t: &Target) -> Result<(), String> {
         filler("refs", 64),
     );
     appended(fx.append(&c, h + 1, chain, vec![e]).await.map_err(e2s)?)?;
+    // The wire limit counts entries before the service deduplicates object lookups.
+    // Reuse the stored chunk to exercise both boundaries without 1,025 uploads.
+    let (h, chain) = fx.head(&c).await?;
+    let entry = |seq, prev, count| {
+        fx.a.entry(
+            fx.c,
+            seq,
+            prev,
+            1,
+            id16(&format!("refs-{count}")),
+            Some(vec![addr; count]),
+            filler("refs", 64),
+        )
+    };
+    appended(
+        fx.append(&c, h + 1, chain, vec![entry(h + 1, chain, 1024)])
+            .await
+            .map_err(e2s)?,
+    )?;
+    let head = fx.head(&c).await?;
+    let e = expect_code(
+        fx.append(
+            &c,
+            head.0 + 1,
+            head.1,
+            vec![entry(head.0 + 1, head.1, 1025)],
+        )
+        .await,
+        Code::TooLarge,
+        "refs above the item limit",
+    )?;
+    ensure!(e.reason.as_deref() == Some("refs"), "reason {:?}", e.reason);
+    ensure!(fx.head(&c).await? == head, "oversized item advanced head");
     Ok(())
 }
 
@@ -1736,6 +1769,28 @@ async fn ephemeral_streams(t: &Target) -> Result<(), String> {
         ca.push(Duration::from_millis(200)).await.is_none(),
         "message echoed to its sender"
     );
+    // A signed message (a room's) is relayed like any other, byte for byte.
+    let signed = fx.a.ephemeral_signed(fx.c, s, 1, filler("room", 64));
+    ca.call(
+        "stream_send",
+        StreamSendParams {
+            collection: fx.c,
+            stream: s,
+            message: Bytes(signed.clone()),
+        }
+        .to_cbor(),
+    )
+    .await
+    .map_err(e2s)?;
+    let p = cb
+        .push(Duration::from_secs(3))
+        .await
+        .ok_or("no signed stream message")?;
+    let m = StreamMsg::from_cbor(&p.payload).map_err(|e| e.to_string())?;
+    ensure!(
+        m.from == fx.a.id && m.message.0 == signed,
+        "signed message differs"
+    );
     // Size limit.
     let big = fx.a.ephemeral(fx.c, s, 1, filler("big", 17 * 1024));
     expect_code(
@@ -2280,6 +2335,13 @@ type CaseFn = for<'a> fn(
 >;
 
 macro_rules! case {
+    ($f:ident, browser) => {
+        (
+            stringify!($f),
+            false,
+            (|t| Box::pin(crate::push::$f(t, "https://app.test"))) as CaseFn,
+        )
+    };
     ($f:ident, $hooks:expr) => {
         (stringify!($f), $hooks, (|t| Box::pin($f(t))) as CaseFn)
     };
@@ -2296,6 +2358,10 @@ pub fn cases() -> Vec<(&'static str, bool, CaseFn)> {
         case!(lost_tail_detected, true),
         case!(revocation_races_append, false),
         case!(subscribe_push, false),
+        case!(push_browser_session, browser),
+        case!(push_browser_streams, browser),
+        case!(push_credential_revocation, browser),
+        case!(push_expired_session, browser),
         case!(read_paging_and_kinds, false),
         case!(read_byte_budget, false),
         case!(auth_and_kinds, false),

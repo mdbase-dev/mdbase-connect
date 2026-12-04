@@ -630,9 +630,7 @@ fn adopted_world() -> (FakeLogService, Node, TestControlPlane) {
     (svc, a, cp)
 }
 
-#[test]
-fn snapshot_tail_with_many_epochs_uses_one_key_wait_and_one_control_read() {
-    use crate::log::{LogClient, LogPort, LogRequest};
+fn snapshot_with_rekeyed_tail() -> (FakeLogService, Node, u64) {
     let (svc, mut a, mut cp) = adopted_world();
     let base = a.r.head().seq;
     for epoch in 2..=9u8 {
@@ -648,7 +646,15 @@ fn snapshot_tail_with_many_epochs_uses_one_key_wait_and_one_control_read() {
         settle(&mut [&mut a]);
     }
     enrol_b(&svc, &mut cp);
-    let tip = member_grant(&mut a, B, B_KEYS.1);
+    member_grant(&mut a, B, B_KEYS.1);
+    (svc, a, base)
+}
+
+#[test]
+fn snapshot_tail_with_many_epochs_uses_one_key_wait_and_one_control_read() {
+    use crate::log::{LogClient, LogPort, LogRequest};
+    let (svc, a, base) = snapshot_with_rekeyed_tail();
+    let tip = a.r.head().seq;
     let mut b = open(&svc, 2, B_KEYS);
     let mut waits = std::collections::BTreeSet::new();
     let mut control_reads = 0;
@@ -676,6 +682,47 @@ fn snapshot_tail_with_many_epochs_uses_one_key_wait_and_one_control_read() {
     assert_eq!(b.doc(1).as_deref(), Some("adopted before B joined\n"));
     for epoch in 2..=9 {
         assert_eq!(b.doc(epoch).as_deref(), Some("after snapshot"));
+    }
+}
+
+#[test]
+fn restarting_after_the_base_install_recovers_the_later_epochs_and_records() {
+    use crate::log::{LogClient, LogPort};
+
+    let (svc, writer, base) = snapshot_with_rekeyed_tail();
+    let mut reader = open(&svc, 2, B_KEYS);
+    while reader.r.stats.snapshots_installed == 0 {
+        reader.r.tick();
+        let calls = reader.r.take_log_calls();
+        assert!(!calls.is_empty(), "base installation stopped");
+        for call in calls {
+            let reply = reader.log.call(call.request);
+            reader.r.on_log_reply(call.id, reply);
+            if reader.r.stats.snapshots_installed == 1 {
+                break;
+            }
+        }
+    }
+    let head = reader.r.head();
+    assert_eq!(head.seq, base);
+    assert!(reader.doc(9).is_none());
+    // Drop the session, read-ahead keys and pending log calls together.
+    let data = reader.r.store().data();
+    drop(reader);
+    let mut reader = node_with(
+        &svc,
+        2,
+        MemStore::shared(data),
+        vec![A],
+        Some(Box::new(KeyringSealer::new(COL, B, &B_KEYS.0, &B_KEYS.1))),
+    );
+    assert_eq!(reader.r.head(), head);
+    settle(&mut [&mut reader]);
+    assert_eq!(reader.r.head(), writer.r.head());
+    assert_eq!(reader.r.stats.voided, 0);
+    assert_eq!(reader.r.stats.snapshots_installed, 0);
+    for id in 1..=9 {
+        assert_eq!(reader.doc(id), writer.doc(id));
     }
 }
 
@@ -806,4 +853,67 @@ fn reload_then_write_rebuilds_epoch_one_without_replaying_content() {
     );
     assert_eq!(a.doc(11).as_deref(), Some("restored session"));
     assert_eq!(data.borrow().keyring_writes, 0);
+}
+
+/// A device whose enrolment and grant come after the newest snapshot, joining
+/// behind retention: it installs the snapshot and applies the tail without
+/// voiding its own enrolment.
+#[test]
+fn a_snapshot_install_applies_the_devices_own_later_enrolment() {
+    let (svc, mut cp, mut a) = world(CState::E2e);
+    for i in 2..12u8 {
+        a.create(i, &format!("note-{i}.md"), "before the snapshot");
+    }
+    settle(&mut [&mut a]);
+    a.r.build_snapshot_now().unwrap();
+    settle(&mut [&mut a]);
+    a.create(12, "tail.md", "after the snapshot");
+    settle(&mut [&mut a]);
+    let snapshot = a.r.head().seq - 1;
+    enrol_b(&svc, &mut cp);
+    member_grant(&mut a, B, B_KEYS.1);
+    svc.compact(&COL, snapshot);
+    let mut b = open(&svc, 2, B_KEYS);
+    settle(&mut [&mut b]);
+    probe(&mut b);
+    assert_eq!(b.r.stats.snapshots_installed, 1);
+    assert_eq!(b.r.head(), a.r.head());
+    assert_eq!(b.doc(12).as_deref(), Some("after the snapshot"));
+    assert_eq!(b.r.stats.voided, 0);
+    assert_eq!(b.r.sync_status().incidents, vec![]);
+}
+
+/// A new device joins before its grant, as an approved browser does: it waits
+/// for its key at the first sealed entry without trying the snapshot it cannot
+/// open, then installs the newest snapshot instead of replaying the log
+/// (`snapshot.md` §8). The log is not compacted.
+#[test]
+fn a_device_granted_after_it_joined_installs_the_snapshot_once_keyed() {
+    let (svc, mut cp, mut a) = world(CState::E2e);
+    let entry = a.r.head().seq;
+    for i in 2..12u8 {
+        a.create(i, &format!("note-{i}.md"), "before the snapshot");
+    }
+    settle(&mut [&mut a]);
+    a.r.build_snapshot_now().unwrap();
+    settle(&mut [&mut a]);
+    assert_eq!(a.r.stats.snapshots_built, 1);
+    a.create(12, "tail.md", "after the snapshot");
+    settle(&mut [&mut a]);
+    enrol_b(&svc, &mut cp);
+    let mut b = open(&svc, 2, B_KEYS);
+    settle(&mut [&mut b]);
+    assert_eq!(waiting_at(&b), Some(entry));
+    assert_eq!(b.r.stats.snapshots_installed, 0);
+    assert!(b.r.install_refused.is_none(), "nothing was tried without a key");
+    member_grant(&mut a, B, B_KEYS.1);
+    probe(&mut b);
+    assert_eq!(b.r.stats.snapshots_installed, 1);
+    assert_eq!(b.r.head(), a.r.head());
+    assert_eq!(b.doc(1).as_deref(), Some("written before B joined"));
+    assert_eq!(b.doc(11).as_deref(), Some("before the snapshot"));
+    assert_eq!(b.doc(12).as_deref(), Some("after the snapshot"));
+    assert!(b.r.stalled.is_none());
+    assert_eq!(b.r.stats.voided, 0);
+    assert_eq!(b.r.sync_status().incidents, vec![]);
 }

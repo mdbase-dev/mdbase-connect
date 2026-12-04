@@ -139,6 +139,38 @@ try {
   assert.equal(reopened.observations().status.mode, "local_only");
   await initializeAppCollectionConfig(reopened, localCollection, "Europe/London", signal);
   await assertTimezone(reopened);
+  const dates = await MdbaseClient.connect({
+    app: {name: "query-calendar-smoke", version: "1"}, timezone: "America/Los_Angeles",
+    connector: inProcessConnector(reopened, {collection: localCollection}), reconnect: false, signal,
+  });
+  const realNow = Date.now;
+  try {
+    for (const due of ["2026-12-02", "2026-12-03"]) {
+      await dates.create({path: due + ".md", frontmatter: {due}}, {signal});
+    }
+    Date.now = () => Date.parse("2026-12-02T13:36:00Z");
+    for (const [timezone, expected] of [
+      ["UTC", "2026-12-02"], ["America/Los_Angeles", "2026-12-02"],
+      ["Australia/Melbourne", "2026-12-03"], [undefined, "2026-12-03"],
+    ]) {
+      const page = await dates.query({
+        ...(timezone && {timezone}), where: "due == today()",
+        select: [{name: "day", expr: "date(now())"}],
+      }, {signal});
+      assert.deepEqual(page.records.map(record => [record.path, record.values.day]), [[expected + ".md", expected]]);
+    }
+    const config = await dates.resources.get("mdbase.yaml", {signal});
+    const changed = await dates.resources.put("mdbase.yaml", config.text.replace("Australia/Melbourne", "Australia/Melborne"), {
+      baseRevision: config.revision, signal,
+    });
+    await changed.confirmed;
+    assert.deepEqual((await dates.query({}, {signal})).records.map(r => r.path).sort(), ["2026-12-02.md", "2026-12-03.md"]);
+    Date.now = () => Date.parse("2026-12-03T00:30:00Z"); // Still Dec 2 in the session's Los Angeles zone.
+    const today = await dates.query({where: "due == today()"}, {signal});
+    assert.deepEqual(today.records.map(r => r.path), ["2026-12-02.md"]);
+    await assert.rejects(dates.query({timezone: "Australia/Melborne"}, {signal}), {reason: "invalid_timezone"});
+  } finally { Date.now = realNow; dates.close(); }
+
   assert.equal(await reopened.close(), true);
   const both = await AppWasmRuntime.create(bytes, index()); both.openUnsyncedConsuming(unsynced("existing"));
   // One open per module; a second fails closed (fenced, never a clean close).

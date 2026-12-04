@@ -564,7 +564,7 @@ msgctxt "Connect interface"
 msgid "Add collection"
 msgstr "コレクションを追加"
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgctxt "Application access approval"
 msgid "Add new files"
 msgstr "新しいファイルを追加"
@@ -589,7 +589,7 @@ msgstr "最初のコレクションを追加"
 msgid "Additional collection access"
 msgstr "追加のコレクションへのアクセス"
 
-#. placeholder {0}: entry.approved_optional_file_actions.join(", ")
+#. placeholder {0}: actions.map(fileActionLabel).join(", ")
 #: src/ApplicationAccess.tsx
 msgid "Additional file actions approved: {0}"
 msgstr "承認された追加のファイル操作: {0}"
@@ -1423,7 +1423,7 @@ msgctxt "Application access approval"
 msgid "delete files"
 msgstr "ファイルを削除"
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgctxt "Application access approval"
 msgid "Delete files"
 msgstr "ファイルを削除"
@@ -1562,6 +1562,7 @@ msgctxt "Application access approval"
 msgid "Edit records and files"
 msgstr "レコードとファイルを編集"
 
+#: src/authority-workflows.tsx
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Editor"
@@ -1976,7 +1977,7 @@ msgstr "ライト"
 msgid "Link your account to an editable record in this collection. Collection access is approved separately."
 msgstr "アカウントをこのコレクション内の編集可能なレコードに紐付けます。コレクションへのアクセスは別途承認が必要です。"
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgid "List file names and metadata"
 msgstr "ファイル名とメタデータを一覧表示"
 
@@ -2121,7 +2122,7 @@ msgstr "mdbase のその他のアプリ"
 msgid "More regular updates about new features and improvements."
 msgstr "新機能や改善についての定期的なお知らせを増やします。"
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgctxt "Application access approval"
 msgid "Move and rename files"
 msgstr "ファイルの移動と名前変更"
@@ -2629,7 +2630,7 @@ msgstr "製品のお知らせ"
 msgid "Public account creation is temporarily unavailable."
 msgstr "一般向けのアカウント作成は一時的に利用できません。"
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgctxt "Application access approval"
 msgid "Read file contents"
 msgstr "ファイルの内容を読み取る"
@@ -2761,7 +2762,7 @@ msgstr "{0} を {1} に変更しました"
 msgid "Renews {renewal}"
 msgstr "{renewal} に更新"
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgctxt "Application access approval"
 msgid "Replace existing files"
 msgstr "既存のファイルを置換"
@@ -2807,6 +2808,7 @@ msgstr "このコレクションを保存しているコンピューターのデ
 msgid "Restored {0}."
 msgstr "{0} を復元しました。"
 
+#: src/authorization-view.tsx
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Retry creation"
@@ -3789,6 +3791,7 @@ msgstr "Google で確認"
 msgid "version {0} or later"
 msgstr "バージョン {0} 以降"
 
+#: src/authority-workflows.tsx
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Viewer"
@@ -3806,10 +3809,6 @@ msgstr "同期待ち"
 #: src/authority-workflows.tsx
 msgid "We couldn't confirm collection creation finished. Please try again."
 msgstr "コレクションの作成完了を確認できませんでした。再試行してください。"
-
-#: src/ConnectApp.tsx
-msgid "We couldn't confirm whether the collection was created. Retrying won't create a second copy."
-msgstr "コレクションが作成されたか確認できませんでした。再試行しても、重複して作成されることはありません。"
 
 #: src/onboarding-view.tsx
 msgid "We couldn't create your collection"
@@ -3903,6 +3902,11 @@ msgstr "変更は保存されましたが、アカウントの詳細を更新で
 #: src/authorization-view.tsx
 msgid "Your choices are being checked with the collection’s main copy. The app does not have access yet."
 msgstr "選択内容をコレクションの正本と照合しています。アプリケーションにはまだアクセス権がありません。"
+
+#: src/authorization-view.tsx
+#: src/ConnectApp.tsx
+msgid "Your collection may already exist. Retry to finish setting up the same collection."
+msgstr "コレクションはすでに作成されている可能性があります。再試行して、同じコレクションの設定を完了してください。"
 
 #: src/ConnectApp.tsx
 msgid "Your collections were not deleted."

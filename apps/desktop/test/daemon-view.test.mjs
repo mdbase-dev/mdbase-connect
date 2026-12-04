@@ -32,6 +32,7 @@ test("account: sign-in and Settings read the account from the same status respon
   assert.deepEqual(cloudSetting({ account: { signed_in: true, online: true, server: "https://connect.example", computer_name: "Desk" } }), {
     configured: true, serverUrl: "https://connect.example", online: true, pairing: null, lastError: null, computerName: "Desk"
   });
+  assert.deepEqual(cloudSetting({ readiness: { binary_version: "0.2.1" }, account: { signed_in: true, online: true, sync_minimum_version: "0.2.2" } }).syncVersions, { daemon: "0.2.1", minimum: "0.2.2" });
   assert.deepEqual(cloudSetting({ account: { signed_in: false, online: false, pairing: "https://connect.example/pair", last_error: "sign_in_expired" } }), {
     configured: false, serverUrl: null, online: false, pairing: "https://connect.example/pair", lastError: "sign_in_expired", computerName: null
   });
@@ -164,4 +165,12 @@ test("revoked collection shows manual recovery even with stale connecting teleme
   assert.match(view.detail, /Local edits held in this folder are kept/);
   assert.match(view.detail, /separate mdbase profile/);
   assert.equal(view.holds, 19);
+});
+
+test("a terminal folder size notice replaces the generic adoption retry prompt", () => {
+  const message = "This folder exceeds the initial snapshot reference limit.";
+  const view = presentCollection({ mode: "synced", state: "failed", reason: "adopt_failed",
+    notices: [{ code: "adopt_failed", message }] });
+  assert.ok(view.detail.includes(message));
+  assert.doesNotMatch(view.detail, /again/i);
 });

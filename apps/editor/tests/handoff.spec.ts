@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-test("a real handoff never opens the unrelated review demo", async ({ page }) => {
+test("a handoff at an unconfigured origin stops before opening a collection", async ({ page }) => {
   const errors: string[] = [];
   const requests: string[] = [];
   page.on("pageerror", error => errors.push(error.message));

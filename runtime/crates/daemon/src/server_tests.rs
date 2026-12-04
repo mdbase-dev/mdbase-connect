@@ -120,6 +120,7 @@ pub(super) fn daemon(dir: &crate::testutil::TestDir) -> Arc<Daemon> {
         authority: crate::authority::Authority::default(),
         confirmer: std::sync::RwLock::new(Arc::new(crate::confirm::Fixed(Answer::Yes))),
         grant_publications: Default::default(),
+        grant_reports: Default::default(),
         self_weak: std::sync::OnceLock::new(),
         online: std::sync::atomic::AtomicBool::new(false),
         link: std::sync::Mutex::new(None),
@@ -1945,4 +1946,156 @@ async fn an_oversized_reply_is_answered_with_a_typed_error() {
     assert!(replies[1].result.is_some());
     drop(wr);
     serving.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn beta_126_folder_recovery_needs_enrollment_consent_and_a_stopped_daemon() {
+    use sha2::{Digest, Sha256};
+    use std::fs;
+    let current = crate::testutil::TestDir::new("new-account");
+    let old = crate::testutil::TestDir::new("beta126");
+    fsutil::ensure_private_dir(old.path()).unwrap();
+    let notes = crate::testutil::TestDir::new("original-notes");
+    let root = canonical_dir(notes.path()).unwrap();
+    let legacy = Some(old.path());
+    let id = "34cdb5ea-69d6-4c3b-ad81-568c40b08bb9";
+    fs::write(
+        old.path().join("cloud.json"),
+        br#"{"version":1,"server_url":"https://connect.example"}"#,
+    )
+    .unwrap();
+    let old_process = fs::File::create(old.path().join("daemon.lock")).unwrap();
+    old_process.lock().unwrap();
+    let db = rusqlite::Connection::open(old.path().join("connector.sqlite")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE collections (
+            id TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE, display_name TEXT NOT NULL,
+            description TEXT, spec_version TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )",
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO collections(id,path,display_name,spec_version) VALUES(?1,?2,'My Research','0.3.0')",
+        rusqlite::params![id, root.to_str().unwrap()],
+    ).unwrap();
+    let marker = format!("  collection_id: {id}\n");
+    let yaml = format!(
+        "# vault settings\nspec_version: '0.3.0'\nx-mdbase-connect:\n  # beta metadata\n{marker}  color: blue\nname: Original\n"
+    );
+    let config = root.join("mdbase.yaml");
+    fs::write(&config, &yaml).unwrap();
+    fs::write(root.join("note.md"), b"# Local note\r\n").unwrap();
+    fs::write(root.join("image.png"), [0xff, 0x00, 0x80, 0xde]).unwrap();
+    let hashes =
+        || ["note.md", "image.png"].map(|file| Sha256::digest(fs::read(root.join(file)).unwrap()));
+    let before = hashes();
+    let d = daemon(&current);
+    assert_eq!(
+        d.legacy_folders(legacy).await.unwrap(),
+        serde_json::json!({"phase":"sign_in"})
+    );
+    pair_daemon(&d).await;
+    assert_eq!(
+        d.legacy_folders(legacy).await.unwrap(),
+        serde_json::json!({"phase":"waiting"})
+    );
+    let cloud_file = d.profile.cloud_file();
+    let mut cfg = crate::cloud::CloudConfig::load(&cloud_file)
+        .unwrap()
+        .unwrap();
+    cfg.device_registered = true;
+    cfg.save(&cloud_file).unwrap();
+    let offer = d.legacy_folders(legacy).await.unwrap();
+    let request = || {
+        serde_json::from_value(
+            serde_json::json!({"epoch":offer["epoch"],"folder":offer["folders"][0]}),
+        )
+        .unwrap()
+    };
+    assert_eq!(offer["folders"], serde_json::json!([{"id":id,"path":root}]));
+    // A declined confirmation sends no mutation. Listing only inspected the old registry.
+    assert_eq!(fs::read_to_string(&config).unwrap(), yaml);
+    assert_eq!(hashes(), before);
+    let err = d
+        .recover_legacy_folder(legacy, request())
+        .await
+        .unwrap_err();
+    assert_eq!(err.reason.as_deref(), Some("legacy_daemon_running"));
+    assert_eq!(fs::read_to_string(&config).unwrap(), yaml);
+    assert!(!current.path().join("legacy-folders").exists());
+    assert_eq!(hashes(), before);
+    drop(old_process);
+    // A failed registry commit after retiring the marker must remain retryable.
+    let registry = d.profile.registry_file();
+    let previous_registry = fsutil::read_optional(&registry).unwrap();
+    if previous_registry.is_some() {
+        fs::remove_file(&registry).unwrap();
+    }
+    fs::create_dir(&registry).unwrap();
+    assert!(d.recover_legacy_folder(legacy, request()).await.is_err());
+    assert_eq!(
+        fs::read_to_string(&config).unwrap(),
+        yaml.replace(&marker, "")
+    );
+    fs::remove_dir(&registry).unwrap();
+    if let Some(previous) = previous_registry {
+        fsutil::write_atomic(&registry, &previous).unwrap();
+    }
+    // Registry write failures invalidate live authority. Reauthenticate, then
+    // confirm the still-visible hint using the new enrollment epoch.
+    assert!(d.authority.incarnation().is_none());
+    pair_daemon(&d).await;
+    let mut cfg = crate::cloud::CloudConfig::load(&cloud_file)
+        .unwrap()
+        .unwrap();
+    cfg.device_registered = true;
+    cfg.save(&cloud_file).unwrap();
+    assert_eq!(
+        d.recover_legacy_folder(legacy, request())
+            .await
+            .unwrap_err()
+            .reason
+            .as_deref(),
+        Some("account_changed"),
+    );
+    let after = d.legacy_folders(legacy).await.unwrap();
+    let request = || {
+        serde_json::from_value(
+            serde_json::json!({"epoch":after["epoch"],"folder":after["folders"][0]}),
+        )
+        .unwrap()
+    };
+    let added = d.recover_legacy_folder(legacy, request()).await.unwrap();
+    assert_ne!(added["id"], id);
+    let live = d
+        .settled_status(added["id"].as_str().unwrap(), Duration::from_secs(10))
+        .await
+        .unwrap();
+    assert!(live.state.is_serving(), "{live:?}");
+    assert_eq!(
+        d.recover_legacy_folder(legacy, request()).await.unwrap()["id"],
+        added["id"]
+    );
+    assert_eq!(
+        d.legacy_folders(legacy).await.unwrap()["folders"],
+        serde_json::json!([])
+    );
+    assert_eq!(
+        fs::read_to_string(config).unwrap(),
+        yaml.replace(&marker, "")
+    );
+    assert_eq!(hashes(), before);
+    let receipt = fs::read(
+        current
+            .path()
+            .join("legacy-folders")
+            .join(format!("{id}.json")),
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&receipt).unwrap(),
+        offer["folders"][0]
+    );
 }

@@ -48,6 +48,9 @@ pub(super) struct Disk {
     next: u64,
     /// Simulate a crash after the inner commit: drop this many publish batches.
     drop_publishes: u32,
+    lock_next_publish: bool,
+    editor_read_settling: bool,
+    editor_file_binary: bool,
     /// Simulate a crash before a commit that queues a pending row: it fails and
     /// nothing in it lands.
     fail_pending_commits: bool,
@@ -85,6 +88,12 @@ impl Disk {
     }
 
     fn perform(&mut self, p: Publish) -> Option<Drift> {
+        if std::mem::take(&mut self.lock_next_publish) {
+            return Some(Drift {
+                publish: p,
+                reason: "locked".into(),
+            });
+        }
         if self.read_only {
             return Some(Drift {
                 publish: p,
@@ -156,6 +165,7 @@ impl Disk {
         };
         self.next += 1;
         self.queued.push(Observation {
+            from_replaced_file: false,
             token: ObservationId(self.next),
             path: path.into(),
             base: self.known.get(path).copied(),
@@ -386,6 +396,48 @@ impl Store for DiskStore {
     fn local_receipt(&self, m: &Uuid) -> StoreResult<Option<LocalReceipt>> {
         self.inner.local_receipt(m)
     }
+    fn observe_editor_file(&mut self, path: &str) -> StoreResult<Vec<Observation>> {
+        let mut d = self.disk.borrow_mut();
+        if d.editor_read_settling || d.editor_file_binary {
+            return Ok(Vec::new());
+        }
+        if !d.queued.iter().any(|o| o.path == path)
+            && let Some(text) = d.files.get(path).cloned()
+        {
+            d.next += 1;
+            let observation = Observation {
+                from_replaced_file: false,
+                token: ObservationId(d.next),
+                path: path.into(),
+                moved_from: None,
+                base: d.known.get(path).copied(),
+                now: Some(Observed::Text(text)),
+                provenance: Provenance::Normal,
+            };
+            d.queued.push(observation);
+        }
+        drop(d);
+        self.observe(Some(&[path.into()]))
+    }
+    fn editor_file_base(&self, path: &str) -> StoreResult<FileBase> {
+        let disk = self.disk.borrow();
+        if path == "a.md" && disk.editor_file_binary {
+            return Ok(FileBase::Unverified);
+        }
+        Ok(disk
+            .files
+            .get(path)
+            .cloned()
+            .map_or(FileBase::Absent, FileBase::Text))
+    }
+    fn editor_outcomes(
+        &self,
+    ) -> StoreResult<Vec<(mdbn_wire::common::Uuid, crate::store::EditorOutcome)>> {
+        self.inner.editor_outcomes()
+    }
+    fn editor_writes(&self) -> StoreResult<Vec<EditorWrite>> {
+        self.inner.editor_writes()
+    }
     fn holds(&self) -> StoreResult<Vec<Hold>> {
         self.row_read("holds")?;
         self.disk.borrow_mut().holds_reads += 1;
@@ -409,9 +461,20 @@ impl Store for DiskStore {
     fn blob_read(&self, d: &Hash, o: u64, l: u64) -> StoreResult<Vec<u8>> {
         self.inner.blob_read(d, o, l)
     }
+    fn mirrors_path(&self, path: &str, settings: &Option<FileInclusion>) -> StoreResult<bool> {
+        Ok(!settings
+            .as_ref()
+            .and_then(|s| s.exclude.as_ref())
+            .is_some_and(|dirs| dirs.iter().any(|d| path.starts_with(&format!("{d}/")))))
+    }
     fn has_files(&self) -> bool {
         true
     }
+    /// Whether a file publication completes before the next client request.
+    fn publishes_immediately(&self) -> bool {
+        !self.disk.borrow().defer
+    }
+
     fn files_read_only(&self) -> bool {
         self.disk.borrow().read_only
     }
@@ -568,6 +631,7 @@ fn public_disk_watch_is_quarantined_until_known_retry_or_terminal_reopen() {
         a.r.ingest(observations);
         // Even invalid namespace observations must not be auto-acknowledged.
         a.r.ingest(vec![Observation {
+            from_replaced_file: false,
             token: ObservationId(999),
             path: "../invalid.md".into(),
             base: None,
@@ -1109,6 +1173,7 @@ fn create(n: &mut Node, id: u8, path: &str, doc: &str) -> mdbn_wire::client::Rec
             wait: None,
             validation: None,
             source: None,
+            room: None,
         },
     )
     .unwrap()
@@ -1534,6 +1599,7 @@ fn host_writes_recheck_current_role_and_leave_no_viewer_pending() {
         wait: None,
         validation: None,
         source: None,
+        room: None,
     };
     let error = a.r.submit(a.s, request.clone()).unwrap_err();
     assert_eq!(error.problem().reason.as_deref(), Some("read_only"));
@@ -1999,6 +2065,54 @@ fn concurrent_disk_edits_hold_the_loser() {
     assert!(a.r.list_holds(a.s).unwrap().is_empty() && b.r.list_holds(b.s).unwrap().is_empty());
 }
 
+#[test]
+fn keeping_a_local_unlink_requires_delete_permission() {
+    use mdbn_wire::snapshot::TextOrBlob;
+    let svc = FakeLogService::new();
+    let mut a = node(&svc, 1);
+    let grant = B16([33; 16]);
+    crate::testkit::TestControlPlane::new(COL).approved_grant(
+        &svc,
+        grant,
+        [33; 32],
+        &["records.read", "records.edit"],
+        None,
+        a.r.cfg.device_id,
+    );
+    settle(&mut [&mut a]);
+    let (app, _) =
+        a.r.hello(
+            SessionAuth::Grant {
+                grant,
+                client_pk: [33; 32],
+            },
+            editor_hello(),
+        )
+        .unwrap();
+    let id = B16([8; 16]);
+    let hold = Hold {
+        id,
+        path: "missing.md".into(),
+        reason: mdbn_wire::client::HoldReason::Conflict,
+        since: 1,
+        base: Some(TextOrBlob::Text("A".into())),
+        mine: TextOrBlob::Text(String::new()),
+        theirs: Some(TextOrBlob::Text("B".into())),
+        saves: 1,
+    };
+    a.r.store_mut()
+        .commit(Tx {
+            holds_put: vec![hold.clone()],
+            ..Tx::default()
+        })
+        .unwrap();
+    let denied =
+        a.r.resolve_hold(app, id, HoldResolution::KeepMine)
+            .unwrap_err();
+    assert_eq!(denied.code(), Some(crate::api::ErrorCode::Forbidden));
+    assert_eq!(a.r.store().hold(&id).unwrap(), Some(hold));
+}
+
 /// A hold decision settles the conflict it came from on every replica (the
 /// dismissal is logged with the decision), and a kept copy is named after the
 /// host's computer label.
@@ -2081,8 +2195,19 @@ fn held_conflict(svc: &FakeLogService) -> (Node, Node, u8, &'static str) {
 }
 
 fn restart(svc: &FakeLogService, n: u8, node: Node) -> Node {
-    let Node { r, log, disk, .. } = node;
-    reopen(svc, n, r.into_store(), log, disk)
+    let Node {
+        mut r, log, disk, ..
+    } = node;
+    let planner = std::mem::replace(&mut r.planner, Box::new(TestPlanner));
+    reopen_mode(
+        svc,
+        n,
+        mdbn_wire::client::SyncMode::Synced,
+        r.into_store(),
+        log,
+        disk,
+        planner,
+    )
 }
 
 /// The hold is released only by the commit that queues the decision: a crash
@@ -2242,6 +2367,7 @@ fn reopen(
         store,
         log,
         disk,
+        Box::new(TestPlanner),
     )
 }
 
@@ -2252,6 +2378,7 @@ fn reopen_mode(
     store: DiskStore,
     log: FakeLog,
     disk: Rc<RefCell<Disk>>,
+    planner: Box<dyn Planner>,
 ) -> Node {
     let clock = Rc::new(Cell::new(1_700_000_100_000));
     let cfg = ReplicaConfig {
@@ -2291,7 +2418,7 @@ fn reopen_mode(
     let mut r = Replica::open(
         cfg,
         store,
-        Box::new(TestPlanner),
+        planner,
         Box::new(PlainSealer::for_device(B16([n + 100; 16]))),
         host,
         DeviceSecrets {
@@ -2923,6 +3050,7 @@ fn local_only_grants_come_from_the_host() {
                 wait: None,
                 validation: None,
                 source: None,
+                room: None,
             },
         )
     };
@@ -3825,6 +3953,7 @@ fn read_only_volume_refuses_writes_emits_incident_and_ingests_without_retrying()
         base.r.into_store(),
         base.log,
         disk,
+        Box::new(TestPlanner),
     );
 
     assert!(
@@ -3883,6 +4012,7 @@ fn read_only_volume_refuses_writes_emits_incident_and_ingests_without_retrying()
                 wait: None,
                 validation: None,
                 source: None,
+                room: None,
             },
         )
         .unwrap_err();
@@ -3970,6 +4100,7 @@ fn read_only_volume_refuses_writes_emits_incident_and_ingests_without_retrying()
                 wait: None,
                 validation: None,
                 source: None,
+                room: None,
             },
         )
         .unwrap_err();
@@ -4064,6 +4195,7 @@ fn synced_read_only_volume_applies_remote_entries_and_refuses_local_writes() {
                 wait: None,
                 validation: None,
                 source: None,
+                room: None,
             },
         )
         .unwrap_err();
@@ -4491,6 +4623,7 @@ fn an_app_write_too_large_to_append_keeps_its_files() {
                 wait: None,
                 validation: None,
                 source: None,
+                room: None,
             },
         )
         .unwrap()
@@ -4748,6 +4881,7 @@ fn app_document_at(
             wait: None,
             validation: level,
             source: None,
+            room: None,
         },
     )
     .unwrap()
@@ -4973,6 +5107,7 @@ fn an_app_resource_write_over_a_refused_resource_edit_keeps_the_users_file() {
             wait: None,
             validation: None,
             source: None,
+            room: None,
         },
     )
     .unwrap();
@@ -5037,6 +5172,7 @@ fn local_web_session_and_file_backed_external_submit_invariants() {
                 wait: None,
                 validation: None,
                 source: Some(Source::External),
+                room: None,
             },
         )
         .unwrap_err();
@@ -5076,6 +5212,7 @@ fn local_web_session_and_file_backed_external_submit_invariants() {
                 wait: None,
                 validation: None,
                 source: Some(Source::External),
+                room: None,
             },
         )
         .unwrap();
@@ -5108,10 +5245,2527 @@ fn local_web_session_and_file_backed_external_submit_invariants() {
                 wait: None,
                 validation: None,
                 source: Some(Source::External),
+                room: None,
             },
         )
         .unwrap();
     assert_eq!(rejected[0].state, mdbn_wire::client::ReceiptState::Rejected);
     assert_eq!(rejected[0].problem.as_ref().unwrap().code, "conflict");
     assert_eq!(refused(&a).len(), 0);
+}
+
+#[test]
+fn editor_path_claims_are_atomic_and_session_scoped() {
+    use crate::api::FenceEditor;
+
+    let mut n = node(&FakeLogService::new(), 1);
+    let first = editor_session(&mut n);
+    let second = editor_session(&mut n);
+    let report = |paths: &[&str]| {
+        paths
+            .iter()
+            .map(|path| FenceEditor {
+                path: (*path).into(),
+                dirty: false,
+                buffer: h(""),
+            })
+            .collect()
+    };
+    n.r.fence_report(first, report(&["Notes/A.md"])).unwrap();
+    n.r.fence_report(second, report(&["keep.md"])).unwrap();
+    let err =
+        n.r.fence_report(second, report(&["free.md", "notes/a.md"]))
+            .unwrap_err();
+    assert_eq!(err.problem().reason.as_deref(), Some("editor_path_claimed"));
+    assert!(n.r.fence_report(first, report(&["keep.md"])).is_err());
+    n.r.fence_report(first, report(&["free.md", "Notes/A.md"]))
+        .unwrap();
+    n.r.close(first);
+    n.r.fence_report(second, report(&["notes/a.md"])).unwrap();
+}
+
+#[test]
+fn a_save_with_the_expected_body_and_old_field_is_still_unpublished() {
+    let old = "---\nstatus: draft\n---\nFirst\n";
+    let target = "---\nstatus: done\n---\nSecond\n";
+    let write = EditorWrite {
+        path: "a.md".into(),
+        disk: Some(old.into()),
+        acknowledged: None,
+        steps: vec![EditorTarget {
+            changed: [true, true],
+            target: Some(target.into()),
+            expected: Some(target.into()),
+            mutation: B16([9; 16]),
+        }],
+    };
+    let n = node(&FakeLogService::new(), 1);
+    n.disk
+        .borrow_mut()
+        .user_write("a.md", Some("---\nstatus: draft\n---\nSecond\n"));
+    assert_eq!(write.published_prefix(n.file("a.md").as_deref()), 0);
+    n.disk
+        .borrow_mut()
+        .user_write("a.md", Some("---\nstatus: done\n---\nSecond\n"));
+    assert_eq!(write.published_prefix(n.file("a.md").as_deref()), 1);
+}
+
+fn editor_hello() -> HelloParams {
+    let mut hello = super::handover::hello_params();
+    hello.features = Some(vec!["fence".into()]);
+    hello
+}
+
+fn editor_session(n: &mut Node) -> SessionId {
+    let (session, result) = n.r.hello(SessionAuth::Host, editor_hello()).unwrap();
+    assert!(result.features.iter().any(|f| f == "fence"));
+    session
+}
+
+#[test]
+fn a_collection_without_sync_does_not_offer_the_editor_fence() {
+    let mut n = node_mode(
+        &FakeLogService::new(),
+        1,
+        mdbn_wire::client::SyncMode::LocalOnly,
+    );
+    let (session, hello) = n.r.hello(SessionAuth::Host, editor_hello()).unwrap();
+    assert!(!hello.features.iter().any(|f| f == "fence"));
+    assert!(n.r.fence_report(session, vec![]).is_err());
+}
+
+fn open_editor(n: &mut Node) -> SessionId {
+    let s = editor_session(n);
+    n.r.fence_report(
+        s,
+        vec![crate::api::FenceEditor {
+            path: "a.md".into(),
+            buffer: h(&n.file("a.md").unwrap()),
+            dirty: false,
+        }],
+    )
+    .unwrap();
+    s
+}
+
+fn editor_apply(
+    n: &mut Node,
+    editor: SessionId,
+) -> (crate::api::CallbackId, crate::api::FenceApply) {
+    let mut calls = n.r.take_pushes().into_iter().filter_map(|(s, p)| match p {
+        crate::api::Push::FenceApply { id, apply } if s == editor => Some((id, apply)),
+        _ => None,
+    });
+    let call = calls.next().expect("editor received the write");
+    assert!(calls.next().is_none(), "one callback at a time");
+    call
+}
+
+fn editor_save(n: &mut Node, text: &str) {
+    n.disk.borrow_mut().user_write("a.md", Some(text));
+    n.r.observe(None).unwrap();
+}
+
+fn fenced_note(svc: &FakeLogService, base: &str) -> (Node, SessionId) {
+    let mut n = node(svc, 1);
+    n.r.planner = Box::new(crate::plan::CorePlanner);
+    create(&mut n, 1, "a.md", base);
+    settle(&mut [&mut n]);
+    let editor = open_editor(&mut n);
+    (n, editor)
+}
+
+#[test]
+fn editor_fence_merged_save_and_stale_save_after_applied() {
+    use crate::api::FenceResult;
+    use mdbn_wire::client::PublishState::*;
+    let base = "---\nstatus: draft\n---\nFirst\n";
+    let target = "---\nstatus: done\n---\nSecond\n";
+    for stale_first in [false, true] {
+        let svc = FakeLogService::new();
+        let (mut n, editor) = fenced_note(&svc, base);
+        let receipt = app_document(&mut n, base, target);
+        assert_eq!(receipt.published, Some(Publishing));
+        let (id, apply) = editor_apply(&mut n, editor);
+        assert_eq!((apply.base, apply.expected), (h(base), h(target)));
+        n.r.fence_result(editor, id, FenceResult::Applied).unwrap();
+        assert_eq!(n.file("a.md").as_deref(), Some(base));
+        if stale_first {
+            editor_save(&mut n, "---\nstatus: draft\n---\nSecond\n");
+            assert_eq!(
+                n.r.receipt(n.s, receipt.mutation).unwrap().published,
+                Some(Publishing)
+            );
+        }
+        editor_save(&mut n, target);
+        assert_eq!(
+            n.r.receipt(n.s, receipt.mutation).unwrap().published,
+            Some(Published)
+        );
+        assert!(n.r.store().editor_writes().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn editor_fence_without_a_claim_keeps_ordinary_save_orders() {
+    for saved in ["app", "old"] {
+        let svc = FakeLogService::new();
+        let mut n = node(&svc, 1);
+        create(&mut n, 1, "a.md", "old");
+        settle(&mut [&mut n]);
+        app_document(&mut n, "old", "app");
+        assert_eq!(n.file("a.md").as_deref(), Some("app"));
+        editor_save(&mut n, saved);
+        settle(&mut [&mut n]);
+        assert_eq!(
+            n.r.store().record(&B16([1; 16])).unwrap().unwrap().doc,
+            saved
+        );
+    }
+}
+
+#[test]
+fn editor_fence_merges_typing_and_publishes_a_field_under_continued_typing() {
+    use crate::api::FenceResult;
+    let base = "---\nstatus: draft\n---\nbody";
+    let target = base.replace("draft", "done");
+    let svc = FakeLogService::new();
+    let (mut n, editor) = fenced_note(&svc, base);
+    let receipt = app_document(&mut n, base, &target);
+    let (id, _) = editor_apply(&mut n, editor);
+    let buffer = format!("{base} typing");
+    n.r.fence_result(editor, id, FenceResult::BufferChanged(buffer.clone()))
+        .unwrap();
+    let (retry, request) = editor_apply(&mut n, editor);
+    assert_eq!(request.base, h(&buffer));
+    assert_eq!(request.expected, h(&format!("{target} typing")));
+    assert!(n.r.fence_result(editor, id, FenceResult::NotOpen).is_err());
+    n.r.fence_result(editor, retry, FenceResult::Applied)
+        .unwrap();
+    let saved = format!("{target} typing more");
+    editor_save(&mut n, &saved);
+    settle(&mut [&mut n]);
+    assert_eq!(
+        n.r.receipt(n.s, receipt.mutation).unwrap().published,
+        Some(mdbn_wire::client::PublishState::Published)
+    );
+    assert_eq!(
+        n.r.store().record(&B16([1; 16])).unwrap().unwrap().doc,
+        saved
+    );
+}
+
+#[test]
+fn editor_fence_overlap_waits_for_file_before_holding() {
+    use crate::api::FenceResult;
+    let svc = FakeLogService::new();
+    let (mut n, editor) = fenced_note(&svc, "base");
+    let receipt = app_document(&mut n, "base", "theirs");
+    let (id, _) = editor_apply(&mut n, editor);
+    n.r.fence_result(editor, id, FenceResult::BufferChanged("mine".into()))
+        .unwrap();
+    assert_eq!(n.file("a.md").as_deref(), Some("base"));
+    assert!(n.r.list_holds(n.s).unwrap().is_empty());
+    editor_save(&mut n, "base");
+    assert!(n.r.list_holds(n.s).unwrap().is_empty());
+    editor_save(&mut n, "mine");
+    settle(&mut [&mut n]);
+    let holds = n.r.list_holds(n.s).unwrap();
+    assert_eq!(holds.len(), 1);
+    assert_eq!(
+        holds[0].mine,
+        mdbn_wire::snapshot::TextOrBlob::Text("mine".into())
+    );
+    assert_eq!(
+        holds[0].theirs,
+        Some(mdbn_wire::snapshot::TextOrBlob::Text("theirs".into()))
+    );
+    assert_eq!(
+        n.r.receipt(n.s, receipt.mutation).unwrap().published,
+        Some(mdbn_wire::client::PublishState::Publishing)
+    );
+}
+
+#[test]
+fn editor_fence_rewritten_body_times_out_and_failed_answers_never_write() {
+    use crate::api::FenceResult;
+    use mdbn_wire::client::PublishState::*;
+    for result in [FenceResult::Applied, FenceResult::Failed] {
+        let svc = FakeLogService::new();
+        let (mut n, editor) = fenced_note(&svc, "base");
+        let receipt = app_document(&mut n, "base", "target");
+        let (id, _) = editor_apply(&mut n, editor);
+        n.r.fence_result(editor, id, result).unwrap();
+        assert!(n.r.fence_result(editor, id, FenceResult::NotOpen).is_err());
+        assert_eq!(n.file("a.md").as_deref(), Some("base"));
+        editor_save(&mut n, "rewritten");
+        assert_eq!(
+            n.r.receipt(n.s, receipt.mutation).unwrap().published,
+            Some(Publishing)
+        );
+        n.clock.set(n.clock.get() + 300_000);
+        n.r.tick();
+        assert_eq!(
+            n.r.receipt(n.s, receipt.mutation).unwrap().published,
+            Some(NotPublished)
+        );
+        assert_eq!(n.file("a.md").as_deref(), Some("rewritten"));
+    }
+}
+
+#[test]
+fn editor_fence_mixed_report_leaves_type_definitions_on_disk() {
+    let svc = FakeLogService::new();
+    let (mut n, editor) = fenced_note(&svc, "a");
+    let path = "_types/task.md";
+    let entry = |p: &str| crate::api::FenceEditor {
+        path: p.into(),
+        dirty: true,
+        buffer: h(""),
+    };
+    n.r.fence_report(editor, vec![entry("a.md"), entry(path)])
+        .unwrap();
+    let other = editor_session(&mut n);
+    n.r.fence_report(other, vec![entry(path)]).unwrap();
+    assert!(
+        n.r.fence_report(other, vec![entry(path), entry("a.md")])
+            .is_err()
+    );
+    let doc = "---\nkind: mdbase.type\nname: task\nschema:\n  dialect: json-schema-2020-12\n  value: {type: object}\n---\n";
+    n.r.submit(
+        n.s,
+        SubmitParams {
+            ops: vec![Op::ResourcePut(mdbn_wire::intent::ResourcePut {
+                path: path.into(),
+                doc: Text::Inline(doc.into()),
+                base_revision: None,
+                must_not_exist: None,
+            })],
+            mutation_id: None,
+            conflict_mode: None,
+            timezone: None,
+            allow_partial: None,
+            mutation_ids: None,
+            dry_run: None,
+            include: None,
+            wait: None,
+            validation: None,
+            source: None,
+            room: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(n.file(path).as_deref(), Some(doc));
+    assert!(
+        !n.r.take_pushes()
+            .iter()
+            .any(|(_, p)| matches!(p, crate::api::Push::FenceApply { .. }))
+    );
+}
+
+#[test]
+fn editor_fence_only_live_not_open_releases_the_write() {
+    use crate::api::{CallbackId, FenceResult};
+    let svc = FakeLogService::new();
+    let (mut n, editor) = fenced_note(&svc, "base");
+    let r = app_document(&mut n, "base", "next");
+    let (cb, _) = editor_apply(&mut n, editor);
+    assert!(n.r.fence_result(n.s, cb, FenceResult::NotOpen).is_err());
+    assert!(
+        n.r.fence_result(editor, CallbackId(cb.0 + 1), FenceResult::NotOpen)
+            .is_err()
+    );
+    assert_eq!(n.file("a.md").as_deref(), Some("base"));
+    n.r.fence_result(editor, cb, FenceResult::NotOpen).unwrap();
+    assert_eq!(n.file("a.md").as_deref(), Some("next"));
+    assert_eq!(
+        n.r.receipt(n.s, r.mutation).unwrap().published,
+        Some(mdbn_wire::client::PublishState::Published)
+    );
+}
+
+#[test]
+fn editor_fence_successive_writes_publish_the_newest_prefix_seen() {
+    use crate::api::FenceResult;
+    use mdbn_wire::client::PublishState::*;
+    for intermediate in [false, true] {
+        let svc = FakeLogService::new();
+        let (mut n, editor) = fenced_note(&svc, "A");
+        let first = app_document(&mut n, "A", "B").mutation;
+        let second = app_document(&mut n, "B", "C").mutation;
+        let (id, request) = editor_apply(&mut n, editor);
+        assert_eq!(request.expected, h("B"));
+        n.r.fence_result(editor, id, FenceResult::Applied).unwrap();
+        if intermediate {
+            editor_save(&mut n, "B");
+            let (id, request) = editor_apply(&mut n, editor);
+            assert_eq!((request.base, request.expected), (h("B"), h("C")));
+            n.r.fence_result(editor, id, FenceResult::Applied).unwrap();
+
+            assert_eq!(n.r.receipt(n.s, first).unwrap().published, Some(Published));
+            assert_eq!(
+                n.r.receipt(n.s, second).unwrap().published,
+                Some(Publishing)
+            );
+        }
+        editor_save(&mut n, "C");
+        assert_eq!(n.r.receipt(n.s, first).unwrap().published, Some(Published));
+        assert_eq!(n.r.receipt(n.s, second).unwrap().published, Some(Published));
+        n.r.fence_report(
+            editor,
+            vec![crate::api::FenceEditor {
+                path: "a.md".into(),
+                dirty: false,
+                buffer: h("C"),
+            }],
+        )
+        .unwrap();
+        assert!(n.r.store().editor_writes().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn editor_fence_successive_writes_need_all_changed_parts() {
+    use mdbn_wire::client::PublishState::*;
+    let svc = FakeLogService::new();
+    let old = "---\nstate: old\n---\nA";
+    let field = old.replace("old", "new");
+    let both = field.replace('A', "B");
+    let (mut n, _) = fenced_note(&svc, old);
+    let first = app_document(&mut n, old, &field).mutation;
+    let second = app_document(&mut n, &field, &both).mutation;
+    editor_save(&mut n, &old.replace('A', "B"));
+    for m in [first, second] {
+        assert_eq!(n.r.receipt(n.s, m).unwrap().published, Some(Publishing));
+    }
+    editor_save(&mut n, &both);
+    for m in [first, second] {
+        assert_eq!(n.r.receipt(n.s, m).unwrap().published, Some(Published));
+    }
+}
+
+#[test]
+fn editor_fence_first_deadline_leaves_second_write_publishable() {
+    use mdbn_wire::client::PublishState::*;
+    let svc = FakeLogService::new();
+    let (mut n, editor) = fenced_note(&svc, "A");
+    let start = n.clock.get();
+    let first = app_document(&mut n, "A", "B").mutation;
+    let (old_id, _) = editor_apply(&mut n, editor);
+    n.clock.set(start + 1000);
+    let second = app_document(&mut n, "B", "C").mutation;
+    n.clock.set(start + 300_000);
+    n.r.tick();
+    assert!(
+        n.r.fence_result(editor, old_id, crate::api::FenceResult::NotOpen)
+            .is_err()
+    );
+    assert_eq!(
+        n.r.receipt(n.s, first).unwrap().published,
+        Some(NotPublished)
+    );
+    assert_eq!(
+        n.r.receipt(n.s, second).unwrap().published,
+        Some(Publishing)
+    );
+    assert_eq!(n.r.store().editor_writes().unwrap()[0].steps.len(), 1);
+    editor_save(&mut n, "C");
+    assert_eq!(
+        n.r.receipt(n.s, first).unwrap().published,
+        Some(NotPublished)
+    );
+    assert_eq!(n.r.receipt(n.s, second).unwrap().published, Some(Published));
+}
+
+#[test]
+fn editor_fence_a_source_comment_can_change_alongside_a_field() {
+    use crate::api::FenceResult;
+    use mdbn_wire::client::PublishState;
+    let base = "---\n# first instruction\nstatus: draft\n---\nbody";
+    let target = "---\n# second instruction\nstatus: done\n---\nbody";
+    let svc = FakeLogService::new();
+    let (mut n, editor) = fenced_note(&svc, base);
+    let mutation = app_document(&mut n, base, target).mutation;
+    let (callback, request) = editor_apply(&mut n, editor);
+    assert_eq!(request.expected, h(target));
+    n.r.fence_result(editor, callback, FenceResult::Applied)
+        .unwrap();
+    // The user had changed status independently before the callback. This save
+    // shows its value, but is missing the write's other change to the document.
+    let stale = base.replace("draft", "done");
+    editor_save(&mut n, &stale);
+    assert_eq!(n.file("a.md").as_deref(), Some(stale.as_str()));
+    assert_eq!(
+        n.r.receipt(n.s, mutation).unwrap().published,
+        Some(PublishState::Publishing)
+    );
+}
+
+#[test]
+fn editor_fence_properties_save_after_applied_captures_only_the_persons_change() {
+    use crate::api::FenceResult;
+    use mdbn_wire::client::PublishState;
+    use mdbn_wire::intent::Source;
+    let base = "---\nstatus: draft\n---\nbody";
+    let target = "---\nstatus: done\n---\nbody";
+    let saved = "---\nstatus: done\npriority: high\n---\nbody";
+    let svc = FakeLogService::new();
+    let (mut n, editor) = fenced_note(&svc, base);
+    let app = app_document(&mut n, base, target).mutation;
+    let (callback, _) = editor_apply(&mut n, editor);
+    n.r.fence_result(editor, callback, FenceResult::Applied)
+        .unwrap();
+    n.disk.borrow_mut().keep_committed = true;
+    editor_save(&mut n, saved);
+    settle(&mut [&mut n]);
+    assert_eq!(
+        n.r.receipt(n.s, app).unwrap().published,
+        Some(PublishState::Published)
+    );
+    assert!(n.r.list_holds(n.s).unwrap().is_empty());
+    assert_eq!(n.file("a.md").as_deref(), Some(saved));
+    assert_eq!(
+        n.r.store().record(&B16([1; 16])).unwrap().unwrap().doc,
+        saved
+    );
+    let disk = n.disk.borrow();
+    let external: Vec<_> = disk
+        .committed
+        .iter()
+        .flat_map(|tx| &tx.pending_put)
+        .filter(|p| p.mutation.source == Source::External)
+        .collect();
+    assert_eq!(external.len(), 1);
+    let [mdbn_wire::attachment_runtime_v1::Op::Legacy(Op::Document(change))] =
+        external[0].mutation.ops.as_slice()
+    else {
+        panic!("external document change")
+    };
+    assert_eq!(
+        change.base.as_ref().unwrap().doc,
+        Text::Inline(target.into())
+    );
+    assert_eq!(change.new.as_ref().unwrap().doc, Text::Inline(saved.into()));
+}
+
+#[test]
+fn editor_fence_restarts_before_and_after_applied_wait_for_reclaim() {
+    use crate::api::FenceResult;
+    use mdbn_wire::client::PublishState::*;
+    for applied in [false, true] {
+        for reclaim in [false, true] {
+            let svc = FakeLogService::new();
+            let (mut n, editor) = fenced_note(&svc, "original");
+            let m = app_document(&mut n, "original", "target").mutation;
+            let (id, _) = editor_apply(&mut n, editor);
+            if applied {
+                n.r.fence_result(editor, id, FenceResult::Applied).unwrap();
+            }
+            settle(&mut [&mut n]);
+            let mut n = restart(&svc, 1, n);
+            n.r.planner = Box::new(crate::plan::CorePlanner);
+            let start = n.clock.get();
+            n.clock.set(start + 4_999);
+            n.r.tick();
+            assert_eq!(n.file("a.md").as_deref(), Some("original"));
+            assert_eq!(n.r.receipt(n.s, m).unwrap().published, Some(Publishing));
+            if reclaim {
+                let editor = open_editor(&mut n);
+                let (callback, req) = editor_apply(&mut n, editor);
+                assert_eq!(req.expected, h("target"));
+                n.r.fence_result(editor, callback, FenceResult::Applied)
+                    .unwrap();
+                n.clock.set(start + 5_000);
+                n.r.tick();
+                assert_eq!(n.file("a.md").as_deref(), Some("original"));
+                editor_save(&mut n, "target");
+            } else {
+                n.clock.set(start + 5_000);
+                n.r.tick();
+            }
+            assert_eq!(n.file("a.md").as_deref(), Some("target"));
+            assert_eq!(n.r.receipt(n.s, m).unwrap().published, Some(Published));
+            assert!(n.r.store().editor_writes().unwrap().is_empty());
+        }
+    }
+}
+
+#[test]
+fn editor_fence_gone_session_accepts_no_callback_and_merges_disk_typing_after_grace() {
+    use crate::api::FenceResult;
+    use mdbn_wire::client::PublishState::*;
+    let svc = FakeLogService::new();
+    let base = "---\nstatus: draft\n---\nbody";
+    let target = base.replace("draft", "done");
+    let typed = format!("{base} typing");
+    let (mut n, editor) = fenced_note(&svc, base);
+    let m = app_document(&mut n, base, &target).mutation;
+    let (callback, _) = editor_apply(&mut n, editor);
+    n.r.close(editor);
+    assert!(
+        n.r.fence_result(editor, callback, FenceResult::NotOpen)
+            .is_err()
+    );
+    editor_save(&mut n, &typed);
+    assert_eq!(n.file("a.md").as_deref(), Some(typed.as_str()));
+    let start = n.clock.get();
+    n.clock.set(start + 4_999);
+    n.r.tick();
+    assert_eq!(n.r.receipt(n.s, m).unwrap().published, Some(Publishing));
+    n.clock.set(start + 5_000);
+    n.r.tick();
+    settle(&mut [&mut n]);
+    assert_eq!(n.file("a.md"), Some(format!("{target} typing")));
+    assert!(n.r.list_holds(n.s).unwrap().is_empty());
+    assert_eq!(n.r.receipt(n.s, m).unwrap().published, Some(Published));
+}
+
+#[test]
+fn editor_fence_save_during_restart_grace_survives_reconciliation() {
+    use mdbn_wire::client::PublishState;
+    let svc = FakeLogService::new();
+    let base = "---\nstatus: draft\n---\nbody";
+    let target = base.replace("draft", "done");
+    let saved = format!("{target} typing");
+    let (mut n, editor) = fenced_note(&svc, base);
+    let m = app_document(&mut n, base, &target).mutation;
+    let (cb, _) = editor_apply(&mut n, editor);
+    n.r.fence_result(editor, cb, crate::api::FenceResult::Applied)
+        .unwrap();
+    settle(&mut [&mut n]);
+    n.disk.borrow_mut().user_write("a.md", Some(&saved));
+    let mut n = restart(&svc, 1, n);
+    n.r.planner = Box::new(crate::plan::CorePlanner);
+    n.r.observe(None).unwrap();
+    settle(&mut [&mut n]);
+    assert_eq!(n.file("a.md").as_deref(), Some(saved.as_str()));
+    assert_eq!(
+        n.r.receipt(n.s, m).unwrap().published,
+        Some(PublishState::Published)
+    );
+    assert!(n.r.list_holds(n.s).unwrap().is_empty());
+}
+
+#[test]
+fn editor_fence_timeout_and_restart_preserve_the_rewritten_body() {
+    use crate::api::FenceResult;
+    use mdbn_wire::client::PublishState;
+    let svc = FakeLogService::new();
+    let (mut n, editor) = fenced_note(&svc, "base");
+    let m = app_document(&mut n, "base", "target").mutation;
+    let (id, _) = editor_apply(&mut n, editor);
+    n.r.fence_result(editor, id, FenceResult::Applied).unwrap();
+    settle(&mut [&mut n]);
+    editor_save(&mut n, "rewritten");
+    n.clock.set(n.clock.get() + 300_000);
+    n.r.tick();
+    let mut n = restart(&svc, 1, n);
+    assert_eq!(n.file("a.md").as_deref(), Some("rewritten"));
+    assert_eq!(
+        n.r.receipt(n.s, m).unwrap().published,
+        Some(PublishState::NotPublished)
+    );
+}
+
+#[test]
+fn editor_fence_stale_properties_save_and_two_replicas_merge_the_same_entry() {
+    use crate::api::FenceResult;
+    use mdbn_wire::client::PublishState;
+    let base = "---\npriority: low # first instruction\n---\nbody";
+    let target = "---\npriority: low # second instruction\n---\nbody";
+    let stale = "---\npriority: high # first instruction\n---\nbody";
+    let svc = FakeLogService::new();
+    let (mut n, editor) = fenced_note(&svc, base);
+    let app = app_document(&mut n, base, target).mutation;
+    let (callback, request) = editor_apply(&mut n, editor);
+    assert_eq!(request.expected, h(target));
+    n.r.fence_result(editor, callback, FenceResult::Applied)
+        .unwrap();
+    settle(&mut [&mut n]);
+    // Core takes the changed YAML entry whole, including its inline comment.
+    // This save started before the app changed the comment on that same entry.
+    editor_save(&mut n, stale);
+    assert_eq!(
+        n.r.receipt(n.s, app).unwrap().published,
+        Some(PublishState::Published)
+    );
+    settle(&mut [&mut n]);
+    let confirmed = n.r.store().record(&B16([1; 16])).unwrap().unwrap().doc;
+    assert_eq!(confirmed, stale);
+    assert_eq!(n.file("a.md").as_deref(), Some(stale));
+    assert!(n.r.list_holds(n.s).unwrap().is_empty());
+    assert_eq!(
+        n.r.receipt(n.s, app).unwrap().published,
+        Some(PublishState::Published)
+    );
+
+    let svc = FakeLogService::new();
+    let mut a = node(&svc, 1);
+    let mut b = node(&svc, 2);
+    a.r.planner = Box::new(crate::plan::CorePlanner);
+    b.r.planner = Box::new(crate::plan::CorePlanner);
+    create(&mut a, 1, "a.md", base);
+    settle(&mut [&mut a, &mut b]);
+    app_document(&mut a, base, target);
+    settle(&mut [&mut a]);
+    // B still has the original file when its independent Properties save lands.
+    assert_eq!(b.file("a.md").as_deref(), Some(base));
+    editor_save(&mut b, stale);
+    settle(&mut [&mut a, &mut b]);
+    for peer in [&mut a, &mut b] {
+        assert_eq!(
+            peer.r.store().record(&B16([1; 16])).unwrap().unwrap().doc,
+            confirmed
+        );
+        assert_eq!(peer.file("a.md").as_deref(), Some(stale));
+        assert!(peer.r.list_holds(peer.s).unwrap().is_empty());
+    }
+}
+
+#[test]
+fn editor_fence_snapshot_swap_delivers_to_the_open_buffer() {
+    let svc = FakeLogService::new();
+    let mut a = node(&svc, 1);
+    let mut b = node(&svc, 2);
+    create(&mut a, 1, "a.md", "original");
+    settle(&mut [&mut a, &mut b]);
+    let editor = open_editor(&mut b);
+    save(&mut a, "a.md", Some("from snapshot"));
+    settle(&mut [&mut a]);
+    let seq = a.r.head().seq;
+    a.r.build_snapshot_now().unwrap();
+    settle(&mut [&mut a]);
+    svc.compact(&COL, seq);
+    let _ = crate::log::LogClient::poll_pushes(&mut b.log);
+    crate::log::LogPort::on_log_push(&mut b.r, crate::log::LogPush::Reconnected);
+    settle(&mut [&mut b]);
+    assert_eq!(b.r.stats.snapshots_installed, 1);
+    let (cb, req) = editor_apply(&mut b, editor);
+    assert_eq!(
+        (req.base, req.expected),
+        (h("original"), h("from snapshot"))
+    );
+    assert_eq!(b.file("a.md").as_deref(), Some("original"));
+    b.r.fence_result(editor, cb, crate::api::FenceResult::Applied)
+        .unwrap();
+    editor_save(&mut b, "from snapshot");
+    assert!(b.r.store().editor_writes().unwrap().is_empty());
+}
+
+#[test]
+fn editor_fence_a_save_retires_its_callback_before_the_next_write() {
+    use crate::api::FenceResult;
+    let svc = FakeLogService::new();
+    let (mut n, editor) = fenced_note(&svc, "A");
+    app_document(&mut n, "A", "B");
+    let (first, _) = editor_apply(&mut n, editor);
+    editor_save(&mut n, "B");
+    app_document(&mut n, "B", "C");
+    assert!(
+        n.r.fence_result(editor, first, FenceResult::NotOpen)
+            .is_err()
+    );
+    let (_, next) = editor_apply(&mut n, editor);
+    assert_eq!((next.base, next.expected), (h("B"), h("C")));
+    assert_eq!(n.file("a.md").as_deref(), Some("B"));
+}
+
+#[test]
+fn editor_fence_one_expiry_during_grace_preserves_the_later_writes_reclaim_time() {
+    use mdbn_wire::client::PublishState::*;
+    let svc = FakeLogService::new();
+    let (mut n, editor) = fenced_note(&svc, "A");
+    let start = n.clock.get();
+    let first = app_document(&mut n, "A", "B").mutation;
+    n.clock.set(start + 299_000);
+    let second = app_document(&mut n, "B", "C").mutation;
+    n.r.close(editor);
+    n.clock.set(start + 300_000);
+    n.r.tick();
+    assert_eq!(
+        n.r.receipt(n.s, first).unwrap().published,
+        Some(NotPublished)
+    );
+    assert_eq!(
+        n.r.receipt(n.s, second).unwrap().published,
+        Some(Publishing)
+    );
+    assert_eq!(n.file("a.md").as_deref(), Some("A"));
+    n.clock.set(start + 304_000);
+    n.r.tick();
+    assert_eq!(n.file("a.md").as_deref(), Some("C"));
+    assert_eq!(n.r.receipt(n.s, second).unwrap().published, Some(Published));
+}
+
+#[test]
+fn editor_fence_partial_save_during_grace_keeps_the_second_write_recoverable() {
+    use mdbn_wire::client::PublishState::*;
+    let svc = FakeLogService::new();
+    let (mut n, editor) = fenced_note(&svc, "A");
+    let first = app_document(&mut n, "A", "B").mutation;
+    let second = app_document(&mut n, "B", "C").mutation;
+    n.r.close(editor);
+    editor_save(&mut n, "B");
+    assert_eq!(n.r.receipt(n.s, first).unwrap().published, Some(Published));
+    assert_eq!(
+        n.r.receipt(n.s, second).unwrap().published,
+        Some(Publishing)
+    );
+    n.clock.set(n.clock.get() + 5_000);
+    n.r.tick();
+    assert_eq!(n.file("a.md").as_deref(), Some("C"));
+    assert_eq!(n.r.receipt(n.s, second).unwrap().published, Some(Published));
+}
+
+#[test]
+fn editor_fence_remote_write_preserves_a_local_pending_property() {
+    use crate::api::FenceResult;
+    let svc = FakeLogService::new();
+    let mut a = node(&svc, 1);
+    let mut b = node(&svc, 2);
+    for n in [&mut a, &mut b] {
+        n.r.planner = Box::new(crate::plan::CorePlanner);
+    }
+    let base = "---\nstatus: draft\n---\nold";
+    let property = base.replace("draft", "done");
+    let remote = base.replace("old", "new");
+    let both = property.replace("old", "new");
+    create(&mut a, 1, "a.md", base);
+    settle(&mut [&mut a, &mut b]);
+    let editor = open_editor(&mut b);
+    app_document(&mut b, base, &property);
+    let (cb, _) = editor_apply(&mut b, editor);
+    b.r.fence_result(editor, cb, FenceResult::Applied).unwrap();
+    app_document(&mut a, base, &remote);
+    settle(&mut [&mut a]);
+    settle(&mut [&mut b]);
+    editor_save(&mut b, &property);
+    let (_, request) = editor_apply(&mut b, editor);
+    assert_eq!(request.base, h(&property));
+    assert_eq!(request.expected, h(&both), "deliver the rebased local view");
+}
+
+#[test]
+fn editor_fence_creation_at_a_claimed_absent_path_uses_ordinary_conditional_creation() {
+    let svc = FakeLogService::new();
+    let mut n = node(&svc, 1);
+    let editor = editor_session(&mut n);
+    n.r.fence_report(
+        editor,
+        vec![crate::api::FenceEditor {
+            path: "a.md".into(),
+            dirty: true,
+            buffer: h(""),
+        }],
+    )
+    .unwrap();
+    let m = create(&mut n, 1, "a.md", "created").mutation;
+    assert_eq!(n.file("a.md").as_deref(), Some("created"));
+    assert_eq!(
+        n.r.receipt(n.s, m).unwrap().published,
+        Some(mdbn_wire::client::PublishState::Published)
+    );
+    assert!(
+        !n.r.take_pushes()
+            .iter()
+            .any(|(_, p)| matches!(p, crate::api::Push::FenceApply { .. }))
+    );
+}
+
+#[test]
+fn editor_fence_saving_the_first_target_does_not_reverse_a_later_entry_edit() {
+    use mdbn_wire::client::PublishState::*;
+    let svc = FakeLogService::new();
+    let a = "---\nstatus: draft # original\n---\nbody";
+    let b = a.replace("draft", "done");
+    let c = a.replace("original", "new comment");
+    let (mut n, editor) = fenced_note(&svc, a);
+    let first = app_document(&mut n, a, &b).mutation;
+    let (cb, _) = editor_apply(&mut n, editor);
+    n.r.fence_result(editor, cb, crate::api::FenceResult::Applied)
+        .unwrap();
+    let second = app_document(&mut n, &b, &c).mutation;
+    editor_save(&mut n, &b);
+    let (cb, _) = editor_apply(&mut n, editor);
+    n.r.fence_result(editor, cb, crate::api::FenceResult::Applied)
+        .unwrap();
+
+    assert_eq!(n.r.receipt(n.s, first).unwrap().published, Some(Published));
+    assert_eq!(
+        n.r.receipt(n.s, second).unwrap().published,
+        Some(Publishing)
+    );
+    editor_save(&mut n, &c);
+    assert_eq!(n.r.receipt(n.s, second).unwrap().published, Some(Published));
+}
+
+#[test]
+fn editor_fence_a_properties_edit_can_supersede_the_remaining_write_after_a_prefix() {
+    use mdbn_wire::client::PublishState::*;
+    let svc = FakeLogService::new();
+    let a = "---\nstatus: draft # old\n---\nbody";
+    let b = a.replace("body", "new body");
+    let c = b.replace("# old", "# new");
+    let saved = b.replace("draft", "done");
+    let (mut n, editor) = fenced_note(&svc, a);
+    let first = app_document(&mut n, a, &b).mutation;
+    let (cb, _) = editor_apply(&mut n, editor);
+    n.r.fence_result(editor, cb, crate::api::FenceResult::Applied)
+        .unwrap();
+    let second = app_document(&mut n, &b, &c).mutation;
+    editor_save(&mut n, &saved);
+    settle(&mut [&mut n]);
+    for m in [first, second] {
+        assert_eq!(n.r.receipt(n.s, m).unwrap().published, Some(Published));
+    }
+    assert_eq!(n.file("a.md"), Some(saved));
+    assert!(n.r.list_holds(n.s).unwrap().is_empty());
+}
+
+fn delete_open_note(n: &mut Node) -> mdbn_wire::client::Receipt {
+    n.r.submit(n.s, delete_note_params()).unwrap().remove(0)
+}
+
+fn delete_note_params() -> SubmitParams {
+    SubmitParams {
+        ops: vec![Op::Delete(mdbn_wire::intent::Delete {
+            id: B16([1; 16]),
+            base_revision: None,
+            if_revision: None,
+        })],
+        mutation_id: None,
+        conflict_mode: None,
+        timezone: None,
+        allow_partial: None,
+        mutation_ids: None,
+        dry_run: None,
+        include: None,
+        wait: None,
+        validation: None,
+        source: None,
+        room: None,
+    }
+}
+
+#[test]
+fn editor_fence_verified_delete_publishes_in_order_and_ends_the_path_claim() {
+    use crate::api::{FenceResult, Push};
+    use mdbn_wire::client::PublishState::*;
+    for retry in [false, true] {
+        let svc = FakeLogService::new();
+        let (mut n, editor) = fenced_note(&svc, "old");
+        let first = app_document(&mut n, "old", "unsaved").mutation;
+        let (cb, _) = editor_apply(&mut n, editor);
+        let cb = if retry {
+            n.r.fence_result(editor, cb, FenceResult::BufferChanged("old".into()))
+                .unwrap();
+            editor_apply(&mut n, editor).0
+        } else {
+            cb
+        };
+        let second = delete_open_note(&mut n).mutation;
+        assert_eq!(n.file("a.md"), None);
+        let mut publications: Vec<_> =
+            n.r.take_pushes()
+                .into_iter()
+                .filter(|(s, _)| *s == n.s)
+                .filter_map(|(_, push)| match push {
+                    Push::Receipt(r) if r.published == Some(Published) => Some(r.mutation),
+                    _ => None,
+                })
+                .collect();
+        publications.dedup();
+        assert_eq!(publications, vec![first, second]);
+        settle(&mut [&mut n]);
+        for m in [first, second] {
+            assert_eq!(n.r.receipt(n.s, m).unwrap().published, Some(Published));
+        }
+        assert!(n.r.store().record(&B16([1; 16])).unwrap().is_none());
+        assert!(n.r.list_holds(n.s).unwrap().is_empty());
+        for result in [
+            FenceResult::Applied,
+            FenceResult::NotOpen,
+            FenceResult::BufferChanged("old".into()),
+        ] {
+            assert!(n.r.fence_result(editor, cb, result).is_err());
+        }
+        assert_eq!(n.file("a.md"), None);
+        create(&mut n, 2, "a.md", "replacement");
+        assert_eq!(n.file("a.md").as_deref(), Some("replacement"));
+        assert!(
+            !n.r.take_pushes()
+                .iter()
+                .any(|(_, p)| matches!(p, Push::FenceApply { .. }))
+        );
+    }
+}
+
+#[test]
+fn editor_fence_delete_racing_the_save_holds_the_file_as_ordinary_ingest_does() {
+    use mdbn_wire::client::{HoldReason, PublishState::*};
+    // Control: a real file edit racing an ordinary conditional deletion.
+    for fenced in [false, true] {
+        let svc = FakeLogService::new();
+        let mut n = node(&svc, 1);
+        n.r.planner = Box::new(crate::plan::CorePlanner);
+        create(&mut n, 1, "a.md", "old");
+        settle(&mut [&mut n]);
+        let first = if fenced {
+            let editor = open_editor(&mut n);
+            let m = app_document(&mut n, "old", "saved").mutation;
+            let (cb, _) = editor_apply(&mut n, editor);
+            n.r.fence_result(editor, cb, crate::api::FenceResult::Applied)
+                .unwrap();
+            Some(m)
+        } else {
+            None
+        };
+        // The editor's save beats the conditional removal, before its watcher notification.
+        n.disk.borrow_mut().user_write("a.md", Some("saved"));
+        let second = delete_open_note(&mut n).mutation;
+        n.r.observe(None).unwrap();
+        settle(&mut [&mut n]);
+        assert_eq!(
+            n.r.receipt(n.s, second).unwrap().published,
+            Some(NotPublished)
+        );
+        if let Some(m) = first {
+            assert_eq!(n.r.receipt(n.s, m).unwrap().published, Some(Published));
+        }
+        assert_eq!(n.file("a.md").as_deref(), Some("saved"));
+        let holds = n.r.list_holds(n.s).unwrap();
+        assert_eq!(holds.len(), 1);
+        assert_eq!(holds[0].reason, HoldReason::UnknownProvenance);
+        assert_eq!(
+            holds[0].mine,
+            mdbn_wire::snapshot::TextOrBlob::Text("saved".into())
+        );
+    }
+}
+
+#[test]
+fn editor_fence_a_save_after_verified_removal_is_an_ordinary_new_record() {
+    let svc = FakeLogService::new();
+    let (mut n, editor) = fenced_note(&svc, "old");
+    app_document(&mut n, "old", "pending");
+    let (cb, _) = editor_apply(&mut n, editor);
+    delete_open_note(&mut n);
+    assert_eq!(n.file("a.md"), None);
+    editor_save(&mut n, "late save");
+    settle(&mut [&mut n]);
+    let fresh = n.r.store().record_at("a.md").unwrap().unwrap();
+    assert_ne!(fresh, B16([1; 16]));
+    assert_eq!(
+        n.r.store().record(&fresh).unwrap().unwrap().doc,
+        "late save"
+    );
+    assert!(n.r.list_holds(n.s).unwrap().is_empty());
+    assert!(
+        n.r.fence_result(editor, cb, crate::api::FenceResult::NotOpen)
+            .is_err()
+    );
+}
+
+#[test]
+fn editor_fence_restart_verifies_a_delete_without_offering_the_old_text() {
+    use mdbn_wire::client::PublishState::*;
+    for (already_removed, late_save) in [(false, None), (true, None), (true, Some("old"))] {
+        let svc = FakeLogService::new();
+        let (mut n, editor) = fenced_note(&svc, "old");
+        let first = app_document(&mut n, "old", "unsaved").mutation;
+        let _ = editor_apply(&mut n, editor);
+        n.disk.borrow_mut().defer = true;
+        let second = delete_open_note(&mut n).mutation;
+        assert_eq!(n.r.receipt(n.s, first).unwrap().published, Some(Publishing));
+        assert_eq!(
+            n.r.receipt(n.s, second).unwrap().published,
+            Some(Publishing)
+        );
+        {
+            let mut d = n.disk.borrow_mut();
+            if already_removed {
+                d.complete();
+                d.results.clear();
+                if let Some(text) = late_save {
+                    d.user_write("a.md", Some(text));
+                }
+            } else {
+                d.deferred.clear();
+            }
+            d.defer = false;
+        }
+        let mut n = restart(&svc, 1, n);
+        settle(&mut [&mut n]);
+        assert_eq!(n.file("a.md").as_deref(), late_save);
+        assert!(n.r.store().editor_writes().unwrap().is_empty());
+        for m in [first, second] {
+            assert_eq!(n.r.receipt(n.s, m).unwrap().published, Some(Published));
+        }
+        if late_save.is_some() {
+            let replacement = n.r.store().record_at("a.md").unwrap().unwrap();
+            assert_ne!(replacement, B16([1; 16]));
+            assert!(n.r.list_holds(n.s).unwrap().is_empty());
+        }
+        n.clock.set(n.clock.get() + 5_000);
+        n.r.tick();
+        assert_eq!(n.file("a.md").as_deref(), late_save);
+    }
+}
+
+#[test]
+fn editor_fence_an_observed_removal_ends_the_claim() {
+    let svc = FakeLogService::new();
+    let (mut n, _) = fenced_note(&svc, "old");
+    n.disk.borrow_mut().user_write("a.md", None);
+    n.r.observe(None).unwrap();
+    settle(&mut [&mut n]);
+    assert!(n.r.store().record(&B16([1; 16])).unwrap().is_none());
+    create(&mut n, 2, "a.md", "replacement");
+    assert_eq!(n.file("a.md").as_deref(), Some("replacement"));
+    assert!(
+        !n.r.take_pushes()
+            .iter()
+            .any(|(_, p)| matches!(p, crate::api::Push::FenceApply { .. }))
+    );
+}
+
+#[test]
+fn a_queued_file_store_refuses_editor_fence_negotiation_and_methods() {
+    let mut n = node(&FakeLogService::new(), 1);
+    n.disk.borrow_mut().defer = true;
+    let (s, hello) = n.r.hello(SessionAuth::Host, editor_hello()).unwrap();
+    assert!(!hello.features.iter().any(|f| f == "fence"));
+    assert!(n.r.fence_report(s, vec![]).is_err());
+    assert!(
+        n.r.fence_result(
+            s,
+            crate::api::CallbackId(0),
+            crate::api::FenceResult::NotOpen
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn editor_fence_a_read_before_the_timer_publishes_each_unexpired_target() {
+    use mdbn_wire::client::PublishState::*;
+    let svc = FakeLogService::new();
+    let (mut n, _) = fenced_note(&svc, "A");
+    let start = n.clock.get();
+    let first = app_document(&mut n, "A", "B").mutation;
+    n.clock.set(start + 1_000);
+    let second = app_document(&mut n, "B", "C").mutation;
+    n.clock.set(start + 300_000);
+    editor_save(&mut n, "C");
+    n.r.tick();
+    n.clock.set(start + 301_001);
+    n.r.tick();
+    assert_eq!(
+        n.r.receipt(n.s, first).unwrap().published,
+        Some(NotPublished)
+    );
+    assert_eq!(n.r.receipt(n.s, second).unwrap().published, Some(Published));
+}
+
+#[test]
+fn editor_fence_an_observed_unlink_uses_the_verified_file_base() {
+    let svc = FakeLogService::new();
+    let (mut n, _) = fenced_note(&svc, "A");
+    app_document(&mut n, "A", "B");
+    settle(&mut [&mut n]);
+    n.disk.borrow_mut().user_write("a.md", None);
+    n.r.observe(None).unwrap();
+    settle(&mut [&mut n]);
+    assert!(
+        n.r.store().record(&B16([1; 16])).unwrap().is_none()
+            || !n.r.list_holds(n.s).unwrap().is_empty(),
+        "observed delete left a live record and no hold"
+    );
+}
+
+#[test]
+fn editor_fence_a_remote_move_uses_the_known_source_and_ends_its_claim() {
+    let svc = FakeLogService::new();
+    let (mut a, editor) = fenced_note(&svc, "A");
+    let mut b = node(&svc, 2);
+    b.r.planner = Box::new(crate::plan::CorePlanner);
+    settle(&mut [&mut a, &mut b]);
+    a.r.fence_report(
+        editor,
+        vec![crate::api::FenceEditor {
+            path: "a.md".into(),
+            dirty: true,
+            buffer: h("A typing"),
+        }],
+    )
+    .unwrap();
+    move_file(&mut b, "a.md", "b.md", "A");
+    settle(&mut [&mut b, &mut a]);
+    assert_eq!(a.file("a.md"), None);
+    assert_eq!(a.file("b.md").as_deref(), Some("A"));
+    create(&mut a, 3, "a.md", "replacement");
+    assert_eq!(a.file("a.md").as_deref(), Some("replacement"));
+}
+
+#[test]
+fn editor_fence_a_suspect_save_enters_the_ordinary_suspect_hold() {
+    let svc = FakeLogService::new();
+    let base = "---\nstatus: draft\n---\nbody";
+    let target = base.replace("draft", "done");
+    let (mut n, _) = fenced_note(&svc, base);
+    app_document(&mut n, base, &target);
+    {
+        let mut disk = n.disk.borrow_mut();
+        disk.user_write("a.md", Some(&format!("{target} uncertain")));
+        disk.queued.last_mut().unwrap().provenance = Provenance::Suspect;
+    }
+    n.r.observe(None).unwrap();
+    settle(&mut [&mut n]);
+    assert!(
+        n.r.list_holds(n.s)
+            .unwrap()
+            .iter()
+            .any(|h| h.reason == mdbn_wire::client::HoldReason::SuspectWrite),
+        "suspect text confirmed as {:?}",
+        n.r.store().record(&B16([1; 16])).unwrap().unwrap().doc
+    );
+}
+
+#[test]
+fn editor_fence_receipt_expiry_preserves_the_later_reclaim_deadline() {
+    let svc = FakeLogService::new();
+    let (mut n, editor) = fenced_note(&svc, "original");
+    app_document(&mut n, "original", "target");
+    settle(&mut [&mut n]);
+    let start = n.clock.get();
+    n.clock.set(start + 299_000);
+    n.r.close(editor);
+    n.clock.set(start + 300_000);
+    n.r.tick();
+    n.clock.set(start + 304_000);
+    n.r.tick();
+    settle(&mut [&mut n]);
+    assert_eq!(n.file("a.md").as_deref(), Some("target"));
+}
+
+#[test]
+fn editor_fence_restart_before_conditional_publication_preserves_the_obligation() {
+    use mdbn_wire::client::PublishState::*;
+    let svc = FakeLogService::new();
+    let (mut n, editor) = fenced_note(&svc, "A");
+    let m = app_document(&mut n, "A", "B").mutation;
+    let (cb, _) = editor_apply(&mut n, editor);
+    settle(&mut [&mut n]);
+    n.disk.borrow_mut().defer = true;
+    n.r.fence_result(editor, cb, crate::api::FenceResult::NotOpen)
+        .unwrap();
+    assert_eq!(n.file("a.md").as_deref(), Some("A"));
+    assert_eq!(n.r.receipt(n.s, m).unwrap().published, Some(Publishing));
+    {
+        let mut d = n.disk.borrow_mut();
+        d.deferred.clear();
+        d.defer = false;
+        d.user_write("a.md", Some("outside"));
+    }
+    let mut n = restart(&svc, 1, n);
+    settle(&mut [&mut n]);
+    assert_eq!(n.file("a.md").as_deref(), Some("outside"));
+    assert_ne!(
+        n.r.receipt(n.s, m).unwrap().published,
+        Some(Published),
+        "published an unseen write; holds {:?}",
+        n.r.list_holds(n.s).unwrap()
+    );
+}
+
+#[test]
+fn editor_fence_restoring_older_text_after_a_newer_save_is_an_external_edit() {
+    let svc = FakeLogService::new();
+    let (mut a, editor) = fenced_note(&svc, "A");
+    let mut b = node(&svc, 2);
+    b.r.planner = Box::new(crate::plan::CorePlanner);
+    app_document(&mut a, "A", "B");
+    let (cb, _) = editor_apply(&mut a, editor);
+    a.r.fence_result(editor, cb, crate::api::FenceResult::Applied)
+        .unwrap();
+    app_document(&mut a, "B", "C");
+    editor_save(&mut a, "B");
+    let (cb, _) = editor_apply(&mut a, editor);
+    a.r.fence_result(editor, cb, crate::api::FenceResult::Applied)
+        .unwrap();
+    editor_save(&mut a, "C");
+    editor_save(&mut a, "B");
+    settle(&mut [&mut a, &mut b]);
+    assert_eq!(b.file("a.md").as_deref(), Some("B"));
+    assert!(a.r.list_holds(a.s).unwrap().is_empty());
+}
+
+#[test]
+fn editor_fence_snapshot_replacement_at_the_same_path_uses_the_old_file() {
+    let svc = FakeLogService::new();
+    let mut a = node(&svc, 1);
+    let mut b = node(&svc, 2);
+    for n in [&mut a, &mut b] {
+        n.r.planner = Box::new(crate::plan::CorePlanner);
+    }
+    create(&mut a, 1, "a.md", "original");
+    settle(&mut [&mut a, &mut b]);
+    let editor = open_editor(&mut b);
+    b.r.fence_report(
+        editor,
+        vec![crate::api::FenceEditor {
+            path: "a.md".into(),
+            dirty: false,
+            buffer: h("original"),
+        }],
+    )
+    .unwrap();
+    delete_open_note(&mut a);
+    settle(&mut [&mut a]);
+    create(&mut a, 2, "a.md", "replacement");
+    settle(&mut [&mut a]);
+    let seq = a.r.head().seq;
+    a.r.build_snapshot_now().unwrap();
+    settle(&mut [&mut a]);
+    svc.compact(&COL, seq);
+    let _ = crate::log::LogClient::poll_pushes(&mut b.log);
+    crate::log::LogPort::on_log_push(&mut b.r, crate::log::LogPush::Reconnected);
+    settle(&mut [&mut b]);
+    assert_eq!(b.r.stats.snapshots_installed, 1);
+    assert_eq!(b.file("a.md").as_deref(), Some("original"));
+    let (cb, req) = editor_apply(&mut b, editor);
+    assert_eq!(req.base, h("original"));
+    b.r.fence_result(
+        editor,
+        cb,
+        crate::api::FenceResult::BufferChanged("original".into()),
+    )
+    .unwrap();
+    settle(&mut [&mut b]);
+    assert!(
+        b.r.list_holds(b.s).unwrap().is_empty(),
+        "unchanged original produced holds {:?}",
+        b.r.list_holds(b.s).unwrap()
+    );
+    let (_, retry) = editor_apply(&mut b, editor);
+    let text = retry.edits[0].2.clone();
+    editor_save(&mut b, &text);
+    settle(&mut [&mut a, &mut b]);
+    assert_eq!(
+        a.file("a.md").as_deref(),
+        Some("replacement"),
+        "clean editor replay injected the discarded record into the replacement: {text:?}"
+    );
+}
+
+#[test]
+fn editor_fence_single_write_cas_rejection_delivers_the_rollback_to_the_holder() {
+    use mdbn_wire::intent::{DocVersion, Document};
+    let svc = FakeLogService::new();
+    let (mut a, editor) = fenced_note(&svc, "A");
+    let mut b = node(&svc, 2);
+    b.r.planner = Box::new(crate::plan::CorePlanner);
+    settle(&mut [&mut a, &mut b]);
+    app_document(&mut b, "A", "peer");
+    settle(&mut [&mut b]);
+    let v = |t: &str| {
+        Some(DocVersion {
+            path: "a.md".into(),
+            doc: Text::Inline(t.into()),
+        })
+    };
+    let params = SubmitParams {
+        ops: vec![Op::Document(Document {
+            id: B16([1; 16]),
+            base: v("A"),
+            new: v("B"),
+            if_revision: Some(h("A")),
+        })],
+        mutation_id: None,
+        conflict_mode: None,
+        timezone: None,
+        allow_partial: None,
+        mutation_ids: None,
+        dry_run: None,
+        include: None,
+        wait: None,
+        validation: None,
+        source: None,
+        room: None,
+    };
+    let m = a.r.submit(a.s, params).unwrap().remove(0).mutation;
+    let (cb, _) = editor_apply(&mut a, editor);
+    a.r.fence_result(editor, cb, crate::api::FenceResult::Applied)
+        .unwrap();
+    editor_save(&mut a, "B");
+    settle(&mut [&mut a, &mut b]);
+    assert_eq!(
+        a.r.receipt(a.s, m).unwrap().state,
+        mdbn_wire::client::ReceiptState::Rejected
+    );
+    assert_eq!(a.file("a.md").as_deref(), Some("B"));
+    let (_, req) = editor_apply(&mut a, editor);
+    assert_eq!((req.base, req.expected), (h("B"), h("peer")));
+}
+
+#[test]
+fn editor_fence_rejecting_a_batch_routes_rollback_to_the_claimed_buffer() {
+    use mdbn_wire::intent::{DocVersion, Document};
+    let svc = FakeLogService::new();
+    let (mut a, editor) = fenced_note(&svc, "A");
+    let mut b = node(&svc, 2);
+    b.r.planner = Box::new(crate::plan::CorePlanner);
+    create(&mut a, 2, "g.md", "G");
+    settle(&mut [&mut a, &mut b]);
+    let doc = |id, path: &str, old: &str, new: &str, cas| {
+        let version = |s: &str| DocVersion {
+            path: path.into(),
+            doc: Text::Inline(s.into()),
+        };
+        Op::Document(Document {
+            id: B16([id; 16]),
+            base: Some(version(old)),
+            new: Some(version(new)),
+            if_revision: cas,
+        })
+    };
+    let params = |ops| SubmitParams {
+        ops,
+        mutation_id: None,
+        conflict_mode: None,
+        timezone: None,
+        allow_partial: None,
+        mutation_ids: None,
+        dry_run: None,
+        include: None,
+        wait: None,
+        validation: None,
+        source: None,
+        room: None,
+    };
+    b.r.submit(b.s, params(vec![doc(2, "g.md", "G", "peer", None)]))
+        .unwrap();
+    settle(&mut [&mut b]);
+    let m =
+        a.r.submit(
+            a.s,
+            params(vec![
+                doc(1, "a.md", "A", "B", None),
+                doc(2, "g.md", "G", "ours", Some(h("G"))),
+            ]),
+        )
+        .unwrap()
+        .remove(0)
+        .mutation;
+    let (cb, _) = editor_apply(&mut a, editor);
+    a.r.fence_result(editor, cb, crate::api::FenceResult::Applied)
+        .unwrap();
+    editor_save(&mut a, "B");
+    a.r.fence_report(
+        editor,
+        vec![crate::api::FenceEditor {
+            path: "a.md".into(),
+            dirty: true,
+            buffer: h("B typing"),
+        }],
+    )
+    .unwrap();
+    settle(&mut [&mut a, &mut b]);
+    assert_eq!(
+        a.r.receipt(a.s, m).unwrap().state,
+        mdbn_wire::client::ReceiptState::Rejected
+    );
+    assert_eq!(
+        a.file("a.md").as_deref(),
+        Some("B"),
+        "rollback of another record's CAS wrote directly to a dirty claim"
+    );
+}
+
+#[test]
+fn editor_fence_typing_after_expiry_keeps_the_confirmed_field_or_a_hold() {
+    let svc = FakeLogService::new();
+    let base = "---\nstatus: draft\n---\nbody";
+    let confirmed = base.replace("draft", "done");
+    let (mut n, editor) = fenced_note(&svc, base);
+    app_document(&mut n, base, &confirmed);
+    let _ = editor_apply(&mut n, editor);
+    settle(&mut [&mut n]);
+    n.clock.set(n.clock.get() + 300_000);
+    n.r.tick();
+    let next = confirmed.replace("body", "body!");
+    app_document(&mut n, &confirmed, &next);
+    editor_save(&mut n, &format!("{base} typing"));
+    settle(&mut [&mut n]);
+    let doc = n.r.store().record(&B16([1; 16])).unwrap().unwrap().doc;
+    assert!(
+        doc.contains("status: done") || !n.r.list_holds(n.s).unwrap().is_empty(),
+        "{doc}"
+    );
+}
+
+#[test]
+fn editor_fence_a_failed_ordinary_sibling_survives_restart_and_editor_save() {
+    use mdbn_wire::client::PublishState::*;
+    use mdbn_wire::intent::{DocVersion, Document};
+    let svc = FakeLogService::new();
+    let (mut n, _) = fenced_note(&svc, "A");
+    create(&mut n, 2, "g.md", "G");
+    settle(&mut [&mut n]);
+    n.disk.borrow_mut().user_write("g.md", Some("outside"));
+    let op = |id, path: &str, before: &str, after: &str| {
+        let v = |s: &str| {
+            Some(DocVersion {
+                path: path.into(),
+                doc: Text::Inline(s.into()),
+            })
+        };
+        Op::Document(Document {
+            id: B16([id; 16]),
+            base: v(before),
+            new: v(after),
+            if_revision: None,
+        })
+    };
+    let p = SubmitParams {
+        ops: vec![op(1, "a.md", "A", "B"), op(2, "g.md", "G", "ours")],
+        mutation_id: None,
+        conflict_mode: None,
+        timezone: None,
+        allow_partial: None,
+        mutation_ids: None,
+        dry_run: None,
+        include: None,
+        wait: None,
+        validation: None,
+        source: None,
+        room: None,
+    };
+    let m = n.r.submit(n.s, p).unwrap().remove(0).mutation;
+    assert_eq!(n.r.receipt(n.s, m).unwrap().published, Some(NotPublished));
+    let mut n = restart(&svc, 1, n);
+    editor_save(&mut n, "B");
+    settle(&mut [&mut n]);
+    assert_eq!(n.r.receipt(n.s, m).unwrap().published, Some(NotPublished));
+}
+
+#[test]
+fn becoming_a_viewer_before_append_keeps_the_pending_mutation_and_file_with_or_without_a_holder() {
+    for held in [false, true] {
+        let svc = FakeLogService::new();
+        let mut n = node(&svc, 1);
+        n.r.planner = Box::new(crate::plan::CorePlanner);
+        create(&mut n, 1, "a.md", "A");
+        settle(&mut [&mut n]);
+        let editor = held.then(|| open_editor(&mut n));
+        let m = app_document(&mut n, "A", "B").mutation;
+        if let Some(editor) = editor {
+            let (cb, _) = editor_apply(&mut n, editor);
+            n.r.fence_result(editor, cb, crate::api::FenceResult::Applied)
+                .unwrap();
+            editor_save(&mut n, "B");
+        }
+        set_member_role(&svc, &mut [&mut n], mdbn_wire::policy::Role::Viewer);
+        assert_eq!(
+            n.r.receipt(n.s, m).unwrap().state,
+            mdbn_wire::client::ReceiptState::Pending
+        );
+        assert_eq!(n.file("a.md").as_deref(), Some("B"));
+    }
+}
+
+#[test]
+fn editor_fence_checks_the_merged_retry_against_the_record_size_limit() {
+    use mdbn_core::plan::admission::SYNCED_RECORD_MAX_BYTES;
+    let base = "---\nstatus: a\n---\nbody";
+    let target = base.replace("status: a", "status: accepted");
+    let svc = FakeLogService::new();
+    let (mut n, editor) = fenced_note(&svc, base);
+    app_document(&mut n, base, &target);
+    let (id, _) = editor_apply(&mut n, editor);
+    let buffer = format!("{base}{}", "x".repeat(SYNCED_RECORD_MAX_BYTES - base.len()));
+    let error =
+        n.r.fence_result(editor, id, crate::api::FenceResult::BufferChanged(buffer))
+            .unwrap_err();
+    assert_eq!(error.problem().reason.as_deref(), Some("record_too_large"));
+    assert!(
+        n.r.take_pushes()
+            .iter()
+            .all(|(_, p)| !matches!(p, crate::api::Push::FenceApply { .. }))
+    );
+    assert_eq!(n.file("a.md").as_deref(), Some(base));
+}
+
+#[test]
+fn not_open_for_an_earlier_target_requires_a_new_answer_for_the_successor() {
+    use crate::api::FenceResult;
+    let svc = FakeLogService::new();
+    let (mut n, editor) = fenced_note(&svc, "A");
+    app_document(&mut n, "A", "B");
+    let (first, _) = editor_apply(&mut n, editor);
+    app_document(&mut n, "B", "C");
+    n.r.fence_result(editor, first, FenceResult::NotOpen)
+        .unwrap();
+    assert_eq!(n.file("a.md").as_deref(), Some("A"));
+    let (second, req) = editor_apply(&mut n, editor);
+    assert_eq!((req.base, req.expected), (h("A"), h("C")));
+    n.r.fence_result(editor, second, FenceResult::NotOpen)
+        .unwrap();
+    assert_eq!(n.file("a.md").as_deref(), Some("C"));
+}
+
+#[test]
+fn a_read_only_volume_records_the_failure_when_it_cannot_publish_a_held_path() {
+    let svc = FakeLogService::new();
+    let mut writer = node(&svc, 1);
+    let mut reader = node(&svc, 2);
+    writer.r.planner = Box::new(crate::plan::CorePlanner);
+    create(&mut writer, 1, "a.md", "A");
+    settle(&mut [&mut writer, &mut reader]);
+    reader.disk.borrow_mut().read_only = true;
+    let mut reader = restart(&svc, 2, reader);
+    open_editor(&mut reader);
+    let m = app_document(&mut writer, "A", "B").mutation;
+    settle(&mut [&mut writer, &mut reader]);
+    assert_eq!(reader.file("a.md").as_deref(), Some("A"));
+    assert_eq!(
+        reader.r.store().editor_outcomes().unwrap(),
+        vec![(m, crate::store::EditorOutcome::NotPublished)]
+    );
+    assert!(
+        reader.r.store().editor_writes().unwrap()[0]
+            .steps
+            .is_empty()
+    );
+}
+
+mod fence_observations {
+    use super::*;
+    use crate::api::FenceResult;
+    use mdbn_wire::client::PublishState;
+
+    #[test]
+    fn a_live_read_at_the_original_text_can_show_a_later_write() {
+        let (mut n, editor) = fenced_note(&FakeLogService::new(), "A");
+        let first = app_document(&mut n, "A", "B").mutation;
+        let (cb, _) = editor_apply(&mut n, editor);
+        n.r.fence_result(editor, cb, FenceResult::Applied).unwrap();
+        // The editor saves B before the watcher checks the path.
+        n.disk.borrow_mut().files.insert("a.md".into(), "B".into());
+        let second = app_document(&mut n, "B", "A").mutation;
+        assert!(
+            n.r.take_pushes()
+                .iter()
+                .all(|(_, p)| !matches!(p, crate::api::Push::FenceApply { .. }))
+        );
+        for m in [first, second] {
+            assert_eq!(
+                n.r.receipt(n.s, m).unwrap().published,
+                Some(PublishState::Publishing)
+            );
+        }
+        editor_save(&mut n, "A");
+        for m in [first, second] {
+            assert_eq!(
+                n.r.receipt(n.s, m).unwrap().published,
+                Some(PublishState::Published)
+            );
+        }
+        // Both receipts are proven. The editor still has unshown text and
+        // its acknowledgement must wait for an actual save.
+        let rows = n.r.store().editor_writes().unwrap();
+        assert!(rows[0].steps.is_empty());
+        assert_eq!(rows[0].acknowledged.as_ref().unwrap().logical, "B");
+    }
+
+    #[test]
+    fn retained_file_typing_cannot_publish_a_write_to_the_live_file() {
+        let svc = FakeLogService::new();
+        let old = "---\nstate: old\n---\nbody";
+        let new = old.replace("old", "new");
+        let mut n = node(&svc, 1);
+        n.r.planner = Box::new(crate::plan::CorePlanner);
+        create(&mut n, 1, "a.md", old);
+        settle(&mut [&mut n]);
+        app_document(&mut n, old, &new);
+        settle(&mut [&mut n]);
+        open_editor(&mut n);
+        let m = app_document(&mut n, &new, old).mutation;
+        // FileStore's retained evidence has no known_after and ack leaves the live index alone.
+        n.r.ingest(vec![Observation {
+            from_replaced_file: true,
+            token: ObservationId(999),
+            path: "a.md".into(),
+            base: Some(h(old)),
+            now: Some(Observed::Text(format!("{old} typing"))),
+            moved_from: None,
+            provenance: Provenance::Normal,
+        }]);
+        assert_eq!(n.file("a.md").as_deref(), Some(new.as_str()));
+        assert_ne!(
+            n.r.receipt(n.s, m).unwrap().published,
+            Some(PublishState::Published),
+            "a retained file proved the live path"
+        );
+        assert_eq!(
+            n.r.store().editor_writes().unwrap()[0].disk.as_deref(),
+            Some(new.as_str())
+        );
+        settle(&mut [&mut n]);
+        let record = n.r.store().record(&B16([1; 16])).unwrap().unwrap();
+        assert_eq!(record.doc, format!("{old} typing"));
+        assert_eq!(n.file("a.md").as_deref(), Some(new.as_str()));
+    }
+
+    #[test]
+    fn retained_evidence_on_a_claim_without_a_row_uses_the_live_file_as_base() {
+        let (mut n, editor) = fenced_note(&FakeLogService::new(), "base");
+        assert!(n.r.store().editor_writes().unwrap().is_empty());
+        n.r.ingest(vec![Observation {
+            token: ObservationId(999),
+            path: "a.md".into(),
+            base: Some(h("base")),
+            now: Some(Observed::Text("base typing".into())),
+            moved_from: None,
+            provenance: Provenance::Normal,
+            from_replaced_file: true,
+        }]);
+        let (_, req) = editor_apply(&mut n, editor);
+        assert_eq!((req.base, req.expected), (h("base"), h("base typing")));
+        assert_eq!(n.file("a.md").as_deref(), Some("base"));
+        assert_eq!(
+            n.r.store().editor_writes().unwrap()[0].disk.as_deref(),
+            Some("base")
+        );
+    }
+}
+
+mod fence_lifecycle {
+    use super::*;
+    use crate::api::{FenceEditor, FenceResult, Push};
+    use mdbn_wire::client::PublishState;
+    use mdbn_wire::snapshot::TextOrBlob;
+
+    fn install_snapshot(a: &mut Node, b: &mut Node, svc: &FakeLogService) {
+        settle(&mut [a]);
+        let seq = a.r.head().seq;
+        a.r.build_snapshot_now().unwrap();
+        settle(&mut [a]);
+        svc.compact(&COL, seq);
+        let _ = crate::log::LogClient::poll_pushes(&mut b.log);
+        crate::log::LogPort::on_log_push(&mut b.r, crate::log::LogPush::Reconnected);
+        settle(&mut [b]);
+        assert_eq!(b.r.stats.snapshots_installed, 1);
+    }
+
+    #[test]
+    fn verified_absence_ends_an_unverified_claim_and_the_ordinary_create_proves_its_receipt() {
+        let svc = FakeLogService::new();
+        let mut n = node(&svc, 1);
+        n.r.planner = Box::new(crate::plan::CorePlanner);
+        create(&mut n, 1, "a.md", "A");
+        settle(&mut [&mut n]);
+        n.disk.borrow_mut().drop_publishes = 1;
+        app_document(&mut n, "A", "B");
+        settle(&mut [&mut n]);
+        open_editor(&mut n);
+        n.disk.borrow_mut().editor_read_settling = true;
+        n.disk.borrow_mut().files.remove("a.md");
+        let m = app_document(&mut n, "B", "C").mutation;
+        assert_eq!(n.r.store().editor_writes().unwrap()[0].disk, None);
+        n.disk.borrow_mut().editor_read_settling = false;
+        n.disk.borrow_mut().user_write("a.md", None);
+        n.r.observe(None).unwrap();
+        settle(&mut [&mut n]);
+        assert_eq!(n.file("a.md").as_deref(), Some("C"));
+        assert!(n.r.store().editor_writes().unwrap().is_empty());
+        assert_eq!(
+            n.r.receipt(n.s, m).unwrap().published,
+            Some(PublishState::Published)
+        );
+        open_editor(&mut n);
+    }
+
+    #[test]
+    fn undecodable_live_bytes_keep_the_claim_and_only_the_deadline_fails_the_receipt() {
+        for reopen in [false, true] {
+            let svc = FakeLogService::new();
+            let (mut n, editor) = fenced_note(&svc, "A");
+            let m = app_document(&mut n, "A", "B").mutation;
+            let (cb, _) = editor_apply(&mut n, editor);
+            let attempts = n.disk.borrow().publish_attempts;
+            n.disk.borrow_mut().editor_file_binary = true;
+            // FileStore's stable read of 0xff. Ordinary ingest keeps the evidence.
+            n.r.ingest(vec![Observation {
+                path: "a.md".into(),
+                token: ObservationId(999),
+                base: Some(h("A")),
+                from_replaced_file: false,
+                now: Some(Observed::Attachment {
+                    digest: mdbn_wire::hash::sha256(&[0xff]),
+                    size: 1,
+                    class: AttachmentClass::Ordinary,
+                }),
+                moved_from: None,
+                provenance: Provenance::Normal,
+            }]);
+            assert!(n.r.fence_result(editor, cb, FenceResult::NotOpen).is_err());
+            settle(&mut [&mut n]);
+            if reopen {
+                n = restart(&svc, 1, n);
+                open_editor(&mut n);
+                settle(&mut [&mut n]);
+            }
+            assert_eq!(n.disk.borrow().publish_attempts, attempts);
+            assert_eq!(n.r.store().editor_writes().unwrap()[0].disk, None);
+            assert_eq!(
+                n.r.receipt(n.s, m).unwrap().published,
+                Some(PublishState::Publishing)
+            );
+            assert!(
+                !n.r.take_pushes()
+                    .into_iter()
+                    .any(|(_, p)| matches!(p, Push::FenceApply { .. }))
+            );
+            if reopen {
+                n.clock.set(n.clock.get() + 300_000);
+                n.r.tick();
+                assert_eq!(
+                    n.r.receipt(n.s, m).unwrap().published,
+                    Some(PublishState::NotPublished)
+                );
+                assert_eq!(n.r.store().editor_writes().unwrap()[0].disk, None);
+            }
+            n.disk.borrow_mut().editor_file_binary = false;
+            editor_save(&mut n, "B");
+            assert!(n.r.store().editor_writes().unwrap().is_empty());
+            let expected = if reopen {
+                PublishState::NotPublished
+            } else {
+                PublishState::Published
+            };
+            assert_eq!(n.r.receipt(n.s, m).unwrap().published, Some(expected));
+        }
+    }
+
+    #[test]
+    fn the_seventeenth_step_retires_the_oldest_receipt_and_keeps_its_changed_piece() {
+        let base = "---\nstate: old\n---\n0";
+        let mut current = base.replace("old", "new");
+        let (mut n, editor) = fenced_note(&FakeLogService::new(), base);
+        let first = app_document(&mut n, base, &current).mutation;
+        let (old, _) = editor_apply(&mut n, editor);
+        for i in 1..=16 {
+            let next = format!("---\nstate: new\n---\n{i}");
+            app_document(&mut n, &current, &next);
+            current = next;
+        }
+        let row = n.r.store().editor_writes().unwrap().pop().unwrap();
+        assert_eq!(row.steps.len(), 16);
+        assert_eq!(row.steps[0].changed, [true, true]);
+        assert_eq!(
+            n.r.receipt(n.s, first).unwrap().published,
+            Some(PublishState::NotPublished)
+        );
+        assert!(n.r.fence_result(editor, old, FenceResult::NotOpen).is_err());
+        let (_, req) = editor_apply(&mut n, editor);
+        assert_eq!(req.expected, h(&current));
+        editor_save(&mut n, &current);
+        for step in row.steps {
+            assert_eq!(
+                n.r.receipt(n.s, step.mutation).unwrap().published,
+                Some(PublishState::Published)
+            );
+        }
+    }
+
+    #[test]
+    fn a_report_reoffers_failure_but_leaves_an_overlap_or_live_request_alone() {
+        let (mut n, editor) = fenced_note(&FakeLogService::new(), "A");
+        let report = |n: &mut Node| {
+            n.r.fence_report(
+                editor,
+                vec![FenceEditor {
+                    path: "a.md".into(),
+                    dirty: true,
+                    buffer: h("X"),
+                }],
+            )
+            .unwrap()
+        };
+        app_document(&mut n, "A", "B");
+        let (cb, _) = editor_apply(&mut n, editor);
+        report(&mut n);
+        n.r.fence_result(editor, cb, FenceResult::Failed).unwrap();
+        report(&mut n);
+        let (cb, _) = editor_apply(&mut n, editor);
+        n.r.fence_result(editor, cb, FenceResult::BufferChanged("X".into()))
+            .unwrap();
+        report(&mut n);
+        assert!(
+            !n.r.take_pushes()
+                .into_iter()
+                .any(|(_, p)| matches!(p, Push::FenceApply { .. }))
+        );
+        assert_eq!(n.file("a.md").as_deref(), Some("A"));
+    }
+
+    #[test]
+    fn a_successor_cannot_send_or_persist_an_oversized_merge() {
+        use mdbn_core::plan::admission::SYNCED_RECORD_MAX_BYTES;
+        let base = "---\nstate: a\n---\nbody";
+        let b = base.replace("state: a", "state: b");
+        let (mut n, s) = fenced_note(&FakeLogService::new(), base);
+        app_document(&mut n, base, &b);
+        let (cb, _) = editor_apply(&mut n, s);
+        let typed = format!("{base}{}", "x".repeat(SYNCED_RECORD_MAX_BYTES - base.len()));
+        n.r.fence_result(s, cb, FenceResult::BufferChanged(typed))
+            .unwrap();
+        let (cb, _) = editor_apply(&mut n, s);
+        n.r.fence_result(s, cb, FenceResult::Applied).unwrap();
+        app_document(&mut n, &b, &b.replace("state: b", "state: longer"));
+        assert!(
+            !n.r.take_pushes()
+                .into_iter()
+                .any(|(_, p)| matches!(p, Push::FenceApply { .. }))
+        );
+        let row = n.r.store().editor_writes().unwrap().pop().unwrap();
+        assert!(
+            row.steps
+                .iter()
+                .all(|s| s.expected.as_ref().unwrap().len() <= SYNCED_RECORD_MAX_BYTES)
+        );
+        assert_eq!(n.file("a.md").as_deref(), Some(base));
+    }
+
+    #[test]
+    fn a_truncate_keeps_admission_and_restart_independent_of_the_quiet_recheck() {
+        for reopen in [false, true] {
+            let svc = FakeLogService::new();
+            let mut n = node(&svc, 1);
+            n.r.planner = Box::new(crate::plan::CorePlanner);
+            create(&mut n, 1, "a.md", "A");
+            settle(&mut [&mut n]);
+            n.disk.borrow_mut().drop_publishes = 1;
+            app_document(&mut n, "A", "B");
+            settle(&mut [&mut n]);
+            open_editor(&mut n);
+            n.disk.borrow_mut().editor_read_settling = true;
+            n.disk
+                .borrow_mut()
+                .files
+                .insert("a.md".into(), String::new());
+            let m = app_document(&mut n, "B", "C").mutation;
+            settle(&mut [&mut n]);
+            if reopen {
+                n = restart(&svc, 1, n);
+                n.clock.set(n.clock.get() + 5000);
+                n.r.tick();
+                settle(&mut [&mut n]);
+            }
+            assert_eq!(
+                n.r.receipt(n.s, m).unwrap().published,
+                Some(PublishState::Publishing)
+            );
+            let row = n.r.store().editor_writes().unwrap().pop().unwrap();
+            assert_eq!(row.disk, None);
+            assert_eq!(row.steps[0].mutation, m);
+            assert_eq!(n.file("a.md").as_deref(), Some(""));
+            assert!(
+                !n.r.take_pushes()
+                    .into_iter()
+                    .any(|(_, p)| matches!(p, Push::FenceApply { .. }))
+            );
+            n.disk.borrow_mut().editor_read_settling = false;
+            editor_save(&mut n, "A typing");
+            settle(&mut [&mut n]);
+            assert_eq!(
+                n.r.store().editor_writes().unwrap()[0].disk.as_deref(),
+                Some("A typing")
+            );
+            assert_eq!(n.file("a.md").as_deref(), Some("A typing"));
+            assert!(
+                n.r.list_holds(n.s)
+                    .unwrap()
+                    .iter()
+                    .any(|h| matches!(&h.mine,TextOrBlob::Text(s) if s=="A typing"))
+            );
+        }
+    }
+
+    #[test]
+    fn folder_exclusion_uses_ordinary_record_publication_and_retires_claims() {
+        use mdbn_wire::intent::{DocVersion, Document, SyncSettings};
+        let path = "notes/a.md";
+        for held in [false, true] {
+            let svc = FakeLogService::new();
+            let mut n = node(&svc, 1);
+            n.r.planner = Box::new(crate::plan::CorePlanner);
+            create(&mut n, 1, path, "A");
+            settle(&mut [&mut n]);
+            let editor = editor_session(&mut n);
+            let report = |n: &mut Node, session| {
+                n.r.fence_report(
+                    session,
+                    vec![FenceEditor {
+                        path: path.into(),
+                        dirty: false,
+                        buffer: h("A"),
+                    }],
+                )
+                .unwrap()
+            };
+            let set_exclusion = |n: &mut Node, exclude| {
+                let mut p = delete_note_params();
+                p.ops = vec![Op::SyncSettings(SyncSettings {
+                    inclusion: FileInclusion {
+                        include: vec![],
+                        exclude,
+                        max_size: None,
+                    },
+                })];
+                n.r.submit(n.s, p).unwrap();
+                settle(&mut [n]);
+            };
+            if !held {
+                set_exclusion(&mut n, Some(vec!["notes".into()]));
+            }
+            report(&mut n, editor);
+            let version = |text: &str| {
+                Some(DocVersion {
+                    path: path.into(),
+                    doc: Text::Inline(text.into()),
+                })
+            };
+            let mut p = delete_note_params();
+            p.ops = vec![Op::Document(Document {
+                id: B16([1; 16]),
+                base: version("A"),
+                new: version("B"),
+                if_revision: None,
+            })];
+            let m = n.r.submit(n.s, p).unwrap()[0].mutation;
+            if held {
+                assert_eq!(editor_apply(&mut n, editor).1.path, path);
+                assert_eq!(n.file(path).as_deref(), Some("A"));
+                set_exclusion(&mut n, Some(vec!["notes".into()]));
+            }
+            assert_eq!(n.file(path).as_deref(), Some("B"));
+            assert!(n.r.store().editor_writes().unwrap().is_empty());
+            assert_eq!(
+                n.r.receipt(n.s, m).unwrap().published,
+                Some(PublishState::Published)
+            );
+            let other = editor_session(&mut n);
+            report(&mut n, other);
+            report(&mut n, editor);
+            set_exclusion(&mut n, None);
+            report(&mut n, other);
+            assert!(
+                n.r.fence_report(
+                    editor,
+                    vec![FenceEditor {
+                        path: path.into(),
+                        dirty: false,
+                        buffer: h("B")
+                    }]
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn reporting_a_dirty_path_revokes_permission_to_retry_a_locked_write() {
+        let (mut n, s) = fenced_note(&FakeLogService::new(), "A");
+        app_document(&mut n, "A", "B");
+        let (cb, _) = editor_apply(&mut n, s);
+        n.disk.borrow_mut().lock_next_publish = true;
+        n.r.fence_result(s, cb, FenceResult::NotOpen).unwrap();
+        assert_eq!(n.file("a.md").as_deref(), Some("A"));
+        n.r.fence_report(
+            s,
+            vec![FenceEditor {
+                path: "a.md".into(),
+                dirty: true,
+                buffer: h("A typing"),
+            }],
+        )
+        .unwrap();
+        n.r.tick();
+        assert_eq!(
+            n.file("a.md").as_deref(),
+            Some("A"),
+            "retry overwrote a reported open file"
+        );
+        assert_eq!(editor_apply(&mut n, s).1.expected, h("B"));
+    }
+
+    #[test]
+    fn applied_snapshot_retry_keeps_the_acknowledged_typing() {
+        let svc = FakeLogService::new();
+        let mut a = node(&svc, 1);
+        let mut b = node(&svc, 2);
+        let base = "---\nstate: old\n---\nbody";
+        let target = base.replace("old", "new");
+        create(&mut a, 1, "a.md", base);
+        settle(&mut [&mut a, &mut b]);
+        let s = open_editor(&mut b);
+        save(&mut a, "a.md", Some(&target));
+        install_snapshot(&mut a, &mut b, &svc);
+        let (cb, _) = editor_apply(&mut b, s);
+        b.r.fence_result(s, cb, FenceResult::BufferChanged(format!("{base} typing")))
+            .unwrap();
+        let (cb, req) = editor_apply(&mut b, s);
+        assert_eq!(req.expected, h(&format!("{target} typing")));
+        b.r.fence_result(s, cb, FenceResult::Applied).unwrap();
+        let extra =
+            b.r.take_pushes()
+                .into_iter()
+                .find(|(_, p)| matches!(p, Push::FenceApply { .. }));
+        assert!(extra.is_none(), "unexpected edit after applied: {extra:?}");
+    }
+
+    #[test]
+    fn expiring_a_field_write_preserves_its_proof_on_the_body_successor() {
+        let svc = FakeLogService::new();
+        let base = "---\nstate: old\n---\nA";
+        let new = base.replace("old", "new");
+        let (mut n, _) = fenced_note(&svc, base);
+        let start = n.clock.get();
+        let w1 = app_document(&mut n, base, &new).mutation;
+        n.clock.set(start + 1000);
+        let w2 = app_document(&mut n, &new, &new.replace('A', "B")).mutation;
+        settle(&mut [&mut n]);
+        n.clock.set(start + 300_000);
+        n.r.tick();
+        editor_save(&mut n, &base.replace('A', "B"));
+        settle(&mut [&mut n]);
+        let state = n.r.store().record(&B16([1; 16])).unwrap().unwrap().doc;
+        let successor = n.r.receipt(n.s, w2).unwrap().published;
+        assert_eq!(
+            n.r.receipt(n.s, w1).unwrap().published,
+            Some(PublishState::NotPublished)
+        );
+        assert!(
+            state.contains("state: new") || !n.r.list_holds(n.s).unwrap().is_empty(),
+            "field reversed: {state:?}, successor {:?}",
+            successor
+        );
+        assert_ne!(successor, Some(PublishState::Published));
+    }
+
+    #[test]
+    fn reopening_after_the_row_commit_accepts_a_save_ahead_of_the_disk_index() {
+        let svc = FakeLogService::new();
+        let (mut n, _) = fenced_note(&svc, "A");
+        app_document(&mut n, "A", "B");
+        app_document(&mut n, "B", "C");
+        settle(&mut [&mut n]);
+        editor_save(&mut n, "B");
+        assert_eq!(
+            n.r.store().editor_writes().unwrap()[0].disk.as_deref(),
+            Some("B")
+        );
+        // Crash image between FileStore's inner commit and finish_commit's disk index ack.
+        n.disk.borrow_mut().known.insert("a.md".into(), h("A"));
+        let mut n = restart(&svc, 1, n);
+        n.clock.set(n.clock.get() + 5000);
+        n.r.tick();
+        settle(&mut [&mut n]);
+        assert!(
+            n.r.list_holds(n.s).unwrap().is_empty(),
+            "holds: {:?}",
+            n.r.list_holds(n.s).unwrap()
+        );
+        assert_eq!(n.file("a.md").as_deref(), Some("C"));
+    }
+
+    #[test]
+    fn snapshot_removal_releases_the_claim_on_the_recreated_path() {
+        let svc = FakeLogService::new();
+        let mut a = node(&svc, 1);
+        let mut b = node(&svc, 2);
+        for n in [&mut a, &mut b] {
+            n.r.planner = Box::new(crate::plan::CorePlanner);
+        }
+        create(&mut a, 1, "a.md", "A");
+        settle(&mut [&mut a, &mut b]);
+        open_editor(&mut b);
+        delete_open_note(&mut a);
+        install_snapshot(&mut a, &mut b, &svc);
+        assert!(b.file("a.md").is_none());
+        create(&mut b, 2, "a.md", "new");
+        open_editor(&mut b);
+    }
+
+    #[test]
+    fn an_external_rename_uses_the_verified_source_file() {
+        let svc = FakeLogService::new();
+        let (mut n, _) = fenced_note(&svc, "A");
+        app_document(&mut n, "A", "B");
+        settle(&mut [&mut n]);
+        move_file(&mut n, "a.md", "renamed.md", "A");
+        n.r.observe(None).unwrap();
+        settle(&mut [&mut n]);
+        assert!(
+            n.r.list_holds(n.s)
+                .unwrap()
+                .iter()
+                .all(|h| h.reason != mdbn_wire::client::HoldReason::UnknownProvenance),
+            "holds: {:?}",
+            n.r.list_holds(n.s).unwrap()
+        );
+        let rec = n.r.store().record(&B16([1; 16])).unwrap().unwrap();
+        assert_eq!((rec.path.as_str(), rec.doc.as_str()), ("renamed.md", "B"));
+    }
+
+    #[test]
+    fn saving_an_expired_failed_write_allows_the_next_delivery() {
+        let svc = FakeLogService::new();
+        let (mut n, s) = fenced_note(&svc, "A");
+        app_document(&mut n, "A", "B");
+        let (cb, _) = editor_apply(&mut n, s);
+        n.r.fence_result(s, cb, FenceResult::Failed).unwrap();
+        settle(&mut [&mut n]);
+        n.clock.set(n.clock.get() + 300_000);
+        n.r.tick();
+        editor_save(&mut n, "B");
+        assert!(n.r.store().editor_writes().unwrap().is_empty());
+        app_document(&mut n, "B", "C");
+        assert_eq!(editor_apply(&mut n, s).1.expected, h("C"));
+    }
+
+    #[test]
+    fn a_record_read_fault_aborts_capture_before_deletion() {
+        let svc = FakeLogService::new();
+        let (mut n, _) = fenced_note(&svc, "A");
+        n.disk.borrow_mut().fail_row_read = Some(9);
+        let result = n.r.submit(n.s, delete_note_params());
+        settle(&mut [&mut n]);
+        let record = n.r.store().record(&B16([1; 16])).unwrap();
+        assert!(
+            result.is_err(),
+            "submit={result:?}, record={record:?}, file={:?}",
+            n.file("a.md")
+        );
+        assert!(record.is_some());
+        assert_eq!(n.file("a.md").as_deref(), Some("A"));
+    }
+
+    #[test]
+    fn an_unobserved_change_is_ingested_before_it_can_become_the_editor_base() {
+        let svc = FakeLogService::new();
+        let indexed = "---\nstate: old\n---\nbody";
+        let view = indexed.replace("old", "new");
+        let typed = format!("{indexed} typing");
+        let mut n = node(&svc, 1);
+        n.r.planner = Box::new(crate::plan::CorePlanner);
+        create(&mut n, 1, "a.md", indexed);
+        settle(&mut [&mut n]);
+        n.disk.borrow_mut().drop_publishes = 1;
+        app_document(&mut n, indexed, &view);
+        settle(&mut [&mut n]);
+        assert_eq!(n.disk.borrow().known.get("a.md"), Some(&h(indexed)));
+        assert_eq!(
+            n.r.store().record(&B16([1; 16])).unwrap().unwrap().doc,
+            view
+        );
+        open_editor(&mut n);
+        n.disk.borrow_mut().user_write("a.md", Some(&typed));
+        let acked = n.disk.borrow().acknowledged;
+        app_document(&mut n, &view, &view.replace("new", "done"));
+        assert!(
+            n.disk.borrow().acknowledged > acked,
+            "ordinary ingest must see the unindexed edit"
+        );
+        assert_eq!(
+            n.r.store().editor_writes().unwrap()[0].disk.as_ref(),
+            Some(&typed)
+        );
+        n.r.observe(None).unwrap();
+        settle(&mut [&mut n]);
+        let rec = n.r.store().record(&B16([1; 16])).unwrap().unwrap();
+        assert!(
+            rec.doc.contains("typing")
+                || n.r
+                    .list_holds(n.s)
+                    .unwrap()
+                    .iter()
+                    .any(|hold| matches!(&hold.mine,TextOrBlob::Text(t) if t.contains("typing")))
+        );
+    }
+}
+
+#[test]
+fn review_r3_locked_not_open_needs_a_callback_for_a_new_target_without_a_report() {
+    use crate::api::FenceResult;
+    let (mut n, s) = fenced_note(&FakeLogService::new(), "A");
+    app_document(&mut n, "A", "B");
+    let (cb, _) = editor_apply(&mut n, s);
+    n.disk.borrow_mut().lock_next_publish = true;
+    n.r.fence_result(s, cb, FenceResult::NotOpen).unwrap();
+    assert_eq!(n.file("a.md").as_deref(), Some("A"));
+    app_document(&mut n, "B", "C");
+    assert_eq!(
+        n.file("a.md").as_deref(),
+        Some("A"),
+        "permission for B allowed C"
+    );
+    let (_, ask) = editor_apply(&mut n, s);
+    assert_eq!(ask.expected, h("C"));
+}
+
+#[test]
+fn review_r3_report_error_keeps_the_previous_claim_set() {
+    use crate::api::{FenceEditor, FenceResult};
+    let svc = FakeLogService::new();
+    let (mut n, s) = fenced_note(&svc, "A");
+    create(&mut n, 2, "b.md", "two");
+    settle(&mut [&mut n]);
+    app_document(&mut n, "A", "B");
+    let (cb, _) = editor_apply(&mut n, s);
+    let other = editor_session(&mut n);
+    let claim = |path: &str| {
+        vec![FenceEditor {
+            path: path.into(),
+            buffer: h("buffer"),
+            dirty: true,
+        }]
+    };
+    // The eligibility read succeeds. The first record read after replacing the
+    // session's claim set returns a store I/O error.
+    n.disk.borrow_mut().fail_row_read = Some(1);
+    let result = n.r.fence_report(s, claim("b.md"));
+    assert!(result.is_err(), "fault was not reached: {result:?}");
+    let takeover = n.r.fence_report(other, claim("a.md"));
+    let late = n.r.fence_result(s, cb, FenceResult::Applied);
+    assert!(
+        takeover.is_err() && late.is_ok(),
+        "failed report changed ownership. response={result:?} takeover={takeover:?} pending callback={late:?}"
+    );
+}
+
+#[test]
+fn review_r3_suspect_unchanged_text_cannot_publish_a_cyclic_prefix() {
+    use mdbn_wire::client::PublishState;
+    let svc = FakeLogService::new();
+    let (mut n, _) = fenced_note(&svc, "A");
+    let m1 = app_document(&mut n, "A", "B").mutation;
+    let m2 = app_document(&mut n, "B", "A").mutation;
+    n.r.ingest(vec![Observation {
+        path: "a.md".into(),
+        token: ObservationId(999),
+        base: Some(h("A")),
+        now: Some(Observed::Text("A".into())),
+        moved_from: None,
+        from_replaced_file: false,
+        provenance: Provenance::Suspect,
+    }]);
+    assert!(!n.r.list_holds(n.s).unwrap().is_empty());
+    for m in [m1, m2] {
+        assert_ne!(
+            n.r.receipt(n.s, m).unwrap().published,
+            Some(PublishState::Published)
+        );
+    }
+}
+
+#[test]
+fn an_in_flight_save_after_a_body_delivery_captures_only_the_typed_suffix() {
+    use crate::api::FenceResult;
+    let (mut n, editor) = fenced_note(&FakeLogService::new(), "First");
+    app_document(&mut n, "First", "Second!");
+    let (id, _) = editor_apply(&mut n, editor);
+    n.r.fence_result(editor, id, FenceResult::Applied).unwrap();
+    n.disk.borrow_mut().keep_committed = true;
+    editor_save(&mut n, "First!");
+    settle(&mut [&mut n]);
+    let disk = n.disk.borrow();
+    let ops: Vec<_> = disk
+        .committed
+        .iter()
+        .flat_map(|tx| &tx.pending_put)
+        .filter(|p| p.mutation.source == mdbn_wire::intent::Source::External)
+        .flat_map(|p| &p.mutation.ops)
+        .collect();
+    let [mdbn_wire::attachment_runtime_v1::Op::Legacy(Op::Document(change))] = ops.as_slice()
+    else {
+        panic!("expected exactly one captured document edit: {ops:?}");
+    };
+    assert_eq!(
+        change.base.as_ref().unwrap().doc,
+        Text::Inline("First".into())
+    );
+    assert_eq!(
+        change.new.as_ref().unwrap().doc,
+        Text::Inline("First!".into())
+    );
+}
+
+#[test]
+fn a_clean_partial_save_reoffers_the_missing_piece_and_any_queued_peer_change() {
+    use crate::api::{FenceResult, Push};
+    let old = "---\nstate: draft\n---\nFirst";
+    let delivered = "---\nstate: done\n---\nSecond";
+    let partial = "---\nstate: draft\n---\nSecond";
+    for successor in [false, true] {
+        let svc = FakeLogService::new();
+        let (mut n, editor) = fenced_note(&svc, old);
+        let first = app_document(&mut n, old, delivered).mutation;
+        let (id, _) = editor_apply(&mut n, editor);
+        n.r.fence_result(editor, id, FenceResult::Applied).unwrap();
+        n.disk.borrow_mut().keep_committed = true;
+        editor_save(&mut n, partial);
+        assert_eq!(
+            n.r.receipt(n.s, first).unwrap().published,
+            Some(mdbn_wire::client::PublishState::Publishing)
+        );
+        if successor {
+            let mut peer = node(&svc, 2);
+            peer.r.planner = Box::new(crate::plan::CorePlanner);
+            settle(&mut [&mut n, &mut peer]);
+            app_document(&mut peer, delivered, &delivered.replace("Second", "Third"));
+            settle(&mut [&mut peer, &mut n]);
+        }
+        assert!(
+            n.r.take_pushes()
+                .iter()
+                .all(|(_, p)| !matches!(p, Push::FenceApply { .. }))
+        );
+        n.r.fence_report(
+            editor,
+            vec![crate::api::FenceEditor {
+                path: "a.md".into(),
+                dirty: false,
+                buffer: h(partial),
+            }],
+        )
+        .unwrap();
+        let mut buffer = partial.to_owned();
+        for _ in 0..6 {
+            let Some((id, apply)) = n.r.take_pushes().into_iter().find_map(|(_, p)| match p {
+                Push::FenceApply { id, apply } => Some((id, apply)),
+                _ => None,
+            }) else {
+                break;
+            };
+            let answer = if h(&buffer) == apply.expected {
+                FenceResult::Applied
+            } else if h(&buffer) == apply.base {
+                buffer = apply.edits[0].2.clone();
+                assert_eq!(h(&buffer), apply.expected);
+                FenceResult::Applied
+            } else {
+                FenceResult::BufferChanged(buffer.clone())
+            };
+            n.r.fence_result(editor, id, answer).unwrap();
+        }
+        let final_text = if successor {
+            delivered.replace("Second", "Third")
+        } else {
+            delivered.to_owned()
+        };
+        assert_eq!(buffer, final_text);
+        editor_save(&mut n, &buffer);
+        settle(&mut [&mut n]);
+        assert_eq!(
+            n.r.store().record(&B16([1; 16])).unwrap().unwrap().doc,
+            final_text
+        );
+        let disk = n.disk.borrow();
+        let external = disk
+            .committed
+            .iter()
+            .flat_map(|tx| &tx.pending_put)
+            .filter(|p| p.mutation.source == mdbn_wire::intent::Source::External)
+            .count();
+        assert_eq!(external, 0);
+    }
+}
+
+#[test]
+fn a_displaced_write_with_the_live_base_revision_proves_no_fenced_target() {
+    let mut n = node(&FakeLogService::new(), 1);
+    n.r.planner = Box::new(crate::plan::CorePlanner);
+    create(&mut n, 1, "a.md", "A");
+    settle(&mut [&mut n]);
+    app_document(&mut n, "A", "B");
+    settle(&mut [&mut n]);
+    app_document(&mut n, "B", "A");
+    settle(&mut [&mut n]);
+    open_editor(&mut n);
+    let m = app_document(&mut n, "A", "B").mutation;
+    n.r.ingest(vec![Observation {
+        token: ObservationId(999),
+        from_replaced_file: true,
+        path: "a.md".into(),
+        base: Some(h("A")),
+        now: Some(Observed::Text("B".into())),
+        moved_from: None,
+        provenance: Provenance::Normal,
+    }]);
+    assert_eq!(
+        n.r.receipt(n.s, m).unwrap().published,
+        Some(mdbn_wire::client::PublishState::Publishing)
+    );
+    assert_eq!(
+        n.r.store().editor_writes().unwrap()[0].disk.as_deref(),
+        Some("A")
+    );
+    assert_eq!(n.file("a.md").as_deref(), Some("A"));
+}
+
+#[test]
+fn a_peer_edit_racing_a_local_unlink_can_be_restored_without_an_editor() {
+    // Both holds expose empty mine. Only the unlink expects absence.
+    for local_text in [None, Some("")] {
+        let svc = FakeLogService::new();
+        let mut peer = node(&svc, 1);
+        let mut local = node(&svc, 2);
+        create(&mut peer, 1, "a.md", "A");
+        settle(&mut [&mut peer, &mut local]);
+        local.disk.borrow_mut().user_write("a.md", local_text);
+        peer.disk.borrow_mut().user_write("a.md", Some("B"));
+        settle(&mut [&mut peer]);
+        settle(&mut [&mut local, &mut peer]);
+        let hold = local.r.list_holds(local.s).unwrap().remove(0);
+        assert_eq!(local.file("a.md").as_deref(), local_text);
+        assert_eq!(
+            hold.theirs,
+            Some(mdbn_wire::snapshot::TextOrBlob::Text("B".into()))
+        );
+        local
+            .r
+            .resolve_hold(local.s, hold.id, HoldResolution::TakeTheirs)
+            .unwrap();
+        settle(&mut [&mut local, &mut peer]);
+        assert_eq!(local.file("a.md").as_deref(), Some("B"));
+        assert!(local.r.list_holds(local.s).unwrap().is_empty());
+    }
+}
+
+#[test]
+fn repeating_a_clean_report_before_a_request_is_answered_commits_no_row() {
+    let (mut n, editor) = fenced_note(&FakeLogService::new(), "A");
+    app_document(&mut n, "A", "B");
+    let (cb, _) = editor_apply(&mut n, editor);
+    n.disk.borrow_mut().keep_committed = true;
+    n.r.fence_report(
+        editor,
+        vec![crate::api::FenceEditor {
+            path: "a.md".into(),
+            buffer: h("A"),
+            dirty: false,
+        }],
+    )
+    .unwrap();
+    assert!(n.disk.borrow().committed.is_empty());
+    n.r.fence_result(editor, cb, crate::api::FenceResult::Applied)
+        .unwrap();
+    assert!(
+        n.r.store().editor_writes().unwrap()[0]
+            .acknowledged
+            .is_some()
+    );
 }

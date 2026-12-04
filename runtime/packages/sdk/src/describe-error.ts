@@ -74,7 +74,7 @@ const LABELS: Record<MdbaseErrorAction, string | null> = {
 export const PROBLEM_CODES = [
   // Collection availability.
   "device_offline", "device_not_serving", "desktop_update_required", "old_connector_running", "sync_required", "no_device_registered",
-  "access_removed", "read_only", "capability_missing", "collection_deleted", "collection_unavailable", "moved_to_next_runtime", "device_approval_required",
+  "access_removed", "read_only", "edit_access_required", "capability_missing", "collection_deleted", "collection_unavailable", "moved_to_next_runtime", "device_approval_required",
   // Server outcomes.
   "collection_migrating", "collection_not_yet_migrated", "account_suspended", "update_required", "account_collection_quota_exceeded",
   // MdbaseError codes (the 15).
@@ -194,6 +194,7 @@ const COPY = {
   incompatible: ["This collection isn't compatible", "This collection uses a format this version of the app doesn't support. Update the app.", "update_app", "error"],
   approval_required: APPROVE,
   capability_missing: APPROVE,
+  edit_access_required: ["Edit access needed", "This app needs edit access. You have the Viewer role. Ask the collection's owner for the Editor role, or choose another collection.", "choose_collection", "warning", false, "Choose another collection"],
   contract_mismatch: ["Your collection's format differs", "This collection's record types don't match what this app expects. Set it up again or update the app.", "set_up", "warning"],
   contract_missing: ["Set up this collection", "This collection is missing record types this app needs. Set it up to continue.", "set_up", "info"],
   implementation_missing: ["Set up this collection", "A record type in this collection doesn't provide the fields this app needs. Set it up to continue.", "set_up", "info"],
@@ -294,6 +295,7 @@ const ALIASES: Readonly<Record<string, ProblemCode>> = Object.assign(Object.crea
   application_connection_unavailable: "unavailable", readiness_unavailable: "unavailable",
   grant_activation_timeout: "unavailable",
   request_deadline: "outcome_unknown",
+  renamed: "conflict",
   // Relay pipe closes (pipeCloseError), published as a Private snapshot's problem. A
   // close without a known reason names no cause: an intermediary can strip the close
   // status of a real refusal (it arrives as 1005).
@@ -303,7 +305,7 @@ const ALIASES: Readonly<Record<string, ProblemCode>> = Object.assign(Object.crea
   authorization_unavailable: "unavailable", grant_lease_expired: "unavailable",
   grant_inactive: "forbidden", external_source_forbidden: "forbidden", connector_busy: "rate_limited",
   application_connection_people_unavailable: "people_access", people_unavailable: "people_access",
-  people_response: "people_access", people_binding: "people_access", people_budget: "people_access", people_incomplete: "people_access",
+  people_busy: "busy", people_response: "people_access", people_binding: "people_access", people_budget: "people_access", people_incomplete: "people_access",
   application_selection_empty: "application_selection_invalid", application_selection_duplicate: "application_selection_invalid",
   application_selection_metadata: "application_selection_invalid",
   application_lab_trust_unavailable: "assets", application_production_trust_unavailable: "assets",
@@ -337,6 +339,10 @@ export const INTERNAL_PROBLEM_CODES = [
   "body", "cursor_stale", "data_contract_ambiguous", "data_contract_field_conflict", "data_contract_field_unmapped", "data_contract_not_found",
   "data_contract_not_implemented", "data_contract_promote_typed", "digest_mismatch", "external_op", "invalid_type_definition", "path_taken",
   "revision", "size_mismatch", "transfer_expired", "type_conflict",
+  // Live rooms: what a replica refuses a room or a checkpoint for, why a room
+  // ended, and a flush that could not wait for the room's last save
+  // (`unavailable` carries the copy).
+  "body_base_unavailable", "removed", "room_checkpoint", "room_checkpoint_unsettled", "room_records", "room_sessions",
   // Developer misuse (invalid_request / invalid_record carry the copy).
   "account_secret_length", "access_invalid", "access_no_collection", "application_sign_in_opener", "change_entity_unsupported",
   "click_target_cross_origin", "context_required", "context_type_mismatch", "cursor_expired", "file_upload_identity_mismatch",
@@ -344,7 +350,7 @@ export const INTERNAL_PROBLEM_CODES = [
   "invalid_timeout", "invalid_timer_response", "invalid_typing_response", "invalid_validation_result", "invalid_view",
   "key_id_changed", "query_cursor_required", "read_many_bounds", "read_many_identity_mismatch", "read_many_selection", "record_identity_mismatch",
   "record_lease_policy", "record_links_bounds", "record_links_missing", "record_links_response", "record_links_unsupported",
-  "record_recovery_mismatch", "record_session_budget", "record_validation_stale", "record_witness_required", "strength",
+  "record_recovery_mismatch", "record_room", "record_session_budget", "record_validation_stale", "record_witness_required", "strength",
   "strict_mode", "typing_bounds", "unsupported_push_version", "validation_bounds", "validation_selection",
   "unsynced_transfer_needs_collection", "unsynced_transfer_plan_stale", "unlock_not_locked", "unlock_secret_invalid",
   // The build does not match the app's registration: apps describe this in

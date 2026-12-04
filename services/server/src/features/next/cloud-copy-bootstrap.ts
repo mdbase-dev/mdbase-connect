@@ -16,6 +16,7 @@
 // The control plane never holds a collection key. Each deployment generates its own
 // service device; the first committed record wins, and nothing is ever deleted on a
 // failure path.
+import { requireDesktopSyncVersion } from "./desktop-sync-minimum.js";
 import { advertiseModeCapability, modeCapabilitySchema, requireModeMintCapability } from "./collection-mode-capability.js";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import type { DatabaseConnection, DatabasePool } from "../../database-types.js";
@@ -196,9 +197,10 @@ export function registerCloudCopyRoutes(app: FastifyInstance, options: {
       ({ device, exists } = await inTransaction(options.db, async (client) => {
         await lock(client, collection);
         const owner = await authenticate(client, body, connector, digest);
+        requireDesktopSyncVersion(owner.kind, request.headers["user-agent"]);
         await currentIdentity(client,connector,body.device_id,owner);
         const exists = await existingFor(client, collection, connector.user_id);
-        await requireInstallationScope(client,connector,exists?collection:undefined,!exists);
+        await requireInstallationScope(client,connector,exists?collection:undefined,exists?"locked":"create");
         return { device: owner, exists };
       }));
       if (!exists) {
@@ -208,7 +210,7 @@ export function registerCloudCopyRoutes(app: FastifyInstance, options: {
         await inTransaction(options.db, async (client) => {
           await lock(client, collection);
           await currentIdentity(client, connector, body.device_id, device);
-          await requireInstallationScope(client,connector,undefined,true);
+          await requireInstallationScope(client,connector,undefined,"create");
           // Created concurrently: the retry path rechecks the enrolled device.
           if (await existingFor(client, collection, connector.user_id)) throw new CreateError(503, "not_ready");
           await registerNextCollection(client, {
@@ -281,6 +283,7 @@ export function registerCloudCopyRoutes(app: FastifyInstance, options: {
       device = await inTransaction(options.db, async (client) => {
         await lock(client, collection);
         const joining = await authenticate(client, body, connector, digest);
+        requireDesktopSyncVersion(joining.kind, request.headers["user-agent"]);
         // The connector, account and device are current and stay locked until the
         // enrolment commits: a revocation racing this request waits or wins.
         await currentIdentity(client, connector, body.device_id, joining);

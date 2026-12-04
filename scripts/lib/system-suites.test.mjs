@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { access, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import test from "node:test";
@@ -86,10 +87,71 @@ test("the Linux package fixtures resolve from pinned bases and dated or GA archi
   for (const [, image] of bases.filter(match => match[2] !== "builder")) {
     assert.match(image, /@sha256:[0-9a-f]{64}$/);
   }
-  assert.match(dockerfile, /snapshot\.debian\.org\/archive\/debian\/\d{8}T\d{6}Z/);
-  assert.match(dockerfile, /snapshot\.ubuntu\.com\/ubuntu\/\d{8}T\d{6}Z/);
+  assert.match(dockerfile, /^ARG APT_SNAPSHOT=\d{8}T000000Z$/m);
+  assert.equal([...dockerfile.matchAll(/^ARG APT_SNAPSHOT$/gm)].length, 2);
+  assert.match(dockerfile, /snapshot\.debian\.org\/archive\/debian\/\$\{APT_SNAPSHOT\}/);
+  assert.match(dockerfile, /snapshot\.ubuntu\.com\/ubuntu\/\$\{APT_SNAPSHOT\}/);
   assert.match(dockerfile, /\/fedora\/linux\/releases\/44\/Everything\/\$basearch\/os\//);
   assert.doesNotMatch(dockerfile, /archive\.ubuntu\.com|deb\.debian\.org|^metalink=/m);
+});
+
+test("the Linux package fixture cache entry names the Dockerfile and the deb's dependency inputs", async () => {
+  const { cacheKey, fixtureTag } = await import("../../apps/desktop/test/linux-packages/image.mjs");
+  const dockerfileKey = fixtureTag("deb").split("-").at(-1);
+  const entry = cacheKey();
+  assert.match(entry, new RegExp(`^linux-packages-fixtures-${dockerfileKey}-[0-9a-f]{16}$`));
+  assert.equal(cacheKey(), entry);
+  const workflows = await Promise.all([".github/workflows/server-ci.yml", ".github/workflows/desktop-release.yml"]
+    .map(path => readFile(resolve(repoRoot, path), "utf8")));
+  for (const workflow of workflows) {
+    // Every restore and save uses the computed entry, never a Dockerfile-only key.
+    assert.doesNotMatch(workflow, /linux-packages-fixtures-\$\{\{ hashFiles/);
+    assert.match(workflow, /image\.mjs --cache-key >> "\$GITHUB_OUTPUT"/);
+    // Tag runs restore main's entry without cache-hit; load only an exact match,
+    // never an older entry, and restore exactly the computed key.
+    assert.match(workflow, /Load Linux package fixture images\n\s+if: .* && steps\.linux-fixtures\.outputs\.cache-matched-key == steps\.linux-fixtures-key\.outputs\.key\n/);
+    const restore = workflow.match(/- name: Restore Linux package fixture images\n[\s\S]*?(?=\n\s+- )/)[0];
+    assert.match(restore, /key: \$\{\{ steps\.linux-fixtures-key\.outputs\.key \}\}/);
+    assert.doesNotMatch(restore, /restore-keys:/);
+    assert.doesNotMatch(workflow, /linux-fixtures\.outputs\.cache-hit == 'true'/);
+  }
+  // Server CI stays strict: a failure there shows in qualification. Desktop
+  // Release reaches these steps only on a tag, where a cache failure must fall
+  // back to building the images, and an empty key must never load.
+  const fixtureSteps = workflow => ["Name the Linux package fixture cache entry",
+    "Restore Linux package fixture images", "Load Linux package fixture images"]
+    .map(name => workflow.match(new RegExp(`- name: ${name}\\n[\\s\\S]*?(?=\\n\\s+(?:#|- ))`))[0]);
+  const [serverCi, desktopRelease] = workflows;
+  for (const step of fixtureSteps(serverCi)) assert.doesNotMatch(step, /continue-on-error/);
+  for (const step of fixtureSteps(desktopRelease)) assert.match(step, /\n\s+continue-on-error: true\n/);
+  const [, desktopRestore, desktopLoad] = fixtureSteps(desktopRelease);
+  assert.match(desktopRestore, /if: .*steps\.linux-fixtures-key\.outputs\.key != ''/);
+  assert.match(desktopLoad, /if: .*steps\.linux-fixtures-key\.outputs\.key != '' && /);
+});
+
+test("a Linux package fixture build retries twice with backoff, then fails", async () => {
+  const { buildFixtureForTest, buildRetryDelaysMs, fixtureTag, fixtureTargets } =
+    await import("../../apps/desktop/test/linux-packages/image.mjs");
+  const dockerfile = await readFile(resolve(repoRoot, "apps/desktop/test/linux-packages/Dockerfile"));
+  const key = createHash("sha256").update(dockerfile).digest("hex").slice(0, 16);
+  assert.deepEqual(fixtureTargets.map(fixtureTag), ["builder", "deb", "rpm"]
+    .map(target => `mdbase-linux-packages-fixture:${target}-${key}`));
+  assert.deepEqual(buildRetryDelaysMs, [30_000, 90_000]);
+  const waits = [];
+  let calls = 0;
+  const flaky = failures => args => {
+    calls++;
+    assert.deepEqual(args.slice(0, 6), ["build", "--quiet", "--target", "deb", "--tag", fixtureTag("deb")]);
+    if (calls <= failures) throw new Error("apt-get update exited 100");
+    return "sha256:built";
+  };
+  const wait = ms => waits.push(ms);
+  assert.equal(buildFixtureForTest("deb", fixtureTag("deb"), { wait, run: flaky(2) }), "sha256:built");
+  assert.deepEqual(waits, [30_000, 90_000]);
+  waits.length = 0; calls = 0;
+  assert.throws(() => buildFixtureForTest("deb", fixtureTag("deb"), { wait, run: flaky(3) }), /exited 100/);
+  assert.equal(calls, 3);
+  assert.deepEqual(waits, [30_000, 90_000]);
 });
 
 test("the qualification guide lists the registered suites and current matrix", async () => {

@@ -1,8 +1,9 @@
+import { openLocalCollection } from "./local-collection";
 import { expect, test } from "@playwright/test";
 import { replaceOpeningNoteBody } from "./note-body";
 
 test("note menus move with links, delete immediately, restore, and filter by tag/type", async ({ page }) => {
-  await page.goto("?demo=4");
+  await openLocalCollection(page, 4);
   await expect(page.getByRole("textbox", { name: "Note body" })).toBeVisible();
   const list = page.getByRole("listbox", { name: "Collection notes and files" });
   await list.focus();
@@ -38,20 +39,20 @@ test("note menus move with links, delete immediately, restore, and filter by tag
 for (const width of [1440, 390]) {
   test(`one grouped More menu keeps all actions and the document footer at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 640 });
-    await page.goto("?demo=300");
+    await openLocalCollection(page, 300);
     await expect(page.getByRole("textbox", { name: "Note body" })).toBeVisible();
     await expect(page.getByRole("button", { name: "More note actions" })).toHaveCount(1);
     if (width === 390) await expect(page.locator(".editor-bar button:visible")).toHaveCount(4);
     await page.getByRole("button", { name: "More note actions" }).click();
     const menu = page.getByRole("menu", { name: "More note actions" });
     await expect(menu.getByRole("separator")).toHaveCount(width === 390 ? 4 : 3);
-    await expect(menu.getByRole("menuitem", { name: /Attach file/ })).toHaveCount(1);
+    await expect(menu.getByRole("menuitem", { name: "Request attachment access" })).toBeDisabled();
     await expect(menu.getByRole("menuitem", { name: /Rename/ })).toHaveCount(1);
     const groupStarts = await menu.getByRole("separator").evaluateAll((separators) => separators.map((separator) => separator.nextElementSibling?.textContent));
     expect(groupStarts).toEqual(
       width === 390
-        ? ["Rename path", "Document outline", "Attach file…", "Keyboard shortcuts"]
-        : ["Document outline", "Attach file…", "Keyboard shortcuts"]
+        ? ["Rename path", "Document outline", "Request attachment access", "Keyboard shortcuts"]
+        : ["Document outline", "Request attachment access", "Keyboard shortcuts"]
     );
     if (width === 390) {
       await expect(menu.getByRole("menuitem").first()).toHaveText("Note properties");
@@ -76,7 +77,7 @@ for (const [theme, width, height] of [["light", 1440, 1000], ["dark", 1440, 1000
   test(`all note row variants fit their fixed height in ${theme} at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     await page.addInitScript((theme) => localStorage.setItem("mdbase:theme", theme), theme);
-    await page.goto("?demo=300");
+    await openLocalCollection(page, 300);
     await expect(page.getByRole("textbox", { name: "Note body" })).toBeVisible();
     if (width === 390) await page.getByRole("button", { name: "Back to notes" }).click();
     await page.evaluate(() => document.fonts.ready);
@@ -126,19 +127,29 @@ for (const [theme, width, height] of [["light", 1440, 1000], ["dark", 1440, 1000
     });
     await assertFit();
     await page.locator(".row-fit-fixture").evaluateAll((rows) => rows.forEach((row) => row.remove()));
-    await page.getByRole("combobox", { name: "Search notes and files" }).fill("frontmatter.svg");
-    await expect(page.locator(".file-row").first()).toBeVisible();
-    await assertFit();
-    await page.screenshot({ path: test.info().outputPath(`file-row-fit-${theme}-${width}.png`) });
   });
 }
 
 test("outline skips a shorter marker inside a fenced code example", async ({ page }) => {
-  await page.goto("?demo=4");
+  await openLocalCollection(page, 4);
   const body = page.getByRole("textbox", { name: "Note body" });
   await replaceOpeningNoteBody(body, ["# Start", "~~~~markdown", "~~~", "# Example only", "~~~~", "## After example"].join("\n"));
   await page.getByRole("button", { name: "More note actions" }).click();
   await page.getByRole("menuitem", { name: "Document outline" }).click();
   const headings = page.getByRole("navigation", { name: "Document outline" }).getByRole("button");
   await expect(headings).toHaveText(["Start", "After example"]);
+});
+
+test("a first heading pasted into a new note names the persisted file", async ({ page }) => {
+  await openLocalCollection(page, 2);
+  await page.getByRole("button", { name: "New note", exact: true }).click();
+  const body = page.getByRole("textbox", { name: "Note body", exact: true });
+  await body.click();
+  await page.keyboard.insertText("# First heading\n\nExact content");
+  await expect(page.getByRole("textbox", { name: "Note title" })).toHaveValue("First heading");
+  const path = page.locator(".path-button").first();
+  await expect(path).toHaveAttribute("aria-label", "First heading.md");
+  await page.reload();
+  await expect(path).toHaveAttribute("aria-label", "First heading.md");
+  await expect(body).toHaveText("Exact content");
 });

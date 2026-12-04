@@ -532,6 +532,24 @@ When sync is turned on for an existing folder (or a hosted collection is migrate
 current files become the collection's starting state **without one entry per file and
 without rewriting any file** (FEASIBILITY §2.7):
 
+For a new folder base, the writer starts with the ordinary bucket layout and
+limits it to the largest power of two that fits the log item's 1,024 references
+after accounting for the manifest, resources and five fixed sections. Once this
+layout passes admission, it combines adjacent hash prefixes while every combined
+bucket fits the row and byte allowances below. Fewer chunks reduce the number
+of object reads and staging transactions on the first open. With one resource chunk this gives at
+most 256 buckets and 775 base refs. Every bucket must fit 10,000 rows. Natural
+buckets retain the writer's 8 MiB input limit. Combined buckets have a 2 MiB
+allowance including paths and row headers. This supports the tested layouts
+of 100,000 notes at 3,120 bytes each and 250,000 at 1,500 bytes each. The
+250,000-note layout at 3,120 bytes each exceeds the ceiling. The heaviest
+bucket determines admission, with less than 512 MiB of row data across 256
+combined buckets. A folder outside these bounds is refused before upload.
+Existing bases retain the bucket count in their signed manifest. The first ordinary
+snapshot recalculates the layout from document bytes. For the unchanged 100k
+LAB corpus it uses 1,024 buckets and 3,078 chunk refs, producing an indexed
+manifest that hosted readers currently refuse to install.
+
 1. The adopting replica builds a snapshot of the folder with `seq = 0` and
    `chain = 0…0`, uploads its chunks and manifest, and appends a `base` item.
 2. The state after the `base` item is the manifest's state.
@@ -579,7 +597,12 @@ links by ID and apps' cached IDs stay valid.
 ## 8. Progressive install
 
 A replica that bootstraps, or falls behind the compaction point, proceeds in this
-order. Each step streams chunks one at a time; memory stays bounded by one chunk plus
+order. A bootstrapping replica installs the pointer its first read (`after = 0`)
+offered, once it holds a key to open the manifest; until then it applies the log
+in order and waits for its key at the first sealed entry. Its install is optional,
+since the log it would replace is still readable: the policy and keys from step 1
+are committed with the swap, and when the install is refused the replica keeps
+the state it had and replays the log instead. The hosted replica always replays. Each step streams chunks one at a time; memory stays bounded by one chunk plus
 the index.
 
 1. **Control items.** Read the control items from position 1 (`read` with

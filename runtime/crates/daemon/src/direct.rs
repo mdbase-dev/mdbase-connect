@@ -53,7 +53,7 @@ pub fn client(tls: Option<Arc<rustls::ClientConfig>>) -> Result<reqwest::Client,
     let mut b = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(CONNECT_TIMEOUT)
-        .user_agent(concat!("mdbase-daemon/", env!("CARGO_PKG_VERSION")));
+        .user_agent(format!("mdbase-daemon/{}", crate::BINARY_VERSION));
     if let Some(tls) = tls {
         b = b.use_preconfigured_tls((*tls).clone());
     }

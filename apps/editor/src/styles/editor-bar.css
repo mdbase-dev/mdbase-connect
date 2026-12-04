@@ -291,28 +291,6 @@
   display: none;
 }
 
-.attachment-progress progress {
-  width: min(180px, 24vw);
-  height: 4px;
-  border: 0;
-  border-radius: 50%;
-  overflow: hidden;
-  color: var(--accent);
-  background: var(--hover);
-}
-
-.attachment-progress progress::-webkit-progress-bar {
-  background: var(--hover);
-}
-
-.attachment-progress progress::-webkit-progress-value {
-  background: var(--accent);
-}
-
-.attachment-progress progress::-moz-progress-bar {
-  background: var(--accent);
-}
-
 .rename-confirm {
   flex-wrap: wrap;
   background: var(--canvas);

@@ -253,6 +253,10 @@ msgstr "添加你的第一个集合"
 msgid "Advanced"
 msgstr "高级"
 
+#: src/renderer/legacy-folder-recovery.tsx
+msgid "After reconnecting your folders, open Computers in the Portal and remove the old computer."
+msgstr "重新连接文件夹后，请在门户中打开“计算机”页面并移除旧计算机。"
+
 #: src/renderer/device-requests.tsx
 msgid "Allow"
 msgstr "允许"
@@ -680,6 +684,10 @@ msgstr "在以下位置创建文件夹："
 msgid "Current time zone is {0}."
 msgstr "当前时区为 {0}。"
 
+#: src/renderer/main.tsx
+msgid "Daemon version"
+msgstr "守护进程版本"
+
 #: src/renderer/approval-prompt.tsx
 msgid "Decline"
 msgstr "拒绝"
@@ -742,6 +750,7 @@ msgstr "放弃本地更改"
 msgid "Discard local changes to {0}? They haven't been synced. Copy the file first if you want to keep them."
 msgstr "要放弃对 {0} 的本地更改吗？这些更改尚未同步。如需保留，请先复制文件。"
 
+#: src/renderer/legacy-folder-recovery.tsx
 #: src/renderer/main.tsx
 msgid "Dismiss"
 msgstr "关闭"
@@ -1426,6 +1435,18 @@ msgctxt "Connect interface"
 msgid "Recent activity"
 msgstr "最近活动"
 
+#: src/renderer/legacy-folder-recovery.tsx
+msgid "Reconnect"
+msgstr "重新连接"
+
+#: src/main/main.ts
+msgid "Reconnect {folder} as a local collection? This removes its old collection ID from mdbase.yaml. Your notes and attachments stay where they are."
+msgstr "要将 {folder} 重新连接为本地集合吗？这将从 mdbase.yaml 中移除旧的集合 ID。笔记和附件将保留在原处。"
+
+#: src/renderer/legacy-folder-recovery.tsx
+msgid "Reconnect local folders"
+msgstr "重新连接本地文件夹"
+
 #: src/renderer/main.tsx
 msgid "Releases are checked against signed provenance before installation."
 msgstr "安装前会依据签名来源验证发布版本。"
@@ -1697,6 +1718,11 @@ msgstr "无法开启同步。请重试。{unchanged}"
 msgid "Sync needs attention."
 msgstr "请检查同步状态。"
 
+#. placeholder {0}: cloud.syncVersions.minimum
+#: src/renderer/main.tsx
+msgid "Sync requires version {0} or later."
+msgstr "同步需要 {0} 或更高版本。"
+
 #: src/renderer/view-model.ts
 msgid "Sync setup stopped, and the collection is paused. Close this window, then choose Resume before trying again. {unchanged}"
 msgstr "同步设置已停止，集合已暂停。请关闭此窗口，选择“恢复”后再重试。{unchanged}"
@@ -1866,6 +1892,10 @@ msgstr "此电脑已登录"
 msgid "This computer signed out"
 msgstr "此电脑已退出登录"
 
+#: src/renderer/legacy-folder-recovery.tsx
+msgid "This computer used an older version of Connect. Sign in again to reconnect your local folders."
+msgstr "此计算机之前使用的是旧版 Connect。请重新登录以重新连接本地文件夹。"
+
 #: src/renderer/main.tsx
 msgid "This computer's account, app approval and background behavior."
 msgstr "此电脑的账户、应用批准和后台行为。"
@@ -2004,6 +2034,10 @@ msgstr "未命名"
 msgctxt "Local connection status"
 msgid "Up to date"
 msgstr "已是最新状态"
+
+#: src/renderer/daemon-view.mts
+msgid "Update mdbase to resume sync."
+msgstr "请更新 mdbase 以恢复同步。"
 
 #: src/renderer/main.tsx
 msgctxt "Connect interface"

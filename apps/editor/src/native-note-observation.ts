@@ -36,6 +36,7 @@ export class NativeNoteObservation implements NoteObservation {
   private readonly changeListeners = new Set<(change: EditorCollectionChange) => void>();
   private readonly watch: ChangesWatch;
   private readonly stopWatchState: () => void;
+  private readonly stopLedger: () => void;
   /** Confirmed native index, keyed by original record ID. */
   private confirmed = new Map<string, Note>();
   private overlays: Overlay[] = [];
@@ -52,6 +53,25 @@ export class NativeNoteObservation implements NoteObservation {
     // Registered before the first page so no change between pages is missed.
     this.watch = client.watchChanges(batch => this.accept(batch));
     this.stopWatchState = this.watch.subscribe((state, error) => this.watchChanged(state, error));
+    // A receipt can settle a local edit without another change to its Markdown.
+    // Feed those records through the same exact reread as a collection change.
+    const deferred = new Set<string>();
+    const reconcileDeferred = () => {
+      const writes = client.ledger.getSnapshot();
+      if (writes.saveState === "saved_on_device") {
+        for (const write of writes.pending) for (const id of write.records) deferred.add(id);
+      }
+      if (!writes.restored || !deferred.size) return;
+      const pending = new Set(writes.pending.flatMap(write => write.records));
+      for (const id of deferred) {
+        if (pending.has(id)) continue;
+        deferred.delete(id);
+        if (client.ledger.stateOf(id) === "saved") this.queued.add(id);
+      }
+      if (this.queued.size) void this.drain();
+    };
+    this.stopLedger = client.ledger.subscribe(reconcileDeferred);
+    reconcileDeferred();
     markInventory("start", 0);
     this.ready = this.load(false).then(outcome => {
       if (outcome.ok) markInventory("complete", this.confirmed.size);
@@ -101,6 +121,7 @@ export class NativeNoteObservation implements NoteObservation {
     this.closed = true;
     this.lifetime.abort();
     this.stopWatchState();
+    this.stopLedger();
     this.watch();
     this.listeners.clear();
     this.changeListeners.clear();
@@ -199,7 +220,9 @@ export class NativeNoteObservation implements NoteObservation {
       return { ok: true };
     } catch (error) {
       if (this.closed || signal.aborted || isMdbaseError(error, "cancelled")) return cancelled();
-      const problem = nativeProblem(error);
+      const problem = nativeProblem(isMdbaseError(error, "invalid_request") && error.reason === "cursor_stale"
+        ? new EditorGatewayError({ ...error.toProblem(), message: t`The collection changed while its notes were loading. Reload to try again.` }, { cause: error })
+        : error);
       // A failed body upgrade leaves the last complete metadata inventory
       // usable. The hydration caller still receives the failure for retry.
       if (optionalHydration && this.snapshot.state === "loading") this.publish({ state: "ready" }, "reload");
@@ -331,6 +354,7 @@ export class NativeNoteObservation implements NoteObservation {
 
 function noteRecord(record: RecordView): Note {
   return {
+    id: record.id,
     path: record.path,
     revision: record.revision,
     types: [...record.types],

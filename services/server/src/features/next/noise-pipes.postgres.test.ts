@@ -10,6 +10,7 @@ import Fastify from "fastify";
 import websocket from "@fastify/websocket";
 import { LocalRelayBroker, pipeSubject } from "../relay/relay-broker.js";
 import { DEFAULT_NOISE_PIPE_LIMITS, registerNoisePipeClientRoute } from "./noise-pipes.js";
+import type { EgressMeter } from "../usage/egress.js";
 import { localGrantFixture } from "./next-fixtures.test-helper.js";
 import { tokenHash } from "../../security.js";
 import { deviceBindDigest, deviceRegistrationDigest } from "./devices.js";
@@ -394,7 +395,7 @@ describePostgres("Noise pipe revocation backstop", () => {
     url.searchParams.set("options", `-csearch_path=${schema}`);
     db = await createDatabase(url.toString());
     await app.register(websocket);
-    registerNoisePipeClientRoute(app, { db, broker, limits: { ...DEFAULT_NOISE_PIPE_LIMITS, revalidateMs: 100 } });
+    registerNoisePipeClientRoute(app, { db, broker, egress: { add: () => undefined } as unknown as EgressMeter, limits: { ...DEFAULT_NOISE_PIPE_LIMITS, revalidateMs: 100 } });
     base = (await app.listen({ host: "127.0.0.1", port: 0 })).replace(/^http/, "ws");
   }, 60_000);
 

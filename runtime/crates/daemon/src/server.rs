@@ -47,6 +47,7 @@ mod enable_sync;
 mod folder;
 mod grants;
 mod holds;
+mod legacy_folders;
 mod lifecycle;
 mod rejoin;
 mod relay_host;
@@ -140,6 +141,9 @@ pub struct Daemon {
     confirmer: std::sync::RwLock<Arc<dyn crate::confirm::Confirmer>>,
     /// Grants with an automatic sealed-scope publication task in flight.
     grant_publications: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    /// Private grant approvals (grant, log position) reported to the control
+    /// plane, or being reported, while the daemon runs.
+    grant_reports: std::sync::Mutex<std::collections::BTreeSet<(String, u64)>>,
     /// Weak self for automatic publication retries from `&self` feed handling.
     self_weak: std::sync::OnceLock<std::sync::Weak<Daemon>>,
     /// The localhost link for the Obsidian runtime.
@@ -166,6 +170,8 @@ struct Account {
     pairing: Option<String>,
     /// Reason code of the last account-link problem; cleared when the relay connects.
     last_error: Option<String>,
+    /// Last data-loss P1 sync floor announced by this account’s relay.
+    sync_minimum_version: Option<String>,
     /// Background device registration retries, while registration keeps failing.
     registration: Option<tokio::task::AbortHandle>,
     /// Reason code while this device is not registered with the account; shown as

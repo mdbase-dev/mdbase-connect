@@ -192,15 +192,18 @@ pub fn collection_from_params(params: &Cbor) -> [u8; 16] {
 /// requests of a collection always reach the same instance).
 #[derive(Debug, Default)]
 pub struct NonceCache {
-    seen: std::sync::Mutex<std::collections::BTreeMap<[u8; 32], i64>>,
+    seen: std::sync::Mutex<std::collections::BTreeSet<[u8; 32]>>,
 }
 
 impl NonceCache {
     /// Record `nonce`; false if it was already used.
     pub fn first_use(&self, nonce: &[u8; 32], now: i64) -> bool {
         let mut s = self.seen.lock().unwrap();
-        s.retain(|_, exp| *exp > now);
-        s.insert(*nonce, now + HTTP_NONCE_TTL_MS).is_none()
+        // The issuance timestamp is the big-endian prefix, so expiry is ordered.
+        while s.first().is_some_and(|n| http_nonce_expires_at(n) < now) {
+            s.pop_first();
+        }
+        s.insert(*nonce)
     }
 }
 
@@ -422,13 +425,28 @@ pub fn http_nonce(secret: &[u8], now: i64, random: [u8; 8]) -> [u8; 32] {
     n
 }
 
+/// Last millisecond when this HTTP nonce can be accepted.
+pub fn http_nonce_expires_at(nonce: &[u8; 32]) -> i64 {
+    let issued = i64::from_be_bytes(nonce[..8].try_into().unwrap());
+    issued.saturating_add(HTTP_NONCE_TTL_MS)
+}
+
 /// True when `nonce` is one this service issued with [`http_nonce`] and it is
 /// still within its lifetime. Stateless: single use is the caller's check.
 pub fn http_nonce_fresh(secret: &[u8], nonce: &[u8; 32], now: i64) -> bool {
     let ts = u64::from_be_bytes(nonce[..8].try_into().unwrap()) as i64;
     crate::service::ct_eq(&hmac(secret, &nonce[..16])[..16], &nonce[16..])
-        && now - ts <= HTTP_NONCE_TTL_MS
+        && now <= http_nonce_expires_at(nonce)
         && ts <= now + 5_000
+}
+
+/// Decode a gateway-issued HTTP nonce for a signed request or a browser socket.
+pub fn parse_fresh_http_nonce(secret: &[u8], encoded: &str, now: i64) -> Option<[u8; 32]> {
+    if encoded.len() != 64 {
+        return None;
+    }
+    let nonce = unhex(encoded)?.try_into().ok()?;
+    http_nonce_fresh(secret, &nonce, now).then_some(nonce)
 }
 
 /// Verify a plain HTTPS request (§3): token, a fresh nonce (≤ 5 minutes) and a
@@ -561,12 +579,7 @@ pub fn verify_http_claims(
     if claims.expires_at <= now {
         return Err(unauth("expired"));
     }
-    let nonce: [u8; 32] = unhex(nonce_hex)
-        .and_then(|v| v.try_into().ok())
-        .ok_or_else(|| unauth("nonce"))?;
-    if !http_nonce_fresh(secret, &nonce, now) {
-        return Err(unauth("nonce"));
-    }
+    let nonce = parse_fresh_http_nonce(secret, nonce_hex, now).ok_or_else(|| unauth("nonce"))?;
     let sig: [u8; 64] = unhex(sig_hex)
         .and_then(|v| v.try_into().ok())
         .ok_or_else(|| unauth("possession"))?;
@@ -675,6 +688,20 @@ mod tests {
             seen,
             now,
         )
+    }
+
+    #[test]
+    fn http_nonce_is_single_use_through_its_last_valid_millisecond() {
+        let issued = 1_000_000;
+        let secret = [7; 32];
+        let nonce = http_nonce(&secret, issued, [1; 8]);
+        let encoded = mdbn_wire::render::hex(&nonce);
+        let seen = NonceCache::default();
+        assert!(seen.first_use(&nonce, issued));
+        let last = issued + HTTP_NONCE_TTL_MS;
+        assert_eq!(parse_fresh_http_nonce(&secret, &encoded, last), Some(nonce));
+        assert!(!seen.first_use(&nonce, last));
+        assert_eq!(parse_fresh_http_nonce(&secret, &encoded, last + 1), None);
     }
 
     /// Two requests whose nonces were issued in the same millisecond are both

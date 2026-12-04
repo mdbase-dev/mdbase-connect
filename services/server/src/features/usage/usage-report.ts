@@ -6,6 +6,7 @@ import {
   reportWindowDays
 } from "../instance-admin/auth-admin-compatibility.js";
 import { invitationStatus } from "../instance-admin/instance-admin-invitations.js";
+import { EGRESS_RETENTION_DAYS, egressReport } from "./egress.js";
 
 // Operator-only product usage report. Every figure is derived from control-plane
 // rows: no collection content, path, query, or per-operation record is read.
@@ -113,7 +114,8 @@ export async function usageReport(
     pairings,
     pairingChallenges,
     fileUsage,
-    entitlementGrants
+    entitlementGrants,
+    egress
   ] = await Promise.all([
     db.query<{
       id: string;
@@ -144,8 +146,9 @@ export async function usageReport(
       expires_at: Timestamp;
     }>("SELECT id, accepted_at, revoked_at, expires_at FROM invitations"),
     // An app installation holds a connector too, but it is not a computer.
-    db.query<{ user_id: string }>(
-      `SELECT c.user_id FROM connectors c
+    db.query<{ user_id: string; connector_version: string | null; revoked_at: Timestamp | null; kind: string | null }>(
+      `SELECT c.user_id, c.connector_version, c.revoked_at, d.kind FROM connectors c
+       LEFT JOIN next_devices d ON d.connector_id = c.id
        LEFT JOIN installation_device_credentials k ON k.connector_id = c.id
        WHERE k.connector_id IS NULL`
     ),
@@ -293,7 +296,8 @@ export async function usageReport(
       `SELECT user_id, profile_code FROM account_entitlement_grants
        WHERE revoked_at IS NULL AND starts_at <= now()
          AND (ends_at IS NULL OR ends_at > now())`
-    )
+    ),
+    egressReport(db, since)
   ]);
 
   // Test accounts exercise production through the real apps. None of their
@@ -329,6 +333,15 @@ export async function usageReport(
     pairingChallenges.rows.map((row) => row.challenge.toString("base64url"))
   );
 
+  // Pre-native Desktop releases (including beta.126) have no next_devices row.
+  // Count each still-paired connector once, including offline computers.
+  const desktopVersions = new Map<string, number>();
+  for (const { connector_version: reported, revoked_at, kind } of connectors.rows) {
+    if (revoked_at || (kind !== null && kind !== "desktop")) continue;
+    // Relay hello is self-reported. Only numeric Desktop release labels leave the server.
+    const version = reported && reported !== "0.0.0" && /^\d{1,9}\.\d{1,9}\.\d{1,9}(?:-beta\.\d{1,9})?$/u.test(reported) ? reported : "unknown";
+    desktopVersions.set(version, (desktopVersions.get(version) ?? 0) + 1);
+  }
   const pairedUsers = new Set(connectors.rows.map((row) => row.user_id));
   const collectionUsers = new Set([
     ...localCollections.rows.map((row) => row.user_id),
@@ -577,6 +590,7 @@ export async function usageReport(
   return {
     schema_version: 1,
     generated_at: generatedAt.toISOString(),
+    desktop_devices_by_version: Object.fromEntries([...desktopVersions].sort(([a], [b]) => a.localeCompare(b))),
     window: { days: windowDays, starts_at: since.toISOString() },
     accounts: {
       total: users.rows.length,
@@ -658,6 +672,7 @@ export async function usageReport(
         mobile: deviceUsers("mobile")
       }
     },
+    egress,
     retention: { cohorts },
     applications: [...usage.entries()]
       .filter(([, entry]) =>
@@ -774,6 +789,7 @@ interface UsageRetentionResult {
   refresh_tokens: number;
   authorization_requests: number;
   pairing_requests: number;
+  egress_bytes: number;
 }
 
 export async function pruneUsageHistory(
@@ -805,7 +821,12 @@ export async function pruneUsageHistory(
          AND (consumed_at IS NULL OR id NOT IN (
            SELECT pairing_id FROM installation_device_pairings
          ))`
-    )
+    ),
+    // Byte counts hold no account; they are kept for the longest report window.
+    egress_bytes: (await db.query(
+      "DELETE FROM egress_bytes WHERE hour < $1",
+      [new Date(now.getTime() - EGRESS_RETENTION_DAYS * DAY_MS)]
+    )).rowCount ?? 0
   };
 }
 

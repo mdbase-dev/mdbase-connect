@@ -1,5 +1,6 @@
 import { MdbasePeopleClient, type MdbaseApplicationConnection } from "@mdbase-dev/sdk";
 import { createApplicationFixture, createTestApp, MemoryReplica, type MemoryReplicaOptions, type TestAppCollection, type TestAppOptions } from "@mdbase-dev/sdk/testing";
+import { NativeEditorGateway } from "../native-gateway";
 import { vi } from "vitest";
 import manifest from "../../public/.well-known/mdbase-app.json";
 
@@ -21,8 +22,10 @@ export async function testApp(options: Omit<TestAppOptions, "declaration"> = {})
   return { ...app, calls };
 }
 
-async function nativeConnection(options: MemoryReplicaOptions = {}) {
-  const replica = new MemoryReplica({ confirmDelayMs: 0, ...options });
+// Ordinary-editing regressions exercise a replica without room-v1.
+type FixtureOptions = Omit<MemoryReplicaOptions, "rooms"> & { rooms?: boolean };
+async function nativeConnection(options: FixtureOptions = {}) {
+  const replica = new MemoryReplica({ confirmDelayMs: 0, ...options, rooms: options.rooms ? undefined : false });
   const client = await replica.client();
   owned.push(client);
   const metadata = vi.fn(async () => { throw new Error("No inferred metadata permission"); });
@@ -39,12 +42,19 @@ async function nativeConnection(options: MemoryReplicaOptions = {}) {
 
 /** A ready test app whose "Notes" collection is one real native connection
  * with controllable currentness and metadata. */
-export async function readyFixture(options: MemoryReplicaOptions = {}, seed?: (replica: MemoryReplica) => void, others: readonly TestAppCollection[] = []) {
+export async function readyFixture(options: FixtureOptions = {}, seed?: (replica: MemoryReplica) => void, others: readonly TestAppCollection[] = []) {
   const native = await nativeConnection(options);
   seed?.(native.replica);
   const app = await testApp({ collections: [{ id: native.replica.collection, name: "Notes" }, ...others] });
   app.controls.setConnections([native.connection]);
   return { ...app, ...native };
+}
+
+export async function nativeGatewayFixture() {
+  const { mdbase, connection } = await readyFixture();
+  const gateway = new NativeEditorGateway(mdbase, connection);
+  owned.push({ close: () => gateway.dispose() });
+  return gateway;
 }
 
 /** Work before connecting: an application fixture with a "Notes" collection and

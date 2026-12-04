@@ -25,6 +25,7 @@ import { updateActions } from "../main/update-actions";
 import { consumePairingCompleted } from "./onboarding-state.mjs";
 import { pollWhileVisible, singleFlight } from "./visible-poll.mjs";
 import { retainCollections, retainSnapshot } from "./snapshot.mjs";
+import { LegacyFolderRecovery } from "./legacy-folder-recovery";
 import { SignInPanel } from "./sign-in-panel";
 import {
   MobileProductBar,
@@ -286,6 +287,8 @@ function App() {
             {notice && <div className="mdbase-message is-success">{notice}</div>}
           </div>
 
+          {status && (route === "overview" || route === "collections") &&
+            <LegacyFolderRecovery signedIn={status.signed_in} busy={busy} onAct={act} />}
           {cloud !== null && !cloud.configured && <div hidden={route === "activity"}>
             <SignInPanel cloud={cloud} reason={signInReason} onPairing={onPairing} />
           </div>}
@@ -393,6 +396,7 @@ function Settings({ cloud, connectionLabel, connectionDetail, requireApproval, s
           <div className="settings-rows">
             <SettingRow label={t(i18n)({ message: "mdbase service", context: "Connect interface" })} value={cloud.serverUrl ?? t(i18n)`Signed in`} detail={cloud.online ? t(i18n)`Connected` : t(i18n)`Saved app access still works on this computer`} mono />
             <SettingRow label={t(i18n)({ message: "Connection", context: "Connect interface" })} value={connectionLabel} detail={connectionDetail ?? t(i18n)`Keeps apps on your other devices connected to this computer`} />
+            {cloud.syncVersions && <SettingRow label={t(i18n)`Daemon version`} value={cloud.syncVersions.daemon} detail={t(i18n)`Sync requires version ${cloud.syncVersions.minimum} or later.`} mono />}
             <ComputerNameRow name={cloud.computerName ?? null} busy={busy} onAct={onAct} onNotice={onNotice} />
           </div>
           <div className="portal-connection-actions">

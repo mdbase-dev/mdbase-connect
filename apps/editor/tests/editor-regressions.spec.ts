@@ -1,4 +1,7 @@
-import { expect, test, type BrowserContext } from "@playwright/test";
+import { draftCheckpoints } from "./draft-checkpoints";
+import { expect, test } from "@playwright/test";
+
+import { registerEditor, waitForLocalWorkspace } from "./local-collection";
 
 const fixture = "tests/fixtures/editor-regressions.html";
 
@@ -28,6 +31,7 @@ for (const folder of ["_mdbase/types", null]) {
 test("opens the newest persisted note when there is no remembered tab", async ({ context, page }) => {
   await registerEditor(context);
   await page.goto(fixture + "?scenario=newest-note");
+  await waitForLocalWorkspace(page);
   await expect(page.getByRole("status", { name: "Saved only in this browser" })).toBeVisible();
   await expect(page.getByRole("textbox", { name: "Note body" })).toHaveText("Body of second");
 });
@@ -64,22 +68,6 @@ test("an open Private collection explains a disconnect and keeps the same note o
   await expect(advice).toHaveCount(0);
   await expect(title).toHaveValue("review");
 });
-
-async function registerEditor(context: BrowserContext) {
-  await context.route("https://connect.mdbase.dev/v1/apps/register", async (route) => {
-    const { manifest } = route.request().postDataJSON();
-    const digest = "cc".repeat(32);
-    await route.fulfill({ headers: { "access-control-allow-origin": "*" }, json: { application: {
-      id: "55555555-5555-4555-8555-555555555555",
-      name: manifest.name,
-      manifest_digest: digest,
-      canonical_identity: `bundle:${manifest.id}:sha256:${digest}`,
-      family_identity: `bundle:${manifest.id}`,
-      distribution: "web",
-      application_declaration: manifest
-    } } });
-  });
-}
 
 test("two tabs of the same Editor build share their workspace across reloads", async ({ context, page }) => {
   await registerEditor(context);
@@ -237,33 +225,58 @@ for (const reload of [true, false]) {
     await context.setOffline(true);
     await page.evaluate(() => (window as ReplicaWindow).offlineFixture.replica().setOnline(false));
     await body.fill("Browser offline edit");
-    await expect.poll(() => page.evaluate(() => {
-      const key = Object.keys(localStorage).find(key => key.startsWith("mdbase-editor:draft:v1:"));
-      return key && JSON.parse(localStorage.getItem(key)!).awaitingSync;
-    })).toBe(true);
+    await expect.poll(async () => (await page.evaluate(draftCheckpoints))
+      .some(row => row.body === "Browser offline edit" && !!row.capture)).toBe(true);
+    await expect(editor.getByText("Saved on this device", { exact: true }).first()).toBeVisible();
     if (reload) {
       const navigation = page.waitForEvent("framenavigated", frame => frame.url().endsWith("?scenario=offline-editor"));
       await editor.locator("body").evaluate(() => location.reload());
       const reloaded = await navigation;
       expect(await reloaded.evaluate(() => navigator.onLine)).toBe(false);
       await expect(body).toHaveText("Browser offline edit");
-      await expect(body).toBeEditable();
+      await expect(body).not.toBeEditable();
+      await expect(editor.getByRole("status", { name: "Unsaved draft found" })).toBeVisible();
     }
+    const [checkpoint] = await page.evaluate(draftCheckpoints);
     await context.setOffline(false);
-    await page.evaluate(() => {
-      const fixture = (window as ReplicaWindow).offlineFixture;
-      const [pending] = fixture.client().ledger.getSnapshot().pending;
-      fixture.replica().reject(pending.mutationId);
-      fixture.replica().editElsewhere(pending.records[0], { body: "Concurrent remote edit" });
-      fixture.replica().setOnline(true);
-    });
-    const recovery = editor.getByRole("status", { name: "Unsaved draft found" });
-    await expect(body).toHaveText("Concurrent remote edit");
-    await recovery.getByText("Review recovered text").click();
-    await expect(recovery.locator("pre")).toHaveText("Browser offline edit");
-    await recovery.getByRole("button", { name: "Restore unsaved edits" }).click();
-    await editor.getByRole("button", { name: "Keep my edits" }).click();
+    await page.evaluate(mutationId => {
+      const replica = (window as ReplicaWindow).offlineFixture.replica();
+      replica.reject(mutationId, { code: "conflict", reason: "revision", recovery: "refresh", message: "Concurrent change" });
+      replica.editElsewhere(replica.allRecords[0].id, { body: "Concurrent remote edit" });
+      replica.setOnline(true);
+    }, checkpoint.capture!.ref.mutationId);
+    await expect(body).toHaveText("Browser offline edit");
+    if (reload) {
+      const recovery = editor.getByRole("status", { name: "Unsaved draft found" });
+      await recovery.getByText("Review recovered text").click();
+      await expect(recovery).toContainText("Concurrent remote edit");
+      await recovery.getByRole("button", { name: "Restore unsaved edits" }).click();
+    } else {
+      await editor.getByRole("button", { name: "Keep my edits" }).click();
+    }
     await expect.poll(() => page.evaluate(() =>
       (window as ReplicaWindow).offlineFixture.replica().allRecords[0].body)).toBe("Browser offline edit");
   });
 }
+
+test("a clipboard paste over the SDK budget leaves the editor and the replica unchanged", async ({ page, context }) => {
+  type ReplicaWindow = Window & { offlineFixture: import("@mdbase-dev/sdk/testing").TestApp };
+  await page.goto("tests/fixtures/editor-regressions.html?scenario=offline-replica");
+  const app = page.frameLocator('iframe[title="Editor"]');
+  const body = app.getByRole("textbox", { name: "Note body", exact: true });
+  await expect(body).toBeEditable();
+  const before = await body.innerText();
+  const stored = () => page.evaluate(() => (window as ReplicaWindow).offlineFixture.replica().allRecords[0].body);
+  const original = await stored();
+  await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: new URL(page.url()).origin });
+  await page.evaluate(() => navigator.clipboard.writeText("a".repeat(8_388_609)));
+  await body.focus();
+  await body.press("End");
+  await body.press("Control+v");
+  await expect(app.getByText("This note is too large or too many notes are open.")).toBeVisible();
+  expect((await body.innerText()).length).toBe(before.length);
+  expect(await body.innerText()).toBe(before);
+  expect(await stored()).toBe(original);
+  await body.fill("Admitted next");
+  await expect.poll(stored).toBe("Admitted next");
+});

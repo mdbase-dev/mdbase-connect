@@ -1,11 +1,39 @@
+import { useState, type ComponentProps } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "./test/locale";
 import userEvent from "@testing-library/user-event";
 import type { CollectionTypeDescriptor } from "./connect-types";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { NoteDocument } from "./model";
-import { PropertiesPanel } from "./PropertiesPanel";
+import { PropertyEdits } from "./property-edits";
+import { PropertiesPanel as Panel } from "./PropertiesPanel";
 import { schemaDateInputValue } from "./schema-date";
 import { chooseOption } from "./test/select";
+
+function PropertiesPanel(props: Omit<ComponentProps<typeof Panel>, "values" | "confirmDiscard" | "onSave" | "edits"> & {
+  edits?: PropertyEdits;
+  onSave: (base: NoteDocument, patch: Record<string, unknown>) => Promise<unknown>;
+}) {
+  const [edits] = useState(() => props.edits ?? new PropertyEdits());
+  const [failure, setFailure] = useState<{ error: unknown }>();
+  const [staged, setStaged] = useState<{ note: NoteDocument; values: NoteDocument["frontmatter"] }>();
+  const [source, setSource] = useState<{ before: NoteDocument; after: NoteDocument }>();
+  const note = source?.before === props.note ? source.after : props.note;
+  const values = staged?.note === note ? staged.values : note.frontmatter;
+  if (failure) throw failure.error;
+  return <Panel {...props} edits={edits} note={note} onSaveDocument={props.onSaveDocument && (async (text, base) => {
+    const saved = await props.onSaveDocument!(text, base);
+    if (saved) setSource({ before: props.note, after: saved });
+    return saved;
+  })} values={values} confirmDiscard={async () => true}
+    onSave={(patch) => {
+      const next = { ...values };
+      for (const [key, value] of Object.entries(patch)) {
+        if (value === undefined) delete next[key]; else next[key] = value;
+      }
+      setStaged({ note, values: next });
+      void Promise.resolve(props.onSave(note, patch)).catch(error => setFailure({ error }));
+    }} />;
+}
 
 vi.mock("./CodeEditor", () => ({
   CodeEditor: ({ value, onChange, onBlur, label, readOnly }: { value: string; onChange?: (value: string) => void; onBlur?: () => void; label: string; readOnly?: boolean }) =>
@@ -19,20 +47,85 @@ vi.mock("./DeferredCodeEditor", async () => ({
 afterEach(() => vi.useRealTimers());
 
 describe("typed note properties", () => {
-  it("reports a discarded invalid change only if the user edited the properties", () => {
+  it("hands over parsed fields immediately and keeps only invalid JSON for a discard decision", async () => {
+    const edits = new PropertyEdits();
     const onSave = vi.fn();
-    const onDiscardInvalid = vi.fn();
+    const close = vi.fn();
+    render(<PropertiesPanel note={eventNote} types={[]} edits={edits} onClose={close} onSave={onSave} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Advanced" }));
+    const raw = screen.getByLabelText("Raw frontmatter JSON");
+    fireEvent.change(raw, { target: { value: JSON.stringify({ ...eventNote.frontmatter, topic: "New" }) } });
+    expect(onSave).toHaveBeenCalledExactlyOnceWith(eventNote, { topic: "New" });
+    expect(edits.dirty).toBe(false);
+    fireEvent.change(raw, { target: { value: "{" } });
+    expect(edits.dirty).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Close properties" }));
+    await waitFor(() => expect(close).toHaveBeenCalledOnce());
+    expect(edits.dirty).toBe(false);
+    expect(onSave).toHaveBeenCalledOnce();
+  });
+
+  it.each(["Fields", "Advanced"])("discards a schema-invalid %s value without handing it over or warning on unload", async mode => {
+    const edits = new PropertyEdits();
+    const onSave = vi.fn();
+    const close = vi.fn();
     const type = { ...eventType, schema: { type: "object", properties: { rating: { type: "integer", maximum: 5 } } } };
-    const open = (rating: number) => render(<PropertiesPanel note={{ ...eventNote, frontmatter: { rating } }}
-      types={[type]} onClose={vi.fn()} onDiscardInvalid={onDiscardInvalid} onSave={onSave} />);
-    open(9).unmount();
-    expect(onDiscardInvalid).not.toHaveBeenCalled();
-    const panel = open(3);
-    commit(screen.getByRole("textbox", { name: "rating" }), "9");
-    expect(screen.getByText("Enter 5 or less.")).toBeVisible();
-    panel.unmount();
+    const note = { ...eventNote, frontmatter: { rating: 3 } };
+    render(<PropertiesPanel note={note} types={[type]} edits={edits} onSave={onSave} onClose={close} />);
+    if (mode === "Fields") commit(screen.getByRole("textbox", { name: "rating" }), "9");
+    else {
+      fireEvent.click(screen.getByRole("tab", { name: "Advanced" }));
+      fireEvent.change(screen.getByRole("textbox", { name: "Raw frontmatter JSON" }), { target: { value: '{"rating":9}' } });
+    }
+    expect(screen.getByText("Fix invalid fields to continue saving")).toBeVisible();
+    expect(edits.dirty).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Close properties" }));
+    await waitFor(() => expect(close).toHaveBeenCalledOnce());
+    expect(edits.raw).toBeUndefined();
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it.each(["close", "navigate"])("reports the discard of a valid sibling edit held behind an invalid field on %s", async exit => {
+    const onDiscardInvalid = vi.fn();
+    const onSave = vi.fn();
+    const edits = new PropertyEdits();
+    const note = { ...eventNote, frontmatter: { rating: 49, title: "Before" } };
+    const type = { ...eventType, schema: { type: "object", properties: {
+      rating: { type: "string" }, title: { type: "string" }
+    } } };
+    const view = render(<PropertiesPanel note={note} types={[type]} edits={edits} onClose={() => {}}
+      onDiscardInvalid={onDiscardInvalid} onSave={onSave} />);
+    commit(screen.getByRole("textbox", { name: "title" }), "After");
+    expect(screen.getByText("Enter text.")).toBeVisible();
+    expect(edits.dirty).toBe(false);
+    if (exit === "close") fireEvent.click(screen.getByRole("button", { name: "Close properties" }));
+    view.unmount();
     expect(onDiscardInvalid).toHaveBeenCalledOnce();
     expect(onSave).not.toHaveBeenCalled();
+    expect(edits.raw).toBeUndefined();
+  });
+
+  it("releases focus-held typing each time a chip input commits without blurring", async () => {
+    const user = userEvent.setup();
+    const edits = new PropertyEdits();
+    const onSave = vi.fn();
+    const note = { ...eventNote, frontmatter: { tags: ["first"] } };
+    render(<PropertiesPanel note={note} types={[]} edits={edits} onSave={onSave} onClose={() => {}} />);
+    const input = screen.getByRole("textbox", { name: "tags" });
+    for (const tag of ["second", "third"]) {
+      await user.type(input, tag);
+      expect(edits.dirty).toBe(true);
+      await user.keyboard("{Enter}");
+      expect(screen.getByRole("button", { name: `Remove ${tag}` })).toBeVisible();
+      expect(input).toHaveFocus();
+      expect(edits.dirty).toBe(false);
+    }
+    expect(onSave).toHaveBeenLastCalledWith(note, { tags: ["first", "second", "third"] });
+    await user.type(input, "cancelled");
+    expect(edits.dirty).toBe(true);
+    await user.keyboard("{Escape}");
+    expect(input).toHaveValue("");
+    expect(edits.dirty).toBe(false);
   });
 
   it("shows values that are not what the type says and saves only once each is put right", async () => {
@@ -61,7 +154,7 @@ describe("typed note properties", () => {
     fireEvent.change(tags, { target: { value: "next" } });
     fireEvent.keyDown(tags, { key: "Enter" });
     await act(async () => vi.advanceTimersByTime(500));
-    expect(onSave).toHaveBeenCalledExactlyOnceWith(note.path, { rating: "49", tags: ["original", "next"], title: "After" });
+    expect(onSave).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ path: note.path }), { rating: "49", tags: ["original", "next"], title: "After" });
     view.unmount();
   });
 
@@ -84,7 +177,7 @@ describe("typed note properties", () => {
     expect(onSave).not.toHaveBeenCalled();
     fireEvent.blur(rating);
     await act(async () => vi.advanceTimersByTime(500));
-    expect(onSave).toHaveBeenCalledExactlyOnceWith(note.path, { rating: "49 stars" });
+    expect(onSave).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ path: note.path }), { rating: "49 stars" });
   });
 
   it("shows and corrects a mismatched nullable scalar", async () => {
@@ -100,7 +193,7 @@ describe("typed note properties", () => {
     rating.focus();
     fireEvent.keyDown(rating, { key: "Enter" });
     await act(async () => vi.advanceTimersByTime(500));
-    expect(onSave).toHaveBeenCalledExactlyOnceWith(note.path, { rating: "49" });
+    expect(onSave).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ path: note.path }), { rating: "49" });
   });
 
   it("saves again once a field that was wrong is emptied", async () => {
@@ -114,7 +207,7 @@ describe("typed note properties", () => {
     expect(screen.queryByText("Enter text.")).toBeNull();
     commit(screen.getByRole("textbox", { name: "title" }), "After");
     await act(async () => vi.advanceTimersByTime(500));
-    expect(onSave).toHaveBeenCalledExactlyOnceWith(note.path, { title: "After" });
+    expect(onSave.mock.calls.map(call => call[1])).toEqual([{ rating: undefined }, { title: "After" }]);
   });
 
   it("never saves on closing while a field is still wrong", async () => {
@@ -145,35 +238,6 @@ describe("typed note properties", () => {
     const facts = within(container.querySelector(".file-facts") as HTMLElement);
     expect(facts.getByText("Size").nextElementSibling).toHaveTextContent("0 B");
     expect(facts.getByText("Modified").nextElementSibling).not.toHaveTextContent("Unknown");
-  });
-
-  it("keeps property saves silent until slow, leaves the keyboard where it is, and retries failures", async () => {
-    vi.useFakeTimers();
-    let reject!: (error: Error) => void;
-    const onSave = vi.fn().mockImplementationOnce(() => new Promise<void>((_done, fail) => { reject = fail; })).mockResolvedValue(undefined);
-    const view = render(<PropertiesPanel note={eventNote} types={[eventType]} body="Forty two words would be a lot to write out here." onClose={() => {}} onSave={onSave} />);
-    expect(screen.getByText("Words").nextElementSibling).toHaveTextContent("11");
-    const input = moment("starts_at");
-    commit(input, "2026-07-23T09:45:00");
-    // The save starts after the field is left; the keyboard is by then in the next thing.
-    const next = screen.getByRole("button", { name: /^event_date: / });
-    next.focus();
-    await act(async () => vi.advanceTimersByTime(500));
-    expect(onSave).toHaveBeenCalledOnce();
-    expect(view.container.querySelector(".property-save-state")).toBeEmptyDOMElement();
-    act(() => vi.advanceTimersByTime(1_499));
-    expect(screen.queryByText("Saving…")).not.toBeInTheDocument();
-    act(() => vi.advanceTimersByTime(1));
-    expect(screen.getByText("Saving…")).toBeInTheDocument();
-    expect(next).toHaveFocus();
-    await act(async () => reject(new Error("Offline")));
-    expect(screen.getByRole("alert")).toHaveTextContent("Offline");
-    expect(next).toHaveFocus();
-    fireEvent.click(screen.getByRole("button", { name: "Retry save" }));
-    await act(async () => vi.advanceTimersByTime(500));
-    expect(onSave).toHaveBeenCalledTimes(2);
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    expect(view.container.querySelector(".property-save-state")).toBeEmptyDOMElement();
   });
 
   it("keeps healthy source saves silent and a failed source actionable", async () => {
@@ -244,8 +308,7 @@ describe("typed note properties", () => {
     await user.type(within(screen.getByRole("dialog", { name: "event_date" })).getByRole("textbox"), "2026-07-23{Enter}");
     expect(screen.getByRole("button", { name: "event_date: Jul 23, 2026" })).toBeVisible();
     commit(startsAt, "2026-07-23T09:45:00");
-    await waitFor(() => expect(onSave).toHaveBeenCalledWith("Events/planning.md", {
-      event_date: "2026-07-23",
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ path: "Events/planning.md" }), {
       starts_at: new Date("2026-07-23T09:45:00").toISOString()
     }), { timeout: 1_500 });
   });
@@ -272,8 +335,7 @@ describe("typed note properties", () => {
     expect(screen.getByRole("alert")).toBeVisible();
     await chooseOption(user, screen.getByRole("combobox", { name: "contacts 2 kind" }), "phone");
     await user.type(screen.getByRole("textbox", { name: "contacts 2 value" }), "+44 20 0000 0000{Enter}");
-    await waitFor(() => expect(onSave).toHaveBeenCalledWith("People/ada.md", {
-      profile: { display_name: "Ada Byron" },
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ path: "People/ada.md" }), {
       contacts: [
         { kind: "email", value: "ada@example.com" },
         { kind: "phone", value: "+44 20 0000 0000" }
@@ -298,13 +360,13 @@ describe("typed note properties", () => {
     expect(provided.queryByRole("combobox")).toBeNull();
 
     await user.type(title, "Ready{Enter}");
-    await waitFor(() => expect(onSave).toHaveBeenCalledWith("Notes/missing.md", { title: "Ready" }), { timeout: 1_500 });
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ path: "Notes/missing.md" }), { title: "Ready" }), { timeout: 1_500 });
   });
 
-  it("validates inline and keeps the edited draft open after a failed save", async () => {
+  it("validates inline and hands over the corrected form", async () => {
     const user = userEvent.setup();
-    const onSave = vi.fn().mockRejectedValue(new Error("Server rejected the record."));
-    render(<PropertiesPanel note={invalidNote} types={[schemaLedType]} error="Server rejected the record." onClose={vi.fn()} onSave={onSave} />);
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    render(<PropertiesPanel note={invalidNote} types={[schemaLedType]} onClose={vi.fn()} onSave={onSave} />);
 
     const title = screen.getByRole("textbox", { name: "title" });
     await user.clear(title);
@@ -315,7 +377,7 @@ describe("typed note properties", () => {
 
     await user.clear(title);
     await user.type(title, "Edited title{Enter}");
-    await waitFor(() => expect(onSave).toHaveBeenCalledWith("Notes/invalid.md", { title: "Edited title", nullable: null }), { timeout: 1_500 });
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ path: "Notes/invalid.md" }), { title: "Edited title" }), { timeout: 1_500 });
     expect(screen.getByRole("textbox", { name: "title" })).toHaveValue("Edited title");
     expect(screen.getByRole("complementary", { name: "Note properties" })).toBeInTheDocument();
   });
@@ -334,18 +396,18 @@ describe("typed note properties", () => {
     await user.click(screen.getByRole("button", { name: "Property options" }));
     await user.click(screen.getByRole("menuitem", { name: "Edit as source" }));
     const editor = screen.getByLabelText("Complete record source");
-    const normalized = sourceNote.document!.replace(/\r\n/g, "\n");
+    const normalized = sourceNote.document.replace(/\r\n/g, "\n");
     expect(editor).toHaveValue(normalized);
     fireEvent.change(editor, { target: { value: `${normalized}More.\n` } });
     fireEvent.blur(editor);
-    await waitFor(() => expect(onSaveDocument).toHaveBeenCalledWith(`${normalized}More.\n`, sourceNote.document));
+    await waitFor(() => expect(onSaveDocument).toHaveBeenCalledWith(`${normalized}More.\n`, expect.objectContaining({ revision: sourceNote.revision })));
     expect(onClose).not.toHaveBeenCalled();
     expect(screen.getByRole("complementary", { name: "Note properties" })).toBeInTheDocument();
 
     onSaveDocument.mockClear();
     fireEvent.change(editor, { target: { value: `${normalized}More again.\n` } });
     await user.click(screen.getByRole("button", { name: "Save source" }));
-    await waitFor(() => expect(onSaveDocument).toHaveBeenCalledWith(`${normalized}More again.\n`, `${normalized}More.\n`));
+    await waitFor(() => expect(onSaveDocument).toHaveBeenCalledWith(`${normalized}More again.\n`, expect.objectContaining({ revision: "revision-6" })));
     expect(onClose).toHaveBeenCalledOnce();
   });
 
@@ -380,7 +442,7 @@ describe("typed note properties", () => {
     fireEvent.change(screen.getByLabelText("Raw frontmatter JSON"), {
       target: { value: JSON.stringify(noteWithFieldEdit.frontmatter, null, 2) }
     });
-    await waitFor(() => expect(onSave).toHaveBeenCalledWith(sourceNote.path, noteWithFieldEdit.frontmatter), { timeout: 1_500 });
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ path: sourceNote.path }), { custom: "old" }), { timeout: 1_500 });
     view.rerender(<PropertiesPanel
       note={noteWithFieldEdit}
       types={[]}
@@ -395,7 +457,7 @@ describe("typed note properties", () => {
     const nextDocument = oldDocument.replace("custom: old", "custom: from-source");
     fireEvent.change(sourceEditor, { target: { value: nextDocument } });
     fireEvent.blur(sourceEditor);
-    await waitFor(() => expect(onSaveDocument).toHaveBeenCalledWith(nextDocument, oldDocument));
+    await waitFor(() => expect(onSaveDocument).toHaveBeenCalledWith(nextDocument, expect.objectContaining({ revision: noteWithFieldEdit.revision })));
     const fieldSaveCount = onSave.mock.calls.length;
     await new Promise((resolve) => window.setTimeout(resolve, 650));
     expect(onSave).toHaveBeenCalledTimes(fieldSaveCount);
@@ -451,7 +513,7 @@ describe("typed note properties", () => {
     expect(screen.getByRole("textbox", { name: "profile website" })).toBeVisible();
 
     await user.type(bio, "Mathematician{Enter}");
-    await waitFor(() => expect(onSave).toHaveBeenCalledWith("People/ada.md", {
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ path: "People/ada.md" }), {
       profile: { display_name: "Ada", bio: "Mathematician" }
     }), { timeout: 1_500 });
 
@@ -570,6 +632,7 @@ const eventNote: NoteDocument = {
     starts_at: "2026-07-21T05:15:30.000Z"
   },
   body: "# Planning\n",
+  document: '---\nevent_date: "2026-07-21"\nstarts_at: "2026-07-21T05:15:30.000Z"\n---\n# Planning\n',
   types: ["event"],
   revision: "revision-1",
   file: { name: "planning.md", folder: "Events", size: 0, mtime: "" }
@@ -612,6 +675,7 @@ const contactNote: NoteDocument = {
     contacts: [{ kind: "email", value: "ada@example.com" }]
   },
   body: "# Ada\n",
+  document: "---\nprofile: { display_name: Ada }\ncontacts: [{ kind: email, value: ada@example.com }]\n---\n# Ada\n",
   types: ["contact"],
   revision: "revision-2",
   file: { name: "ada.md", folder: "People", size: 0, mtime: "" }
@@ -636,6 +700,7 @@ const schemaLedNote: NoteDocument = {
   frontmatter: {},
   effectiveFrontmatter: { status: "draft" },
   body: "",
+  document: "",
   types: ["note"],
   revision: "revision-3",
   file: { name: "missing.md", folder: "Notes", size: 0, mtime: "" }

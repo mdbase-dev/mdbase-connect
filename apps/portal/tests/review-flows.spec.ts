@@ -619,7 +619,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
   }
 }
 
-for (const provider of ["GitHub", "Google"]) test(`OAuth signup with ${provider} requires agreements before getting started`, async ({ page }) => {
+for (const provider of ["GitHub", "Google"]) test(`OAuth signup with ${provider} requires agreements before collection setup`, async ({ page }) => {
   await openScenario(page, "signup");
   await page.getByRole(provider === "GitHub" ? "link" : "button", { name: `Continue with ${provider}` }).click();
   await expect(page).toHaveURL(/\/signup\?external=1/);
@@ -629,9 +629,8 @@ for (const provider of ["GitHub", "Google"]) test(`OAuth signup with ${provider}
   expect((await page.request.get("/v1/me")).status()).toBe(401);
   await page.getByRole("checkbox", { name: /I agree to the/ }).check();
   await expect(page.getByRole("checkbox", { name: /Send me occasional product updates/ })).not.toBeChecked();
-  const gettingStarted = page.waitForURL(/\/getting-started$/, { waitUntil: "commit" });
   await create.click();
-  await gettingStarted;
+  await expect(page.getByText("Add your first collection", { exact: true })).toBeVisible();
 });
 
 for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
@@ -1169,14 +1168,14 @@ test("account session revocation sticks after reload", async ({ page }) => {
 });
 
 test("signup creates the starter collection and hands off to the configured Editor", async ({ page, baseURL }) => {
-  await page.route("http://127.0.0.1:4802/?demo=300", route => route.fulfill({ contentType: "text/html", body: "<h1>Editor handoff</h1>" }));
+  await page.route("http://127.0.0.1:4802/", route => route.fulfill({ contentType: "text/html", body: "<h1>Editor handoff</h1>" }));
   await openScenario(page, "signup-agreements");
   await page.getByRole("textbox", { name: "Name", exact: true }).fill("Maya Chen");
   await page.getByLabel("Password", { exact: true }).fill("a-long-local-review-password");
   await page.getByLabel("Confirm password", { exact: true }).fill("a-long-local-review-password");
   await page.getByRole("checkbox", { name: /I agree to the/ }).check();
   await page.getByRole("button", { name: "Create account", exact: true }).click();
-  await expect(page).toHaveURL("http://127.0.0.1:4802/?demo=300");
+  await expect(page).toHaveURL("http://127.0.0.1:4802/");
   await expect(page.getByRole("heading", { name: "Editor handoff" })).toBeVisible();
   await page.goto(`${baseURL}/collections`);
   await expect(page.getByText("My first collection", { exact: true }).first()).toBeVisible();

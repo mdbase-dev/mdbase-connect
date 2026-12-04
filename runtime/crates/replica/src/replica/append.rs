@@ -25,7 +25,7 @@ use mdbn_wire::common::{B16, Bytes, Hash, Uuid};
 use mdbn_wire::entry::EntryPayload;
 use mdbn_wire::envelope::{Item, ItemKind};
 use mdbn_wire::intent::Op;
-use mdbn_wire::log_service::{AppendParams, AppendResult, ReadParams};
+use mdbn_wire::log_service::{AppendParams, AppendResult, ReadParams, SnapshotPointer};
 
 /// How long the escrow waits, after the last policy item (`issued_at`), for the
 /// hosted replica to grant the key to a newly enrolled device before granting it
@@ -122,7 +122,10 @@ impl AppendState {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Inflight {
     Append,
-    Read,
+    /// Highest reported head when this prefix read was queued.
+    Read {
+        known_head: u64,
+    },
     Subscribe,
     VerifyHead,
     SnapPut,
@@ -170,10 +173,18 @@ pub(crate) enum Inflight {
     History,
     /// A record version's entry or blob part (`history.rs`).
     HistoryVersion,
-    /// A presence stream join: (record, stream) (`presence.rs`).
-    PresenceJoin(Uuid, mdbn_wire::common::B16),
-    /// A presence message: (record, stream).
-    PresenceSend(Uuid, mdbn_wire::common::B16),
+    /// An ephemeral stream join: (purpose, record, stream) (`stream.rs`).
+    StreamJoin(
+        crate::crypto::keys::StreamPurpose,
+        Uuid,
+        mdbn_wire::common::B16,
+    ),
+    /// An ephemeral stream message: (purpose, record, stream).
+    StreamSend(
+        crate::crypto::keys::StreamPurpose,
+        Uuid,
+        mdbn_wire::common::B16,
+    ),
     Other,
 }
 
@@ -251,6 +262,7 @@ impl<S: Store> Replica<S> {
         if self.apply_fault.is_some()
             || self.install.is_some()
             || self.hosted_reindex_read_held()
+            || self.read_retry_at.is_some()
             || self.reading
             || self.unindexed_sources.pending()
             || self.reverse_text_sources.pending()
@@ -282,7 +294,12 @@ impl<S: Store> Replica<S> {
             kinds: None,
             max_bytes: self.read_bytes(),
         }));
-        self.inflight.insert(id, Inflight::Read);
+        self.inflight.insert(
+            id,
+            Inflight::Read {
+                known_head: self.head_known,
+            },
+        );
     }
 
     pub(crate) fn queue_verify_head(&mut self) {
@@ -1277,7 +1294,7 @@ impl<S: Store> Replica<S> {
                 (!rest.is_empty()).then(|| super::lost_tail::encode_resurrected(&rest)),
             ));
         }
-        self.store.commit(tx)?;
+        let affected = self.rebuild_local_view_with_tx(&BTreeSet::new(), tx)?;
         self.refused = fence;
         if let Some((warn, paths)) = warnings {
             for (path, code) in paths {
@@ -1295,7 +1312,9 @@ impl<S: Store> Replica<S> {
             self.push_durable_receipt(r.clone());
             self.hosted_resolve(r);
         }
-        self.after_local_change()?;
+        self.status_dirty = true;
+        self.notify(&affected);
+        self.materialize()?;
         Ok(())
     }
 
@@ -1609,6 +1628,7 @@ impl<S: Store> Replica<S> {
 
     fn on_read_reply(
         &mut self,
+        known_head: u64,
         reply: LogReply,
         _provenance: Option<super::log_session::MatchedLogReply>,
     ) {
@@ -1634,21 +1654,23 @@ impl<S: Store> Replica<S> {
                     self.begin_install();
                     return;
                 }
+                if self.bootstrap_install(r.snapshot) {
+                    return;
+                }
                 if r.head < self.head.seq {
                     self.on_lost_tail(super::lost_tail::Signal::HeadBelow(r.head));
                     return;
                 }
                 self.apply_items(r.items);
-                if self.apply_fault.is_some() {
+                if self.apply_fault.is_some() || self.bootstrap_install(None) {
                     return;
                 }
                 if self.rolling_back() {
                     self.repair_step();
                 }
-                if !r.more && self.head.seq >= r.head {
-                    // A complete read is the service's word on its head: drop any
-                    // higher head heard of that it does not hold, so no unbacked
-                    // claim keeps this replica reading instead of appending.
+                if !r.more && self.head.seq >= r.head && self.head_known <= known_head {
+                    // The reply settles hints known before the request. A newer
+                    // hint may have arrived after the service answered this read.
                     self.head_known = r.head.max(self.head.seq);
                 }
                 if r.more || self.head.seq < r.head {
@@ -1658,13 +1680,65 @@ impl<S: Store> Replica<S> {
                         self.on_lost_tail(super::lost_tail::Signal::Diverged(r.head));
                         return;
                     }
-                    self.caught_up = true;
+                    self.caught_up = self.head_known == r.head;
                 }
             }
             Ok(_) => {}
+            Err(LogError::Service {
+                code: LogErrorCode::RateLimited | LogErrorCode::Unavailable,
+                retry_after_ms,
+                ..
+            }) => {
+                const MAX_READ_RETRY_HINT_MS: u64 = 5 * 60_000;
+                let delay = retry_after_ms.map_or(self.tuning.retry_ms, |hint| {
+                    hint.min(MAX_READ_RETRY_HINT_MS)
+                });
+                self.read_retry_at = Some(self.now().saturating_add_unsigned(delay));
+            }
             Err(LogError::Offline) => self.connection = Connection::Offline,
             Err(_) => {}
         }
+    }
+
+    /// A new replica starts from the newest snapshot instead of replaying the
+    /// whole log (`snapshot.md` §8), with the checks of a behind-retention
+    /// install. It remembers the pointer its first read offered and installs
+    /// once it holds a key to open the manifest: a device keyed in order stops
+    /// applying there, and one granted only after it joined waits for its key
+    /// at the first sealed entry first. A refused snapshot leaves it replaying.
+    /// The hosted replica replays.
+    fn bootstrap_install(&mut self, offered: Option<SnapshotPointer>) -> bool {
+        if self.head.seq == 0 && offered.is_some() {
+            self.bootstrap_snapshot = offered;
+        }
+        if !self.bootstrap_due() {
+            return false;
+        }
+        self.bootstrap_snapshot = None;
+        self.install_bootstrap = Some(super::snapshot::BootstrapInstall {
+            before: super::apply_checkpoint::Checkpoint::capture(self),
+            meta: Vec::new(),
+        });
+        self.begin_install();
+        true
+    }
+
+    /// Whether the remembered bootstrap snapshot should install now; forgets it
+    /// once it never will.
+    pub(crate) fn bootstrap_due(&mut self) -> bool {
+        let Some(p) = &self.bootstrap_snapshot else {
+            return false;
+        };
+        if p.seq <= self.head.seq
+            || self.install.is_some()
+            || self.install_refused == Some(p.manifest)
+            || self.is_hosted()
+            || !self.snapshot_install_available()
+        {
+            self.bootstrap_snapshot = None;
+            return false;
+        }
+        self.sealer.current_epoch().is_some()
     }
 
     fn on_verify_head(&mut self, reply: LogReply) {
@@ -1723,6 +1797,13 @@ impl<S: Store> Replica<S> {
 
     /// Run timers without granting another repair/replay slice after cold open.
     pub fn tick_timers(&mut self) {
+        let now = self.now();
+        if self.read_retry_at.take_if(|at| *at <= now).is_some()
+            && !self.local_only()
+            && !self.hosted_blocked_except_reindex()
+        {
+            self.request_read();
+        }
         if self.hosted_reindex_pending() {
             return;
         }
@@ -1743,7 +1824,6 @@ impl<S: Store> Replica<S> {
             return;
         }
         self.hosted_key_rebuild_step();
-        let now = self.now();
         match std::mem::replace(&mut self.append, AppendState::Idle) {
             AppendState::RetryAt(t, sent) if now >= t && !self.repairing() => {
                 self.send_append(sent)
@@ -1768,6 +1848,7 @@ impl<S: Store> Replica<S> {
         self.unindexed_reverse_upload_step();
         self.maybe_build();
         self.presence_step();
+        self.room_step();
         self.flush_status();
     }
 
@@ -1823,10 +1904,13 @@ impl<S: Store> Replica<S> {
             // work, and a newly enrolled device's key grant waits behind the whole
             // backlog (connect#1850). Only a tick that applied a full budget
             // asks, so a stalled read never spins; the host keeps its own floor.
-            self.hosted_catchup_continues().then(|| self.now()),
+            self.read_retry_at.or_else(|| {
+                self.hosted_catchup_continues()
+                    .then(|| self.now())
+                    .or(stall_probe)
+            }),
             self.query_index_flush_due().then(|| self.now()),
             grant,
-            stall_probe,
             upload,
             fetch,
             ingest,
@@ -1837,9 +1921,11 @@ impl<S: Store> Replica<S> {
             reverse_upload,
             install_native,
             install_text,
+            self.next_editor_wakeup(),
             self.attachment_read_deadline(),
             self.declared_setup_rpc_job.as_ref().map(|job| job.deadline),
             self.presence_next_wakeup(),
+            self.room_next_wakeup(),
         ]
         .into_iter()
         .flatten()
@@ -1901,10 +1987,7 @@ impl<S: Store> Replica<S> {
         // A failed call, or a head fetch answered with anything but `subscribed`.
         // A refused stream call says nothing about the log.
         let failed = (reply.is_err()
-            && !matches!(
-                kind,
-                Inflight::PresenceJoin(..) | Inflight::PresenceSend(..)
-            ))
+            && !matches!(kind, Inflight::StreamJoin(..) | Inflight::StreamSend(..)))
             || (kind == Inflight::Subscribe
                 && !matches!(reply, Ok(LogResponse::Subscribed { .. })));
         if kind == Inflight::Subscribe
@@ -1917,7 +2000,7 @@ impl<S: Store> Replica<S> {
         }
         match kind {
             Inflight::Append => self.on_append_reply(id, reply),
-            Inflight::Read => self.on_read_reply(reply, provenance),
+            Inflight::Read { known_head } => self.on_read_reply(known_head, reply, provenance),
             Inflight::VerifyHead => self.on_verify_head(reply),
             Inflight::Subscribe => match reply {
                 Ok(LogResponse::Subscribed { head, head_chain }) => {
@@ -1992,10 +2075,12 @@ impl<S: Store> Replica<S> {
             }
             Inflight::History => self.on_history_reply(id, reply),
             Inflight::HistoryVersion => self.on_history_version_reply(id, reply),
-            Inflight::PresenceJoin(record, stream) => {
-                self.on_presence_joined(record, stream, reply)
+            Inflight::StreamJoin(purpose, record, stream) => {
+                self.on_stream_joined(purpose, record, stream, reply)
             }
-            Inflight::PresenceSend(record, stream) => self.on_presence_sent(record, stream, reply),
+            Inflight::StreamSend(purpose, record, stream) => {
+                self.on_stream_sent(purpose, record, stream, reply)
+            }
             Inflight::Other => {}
         }
         if failed {

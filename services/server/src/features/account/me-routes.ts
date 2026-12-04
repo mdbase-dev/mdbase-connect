@@ -140,7 +140,7 @@ export function registerAccountOverviewRoute(
     // its revocation completes, or while it asks for reauthorization.
     const grants = await options.db.query(
       `SELECT * FROM (
-       SELECT g.id, g.operations, g.scope, g.file_capability, g.created_at, g.revoked_at,
+       SELECT g.id, g.operations, g.scope, g.file_capability, g.reviewed_file_actions, g.created_at, g.revoked_at,
               g.reauthorization_required_at, g.reauthorization_reason,
               CASE
                 WHEN g.revoked_at IS NULL THEN 'active'

@@ -1,7 +1,7 @@
 import { act, render, screen } from "./test/locale";
 import { EditorView } from "@codemirror/view";
 import userEvent from "@testing-library/user-event";
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CodeEditor } from "./CodeEditor";
 
@@ -30,6 +30,30 @@ function flushFrame() {
 }
 
 describe("CodeEditor mount focus ownership", () => {
+  it("inserts an attachment's links through one pane of a split note only", async () => {
+    type Insertion = NonNullable<Parameters<typeof CodeEditor>[0]["insertion"]>;
+    function Split() {
+      const [value, setValue] = useState("One two three.");
+      const [insertion, setInsertion] = useState<Insertion>();
+      const [focused, setFocused] = useState<"left" | "right">("right");
+      const pane = (side: "left" | "right") =>
+        <CodeEditor value={value} onChange={setValue} label={side} autoFocus={false} insertion={focused === side ? insertion : undefined} />;
+      return <>
+        <button onClick={() => setInsertion({ id: 1, text: "[plan.txt](<plan.txt>)", block: true, applied: () => setInsertion(undefined) })}>Attach</button>
+        <button onClick={() => setFocused("left")}>Use left</button>
+        {pane("left")}{pane("right")}
+        <output>{value}</output>
+      </>;
+    }
+    const user = userEvent.setup();
+    render(<Split />);
+    await user.click(screen.getByRole("button", { name: "Attach" }));
+    const saved = screen.getByRole("status").textContent!;
+    expect(saved.split("[plan.txt](<plan.txt>)")).toHaveLength(2);
+    await user.click(screen.getByRole("button", { name: "Use left" }));
+    expect(screen.getByRole("status").textContent).toBe(saved);
+  });
+
   it("briefly marks only changed remote lines, clears on edits, and stays quiet while typing", () => {
     const { container, rerender } = render(<CodeEditor value={"One\nTwo\nThree"} label="Note body" autoFocus={false} remoteApplyToken={0} />);
     rerender(<CodeEditor value={"One\nChanged\nThree"} label="Note body" autoFocus={false} remoteApplyToken={1} />);

@@ -88,6 +88,10 @@ fn record_row(
 }
 
 impl ChunkRows {
+    pub(in crate::replica) fn inclusion(&self) -> &Option<FileInclusion> {
+        &self.index.settings
+    }
+
     pub(crate) fn new(collection: mdbn_wire::common::Uuid, epoch: u64) -> ChunkRows {
         ChunkRows {
             collection,

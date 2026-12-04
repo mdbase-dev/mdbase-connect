@@ -11,7 +11,7 @@ import type { AppInitialSyncWait } from "./initial-sync.js";
 import { MdbaseClient, type ClientOptions } from "../client.js";
 import { TimersApi } from "../timers.js";
 import { appTimerPortClient } from "./timer-port.js";
-import { createAppCollectionSql, type AppCollectionSqlOptions, type AppLedgerRows } from "../app-storage/collection-sql.js";
+import { createReplicaSql, type AppCollectionSqlOptions } from "../app-storage/collection-sql.js";
 import { AppCollectionJoinLedger } from "./collection-join-ledger.js";
 import { AppCollectionSetupJournal, type AppCollectionSetupJournalOptions } from "./collection-setup-journal.js";
 import { attachAppCollectionControl, appCollectionControlClient, type AppCollectionControlClient, type AppResourceSetupPort } from "./collection-control.js";
@@ -97,7 +97,7 @@ const fail = (reason: AppWebCollectionError["reason"]) => new AppWebCollectionEr
  * result remains state/connection/close; subscribe is optional assessment push. */
 export function createAppWebCollectionAdapter(source: AppWebCollectionAdapterOptions): AppWebSignInSessionOptions<AppWebNativeCollection>["openCollection"] {
   const options = Object.freeze({...source, setupJournal: Object.freeze({...source.setupJournal})});
-  const openSql = createAppCollectionSql(options.sql);
+  const openSql = createReplicaSql(options.sql);
   if (typeof options.handoff !== "function") throw fail("binding");
   // One open adapter per collection; several collections may be open at once
   // (each page of the app shows its own).
@@ -399,10 +399,13 @@ export function createAppWebCollectionAdapter(source: AppWebCollectionAdapterOpt
       }
       const receipt = host.registeredReceipt();
       if (receipt.installationId !== scope.installation) throw fail("binding");
-      let ledgerRows: AppLedgerRows | null = null;
-      const openLedgerSql: typeof openSql = async input => { const opened = await openSql(input); ledgerRows = opened.ledger ?? null; return opened; };
+      let storage: Awaited<ReturnType<typeof openSql>> | undefined;
+      const openReplicaSql: typeof openSql = async input => {
+        storage = await openSql(input);
+        return storage;
+      };
       report("opening_store");
-      await host.openCollectionSql({signal: life.signal, replicaId: receipt.deviceId, endpoint: 0, openSql: openLedgerSql}); check();
+      await host.openCollectionSql({signal: life.signal, replicaId: receipt.deviceId, endpoint: 0, openSql: openReplicaSql}); check();
       // A replica that completed a sync before answers from this device: its
       // token request starts now and the open does not wait for it. A Private
       // device settles its key over the log first, so it keeps the wait. A
@@ -476,6 +479,9 @@ export function createAppWebCollectionAdapter(source: AppWebCollectionAdapterOpt
         report("syncing");
         await host.waitForVerifiedRead({signal: life.signal, cold: !warm, onProgress: report});
         check();
+        // The initial replay has committed. Release its large WAL before the
+        // drive loop starts or a tab receives a data port.
+        if (!isPrivate && !warm) storage?.checkpoint();
       }
       // Drive the log now: the first catch-up below needs it, and a write or
       // file transfer drives the log at once rather than on the next turn.
@@ -505,7 +511,7 @@ export function createAppWebCollectionAdapter(source: AppWebCollectionAdapterOpt
       // One setup turn across the tabs: a tab never races another tab's setup steps.
       const setupTurn = {owner: null};
       const controlFor = (dataPort: MessagePort, port: MessagePort, foreground: (active: boolean) => void, failed: () => void) =>
-        attachAppCollectionControl(port, {scope, generation}, {journal: journal!, resourceSetup: host.attachDataFacade(dataPort), signal: life.signal, isCurrent: current, ledger: () => current() ? ledgerRows : null, setupTurn,
+        attachAppCollectionControl(port, {scope, generation}, {journal: journal!, resourceSetup: host.attachDataFacade(dataPort), signal: life.signal, isCurrent: current, ledger: () => current() ? storage?.ledger ?? null : null, setupTurn,
           assess(state) {check(); assessment = state; changed();}, foreground, onProtocolFailure: failed,
           ...(withPeople ? {peopleAuthority: host.peopleAuthority()} : {})});
       timers = host.openTimersPort({scope,generation,signal:life.signal}); check();

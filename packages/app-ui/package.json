@@ -56,6 +56,10 @@
       "types": "./dist/codemirror.d.ts",
       "import": "./dist/codemirror.js"
     },
+    "./room": {
+      "types": "./dist/room.d.ts",
+      "import": "./dist/room.js"
+    },
     "./live-preview": {
       "types": "./dist/live-preview.d.ts",
       "import": "./dist/live-preview.js"
@@ -180,6 +184,10 @@
       "types": "./dist/ThemeSelect.d.ts",
       "import": "./dist/ThemeSelect.js"
     },
+    "./upload-progress": {
+      "types": "./dist/UploadProgress.d.ts",
+      "import": "./dist/UploadProgress.js"
+    },
     "./brand.css": "./css/brand.css",
     "./collections.css": "./css/collections.css",
     "./controls.css": "./css/controls.css",
@@ -217,6 +225,7 @@
     "pele": "1.13.0"
   },
   "peerDependencies": {
+    "@codemirror/commands": "^6.0.0",
     "@codemirror/language": "^6.0.0",
     "@codemirror/state": "^6.0.0",
     "@codemirror/view": "^6.42.1",
@@ -228,11 +237,12 @@
     "@mdbase-dev/sdk": ">=0.1.0-beta.188",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
-    "@codemirror/commands": "^6.0.0"
+    "yjs": "^13.6.0"
   },
   "devDependencies": {
     "@babel/core": "^7.29.7",
     "@babel/plugin-transform-react-jsx": "^7.29.7",
+    "@codemirror/commands": "^6.10.2",
     "@codemirror/lang-markdown": "^6.5.2",
     "@codemirror/language": "^6.12.4",
     "@codemirror/state": "^6.7.5",
@@ -246,7 +256,7 @@
     "@lingui/react": "6.9.0",
     "@lingui/vite-plugin": "6.9.0",
     "@mdbase-dev/i18n": "workspace:*",
-    "@mdbase-dev/sdk": "file:../../apps/editor/vendor/sdk-54b36a1b-production-0.2.109.tgz",
+    "@mdbase-dev/sdk": "file:../../apps/editor/vendor/sdk-645ec6e1-production-0.9.1.tgz",
     "@rolldown/plugin-babel": "^0.2.4",
     "@types/jsdom": "^30.0.0",
     "@types/node": "^24.0.0",
@@ -257,7 +267,7 @@
     "react-dom": "^19.3.0",
     "typescript": "^7.0.2",
     "vitest": "^4.1.11",
-    "@codemirror/commands": "^6.10.2"
+    "yjs": "13.6.33"
   },
   "peerDependenciesMeta": {
     "@codemirror/language": {
@@ -282,6 +292,9 @@
       "optional": true
     },
     "@codemirror/commands": {
+      "optional": true
+    },
+    "yjs": {
       "optional": true
     }
   }

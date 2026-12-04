@@ -1,7 +1,7 @@
 import { t } from "@lingui/core/macro";
 import { isMdbaseError, MdbaseError } from "@mdbase-dev/sdk";
 import { MdbaseConnectError, type QueryResult } from "./connect-types";
-import type { ConnectionSummary } from "./model";
+import type { CollectionFile, ConnectionSummary } from "./model";
 
 export const CORE_CAPABILITIES: readonly string[] = [
   "collection.inspect", "records.watch", "records.read", "records.query",
@@ -31,7 +31,27 @@ export function editorPermissions(connection: ConnectionSummary | null) {
 /** Problems constructed by Editor already carry a translated, operation-specific message. */
 export class EditorGatewayError extends MdbaseError {}
 
+/** Only the create itself was refused for its filename. */
+export class OccupiedCreatePath extends MdbaseError {}
+
+/** The replica took the write, but its resulting source could not be established. */
+export class WriteResultUnavailable extends Error {}
+
+export function isSessionBudgetRefusal(error: unknown) {
+  return typeof error === "object" && error !== null && "code" in error && error.code === "invalid_request"
+    && "reason" in error && error.reason === "record_session_budget";
+}
+
+/** The foreground wait expired. The original operation can still confirm the exact file. */
+export class UnconfirmedFileUpload extends EditorGatewayError {
+  constructor(mutationId: string, cause: unknown, readonly confirmation: Promise<CollectionFile>) {
+    super({ code: "outcome_unknown", recovery: "resolve_outcome", message: t`The file upload outcome is unknown.` },
+      { mutationId, cause });
+  }
+}
+
 export function gatewayError(error: unknown): string {
+  if (isSessionBudgetRefusal(error)) return t`This note is too large or too many notes are open.`;
   if (error instanceof MdbaseConnectError) {
     if (error.problem.code === "connector_offline") return t`The computer holding this collection is offline.`;
     if (error.problem.recovery === "reauthorize") {
@@ -42,6 +62,7 @@ export function gatewayError(error: unknown): string {
   }
   if (error instanceof EditorGatewayError) return error.message;
   if (isMdbaseError(error)) {
+    if (error.reason === "native_protection_resolution_required") return t`Resolve this note's protected edit before changing it.`;
     if (error.recovery === "reauthorize") {
       return t`This collection needs authorization again. Choose the collection to continue.`;
     }

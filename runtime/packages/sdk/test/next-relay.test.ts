@@ -516,6 +516,7 @@ describe("bridge scope and session regressions", () => {
     } as unknown as ApplicationPrivateGrants;
     const states: unknown[] = [];
     const controller = new ApplicationPrivateCollections({
+      fileAccess: null,
       declaration: { id: "pending-test" } as MdbaseApplicationDeclaration,
       grants: async () => grants, onChange: () => states.push(controller.state()),
     });
@@ -667,7 +668,7 @@ describe("bridge scope and session regressions", () => {
     };
     const connector = nextRelayConnector({ next, collection: w.collection, staticKey: generateKeyPair() });
     await expect(connect({ app, connector, reconnect: false, signal: controller.signal })).rejects.toMatchObject({ code: "cancelled" });
-    expect(seen[0]).toBe(controller.signal);
+    expect(seen[0]?.aborted).toBe(true);
     expect(opened).toBe(0);
   });
 

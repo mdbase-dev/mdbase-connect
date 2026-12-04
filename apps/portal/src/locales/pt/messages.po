@@ -564,7 +564,7 @@ msgctxt "Connect interface"
 msgid "Add collection"
 msgstr "Adicionar coleção"
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgctxt "Application access approval"
 msgid "Add new files"
 msgstr "Adicionar novos arquivos"
@@ -589,7 +589,7 @@ msgstr "Adicione sua primeira coleção"
 msgid "Additional collection access"
 msgstr "Acesso a outras coleções"
 
-#. placeholder {0}: entry.approved_optional_file_actions.join(", ")
+#. placeholder {0}: actions.map(fileActionLabel).join(", ")
 #: src/ApplicationAccess.tsx
 msgid "Additional file actions approved: {0}"
 msgstr "Ações adicionais em arquivos aprovadas: {0}"
@@ -1423,7 +1423,7 @@ msgctxt "Application access approval"
 msgid "delete files"
 msgstr "excluir arquivos"
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgctxt "Application access approval"
 msgid "Delete files"
 msgstr "Excluir arquivos"
@@ -1562,6 +1562,7 @@ msgctxt "Application access approval"
 msgid "Edit records and files"
 msgstr "Editar registros e arquivos"
 
+#: src/authority-workflows.tsx
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Editor"
@@ -1976,7 +1977,7 @@ msgstr "Claro"
 msgid "Link your account to an editable record in this collection. Collection access is approved separately."
 msgstr "Vincule sua conta a um registro editável nesta coleção. O acesso à coleção é aprovado separadamente."
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgid "List file names and metadata"
 msgstr "Listar nomes e metadados dos arquivos"
 
@@ -2121,7 +2122,7 @@ msgstr "Mais apps do mdbase"
 msgid "More regular updates about new features and improvements."
 msgstr "Atualizações mais frequentes sobre novos recursos e melhorias."
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgctxt "Application access approval"
 msgid "Move and rename files"
 msgstr "Mover e renomear arquivos"
@@ -2629,7 +2630,7 @@ msgstr "Novidades do produto"
 msgid "Public account creation is temporarily unavailable."
 msgstr "A criação pública de contas está temporariamente indisponível."
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgctxt "Application access approval"
 msgid "Read file contents"
 msgstr "Ler conteúdo dos arquivos"
@@ -2761,7 +2762,7 @@ msgstr "{0} renomeada para {1}"
 msgid "Renews {renewal}"
 msgstr "Renova em {renewal}"
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgctxt "Application access approval"
 msgid "Replace existing files"
 msgstr "Substituir arquivos existentes"
@@ -2807,6 +2808,7 @@ msgstr "Resolva as alterações em conflito no app para computador nos computado
 msgid "Restored {0}."
 msgstr "{0} restaurada."
 
+#: src/authorization-view.tsx
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Retry creation"
@@ -3789,6 +3791,7 @@ msgstr "Verificar com Google"
 msgid "version {0} or later"
 msgstr "versão {0} ou posterior"
 
+#: src/authority-workflows.tsx
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Viewer"
@@ -3806,10 +3809,6 @@ msgstr "Aguardando sincronização"
 #: src/authority-workflows.tsx
 msgid "We couldn't confirm collection creation finished. Please try again."
 msgstr "Não conseguimos confirmar que a criação da coleção terminou. Tente novamente."
-
-#: src/ConnectApp.tsx
-msgid "We couldn't confirm whether the collection was created. Retrying won't create a second copy."
-msgstr "Não foi possível confirmar se a coleção foi criada. Tentar novamente não criará uma segunda cópia."
 
 #: src/onboarding-view.tsx
 msgid "We couldn't create your collection"
@@ -3903,6 +3902,11 @@ msgstr "Sua alteração foi salva, mas os dados da conta não puderam ser atuali
 #: src/authorization-view.tsx
 msgid "Your choices are being checked with the collection’s main copy. The app does not have access yet."
 msgstr "Suas escolhas estão sendo verificadas com a cópia principal da coleção. O aplicativo ainda não tem acesso."
+
+#: src/authorization-view.tsx
+#: src/ConnectApp.tsx
+msgid "Your collection may already exist. Retry to finish setting up the same collection."
+msgstr "Sua coleção pode já existir. Tente novamente para concluir a configuração da mesma coleção."
 
 #: src/ConnectApp.tsx
 msgid "Your collections were not deleted."

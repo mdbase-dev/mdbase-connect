@@ -295,6 +295,7 @@ impl ConnectTokens {
                 match c.as_str() {
                     "collection_deleted" => self.terminate("collection_deleted"),
                     "device_revoked" => self.terminate("device_revoked"),
+                    "sync_upgrade_required" => self.terminate("sync_upgrade_required"),
                     _ => {}
                 }
                 Eligibility::Refused(c)

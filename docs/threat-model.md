@@ -135,9 +135,10 @@ Logs and telemetry may record bounded counts and timing, never projection payloa
 The operator usage report reads only control-plane lifecycle rows (accounts,
 pairing and authorization requests, grants, token issuance times, protocol
 counts, the day a device was active, a collection's last active day, an
-account's current uploaded-file bytes) and returns
+account's current uploaded-file bytes, and hourly byte counts by route template,
+relay kind and application bundle family) and returns
 aggregates; its inputs are deleted 395 days after they stop mattering to
-authorization. Device days and collection days are kept apart, so they give no
+authorization, and the byte counts, which name no account, after 91 days. Device days and collection days are kept apart, so they give no
 history of which account used which collection. See [Usage report](usage-report.md).
 
 Snapshot cursors also make closed query metadata readable. Obsidian Base cursors

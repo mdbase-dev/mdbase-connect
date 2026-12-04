@@ -209,7 +209,7 @@ describePostgres("Private native collection grants", () => {
       });
       expect(await g.list()).toEqual([expect.objectContaining({ collection, name: "Journal", state: "synced_e2e", routable: true, availability: { state: "available" } })]);
       // Relay admission opens the pipe on that device's connector only.
-      expect(await nativeAdmission(db, tokenHash(g.token), collection, g.logGrant, desktop.id)).toBe(desktop.connector);
+      expect((await nativeAdmission(db, tokenHash(g.token), collection, g.logGrant, desktop.id))?.connectorId).toBe(desktop.connector);
     } finally {
       await binding.close();
     }
@@ -556,7 +556,7 @@ describePostgres("Private native collection grants", () => {
       .toEqual([expect.not.objectContaining({ id: first.id })]);
   });
 
-  it("keeps the legacy timer resolver unusable for native Private grants", async () => {
+  it("keeps the legacy timer resolver unusable for native Private grants until a device reports its approval", async () => {
     const owner = await user();
     const desktop = await device(owner);
     const collection = await privateCollection(owner, [desktop]);
@@ -627,7 +627,7 @@ describePostgres("Private native collection grants", () => {
       expect(route.json()).toMatchObject({ grant: grant.log_grant_id, availability: { state: "available" } });
       expect(route.json().targets.map((t: { kind: string; device: string; online: boolean }) => [t.kind, t.device, t.online]))
         .toEqual([["hosted", expect.any(String), false], ["desktop", desktop.id, false]]);
-      expect(await nativeAdmission(db, tokenHash(token), collection, grant.log_grant_id, desktop.id)).toBe(desktop.connector);
+      expect((await nativeAdmission(db, tokenHash(token), collection, grant.log_grant_id, desktop.id))?.connectorId).toBe(desktop.connector);
       expect(await legacyTimerGrantResolver.resolve(db, grant.id)).toMatchObject({ state: "cloud_copy", usable: true });
     } finally { offers = noOffers; }
   });
@@ -754,7 +754,7 @@ describePostgres("Private native collection grants", () => {
     const owner = await user(), desktop = await device(owner), collection = await cloudCopyCollection(owner, [desktop]);
     const g = await nativeGrant(owner, collection, "cloud_copy");
     expect(await hostedRouteTarget(db, tokenHash(g.token), collection, hostedOrigin)).not.toBeNull();
-    expect(await nativeAdmission(db, tokenHash(g.token), collection, g.logGrant, desktop.id)).toBe(desktop.connector);
+    expect((await nativeAdmission(db, tokenHash(g.token), collection, g.logGrant, desktop.id))?.connectorId).toBe(desktop.connector);
     expect(await g.list()).toEqual([expect.not.objectContaining({ availability: expect.anything() })]);
     // Defence in depth behind the revocation: every serving path checks the mode.
     await db.query("ALTER TABLE next_collections DISABLE TRIGGER next_collection_mode_revokes_grants");
@@ -774,7 +774,7 @@ describePostgres("Private native collection grants", () => {
     // hosted-routed, fed to the computer nor admitted through the relay.
     const journal = await privateCollection(owner, [desktop]);
     const p = await nativeGrant(owner, journal, "private");
-    expect(await nativeAdmission(db, tokenHash(p.token), journal, p.logGrant, desktop.id)).toBe(desktop.connector);
+    expect((await nativeAdmission(db, tokenHash(p.token), journal, p.logGrant, desktop.id))?.connectorId).toBe(desktop.connector);
     await db.query("ALTER TABLE next_collections DISABLE TRIGGER next_collection_mode_revokes_grants");
     try { await setMode(journal, "cloud_copy"); }
     finally { await db.query("ALTER TABLE next_collections ENABLE TRIGGER next_collection_mode_revokes_grants"); }
@@ -799,7 +799,7 @@ describePostgres("Private native collection grants", () => {
       expect(route.json().targets.map((t: { kind: string; online: boolean }) => [t.kind, t.online])).toEqual([["hosted", false], ["desktop", true]]);
     } finally { await binding.close(); }
     // Only the granting account's enrolled devices are admitted.
-    expect(await nativeAdmission(db, tokenHash(g.token), collection, g.logGrant, desktop.id)).toBe(desktop.connector);
+    expect((await nativeAdmission(db, tokenHash(g.token), collection, g.logGrant, desktop.id))?.connectorId).toBe(desktop.connector);
     expect(await nativeAdmission(db, tokenHash(g.token), collection, g.logGrant, other.id)).toBeNull();
     await db.query("UPDATE grants SET revoked_at = now() WHERE id = $1", [g.grant]);
     expect(await nativeAdmission(db, tokenHash(g.token), collection, g.logGrant, desktop.id)).toBeNull();

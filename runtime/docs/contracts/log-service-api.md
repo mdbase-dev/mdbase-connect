@@ -465,7 +465,7 @@ endorse-snapshot-result = { 0: bool }    ; endorsed
 
 ## 8. Ephemeral per-record streams
 
-Presence, and future live rooms, ride on **ephemeral streams**. They are separate from
+Presence and live rooms ride on **ephemeral streams**. They are separate from
 the canonical log and never replayed.
 
 ### 8.1 Stream identifiers
@@ -512,6 +512,7 @@ stream-event = { 0: uuid, 1: bstr .size 16, 2: uuid, 3: &( joined: 0, left: 1 ) 
   is best-effort.
 - **Enforcement.** The service enforces membership (active devices only) and the
   limits below. It never reads messages, which are sealed (`sealed-envelope.md` §9).
+  A message may carry `sig`; the service does not verify it.
 
 **Limits** (initial values; the service may lower them under load and returns
 `rate_limited`):
@@ -575,6 +576,10 @@ error model (`replica-client-api.md` §9).
 | `quota_exceeded` | over the storage quota | surface to the user and retry at a slow interval; space can return without a push. Reads continue |
 | `unavailable` | the actor is restarting, moving or overloaded | wait `retry_after_ms`, with jitter |
 | `upgrade_required` | the API version is no longer supported | surface `upgrade_required` |
+
+For ordinary log catch-up reads, replicas wait up to five minutes after a
+`rate_limited` or `unavailable` hint before trying one read again. An omitted
+hint uses the configured retry interval.
 
 ## 11. Quotas and backpressure
 

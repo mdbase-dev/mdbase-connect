@@ -15,6 +15,7 @@ import { pipeSubject, type RelayBroker, type RelayBrokerBinding } from "../relay
 import { currentRelayGeneration } from "../relay/relay-compatibility.js";
 import { tokenHash } from "../../security.js";
 import { nativeAdmission } from "./native-grant-target.js";
+import type { EgressMeter } from "../usage/egress.js";
 
 export const NOISE_PIPE_CAPABILITY = "noise_pipe_v1";
 const PIPE_FRAME_MAGIC = Buffer.from("MDBN");
@@ -250,11 +251,17 @@ const CLOSE_CODES: Readonly<Record<string, number>> = {
  */
 export function registerNoisePipeClientRoute(
   app: FastifyInstance,
-  options: { db: DatabasePool; broker: RelayBroker; limits?: NoisePipeLimits }
+  options: { db: DatabasePool; broker: RelayBroker; egress: EgressMeter; limits?: NoisePipeLimits }
 ): void {
   const limits = options.limits ?? DEFAULT_NOISE_PIPE_LIMITS;
   const revalidations = new Map<string, { pipes: Set<(reason: string, deviceReason: string) => void>; timer: NodeJS.Timeout }>();
   app.get("/v1/next/relay/client", { websocket: true }, (socket) => {
+    // The client's application, once admission has found it: its bundle family.
+    let bundle = "";
+    const send = (data: string | Buffer) => {
+      options.egress.add("ws", "pipe.device_to_client.sent", Buffer.byteLength(data), bundle);
+      socket.send(data);
+    };
     let pipeId: string | undefined;
     let inbound: RelayBrokerBinding | undefined;
     let opened = false;
@@ -279,7 +286,7 @@ export function registerNoisePipeClientRoute(
       if (reason && socket.readyState < 2) {
         const code = CLOSE_CODES[reason] ?? 4000;
         if (socket.readyState === 1) {
-          socket.send(JSON.stringify({ type: "pipe_close", ...(pipeId ? { pipe_id: pipeId } : {}), reason }));
+          send(JSON.stringify({ type: "pipe_close", ...(pipeId ? { pipe_id: pipeId } : {}), reason }));
         }
         socket.close(code, reason);
       }
@@ -292,6 +299,7 @@ export function registerNoisePipeClientRoute(
     };
     socket.once("close", () => finish());
     socket.on("message", (raw: Buffer, isBinary: boolean) => {
+      options.egress.add("ws", "pipe.client_to_device.received", raw.length, bundle);
       if (!alive()) return;
       if (opened && pipeId) {
         if (!isBinary || raw.length > MAX_PIPE_PAYLOAD) return closeWith("invalid_frame");
@@ -314,9 +322,11 @@ export function registerNoisePipeClientRoute(
         || typeof auth.device !== "string" || typeof auth.device_noise_pk !== "string" || !/^[0-9a-f]{64}$/.test(auth.device_noise_pk)) {
         return closeWith("unauthenticated");
       }
-      const connectorId = await admission(auth.access_token, auth.collection, auth.grant, auth.device);
+      const admitted = await admission(auth.access_token, auth.collection, auth.grant, auth.device);
       if (!alive()) return;
-      if (!connectorId) return closeWith("grant_inactive");
+      if (!admitted) return closeWith("grant_inactive");
+      const connectorId = admitted.connectorId;
+      bundle = admitted.bundle;
       const generation = await currentRelayGeneration(options.db, connectorId);
       if (!alive()) return;
       if (!generation) return closeWith("connector_offline");
@@ -327,9 +337,9 @@ export function registerNoisePipeClientRoute(
         if (message[0] === OPENED && !opened) {
           clearTimeout(openTimer);
           opened = true;
-          socket.send(JSON.stringify({ type: "pipe_opened", pipe_id: id }));
+          send(JSON.stringify({ type: "pipe_opened", pipe_id: id }));
         } else if (message[0] === DATA && opened) {
-          socket.send(Buffer.from(message.subarray(1)));
+          send(Buffer.from(message.subarray(1)));
         } else if (message[0] === CLOSE) {
           closeWith(Buffer.from(message.subarray(1)).toString("utf8"));
         }
@@ -351,12 +361,13 @@ export function registerNoisePipeClientRoute(
     }
   });
 
-  /** The connector to open the pipe on, or null to refuse. */
-  async function admission(token: string, collection: string, grant: string, device: string): Promise<string | null> {
-    const legacy = await options.db.query<{ connector_id: string }>(
-      `SELECT col.connector_id
+  /** The connector to open the pipe on and the client's bundle family, or null to refuse. */
+  async function admission(token: string, collection: string, grant: string, device: string): Promise<{ connectorId: string; bundle: string } | null> {
+    const legacy = await options.db.query<{ connector_id: string; application_family: string | null }>(
+      `SELECT col.connector_id, app.family_identity AS application_family
        FROM access_tokens tok
        JOIN grants g ON g.id = tok.grant_id
+       LEFT JOIN applications app ON app.id = g.application_id
        JOIN users u ON u.id = g.user_id
        JOIN collections col ON col.id = g.collection_id
        JOIN next_grant_client_keys k ON k.grant_id = g.id
@@ -371,7 +382,7 @@ export function registerNoisePipeClientRoute(
          AND col.present = true AND col.authority_state = 'active'`,
       [tokenHash(token), collection, grant]
     );
-    if (legacy.rows[0]) return legacy.rows[0].connector_id;
+    if (legacy.rows[0]) return { connectorId: legacy.rows[0].connector_id, bundle: legacy.rows[0].application_family ?? "" };
     // A Private native collection: only a current serving device of the granting account.
     return nativeAdmission(options.db, tokenHash(token), collection, grant, device);
   }
@@ -387,7 +398,7 @@ export function registerNoisePipeClientRoute(
         if (verifying) return;
         verifying = true;
         void admission(token, collection, grant, device).then((current) => {
-          if (current !== connector) for (const close of pipes) close("grant_inactive", "grant_revoked");
+          if (current?.connectorId !== connector) for (const close of pipes) close("grant_inactive", "grant_revoked");
         }, () => {
           for (const close of pipes) close("connector_offline", "authorization_unavailable");
         }).finally(() => { verifying = false; });

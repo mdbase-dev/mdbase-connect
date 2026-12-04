@@ -69,6 +69,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
             },
         );
         out.push(Observation {
+            from_replaced_file: false,
             token: ObservationId(token),
             path: path.to_string(),
             base,
@@ -118,6 +119,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
                             continue;
                         }
                         out.push(Observation {
+                            from_replaced_file: false,
                             token: ObservationId(*id),
                             path: o.path.clone(),
                             base: o.base,
@@ -165,6 +167,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
                 }
             };
             out.push(Observation {
+                from_replaced_file: false,
                 token: ObservationId(*id),
                 path: o.path.clone(),
                 base: o.base,
@@ -178,13 +181,20 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
     }
 
     /// Is an outstanding observation already reporting exactly this?
-    pub(super) fn already_reported(&self, path: &str, rev: Option<Hash>) -> bool {
+    fn reported_observation(&self, path: &str, rev: Option<Hash>) -> Option<(u64, &Outstanding)> {
         self.outstanding_at
-            .get(path)
-            .into_iter()
-            .flatten()
-            .filter_map(|t| self.outstanding.get(t))
-            .any(|o| o.known_after.as_ref().map(|k| k.rev) == rev && o.evidence.is_none())
+            .get(path)?
+            .iter()
+            .rev()
+            .find_map(|token| {
+                let o = self.outstanding.get(token)?;
+                (o.known_after.as_ref().map(|k| k.rev) == rev && o.evidence.is_none())
+                    .then_some((*token, o))
+            })
+    }
+
+    pub(super) fn already_reported(&self, path: &str, rev: Option<Hash>) -> bool {
+        self.reported_observation(path, rev).is_some()
     }
 
     /// Compare what `path` holds with what the store knows and report a
@@ -192,6 +202,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
     /// place of a `stat` (the walk lists only supported names). Returns what
     /// the path turned out to be, so a folder named by an event can be
     /// expanded to its files.
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn check_path(
         &mut self,
         path: &str,
@@ -200,6 +211,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
         out: &mut Vec<Observation>,
         quiet_recheck: bool,
         listed: Option<FileMeta>,
+        editor_read: bool,
     ) -> StoreResult<Found> {
         let rp = Self::rel(path)?;
         let stat = match listed {
@@ -285,9 +297,9 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
             );
         }
         // It exists: not missing (any more).
-        if self.missing.remove(path).is_some() {
-            // Came back (vim-style save, swap window): compare as usual.
-        }
+        // A returned file can satisfy a conditional publish which failed while
+        // it was away, even when its contents and metadata are unchanged.
+        let returned = self.missing.remove(path).is_some();
         let revalidate_resource = known.as_ref().is_some_and(|known| {
             self.outstanding_at
                 .get(path)
@@ -303,6 +315,8 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
         if let Some(k) = &known
             && Self::meta_unchanged(k, &meta)
             && !revalidate_resource
+            && !returned
+            && !editor_read
         {
             return Ok(found);
         }
@@ -310,12 +324,40 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
             return Ok(found);
         };
         let rev = seen.rev;
+        if editor_read && let Some((token, original)) = self.reported_observation(path, Some(rev)) {
+            if original.moved_from.is_some() {
+                // The move token also acknowledges the old source's absence.
+                // Only the destination has been read in this exchange.
+                self.emit(
+                    changes,
+                    out,
+                    path,
+                    known.as_ref().map(|k| k.rev),
+                    Some(seen),
+                    None,
+                    known.and_then(|k| k.id),
+                )?;
+            } else {
+                out.push(Observation {
+                    from_replaced_file: false,
+                    token: ObservationId(token),
+                    path: path.into(),
+                    base: original.base,
+                    now: Some(self.observed(path, &seen)),
+                    moved_from: None,
+                    provenance: Provenance::Normal,
+                });
+            }
+            return Ok(found);
+        }
         match known {
             Some(k) if k.rev == rev => {
                 // Same bytes, new metadata (touch, our swap): just remember it.
                 let st = self.state_from(k.id, rev, &seen.meta, k.ours);
                 self.set_disk(changes, path, Some(st));
-                if revalidate_resource && !self.already_reported(path, Some(rev)) {
+                if (editor_read || returned || revalidate_resource)
+                    && !self.already_reported(path, Some(rev))
+                {
                     self.emit(changes, out, path, Some(k.rev), Some(seen), None, k.id)?;
                 }
             }

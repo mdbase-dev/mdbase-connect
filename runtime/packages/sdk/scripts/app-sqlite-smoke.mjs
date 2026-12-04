@@ -42,7 +42,8 @@ const selector = await build({
 assets.set("/application/packaged-assets.js", { type: "text/javascript", bytes: selector.outputFiles[0].contents });
 const worker = `
 import { packagedApplicationAssets } from '/application/packaged-assets.js';
-import { AppBinaryIndexHost, openAppSahpoolIndex } from '/storage/index.js';
+import { AppBinaryIndexHost, appPoolNames, openAppSahpoolIndex } from '/storage/index.js';
+import { createReplicaSql } from '/storage/collection-sql.js';
 const scope={account:'00000000-0000-4000-8000-000000000001',installation:'00000000-0000-4000-8000-000000000002',collection:'00000000-0000-4000-8000-000000000003'};
 let sqlite, state, host;
 const u32=n=>{const b=new Uint8Array(4);new DataView(b.buffer).setUint32(0,n,true);return [...b];};
@@ -80,6 +81,22 @@ onmessage=async ({data:m})=>{
    state=await openAppSahpoolIndex(sqlite,scope);
    host=new AppBinaryIndexHost(state.index);
    value={opened:state.index.info.opened,durability:state.index.info.durability,openMs:performance.now()-start,synchronous:Number(query('PRAGMA synchronous')),journal:query('PRAGMA journal_mode'),locking:query('PRAGMA locking_mode')};
+  } else if(m.op==='checkpoint') {
+   const assets=packagedApplicationAssets('lab',location.origin);
+   const open=createReplicaSql({wasmSha256:assets.sqlite.sha256,maxWasmBytes:assets.sqlite.maxBytes,
+    loadWasm:async()=>new Uint8Array(await (await fetch('/native/sqlite3.wasm')).arrayBuffer()),
+    initialize:async options=>(sqlite=await assets.initializeSqlite(options))});
+   const checkpointScope={...scope,collection:'00000000-0000-4000-8000-000000000004'};
+   const storage=await open({scope:checkpointScope,signal:new AbortController().signal});
+   try {
+    const pool=await sqlite.installOpfsSAHPoolVfs({name:appPoolNames(checkpointScope).vfs});
+    const payload='x'.repeat(1024 * 1024);
+    storage.ledger.put('probe',payload);
+    const before=pool.exportFile('/app.db-wal').byteLength;
+    storage.checkpoint();
+    value={before,after:pool.exportFile('/app.db-wal').byteLength,
+     retained:storage.ledger.list(payload.length)[0]===payload};
+   } finally { await storage.close(); }
   } else if(m.op==='fill') {
    const start=performance.now();
    run({mode:'Transaction',stmts:[{sql:'CREATE TABLE IF NOT EXISTS _app_probe_tasks(id INTEGER PRIMARY KEY,body TEXT)',params:[]}]});
@@ -187,6 +204,11 @@ try {
         }
         return results;
       }
+      startWorker();
+      const wal = await call("checkpoint");
+      if (wal.before < 1024 * 1024 || wal.after !== 0 || !wal.retained)
+        throw new Error("Cold replay WAL budget or readback failed: " + JSON.stringify(wal));
+      worker.terminate();
       for (const size of [1000, 5000, 20000]) {
         startWorker();
         const open = await call("open");

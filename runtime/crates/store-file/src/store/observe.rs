@@ -53,6 +53,25 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
         Ok(out)
     }
 
+    pub(super) async fn editor_observation_task(
+        &mut self,
+        path: &str,
+    ) -> StoreResult<Vec<Observation>> {
+        self.ensure_commit_available()?;
+        self.ensure_queue_drained()?;
+        mdbn_replica::mirror_admission::ensure_open(&self.inner)?;
+        self.end_deferral()?;
+        let settings = self.inner.settings()?;
+        let mut out = Vec::new();
+        let mut changes = Vec::new();
+        if !self.excluded(&Self::rel(path)?, &settings) {
+            self.check_path(path, &settings, &mut changes, &mut out, false, None, true)
+                .await?;
+        }
+        self.db.apply(changes).map_err(db_err)?;
+        Ok(out)
+    }
+
     async fn observe_batch(
         &mut self,
         paths: Option<&[String]>,
@@ -125,7 +144,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
             self.check_folder(&dir, found, &settings, now_ms, &mut checked, changes, out)
                 .await?;
         }
-        self.settle_moves(changes, out).await?;
+        self.settle_moves(&settings, changes, out).await?;
         self.reoffer_outstanding(out).await?;
         Ok(())
     }
@@ -157,7 +176,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
                 None
             }
         };
-        self.check_path(p, settings, changes, out, quiet_recheck, listed)
+        self.check_path(p, settings, changes, out, quiet_recheck, listed, false)
             .await
             .map(Some)
     }

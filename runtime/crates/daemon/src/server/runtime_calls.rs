@@ -62,6 +62,7 @@ pub(super) async fn submit_as(
         wait: Some(WaitFor::Confirmed),
         validation: None,
         source: None,
+        room: None,
     };
     let result = host_call(rt, "submit", submit.to_cbor()).await?;
     let receipts: Vec<Receipt> = Wire::from_cbor(&result)
@@ -151,7 +152,7 @@ impl HostSession {
             params: HelloParams {
                 versions: vec![Version { major: 1, minor: 0 }],
                 client_name: "mdbase-daemon".into(),
-                client_version: env!("CARGO_PKG_VERSION").into(),
+                client_version: crate::BINARY_VERSION.into(),
                 features: None,
                 timezone: None,
             }

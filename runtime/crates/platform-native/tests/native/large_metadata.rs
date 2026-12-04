@@ -370,6 +370,7 @@ fn submit(replica: &mut App, session: r::api::SessionId, mutation: u8, op: w::in
                 wait: None,
                 validation: None,
                 source: None,
+                room: None,
             },
         )
         .unwrap();

@@ -80,7 +80,7 @@ item-kind = &(
 | `chunk` | — | required | — | — | — | — | — | sealed chunk |
 | `blob-part` | — | required | — | — | — | — | — | sealed blob part (keyed address, §4.2) |
 | `ref-index` | — | — | — | — | — | — | — | clear `ref-index-payload` (§4.3) |
-| `ephemeral` | — | required | device | — | — | required | — | sealed message |
+| `ephemeral` | — | required | device | — | — | required | room messages only (§9) | sealed message |
 
 Fields not listed for a kind MUST be absent. A clear body is the `mdb-cbor/1`
 encoding of the payload, wrapped in a byte string. The signature then covers exact
@@ -609,7 +609,7 @@ paper by the user.
   | recovery device | `rekey`, `key_grant` | its `device_enrol` (kind `recovery`) |
   | control plane | `policy` | the policy key certificate embedded in the item, chained to the root key (`policy.md` §3) |
   | escrow | `rekey`, `key_grant` | its `device_enrol` (kind `escrow`) |
-  | ephemeral message sender | nothing (§9) | — |
+  | device | room messages (§9); presence messages are unsigned | its `device_enrol` policy item |
 
 - **What the log service checks.** It verifies signatures before accepting a log item
   (`log-service-api.md` §4), as defence in depth and to stop garbage from a stolen
@@ -734,7 +734,7 @@ accepted as a residual risk (`open-questions.md` Q17).
 
 ## 9. Ephemeral messages
 
-Ephemeral stream messages (presence, future room updates) use the envelope with kind
+Ephemeral stream messages (presence, room messages) use the envelope with kind
 `ephemeral`:
 - sealed under the current epoch key;
 - AAD binding the stream ID;
@@ -745,7 +745,18 @@ other's devices, and a forged presence message by a member is low-stakes. Thin
 clients' presence is sent by their replica, which tags it with the client's grant
 ID inside the sealed body (`replica-client-api.md` §11).
 
-Room updates will be signed (`open-questions.md` Q21): a viewer holds the epoch
-key, so an unsigned update could put a viewer's text into an editor's checkpoint.
-That needs `sig` allowed on this kind, which the room contract adds; presence
-does not use it.
+Room messages are signed (`open-questions.md` Q21): a viewer holds the epoch
+key, so with the service's help an unsigned message could put a viewer's text
+into an editor's checkpoint.
+
+- A replica sends every message on a room stream with `sig` (§2.2) by its
+  device.
+- A receiving replica verifies it by §6 against the signer's enrolled key
+  before it opens the body. It drops a room-stream message that is unsigned,
+  fails verification, or is signed by a device that is not active in its
+  confirmed policy.
+- The log service cannot tell a room stream from a presence stream. It accepts
+  an ephemeral message with or without `sig` and does not verify it. A service
+  that predates this rule refuses a signed ephemeral message as malformed, so
+  no replica signs one until the service accepts it.
+- Presence does not use `sig`.

@@ -67,7 +67,7 @@ async function grantContext(db: DatabaseQueryable, grantId: string): Promise<Gra
     `SELECT g.id, COALESCE(binding.log_grant_id, g.id) AS log_grant_id, g.user_id,
             (binding.grant_id IS NOT NULL) AS next_bound,
             (g.revoked_at IS NULL AND g.activated_at IS NOT NULL AND u.suspended_at IS NULL
-             AND (nc.runtime IS DISTINCT FROM 'next' OR binding.active = true)) AS active,
+             AND (nc.runtime IS NULL OR nc.runtime <> 'next' OR binding.active = true)) AS active,
             COALESCE(col.local_id::text, g.hosted_collection_id::text, g.next_collection_id::text) AS collection,
             -- A grant approved for a Private collection keeps needing a device
             -- approval, whatever the collection's mode is now.

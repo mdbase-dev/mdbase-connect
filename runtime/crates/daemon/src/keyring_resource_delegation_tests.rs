@@ -356,6 +356,7 @@ fn observe_call(asynchronous: bool, paths: Option<&[String]>) -> Call {
 fn observations() -> [Observation; 2] {
     [
         Observation {
+            from_replaced_file: false,
             token: ObservationId(401),
             path: "schema-original.yaml".into(),
             base: Some(B32([0x07; 32])),
@@ -366,6 +367,7 @@ fn observations() -> [Observation; 2] {
             provenance: Provenance::Normal,
         },
         Observation {
+            from_replaced_file: false,
             token: ObservationId(777),
             path: "mdbase.yaml".into(),
             base: Some(B32([0x19; 32])),

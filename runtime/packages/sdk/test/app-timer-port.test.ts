@@ -64,4 +64,14 @@ describe("same-worker native fixed timer profile",()=>{
     await expect(f.api.put({namespace:"reminders",criterionId:"reminder",timer:{id:"one",fireAt:stamp}})).rejects.toMatchObject({code:"unauthenticated"});
     await expect(f.api.registerFcm({token:"never_sent_0123456789",criteria:["reminder"]})).rejects.toMatchObject({code:"upgrade_required",reason:"native_timer_channel_journal_unavailable"});expect(f.request).toHaveBeenCalledOnce();
   });
+  it("a Private grant's route pins its collection timers and accepts only the grant's access token",async()=>{
+    const channel=new MessageChannel(),life=new AbortController();let token=`mdb_${"b".repeat(43)}`;
+    const request=vi.fn(async(_input:RequestInfo|URL,_init?:RequestInit)=>Response.json({namespace:"reminders",timers:[]}));
+    const owner=attachAppTimerReceiver(channel.port1,{scope,generation,grantId:scope.collection,route:"grant",cpOrigin:"https://cp.example.test",signal:life.signal,isCurrent:()=>true,bearer:async()=>token,fetch:request});
+    const api=new TimersApi(appTimerPortClient(channel.port2,{scope,generation},{signal:life.signal,onClose:()=>{}}));
+    cleanup.push(async()=>{api.close();await owner.close();});
+    await api.list("reminders");
+    expect(request).toHaveBeenCalledWith(`https://cp.example.test/v1/next/collections/${scope.collection}/timers/reminders`,expect.objectContaining({method:"GET",headers:{authorization:`Bearer ${token}`}}));
+    token=`idev_${"a".repeat(43)}`;await expect(api.list("reminders")).rejects.toMatchObject({code:"unauthenticated"});expect(request).toHaveBeenCalledOnce();
+  });
 });

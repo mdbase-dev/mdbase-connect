@@ -5,6 +5,7 @@ import type { WebSocket } from "ws";
 import { expect, it, vi } from "vitest";
 import type { DatabasePool } from "../../database-types.js";
 import { LocalRelayBroker } from "../relay/relay-broker.js";
+import type { EgressMeter } from "../usage/egress.js";
 import { NoisePipes, registerNoisePipeClientRoute } from "./noise-pipes.js";
 
 const cases = JSON.parse(readFileSync(new URL("../../../../../runtime/conformance/relay-grant-refusals.json", import.meta.url), "utf8")) as {
@@ -27,7 +28,7 @@ it.each(cases)("maps the daemon refusal for $name through the broker to the clie
   const device = new Socket();
   const client = new Socket();
   const get = vi.fn();
-  registerNoisePipeClientRoute({ get } as unknown as FastifyInstance, { db, broker });
+  registerNoisePipeClientRoute({ get } as unknown as FastifyInstance, { db, broker, egress: { add: vi.fn() } as unknown as EgressMeter });
   const handle = get.mock.calls[0]![2] as (socket: WebSocket) => void;
   try {
     await pipes.attach(device as unknown as WebSocket, "connector", "1", "device");
@@ -43,6 +44,48 @@ it.each(cases)("maps the daemon refusal for $name through the broker to the clie
     await vi.waitFor(() => expect(client.close).toHaveBeenCalledWith(close_code, reason));
     expect(JSON.parse(client.send.mock.calls[1]?.[0] ?? "null")).toEqual({ type: "pipe_close", pipe_id: opened.pipe_id, reason });
     expect(client.send.mock.invocationCallOrder[1]).toBeLessThan(client.close.mock.invocationCallOrder[0]!);
+  } finally {
+    client.close();
+    pipes.close();
+    await broker.close();
+  }
+});
+
+it("counts a pipe's client bytes in each direction under the client's bundle family", async () => {
+  const db = { query: vi.fn(async () => ({ rows: [{
+    connector_id: "connector", application_family: "bundle:dev.example.notes", relay_generation: "1", noise_pk: Buffer.alloc(32, 1)
+  }] })) } as unknown as DatabasePool;
+  const broker = new LocalRelayBroker();
+  const pipes = new NoisePipes(db, broker);
+  const device = new Socket();
+  const client = new Socket();
+  const add = vi.fn();
+  const get = vi.fn();
+  registerNoisePipeClientRoute({ get } as unknown as FastifyInstance, { db, broker, egress: { add } as unknown as EgressMeter });
+  const handle = get.mock.calls[0]![2] as (socket: WebSocket) => void;
+  try {
+    await pipes.attach(device as unknown as WebSocket, "connector", "1", "device");
+    handle(client as unknown as WebSocket);
+    const auth = Buffer.from(JSON.stringify({
+      type: "pipe_auth", access_token: "fixture-token", collection: "collection", grant: "grant",
+      device: "device", device_noise_pk: Buffer.alloc(32, 1).toString("hex"),
+    }));
+    client.emit("message", auth, false);
+    await vi.waitFor(() => expect(client.send).toHaveBeenCalledTimes(1));
+    const opened = JSON.parse(String(client.send.mock.calls[0]![0])) as { pipe_id: string };
+    // The authentication frame arrives before admission names the application.
+    expect(add).toHaveBeenNthCalledWith(1, "ws", "pipe.client_to_device.received", auth.length, "");
+    expect(add).toHaveBeenNthCalledWith(2, "ws", "pipe.device_to_client.sent",
+      Buffer.byteLength(String(client.send.mock.calls[0]![0])), "bundle:dev.example.notes");
+
+    client.emit("message", Buffer.alloc(300), true);
+    await vi.waitFor(() => expect(device.send).toHaveBeenCalledTimes(2));
+    expect(add).toHaveBeenLastCalledWith("ws", "pipe.client_to_device.received", 300, "bundle:dev.example.notes");
+
+    const id = Buffer.from(opened.pipe_id.replaceAll("-", ""), "hex");
+    pipes.handleDeviceBinary(device as unknown as WebSocket, Buffer.concat([Buffer.from("MDBN"), id, Buffer.alloc(5_000)]));
+    await vi.waitFor(() => expect(client.send).toHaveBeenCalledTimes(2));
+    expect(add).toHaveBeenLastCalledWith("ws", "pipe.device_to_client.sent", 5_000, "bundle:dev.example.notes");
   } finally {
     client.close();
     pipes.close();

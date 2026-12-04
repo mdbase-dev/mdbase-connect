@@ -253,6 +253,10 @@ msgstr "最初のコレクションを追加"
 msgid "Advanced"
 msgstr "詳細設定"
 
+#: src/renderer/legacy-folder-recovery.tsx
+msgid "After reconnecting your folders, open Computers in the Portal and remove the old computer."
+msgstr "フォルダーを再接続したら、ポータルの「コンピューター」を開き、以前のコンピューターを削除してください。"
+
 #: src/renderer/device-requests.tsx
 msgid "Allow"
 msgstr "許可"
@@ -680,6 +684,10 @@ msgstr "フォルダーの作成先"
 msgid "Current time zone is {0}."
 msgstr "現在のタイムゾーンは {0} です。"
 
+#: src/renderer/main.tsx
+msgid "Daemon version"
+msgstr "デーモンのバージョン"
+
 #: src/renderer/approval-prompt.tsx
 msgid "Decline"
 msgstr "拒否"
@@ -742,6 +750,7 @@ msgstr "ローカルの変更を破棄"
 msgid "Discard local changes to {0}? They haven't been synced. Copy the file first if you want to keep them."
 msgstr "{0} のローカルの変更を破棄しますか？まだ同期されていません。残しておく場合は、先にファイルをコピーしてください。"
 
+#: src/renderer/legacy-folder-recovery.tsx
 #: src/renderer/main.tsx
 msgid "Dismiss"
 msgstr "閉じる"
@@ -1426,6 +1435,18 @@ msgctxt "Connect interface"
 msgid "Recent activity"
 msgstr "最近のアクティビティ"
 
+#: src/renderer/legacy-folder-recovery.tsx
+msgid "Reconnect"
+msgstr "再接続"
+
+#: src/main/main.ts
+msgid "Reconnect {folder} as a local collection? This removes its old collection ID from mdbase.yaml. Your notes and attachments stay where they are."
+msgstr "{folder} をローカルコレクションとして再接続しますか？ mdbase.yaml から以前のコレクション ID が削除されます。ノートと添付ファイルの場所は変わりません。"
+
+#: src/renderer/legacy-folder-recovery.tsx
+msgid "Reconnect local folders"
+msgstr "ローカルフォルダーを再接続"
+
 #: src/renderer/main.tsx
 msgid "Releases are checked against signed provenance before installation."
 msgstr "インストール前に署名済みの出所を使ってリリースを検証します。"
@@ -1697,6 +1718,11 @@ msgstr "同期を有効にできませんでした。もう一度お試しくだ
 msgid "Sync needs attention."
 msgstr "同期の確認が必要です。"
 
+#. placeholder {0}: cloud.syncVersions.minimum
+#: src/renderer/main.tsx
+msgid "Sync requires version {0} or later."
+msgstr "同期にはバージョン {0} 以降が必要です。"
+
 #: src/renderer/view-model.ts
 msgid "Sync setup stopped, and the collection is paused. Close this window, then choose Resume before trying again. {unchanged}"
 msgstr "同期の設定が停止し、コレクションは一時停止しています。このウィンドウを閉じて「再開」を選択してから、もう一度お試しください。{unchanged}"
@@ -1866,6 +1892,10 @@ msgstr "このコンピューターでログインしました"
 msgid "This computer signed out"
 msgstr "このコンピューターでログアウトしました"
 
+#: src/renderer/legacy-folder-recovery.tsx
+msgid "This computer used an older version of Connect. Sign in again to reconnect your local folders."
+msgstr "このコンピューターでは以前のバージョンの Connect を使用していました。ローカルフォルダーを再接続するには、もう一度サインインしてください。"
+
 #: src/renderer/main.tsx
 msgid "This computer's account, app approval and background behavior."
 msgstr "このコンピューターのアカウント、アプリの承認、バックグラウンド動作。"
@@ -2004,6 +2034,10 @@ msgstr "名前なし"
 msgctxt "Local connection status"
 msgid "Up to date"
 msgstr "最新です"
+
+#: src/renderer/daemon-view.mts
+msgid "Update mdbase to resume sync."
+msgstr "同期を再開するには mdbase を更新してください。"
 
 #: src/renderer/main.tsx
 msgctxt "Connect interface"

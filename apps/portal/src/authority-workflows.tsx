@@ -9,8 +9,8 @@ import {
   ApiError,
   type DevicePairing,
 } from "./api";
-import { finishDeniedPairing, pendingPairingChoice, rememberCollection, installationAccountLabel, installationRefusal, managedOriginsFor, message, NEW_COLLECTION, pairingInspectionPath } from "./portal-model";
-import { CollectionPicker, CollectionIdentity, RequestShell, fileActionLabel, useRequestExpiry } from "./authorization-review";
+import { fileActionLabel, finishDeniedPairing, pendingPairingChoice, rememberCollection, installationAccountLabel, installationRefusal, managedOriginsFor, message, NEW_COLLECTION, pairingInspectionPath } from "./portal-model";
+import { CollectionPicker, CollectionIdentity, RequestShell, useRequestExpiry } from "./authorization-review";
 import { RequestIdentity, RequestOutcome } from "./authorization-view";
 import { watchPairingCollections, watchPairingPreparation } from "./pairing-progress";
 import { Checkbox, CheckboxGroup } from "@mdbase-dev/ui/checkbox";
@@ -20,6 +20,11 @@ type PairingCollection = NonNullable<DevicePairing["collections"]>[number];
 const collectionLocation = (kind: PairingCollection["kind"]) => kind === "private" ? t(i18n)`Private collection — on your computers`
   : kind === "private_device" ? t(i18n)`Private collection — key kept on this device`
   : t(i18n)({ message: "Cloud copy", context: "Collection storage mode" });
+function collectionRoleHint(role: string): string | undefined {
+  if (role === "viewer") return t(i18n)({ message: "Viewer", context: "Connect interface" });
+  if (role === "editor") return t(i18n)({ message: "Editor", context: "Connect interface" });
+  return role && role !== "owner" ? t(i18n)`Shared with you` : undefined;
+}
 /** Scopes this installation already holds, of either kind. */
 const retainedIds = (pairing: DevicePairing) => [...(pairing.retained_collection_ids ?? []), ...(pairing.retained_private_device_collection_ids ?? [])];
 
@@ -472,7 +477,7 @@ export function Pairing({ pairingId }: { pairingId: string }) {
                       label={t(i18n)`Open in ${pairing.connector_name}`}
                       collections={(pairing.collections ?? []).map(collection=>({id:collection.collection_id,name:collection.display_name,kind:collection.kind ? "private" as const : "cloud_copy" as const,
                         location: collectionLocation(collection.kind),
-                        hint:collection.role&&collection.role!=="owner"?t(i18n)`Shared with you`:undefined}))}
+                        hint: collectionRoleHint(collection.role)}))}
                       value={selectedCollectionId} onChoose={id=>{setChosenCollectionId(id);if(pairing.return_url)pendingPairingChoice.write(pairingId,id);}} disabled={busy}
                       onCreate={pairing.can_create_collection && !pairing.creation?.completed ? ()=>setChosenCollectionId(NEW_COLLECTION) : undefined}
                       creationSelected={selectedCollectionId===NEW_COLLECTION}

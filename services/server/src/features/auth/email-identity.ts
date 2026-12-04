@@ -40,3 +40,14 @@ export class InvalidEmailAddressError extends Error {
     this.name = "InvalidEmailAddressError";
   }
 }
+
+/** Non-email logins remain usable in legacy authentication modes. The empty
+ * key records that they cannot collide with a normalized signup address. */
+export function legacyUserEmailKey(email: string): string {
+  try {
+    return normalizeEmailAddress(email);
+  } catch (error) {
+    if (error instanceof InvalidEmailAddressError) return "";
+    throw error;
+  }
+}

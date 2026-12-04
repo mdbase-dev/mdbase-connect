@@ -18,7 +18,7 @@ React composition (App, feature views)
         ├── note session store            ├── narrow gateway contracts
         └── operation coordinator ────────┘
                                               │
-                                  @mdbase-dev/connect or demo adapter
+                                  NativeEditorGateway over @mdbase-dev/sdk
 
 Open Connect command ── collection-context link ── Connect portal (account APIs only)
 ```
@@ -60,8 +60,7 @@ and refusal rolls it back to reveal the latest observed row.
 
 Structure and content are intentionally separate. The complete folder and
 metadata index becomes usable first. Note bodies hydrate only on demand: for
-titles taken from note text and for unlinked mentions. Both the connect and demo
-gateways implement these semantics. Hydration requires an explicit successful
+titles taken from note text and for unlinked mentions. Hydration requires an explicit successful
 structure-completion state; a stopped or failed list request is not treated as
 complete.
 
@@ -74,7 +73,10 @@ reaches the SDK separately.
 Files are a collection-scoped index and an on-demand asset pipeline, not note
 fields. `FileInventoryController` progressively lists descriptors, owns request
 generations and cancellation, exposes failures instead of silently dropping
-them, and reconciles accepted uploads and file watch events. Native file changes
+them, and reconciles accepted uploads and file watch events. The native gateway
+follows file cursors until the runtime marks the inventory complete. A full
+terminal page without a cursor is ambiguous on older runtimes, so the gateway
+logs a warning and stops. Native file changes
 carry no descriptor, so the Editor coalesces them into a file inventory refresh
 instead of rereading their IDs as notes. Notes and files
 share the virtualized collection browser and folder tree while retaining
@@ -118,18 +120,35 @@ while the SDK retains custody of the original transfer and mutation identity.
 The outline, excerpts and word count share a line scanner in `note.ts` that
 skips fenced code and lets a bounded excerpt stop as soon as it has enough text.
 
-`NoteSessionStore` owns one session per open or background-saving note. A
-session contains the authoritative remote document, persisted draft, live
-draft, save state, conflict state, and mutation activity. React state mirrors
-the active session only for rendering; it is not a second source of truth.
+`NoteSessionStore` keeps SDK record leases by record ID while a note is open,
+has a save due, or has writing awaiting a decision. The SDK record session owns
+the current record, edits, checkpoints, conflicts and autosave. The Editor
+projects its Markdown into title and body controls.
 
-`NoteOperationCoordinator` serializes writes per session. Autosave, explicit
-flushes, property updates, rename, and delete cannot race each other. A change
-made during an active save schedules exactly one follow-up save. Navigation and
-collection switching flush through the same coordinator.
+Opening an editable note loads the room module when its replica serves rooms.
+While joining, the pane shows the confirmed note read-only. A live body uses
+the shared CodeMirror range binding. A heading shown in the title field is
+outside the bound range. Each view keeps its own undo history. Presence
+publishes a relative selection for the focused view and withdraws it on blur.
+The SDK owns room checkpoints and hands unsaved text back to the same session
+when a room ends. Frontmatter uses the record session throughout.
+While online, a crash or reload can lose typing since the last room save.
+After connection loss, a person who retypes or undoes back to exactly the last
+confirmed text can lose that change if the page closes before the earlier room
+save settles (#2493). Other offline typing becomes an ordinary recoverable
+draft after the timed flush.
 
-When the watch reports a rename, the open source becomes read-only. It keeps
-its draft, offers the destination and tracks later moves until the user opens it.
+In a room, two people changing the same field at the same moment get the later
+write, shown to both (#2497).
+Withdrawing a comment clears its confirmed text and marks it withdrawn in one write. A peer’s uncheckpointed typing in that comment’s own note survives on the next room checkpoint.
+
+`runNoteOperation` queues explicit commands for each open session. Commands
+that replace text use the revision shown. Moving a note uses its ID and source
+path. Leaving a note lets its scheduled save finish. A collection switch drains
+these saves before releasing the leases.
+
+When a peer renames a note, its session follows the record ID. The open pane
+keeps the draft and shows the new path.
 
 Optimistic index changes are made only through `CollectionIndexController`.
 Delete uses a staged tombstone until the remote operation succeeds and restores
@@ -279,7 +298,7 @@ as an application grant.
 5. At most one write pipeline runs for a note session.
 6. Switching collections cancels index work and clears every collection-scoped
    store before loading the next collection.
-7. Demo mode follows production pagination and hydration semantics.
+7. The browser behaviour suite uses the signed-out SDK collection and native gateway.
 8. No Connect account response contains record bodies, collection paths, or
    reusable collection credentials.
 9. File bytes are fetched on demand, bounded in memory, and never treated as
@@ -291,7 +310,7 @@ as an application grant.
 
 `pnpm typecheck` uses strict TypeScript with unused code checks. `pnpm test`
 covers domain logic, controllers, components, race conditions, and recovery.
-The Playwright suite covers production-shaped user flows, accessibility,
+The Playwright suite covers browser-local record workflows,
 responsive behavior, and a 10,000-note collection. CI runs all three and
 builds the app before deployment. Bundle sizes are recorded for the performance
 report, not gated.

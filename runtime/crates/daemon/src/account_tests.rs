@@ -867,7 +867,11 @@ async fn a_failed_registration_is_reported_and_retried_while_running() {
         Some("device_registration_failed")
     );
     // The relay coming online does not hide it.
-    crate::relay::RelayHost::set_online(d.as_ref(), true);
+    crate::relay::RelayHost::set_online(d.as_ref(), true, Some("1.2.3"));
+    assert_eq!(
+        account().await.sync_minimum_version.as_deref(),
+        Some("1.2.3")
+    );
     assert_eq!(
         account().await.last_error.as_deref(),
         Some("device_registration_failed")

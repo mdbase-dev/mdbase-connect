@@ -253,6 +253,10 @@ msgstr "Добавить первую коллекцию"
 msgid "Advanced"
 msgstr "Дополнительно"
 
+#: src/renderer/legacy-folder-recovery.tsx
+msgid "After reconnecting your folders, open Computers in the Portal and remove the old computer."
+msgstr "После повторного подключения папок откройте раздел «Компьютеры» на портале и удалите старый компьютер."
+
 #: src/renderer/device-requests.tsx
 msgid "Allow"
 msgstr "Разрешить"
@@ -680,6 +684,10 @@ msgstr "Создать папку в"
 msgid "Current time zone is {0}."
 msgstr "Текущий часовой пояс — {0}."
 
+#: src/renderer/main.tsx
+msgid "Daemon version"
+msgstr "Версия демона"
+
 #: src/renderer/approval-prompt.tsx
 msgid "Decline"
 msgstr "Отклонить"
@@ -742,6 +750,7 @@ msgstr "Отменить локальные изменения"
 msgid "Discard local changes to {0}? They haven't been synced. Copy the file first if you want to keep them."
 msgstr "Отменить локальные изменения в {0}? Они не синхронизированы. Сначала скопируйте файл, если хотите их сохранить."
 
+#: src/renderer/legacy-folder-recovery.tsx
 #: src/renderer/main.tsx
 msgid "Dismiss"
 msgstr "Закрыть"
@@ -1426,6 +1435,18 @@ msgctxt "Connect interface"
 msgid "Recent activity"
 msgstr "Недавняя активность"
 
+#: src/renderer/legacy-folder-recovery.tsx
+msgid "Reconnect"
+msgstr "Подключить снова"
+
+#: src/main/main.ts
+msgid "Reconnect {folder} as a local collection? This removes its old collection ID from mdbase.yaml. Your notes and attachments stay where they are."
+msgstr "Снова подключить {folder} как локальную коллекцию? Старый идентификатор коллекции будет удалён из mdbase.yaml. Заметки и вложения останутся на своих местах."
+
+#: src/renderer/legacy-folder-recovery.tsx
+msgid "Reconnect local folders"
+msgstr "Подключить локальные папки снова"
+
 #: src/renderer/main.tsx
 msgid "Releases are checked against signed provenance before installation."
 msgstr "Перед установкой подлинность выпуска проверяется по криптографической подписи."
@@ -1697,6 +1718,11 @@ msgstr "Не удалось включить синхронизацию. Пов�
 msgid "Sync needs attention."
 msgstr "Проверьте состояние синхронизации."
 
+#. placeholder {0}: cloud.syncVersions.minimum
+#: src/renderer/main.tsx
+msgid "Sync requires version {0} or later."
+msgstr "Для синхронизации требуется версия {0} или новее."
+
 #: src/renderer/view-model.ts
 msgid "Sync setup stopped, and the collection is paused. Close this window, then choose Resume before trying again. {unchanged}"
 msgstr "Настройка синхронизации остановлена, а работа коллекции приостановлена. Закройте это окно и выберите «Возобновить», прежде чем повторить попытку. {unchanged}"
@@ -1866,6 +1892,10 @@ msgstr "На этом компьютере выполнен вход"
 msgid "This computer signed out"
 msgstr "На этом компьютере выполнен выход"
 
+#: src/renderer/legacy-folder-recovery.tsx
+msgid "This computer used an older version of Connect. Sign in again to reconnect your local folders."
+msgstr "На этом компьютере использовалась более ранняя версия Connect. Войдите снова, чтобы подключить локальные папки."
+
 #: src/renderer/main.tsx
 msgid "This computer's account, app approval and background behavior."
 msgstr "Учётная запись, одобрение приложений и фоновая работа этого компьютера."
@@ -2004,6 +2034,10 @@ msgstr "Без названия"
 msgctxt "Local connection status"
 msgid "Up to date"
 msgstr "Актуально"
+
+#: src/renderer/daemon-view.mts
+msgid "Update mdbase to resume sync."
+msgstr "Обновите mdbase, чтобы возобновить синхронизацию."
 
 #: src/renderer/main.tsx
 msgctxt "Connect interface"

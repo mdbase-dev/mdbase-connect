@@ -74,7 +74,8 @@ as a callback a plugin client offers.
 | Base item (kind `base`) | the adopting replica | every replica | sealed, signed | `snapshot.md` §7 |
 | Item envelope | all the above | log service, replicas | signature covers it | `sealed-envelope.md` §2 |
 | Snapshot manifest, chunks, blob parts | replicas | replicas (log service stores them) | sealed; the manifest is also signed | `snapshot.md`, `sealed-envelope.md` |
-| Ephemeral stream message | replicas | replicas (log service relays) | sealed | `log-service-api.md` §8 |
+| Ephemeral stream message | replicas | replicas (log service relays) | sealed; room messages are also signed | `log-service-api.md` §8 |
+| Room frames and checkpoint `data` | the SDK room module | the SDK room module (replicas and the log service carry them unread) | inside a sealed, signed ephemeral message or entry | `room-profile.md` |
 | Log service requests and responses | replica, control plane | log service | not hashed | `log-service-api.md` |
 | Client API messages | apps, plugins, replicas | replicas, apps | not hashed; Noise-encrypted when remote | `replica-client-api.md` |
 

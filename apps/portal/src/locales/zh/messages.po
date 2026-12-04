@@ -564,7 +564,7 @@ msgctxt "Connect interface"
 msgid "Add collection"
 msgstr "添加集合"
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgctxt "Application access approval"
 msgid "Add new files"
 msgstr "添加新文件"
@@ -589,7 +589,7 @@ msgstr "添加你的第一个集合"
 msgid "Additional collection access"
 msgstr "额外的集合访问权限"
 
-#. placeholder {0}: entry.approved_optional_file_actions.join(", ")
+#. placeholder {0}: actions.map(fileActionLabel).join(", ")
 #: src/ApplicationAccess.tsx
 msgid "Additional file actions approved: {0}"
 msgstr "已批准的额外文件操作：{0}"
@@ -1423,7 +1423,7 @@ msgctxt "Application access approval"
 msgid "delete files"
 msgstr "删除文件"
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgctxt "Application access approval"
 msgid "Delete files"
 msgstr "删除文件"
@@ -1562,6 +1562,7 @@ msgctxt "Application access approval"
 msgid "Edit records and files"
 msgstr "编辑记录和文件"
 
+#: src/authority-workflows.tsx
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Editor"
@@ -1976,7 +1977,7 @@ msgstr "浅色"
 msgid "Link your account to an editable record in this collection. Collection access is approved separately."
 msgstr "将你的账户关联到此集合中的一条可编辑记录。集合访问权限需另行批准。"
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgid "List file names and metadata"
 msgstr "列出文件名和元数据"
 
@@ -2121,7 +2122,7 @@ msgstr "更多 mdbase 应用"
 msgid "More regular updates about new features and improvements."
 msgstr "更定期地接收新功能和改进的动态。"
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgctxt "Application access approval"
 msgid "Move and rename files"
 msgstr "移动和重命名文件"
@@ -2629,7 +2630,7 @@ msgstr "产品动态"
 msgid "Public account creation is temporarily unavailable."
 msgstr "暂时无法公开创建账户。"
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgctxt "Application access approval"
 msgid "Read file contents"
 msgstr "读取文件内容"
@@ -2761,7 +2762,7 @@ msgstr "已将 {0} 重命名为 {1}"
 msgid "Renews {renewal}"
 msgstr "{renewal} 续订"
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgctxt "Application access approval"
 msgid "Replace existing files"
 msgstr "替换现有文件"
@@ -2807,6 +2808,7 @@ msgstr "在存有此集合的电脑上，使用桌面应用解决更改冲突，
 msgid "Restored {0}."
 msgstr "已恢复 {0}。"
 
+#: src/authorization-view.tsx
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Retry creation"
@@ -3789,6 +3791,7 @@ msgstr "通过 Google 验证"
 msgid "version {0} or later"
 msgstr "版本 {0} 或更高"
 
+#: src/authority-workflows.tsx
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Viewer"
@@ -3806,10 +3809,6 @@ msgstr "等待同步"
 #: src/authority-workflows.tsx
 msgid "We couldn't confirm collection creation finished. Please try again."
 msgstr "无法确认集合已创建完成。请重试。"
-
-#: src/ConnectApp.tsx
-msgid "We couldn't confirm whether the collection was created. Retrying won't create a second copy."
-msgstr "无法确认集合是否已创建。重试不会创建重复的集合。"
 
 #: src/onboarding-view.tsx
 msgid "We couldn't create your collection"
@@ -3903,6 +3902,11 @@ msgstr "更改已保存，但无法刷新账户详情。请重新加载以查看
 #: src/authorization-view.tsx
 msgid "Your choices are being checked with the collection’s main copy. The app does not have access yet."
 msgstr "正在与集合的主副本核对你的选择。应用尚未获得访问权限。"
+
+#: src/authorization-view.tsx
+#: src/ConnectApp.tsx
+msgid "Your collection may already exist. Retry to finish setting up the same collection."
+msgstr "集合可能已创建。请重试以完成同一集合的设置。"
 
 #: src/ConnectApp.tsx
 msgid "Your collections were not deleted."

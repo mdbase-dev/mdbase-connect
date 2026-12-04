@@ -81,6 +81,9 @@ export function SdkEditorRoot({ sdk, renderNative, onFeedbackContext, privateCol
   const recheckingReadiness = useReadinessRecheck(sdk, readinessConnection);
   const waiting = snapshot.phase.kind === "problem" && privateWaitReason(snapshot.phase.problem.key);
   const waitingHeading = waiting ? t`Waiting for your computer to serve this collection` : undefined;
+  const gateCopy = waitingHeading ? { problemHeading: waitingHeading, problemHeadingUnnamed: waitingHeading }
+    : snapshot.signIn?.state !== "paired" ? { unsyncedConnect: t({ message: "Sign in to sync", context: "Browser-only work action" }) }
+    : undefined;
   const developerMessage = problem?.developerMessage ?? null;
   useEffect(() => { if (developerMessage) console.warn(t`mdbase editor: ${developerMessage}`); }, [developerMessage]);
   const priv = usePrivateSection(sdk, privates);
@@ -114,7 +117,7 @@ export function SdkEditorRoot({ sdk, renderNative, onFeedbackContext, privateCol
   // those lines above the editor without pushing it past the viewport.
   return <div className="editor-collection-frame">
     <CollectionGate mdbase={sdk} app={editorCollectionApp} allowPrivate={false} allowDelete unsynced extraActions={extraActions} sections={sections}
-      copy={waitingHeading ? { problemHeading: waitingHeading, problemHeadingUnnamed: waitingHeading } : undefined}
+      copy={gateCopy}
       renderAppCollection={() => priv.scope && <NativeScopeView key={priv.scope.connection.generation} application={priv.scope.actions}
         connection={priv.scope.connection} declaration={declaration} switcher={switcher} renderNative={renderNative} onFeedbackContext={onFeedbackContext} />}>
       {(connection) => {

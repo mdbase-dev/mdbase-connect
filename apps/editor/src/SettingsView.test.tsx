@@ -1,15 +1,17 @@
 import { render, screen, within } from "./test/locale";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { managedAppOrigins } from "../../../scripts/lib/managed-app-origins.mjs";
-import { DemoCollectionGateway } from "./demo-gateway";
+import { closeNativeFixtures, nativeGatewayFixture } from "./test/native-fixture";
 import { editorEnvironment } from "./environment";
 import { defaultPreferences } from "./preferences";
 import { SettingsView } from "./settings/SettingsView";
 
+afterEach(closeNativeFixtures);
+
 describe("quiet settings document", () => {
   it.each(["available", "unavailable"] as const)("does not infer custody from %s reachability", async (directAccess) => {
-    const gateway = new DemoCollectionGateway(4);
+    const gateway = await nativeGatewayFixture();
     const description = await gateway.describe();
     const props = { description, noteCount: 4, preferences: defaultPreferences, directAccessBusy: false, onChange: vi.fn(), onBack: vi.fn(), onForget: vi.fn(), onRequestDirectAccess: vi.fn() };
     const view = render(<SettingsView {...props} connection={{ collectionId: "test", operations: [], directAccess }} />);
@@ -20,10 +22,10 @@ describe("quiet settings document", () => {
   });
   it("keeps labelled switches keyboard-operable and technical facts in Details", async () => {
     const user = userEvent.setup();
-    const gateway = new DemoCollectionGateway(12);
+    const gateway = await nativeGatewayFixture();
     const description = await gateway.describe();
     const onChange = vi.fn();
-    render(<SettingsView description={description} connection={gateway.sessionSnapshot().connections[0] ?? null} noteCount={12}
+    render(<SettingsView description={description} connection={null} noteCount={12}
       preferences={defaultPreferences} directAccessBusy={false} onChange={onChange}
       onBack={vi.fn()} onForget={vi.fn()} onRequestDirectAccess={vi.fn()} />);
 
@@ -53,7 +55,7 @@ describe("quiet settings document", () => {
       configurable: true
     });
 
-    const gateway = new DemoCollectionGateway(4);
+    const gateway = await nativeGatewayFixture();
     const baseDescription = await gateway.describe();
     const collectionId = "col/abc 123";
     const description = { ...baseDescription, collectionId };
@@ -104,7 +106,7 @@ describe("quiet settings document", () => {
   });
 
   it("hides Other apps when there is no real collection connection", async () => {
-    const gateway = new DemoCollectionGateway(4);
+    const gateway = await nativeGatewayFixture();
     const description = await gateway.describe();
     const props = {
       description,
@@ -120,13 +122,11 @@ describe("quiet settings document", () => {
     const view = render(<SettingsView {...props} connection={null} />);
     expect(screen.queryByRole("heading", { name: "Other apps" })).not.toBeInTheDocument();
 
-    const unsyncedGateway = Object.assign(new DemoCollectionGateway(4), {
-      syncState: () => "unsynced" as const
-    });
+    vi.spyOn(gateway, "syncState").mockReturnValue("unsynced");
     view.rerender(
       <SettingsView
         {...props}
-        gateway={unsyncedGateway}
+        gateway={gateway}
         connection={{ collectionId: "local-unsynced", operations: ["read", "update"] }}
       />
     );

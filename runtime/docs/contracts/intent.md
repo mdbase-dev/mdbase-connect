@@ -889,7 +889,8 @@ prototype's seeded-nonce bug: nonces never come from here (`sealed-envelope.md` 
 - **Optimistic check too.** The origin checks it against its local view at submit as
   well. A mismatch there is reported immediately.
 - **Never on a caller's behalf.** Replicas and SDKs MUST NOT fill in `if_revision`
-  (spec 12).
+  (spec 12) on a write an app makes. A room checkpoint (§7) is the room's own
+  write, not an app's, and always carries it.
 
 ### 5.1 Trusted admission for new synced record writes
 
@@ -940,23 +941,36 @@ Two consequences:
 
 ```cddl
 room-checkpoint = {
-  0: bstr .size 16,    ; stream: the ephemeral stream ID of the room (log-service-api.md §8)
-  1: hash,             ; state: digest of the room state the checkpoint captures (profile-defined)
+  0: bstr .size 16,    ; stream: the ephemeral stream ID of the room (log-service-api.md §8); 16 zero bytes on a replica with no epoch key
+  1: hash,             ; state: SHA-256 of `data`
+  ? 2: bstr,           ; data: the room profile's bytes (room-profile.md §5), at most 1 MiB
 }
 ```
 
-A live room (future, ADR 0015) writes its body back as an **ordinary** `update`:
+A live room (ADR 0015) saves its text with a **checkpoint**, an ordinary `update`:
 - `body_edits` against `body_base`, with `source = api`;
-- `room` set;
-- issued by one participant after an idle period and when the room closes.
+- `if_revision` set to the record revision the room's text was built on;
+- `room` set, with `data`.
 
-Conditional append's first-valid-wins settles concurrent checkpoints. A second
-checkpoint of the same text merges as "both sides made the same change" (spec 12A rule
-1) and records nothing new. A participant SHOULD skip its checkpoint when it has
-applied a checkpoint for the same `stream` whose `state` covers its own.
+Any participant who may write the record may issue one. The submit path sets
+`stream` and `state`; the client supplies only `data`
+(`replica-client-api.md` §15).
 
-`room` is informational for replicas: it never changes planning. Yjs stays an
-implementation profile (`markdown-body-yjs-v13`) and never appears in the log.
+- **A checkpoint is never merged.** With `if_revision` the writer rejects it
+  (`conflict`, reason `revision`) unless the record is still at the revision it
+  was made against, in body and in frontmatter. The room then reads the newer
+  entries and saves again. Concurrent checkpoints are settled the same way: the
+  first valid one wins and the others are rejected.
+- **Why.** `data` carries the text with the identity it was typed with, and
+  every participant applies it to the document the room shares. A checkpoint
+  merged by lines would put into the log a body its `data` does not describe.
+- **A mutation with `room`** must be exactly one `update` with `body_edits` and
+  `if_revision`. Submit rejects any other shape with `invalid_request`, and
+  `data` over the limit with `too_large`.
+- **`room` never changes planning.** Replicas store and forward `data` and do
+  not read it. `data` was added after the field was first defined: a reader
+  that predates it ignores key 2 (`00-overview.md` §6.2) and applies the entry
+  like any other.
 
 ## 8. Batches
 

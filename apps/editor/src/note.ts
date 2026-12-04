@@ -9,7 +9,14 @@ import {
   recordDisplayField
 } from "./field-reference";
 
+// Shared by session writes and waits for a live pane. The SDK reserves one quarter for reads.
+export const NOTE_SESSION_TIMEOUT_MS = 4000;
 export const LARGE_NOTE_LENGTH = 100_000;
+
+/** A note keeps its editor and undo history when creation completes. */
+export function newNoteEditorKey(note: { id: string }): string {
+  return `new-note-${note.id}`;
+}
 
 /** A type name as a reader sees it: `obsidian_base` → "Obsidian base". The name itself stays the identifier everywhere else. */
 export function typeDisplayName(name: string): string {
@@ -32,6 +39,11 @@ export function summaryFromDocument(document: NoteDocument): NoteSummary {
   return { ...document, file: { ...document.file, path: document.path } };
 }
 
+const titleHeading = /^#[ \t]+(\S.*?)(?:\r?\n(?:\r?\n)?|$)/;
+export function headingBodyFrom(body: string): number {
+  return body.match(titleHeading)?.[0].length ?? 0;
+}
+
 export function editableNote(
   note: NoteDocument,
   types: CollectionTypeDescriptor[] = []
@@ -50,9 +62,9 @@ export function editableNote(
     };
   }
 
-  const heading = body.match(/^#\s+(.+?)(?:\r?\n|$)/);
+  const heading = body.match(titleHeading);
   if (heading) {
-    const content = body.slice(heading[0].length).replace(/^\r?\n/, "");
+    const content = body.slice(heading[0].length);
     return { title: heading[1].trim(), body: content, source: { kind: "heading" } };
   }
 
@@ -233,7 +245,7 @@ function opaqueFilename(path: string): boolean {
 }
 
 function markdownHeading(body: string): string | undefined {
-  return body.match(/^#\s+(.+?)(?:\r?\n|$)/)?.[1].trim() || undefined;
+  return body.match(titleHeading)?.[1].trim() || undefined;
 }
 
 export interface FolderTreeNode {
@@ -384,4 +396,21 @@ export function noteWordCount(body: string): number {
     .replace(/[*_~]+/g, "");
   const words = prose.match(/[\p{L}\p{N}]+(?:['’\u2010\u2011\u2012\u2013\u2014-][\p{L}\p{N}]+)*/gu);
   return words ? words.length : 0;
+}
+
+/** JSON objects compare by member, arrays by position, numbers by their displayed value. */
+export function sameFieldValue(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (left === null || right === null || typeof left !== "object" || typeof right !== "object" ||
+      Array.isArray(left) !== Array.isArray(right)) return false;
+  const entries = Object.entries(left);
+  return entries.length === Object.keys(right).length && entries.every(([key, value]) =>
+    Object.hasOwn(right, key) && sameFieldValue(value, (right as Record<string, unknown>)[key]));
+}
+
+/** Top-level SDK field changes. Missing keys unset a field, null is a value. */
+export function frontmatterPatch(base: JsonObject, current: JsonObject) {
+  return Object.fromEntries([...new Set([...Object.keys(base), ...Object.keys(current)])]
+    .filter(key => !sameFieldValue(base[key], current[key]))
+    .map(key => [key, current[key] as import("@mdbase-dev/sdk").JsonValue | undefined]));
 }

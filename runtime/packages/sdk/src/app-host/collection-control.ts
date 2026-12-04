@@ -7,7 +7,7 @@ import { mdbaseError } from "../errors.js";
 import type { WriteLedgerEntry, WriteLedgerStore } from "../write-ledger.js";
 import { ledgerEntry } from "./ledger-rows.js";
 import type { AppLedgerRows } from "../app-storage/collection-sql.js";
-import { collectionPeopleDto, collectionPeopleError, decodeCollectionPeopleError, type CollectionPeopleResource } from "./collection-people.js";
+import { peopleBusyError, collectionPeopleDto, collectionPeopleError, decodeCollectionPeopleError, type CollectionPeopleResource } from "./collection-people.js";
 
 export interface AppCollectionControlBinding {
   readonly scope: ModelSetupScope;
@@ -127,6 +127,26 @@ const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 export class AppCollectionControlError extends Error {
   constructor(readonly reason: AppCollectionSetupError["reason"] | "busy") {
     super(`app collection control: ${reason}`); this.name = "AppCollectionControlError";
+  }
+}
+/** How long one request waits for this tab's control slot (held by people
+ * metadata, or by another tab's setup in progress) before it reports busy. */
+const SLOT_WAIT_MS = 15000;
+const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, reject) => {
+  if (signal.aborted) { reject(signal.reason); return; }
+  const abort = () => { clearTimeout(timer); reject(signal.reason); };
+  const timer = setTimeout(() => { signal.removeEventListener("abort", abort); resolve(); }, ms);
+  signal.addEventListener("abort", abort, { once: true });
+});
+/** Only retry refused requests: the worker hasn't started the operation. */
+export async function waitForControlSlot<T>(run: () => Promise<T>, signal: AbortSignal, timeoutError: () => Error): Promise<T> {
+  const until = Date.now() + SLOT_WAIT_MS;
+  for (let delay = 25; ; delay = Math.min(delay * 2, 500)) {
+    try { return await run(); } catch (error) {
+      if (!(error instanceof AppCollectionControlError && error.reason === "busy")) throw error;
+      if (Date.now() + delay > until) throw timeoutError();
+      await sleep(delay, signal);
+    }
   }
 }
 const fail = (reason: AppCollectionControlError["reason"] = "fenced") => new AppCollectionControlError(reason);
@@ -429,12 +449,13 @@ export function appCollectionControlClient(port: MessagePort, source: AppCollect
       const action: Action = resource === "identity" ? "peopleIdentity" : "peopleMembers";
       const signal = requestOptions.signal ?? options.signal;
       try {
-        const value = await request(action, null, signal); delivery(action, signal);
+        const value = await waitForControlSlot(() => request(action, null, signal), signal, peopleBusyError);
+        delivery(action, signal);
         const result = collectionPeopleDto(resource, value); delivery(action, signal); return result;
       } catch (error) {
         // Even a rejected original READ cannot deliver after the caller/scope cuts.
         try {delivery(action, signal);} catch {throw mdbaseError("unauthenticated", "people scope changed", "people_fenced");}
-        if (error instanceof AppCollectionControlError) throw mdbaseError(error.reason === "busy" ? "unavailable" : "unauthenticated", "people metadata request failed", error.reason === "busy" ? "people_busy" : "people_fenced");
+        if (error instanceof AppCollectionControlError) throw mdbaseError("unauthenticated", "people scope changed", "people_fenced");
         throw error;
       }
     },

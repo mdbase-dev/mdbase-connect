@@ -1,3 +1,4 @@
+import { legacyUserEmailKey } from "../features/auth/email-identity.js";
 import { randomUUID } from "node:crypto";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { DatabasePool } from "../database-types.js";
@@ -100,10 +101,10 @@ export async function tailscaleUser(
       ? suppliedName
       : fallbackName.slice(0, 100);
   const user = await db.query<User & { suspended_at: string | null }>(
-    `INSERT INTO users (id, email, name) VALUES ($1, $2, $3)
+    `INSERT INTO users (id, email, name, legacy_email_key) VALUES ($1, $2, $3, $4)
      ON CONFLICT(email) DO UPDATE SET name = excluded.name
      RETURNING id, email, name, suspended_at`,
-    [randomUUID(), login, name],
+    [randomUUID(), login, name, legacyUserEmailKey(login)],
   );
   if (!user.rows[0] || user.rows[0].suspended_at) return null;
   const { suspended_at: _suspendedAt, ...activeUser } = user.rows[0];

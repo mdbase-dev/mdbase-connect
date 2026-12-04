@@ -12,7 +12,7 @@ delete process.env.GITHUB_TOKEN;
 const run=args=>execFileSync('pnpm',args,{stdio:'inherit',env:{...process.env,
   MDBASE_ENV:plan.target,VITE_MDBASE_ENV:plan.target,MDBASE_EDITOR_ORIGIN:plan.origin,
   MDBASE_EDITOR_BASE_PATH:'/',MDBASE_CONNECT_URL:plan.sdkTrust.release.cpOrigin,
-  MDBASE_EDITOR_BUILD_ID:plan.sha,VITE_MDBASE_EDITOR_DEMO:'0'}});
+  MDBASE_EDITOR_BUILD_ID:plan.sha}});
 run(['rebuild','--pending']);
 run(['build:packages']);
 run(['--filter','mdbase-editor','build']);

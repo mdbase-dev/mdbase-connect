@@ -44,6 +44,12 @@ use crate::store::Store;
 /// append) before adopt reports [`AdoptStatus::Failed`].
 const MAX_ATTEMPTS: u32 = 8;
 
+/// Static reason safe to retain in a local sync diagnostic.
+pub const ADOPTION_REF_LIMIT: &str = "This folder is too large to turn on sync: its initial base needs more than the log service limit of 1,024 object references.";
+
+/// Static reason for a bucket that cannot be sealed within the folder writer's bounds.
+pub const ADOPTION_BUCKET_LIMIT: &str = "This folder is too large to turn on sync with the current snapshot layout. At least one bucket would exceed its row or byte limit.";
+
 /// What generation 0 adopts: records with their IDs, resource paths and the
 /// file-inclusion settings (`None`: the default inclusion).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -92,10 +98,15 @@ enum Phase {
     Failed(String),
 }
 
+// Upper end of the ordinary snapshot bucket target range (snapshot.md §2).
+const MAX_FOLDED_CHUNK_BYTES: u64 = 2 << 20;
+
+type BucketPlan = Vec<Vec<(Uuid, String, Hash)>>;
+
 struct Sealing {
     writer: Option<Gen0Writer>,
-    /// Per bucket: (ID, path, revision), ascending by ID.
-    plan: Vec<Vec<(Uuid, String, Hash)>>,
+    /// Per bucket: (ID, path, revision). The writer sorts records before sealing.
+    plan: BucketPlan,
     next_bucket: usize,
     /// Only the current batch is retained. A retired call loses its inflight
     /// entry, but the object stays here until a put is acknowledged.
@@ -118,6 +129,60 @@ enum Step {
     Appended,
     /// Give up.
     Fail(String),
+}
+
+/// Preserve the natural layout's admission limits, then combine adjacent hash
+/// prefixes while every resulting chunk fits the folded byte and row limits.
+fn plan_folder_buckets(
+    writer: &mut Gen0Writer,
+    records: Vec<(Uuid, String, Hash, u64)>,
+) -> Result<BucketPlan, &'static str> {
+    let preferred = writer.buckets();
+    writer.fit_folder_buckets().ok_or(ADOPTION_REF_LIMIT)?;
+    let buckets = writer.buckets() as usize;
+    let folded = writer.buckets() < preferred;
+    // A folded chunk reserves space for the CBOR header and each encoded row.
+    // A natural bucket uses the writer's original document-plus-path input limit.
+    let fits_folded = |bytes: u64, rows: usize| {
+        rows <= super::gen0::MAX_CALL_ROWS
+            && 64 + bytes + 128 * rows as u64 <= MAX_FOLDED_CHUNK_BYTES
+    };
+    let mut sizes = vec![0; buckets];
+    let mut plan: BucketPlan = (0..buckets).map(|_| Vec::new()).collect();
+    for (id, path, rev, doc_bytes) in records {
+        let b = writer.bucket_of(&id) as usize;
+        sizes[b] += doc_bytes + path.len() as u64;
+        let rows = plan[b].len() + 1;
+        if rows > super::gen0::MAX_CALL_ROWS
+            || sizes[b] > super::gen0::MAX_CALL_BYTES
+            || folded && !fits_folded(sizes[b], rows)
+        {
+            return Err(ADOPTION_BUCKET_LIMIT);
+        }
+        plan[b].push((id, path, rev));
+    }
+    let mut width = 1;
+    while width < buckets {
+        let next = width * 2;
+        if !sizes
+            .chunks_exact(next)
+            .zip(plan.chunks_exact(next))
+            .all(|(sizes, buckets)| {
+                fits_folded(sizes.iter().sum(), buckets.iter().map(Vec::len).sum())
+            })
+        {
+            break;
+        }
+        width = next;
+    }
+    if width > 1 {
+        writer.combine_folder_buckets(width.ilog2());
+        let mut old = plan.into_iter();
+        plan = (0..writer.buckets())
+            .map(|_| old.by_ref().take(width).flatten().collect())
+            .collect();
+    }
+    Ok(plan)
 }
 
 impl Adopt {
@@ -213,8 +278,9 @@ impl<S: Store> Replica<S> {
                 Phase::Done => return false,
                 Phase::Failed(_) => return true,
                 Phase::Ready => match self.adopt_begin_build(adopt) {
-                    Ok(s) => {
-                        adopt.phase = Phase::Sealing(Box::new(s));
+                    Ok(phase) => {
+                        adopt.phase = phase;
+                        self.status_dirty = true;
                         continue;
                     }
                     Err(e) => Step::Restart(e),
@@ -268,7 +334,7 @@ impl<S: Store> Replica<S> {
 
     /// Inventory, digest and the resources' chunks. Documents the source cannot
     /// read as admissible record text are left out (ingested after the base).
-    fn adopt_begin_build(&mut self, adopt: &mut Adopt) -> Result<Sealing, String> {
+    fn adopt_begin_build(&mut self, adopt: &mut Adopt) -> Result<Phase, String> {
         let source = adopt
             .source
             .as_deref_mut()
@@ -331,15 +397,13 @@ impl<S: Store> Replica<S> {
         let digest = digest.finish().map_err(|e| format!("digest: {e:?}"))?;
         let bits = bucket_bits(records.iter().map(|r| r.3).sum());
         let mut writer = Gen0Writer::new(self.cfg.collection, bits, false, false);
-        let mut plan: Vec<Vec<(Uuid, String, Hash)>> =
-            (0..writer.buckets()).map(|_| Vec::new()).collect();
-        for (id, path, rev, _) in records {
-            let b = writer.bucket_of(&id) as usize;
-            plan[b].push((id, path, rev));
-        }
         let objects = writer
             .resources(self.sealer.as_mut(), self.host.entropy.as_mut(), resources)
             .map_err(|e| format!("seal resources: {e:?}"))?;
+        let plan = match plan_folder_buckets(&mut writer, records) {
+            Ok(plan) => plan,
+            Err(reason) => return Ok(Phase::Failed(reason.into())),
+        };
         let mut s = Sealing {
             writer: Some(writer),
             plan,
@@ -354,7 +418,7 @@ impl<S: Store> Replica<S> {
             manifest_sent: false,
         };
         self.adopt_put(&mut s, objects);
-        Ok(s)
+        Ok(Phase::Sealing(Box::new(s)))
     }
 
     fn adopt_put(&mut self, s: &mut Sealing, objects: Vec<Gen0Object>) {
@@ -490,10 +554,10 @@ impl<S: Store> Replica<S> {
                 self.cfg.device_id,
             ) {
                 Ok((objects, manifest)) => {
-                    if !manifest.ref_indices.is_empty() {
-                        return Step::Fail(
-                            "the folder is too large for one generation-0 base".into(),
-                        );
+                    if !manifest.ref_indices.is_empty()
+                        || manifest.base_refs.len() > mdbn_wire::log_service::MAX_REFS_PER_ITEM
+                    {
+                        return Step::Fail(ADOPTION_REF_LIMIT.into());
                     }
                     self.adopt_put(s, objects);
                     s.manifest = Some(manifest);
@@ -534,5 +598,146 @@ impl<S: Store> Replica<S> {
             return Err("base item encoding".into());
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+    use crate::crypto::TestEntropy;
+    use crate::seal::{PlainSealer, Sealer};
+    use mdbn_wire::common::{B16, B32};
+
+    #[test]
+    fn folded_bytes_and_natural_writer_limits_are_inclusive() {
+        let id = B16([1; 16]);
+        let rev = B32([0; 32]);
+        for extra in [-1i64, 0, 1] {
+            let mut writer = Gen0Writer::new(id, 9, false, false);
+            // Two admissible records in the same folded bucket, including both
+            // paths, two row allowances and the chunk header.
+            let other = (0u128..)
+                .map(|n| B16(n.to_be_bytes()))
+                .find(|other| {
+                    *other != id && writer.bucket_of(other) / 2 == writer.bucket_of(&id) / 2
+                })
+                .unwrap();
+            let bytes = MAX_FOLDED_CHUNK_BYTES - 64 - 2 * (128 + 4) - (1 << 20);
+            let records = vec![
+                (id, "a.md".into(), rev, 1 << 20),
+                (
+                    other,
+                    "b.md".into(),
+                    rev,
+                    bytes.checked_add_signed(extra).unwrap(),
+                ),
+            ];
+            assert_eq!(
+                plan_folder_buckets(&mut writer, records).is_ok(),
+                extra <= 0
+            );
+        }
+
+        for rows in [10_000, 10_001] {
+            let mut writer = Gen0Writer::new(id, 0, false, false);
+            let records = (0..rows)
+                .map(|i: u128| (B16(i.to_be_bytes()), format!("{i}.md"), rev, 1))
+                .collect();
+            assert_eq!(
+                plan_folder_buckets(&mut writer, records).is_ok(),
+                rows == 10_000
+            );
+        }
+
+        for extra in [0, 1] {
+            let mut writer = Gen0Writer::new(id, 0, false, false);
+            let records = (0..8u8)
+                .map(|i| {
+                    (
+                        B16([i; 16]),
+                        format!("{i}.md"),
+                        rev,
+                        (1 << 20) - 4 + if i == 0 { extra } else { 0 },
+                    )
+                })
+                .collect();
+            assert_eq!(
+                plan_folder_buckets(&mut writer, records).is_ok(),
+                extra == 0
+            );
+        }
+    }
+
+    #[test]
+    fn direct_folder_layout_at_the_threshold_and_at_250k_notes() {
+        let id = B16([1; 16]);
+        let mut sealer = PlainSealer::for_device(id);
+        sealer.import(&1u64.to_be_bytes()).unwrap();
+        sealer.set_epoch(1);
+        let mut entropy = TestEntropy::new(1);
+        for (n, doc_bytes, extra, original_buckets, expected) in [
+            // Joining these two prefixes would fit the byte limit but exceed
+            // the row limit. The already-admissible folder keeps both buckets.
+            (10_001, 55, 0, 2, 2),
+            // At 10k typical notes the fresh-reader budget is 103 base refs.
+            (10_000, 3_048, 0, 64, 32),
+            (4_096, 32_768, 0, 256, 128),
+            (4_096, 32_768, 1, 512, 128),
+            (100_000, 3_120, 0, 1_024, 256),
+            (250_000, 1_500, 0, 1_024, 256),
+            (250_000, 3_120, 0, 2_048, 0),
+        ] {
+            let mut writer = Gen0Writer::new(id, bucket_bits(n * doc_bytes + extra), false, false);
+            assert_eq!(writer.buckets(), original_buckets);
+            writer.resources(&mut sealer, &mut entropy, vec![]).unwrap();
+            let records = (0..n)
+                .map(|i| {
+                    (
+                        B16(u128::from(i).to_be_bytes()),
+                        format!("{i}.md"),
+                        B32([0; 32]),
+                        doc_bytes + if i == 0 { extra } else { 0 },
+                    )
+                })
+                .collect();
+            let planned = plan_folder_buckets(&mut writer, records);
+            if expected == 0 {
+                assert_eq!(planned.unwrap_err(), ADOPTION_BUCKET_LIMIT);
+                continue;
+            }
+            let plan = planned.unwrap();
+            assert_eq!(plan.len(), expected);
+            assert_eq!(plan.iter().map(Vec::len).sum::<usize>(), n as usize);
+            assert!(
+                plan.iter()
+                    .enumerate()
+                    .all(|(b, rows)| rows.iter().all(|row| writer.bucket_of(&row.0) == b as u64))
+            );
+
+            // Emit each section with an empty payload to check the actual ref
+            // count and the legacy decoder without allocating the scale corpus.
+            for b in 0..writer.buckets() {
+                writer
+                    .bucket(&mut sealer, &mut entropy, b, vec![], vec![], &[])
+                    .unwrap();
+            }
+            let (_, manifest) = writer
+                .finish(
+                    &mut sealer,
+                    &mut entropy,
+                    B32([0; 32]),
+                    crate::convert::winclusion(&Default::default()),
+                    id,
+                )
+                .unwrap();
+            assert!(manifest.ref_indices.is_empty());
+            assert_eq!(manifest.base_refs.len(), 3 * expected + 7);
+            assert!(manifest.base_refs.len() <= mdbn_wire::log_service::MAX_REFS_PER_ITEM);
+            let item = Item::from_bytes(&manifest.manifest.bytes).unwrap();
+            let direct =
+                mdbn_wire::attachment_runtime_v1::ManifestPayload::from_bytes(&item.body.0)
+                    .unwrap();
+            assert_eq!(1 << direct.bucket_bits, expected);
+        }
     }
 }

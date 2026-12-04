@@ -101,7 +101,9 @@ function bridge(channel: MessagePort, source: AppLocalScope, receive: (frame: Cb
 /** App calls that can queue log work at once: writes and file transfers. */
 const LOG_WORK = new Set(["submit", "resolve_hold", "open_upload", "upload_chunk", "commit_upload", "abort_upload", "fetch_file", "read_file", "ack_chunks",
   // Presence joins a stream and sends on it: other people see it now, not on the next turn.
-  "presence_join", "presence_update", "presence_leave", "subscribe_presence", "unsubscribe_presence"]);
+  "presence_join", "presence_update", "presence_leave", "subscribe_presence", "unsubscribe_presence",
+  // So does a room, and a frame is someone's typing.
+  "room_join", "room_send", "room_leave"]);
 function queuesLogWork(frame: CborValue): boolean {
   if (!(frame instanceof Map)) return false;
   const fields = frame as Map<unknown, unknown>;

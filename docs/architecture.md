@@ -75,7 +75,7 @@ collection-mode transition documented in
   - `mdbn-hosted-worker` + `runtime/deploy/hosted-worker`: Cloudflare Worker +
     Durable Object hosting Cloud copy replicas over WASM with AWS KMS key
     custody.
-  - `mdbn-log-service` / `mdbn-log-server` / `runtime/deploy/log-service`:
+  - `mdbn-log-service` / `mdbn-log-server` / `runtime/deploy/cloudflare-do`:
     blind shared log service (WASM Durable Object and native server).
   - `mdbn-wasm`, `mdbase`, `mdbase-node`, `mdbase-wasm`: embeddable Rust,
     Node.js, and WASM libraries.

@@ -19,7 +19,7 @@
 
 mod resources;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use mdbn_core::plan::{PlanOptions, Stage};
 use mdbn_core::state::{PathHolder, StateView};
@@ -58,6 +58,9 @@ pub(crate) struct Shown {
     pub(crate) rev: Hash,
 }
 
+/// The key, ordinary waits, and any tracked path revisions issued in this batch.
+type IssuedFile = (DiskKey, Vec<B16>, Vec<(String, Option<Hash>)>);
+
 /// A publishable key.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum DiskKey {
@@ -70,44 +73,48 @@ fn rev(s: &str) -> Hash {
 }
 
 impl<S: Store> Replica<S> {
-    pub(super) fn local_view_doc(&self, key: &DiskKey) -> Option<(String, String)> {
+    pub(super) fn read_view_doc(
+        &self,
+        key: &DiskKey,
+    ) -> Result<Option<(String, String)>, StoreError> {
         let view = StoreView::new(&self.store, self.catalog.clone());
         let lv = LayerView {
             base: &view,
             layer: &self.layer,
         };
-        match key {
+        let result = match key {
             DiskKey::Record(id) => lv
                 .record(&convert::uuid(id))
                 .map(|r| (r.path, r.source.to_string())),
             DiskKey::Resource(p) => lv.resource(p).map(|d| (p.clone(), d.to_string())),
-        }
+        };
+        view.error().map_or(Ok(result), Err)
     }
 
-    /// Remember what the local view shows for `key` now, before it changes.
-    pub(crate) fn capture_before(&mut self, key: DiskKey) {
-        if !self.store.has_files() || self.before.contains_key(&key) {
-            return;
-        }
-        let shown = self.local_view_doc(&key).map(|(path, doc)| Shown {
-            rev: rev(&doc),
-            path,
-        });
-        self.before.insert(key, shown);
-    }
-
-    /// Capture the before-state of everything a set of wire effects touches.
-    pub(crate) fn capture_effects(&mut self, effects: &[mdbn_wire::entry::Effect]) {
-        use mdbn_wire::entry::Effect as E;
-        for e in effects {
-            match e {
-                E::PutRecord(p) => self.capture_before(DiskKey::Record(p.id)),
-                E::RemoveRecord(p) => self.capture_before(DiskKey::Record(p.id)),
-                E::PutResource(p) => self.capture_before(DiskKey::Resource(p.path.clone())),
-                E::RemoveResource(p) => self.capture_before(DiskKey::Resource(p.path.clone())),
-                _ => {}
+    /// Capture previously unseen keys before the transaction that changes their view.
+    pub(crate) fn capture_before(
+        &self,
+        keys: impl IntoIterator<Item = DiskKey>,
+    ) -> Result<Before, StoreError> {
+        let mut before = Before::new();
+        if self.store.has_files() {
+            for key in keys {
+                if !self.before.contains_key(&key) && !before.contains_key(&key) {
+                    let shown = self.read_view_doc(&key)?.map(|(path, doc)| Shown {
+                        path,
+                        rev: rev(&doc),
+                    });
+                    before.insert(key, shown);
+                }
             }
         }
+        Ok(before)
+    }
+    pub(super) fn capture_effects(
+        &self,
+        effects: &[mdbn_wire::entry::Effect],
+    ) -> Result<Before, StoreError> {
+        self.capture_before(effect_disk_keys(effects))
     }
 
     /// Publish the local view for every key captured since the last call.
@@ -121,7 +128,16 @@ impl<S: Store> Replica<S> {
             return Ok(());
         }
         if self.store.files_read_only() {
-            for key in std::mem::take(&mut self.before).into_keys() {
+            let waiting = self.has_editor_receipt_waits();
+            for (key, was) in std::mem::take(&mut self.before) {
+                if waiting {
+                    let mut paths = BTreeSet::new();
+                    paths.extend(was.map(|s| s.path));
+                    paths.extend(self.read_view_doc(&key)?.map(|(path, _)| path));
+                    for path in paths {
+                        self.finish_editor_file(&path, None, false, false)?;
+                    }
+                }
                 self.published_key(&key, PublishState::NotPublished);
             }
             return Ok(());
@@ -137,21 +153,26 @@ impl<S: Store> Replica<S> {
         let mut moves = Vec::new();
         let mut writes = Vec::new();
         // Keys whose file already shows the view (or that are held): resolved now.
-        let mut settled: Vec<(DiskKey, PublishState)> = Vec::new();
-        for (key, was) in before {
+        let mut settled = Vec::new();
+        for (key, mut was) in before {
             let id = match &key {
                 DiskKey::Record(id) => Some(*id),
                 DiskKey::Resource(_) => None,
             };
-            let now = self.local_view_doc(&key);
+            let now = self.read_view_doc(&key)?;
             let path = now
                 .as_ref()
                 .map(|(p, _)| p.as_str())
                 .or_else(|| was.as_ref().map(|w| w.path.as_str()));
+            if path.is_some_and(|p| self.editor_row(p).is_some())
+                && id.is_some_and(|i| held_ids.contains(&i))
+            {
+                continue;
+            }
             if id.is_none()
                 && path.is_some_and(|p| held_paths.contains(&mdbn_core::paths::path_key(p)))
             {
-                settled.push((key, PublishState::NotPublished));
+                settled.push((key, path.map(str::to_owned), PublishState::NotPublished));
                 continue;
             }
             if let Some(i) = id
@@ -159,7 +180,7 @@ impl<S: Store> Replica<S> {
                     || path.is_some_and(|p| held_paths.contains(&mdbn_core::paths::path_key(p)))
                     || self.pending_file_materialization_fenced(i, path)?)
             {
-                settled.push((key, PublishState::NotPublished));
+                settled.push((key, path.map(str::to_owned), PublishState::NotPublished));
                 continue;
             }
             // A refused change: the file keeps the user's bytes (`refused.rs`).
@@ -167,8 +188,40 @@ impl<S: Store> Replica<S> {
                 .refused
                 .fenced(id, &[path, was.as_ref().map(|w| w.path.as_str())])
             {
-                settled.push((key, PublishState::NotPublished));
+                settled.push((key, path.map(str::to_owned), PublishState::NotPublished));
                 continue;
+            }
+            let settled_path = path.map(str::to_owned);
+            if id.is_some() {
+                if let Some(old) = was.as_ref().map(|s| s.path.clone())
+                    && now.as_ref().is_none_or(|(p, _)| p != &old)
+                {
+                    // A snapshot can replace the record identity at an occupied path
+                    // without requiring any unlink of that file.
+                    if now.is_none() && self.relevant(&old) && self.read_holder_at(&old)?.is_some()
+                    {
+                        continue;
+                    }
+                    if self.wait_for_editor_base(&old)? {
+                        continue;
+                    }
+                    if self.editor_row(&old).is_some() {
+                        was = self.editor_shown(&old);
+                    }
+                }
+                if let Some((path, doc)) = &now
+                    && was.as_ref().is_none_or(|w| w.path == *path)
+                {
+                    if self.guard_editor_text(path, doc)? {
+                        if self.editor_row(path).is_none() {
+                            settled.push((key, Some(path.clone()), PublishState::Published));
+                        }
+                        continue;
+                    }
+                    if self.editor_row(path).is_some() {
+                        was = self.editor_shown(path);
+                    }
+                }
             }
             let publish = match (was, now) {
                 (None, None) => None,
@@ -208,13 +261,18 @@ impl<S: Store> Replica<S> {
                 }
             };
             match publish {
-                None => settled.push((key, PublishState::Published)),
+                None => settled.push((key, settled_path, PublishState::Published)),
                 Some(p @ Publish::Delete { .. }) => deletes.push(p),
                 Some(p @ Publish::Move { .. }) => moves.push(p),
                 Some(p) => writes.push(p),
             }
         }
-        for (k, st) in settled {
+        for (k, path, st) in settled {
+            if let Some(path) = path
+                && self.editor_row(&path).is_none()
+            {
+                self.finish_editor_file(&path, None, st == PublishState::Published, false)?;
+            }
             self.published_key(&k, st);
         }
         let mut publish = deletes;
@@ -246,12 +304,16 @@ impl<S: Store> Replica<S> {
         }
         // The mutations waiting on these keys are satisfied by this batch (a later
         // mutation on the same key waits for a later one).
-        let issued: Vec<(DiskKey, Vec<B16>)> = publish
+        self.issue_file_publications(publish)
+    }
+
+    fn issue_file_publications(&mut self, publish: Vec<Publish>) -> Result<(), StoreError> {
+        let issued: Vec<_> = publish
             .iter()
             .map(|p| {
                 let k = publish_key(p);
-                let w = self.publish_waits.issue(&k);
-                (k, w)
+                let waits = self.publish_waits.issue(&k);
+                (k, waits, self.editor_file_targets(p))
             })
             .collect();
         let report = self.store.commit(Tx {
@@ -284,10 +346,10 @@ impl<S: Store> Replica<S> {
         self.flush_status();
     }
 
-    fn on_batch_done(&mut self, issued: Vec<(DiskKey, Vec<B16>)>, drifts: Vec<Drift>) {
+    fn on_batch_done(&mut self, issued: Vec<IssuedFile>, drifts: Vec<Drift>) {
         let mut outcome: BTreeMap<DiskKey, Option<PublishState>> = issued
             .iter()
-            .map(|(k, _)| (k.clone(), Some(PublishState::Published)))
+            .map(|(k, _, _)| (k.clone(), Some(PublishState::Published)))
             .collect();
         for d in drifts {
             let k = publish_key(&d.publish);
@@ -300,8 +362,15 @@ impl<S: Store> Replica<S> {
             outcome.insert(k, st);
             self.on_drift(d);
         }
-        for (k, ms) in issued {
-            match outcome.get(&k).copied().flatten() {
+        for (k, ms, publication) in issued {
+            let state = outcome.get(&k).copied().flatten();
+            if let Some(st) = state
+                && let Err(e) = self.finish_editor_publication(&publication, st)
+            {
+                self.terminal_store_fault(&format!("file publication verification: {e}"));
+                return;
+            }
+            match state {
                 Some(st) => {
                     for m in ms {
                         self.publish_waits.resolve(m, st);
@@ -314,7 +383,7 @@ impl<S: Store> Replica<S> {
     }
 
     /// A key resolved without a publish of its own.
-    fn published_key(&mut self, key: &DiskKey, st: PublishState) {
+    pub(super) fn published_key(&mut self, key: &DiskKey, st: PublishState) {
         for m in self.publish_waits.issue(key) {
             self.publish_waits.resolve(m, st);
         }
@@ -323,7 +392,7 @@ impl<S: Store> Replica<S> {
 
     /// Track a captured mutation until its effects are in the files.
     pub(crate) fn wait_published(&mut self, mutation: B16, effects: &[mdbn_wire::entry::Effect]) {
-        if !self.store.has_files() {
+        if !self.store.has_files() || self.editor_receipt_state(&mutation).is_some() {
             return;
         }
         let keys = effect_disk_keys(effects);
@@ -340,12 +409,16 @@ impl<S: Store> Replica<S> {
     /// End waits past [`PUBLISH_WAIT_MS`] (from `tick`).
     pub(crate) fn expire_publish_waits(&mut self) {
         let now = self.now();
+        if let Err(error) = self.expire_editor_writes(now) {
+            self.terminal_store_fault(&format!("editor publication expiry: {error:?}"));
+            return;
+        }
         self.publish_waits.expire(now);
         self.push_published();
     }
 
     /// Receipts whose `published` state became final, to current owner sessions.
-    fn push_published(&mut self) {
+    pub(super) fn push_published(&mut self) {
         for m in std::mem::take(&mut self.publish_waits.done) {
             if let Ok(Some(r)) = self.known_receipt(&m) {
                 self.push_durable_receipt(r);
@@ -361,7 +434,10 @@ impl<S: Store> Replica<S> {
             r.published = None;
             return;
         }
-        r.published = Some(self.publish_waits.state(&r.mutation));
+        r.published = Some(
+            self.editor_receipt_state(&r.mutation)
+                .unwrap_or_else(|| self.publish_waits.state(&r.mutation)),
+        );
     }
 
     pub(super) fn mark_local_web_unpublished(&mut self, mutation: B16) {
@@ -475,7 +551,12 @@ impl<S: Store> Replica<S> {
             let on_disk = known.get(path);
             // A record whose file already holds what the view shows needs no
             // publish, unless something was captured for it before this call.
-            if shows.is_some() && on_disk == shows.as_ref() && !self.before.contains_key(key) {
+            if shows.is_some()
+                && on_disk == shows.as_ref()
+                && !self.before.contains_key(key)
+                && self.editor_row(path).is_none()
+            {
+                self.finish_editor_file(path, None, true, false)?;
                 continue;
             }
             let shown = on_disk.map(|r| Shown {
@@ -505,6 +586,9 @@ impl<S: Store> Replica<S> {
                 continue;
             }
             if self.catalog.is_record_path(path) || self.catalog.is_resource_path(path) {
+                if self.wait_for_editor_base(path)? {
+                    continue;
+                }
                 stray.push(Publish::Delete {
                     id: None,
                     path: path.clone(),
@@ -515,13 +599,7 @@ impl<S: Store> Replica<S> {
         // Fix stray copies first (a move's source), then publish the view; the
         // per-key comparison skips everything already right.
         if !stray.is_empty() {
-            let report = self.store.commit(Tx {
-                publish: stray,
-                ..Tx::default()
-            })?;
-            for d in report.drifts {
-                self.on_drift(d);
-            }
+            self.issue_file_publications(stray)?;
         }
         // `before` holds what is on disk; materialize compares with the view. A
         // record whose path changed but whose old path is still known needs the
@@ -529,10 +607,12 @@ impl<S: Store> Replica<S> {
         let keys: Vec<DiskKey> = self.before.keys().cloned().collect();
         for k in keys {
             if let Some(Some(s)) = self.before.get(&k).cloned()
-                && let Some((path, doc)) = self.local_view_doc(&k)
+                && let Some((path, doc)) = self.read_view_doc(&k)?
                 && path == s.path
                 && rev(&doc) == s.rev
+                && self.editor_row(&path).is_none()
             {
+                self.finish_editor_file(&path, None, true, false)?;
                 self.before.remove(&k);
             }
         }
@@ -577,6 +657,23 @@ impl<S: Store> Replica<S> {
             }
             return;
         }
+        let unlinked: BTreeSet<_> = observations
+            .iter()
+            .filter(|o| {
+                !o.from_replaced_file
+                    && o.provenance == Provenance::Normal
+                    && o.now.is_none()
+                    && self.relevant(&o.path)
+            })
+            .map(|o| o.path.clone())
+            .collect();
+        let unverified: BTreeSet<_> = observations
+            .iter()
+            .filter(|o| !o.from_replaced_file)
+            .flat_map(|o| std::iter::once(&o.path).chain(o.moved_from.as_ref()))
+            .filter(|p| self.unverified_editor_file(p))
+            .cloned()
+            .collect();
         let Some(observations) = self.prepare_ingest(observations).await else {
             return;
         };
@@ -606,6 +703,27 @@ impl<S: Store> Replica<S> {
                     Some(mdbn_wire::common::Value::Text(format!("ingest: {e}"))),
                 );
                 break;
+            }
+        }
+        for path in unverified {
+            let verified = self.verify_editor_base(&path).and_then(|ready| {
+                if ready
+                    && self.editor_row(&path).is_some()
+                    && self.read_holder_at(&path)?.is_none()
+                {
+                    self.reconcile_disk()?;
+                }
+                Ok(())
+            });
+            if let Err(e) = verified {
+                self.terminal_store_fault(&format!("editor file verification: {e}"));
+                return;
+            }
+        }
+        for path in unlinked {
+            if let Err(e) = self.end_observed_absence(&path) {
+                self.terminal_store_fault(&format!("editor file absence: {e}"));
+                return;
             }
         }
         self.finish_ingest();
@@ -744,7 +862,7 @@ impl<S: Store> Replica<S> {
                     && matches!(&o.now, Some(Observed::Text(_)))
                     && mdbn_core::paths::check_path(&o.path).is_ok()
                     && self.catalog.is_record_path(&o.path)
-                    && self.holder_at(&o.path).is_none();
+                    && self.read_holder_at(&o.path)?.is_none();
                 let bytes = match &o.now {
                     Some(Observed::Text(text)) => text.len(),
                     _ => 0,
@@ -875,7 +993,7 @@ impl<S: Store> Replica<S> {
         self.check_apply_store_health()
     }
 
-    fn ack(&mut self, token: ObservationId) -> Result<(), StoreError> {
+    pub(super) fn ack(&mut self, token: ObservationId) -> Result<(), StoreError> {
         self.check_apply_store_health()?;
         self.store.commit(Tx {
             ack_observations: vec![token],
@@ -884,16 +1002,17 @@ impl<S: Store> Replica<S> {
         Ok(())
     }
 
-    fn holder_at(&self, path: &str) -> Option<B16> {
+    pub(super) fn read_holder_at(&self, path: &str) -> Result<Option<B16>, StoreError> {
         let view = StoreView::new(&self.store, self.catalog.clone());
         let lv = LayerView {
             base: &view,
             layer: &self.layer,
         };
-        match lv.at_path_key(&mdbn_core::paths::path_key(path)) {
+        let holder = match lv.at_path_key(&mdbn_core::paths::path_key(path)) {
             Some(PathHolder::Record(id)) => Some(convert::wuuid(&id)),
             _ => None,
-        }
+        };
+        view.error().map_or(Ok(holder), Err)
     }
 
     /// The hinted ID for a new record at `path`, consumed.
@@ -904,7 +1023,7 @@ impl<S: Store> Replica<S> {
         let Some(id) = self.id_hints.remove(&mdbn_core::paths::path_key(path)) else {
             return Ok(None);
         };
-        let taken = self.local_view_doc(&DiskKey::Record(id)).is_some()
+        let taken = self.read_view_doc(&DiskKey::Record(id))?.is_some()
             || self.store.record(&id)?.is_some()
             || self.store.tombstone(&id)?.is_some();
         Ok((!taken).then_some(id))
@@ -916,14 +1035,18 @@ impl<S: Store> Replica<S> {
         holds: &std::collections::BTreeMap<String, Hold>,
         held_ids: &mut std::collections::BTreeSet<B16>,
         catalog: &Catalog,
-    ) -> Hold {
+    ) -> Result<Hold, StoreError> {
         if let Some(hold) = holds.get(&mdbn_core::paths::path_key(path))
             && matches!(&hold.mine, TextOrBlob::Text(_))
         {
-            return hold.clone();
+            return Ok(hold.clone());
         }
         let resource = catalog.is_resource_path(path);
-        let record = if resource { None } else { self.holder_at(path) };
+        let record = if resource {
+            None
+        } else {
+            self.read_holder_at(path)?
+        };
         // An identity held at a different path must retain its original evidence.
         let id = record
             .filter(|id| !held_ids.contains(id))
@@ -935,9 +1058,9 @@ impl<S: Store> Replica<S> {
             DiskKey::Record(id)
         };
         let base = self
-            .local_view_doc(&key)
+            .read_view_doc(&key)?
             .map(|(_, text)| TextOrBlob::Text(text));
-        Hold {
+        Ok(Hold {
             id,
             path: path.to_string(),
             reason: HoldReason::ReadOnly,
@@ -946,7 +1069,7 @@ impl<S: Store> Replica<S> {
             mine: TextOrBlob::Text(String::new()),
             theirs: base,
             saves: 0,
-        }
+        })
     }
 
     fn ingest_read_only(
@@ -994,7 +1117,8 @@ impl<S: Store> Replica<S> {
                 if mdbn_core::paths::check_path(from).is_ok()
                     && (catalog.is_resource_path(from) || catalog.is_record_path(from))
                 {
-                    let mut source = self.read_only_hold_at(from, &holds, &mut held_ids, &catalog);
+                    let mut source =
+                        self.read_only_hold_at(from, &holds, &mut held_ids, &catalog)?;
                     source.mine = TextOrBlob::Text(String::new());
                     source.saves += 1;
                     protected.push(source);
@@ -1003,7 +1127,7 @@ impl<S: Store> Replica<S> {
                     && (catalog.is_resource_path(&o.path) || catalog.is_record_path(&o.path))
                 {
                     let mut target =
-                        self.read_only_hold_at(&o.path, &holds, &mut held_ids, &catalog);
+                        self.read_only_hold_at(&o.path, &holds, &mut held_ids, &catalog)?;
                     target.mine = TextOrBlob::Text(match &o.now {
                         Some(Observed::Text(text)) => text.clone(),
                         _ => String::new(),
@@ -1053,7 +1177,7 @@ impl<S: Store> Replica<S> {
                     tx.ack_observations.push(o.token);
                     continue;
                 }
-                let mut hold = self.read_only_hold_at(&o.path, &holds, &mut held_ids, &catalog);
+                let mut hold = self.read_only_hold_at(&o.path, &holds, &mut held_ids, &catalog)?;
                 let text = match &o.now {
                     Some(Observed::Text(text)) => Some(text.as_str()),
                     _ => None,
@@ -1156,6 +1280,9 @@ impl<S: Store> Replica<S> {
         }
         // Attachment files (and deletes of files) go to attachment ingest (T6).
         if self.ingest_attachment(&o)? {
+            if !o.from_replaced_file && matches!(o.now, Some(Observed::Attachment { .. })) {
+                self.editor_file_lost_text(&o.path)?;
+            }
             return Ok(());
         }
         let text = match &o.now {
@@ -1183,11 +1310,13 @@ impl<S: Store> Replica<S> {
                 .cloned()
         };
         let fence = refused(None);
-        let id = self
-            .holder_at(&from)
-            .or_else(|| self.holder_at(&o.path))
-            .or_else(|| fence.as_ref().and_then(|f| f.id));
+        let id = match self.read_holder_at(&from)? {
+            None if from != o.path => self.read_holder_at(&o.path)?,
+            found => found,
+        }
+        .or_else(|| fence.as_ref().and_then(|f| f.id));
         let fence = refused(id).or(fence);
+
         // A held record collects saves.
         if let Some(i) = id
             && let Some(mut h) = self.store.hold(&i)?
@@ -1203,26 +1332,32 @@ impl<S: Store> Replica<S> {
             return Ok(());
         }
         // What did this replica show at the path before the edit?
-        let shown = id.and_then(|i| self.local_view_doc(&DiskKey::Record(i)));
-        // The file already holds exactly the local view (an install over bytes
-        // already in the folder: adopt, join): nothing to capture or hold,
-        // whatever the store last knew was there (`snapshot.md` §9).
-        if o.moved_from.is_none()
+        let shown = id
+            .map(|i| self.read_view_doc(&DiskKey::Record(i)))
+            .transpose()?
+            .flatten();
+        if let (Some(f), Some(i)) = (&fence, id)
+            && self.hold_moved_refused(i, f, &o.path, text.as_deref(), o.token)?
+        {
+            return Ok(());
+        }
+        if self.editor_row(&o.path).is_none_or(|r| r.disk.is_none())
+            && o.moved_from.is_none()
             && let (Some((p, d)), Some(t)) = (&shown, &text)
             && *p == o.path
             && d == t
         {
             return self.ack_releasing(o.token, id, &o.path);
         }
-        if let (Some(f), Some(i)) = (&fence, id)
-            && self.hold_moved_refused(i, f, &o.path, text.as_deref(), o.token)?
-        {
-            return Ok(());
-        }
+        let editor_base = id.and_then(|_| self.editor_observation_base(&o));
         let base = match (&shown, o.base) {
             // The new edit continues the refused one: plan it from what that
             // was based on, so anything confirmed since conflicts.
             _ if fence.is_some() => fence.as_ref().and_then(|f| f.base.clone()),
+            _ if editor_base.is_some() => editor_base.map(|d| DocVersion {
+                path: from.clone(),
+                doc: Text::Inline(d.clone()),
+            }),
             (Some((p, d)), Some(b)) if rev(d) == b => Some(DocVersion {
                 path: p.clone(),
                 doc: Text::Inline(d.clone()),
@@ -1244,6 +1379,13 @@ impl<S: Store> Replica<S> {
             && let Some(t) = &text
         {
             return self.hold_unknown(id, &o, t, HoldReason::SuspectWrite);
+        }
+        if editor_base.is_some()
+            && o.moved_from.is_none()
+            && let (Some(id), Some(text)) = (id, text.as_deref())
+            && self.ingest_editor_save(id, &o.path, text, Some(o.token))?
+        {
+            return Ok(());
         }
         // Nothing changed relative to the local view: just acknowledge.
         if let (Some((p, d)), Some(t)) = (&shown, &text)
@@ -1267,12 +1409,18 @@ impl<S: Store> Replica<S> {
             path: o.path.clone(),
             doc: Text::Inline(t.clone()),
         });
-        // The disk now shows the user's bytes: publish from there.
+        // Evidence from a replaced file carries a user's edit, but the
+        // precondition for changing a held path still comes from the live file.
+        let disk = if o.from_replaced_file && self.relevant(&o.path) {
+            self.store.disk_revision(&o.path)?
+        } else {
+            text.as_ref().map(|t| rev(t))
+        };
         self.before.insert(
             DiskKey::Record(id),
-            text.as_ref().map(|t| Shown {
+            disk.map(|rev| Shown {
                 path: o.path.clone(),
-                rev: rev(t),
+                rev,
             }),
         );
         if let Some(from) = &o.moved_from
@@ -1299,7 +1447,7 @@ impl<S: Store> Replica<S> {
     fn ingest_resource(&mut self, o: Observation, text: Option<String>) -> Result<(), StoreError> {
         let Some(doc) = text else {
             // A deleted resource file: ingested as a resource delete.
-            let shown = self.local_view_doc(&DiskKey::Resource(o.path.clone()));
+            let shown = self.read_view_doc(&DiskKey::Resource(o.path.clone()))?;
             if shown.is_none() {
                 return self.ack_releasing(o.token, None, &o.path);
             }
@@ -1313,7 +1461,7 @@ impl<S: Store> Replica<S> {
             );
         };
         if self
-            .local_view_doc(&DiskKey::Resource(o.path.clone()))
+            .read_view_doc(&DiskKey::Resource(o.path.clone()))?
             .is_some_and(|(_, d)| d == doc)
         {
             return self.ack_releasing(o.token, None, &o.path);
@@ -1355,7 +1503,7 @@ impl<S: Store> Replica<S> {
             None => self.mint_v7(),
         };
         let theirs = self
-            .local_view_doc(&DiskKey::Record(id))
+            .read_view_doc(&DiskKey::Record(id))?
             .map(|(_, d)| TextOrBlob::Text(d));
         let h = Hold {
             id,
@@ -1409,7 +1557,7 @@ impl<S: Store> Replica<S> {
         }
     }
 
-    fn capture_external(
+    pub(super) fn capture_external(
         &mut self,
         ops: Vec<Op>,
         tokens: Vec<ObservationId>,
@@ -1434,7 +1582,7 @@ impl<S: Store> Replica<S> {
         tokens: Vec<ObservationId>,
         session: Option<SessionId>,
     ) -> Result<Receipt, StoreError> {
-        self.queue_mutation_inner(m, tokens, session, false, Vec::new())
+        self.queue_mutation_inner(m, tokens, session, false, Tx::default())
     }
 
     /// Queue a hold's resolution and delete the hold in the SAME commit as its
@@ -1446,7 +1594,16 @@ impl<S: Store> Replica<S> {
         session: SessionId,
         hold: B16,
     ) -> Result<Receipt, StoreError> {
-        self.queue_mutation_inner(m, Vec::new(), Some(session), false, vec![hold])
+        self.queue_mutation_inner(
+            m,
+            Vec::new(),
+            Some(session),
+            false,
+            Tx {
+                holds_del: vec![hold],
+                ..Tx::default()
+            },
+        )
     }
 
     fn queue_resource_observations(
@@ -1454,16 +1611,16 @@ impl<S: Store> Replica<S> {
         m: Mutation,
         tokens: Vec<ObservationId>,
     ) -> Result<Receipt, StoreError> {
-        self.queue_mutation_inner(m, tokens, None, true, Vec::new())
+        self.queue_mutation_inner(m, tokens, None, true, Tx::default())
     }
 
-    fn queue_mutation_inner(
+    pub(super) fn queue_mutation_inner(
         &mut self,
         m: Mutation,
         tokens: Vec<ObservationId>,
         session: Option<SessionId>,
         retain_on_refusal: bool,
-        holds_del: Vec<B16>,
+        mut tx: Tx,
     ) -> Result<Receipt, StoreError> {
         if let Err(e) = self.check_new_record_sources(&m.ops) {
             self.record_admission_incident(e);
@@ -1587,7 +1744,7 @@ impl<S: Store> Replica<S> {
                 return Ok(rejected_receipt(m.id, problem));
             }
         };
-        self.capture_effects(&effects);
+        let before = self.capture_effects(&effects)?;
         let mut touches = mutation_keys(&m);
         touches.extend(effect_keys(&effects));
         touches.extend(super::path_keys(&effects));
@@ -1597,12 +1754,9 @@ impl<S: Store> Replica<S> {
         self.next_order += 1;
         let id = m.id;
         let mutation = m.into();
-        let mut tx = Tx {
-            ack_observations: tokens,
-            holds_del,
-            meta: vec![(meta_keys::COUNTERS.into(), i64_meta(self.clock_floor))],
-            ..Tx::default()
-        };
+        tx.ack_observations = tokens;
+        tx.meta
+            .push((meta_keys::COUNTERS.into(), i64_meta(self.clock_floor)));
         let refused = self.release_refused(&mutation, false, &mut tx)?;
         tx.pending_put.push(PendingRow {
             order,
@@ -1614,7 +1768,11 @@ impl<S: Store> Replica<S> {
             refs: Vec::new(),
             submitted: false,
         });
+        self.stage_editor_writes(&mut tx, &effects, id)?;
+        let editor_writes = self.editor_changes(&mut tx)?;
         self.store.commit(tx)?;
+        self.before.extend(before);
+        self.remember_editor_writes(editor_writes);
         self.refused_released(refused);
         {
             let view = StoreView::new(&self.store, self.catalog.clone());
@@ -1834,7 +1992,7 @@ impl<S: Store> Replica<S> {
                     DiskKey::Record(hold.id)
                 };
                 hold.theirs = self
-                    .local_view_doc(&key)
+                    .read_view_doc(&key)?
                     .map(|(_, text)| TextOrBlob::Text(text));
             }
         }
@@ -1880,12 +2038,27 @@ impl<S: Store> Replica<S> {
                 return Err(ErrorCode::InvalidRequest.err("binary holds are resolved by upload"));
             }
         };
-        // The disk shows mine; publish the outcome from there.
-        let current = self.local_view_doc(&DiskKey::Record(id));
-        let disk_shown = Some(Shown {
-            path: hold.path.clone(),
-            rev: rev(&mine),
-        });
+        // Publish conditionally from the local side of the hold.
+        let current = self
+            .read_view_doc(&DiskKey::Record(id))
+            .map_err(store_err)?;
+        // A held unlink also represents mine as empty text. The index
+        // distinguishes an absent path from a file containing zero bytes.
+        // Nonempty mine can come from a late save to a displaced file.
+        let disk_shown = if mine.is_empty()
+            && self
+                .store
+                .disk_revision(&hold.path)
+                .map_err(store_err)?
+                .is_none()
+        {
+            None
+        } else {
+            Some(Shown {
+                path: hold.path.clone(),
+                rev: rev(&mine),
+            })
+        };
         let doc_op = |new: Option<(String, String)>| {
             Op::Document(Document {
                 id,
@@ -1921,6 +2094,13 @@ impl<S: Store> Replica<S> {
                 .collect()
         } else {
             Vec::new()
+        };
+        let how = match how {
+            HoldResolution::KeepMine if disk_shown.is_none() => {
+                self.require(session, crate::policy::capability::DELETE)?;
+                HoldResolution::Delete
+            }
+            other => other,
         };
         let mut ops = match how {
             HoldResolution::TakeTheirs if dismiss.is_empty() => {
@@ -2046,7 +2226,7 @@ impl<S: Store> Replica<S> {
                         );
                     }
                 };
-                let current = self.local_view_doc(&key);
+                let current = self.read_view_doc(&key).map_err(store_err)?;
                 if !keep_both
                     && (current.as_ref().map(|(_, text)| text.as_str()) != baseline
                         || current.as_ref().is_some_and(|(path, _)| {
@@ -2125,6 +2305,7 @@ impl<S: Store> Replica<S> {
                             wait: None,
                             validation: None,
                             source: None,
+                            room: None,
                         },
                     )?
                     .pop()
@@ -2282,11 +2463,11 @@ pub(crate) struct PublishWaits {
     /// when it gives up.
     open: BTreeMap<B16, (usize, bool, i64)>,
     /// Deferred batches and the mutations each satisfies.
-    batches: BTreeMap<crate::store::PublishBatch, Vec<(DiskKey, Vec<B16>)>>,
+    batches: BTreeMap<crate::store::PublishBatch, Vec<IssuedFile>>,
     /// Recent mutations whose effects were not written.
     not_published: std::collections::VecDeque<B16>,
     /// Mutations whose state became final since the last push.
-    done: Vec<B16>,
+    pub(super) done: Vec<B16>,
 }
 
 impl PublishWaits {
@@ -2296,10 +2477,9 @@ impl PublishWaits {
         if keys.is_empty() {
             return;
         }
-        self.open
-            .insert(m, (keys.len(), false, now.saturating_add(PUBLISH_WAIT_MS)));
-        for k in keys {
-            self.waiting.entry(k).or_default().push(m);
+        let deadline = now.saturating_add(PUBLISH_WAIT_MS);
+        for key in keys {
+            self.wait_for_key(key, m, deadline);
         }
     }
 
@@ -2310,6 +2490,14 @@ impl PublishWaits {
 
     fn requeue(&mut self, key: &DiskKey, ms: Vec<B16>) {
         self.waiting.entry(key.clone()).or_default().extend(ms);
+    }
+
+    pub(super) fn wait_for_key(&mut self, key: DiskKey, mutation: B16, deadline: i64) {
+        let waiting = self.waiting.entry(key).or_default();
+        if !waiting.contains(&mutation) {
+            waiting.push(mutation);
+            self.open.entry(mutation).or_insert((0, false, deadline)).0 += 1;
+        }
     }
 
     fn resolve(&mut self, m: B16, st: PublishState) {
@@ -2354,12 +2542,15 @@ impl PublishWaits {
             !ms.is_empty()
         });
         for issued in self.batches.values_mut() {
-            for (_, ms) in issued.iter_mut() {
+            for (_, ms, _) in issued.iter_mut() {
                 ms.retain(|m| !gone.contains(m));
             }
         }
-        self.batches
-            .retain(|_, issued| issued.iter().any(|(_, ms)| !ms.is_empty()));
+        self.batches.retain(|_, issued| {
+            issued
+                .iter()
+                .any(|(_, ms, targets)| !ms.is_empty() || !targets.is_empty())
+        });
         for m in late {
             if let Some(e) = self.open.get_mut(&m) {
                 e.0 = 1;
