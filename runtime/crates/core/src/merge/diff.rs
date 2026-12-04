@@ -9,7 +9,7 @@
 
 /// Matched index pairs `(i, j)` with `a[i] == b[j]`, strictly increasing in both
 /// components, forming a longest common subsequence of `a` and `b`.
-pub(crate) fn lcs_pairs<T: Eq>(a: &[T], b: &[T]) -> Vec<(usize, usize)> {
+pub(crate) fn lcs_pairs<T: Eq, const BOUNDED: bool>(a: &[T], b: &[T], work: &mut u64) -> Option<Vec<(usize, usize)>> {
     enum Task {
         Range(usize, usize, usize, usize),
         Emit(Vec<(usize, usize)>),
@@ -40,18 +40,20 @@ pub(crate) fn lcs_pairs<T: Eq>(a: &[T], b: &[T]) -> Vec<(usize, usize)> {
         if a0 == a1 || b0 == b1 {
             continue;
         }
-        if let Some((x, y)) = bisect(&a[a0..a1], &b[b0..b1]) {
+        if let Some((x, y)) = bisect::<_, BOUNDED>(&a[a0..a1], &b[b0..b1], work) {
             stack.push(Task::Range(a0 + x, a1, b0 + y, b1));
             stack.push(Task::Range(a0, a0 + x, b0, b0 + y));
+        } else if BOUNDED && *work == 0 {
+            return None;
         }
     }
-    out
+    Some(out)
 }
 
 /// Find the middle snake of `a` and `b` (which differ in their first and last
 /// elements) and return a split point `(x, y)` on it, or `None` when they have
 /// nothing in common.
-fn bisect<T: Eq>(a: &[T], b: &[T]) -> Option<(usize, usize)> {
+fn bisect<T: Eq, const BOUNDED: bool>(a: &[T], b: &[T], work: &mut u64) -> Option<(usize, usize)> {
     let n = isize::try_from(a.len()).ok()?;
     let m = isize::try_from(b.len()).ok()?;
     let max_d = (n + m + 1) / 2;
@@ -67,6 +69,13 @@ fn bisect<T: Eq>(a: &[T], b: &[T]) -> Option<(usize, usize)> {
     let (mut k1start, mut k1end, mut k2start, mut k2end) = (0isize, 0isize, 0isize, 0isize);
     let eq = |i: isize, j: isize| a[at(i)] == b[at(j)];
     for d in 0..max_d {
+        // Charge both frontiers before extending the edit distance.
+        if BOUNDED {
+            *work = work.saturating_sub(2 * (d as u64 + 1));
+            if *work == 0 {
+                return None;
+            }
+        }
         let mut k1 = -d + k1start;
         while k1 <= d - k1end {
             let k1o = offset + k1;
@@ -76,9 +85,16 @@ fn bisect<T: Eq>(a: &[T], b: &[T]) -> Option<(usize, usize)> {
                 v1[at(k1o - 1)] + 1
             };
             let mut y1 = x1 - k1;
+            let start = x1;
             while x1 < n && y1 < m && eq(x1, y1) {
                 x1 += 1;
                 y1 += 1;
+            }
+            if BOUNDED {
+                *work = work.saturating_sub((x1 - start) as u64);
+                if *work == 0 {
+                    return None;
+                }
             }
             v1[at(k1o)] = x1;
             if x1 > n {
@@ -105,9 +121,16 @@ fn bisect<T: Eq>(a: &[T], b: &[T]) -> Option<(usize, usize)> {
                 v2[at(k2o - 1)] + 1
             };
             let mut y2 = x2 - k2;
+            let start = x2;
             while x2 < n && y2 < m && eq(n - x2 - 1, m - y2 - 1) {
                 x2 += 1;
                 y2 += 1;
+            }
+            if BOUNDED {
+                *work = work.saturating_sub((x2 - start) as u64);
+                if *work == 0 {
+                    return None;
+                }
             }
             v2[at(k2o)] = x2;
             if x2 > n {
@@ -150,7 +173,7 @@ mod tests {
     }
 
     fn check(a: &[u8], b: &[u8]) {
-        let pairs = lcs_pairs(a, b);
+        let pairs = lcs_pairs::<_, false>(a, b, &mut 0).unwrap();
         assert_eq!(pairs.len(), lcs_len(a, b), "{a:?} {b:?}");
         for w in pairs.windows(2) {
             assert!(w[0].0 < w[1].0 && w[0].1 < w[1].1);
@@ -197,7 +220,7 @@ mod tests {
     fn long_inputs_do_not_recurse() {
         let a: Vec<u32> = (0..3_000).map(|i| i % 7).collect();
         let b: Vec<u32> = (0..3_000).map(|i| (i * 3) % 7).collect();
-        let p = lcs_pairs(&a, &b);
+        let p = lcs_pairs::<_, false>(&a, &b, &mut 0).unwrap();
         assert!(!p.is_empty());
     }
 }
