@@ -1619,7 +1619,7 @@ impl<S: Store> Replica<S> {
         self.capture_and_queue(m, vec![token])
     }
 
-    fn hold_unknown(
+    pub(super) fn hold_unknown(
         &mut self,
         id: Option<B16>,
         o: &Observation,
@@ -2202,22 +2202,25 @@ impl<S: Store> Replica<S> {
         let room_row = self
             .room_file_row(&hold.path)
             .filter(|r| r.room_file.as_ref().is_some_and(|h| h.record == id));
-        let header_row = if let Some(row) = room_row
+        let header = if let Some(row) = room_row
             && self
                 .store
                 .meta(&header_hold_key(id))
                 .map_err(store_err)?
                 .is_some()
         {
-            Some(row)
+            self.store
+                .record(&id)
+                .map_err(store_err)?
+                .map(|record| (row, record))
         } else {
             None
         };
         let moved_room_choice = room_row.is_some()
-            && header_row.is_none()
+            && header.is_none()
             && (!self.bound_room(&hold.path, id)
                 || current.as_ref().is_some_and(|(path, _)| *path != hold.path));
-        let room_release = header_row.is_some() || moved_room_choice;
+        let room_release = header.is_some() || moved_room_choice;
         let mut release = Tx {
             holds_del: vec![id],
             ..Tx::default()
@@ -2225,8 +2228,11 @@ impl<S: Store> Replica<S> {
         if moved_room_choice {
             Self::end_editor_file(&mut release, mdbn_core::paths::path_key(&hold.path), true);
         }
-        if let Some(mut row) = header_row.cloned() {
+        if room_release {
             release.meta.push((header_hold_key(id), None));
+        }
+        if let Some((row, _)) = &header {
+            let mut row = (*row).clone();
             if let Some(known) = row.disk.as_deref() {
                 row.disk = Some(row.with_body(&mine, row.pieces(known).1).ok_or_else(|| {
                     ErrorCode::Conflict.err("the saved header cannot represent the known body")
@@ -2237,12 +2243,7 @@ impl<S: Store> Replica<S> {
         }
         let doc_op = |new: Option<(String, String)>| -> ApiResult<Op> {
             let confirmed;
-            let (base, new) = if let Some(row) = header_row {
-                let record = self
-                    .store
-                    .record(&id)
-                    .map_err(store_err)?
-                    .ok_or_else(|| ErrorCode::Conflict.err("the room body is unavailable"))?;
+            let (base, new) = if let Some((row, record)) = &header {
                 let new = new
                     .map(|(p, text)| {
                         row.with_body(&text, row.pieces(&record.doc).1)
@@ -2252,7 +2253,7 @@ impl<S: Store> Replica<S> {
                             })
                     })
                     .transpose()?;
-                confirmed = Some((record.path, record.doc));
+                confirmed = Some((record.path.clone(), record.doc.clone()));
                 (&confirmed, new)
             } else {
                 (&current, new)

@@ -1333,7 +1333,7 @@ impl<S: Store> Replica<S> {
         for (path, expected) in targets {
             let known = self.store.disk_revision(path)?;
             let indexed = state == PublishState::Published && known == *expected;
-            let observations = if indexed {
+            let mut observations = if indexed {
                 Vec::new()
             } else {
                 self.store.observe_editor_file(path)?
@@ -1359,7 +1359,27 @@ impl<S: Store> Replica<S> {
                     None => expected.is_none(),
                     _ => false,
                 });
+            // A rejected unlink can expose the saved room body after a header
+            // answer. Offer it against deletion while its original ID is known.
+            let held = if expected.is_none()
+                && let (DiskKey::Record(id), Some(o), Some(file)) = (key, proof, text)
+                && self.room_file_row(path).is_some()
+                && self.store.record(id)?.is_none()
+            {
+                self.hold_unknown(
+                    Some(*id),
+                    o,
+                    file,
+                    mdbn_wire::client::HoldReason::DeletedElsewhere,
+                )?;
+                Some(o.token)
+            } else {
+                None
+            };
             self.finish_editor_file(path, text, shown, expected.is_none())?;
+            if let Some(token) = held {
+                observations.retain(|o| o.token != token);
+            }
             if shown
                 && expected.is_some()
                 && let DiskKey::Record(id) = key

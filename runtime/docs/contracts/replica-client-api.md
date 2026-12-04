@@ -1090,8 +1090,11 @@ hex digits.
 
 A header conflict on a room file carries a durable header-only marker.
 Keep mine and Use apply the chosen header to the current confirmed body.
-Keep both also preserves the saved file as a conflict copy. The replica
-settles the header before comparing the body. A body conflict offers the
+Keep both also preserves the saved file as a conflict copy. If the peer
+deletes the record before the answer, the marker clears and the ordinary
+choice applies to the complete document. If deletion races a queued header
+answer, a surviving independent saved body can still be offered against
+deletion on the original ID. The replica settles the header before comparing the body. A body conflict offers the
 file and confirmed text on the original record ID through the choices above.
 
 **`suspect_write`** covers files whose provenance could not be verified: torn writes,

@@ -13,6 +13,115 @@ fn header_conflict(peer: &mut Node, holder: &mut Node, mine: &str) {
 }
 
 #[test]
+fn a_room_header_answer_settles_when_a_peer_deletes_the_record() {
+    #[derive(Clone, Copy)]
+    enum Deletion {
+        BeforeAnswer,
+        BeforeReopen,
+        WhileAnswerPending,
+    }
+    use Deletion::*;
+    use r::api::HoldResolution::{KeepBoth, KeepMine, TakeTheirs};
+    for timing in [BeforeAnswer, BeforeReopen, WhileAnswerPending] {
+        for how in [KeepMine, KeepBoth, TakeTheirs] {
+            let (svc, mut p, mut h) = bound("room-header-delete");
+            let mine = OLD
+                .replace("old", "holder title")
+                .replace("base", "holder body");
+            header_conflict(&mut p, &mut h, &mine);
+            let pending = matches!(timing, WhileAnswerPending);
+            let queued = if pending {
+                h.log.faults.offline = true;
+                let receipt = h.r.resolve_hold(h.s, RID, how.clone()).unwrap();
+                assert_eq!(receipt.state, w::client::ReceiptState::Pending);
+                Some(receipt)
+            } else {
+                None
+            };
+            p.op(Op::Delete(w::intent::Delete {
+                id: RID,
+                base_revision: None,
+                if_revision: None,
+            }));
+            p.drive();
+            assert!(record_text(&p).is_none());
+            if pending {
+                h.log.faults.offline = false;
+                h.r.on_log_push(LogPush::Reconnected);
+            }
+            settle(&mut p, &mut h);
+            if matches!(timing, BeforeReopen) {
+                let (dir, now) = (h.dir.clone(), h.now.clone());
+                drop(h);
+                h = reopen(&svc, dir, 2, now);
+            }
+            let receipt = queued.unwrap_or_else(|| {
+                assert!(record_text(&h).is_none());
+                assert_eq!(
+                    h.r.store().hold(&RID).unwrap().unwrap().mine,
+                    w::snapshot::TextOrBlob::Text(mine.clone())
+                );
+                h.r.resolve_hold(h.s, RID, how.clone()).unwrap()
+            });
+            settle(&mut p, &mut h);
+            release(&mut p, &mut h);
+            h.advance(ROOM_FILE_RECLAIM_MS);
+            observe_pair(&mut p, &mut h);
+            assert_eq!(
+                h.r.store()
+                    .local_receipt(&receipt.mutation)
+                    .unwrap()
+                    .unwrap()
+                    .state,
+                w::client::ReceiptState::Confirmed
+            );
+            if pending && how != KeepMine {
+                // The first answer concerned the header while the record still
+                // existed. The saved, independent body now faces a deletion.
+                let holds = h.r.list_holds(h.s).unwrap();
+                assert_eq!(holds.len(), 1);
+                assert_eq!(holds[0].id, RID);
+                assert_eq!(holds[0].mine, w::snapshot::TextOrBlob::Text(mine.clone()));
+                assert!(holds[0].theirs.is_none());
+                h.r.resolve_hold(h.s, RID, TakeTheirs).unwrap();
+                settle(&mut p, &mut h);
+            }
+            let rows = p.r.confirmed_records().unwrap();
+            assert_eq!(rows.len(), usize::from(how != TakeTheirs));
+            if let Some(row) = rows.first() {
+                assert_eq!(row.id == RID, how == KeepMine);
+                assert_eq!(row.doc, mine);
+                let v = |doc: String| DocVersion {
+                    path: row.path.clone(),
+                    doc: Text::Inline(doc),
+                };
+                p.op(Op::Document(Document {
+                    id: row.id,
+                    base: Some(v(mine.clone())),
+                    new: Some(v(format!("{mine} later"))),
+                    if_revision: None,
+                }));
+                settle(&mut p, &mut h);
+            }
+            h.advance(310_000);
+            observe_pair(&mut p, &mut h);
+            for node in [&mut p, &mut h] {
+                let expected: std::collections::BTreeMap<_, _> = rows
+                    .iter()
+                    .map(|r| (r.path.clone(), format!("{mine} later")))
+                    .collect();
+                assert_eq!(
+                    super::sequences::files(node),
+                    expected,
+                    "answer={how:?}, pending={pending}"
+                );
+                assert!(node.r.list_holds(node.s).unwrap().is_empty());
+            }
+        }
+    }
+}
+
+#[test]
 fn whole_file_choices_survive_a_new_binding() {
     for custom in [false, true] {
         let (_, mut p, mut h) = bound("whole-hold-rebound");
