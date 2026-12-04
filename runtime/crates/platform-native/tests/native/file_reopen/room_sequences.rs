@@ -410,6 +410,16 @@ impl Pair {
                             }
                         }
                     }
+                    // This unlink ends every witnessed move of this physical
+                    // file. The OS may reuse its native ID for a later arrival.
+                    let unlinked = physical_file(h, &path);
+                    for source in self.removed_sources.values_mut() {
+                        if source.physical == unlinked
+                            && source.rename.as_ref().is_some_and(|(to, _)| *to == path)
+                        {
+                            source.rename = None;
+                        }
+                    }
                     self.removed_sources.insert(
                         path.clone(),
                         RemovedSource {
