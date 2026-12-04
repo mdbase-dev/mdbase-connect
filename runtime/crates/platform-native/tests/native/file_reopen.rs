@@ -935,6 +935,45 @@ mod review_r3 {
 
     mod delivery {
         use super::*;
+        mod seventh_ownership { include!("file_reopen/seventh_ownership.rs"); }
+
+        #[test]
+        fn seventh_ordinary_atomic_save_and_peer_title_after_reopen() {
+            let old = "---\ntitle: one\n---\nbody";
+            let title = old.replace("one","two");
+            let saved = old.replace("body","local body");
+            let wanted = saved.replace("one","two");
+            for crash in [false,true] {
+                let (svc,mut p, mut h)=open_pair("seventh-ordinary",old);
+                h.r.fence_report(h.s,vec![]).unwrap();
+                h.log.faults.offline=true;
+                let tmp=h.file().with_extension("saving");
+                fs::write(&tmp,&saved).unwrap();
+                fs::rename(tmp,h.file()).unwrap();
+                observe_pair(&mut p,&mut h);
+                p.change(Some(old),&title);
+                p.drive();
+                if crash {
+                    let (dir,now)=(h.dir.clone(),h.now.clone());
+                    now.0.set(now.0.get()+1);
+                    drop(h);
+                    h=reopen(&svc,dir,2,now);
+                } else {
+                    h.log.faults.offline=false;
+                    h.r.on_log_push(LogPush::Reconnected);
+                }
+                observe_pair(&mut p,&mut h);
+                for n in [&mut h,&mut p] {
+                    assert!(n.r.list_holds(n.s).unwrap().is_empty());
+                    assert_eq!(n.r.store().record(&RID).unwrap().unwrap().doc,wanted);
+                    assert_eq!(fs::read_to_string(n.file()).unwrap(),wanted);
+                }
+                let later=format!("{wanted} later");
+                p.change(Some(&wanted),&later);
+                observe_pair(&mut p,&mut h);
+                assert_eq!(fs::read_to_string(h.file()).unwrap(),later);
+            }
+        }
 
         #[test]
         fn a_field_reverted_before_save_is_offered_again_and_later_typing_is_captured_once() {
