@@ -1135,7 +1135,11 @@ impl<S: Store> Replica<S> {
                 })
                 .sum();
             if tx.ack_observations.len() >= 64 || text_bytes >= 256 * 1024 {
-                self.commit_editor(std::mem::take(&mut tx))?;
+                if tx.editor_writes_put.is_empty() {
+                    self.store.commit(std::mem::take(&mut tx))?;
+                } else {
+                    self.commit_editor(std::mem::take(&mut tx))?;
+                }
             }
             let destination_valid = mdbn_core::paths::check_path(&o.path).is_ok();
             let protected_move = o.moved_from.as_deref().filter(|from| {
@@ -1213,7 +1217,9 @@ impl<S: Store> Replica<S> {
                 continue;
             }
             if let Some(mut hold) = existing_hold {
-                self.observe_held_room_body(&mut tx, &hold, o)?;
+                if self.room_file_row(&o.path).is_some() {
+                    self.observe_held_room_body(&mut tx, &hold, o)?;
+                }
                 if let Some(Observed::Text(text)) = &o.now {
                     hold.mine = TextOrBlob::Text(text.clone());
                 } else if o.now.is_none() {
@@ -1258,7 +1264,11 @@ impl<S: Store> Replica<S> {
             }
         }
         if !tx.ack_observations.is_empty() {
-            self.commit_editor(tx)?;
+            if tx.editor_writes_put.is_empty() {
+                self.store.commit(tx)?;
+            } else {
+                self.commit_editor(tx)?;
+            }
         }
         self.status_dirty = true;
         self.push_holds();
@@ -1382,6 +1392,15 @@ impl<S: Store> Replica<S> {
         }
         .or_else(|| fence.as_ref().and_then(|f| f.id));
         let fence = refused(id).or(fence);
+        let id = if id.is_none() && self.room_file_row(&from).is_some() {
+            self.store
+                .holds()?
+                .into_iter()
+                .find(|h| h.path == from)
+                .map(|h| h.id)
+        } else {
+            id
+        };
 
         if let (Some(i), Some(from), Some(file)) = (id, o.moved_from.as_deref(), text.as_deref())
             && o.provenance == Provenance::Normal
@@ -2163,10 +2182,16 @@ impl<S: Store> Replica<S> {
         } else {
             None
         };
+        let moved_room_choice = self.room_file_row(&hold.path).is_some()
+            && current.as_ref().is_some_and(|(path, _)| *path != hold.path);
+        let room_release = header_row.is_some() || moved_room_choice;
         let mut release = Tx {
             holds_del: vec![id],
             ..Tx::default()
         };
+        if moved_room_choice {
+            Self::end_editor_file(&mut release, mdbn_core::paths::path_key(&hold.path), true);
+        }
         if let Some(mut row) = header_row.cloned() {
             release.meta.push((header_hold_key(id), None));
             if let Some(known) = row.disk.as_deref() {
@@ -2245,7 +2270,7 @@ impl<S: Store> Replica<S> {
         let mut ops = match how {
             HoldResolution::TakeTheirs if dismiss.is_empty() => {
                 // Nothing to submit: releasing the hold is the whole decision.
-                if header_row.is_some() {
+                if room_release {
                     self.commit_editor(release).map_err(store_err)?;
                 } else {
                     self.store.commit(release).map_err(store_err)?;
@@ -2305,9 +2330,12 @@ impl<S: Store> Replica<S> {
         // the user's bytes on disk) exactly as it was.
         self.before.insert(DiskKey::Record(id), disk_shown);
         let m = self.capture(ops, Source::Api);
-        let r = self
-            .queue_mutation_inner(m, Vec::new(), Some(session), false, release)
-            .map_err(store_err)?;
+        let r = if room_release {
+            self.queue_mutation_inner(m, Vec::new(), Some(session), false, release)
+        } else {
+            self.queue_hold_resolution(m, session, id)
+        }
+        .map_err(store_err)?;
         if r.state == ReceiptState::Rejected {
             self.before.remove(&DiskKey::Record(id));
         } else {

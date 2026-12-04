@@ -1620,7 +1620,7 @@ impl<S: Store> ClientApi for Replica<S> {
         }
         let catalog = self.layer.catalog().unwrap_or_else(|| self.catalog.clone());
         let mut paths = std::collections::BTreeMap::new();
-        let mut reported = std::collections::BTreeMap::new();
+        let mut reported = Vec::new();
         let settings = self.store.settings().map_err(store_err)?;
         for editor in editors {
             mdbn_core::paths::check_path(&editor.path)
@@ -1656,7 +1656,7 @@ impl<S: Store> ClientApi for Replica<S> {
                     ErrorCode::InvalidRequest.err("editor path spelling differs from the record")
                 );
             }
-            reported.insert(key.clone(), record);
+            reported.push((editor.path.clone(), record));
             paths.insert(
                 key,
                 super::editor_fence::EditorClaim {
@@ -1665,8 +1665,54 @@ impl<S: Store> ClientApi for Replica<S> {
                 },
             );
         }
-        self.replace_editors(session, paths, reported)
-            .map_err(store_err)?;
+        let room_report = reported.iter().any(|(p, id)| {
+            self.room_file_row(p).is_some() || id.is_some_and(|id| self.room_member(id, session))
+        }) || self
+            .sessions
+            .get(&session)
+            .and_then(|s| s.editors.as_ref())
+            .is_some_and(|old| old.values().any(|e| self.room_file_row(&e.path).is_some()));
+        if room_report {
+            let ids = reported
+                .into_iter()
+                .map(|(p, id)| (mdbn_core::paths::path_key(&p), id))
+                .collect();
+            self.replace_room_editors(session, paths, ids)
+                .map_err(store_err)?;
+        } else {
+            let mut tx = crate::store::Tx::default();
+            for editor in paths.values() {
+                if let Some(stored) = self.editor_row(&editor.path) {
+                    let mut row = std::borrow::Cow::Borrowed(stored);
+                    if self
+                        .confirm_clean_file(&mut row, editor, None)
+                        .map_err(store_err)?
+                    {
+                        tx.editor_writes_put.push(row.into_owned());
+                    }
+                }
+            }
+            if !tx.editor_writes_put.is_empty() {
+                self.commit_editor(tx).map_err(store_err)?;
+            }
+            let claims = self
+                .sessions
+                .get_mut(&session)
+                .and_then(|s| s.editors.as_mut())
+                .expect("negotiated editor session");
+            let ended: Vec<_> = claims
+                .keys()
+                .filter(|k| !paths.contains_key(*k))
+                .cloned()
+                .collect();
+            *claims = paths;
+            for key in ended {
+                self.editor_claim_ended(&key);
+            }
+            for (path, record) in reported {
+                self.editor_claim_reported(&path, record);
+            }
+        }
         // As with a committed mutation, subsequent file delivery has its own
         // outcome. A store error during delivery cannot retroactively reject a report.
         if let Err(error) = self.materialize() {
