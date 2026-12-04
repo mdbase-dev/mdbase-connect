@@ -1585,7 +1585,7 @@ impl<S: Store> Replica<S> {
                 ));
         if end {
             Self::end_editor_file(&mut tx, key.clone(), false);
-        } else if self.editor_row(path) != Some(&row) {
+        } else if !bound || self.editor_row(path) != Some(&row) {
             tx.editor_writes_put.push(row);
         }
         self.before.insert(
