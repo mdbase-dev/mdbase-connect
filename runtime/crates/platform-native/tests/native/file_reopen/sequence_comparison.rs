@@ -1025,6 +1025,63 @@ fn an_explicit_peer_delete_discards_only_its_exact_document() {
 }
 
 #[test]
+fn a_restored_room_file_receives_later_peer_edits_after_the_holder_leaves() {
+    let c = "new/folder/c.md";
+    for restart in [false, true] {
+        for answer in 0..3 {
+            let mut pair = Pair::new(150);
+            let dirs = [pair.holder.dir.clone(), pair.peer.dir.clone()];
+            let mut evidence = Evidence::default();
+            for step in [
+                Step::Join(PATH.into()),
+                Step::Rename {
+                    peer: true,
+                    from: PATH.into(),
+                    to: c.into(),
+                },
+                Step::Link(false),
+                Step::Report(c.into()),
+                Step::Edit {
+                    peer: false,
+                    header: true,
+                    path: c.into(),
+                },
+                Step::Delete {
+                    peer: true,
+                    path: c.into(),
+                },
+            ] {
+                execute(&mut pair, &mut evidence, step).unwrap();
+            }
+            let saved = files(&pair.holder)[c].clone();
+            assert!(saved.contains("token04z"));
+            assert!(!records(&pair.peer).contains_key(c));
+            if restart {
+                pair = pair.restart();
+            } else {
+                pair.step(Step::Link(true)).unwrap();
+            }
+            final_checks(&mut pair, &mut evidence, answer).unwrap();
+            assert!(
+                evidence.problems.is_empty(),
+                "restart={restart} answer={answer}: {:?}",
+                evidence.problems
+            );
+            let expected = format!("{saved}\nfinal{}z", RID.to_hex());
+            for node in [&pair.holder, &pair.peer] {
+                assert_eq!(records(node)[c], (RID, expected.clone()));
+                assert_eq!(files(node)[c], expected);
+                assert!(node.r.store().holds().unwrap().is_empty());
+            }
+            drop(pair);
+            for dir in dirs {
+                fs::remove_dir_all(dir).unwrap();
+            }
+        }
+    }
+}
+
+#[test]
 fn the_peer_renames_before_the_watcher_pairs_the_room_file_move() {
     let c = "new/folder/c.md";
     let b = "notes/b.md";

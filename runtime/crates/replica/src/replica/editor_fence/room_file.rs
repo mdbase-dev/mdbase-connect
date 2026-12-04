@@ -798,18 +798,20 @@ impl<S: Store> Replica<S> {
         self.editor_publications.exits.remove(&key);
         row.room_file = None;
         row.disk = Some(file.into());
-        if file == chosen && row.steps.is_empty() {
-            Self::end_editor_file(&mut tx, key, false);
+        let finished = file == chosen && row.steps.is_empty();
+        if finished {
+            Self::end_editor_file(&mut tx, key.clone(), false);
         } else {
-            if self.owner(&path).is_none() {
-                self.editor_publications
-                    .deliveries
-                    .insert(key, Delivery::Released(record.doc.clone()));
-            }
             tx.editor_writes_put.push(row);
         }
         tx.ack_observations.extend(token);
         self.commit_editor(tx)?;
+        // Committing an older deletion target can clear the previous delivery.
+        if !finished && self.owner(&path).is_none() {
+            self.editor_publications
+                .deliveries
+                .insert(key, Delivery::Released(record.doc));
+        }
         Ok(true)
     }
 
