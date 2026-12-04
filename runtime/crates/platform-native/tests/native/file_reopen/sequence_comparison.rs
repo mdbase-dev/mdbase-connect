@@ -730,6 +730,57 @@ fn seed_28_take_theirs_preserves_a_word_typed_after_the_offer() {
     answer_seed_28_with_moved_file(true);
 }
 
+// Seed 43. The record has left its old name when the watcher reports the unlink.
+#[test]
+fn a_verified_room_unlink_keeps_the_peer_name_unpublished_until_its_choice() {
+    for restart in [false, true] {
+        for answer in 0..3 {
+            let mut pair = Pair::new(43);
+            let dirs = [pair.holder.dir.clone(), pair.peer.dir.clone()];
+            pair.step(Step::Report(PATH.into())).unwrap();
+            pair.step(Step::Join(PATH.into())).unwrap();
+            pair.step(Step::Delete {
+                peer: false,
+                path: PATH.into(),
+            })
+            .unwrap();
+            if restart {
+                pair = pair.restart();
+                pair.step(Step::Advance(3001)).unwrap();
+            }
+            let b = "notes/b.md";
+            pair.step(Step::Rename {
+                peer: true,
+                from: PATH.into(),
+                to: b.into(),
+            })
+            .unwrap();
+            pair.step(Step::Advance(3001)).unwrap();
+            let hold = pair.holder.r.store().hold(&RID).unwrap().unwrap();
+            assert_eq!(hold.path, PATH);
+            assert_eq!(text(Some(&hold.mine)), Some(""));
+            assert_eq!(text(hold.theirs.as_ref()), Some(DOCUMENT));
+            assert!(!files(&pair.holder).contains_key(b));
+            pair.step(Step::Delete {
+                peer: true,
+                path: b.into(),
+            })
+            .unwrap();
+            let mut evidence = Evidence::default();
+            final_checks(&mut pair, &mut evidence, answer).unwrap();
+            assert!(evidence.problems.is_empty(), "{:?}", evidence.problems);
+            for node in [&pair.holder, &pair.peer] {
+                assert!(!files(node).contains_key(b));
+                assert!(!records(node).values().any(|(id, _)| *id == RID));
+            }
+            drop(pair);
+            for dir in dirs {
+                fs::remove_dir_all(dir).unwrap();
+            }
+        }
+    }
+}
+
 #[test]
 fn an_explicit_peer_delete_discards_only_its_exact_document() {
     for extra in [false, true] {

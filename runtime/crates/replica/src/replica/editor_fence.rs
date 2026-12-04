@@ -1378,7 +1378,12 @@ impl<S: Store> Replica<S> {
         }
         // An outside unlink has already changed the file. When its document
         // operation conflicts, the pending result will establish the hold.
-        if let Some(id) = self.read_holder_at(path)? {
+        // After a peer rename the room row still identifies the unlinked
+        // file. Its new name must wait for that same operation's result.
+        if let Some(id) = self.read_holder_at(path)?.or_else(|| {
+            self.room_file_row(path)
+                .map(|row| row.room_file.as_ref().unwrap().record)
+        }) {
             self.before.remove(&DiskKey::Record(id));
         }
         let mut tx = Tx::default();
