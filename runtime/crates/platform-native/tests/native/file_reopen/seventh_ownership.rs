@@ -415,9 +415,18 @@ fn seventh_fresh_rename_orders_on_both_revisions() {
         LocalMove(B, PATH),
     ];
     let c = &[
-        Claim(PATH), Join, PeerDelete(B16([32; 16])), PeerEdit(PATH, false),
-        PeerEdit(PATH, true), LocalEdit(PATH, true), Offline, PeerDelete(RID),
-        LocalMove(PATH, B), Dismiss(RID), LocalEdit(B, true), LocalMove(B, C),
+        Claim(PATH),
+        Join,
+        PeerDelete(B16([32; 16])),
+        PeerEdit(PATH, false),
+        PeerEdit(PATH, true),
+        LocalEdit(PATH, true),
+        Offline,
+        PeerDelete(RID),
+        LocalMove(PATH, B),
+        Dismiss(RID),
+        LocalEdit(B, true),
+        LocalMove(B, C),
     ];
     let mut failures = vec![];
     for (seed, actions) in [(102257, a), (102285, b), (100725, c)] {
@@ -472,7 +481,9 @@ fn seventh_fresh_rename_orders_on_both_revisions() {
                     Offline => h.log.faults.offline = true,
                     PeerDelete(id) => {
                         p.op(Op::Delete(w::intent::Delete {
-                            id, base_revision: None, if_revision: None,
+                            id,
+                            base_revision: None,
+                            if_revision: None,
                         }));
                     }
                     Dismiss(id) => {
@@ -482,7 +493,8 @@ fn seventh_fresh_rename_orders_on_both_revisions() {
                             break;
                         };
                         p.op(Op::ConflictDismiss(w::intent::ConflictDismiss {
-                            mutation: row.mutation, record: id,
+                            mutation: row.mutation,
+                            record: id,
                         }));
                     }
                     LocalMove(from, to) => {
@@ -623,4 +635,59 @@ fn seventh_one_note_return_move_preserves_the_confirmed_identity() {
         tree(&p).get(C).map(String::as_str),
         Some("unique handwritten minutes peer later")
     );
+}
+
+#[test]
+#[ignore = "A rejected offline Keep mine after a peer rename can discard the selected file text."]
+fn a_rejected_offline_keep_mine_preserves_the_selected_text() {
+    let (_, mut peer, mut holder) = open_pair("offline-keep", "pear");
+    holder.r.fence_report(holder.s, vec![]).unwrap();
+    holder.log.faults.offline = true;
+    save_file(&mut peer, &mut holder, "lemon");
+    peer.change(Some("pear"), "apple");
+    peer.drive();
+    holder.log.faults.offline = false;
+    holder.r.on_log_push(LogPush::Reconnected);
+    observe_pair(&mut peer, &mut holder);
+    peer.op(Op::Rename(w::intent::Rename {
+        id: RID,
+        from: PATH.into(),
+        to: B.into(),
+        update_refs: false,
+        if_revision: None,
+    }));
+    pumps(&mut peer, &mut holder);
+    let offered = holder.r.store().hold(&RID).unwrap().unwrap();
+    assert_eq!(offered.mine, w::snapshot::TextOrBlob::Text("lemon".into()));
+    assert_eq!(
+        offered.theirs,
+        Some(w::snapshot::TextOrBlob::Text("apple".into()))
+    );
+    holder.log.faults.offline = true;
+    let receipt = holder
+        .r
+        .resolve_hold(holder.s, RID, r::api::HoldResolution::KeepMine)
+        .unwrap();
+    let version = |text: &str| DocVersion {
+        path: B.into(),
+        doc: Text::Inline(text.into()),
+    };
+    peer.op(Op::Document(Document {
+        id: RID,
+        base: Some(version("apple")),
+        new: Some(version("apple later")),
+        if_revision: None,
+    }));
+    peer.drive();
+    holder.log.faults.offline = false;
+    holder.r.on_log_push(LogPush::Reconnected);
+    quiet(&mut peer, &mut holder);
+    let outcome = holder.r.receipt(holder.s, receipt.mutation).unwrap();
+    let survived = [&mut peer, &mut holder].into_iter().any(|node| {
+        let holds = node.r.list_holds(node.s).unwrap();
+        tree(node).values().any(|text| text.contains("lemon"))
+            || holds.iter().flat_map(|h| [&h.mine].into_iter().chain(h.theirs.as_ref()))
+                .any(|side| matches!(side, w::snapshot::TextOrBlob::Text(text) if text.contains("lemon")))
+    });
+    assert!(survived, "selected text vanished after {outcome:?}");
 }
