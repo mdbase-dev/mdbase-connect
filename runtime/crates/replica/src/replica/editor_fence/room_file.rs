@@ -70,6 +70,9 @@ impl<S: Store> Replica<S> {
             return Ok(false);
         }
         let path = row.path.clone();
+        // The peer move already ended this binding. Waiting for the file's
+        // new name does not start another room interval when it arrives.
+        self.start_room_exit(&path_key(&path));
         let until = self
             .now()
             .saturating_add(i64::try_from(window).unwrap_or(i64::MAX));

@@ -819,7 +819,10 @@ fn the_peer_renames_before_the_watcher_pairs_the_room_file_move() {
                     for node in [&pair.holder, &pair.peer] {
                         let confirmed = records(node);
                         assert_eq!(confirmed[final_path].0, RID);
-                        assert!(confirmed[final_path].1.contains("token02z"));
+                        assert!(
+                            confirmed[final_path].1.contains("token02z"),
+                            "restart={restart} onward={onward} answer={answer} records={confirmed:?}"
+                        );
                         assert_eq!(files(node)[final_path], confirmed[final_path].1);
                     }
                 } else {
