@@ -209,7 +209,7 @@ fn tail() -> TailRow {
 fn editor_write() -> mdbn_replica::store::EditorWrite {
     mdbn_replica::store::EditorWrite {
         room_file: Some(mdbn_replica::store::RoomFileHistory {
-            record: B16([42;16]),
+            record: B16([42; 16]),
             bodies: vec![mdbn_wire::hash::sha256(b"prior confirmed")],
             removed: true,
             saw_save: true,
