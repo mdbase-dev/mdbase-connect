@@ -382,13 +382,32 @@ fn protected_after_peer_delete(
         }
         for (path, file) in files(node) {
             let (header, body) = document_parts(&path, &file);
-            let discarded = node.r.store().disk_state(&path).is_some_and(|row| {
-                row.id == Some(id)
-                    && row.file_id.is_some()
-                    && row.file_id == physical_file(node, &path)
-                    && headers.contains(header)
-                    && bodies.contains(body)
+            let physical = physical_file(node, &path);
+            let indexed_owner = |name: &str| {
+                node.r
+                    .store()
+                    .disk_state(name)
+                    .filter(|row| physical.is_some() && row.file_id == physical)
+                    .and_then(|row| row.id)
+            };
+            // During an unsettled move, the index can still name this exact
+            // file at its previous path. A different current owner takes priority.
+            let owner = indexed_owner(&path).or_else(|| {
+                if node.n != 2 {
+                    return None;
+                }
+                pair.removed_sources.iter().find_map(|(from, source)| {
+                    let (to, reported) = source.rename.as_ref()?;
+                    (to == &path
+                        && *reported == Some(id)
+                        && source.physical == physical
+                        && indexed_owner(from) == Some(id)
+                        && fs::symlink_metadata(node.dir.join("vault").join(from))
+                            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound))
+                    .then_some(id)
+                })
             });
+            let discarded = owner == Some(id) && headers.contains(header) && bodies.contains(body);
             if !discarded {
                 kept.push(file);
             }
@@ -2087,4 +2106,133 @@ fn an_ordinary_queued_unlink_answer_keeps_a_later_unseen_word() {
 #[ignore = "#2575: an unknown-provenance choice can overwrite a peer edit made after display"]
 fn an_ordinary_unobserved_save_choice_keeps_a_later_unseen_peer_word() {
     ordinary_stale_answer(OrdinaryChange::SaveBeforeScan, Some("apple citrus"), &[0]);
+}
+
+#[test]
+#[ignore = "#2575: answering a displayed deletion can remove a recreated record's unseen text"]
+fn an_ordinary_empty_file_choice_keeps_a_word_in_the_recreated_record() {
+    let mut pair = Pair::new(3057);
+    let dirs = [pair.holder.dir.clone(), pair.peer.dir.clone()];
+    let previous = "large prior text ".repeat(512);
+    pair.peer.change(Some(DOCUMENT), &previous);
+    settle(&mut pair.peer, &mut pair.holder);
+    pair.holder.log.faults.item_bytes_limit = Some(4096);
+    fs::write(pair.holder.file(), "").unwrap();
+    pair.holder.observe();
+    pair.holder.advance(101);
+    pair.holder.observe();
+    pair.holder.log.faults.item_bytes_limit = None;
+    assert_eq!(pair.holder.r.refused_files().count(), 1);
+
+    pair.step(Step::Delete {
+        peer: true,
+        path: PATH.into(),
+    })
+    .unwrap();
+    observe_pair(&mut pair.peer, &mut pair.holder);
+    if pair.holder.file().is_file() {
+        pair.step(Step::Delete {
+            peer: false,
+            path: PATH.into(),
+        })
+        .unwrap();
+    }
+    pair.step(Step::Advance(3001)).unwrap();
+    observe_pair(&mut pair.peer, &mut pair.holder);
+    pair.peer.op(Op::Document(Document {
+        id: RID,
+        base: None,
+        new: Some(DocVersion {
+            path: PATH.into(),
+            doc: Text::Inline("citrus".into()),
+        }),
+        if_revision: None,
+    }));
+    settle(&mut pair.peer, &mut pair.holder);
+    let shown = pair.holder.r.store().hold(&RID).unwrap().unwrap();
+    assert_eq!(shown.id, RID);
+    assert_eq!(shown.reason, w::client::HoldReason::Conflict);
+    assert!(!files(&pair.holder).contains_key(PATH));
+    assert_eq!(text(Some(&shown.mine)), Some(""));
+    assert_eq!(shown.theirs, None);
+    assert_eq!(records(&pair.holder)[PATH], (RID, "citrus".to_owned()));
+    pair.step(Step::Answer(false, RID, 0)).unwrap();
+    settle_files(&mut pair).unwrap();
+    pair.written.insert("citrus".into());
+    let mut evidence = Evidence::default();
+    inspect(&mut pair, &mut evidence, false);
+    drop(pair);
+    for dir in dirs {
+        fs::remove_dir_all(dir).unwrap();
+    }
+    assert!(
+        !evidence.problems.contains("missing word citrus"),
+        "{:?}",
+        evidence.problems
+    );
+}
+
+#[test]
+fn a_peer_delete_checks_the_indexed_source_of_an_unsettled_move() {
+    for room in [false, true] {
+        for extra_word in [false, true] {
+            let mut pair = Pair::new(4731);
+            let dirs = [pair.holder.dir.clone(), pair.peer.dir.clone()];
+            let mut evidence = Evidence::default();
+            let b = "notes/b.md";
+            let rename = |peer, from: &str, to: &str| Step::Rename {
+                peer,
+                from: from.into(),
+                to: to.into(),
+            };
+            for step in [
+                rename(true, PATH, b),
+                Step::Edit {
+                    peer: true,
+                    header: true,
+                    path: b.into(),
+                },
+                Step::Report(b.into()),
+            ] {
+                execute(&mut pair, &mut evidence, step).unwrap();
+            }
+            if room {
+                pair.step(Step::Join(b.into())).unwrap();
+            }
+            execute(&mut pair, &mut evidence, rename(false, b, PATH)).unwrap();
+            execute(&mut pair, &mut evidence, rename(true, b, PATH)).unwrap();
+            let confirmed = records(&pair.peer)[PATH].1.clone();
+            assert_eq!(files(&pair.holder)[PATH], confirmed);
+            if extra_word {
+                fs::write(pair.holder.file(), format!("{confirmed} cedar")).unwrap();
+                pair.written.insert("cedar".into());
+            }
+            let protected =
+                protected_after_peer_delete(&mut pair, &evidence, RID, PATH, &confirmed);
+            assert_eq!(protected.contains("cedar"), extra_word);
+            if !extra_word {
+                assert!(protected.is_empty(), "{protected:?}");
+            }
+            execute(
+                &mut pair,
+                &mut evidence,
+                Step::Delete {
+                    peer: true,
+                    path: PATH.into(),
+                },
+            )
+            .unwrap();
+            settle_files(&mut pair).unwrap();
+            inspect(&mut pair, &mut evidence, false);
+            assert!(
+                !evidence.problems.contains("missing word cedar"),
+                "room {room}: {:?}",
+                evidence.problems
+            );
+            drop(pair);
+            for dir in dirs {
+                fs::remove_dir_all(dir).unwrap();
+            }
+        }
+    }
 }
