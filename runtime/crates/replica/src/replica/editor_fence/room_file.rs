@@ -32,24 +32,16 @@ impl<S: Store> Replica<S> {
         self.editor_row(path).filter(|row| row.room_file.is_some())
     }
 
-    /// An already-paired local rename can precede confirmation at its new path.
-    pub(super) fn room_row_for_record(&self, id: B16, path: &str) -> Option<&EditorWrite> {
-        self.layer
-            .record_change(&crate::convert::uuid(&id))
-            .and_then(Option::as_ref)
-            .and_then(|local| self.room_file_row(&local.path))
-            .or_else(|| self.room_file_row(path))
-            .or_else(|| {
-                self.before
-                    .get(&DiskKey::Record(id))
-                    .and_then(Option::as_ref)
-                    .and_then(|old| self.room_file_row(&old.path))
-            })
+    fn room_row_for_record(&self, id: B16) -> Option<&EditorWrite> {
+        self.editor_publications
+            .paths
+            .values()
+            .find(|r| r.room_file.as_ref().is_some_and(|h| h.record == id))
     }
 
     /// A confirmed move ends ownership of the source. Hand the verified
     /// draft and the confirmed document to the existing record-wide choice.
-    pub(super) fn handoff_room_move(
+    pub(in crate::replica) fn handoff_room_move(
         &self,
         tx: &mut Tx,
         row: &EditorWrite,
@@ -57,32 +49,35 @@ impl<S: Store> Replica<S> {
         confirmed: &str,
     ) -> Result<(), StoreError> {
         let existing = self.store.hold(&id)?;
-        if let FileBase::Text(file) = self.store.editor_file_base(&row.path)?
-            && (existing.is_some() || (row.disk.as_deref() != Some(&file) && file != confirmed))
-        {
-            tx.clear_hold(id);
-            tx.holds_put.retain(|h| h.id != id);
-            tx.holds_put.push(Hold {
-                id,
-                path: row.path.clone(),
-                reason: HoldReason::Conflict,
-                since: existing.as_ref().map_or_else(|| self.now(), |h| h.since),
-                base: row.disk.clone().map(TextOrBlob::Text),
-                mine: TextOrBlob::Text(file),
-                theirs: Some(TextOrBlob::Text(confirmed.to_owned())),
-                saves: existing.map_or(1, |h| h.saves),
-            });
-            for m in self.waiting_on_path(&row.path) {
-                self.complete_key(tx, m, &row.path, false);
+        let mut source = row.clone();
+        match self.store.editor_file_base(&row.path)? {
+            FileBase::Text(file)
+                if existing.is_some()
+                    || (row.disk.as_deref() != Some(&file) && file != confirmed) =>
+            {
+                tx.clear_hold(id);
+                tx.holds_put.retain(|h| h.id != id);
+                tx.holds_put.push(Hold {
+                    id,
+                    path: row.path.clone(),
+                    reason: HoldReason::Conflict,
+                    since: existing.as_ref().map_or_else(|| self.now(), |h| h.since),
+                    base: row.disk.clone().map(TextOrBlob::Text),
+                    mine: TextOrBlob::Text(file),
+                    theirs: Some(TextOrBlob::Text(confirmed.to_owned())),
+                    saves: existing.map_or(1, |h| h.saves),
+                });
             }
-            Self::end_editor_file(tx, path_key(&row.path), true);
-            // Release the editor claim. Keep its source indexed for later saves
-            // until the person answers the two-sided move conflict.
-            let mut source = row.clone();
-            source.steps.clear();
-            source.acknowledged = None;
-            tx.editor_writes_put.push(source);
+            FileBase::Unverified => source.disk = None,
+            _ => return Ok(()),
         }
+        for m in self.waiting_on_path(&row.path) {
+            self.complete_key(tx, m, &row.path, false);
+        }
+        Self::end_editor_file(tx, path_key(&row.path), true);
+        source.steps.clear();
+        source.acknowledged = None;
+        tx.editor_writes_put.push(source);
         Ok(())
     }
 
@@ -140,15 +135,23 @@ impl<S: Store> Replica<S> {
         for i in 0..tx.records_put.len() {
             let record = &tx.records_put[i];
             let id = record.id;
-            let Some(previous) = self.room_row_for_record(id, &record.path) else {
+            if self
+                .room_file_row(&record.path)
+                .is_some_and(|r| r.room_file.as_ref().unwrap().record != id)
+            {
+                let path = record.path.clone();
+                self.retire_replaced_room_file(tx, &path, id)?;
+            }
+            let record = &tx.records_put[i];
+            let Some(previous) = self.room_row_for_record(id) else {
                 continue;
             };
             let Some(old) = self.store.record(&id)? else {
-                let path = record.path.clone();
-                self.retire_replaced_room_file(tx, &path, id)?;
                 continue;
             };
-            if record.path != old.path && record.path != previous.path {
+            if record.path != previous.path
+                && (record.path != old.path || self.store.hold(&id)?.is_some())
+            {
                 let doc = record.doc.clone();
                 self.handoff_room_move(tx, previous, id, &doc)?;
                 continue;
@@ -260,7 +263,7 @@ impl<S: Store> Replica<S> {
             let file_body = row.pieces(&file).1;
             let mut confirmed = new_body.chars();
             let removed = !file_body.chars().all(|c| confirmed.any(|n| n == c));
-            let mut history = crate::store::RoomFileHistory::default();
+            let mut history = crate::store::RoomFileHistory::new(id);
             history.confirmed(sha256(new_body.as_bytes()), removed);
             row.room_file = Some(history);
             row.disk = Some(file);
@@ -420,9 +423,7 @@ impl<S: Store> Replica<S> {
             .values()
             .filter(|r| r.room_file.is_some())
         {
-            let Some(id) = self.read_holder_at(&previous.path)? else {
-                continue;
-            };
+            let id = previous.room_file.as_ref().unwrap().record;
             let Some((path, revision)) = index.record_path(&id) else {
                 if let Some(next) = index.replacement_at(&previous.path) {
                     self.retire_replaced_room_file(tx, &previous.path, next)?;
@@ -490,21 +491,9 @@ impl<S: Store> Replica<S> {
                     u.id == id && (u.body.is_some() || u.body_edits.is_some())
                 }
                 mdbn_wire::attachment_runtime_v1::Op::Legacy(Op::Document(d)) if d.id == id => {
-                    if !p.submitted && p.mutation.source == mdbn_wire::intent::Source::Api {
-                        return true;
-                    }
-                    match (&d.base, &d.new) {
-                        // The agreement already follows an observed rename. Until the
-                        // rename settles its destination is still only a requested path.
-                        (Some(before), Some(after)) if before.path != after.path => true,
-                        (Some(before), Some(after)) => match (&before.doc, &after.doc) {
-                            (Text::Inline(a), Text::Inline(b)) => {
-                                row.pieces(a).1 != row.pieces(b).1
-                            }
-                            _ => before.doc != after.doc,
-                        },
-                        _ => true,
-                    }
+                    // A saved header has already advanced the observed file. Wait
+                    // for its receipt before treating that file as an agreement.
+                    d.base != d.new
                 }
                 _ => false,
             });
@@ -838,7 +827,7 @@ impl<S: Store> Replica<S> {
                 return Ok(None);
             };
             let body = row.pieces(&record.doc).1;
-            let mut history = RoomFileHistory::default();
+            let mut history = RoomFileHistory::new(id);
             if row.disk.as_ref().map(|disk| row.pieces(disk).1) != Some(body) {
                 // As with a snapshot gap, the intervening entries are unknown.
                 history.confirmed(sha256(body.as_bytes()), true);

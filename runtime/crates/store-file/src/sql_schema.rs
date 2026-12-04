@@ -67,8 +67,8 @@ pub(super) fn migrate(index: &mut impl IndexStorage) -> StoreResult<()> {
                 "CREATE TABLE IF NOT EXISTS st_editor_write(kind INTEGER NOT NULL, key BLOB NOT NULL, row BLOB NOT NULL, PRIMARY KEY(kind,key)) WITHOUT ROWID",
                 vec![],
             )),
-            // Editor path rows append the room-file bit. The decoder adopts v3 rows
-            // in place; older writers must decline the new codec.
+            // A bound editor row carries its record ID and body history. Version 3
+            // rows decode in place.
             4 => (),
             _ => unreachable!("missing SQL store migration"),
         }

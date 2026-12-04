@@ -833,8 +833,10 @@ pub struct EditorWrite {
 }
 
 /// Body evidence since the editor file last agreed with the confirmed record.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoomFileHistory {
+    /// The bound record keeps its identity when its path changes before the file settles.
+    pub record: Uuid,
     /// Up to 32 newest confirmed body hashes, oldest first.
     pub bodies: Vec<Hash>,
     /// A confirmed change removed text, or a gap prevents proving insertions only.
@@ -844,6 +846,15 @@ pub struct RoomFileHistory {
 }
 
 impl RoomFileHistory {
+    pub(crate) fn new(record: Uuid) -> Self {
+        Self {
+            record,
+            bodies: Vec::new(),
+            removed: false,
+            saw_save: false,
+        }
+    }
+
     pub(crate) fn confirmed(&mut self, body: Hash, removed: bool) {
         self.removed |= removed;
         self.bodies.push(body);
@@ -958,7 +969,7 @@ impl EditorWrite {
         if let Some(history) = &mut self.room_file {
             history.saw_save |= changed;
             if agrees && (history.saw_save || clean) {
-                *history = RoomFileHistory::default();
+                *history = RoomFileHistory::new(history.record);
             }
         }
         if agrees

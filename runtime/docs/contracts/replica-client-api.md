@@ -2037,7 +2037,8 @@ file index if its bytes still match. If those bytes are unavailable and
 the file changed, a provenance hold preserves that file and the confirmed
 result for resolution.
 
-The row keeps the newest 32 confirmed body hashes since agreement and whether
+The row identifies the bound record so it can follow a confirmed rename. It
+keeps the newest 32 confirmed body hashes since agreement and whether
 a body-changing entry deleted a nonempty range in its body edits. A body
 change without inspectable edits also counts as a possible removal. When an
 exit capture confirms, its fresh history records a removal if the result

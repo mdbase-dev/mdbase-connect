@@ -353,43 +353,50 @@ fn changed_file_after_a_compacted_confirmation_and_restart_is_kept() {
 }
 
 fn peer_moves_a_guarded_source(tag: &str, replacement: &[u8]) {
-    let (_, mut peer, mut holder) = bound(tag);
-    fs::write(holder.file(), replacement).unwrap();
-    observe_pair(&mut peer, &mut holder);
-    move_peer(&mut peer);
-    settle(&mut peer, &mut holder);
-    let version = |text: &str| DocVersion {
-        path: DEST.into(),
-        doc: Text::Inline(text.into()),
-    };
-    peer.op(Op::Document(Document {
-        id: RID,
-        base: Some(version(OLD)),
-        new: Some(version("later peer edit")),
-        if_revision: None,
-    }));
-    settle(&mut peer, &mut holder);
-    for node in [&holder, &peer] {
-        assert_eq!(node.r.store().record_at(DEST).unwrap(), Some(RID));
-        assert_eq!(record_text(node).as_deref(), Some("later peer edit"));
+    for answer in 0..3 {
+        let (_, mut peer, mut holder) = bound(tag);
+        fs::write(holder.file(), replacement).unwrap();
+        observe_pair(&mut peer, &mut holder);
+        move_peer(&mut peer);
+        settle(&mut peer, &mut holder);
+        let version = |text: &str| DocVersion {
+            path: DEST.into(),
+            doc: Text::Inline(text.into()),
+        };
+        peer.op(Op::Document(Document {
+            id: RID,
+            base: Some(version(OLD)),
+            new: Some(version("later peer edit")),
+            if_revision: None,
+        }));
+        settle(&mut peer, &mut holder);
+        for node in [&holder, &peer] {
+            assert_eq!(node.r.store().record_at(DEST).unwrap(), Some(RID));
+            assert_eq!(record_text(node).as_deref(), Some("later peer edit"));
+            assert_eq!(
+                fs::read_to_string(node.dir.join("vault").join(DEST)).unwrap(),
+                "later peer edit"
+            );
+        }
+        assert!(fs::read(holder.file()).unwrap() == replacement);
+        assert!(holder.r.list_holds(holder.s).unwrap().is_empty());
+        fs::write(holder.file(), "recovered text").unwrap();
+        observe_pair(&mut peer, &mut holder);
+        let holds = holder.r.list_holds(holder.s).unwrap();
+        assert_eq!(holds.len(), 1);
+        assert_eq!(holds[0].path, PATH);
+        assert_eq!(holds[0].id, RID);
         assert_eq!(
-            fs::read_to_string(node.dir.join("vault").join(DEST)).unwrap(),
-            "later peer edit"
+            holds[0].theirs,
+            Some(w::snapshot::TextOrBlob::Text("later peer edit".into()))
         );
+        assert_eq!(
+            holds[0].mine,
+            w::snapshot::TextOrBlob::Text("recovered text".into())
+        );
+        assert_eq!(holder.r.store().record_at(PATH).unwrap(), None);
+        state_after_peer_edit(&mut peer, &mut holder, RID, answer);
     }
-    assert!(fs::read(holder.file()).unwrap() == replacement);
-    assert!(holder.r.list_holds(holder.s).unwrap().is_empty());
-    fs::write(holder.file(), "recovered text").unwrap();
-    observe_pair(&mut peer, &mut holder);
-    let holds = holder.r.list_holds(holder.s).unwrap();
-    assert_eq!(holds.len(), 1);
-    assert_eq!(holds[0].path, PATH);
-    assert_ne!(holds[0].id, RID);
-    assert_eq!(
-        holds[0].mine,
-        w::snapshot::TextOrBlob::Text("recovered text".into())
-    );
-    assert_eq!(holder.r.store().record_at(PATH).unwrap(), None);
 }
 
 #[test]
@@ -1152,4 +1159,3 @@ fn peer_rename_after_body_handoff_matches_the_ordinary_conflict() {
         assert_eq!(outcomes[0], outcomes[1]);
     }
 }
-

@@ -723,3 +723,54 @@ impl Pair {
 
 #[path = "sequence_comparison.rs"]
 mod comparison;
+
+#[test]
+fn releasing_a_room_file_waits_for_the_offline_header_save() {
+    for answer in 0..3 {
+        let mut pair = Pair::new(171);
+        let dirs = [pair.holder.dir.clone(), pair.peer.dir.clone()];
+        let edit = |peer| Step::Edit {
+            peer,
+            header: true,
+            path: PATH.into(),
+        };
+        pair.step(Step::Report(PATH.into())).unwrap();
+        pair.step(edit(true)).unwrap();
+        pair.step(Step::Link(false)).unwrap();
+        pair.step(Step::Rename {
+            peer: true,
+            from: PATH.into(),
+            to: DEST.into(),
+        })
+        .unwrap();
+        pair.step(Step::Join(PATH.into())).unwrap();
+        pair.edit_index = Some(10);
+        pair.step(edit(false)).unwrap();
+        pair.step(Step::Release).unwrap();
+        assert!(files(&pair.holder)[PATH].contains("token10z"));
+        pair.step(Step::Delete {
+            peer: true,
+            path: DEST.into(),
+        })
+        .unwrap();
+        pair.step(Step::Link(true)).unwrap();
+        pair.step(Step::Leave).unwrap();
+        pair.step(Step::Advance(310_000)).unwrap();
+        pair.observe_until_settled();
+        let choices = pair.holder.r.list_holds(pair.holder.s).unwrap();
+        let hold = choices.iter().find(
+            |h| matches!(&h.mine, w::snapshot::TextOrBlob::Text(s) if s.contains("token10z")),
+        );
+        assert!(
+            hold.is_some() || files(&pair.holder).values().any(|v| v.contains("token10z")),
+            "lost the offline header: {choices:?}"
+        );
+        if let Some(h) = hold {
+            pair.step(Step::Answer(false, h.id, answer)).unwrap();
+        }
+        drop(pair);
+        for dir in dirs {
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+}

@@ -949,6 +949,11 @@ fn comparison(
                     files(&pair.holder),
                     pair.written
                 );
+                eprintln!(
+                    "ROOMSTATE {seed} {preferred} {index} rows={:?} holds={:?}",
+                    pair.holder.r.store().editor_writes().unwrap(),
+                    pair.holder.r.store().holds().unwrap()
+                );
             }
             if room {
                 let next = match room_rng.pick(10) {

@@ -471,57 +471,64 @@ fn peer_rename_materializes_the_destination_with_a_changed_source() {
             ("ahead", "base new", "base"),
             ("divergent", "base local", "base peer"),
         ] {
-            let (_, mut p, mut h) = bound(tag);
-            p.r.room_join(p.s, RID).unwrap();
-            if record != "base" {
-                confirm_body(&mut p, &mut h, "base", record);
-            }
-            save_file(&mut p, &mut h, &doc(file));
-            if early {
-                h.r.fence_report(
-                    h.s,
-                    vec![
-                        claim(PATH, true, &doc(file)),
-                        claim(DEST, true, &doc(record)),
-                    ],
-                )
-                .unwrap();
-            }
-            p.op(Op::Rename(w::intent::Rename {
-                id: RID,
-                from: PATH.into(),
-                to: DEST.into(),
-                if_revision: None,
-                update_refs: false,
-            }));
-            settle(&mut p, &mut h);
-            let dest = h.dir.join("vault").join(DEST);
-            assert_eq!(fs::read_to_string(dest).unwrap(), doc(record));
-            if file != record {
-                assert_eq!(fs::read_to_string(h.file()).unwrap(), doc(file));
+            for answer in 0..if file == record { 1 } else { 3 } {
+                let (_, mut p, mut h) = bound(tag);
+                p.r.room_join(p.s, RID).unwrap();
+                if record != "base" {
+                    confirm_body(&mut p, &mut h, "base", record);
+                }
+                save_file(&mut p, &mut h, &doc(file));
+                if early {
+                    h.r.fence_report(
+                        h.s,
+                        vec![
+                            claim(PATH, true, &doc(file)),
+                            claim(DEST, true, &doc(record)),
+                        ],
+                    )
+                    .unwrap();
+                }
+                p.op(Op::Rename(w::intent::Rename {
+                    id: RID,
+                    from: PATH.into(),
+                    to: DEST.into(),
+                    if_revision: None,
+                    update_refs: false,
+                }));
+                settle(&mut p, &mut h);
+                let dest = h.dir.join("vault").join(DEST);
+
+                if file != record {
+                    assert_eq!(fs::read_to_string(h.file()).unwrap(), doc(file));
+                    let hold = h.r.store().hold(&RID).unwrap().unwrap();
+                    assert_eq!(hold.path, PATH);
+                    assert_eq!(hold.mine, w::snapshot::TextOrBlob::Text(doc(file)));
+                    assert_eq!(
+                        hold.theirs,
+                        Some(w::snapshot::TextOrBlob::Text(doc(record)))
+                    );
+                    assert!(!dest.exists());
+                    release(&mut p, &mut h);
+                    settlement::state_after_peer_edit(&mut p, &mut h, RID, answer);
+                    continue;
+                } else {
+                    assert_eq!(fs::read_to_string(dest).unwrap(), doc(record));
+                    assert!(!h.file().exists());
+                }
+                if !early {
+                    h.r.fence_report(h.s, vec![claim(DEST, true, &doc(record))])
+                        .unwrap();
+                }
                 assert!(
                     h.r.store()
-                        .holds()
+                        .editor_writes()
                         .unwrap()
                         .iter()
-                        .any(|hold| hold.mine == w::snapshot::TextOrBlob::Text(doc(file)))
+                        .any(|row| row.path == DEST && row.room_file.is_some())
                 );
-            } else {
-                assert!(!h.file().exists());
+                let competitor = session(&mut h.r);
+                h.report(competitor, OLD).unwrap();
             }
-            if !early {
-                h.r.fence_report(h.s, vec![claim(DEST, true, &doc(record))])
-                    .unwrap();
-            }
-            assert!(
-                h.r.store()
-                    .editor_writes()
-                    .unwrap()
-                    .iter()
-                    .any(|row| row.path == DEST && row.room_file.is_some())
-            );
-            let competitor = session(&mut h.r);
-            h.report(competitor, OLD).unwrap();
         }
     }
 }
@@ -653,26 +660,44 @@ fn room_exit_merges_a_peer_paragraph_deletion_and_a_local_correction() {
 fn room_exit_same_chunk_conflicts_and_literal_continuations() {
     for (base, record, file, conflict) in [
         ("a", "aP", "aU", true),
+        (
+            "paragraph",
+            "token03z token06z paragraph",
+            "token00z paragraph",
+            true,
+        ),
+        ("", "hello wor", "hel", false),
+        ("a b", "a peer typed b", "a typed b", false),
+        ("ab cd", "ab new c:d", "ab new cd", false),
+        ("Ω🙂", "Ω猫🐾🐠🙂", "Ω猫🐾🙂", false),
+        ("Ω🙂", "Ω猫🐠🐾🙂", "Ω猫🐾🙂", true),
+        ("A note.", "A note", "A note. remote", true),
+        ("A note.", "A note. remote", "A note", true),
+        ("A note.", "A note!", "A note!. remote", true),
+        ("A note.", "A note!. remote", "A note!", true),
         ("a", "axa", "ax", false),
         ("one old word", "one word", "one old word!", true),
     ] {
-        let (_, mut p, mut h) = open_pair("same-chunk", base);
-        p.r.room_join(p.s, RID).unwrap();
-        h.r.room_join(h.s, RID).unwrap();
-        confirm_body(&mut p, &mut h, base, record);
-        save_file(&mut p, &mut h, file);
-        release(&mut p, &mut h);
-        h.advance(ROOM_FILE_RECLAIM_MS);
-        settle(&mut p, &mut h);
-        let hold = h.r.store().hold(&RID).unwrap();
-        assert_eq!(hold.is_some(), conflict);
-        assert_bodies(&p, &h, record, record, if conflict { file } else { record });
-        if let Some(hold) = hold {
-            assert_eq!(hold.mine, w::snapshot::TextOrBlob::Text(file.into()));
-            assert_eq!(
-                hold.theirs,
-                Some(w::snapshot::TextOrBlob::Text(record.into()))
-            );
+        for answer in 0..if conflict { 3 } else { 1 } {
+            let (_, mut p, mut h) = open_pair("same-chunk", base);
+            p.r.room_join(p.s, RID).unwrap();
+            h.r.room_join(h.s, RID).unwrap();
+            confirm_body(&mut p, &mut h, base, record);
+            save_file(&mut p, &mut h, file);
+            release(&mut p, &mut h);
+            h.advance(ROOM_FILE_RECLAIM_MS);
+            settle(&mut p, &mut h);
+            let hold = h.r.store().hold(&RID).unwrap();
+            assert_eq!(hold.is_some(), conflict);
+            assert_bodies(&p, &h, record, record, if conflict { file } else { record });
+            if let Some(hold) = hold {
+                assert_eq!(hold.mine, w::snapshot::TextOrBlob::Text(file.into()));
+                assert_eq!(
+                    hold.theirs,
+                    Some(w::snapshot::TextOrBlob::Text(record.into()))
+                );
+                settlement::state_after_peer_edit(&mut p, &mut h, RID, answer);
+            }
         }
     }
 }
@@ -683,44 +708,47 @@ fn a_clean_room_save_crossing_a_peer_checkpoint_preserves_both_words() {
         ("token00z base", "token03z token06z base"),
         ("token03z token06z base", "token00z base"),
     ] {
-        let (_, mut p, mut h) = bound("crossed-checkpoint");
-        p.r.set_stream_link(true);
-        h.r.set_stream_link(true);
-        p.r.room_join(p.s, RID).unwrap();
-        p.advance(100);
-        h.advance(100);
-        p.advance(100);
-        let file = doc(file_body);
-        fs::write(h.file(), &file).unwrap();
-        observe_now(&mut h);
-        let pending = checkpoint(&mut p, "base", remote);
-        let frame = file_body.as_bytes().to_vec();
-        h.r.room_send(h.s, RID, frame.clone()).unwrap();
-        clean(&mut h, &file);
-        p.advance(100);
-        h.advance(100);
-        p.advance(100);
-        h.drive();
-        assert!(
-            p.r.take_pushes()
-                .iter()
-                .any(|(_, push)| matches!(push, Push::RoomFrame { frame: f, .. } if f == &frame))
-        );
-        assert_eq!(
-            p.r.receipt(p.s, pending).unwrap().state,
-            w::client::ReceiptState::Confirmed
-        );
-        release(&mut p, &mut h);
-        h.advance(ROOM_FILE_RECLAIM_MS);
-        settle(&mut p, &mut h);
-        let confirmed = doc(remote);
-        assert_bodies(&p, &h, &confirmed, &confirmed, &file);
-        let choice = h.r.store().hold(&RID).unwrap().unwrap();
-        assert_eq!(choice.mine, w::snapshot::TextOrBlob::Text(file));
-        assert_eq!(
-            choice.theirs,
-            Some(w::snapshot::TextOrBlob::Text(confirmed))
-        );
+        for answer in 0..3 {
+            let (_, mut p, mut h) = bound("crossed-checkpoint");
+            p.r.set_stream_link(true);
+            h.r.set_stream_link(true);
+            p.r.room_join(p.s, RID).unwrap();
+            p.advance(100);
+            h.advance(100);
+            p.advance(100);
+            let file = doc(file_body);
+            fs::write(h.file(), &file).unwrap();
+            observe_now(&mut h);
+            let pending = checkpoint(&mut p, "base", remote);
+            let frame = file_body.as_bytes().to_vec();
+            h.r.room_send(h.s, RID, frame.clone()).unwrap();
+            clean(&mut h, &file);
+            p.advance(100);
+            h.advance(100);
+            p.advance(100);
+            h.drive();
+            assert!(
+                p.r.take_pushes().iter().any(
+                    |(_, push)| matches!(push, Push::RoomFrame { frame: f, .. } if f == &frame)
+                )
+            );
+            assert_eq!(
+                p.r.receipt(p.s, pending).unwrap().state,
+                w::client::ReceiptState::Confirmed
+            );
+            release(&mut p, &mut h);
+            h.advance(ROOM_FILE_RECLAIM_MS);
+            settle(&mut p, &mut h);
+            let confirmed = doc(remote);
+            assert_bodies(&p, &h, &confirmed, &confirmed, &file);
+            let choice = h.r.store().hold(&RID).unwrap().unwrap();
+            assert_eq!(choice.mine, w::snapshot::TextOrBlob::Text(file));
+            assert_eq!(
+                choice.theirs,
+                Some(w::snapshot::TextOrBlob::Text(confirmed))
+            );
+            settlement::state_after_peer_edit(&mut p, &mut h, RID, answer);
+        }
     }
 }
 

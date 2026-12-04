@@ -225,11 +225,17 @@ impl<S: Store> Replica<S> {
                     {
                         continue;
                     }
-                    if self.wait_for_editor_base(&old)? {
-                        continue;
-                    }
-                    if self.editor_row(&old).is_some() {
-                        was = self.editor_shown(&old);
+                    if self.room_file_row(&old).is_some_and(|r| r.disk.is_none()) && now.is_some() {
+                        // The source cannot yet supply an admissible side. Leave its
+                        // guarded file in place and conditionally create the new path.
+                        was = None;
+                    } else {
+                        if self.wait_for_editor_base(&old)? {
+                            continue;
+                        }
+                        if self.editor_row(&old).is_some() {
+                            was = self.editor_shown(&old);
+                        }
                     }
                 }
                 if let Some((path, doc)) = &now
@@ -1392,15 +1398,31 @@ impl<S: Store> Replica<S> {
         }
         .or_else(|| fence.as_ref().and_then(|f| f.id));
         let fence = refused(id).or(fence);
-        let id = if id.is_none() && self.room_file_row(&from).is_some() {
-            self.store
-                .holds()?
-                .into_iter()
-                .find(|h| h.path == from)
-                .map(|h| h.id)
-        } else {
-            id
-        };
+        let room_row = self.room_file_row(&from);
+        let id = room_row
+            .and_then(|r| r.room_file.as_ref())
+            .map(|h| h.record)
+            .or(id);
+        if let (Some(i), Some(row), Some(_)) = (id, room_row, text.as_deref())
+            && o.moved_from.is_none()
+            && row.disk.is_none()
+            && let Some(record) = self.store.record(&i)?
+            && record.path != from
+        {
+            let mut tx = Tx::default();
+            self.handoff_room_move(&mut tx, row, i, &record.doc)?;
+            if !tx.holds_put.is_empty() && self.editor_row(&record.path).is_none() {
+                // While the source was unreadable the record had a second physical
+                // file. The choice now reserves the source for the original ID.
+                tx.publish.push(Publish::Delete {
+                    id: Some(i),
+                    path: record.path,
+                    expect: Expect::Revision(rev(&record.doc)),
+                });
+            }
+            tx.ack_observations.push(o.token);
+            return self.commit_editor(tx);
+        }
 
         if let (Some(i), Some(from), Some(file)) = (id, o.moved_from.as_deref(), text.as_deref())
             && o.provenance == Provenance::Normal
