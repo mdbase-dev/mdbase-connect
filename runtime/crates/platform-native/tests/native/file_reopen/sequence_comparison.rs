@@ -774,18 +774,26 @@ fn the_peer_renames_before_the_watcher_pairs_the_room_file_move() {
     let c = "new/folder/c.md";
     let b = "notes/b.md";
     for restart in [false, true] {
-        for onward in [false, true] {
+        for (peer_path, onward, typed) in [
+            (c, false, true),
+            (c, true, true),
+            (b, false, false),
+            (b, false, true),
+        ] {
             for answer in 0..3 {
                 let mut pair = Pair::new(21);
                 let dirs = [pair.holder.dir.clone(), pair.peer.dir.clone()];
-                for step in [
-                    Step::Report(PATH.into()),
-                    Step::Join(PATH.into()),
-                    Step::Edit {
+                pair.step(Step::Report(PATH.into())).unwrap();
+                pair.step(Step::Join(PATH.into())).unwrap();
+                if typed {
+                    pair.step(Step::Edit {
                         peer: false,
                         header: false,
                         path: PATH.into(),
-                    },
+                    })
+                    .unwrap();
+                }
+                for step in [
                     Step::Rename {
                         peer: false,
                         from: PATH.into(),
@@ -794,7 +802,7 @@ fn the_peer_renames_before_the_watcher_pairs_the_room_file_move() {
                     Step::Rename {
                         peer: true,
                         from: PATH.into(),
-                        to: c.into(),
+                        to: peer_path.into(),
                     },
                 ] {
                     pair.step(step).unwrap();
@@ -811,16 +819,22 @@ fn the_peer_renames_before_the_watcher_pairs_the_room_file_move() {
                     .unwrap();
                     b
                 } else {
-                    c
+                    peer_path
                 };
                 settle_files(&mut pair).unwrap();
                 let choices = visible_choices(&mut pair);
+                if peer_path == b {
+                    assert!(
+                        choices.is_empty(),
+                        "restart={restart} typed={typed} {choices:?}"
+                    );
+                }
                 if choices.is_empty() {
                     for node in [&pair.holder, &pair.peer] {
                         let confirmed = records(node);
                         assert_eq!(confirmed[final_path].0, RID);
                         assert!(
-                            confirmed[final_path].1.contains("token02z"),
+                            !typed || confirmed[final_path].1.contains("token02z"),
                             "restart={restart} onward={onward} answer={answer} records={confirmed:?}"
                         );
                         assert_eq!(files(node)[final_path], confirmed[final_path].1);
@@ -859,7 +873,7 @@ fn the_peer_renames_before_the_watcher_pairs_the_room_file_move() {
                             "restart={restart} onward={onward} answer={answer}"
                         );
                     }
-                    if answer != 2 {
+                    if typed && (answer != 2 || peer_path == b) {
                         assert!(disk.values().any(|doc| doc.contains("token02z")));
                     }
                 }
@@ -1235,4 +1249,85 @@ fn room_sequences() {
 #[ignore = "file manager operations on the room file"]
 fn file_manager_sequences() {
     explore(Profile::FileManager);
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "measure native reopen file I/O at 1,000 and 10,000 notes"]
+fn a_room_move_uses_the_initial_walk_on_reopen() {
+    use r::store::{Content, Expect, Publish, bucket16};
+    let mut costs = Vec::new();
+    for count in [1_000u128, 10_000] {
+        let mut by_room = Vec::new();
+        for in_room in [false, true] {
+            let mut pair = Pair::new(19);
+            let dirs = [pair.holder.dir.clone(), pair.peer.dir.clone()];
+            if in_room {
+                pair.step(Step::Report(PATH.into())).unwrap();
+                pair.step(Step::Join(PATH.into())).unwrap();
+            }
+            pair.step(Step::Rename {
+                peer: false,
+                from: PATH.into(),
+                to: "new/folder/c.md".into(),
+            })
+            .unwrap();
+            pair.step(Step::Rename {
+                peer: true,
+                from: PATH.into(),
+                to: "notes/b.md".into(),
+            })
+            .unwrap();
+            // Install the unrelated notes in both the holder's confirmed index
+            // and its disk index. Their publication is outside the measurement.
+            let store = pair.holder.r.store_mut();
+            let template = store.record(&RID).unwrap().unwrap();
+            for start in (2..count).step_by(64) {
+                let mut tx = Tx::default();
+                for n in start..count.min(start + 64) {
+                    let mut row = template.clone();
+                    row.id = B16(n.to_be_bytes());
+                    row.bucket = bucket16(&row.id);
+                    row.path = format!("notes/cost-{n}.md");
+                    row.path_key.clone_from(&row.path);
+                    tx.publish.push(Publish::Write {
+                        id: Some(row.id),
+                        path: row.path.clone(),
+                        expect: Expect::Absent,
+                        content: Content::Text(row.doc.clone()),
+                    });
+                    tx.records_put.push(row);
+                }
+                assert!(store.commit(tx).unwrap().drifts.is_empty());
+            }
+            assert_eq!(u128::from(store.record_count().unwrap()), count);
+            assert_eq!(has_room_file(&pair.holder, PATH), in_room);
+            pair = pair.restart();
+            // The daemon performs this first scan before its event loop starts.
+            pair.holder.r.observe(None).unwrap();
+            pair.holder.advance(3001);
+            pair.holder.r.observe(None).unwrap();
+            let store = pair.holder.r.store();
+            let sys = store.platform().syscalls();
+            let cost = [
+                sys.stats,
+                sys.file_opens,
+                store.stats.files_read,
+                sys.dir_opens,
+            ];
+            eprintln!(
+                "REOPEN notes={count} room={in_room} stats={} file_opens={} files_read={} dir_opens={}",
+                cost[0], cost[1], cost[2], cost[3]
+            );
+            by_room.push(cost);
+            drop(pair);
+            for dir in dirs {
+                fs::remove_dir_all(dir).unwrap();
+            }
+        }
+        costs.push(std::array::from_fn::<_, 4, _>(|i| {
+            i128::from(by_room[1][i]) - i128::from(by_room[0][i])
+        }));
+    }
+    assert_eq!(costs[0], costs[1], "additional I/O must be constant");
 }

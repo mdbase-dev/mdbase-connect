@@ -1995,7 +1995,9 @@ watcher's move window. A correlated move supplies the saved file to the
 original record at its latest name. A verified unlink reaches the original
 record's ordinary unlink handling. At expiry, a scan with neither report
 releases the row to ordinary publication. Reopen starts the native check
-at the source and current record paths. The room exit deadline runs while
+at the source and current record paths. The decision drains the watcher’s
+opening scan and due observations, including a move to a third name. The
+room exit deadline runs while
 the watcher checks the move.
 
 Let K be the agreed body, F the verified file body and R the confirmed record body.

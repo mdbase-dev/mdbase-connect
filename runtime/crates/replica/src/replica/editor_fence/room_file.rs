@@ -93,9 +93,10 @@ impl<S: Store> Replica<S> {
         if due.is_empty() {
             return Ok(());
         }
-        // A tick can precede the watcher's scheduled scan. Give it the last
-        // opportunity to deliver its own correlated move or verified unlink.
-        self.observe(Some(&due))?;
+        // Drain the watcher's scheduled observations before retiring the row.
+        // This consumes the opening walk if still pending. A completed walk
+        // leaves only due paths and move timers to check here.
+        self.observe(None)?;
         for path in due {
             if self
                 .editor_publications
