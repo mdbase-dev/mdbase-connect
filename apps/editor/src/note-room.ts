@@ -72,20 +72,27 @@ export class NoteRoom {
     const text = this.text!;
     const range = { textFrom };
     const presence = this.client.presence;
-    const supported = this.client.hello.features.includes("presence-v1");
+    // Presence is a feature of the session, and a pane can mount while the link
+    // reconnects (when `hello` throws): ask once a session is open.
+    let supported = false;
     const publish = (selection: RoomSelection | null) => {
       if (!supported || !this.views.has(view)) return;
       this.owner = selection ? view : undefined;
       presence.update(this.id, { selection: selection as PlainValue });
     };
     this.views.set(view, firstParagraph);
-    if (supported && !this.stop) {
-      void presence.join(this.id, { selection: null }).catch(() => {});
-      this.stop = presence.subscribe(this.id, peers => {
-        this.peers = roomPeers(peers, this.accountName);
-        for (const editor of this.views.keys()) editor.dispatch({ effects: showRoomPeers.of(this.peers) });
-      });
-    }
+    void presence.supported().then(served => {
+      if (!served || !this.views.has(view)) return;
+      supported = true;
+      if (!this.stop) {
+        void presence.join(this.id, { selection: null }).catch(() => {});
+        this.stop = presence.subscribe(this.id, peers => {
+          this.peers = roomPeers(peers, this.accountName);
+          for (const editor of this.views.keys()) editor.dispatch({ effects: showRoomPeers.of(this.peers) });
+        });
+      }
+      if (current && view.hasFocus) publish(current);
+    }, () => {});
     let current: RoomSelection | null = null;
     function firstParagraph(changes: readonly Transaction[]): boolean {
       if (!textFrom) return false;

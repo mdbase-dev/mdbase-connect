@@ -1,6 +1,6 @@
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { EditorView } from "@codemirror/view";
-import { Transaction } from "@codemirror/state";
+import { Compartment, Transaction } from "@codemirror/state";
 import { redo, undo } from "@codemirror/commands";
 import { App } from "./App";
 import { NativeEditorGateway } from "./native-gateway";
@@ -10,8 +10,9 @@ import { act, fireEvent, render, waitFor, within } from "./test/locale";
 import { NoteSession } from "./note-session";
 import { liveRooms, joinRoom, roomText } from "@mdbase-dev/sdk/room";
 import { deferred } from "./test/private-grant-script";
-import { roomPeers } from "./note-room";
-import type { CborValue, MdbaseClient, Peer } from "@mdbase-dev/sdk";
+import { roomPeers, type EditorLease } from "./note-room";
+import { mdbaseError, type CborValue, type MdbaseClient, type Peer } from "@mdbase-dev/sdk";
+import { connect } from "@mdbase-dev/sdk/thin-client";
 
 afterEach(closeNativeFixtures);
 
@@ -968,4 +969,33 @@ it.each(["paste", "drop"])("saves one attachment at the room caret or drop posit
     expect(body).toBe("# Original\n\n" + b.view.state.doc.toString());
   });
   expect(upload).toHaveBeenCalledOnce();
+});
+
+it("binds another pane to a live room while the link reconnects, and shows it to peers once back", async () => {
+  const f = await workspace();
+  const transport = f.replica.connector();
+  let serving = true;
+  const client = await connect({ app: { name: "Editor room test", version: "test" }, reconnect: { minDelayMs: 5, maxDelayMs: 10 },
+    connector: { description: transport.description, open: async (hello, signal) => {
+      if (!serving) throw mdbaseError("unavailable", "Test device offline", "no_device_online");
+      return transport.open(hello, signal);
+    } } });
+  onTestFinished(() => client.close());
+  const a = await f.mount(client);
+  const room = (a.lease as EditorLease).roomEditor!;
+  const offline = new Promise<void>(resolve => client.onLink((link, why) => { if (link === "reconnecting" && why?.reason === "no_device_online") resolve(); }));
+  serving = false;
+  act(() => f.replica.dropConnections());
+  await offline;
+  // A pane that mounts late (a slow chunk) binds while no session is open.
+  const pane = new EditorView({ parent: document.body });
+  onTestFinished(() => pane.destroy());
+  const stop = room.bind(pane, new Compartment());
+  onTestFinished(stop);
+  expect(pane.state.doc.toString()).toBe("# Original\n\nBody");
+  const observer = await f.replica.client();
+  onTestFinished(() => observer.close());
+  const peers = new Promise<Peer[]>(resolve => observer.presence.subscribe(room.id, list => { if (list.length) resolve(list); }));
+  serving = true;
+  expect((await peers).length).toBeGreaterThan(0);
 });
