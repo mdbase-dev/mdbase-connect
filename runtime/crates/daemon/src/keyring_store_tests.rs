@@ -69,6 +69,31 @@ fn open(
     KeychainKeyring::new(MemStore::shared(data.clone()), Some(secrets), &C).unwrap()
 }
 
+#[test]
+fn room_snapshot_lookup_reads_the_staged_record_through_the_daemon_store() {
+    let mut store = open(&MemStore::new().data(), &Arc::new(Flaky::default()));
+    let row = RecordRow {
+        id: C,
+        path: "room.md".into(),
+        path_key: "room.md".into(),
+        doc: "checkpoint".into(),
+        revision: mdbn_wire::hash::sha256(b"checkpoint"),
+        modified_seq: 2,
+        mtime: None,
+        bucket: bucket16(&C),
+        meta: Default::default(),
+    };
+    store
+        .commit(Tx {
+            stage: Stage::Put,
+            records_put: vec![row.clone()],
+            ..Tx::default()
+        })
+        .unwrap();
+    assert_eq!(store.record(&C).unwrap(), None);
+    assert_eq!(store.staged_record(&C).unwrap(), Some(row));
+}
+
 fn generation(s: &KeychainKeyring<MemStore>) -> Option<Generation> {
     s.inner()
         .meta(GENERATION_META)

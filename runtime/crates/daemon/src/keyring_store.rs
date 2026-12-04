@@ -454,6 +454,9 @@ impl<S: Store> Store for KeychainKeyring<S> {
     fn stages(&self) -> bool {
         self.inner.stages()
     }
+    fn staged_record(&self, id: &Uuid) -> StoreResult<Option<RecordRow>> {
+        self.inner.staged_record(id)
+    }
     fn disk_revision(&self, path: &str) -> StoreResult<Option<Hash>> {
         self.inner.disk_revision(path)
     }
