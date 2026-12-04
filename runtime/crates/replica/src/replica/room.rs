@@ -316,11 +316,8 @@ impl<S: Store> Replica<S> {
         ))
     }
 
-    pub(super) fn session_in_room(&self, session: SessionId) -> bool {
-        self.rooms
-            .records
-            .keys()
-            .any(|id| self.room_member(*id, session))
+    pub(super) fn has_room(&self, id: B16) -> bool {
+        self.rooms.records.contains_key(&id)
     }
 
     pub(super) fn room_member(&self, record: B16, session: SessionId) -> bool {

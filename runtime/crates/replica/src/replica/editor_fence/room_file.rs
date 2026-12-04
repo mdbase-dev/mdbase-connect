@@ -29,6 +29,9 @@ impl RoomFileHistory {
 impl<S: Store> Replica<S> {
     pub(in crate::replica) fn room_file_row(&self, path: &str) -> Option<&EditorWrite> {
         // An exit retains its durable room history until the decision settles.
+        if self.editor_publications.paths.is_empty() {
+            return None;
+        }
         self.editor_row(path).filter(|row| row.room_file.is_some())
     }
 
@@ -757,12 +760,14 @@ impl<S: Store> Replica<S> {
     pub(in crate::replica) fn bind_current_room_file(
         &mut self,
         path: &str,
+        id: B16,
     ) -> Result<(), StoreError> {
-        if let Some(owner) = self.owner(path)
-            && self.session_in_room(owner)
-            && self.editor_row(path).is_none_or(|r| r.room_file.is_none())
-            && let Some(id) = self.store.record_at(&path_key(path))?
-            && self.room_member(id, owner)
+        if self.has_room(id)
+            && self
+                .owner(path)
+                .is_some_and(|session| self.room_member(id, session))
+            && self.room_file_row(path).is_none()
+            && self.store.record_at(&path_key(path))? == Some(id)
         {
             self.bind_room_file(path, id)?;
         }
@@ -925,6 +930,9 @@ impl<S: Store> Replica<S> {
         path: &str,
         id: Option<B16>,
     ) -> Result<bool, StoreError> {
+        if self.editor_publications.exits.is_empty() {
+            return Ok(false);
+        }
         let key = path_key(path);
         let Some(exit) = self.editor_publications.exits.get(&key) else {
             return Ok(false);
@@ -1085,7 +1093,7 @@ impl<S: Store> Replica<S> {
     }
 
     pub(in crate::replica) fn reclaiming_room_file(&self, path: &str) -> bool {
-        self.editor_row(path).is_some_and(|r| r.room_file.is_some())
+        self.room_file_row(path).is_some()
             && matches!(
                 self.editor_publications.deliveries.get(&path_key(path)),
                 Some(Delivery::Grace(_))

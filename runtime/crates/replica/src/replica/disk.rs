@@ -179,8 +179,8 @@ impl<S: Store> Replica<S> {
                 .as_ref()
                 .map(|(p, _)| p.as_str())
                 .or_else(|| was.as_ref().map(|w| w.path.as_str()));
-            if let Some((new_path, _)) = &now {
-                self.bind_current_room_file(new_path)?;
+            if let (Some(i), Some((new_path, _))) = (id, &now) {
+                self.bind_current_room_file(new_path, i)?;
             }
             if path.is_some_and(|p| self.editor_row(p).is_some())
                 && id.is_some_and(|i| held_ids.contains(&i))
