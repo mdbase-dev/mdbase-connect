@@ -1,0 +1,1069 @@
+//! Comparative explorer. A reference run emits literal operations for each seed.
+//! Replay uses those same paths even if a different build has different choices.
+use super::*;
+use std::collections::BTreeSet;
+
+#[derive(Default)]
+struct Evidence {
+    documents: BTreeMap<B16, BTreeSet<String>>,
+    deletes: BTreeSet<B16>,
+    problems: BTreeSet<String>,
+    moved_conflict: Option<(B16, ConflictRename)>,
+    witnessed_conflict_move: bool,
+    shape: usize,
+    unavailable: usize,
+    removed_files: BTreeSet<(u8, String, String)>,
+    // A physical unlink or rename over an occupied note already discarded
+    // this exact version on the holder. Its still-confirmed replica is the
+    // same copy while the watcher delivers that deletion.
+    retired_documents: BTreeSet<(B16, String)>,
+}
+
+// The ordinary conflict has to exist before the physical rename. An orphan
+// discovered at the end of a run alone says nothing about how it arose.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ConflictRename {
+    from: String,
+    to: String,
+    // Some for a Conflict, None for UnknownProvenance. at_move validates
+    // the actual visible choice kind before recording its documents.
+    base: Option<String>,
+    mine: String,
+    theirs: String,
+    at_answer: String,
+}
+
+impl ConflictRename {
+    fn at_move(pair: &mut Pair, from: &str, to: &str) -> Option<(B16, Self)> {
+        let node = &mut pair.holder;
+        let confirmed = records(node);
+        let (id, theirs) = confirmed.get(from)?;
+        let h = node.r.store().hold(id).unwrap()?;
+        let base = match h.reason {
+            w::client::HoldReason::Conflict => Some(text(h.base.as_ref())?.to_owned()),
+            w::client::HoldReason::UnknownProvenance if h.base.is_none() => None,
+            _ => return None,
+        };
+        if h.path != from
+            || text(h.theirs.as_ref()) != Some(theirs)
+            || confirmed.contains_key(to)
+            || node
+                .r
+                .store()
+                .meta(&format!("header-hold:{}", id.to_hex()))
+                .unwrap()
+                .is_some()
+            || has_room_file(node, from)
+        {
+            return None;
+        }
+        let disk = files(node);
+        let mine = disk.get(from)?;
+        let displayed = node.r.list_holds(node.s).unwrap();
+        if !displayed.contains(&h)
+            || mine == theirs
+            || text(Some(&h.mine)) != Some(mine)
+            || disk.contains_key(to)
+            || displayed.iter().any(|h| h.path == to)
+        {
+            return None;
+        }
+        Some((
+            *id,
+            Self {
+                from: from.into(),
+                to: to.into(),
+                base,
+                at_answer: theirs.clone(),
+                mine: mine.clone(),
+                theirs: theirs.clone(),
+            },
+        ))
+    }
+
+    fn verified_orphan(&self, pair: &Pair, ev: &Evidence) -> bool {
+        // Match the orphan's origin. Other end-state failures are reported
+        // independently, even when the ordinary control also loses this file.
+        ev.problems
+            .contains(&format!("device {} orphan {}", pair.holder.n, self.to))
+            && files(&pair.holder).get(&self.to) == Some(&self.mine)
+            && pair.removed_sources.get(&self.from).is_some_and(|source| {
+                source.rename.as_ref().is_some_and(|(to, _)| to == &self.to)
+                    && source.physical.is_some()
+                    && source.physical == physical_file(&pair.holder, &self.to)
+            })
+    }
+}
+
+fn visible_choices(pair: &mut Pair) -> Vec<(bool, w::client::Hold)> {
+    let mut result = Vec::new();
+    for (peer, node) in [(false, &mut pair.holder), (true, &mut pair.peer)] {
+        for h in node.r.list_holds(node.s).unwrap() {
+            result.push((peer, h));
+        }
+    }
+    result
+}
+
+fn text(side: Option<&w::snapshot::TextOrBlob>) -> Option<&str> {
+    match side {
+        Some(w::snapshot::TextOrBlob::Text(s)) => Some(s),
+        _ => None,
+    }
+}
+
+// A choice can still name a draft’s old filename between the physical
+// rename and the watcher’s next scan. Follow only witnessed moves of
+// that same file when accounting for an explicit delete.
+fn moved_choice_file<'a>(
+    pair: &'a Pair,
+    ev: &Evidence,
+    disk: &'a BTreeMap<String, String>,
+    hold: &w::client::Hold,
+) -> Option<&'a str> {
+    if disk.contains_key(&hold.path) {
+        return None;
+    }
+    if (hold.base.is_some() || hold.theirs.is_some())
+        && !ev.moved_conflict.as_ref().is_some_and(|(id, seen)| {
+            *id == hold.id
+                && seen.from == hold.path
+                && text(Some(&hold.mine)) == Some(seen.mine.as_str())
+        })
+    {
+        return None;
+    }
+    let source = pair.removed_sources.get(&hold.path)?;
+    if text(Some(&hold.mine)) != Some(source.text.as_str()) {
+        return None;
+    }
+    pair.renamed_file(source, disk).map(|(path, _)| path)
+}
+
+// The peer's copy of the same note is not a second local choice. A different
+// identity, a different physical path, or a selected side still owns its words.
+fn protected_words(
+    pair: &mut Pair,
+    ev: &Evidence,
+    id: Option<B16>,
+    device: u8,
+    path: &str,
+    selected: &[&str],
+    discarded_on_holder: Option<&str>,
+) -> BTreeSet<String> {
+    let mut texts: Vec<String> = selected.iter().map(|s| s.to_string()).collect();
+    let displaced = discarded_on_holder.and_then(|path| {
+        let disk = files(&pair.holder);
+        pair.holder
+            .r
+            .list_holds(pair.holder.s)
+            .unwrap()
+            .iter()
+            .find_map(|h| (moved_choice_file(pair, ev, &disk, h) == Some(path)).then_some(h.id))
+    });
+    let peer_device = pair.peer.n;
+    for node in [&mut pair.holder, &mut pair.peer] {
+        let rows = records(node);
+        for (owner, doc) in rows.values() {
+            if Some(*owner) != id && !ev.retired_documents.contains(&(*owner, doc.clone())) {
+                texts.push(doc.clone());
+            }
+        }
+        let disk = files(node);
+        for (p, doc) in &disk {
+            if (p != path || node.n != device)
+                && !(node.n != peer_device && discarded_on_holder == Some(p.as_str()))
+                && !(id.is_some()
+                    && rows
+                        .get(p)
+                        .is_some_and(|(owner, confirmed)| Some(*owner) == id && confirmed == doc)
+                    && node.r.store().disk_state(p).and_then(|row| row.id) == id)
+                && !(node.n == peer_device
+                    && rows.get(p).is_some_and(|(owner, confirmed)| {
+                        confirmed == doc
+                            && node.r.store().disk_state(p).and_then(|row| row.id) == Some(*owner)
+                            && ev.retired_documents.contains(&(*owner, doc.clone()))
+                    }))
+            {
+                texts.push(doc.clone());
+            }
+        }
+        for h in node.r.list_holds(node.s).unwrap() {
+            if Some(h.id) != id {
+                if let Some(theirs) = text(h.theirs.as_ref()) {
+                    texts.push(theirs.to_owned());
+                }
+                if let Some(mine) = text(Some(&h.mine)) {
+                    let verified_unlink = node.n != peer_device
+                        && node.n == device
+                        && discarded_on_holder == Some(h.path.as_str())
+                        && disk.get(&h.path).is_some_and(|doc| doc == mine);
+                    // A watcher's prompt may still display the exact file the
+                    // person has just unlinked, or removed one step earlier.
+                    let discarded_draft = node.n != peer_device && displaced == Some(h.id);
+                    if !discarded_draft
+                        && !verified_unlink
+                        && (disk.contains_key(&h.path)
+                            || !ev.removed_files.contains(&(
+                                node.n,
+                                h.path.clone(),
+                                mine.to_owned(),
+                            )))
+                    {
+                        texts.push(mine.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    pair.written
+        .iter()
+        .filter(|word| texts.iter().any(|s| s.contains(word.as_str())))
+        .cloned()
+        .collect()
+}
+
+fn action_name(step: &Step) -> String {
+    match step {
+        Step::Dismiss(_, mutation) => format!("{step} for {}", mutation.to_hex()),
+        _ => step.to_string(),
+    }
+}
+
+fn unavailable_answer(error: &str) -> bool {
+    ["path_taken", "path_conflict", "PathTaken"]
+        .iter()
+        .any(|s| error.contains(s))
+}
+
+fn ordinary_actions(pair: &mut Pair, preferred: usize, replay: bool) -> Vec<Step> {
+    let confirmed = records(&pair.peer);
+    let physical = files(&pair.holder);
+    let mut steps = vec![
+        Step::Restart,
+        Step::Link(!pair.online),
+        Step::Snapshot,
+        Step::Advance(310_000),
+        Step::Advance(3_001),
+    ];
+    for name in NAMES {
+        if !confirmed.contains_key(name) && confirmed.len() < 3 {
+            steps.push(Step::Create(name.into()));
+        }
+    }
+    for peer in [true, false] {
+        let docs: BTreeMap<&String, &String> = if peer {
+            confirmed.iter().map(|(p, (_, s))| (p, s)).collect()
+        } else {
+            physical.iter().collect()
+        };
+        for (path, doc) in &docs {
+            for header in [true, false] {
+                if &edited_note(doc, header, pair.trace.len()) != *doc {
+                    steps.push(Step::Edit {
+                        peer,
+                        header,
+                        path: (*path).clone(),
+                    });
+                }
+            }
+            steps.push(Step::Delete {
+                peer,
+                path: (*path).clone(),
+            });
+            for name in NAMES {
+                if name != path.as_str()
+                    && (replay && !peer || !docs.contains_key(&name.to_string()))
+                {
+                    steps.push(Step::Rename {
+                        peer,
+                        from: (*path).clone(),
+                        to: name.into(),
+                    });
+                }
+            }
+        }
+    }
+    for (dev, h) in visible_choices(pair) {
+        steps.push(Step::Answer(dev, h.id, preferred));
+    }
+    for conflict in pair.peer.r.store().conflicts(None).unwrap() {
+        steps.push(Step::Dismiss(conflict.conflict.id, conflict.mutation));
+    }
+    steps
+}
+
+// A move may be visible to the person before its destination is indexed.
+fn physical_owner(pair: &Pair, path: &str) -> Option<B16> {
+    let holder = &pair.holder;
+    holder
+        .r
+        .store()
+        .disk_state(path)
+        .and_then(|row| row.id)
+        .or_else(|| {
+            let file = physical_file(holder, path)?;
+            pair.removed_sources.values().find_map(|source| {
+                let (to, id) = source.rename.as_ref()?;
+                (to == path && source.physical == Some(file))
+                    .then_some(*id)
+                    .flatten()
+            })
+        })
+}
+
+// After a physical or peer rename the holder can still have the peer's
+// exact document under its former or next name. Only one file can stand for
+// that replica. Any additional copy must still protect its own words.
+fn replica_of_deleted_note(
+    pair: &Pair,
+    ev: &Evidence,
+    id: B16,
+    name: &str,
+    doc: &str,
+) -> Option<String> {
+    let files = files(&pair.holder);
+    // A peer delete already discounts the current indexed publication.
+    // A witnessed rename of the same bytes is the holder's moved replica
+    // even if the daemon has since published the note again at its old name.
+    if files.get(name).is_some_and(|current| current == doc)
+        && let Some(row) = pair.holder.r.store().disk_state(name)
+        && row.id == Some(id)
+        && row.file_id.is_some()
+        && physical_file(&pair.holder, name) == row.file_id
+        && let Some((moved, version)) = pair.moved_file(name, id, &files)
+        && moved != name
+        && version == doc
+        && pair
+            .holder
+            .r
+            .store()
+            .disk_state(moved)
+            .and_then(|row| row.id)
+            .is_none_or(|owner| owner == id)
+    {
+        return Some(moved.to_owned());
+    }
+    let mut matching = files.iter().filter(|(p, content)| {
+        if content.as_str() == doc {
+            return physical_owner(pair, p) == Some(id);
+        }
+        // An offline or fenced replica can still show an earlier publication.
+        // Check both its bytes and its native identity before counting that file
+        // as the same copy of the note the person explicitly deleted.
+        let store = pair.holder.r.store();
+        let Some(row) = store.disk_state(p) else {
+            return false;
+        };
+        if (p.as_str() != name && !row.ours)
+            || row.id != Some(id)
+            || row.file_id.is_none()
+            || row.file_id != physical_file(&pair.holder, p)
+        {
+            return false;
+        }
+        let indexed_document = row.rev == mdbn_store_file::publish::revision(content.as_bytes())
+            && ev
+                .documents
+                .get(&id)
+                .is_some_and(|seen| seen.contains(content.as_str()));
+        // The fence can also verify a header on an older body. The exact file
+        // then belongs to this note even if no whole revision had those bytes.
+        indexed_document
+            || store
+                .editor_writes()
+                .unwrap()
+                .iter()
+                .any(|r| r.path == p.as_str() && r.disk.as_ref() == Some(content))
+    });
+    let (path, _) = matching.next()?;
+    matching.next().is_none().then(|| path.clone())
+}
+
+fn execute(pair: &mut Pair, evidence: &mut Evidence, action: Step) -> Result<(), String> {
+    // Publication can restore a discarded version, making it an independent
+    // surviving source again. Check the holder's own file before a later act.
+    if !evidence.retired_documents.is_empty() {
+        let disk = files(&pair.holder);
+        for (path, doc) in disk {
+            if let Some(owner) = pair
+                .holder
+                .r
+                .store()
+                .disk_state(&path)
+                .and_then(|row| row.id)
+            {
+                evidence.retired_documents.remove(&(owner, doc));
+            }
+        }
+    }
+    let mut protected = BTreeSet::new();
+    let mut delete = None;
+    let mut unlinked_occupant = None;
+    let mut mover = None;
+    let mut before_move = None;
+    match &action {
+        Step::Delete { peer, path } => {
+            let node = if *peer { &pair.peer } else { &pair.holder };
+            let peer_doc = peer.then(|| records(node).remove(path).unwrap());
+            delete = peer_doc
+                .as_ref()
+                .map(|(id, _)| *id)
+                .or_else(|| physical_owner(pair, path));
+            if !*peer {
+                // The physical file being removed cannot also be an
+                // independent published file still present at another name.
+                if let Some(owner) = delete
+                    && let Some(record) = node.r.store().record(&owner).unwrap()
+                    && record.path != *path
+                    && let Some(known) = node.r.store().disk_state(&record.path)
+                    && known.id == Some(owner)
+                    && known.file_id.is_some()
+                    && node.dir.join("vault").join(&record.path).is_file()
+                    && physical_file(node, &record.path) == known.file_id
+                    && physical_file(node, path) != known.file_id
+                {
+                    delete = None;
+                }
+                // The index can still name the previous occupant. A local
+                // unlink removes the inode actually moved here. If that move
+                // physically overwrote another note, both files are now gone.
+                let physical = physical_file(node, path);
+                if let Some(copy) = node.r.store().holds().unwrap().into_iter().find(|h| {
+                    h.path == *path
+                        && h.base.is_none()
+                        && h.theirs.is_none()
+                        && !records(&pair.holder).values().any(|(id, _)| *id == h.id)
+                }) {
+                    delete = Some(copy.id);
+                }
+                let vault = node.dir.join("vault");
+                if physical.is_some()
+                    && let Some((source, mover)) =
+                        pair.removed_sources.iter().find_map(|(from, source)| {
+                            let (to, mover) = source.rename.as_ref()?;
+                            let mover = (*mover)?;
+                            (to == path
+                                && source.physical == physical
+                                && node.r.store().disk_state(from).and_then(|row| row.id)
+                                    == Some(mover)
+                                && node
+                                    .r
+                                    .store()
+                                    .record(&mover)
+                                    .unwrap()
+                                    .is_some_and(|r| r.path == *from)
+                                && fs::symlink_metadata(vault.join(from))
+                                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound))
+                            .then_some((source, mover))
+                        })
+                {
+                    let replaced = source.replaced.filter(|id| {
+                        node.r
+                            .store()
+                            .record(id)
+                            .unwrap()
+                            .is_some_and(|r| r.path == *path)
+                    });
+                    unlinked_occupant = replaced;
+                    delete = Some(mover);
+                }
+                if let Some(doc) = files(node).remove(path) {
+                    if let Some(owner) = delete {
+                        evidence.retired_documents.insert((owner, doc.clone()));
+                    }
+                    evidence.removed_files.insert((node.n, path.clone(), doc));
+                }
+            }
+            let device = if *peer { pair.peer.n } else { pair.holder.n };
+            let discarded_replica = peer_doc
+                .and_then(|(id, doc)| replica_of_deleted_note(pair, evidence, id, path, &doc));
+            protected = protected_words(
+                pair,
+                evidence,
+                delete,
+                device,
+                path,
+                &[],
+                if *peer {
+                    discarded_replica.as_deref()
+                } else {
+                    Some(path)
+                },
+            );
+        }
+        Step::Answer(dev, id, how) => {
+            let node = if *dev {
+                &mut pair.peer
+            } else {
+                &mut pair.holder
+            };
+            let h = node
+                .r
+                .list_holds(node.s)
+                .unwrap()
+                .into_iter()
+                .find(|h| h.id == *id)
+                .unwrap();
+            let mine = text(Some(&h.mine));
+            let theirs = text(h.theirs.as_ref());
+            if !*dev
+                && let Some((owner, w)) = evidence.moved_conflict.as_mut()
+                && owner == id
+                && h.path == w.from
+                && mine == Some(w.mine.as_str())
+                && let Some(doc) = theirs
+                && records(node)
+                    .get(&h.path)
+                    .is_some_and(|(confirmed, s)| confirmed == id && s == doc)
+            {
+                w.at_answer = doc.to_owned();
+            }
+            let mut selected = Vec::new();
+            if *how != 2 {
+                selected.extend(mine);
+            }
+            if *how != 0 {
+                selected.extend(theirs);
+            }
+            if *how == 0 && mine == Some("") && !files(node).contains_key(&h.path)
+                || *how == 2 && theirs.is_none()
+            {
+                delete = Some(*id);
+            }
+            let device = node.n;
+            let discarded = if !*dev && *how == 2 {
+                let disk = files(&pair.holder);
+                moved_choice_file(pair, evidence, &disk, &h)
+                    .filter(|p| disk.get(*p).map(String::as_str) == mine)
+                    .map(str::to_owned)
+            } else {
+                None
+            };
+            protected = protected_words(
+                pair,
+                evidence,
+                Some(*id),
+                device,
+                &h.path,
+                &selected,
+                discarded.as_deref(),
+            );
+        }
+        Step::Rename {
+            peer: false,
+            from,
+            to,
+        } => {
+            // A local replacement of another confirmed note edits that
+            // destination and deletes its source (including a pending unlink).
+            let disk = files(&pair.holder);
+            before_move = ConflictRename::at_move(pair, from, to).map(|(id, choice)| {
+                let indexed = pair.holder.r.store().disk_state(from);
+                let physical = physical_file(&pair.holder, from);
+                let witnessed = physical.is_some()
+                    && indexed.is_some_and(|row| {
+                        row.file_id == physical && row.rev == revision(choice.mine.as_bytes())
+                    });
+                (id, choice, witnessed)
+            });
+            let source = physical_owner(pair, from);
+            mover = source.map(|id| (from.clone(), id));
+            if let Some(replaced) = disk.get(to) {
+                // The physical rename explicitly replaces this file. Preserve
+                // words also owned by the mover, a different note, or an offer.
+                let records = records(&pair.holder);
+                let copy = pair
+                    .holder
+                    .r
+                    .list_holds(pair.holder.s)
+                    .unwrap()
+                    .into_iter()
+                    .find(|h| {
+                        h.path == *to
+                            && h.base.is_none()
+                            && h.theirs.is_none()
+                            && text(Some(&h.mine)) == Some(replaced.as_str())
+                            && records.values().all(|(id, _)| *id != h.id)
+                    });
+                let owner = copy.map(|h| h.id).or_else(|| physical_owner(pair, to));
+                protected = protected_words(
+                    pair,
+                    evidence,
+                    owner,
+                    pair.holder.n,
+                    to,
+                    &[&disk[from]],
+                    None,
+                );
+                pair.written.retain(|word| !replaced.contains(word));
+            }
+            let confirmed = records(&pair.holder);
+            let witnessed = disk
+                .contains_key(to)
+                .then(|| physical_file(&pair.holder, to))
+                .flatten()
+                .and_then(|file| {
+                    pair.removed_sources.iter().find_map(|(from, src)| {
+                        let (arrived, owner) = src.rename.as_ref()?;
+                        let id = (*owner)?;
+                        let row = pair.holder.r.store().disk_state(from)?;
+                        (arrived == to
+                            && src.physical == Some(file)
+                            && row.id == Some(id)
+                            && row.file_id == Some(file)
+                            && row.rev == revision(src.text.as_bytes())
+                            && confirmed.get(from).is_some_and(|r| r.0 == id))
+                        .then_some(id)
+                    })
+                });
+            if let Some(occupant) = witnessed.or_else(|| confirmed.get(to).map(|r| r.0)) {
+                let replaced = disk.contains_key(to)
+                    || pair
+                        .holder
+                        .r
+                        .list_holds(pair.holder.s)
+                        .unwrap()
+                        .iter()
+                        .any(|h| {
+                            h.id == occupant && h.path == *to && text(Some(&h.mine)) == Some("")
+                        });
+                // The first physical arrival already owns this name. Replacing
+                // it edits that note even if the second mover is in a room.
+                let bound_source = has_room_file(&pair.holder, from);
+                if replaced && (witnessed.is_some() || !bound_source) {
+                    delete = source.filter(|id| *id != occupant);
+                }
+                if let Some(owner) = delete {
+                    evidence
+                        .retired_documents
+                        .insert((owner, disk[from].clone()));
+                }
+            }
+        }
+        _ => {}
+    }
+    pair.step(action)?;
+    // The local unlink verified absence before either replica could republish.
+    evidence.deletes.extend(unlinked_occupant);
+    if let Some((id, witness, witnessed)) = before_move {
+        let node = &pair.holder;
+        if node
+            .r
+            .store()
+            .hold(&id)
+            .unwrap()
+            .is_some_and(|h| h.path == witness.from)
+            && files(node).get(&witness.to) == Some(&witness.mine)
+        {
+            evidence.witnessed_conflict_move = witnessed;
+            evidence.moved_conflict = Some((id, witness));
+        }
+    }
+    // Preserve the witness for the next physical action even if several moves
+    // occur before the watcher has indexed any of their destinations.
+    if let Some((path, owner)) = mover
+        && let Some((_, id)) = pair
+            .removed_sources
+            .get_mut(&path)
+            .and_then(|s| s.rename.as_mut())
+    {
+        id.get_or_insert(owner);
+    }
+    pair.written.extend(protected);
+    evidence.deletes.extend(delete);
+    for node in [&pair.holder, &pair.peer] {
+        for (id, doc) in records(node).into_values() {
+            evidence.documents.entry(id).or_default().insert(doc);
+        }
+    }
+    Ok(())
+}
+
+fn settle_files(pair: &mut Pair) -> Result<(), String> {
+    if !pair.online {
+        pair.step(Step::Link(true))?;
+    }
+    if pair.room.is_some() {
+        pair.step(Step::Leave)?;
+    }
+    if pair.claim.is_some() {
+        pair.step(Step::Release)?;
+    }
+    pair.step(Step::Advance(310_000))?;
+    pair.observe_until_settled();
+    Ok(())
+}
+
+fn inspect(pair: &mut Pair, ev: &mut Evidence, final_state: bool) {
+    let confirmed = records(&pair.peer);
+    let mut visible = Vec::new();
+    for node in [&mut pair.holder, &mut pair.peer] {
+        let rows = records(node);
+        let disk = files(node);
+        let choices = node.r.list_holds(node.s).unwrap();
+        visible.extend(rows.values().map(|(_, s)| s.clone()));
+        visible.extend(disk.values().cloned());
+        for h in &choices {
+            visible.extend(
+                [text(Some(&h.mine)), text(h.theirs.as_ref())]
+                    .into_iter()
+                    .flatten()
+                    .map(str::to_owned),
+            );
+        }
+        if final_state {
+            if rows != confirmed {
+                ev.problems.insert("stores differ".into());
+            }
+            if !choices.is_empty() {
+                ev.problems.insert("unanswered choice".into());
+            }
+            for (path, (_, doc)) in &confirmed {
+                if disk.get(path) != Some(doc) {
+                    ev.problems
+                        .insert(format!("device {} missing or stale {path}", node.n));
+                }
+            }
+            for path in disk.keys() {
+                if !confirmed.contains_key(path) && !choices.iter().any(|h| &h.path == path) {
+                    ev.problems
+                        .insert(format!("device {} orphan {path}", node.n));
+                }
+            }
+        }
+    }
+    for word in &pair.written {
+        if !visible.iter().any(|s| s.contains(word)) {
+            ev.problems.insert(format!("missing word {word}"));
+        }
+    }
+    if final_state {
+        for id in ev.documents.keys().filter(|id| !ev.deletes.contains(id)) {
+            if !confirmed.values().any(|(found, _)| found == id) {
+                ev.problems
+                    .insert(format!("identity disappeared {}", id.to_hex()));
+            }
+        }
+    }
+}
+
+fn final_checks(pair: &mut Pair, ev: &mut Evidence, preferred: usize) -> Result<(), String> {
+    settle_files(pair)?;
+    let mut refused = BTreeSet::new();
+    for _ in 0..32 {
+        let choices = visible_choices(pair);
+        if std::env::var_os("ROOM_SEQUENCE_TRACE").is_some() {
+            eprintln!("CHOICES {choices:?}");
+        }
+        let action = [preferred, 0, 1, 2].into_iter().find_map(|how| {
+            choices.iter().find_map(|(dev, h)| {
+                let key = (*dev, h.id, how);
+                (!refused.contains(&key)).then_some(key)
+            })
+        });
+        let Some((dev, id, how)) = action else { break };
+        let before = pair.trace.len();
+        if let Err(reason) = execute(pair, ev, Step::Answer(dev, id, how)) {
+            if unavailable_answer(&reason) {
+                refused.insert((dev, id, how));
+                continue;
+            }
+            return Err(reason);
+        }
+        if pair.trace[before..]
+            .iter()
+            .any(|s| s.contains("already taken"))
+        {
+            refused.insert((dev, id, how));
+        } else {
+            refused.clear();
+        }
+        settle_files(pair)?;
+    }
+    for (path, (id, old)) in records(&pair.peer) {
+        // Every surviving note gets an actual edit, even an empty note or one
+        // whose body lacks the generator's paragraph anchor.
+        let word = format!("final{}z", id.to_hex());
+        let new = format!("{old}\n{word}");
+        let version = |s: String| DocVersion {
+            path: path.clone(),
+            doc: Text::Inline(s),
+        };
+        pair.peer.op(Op::Document(Document {
+            id,
+            base: Some(version(old)),
+            new: Some(version(new)),
+            if_revision: None,
+        }));
+        pair.written.insert(word);
+        settle(&mut pair.peer, &mut pair.holder);
+    }
+    settle_files(pair)?;
+    inspect(pair, ev, true);
+    if std::env::var_os("ROOM_SEQUENCE_TRACE").is_some() {
+        for node in [&pair.holder, &pair.peer] {
+            eprintln!(
+                "FINAL {} records={:?} files={:?}",
+                node.n,
+                records(node),
+                files(node)
+            );
+        }
+    }
+    Ok(())
+}
+
+// Extra watcher waits taken by the room run are replayed in both ordinary
+// controls. They do not consume the input position that identifies typed words.
+const WATCHER_WAIT: &str = "watcher wait (ms) ";
+
+fn comparison(
+    seed: u64,
+    preferred: usize,
+    room: bool,
+    tape: Option<&[String]>,
+    profile: Profile,
+) -> (Vec<String>, Evidence) {
+    let mut pair = Pair::new(seed);
+    let dirs = [pair.holder.dir.clone(), pair.peer.dir.clone()];
+    let mut ev = Evidence::default();
+    let debug = std::env::var_os("ROOM_SEQUENCE_TRACE").is_some();
+    for (id, doc) in records(&pair.peer).into_values() {
+        ev.documents.entry(id).or_default().insert(doc);
+    }
+    let mut rng = Dice(seed);
+    let mut room_rng = Dice(seed ^ 0x5183);
+    let mut program = vec![];
+    let result = (|| -> Result<(), String> {
+        if room {
+            pair.step(Step::Report(PATH.into()))?;
+            pair.step(Step::Join(PATH.into()))?;
+        }
+        let mut ordinary_index = 0;
+        let mut local_rename = false;
+        for slot in 0..tape.map_or(12, <[String]>::len) {
+            let input = tape.map(|script| script[slot].as_str());
+            if let Some(literal) = input {
+                program.push(literal.to_owned());
+                if let Some(ms) = literal.strip_prefix(WATCHER_WAIT) {
+                    pair.step(Step::Advance(
+                        ms.parse()
+                            .map_err(|_| format!("invalid watcher wait {ms}"))?,
+                    ))?;
+                    continue;
+                }
+            }
+            let index = ordinary_index;
+            ordinary_index += 1;
+            pair.edit_index = Some(index);
+            let mut choices = ordinary_actions(
+                &mut pair,
+                preferred,
+                tape.is_some() || profile == Profile::FileManager,
+            );
+            if profile != Profile::Ordinary && tape.is_none() {
+                let holder = files(&pair.holder);
+                let peer = records(&pair.peer);
+                let bound_path = |path: &str| has_room_file(&pair.holder, path);
+                choices.retain(|s| match s {
+                    Step::Rename {
+                        peer: false,
+                        from,
+                        to,
+                    } => {
+                        if profile == Profile::FileManager {
+                            bound_path(from)
+                                || bound_path(to)
+                                || pair.removed_sources.iter().any(|(path, src)| {
+                                    bound_path(path)
+                                        && src.rename.as_ref().is_some_and(|(name, id)| {
+                                            name == from && *id == Some(RID)
+                                        })
+                                        && src.physical.is_some()
+                                        && src.physical == physical_file(&pair.holder, from)
+                                })
+                        } else {
+                            !local_rename
+                                && bound_path(from)
+                                && physical_owner(&pair, from) == Some(RID)
+                                && !holder.contains_key(to)
+                                && !peer.contains_key(to)
+                        }
+                    }
+                    Step::Delete { peer: false, path } => {
+                        bound_path(path) && physical_owner(&pair, path) == Some(RID)
+                    }
+                    Step::Edit {
+                        peer: false, path, ..
+                    } => {
+                        holder.contains_key(path)
+                            && records(&pair.holder)
+                                .get(path)
+                                .is_some_and(|(id, _)| *id == RID)
+                            || bound_path(path)
+                    }
+                    Step::Edit {
+                        peer: true, path, ..
+                    }
+                    | Step::Delete { peer: true, path }
+                    | Step::Rename {
+                        peer: true,
+                        from: path,
+                        ..
+                    } => peer.get(path).is_some_and(|(id, _)| *id == RID),
+                    Step::Advance(310_000)
+                    | Step::Create(_)
+                    | Step::Snapshot
+                    | Step::Dismiss(..) => false,
+                    _ => true,
+                });
+            }
+            let selected = if let Some(literal) = input {
+                let Some(action) = choices.iter().find(|s| action_name(s) == literal) else {
+                    ev.unavailable += 1;
+                    continue;
+                };
+                action.clone()
+            } else {
+                let action = choices[rng.pick(choices.len())].clone();
+                program.push(action_name(&action));
+                action
+            };
+            local_rename |= matches!(selected, Step::Rename { peer: false, .. });
+            if selected == Step::Restart {
+                pair = pair.restart();
+            } else if let Err(e) = execute(&mut pair, &mut ev, selected) {
+                if unavailable_answer(&e) {
+                    continue;
+                }
+                ev.problems.insert(format!("action error {e}"));
+            }
+            if debug {
+                eprintln!(
+                    "OBS {seed} {preferred} {index} {} peer={:?} holder={:?} peer-files={:?} holder-files={:?} kept-words={:?}",
+                    program.last().unwrap(),
+                    records(&pair.peer),
+                    records(&pair.holder),
+                    files(&pair.peer),
+                    files(&pair.holder),
+                    pair.written
+                );
+            }
+            if room {
+                let next = match room_rng.pick(10) {
+                    0 if pair.room.is_some() => Some(Step::Leave),
+                    1 if pair.claim.is_some() => Some(Step::Release),
+                    2 => Some(Step::Advance(ROOM_FILE_RECLAIM_MS)),
+                    3 | 4 => {
+                        let paths = records(&pair.holder);
+                        let disk = files(&pair.holder);
+                        let paths: Vec<_> = paths
+                            .keys()
+                            .filter(|p| disk.contains_key(*p) && paths[*p].0 == RID)
+                            .cloned()
+                            .collect();
+                        if paths.is_empty() {
+                            None
+                        } else {
+                            let path = paths[room_rng.pick(paths.len())].clone();
+                            if pair.claim.as_ref() == Some(&path) {
+                                Some(Step::Join(path))
+                            } else {
+                                Some(Step::Report(path))
+                            }
+                        }
+                    }
+                    _ => None,
+                };
+                if let Some(step) = next {
+                    if let Step::Advance(ms) = step {
+                        program.push(format!("{WATCHER_WAIT}{ms}"));
+                    }
+                    pair.step(step)?;
+                }
+            }
+            if !visible_choices(&mut pair).is_empty() && pair.check().is_err() {
+                ev.shape += 1;
+            }
+        }
+        final_checks(&mut pair, &mut ev, preferred)?;
+        if debug {
+            eprintln!("TRACE {seed} {preferred} room={room} {:?}", pair.trace);
+        }
+        // A rename already identified by its native ID and revision must
+        // carry the choice. Main's orphan can qualify only without that proof.
+        if let Some((id, witness)) = ev.moved_conflict.take()
+            && !ev.witnessed_conflict_move
+            && witness.verified_orphan(&pair, &ev)
+        {
+            ev.moved_conflict = Some((id, witness));
+        }
+        Ok(())
+    })();
+    if let Err(e) = result {
+        ev.problems.insert(format!("action error {e}"));
+        ev.moved_conflict = None;
+    }
+
+    for dir in dirs {
+        fs::remove_dir_all(dir).unwrap();
+    }
+    (program, ev)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Profile {
+    Ordinary,
+    Room,
+    FileManager,
+}
+
+fn explore(profile: Profile) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let start = std::env::var("ROOM_SEQUENCE_START")
+        .ok()
+        .map_or(0, |n| n.parse().unwrap());
+    let next = AtomicU64::new(start);
+    let count = std::env::var("ROOM_SEQUENCE_COUNT")
+        .ok()
+        .map_or(10_000, |v| v.parse().unwrap());
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                loop {
+                    let seed = next.fetch_add(1, Ordering::Relaxed);
+                    if seed >= start + count {
+                        break;
+                    }
+                    for preferred in 0..3 {
+                        let room = profile != Profile::Ordinary;
+                        let (tape, ev) = comparison(seed, preferred, room, None, profile);
+                        eprintln!("PROGRAM\t{seed}\t{preferred}\t{}", tape.join("\t"));
+                        eprintln!("END\t{seed}\t{preferred}\t{:?}", ev.problems);
+                        if room {
+                            let (_, control) =
+                                comparison(seed, preferred, false, Some(&tape), profile);
+                            eprintln!("CONTROL\t{seed}\t{preferred}\t{:?}", control.problems);
+                        }
+                    }
+                }
+            });
+        }
+    });
+}
+#[test]
+#[ignore = "cross-build ordinary file differential"]
+fn ordinary_sequences() {
+    explore(Profile::Ordinary);
+}
+#[test]
+#[ignore = "room file differential"]
+fn room_sequences() {
+    explore(Profile::Room);
+}
+#[test]
+#[ignore = "file manager operations on the room file"]
+fn file_manager_sequences() {
+    explore(Profile::FileManager);
+}

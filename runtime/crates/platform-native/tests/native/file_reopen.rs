@@ -935,43 +935,45 @@ mod review_r3 {
 
     mod delivery {
         use super::*;
-        mod seventh_ownership { include!("file_reopen/seventh_ownership.rs"); }
+        mod seventh_ownership {
+            include!("file_reopen/seventh_ownership.rs");
+        }
 
         #[test]
         fn seventh_ordinary_atomic_save_and_peer_title_after_reopen() {
             let old = "---\ntitle: one\n---\nbody";
-            let title = old.replace("one","two");
-            let saved = old.replace("body","local body");
-            let wanted = saved.replace("one","two");
-            for crash in [false,true] {
-                let (svc,mut p, mut h)=open_pair("seventh-ordinary",old);
-                h.r.fence_report(h.s,vec![]).unwrap();
-                h.log.faults.offline=true;
-                let tmp=h.file().with_extension("saving");
-                fs::write(&tmp,&saved).unwrap();
-                fs::rename(tmp,h.file()).unwrap();
-                observe_pair(&mut p,&mut h);
-                p.change(Some(old),&title);
+            let title = old.replace("one", "two");
+            let saved = old.replace("body", "local body");
+            let wanted = saved.replace("one", "two");
+            for crash in [false, true] {
+                let (svc, mut p, mut h) = open_pair("seventh-ordinary", old);
+                h.r.fence_report(h.s, vec![]).unwrap();
+                h.log.faults.offline = true;
+                let tmp = h.file().with_extension("saving");
+                fs::write(&tmp, &saved).unwrap();
+                fs::rename(tmp, h.file()).unwrap();
+                observe_pair(&mut p, &mut h);
+                p.change(Some(old), &title);
                 p.drive();
                 if crash {
-                    let (dir,now)=(h.dir.clone(),h.now.clone());
-                    now.0.set(now.0.get()+1);
+                    let (dir, now) = (h.dir.clone(), h.now.clone());
+                    now.0.set(now.0.get() + 1);
                     drop(h);
-                    h=reopen(&svc,dir,2,now);
+                    h = reopen(&svc, dir, 2, now);
                 } else {
-                    h.log.faults.offline=false;
+                    h.log.faults.offline = false;
                     h.r.on_log_push(LogPush::Reconnected);
                 }
-                observe_pair(&mut p,&mut h);
-                for n in [&mut h,&mut p] {
+                observe_pair(&mut p, &mut h);
+                for n in [&mut h, &mut p] {
                     assert!(n.r.list_holds(n.s).unwrap().is_empty());
-                    assert_eq!(n.r.store().record(&RID).unwrap().unwrap().doc,wanted);
-                    assert_eq!(fs::read_to_string(n.file()).unwrap(),wanted);
+                    assert_eq!(n.r.store().record(&RID).unwrap().unwrap().doc, wanted);
+                    assert_eq!(fs::read_to_string(n.file()).unwrap(), wanted);
                 }
-                let later=format!("{wanted} later");
-                p.change(Some(&wanted),&later);
-                observe_pair(&mut p,&mut h);
-                assert_eq!(fs::read_to_string(h.file()).unwrap(),later);
+                let later = format!("{wanted} later");
+                p.change(Some(&wanted), &later);
+                observe_pair(&mut p, &mut h);
+                assert_eq!(fs::read_to_string(h.file()).unwrap(), later);
             }
         }
 
@@ -1074,6 +1076,1630 @@ mod review_r3 {
             assert_eq!(peer.r.store().record(&RID).unwrap().unwrap().doc, "C");
             assert!(holder.r.store().hold(&RID).unwrap().is_none());
         }
+        mod room_file {
+            use super::*;
+            use r::replica::ROOM_FILE_RECLAIM_MS;
+
+            const OLD: &str = "---\nstatus: old\n---\nbase";
+            const HEADER: &str = "---\nstatus: new\n---\nbase";
+            const AHEAD: &str = "---\nstatus: old\n---\ntyping";
+            const BOTH: &str = "---\nstatus: new\n---\ntyping";
+
+            fn checkpoint(n: &mut Node, from: &str, to: &str) -> B16 {
+                // Model actual typing edits, including insertions at either end.
+                let before: Vec<_> = from.chars().collect();
+                let after: Vec<_> = to.chars().collect();
+                let start = before
+                    .iter()
+                    .zip(&after)
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                let suffix = before[start..]
+                    .iter()
+                    .rev()
+                    .zip(after[start..].iter().rev())
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                let u = w::intent::Update {
+                    id: RID,
+                    patch: None,
+                    unset: None,
+                    add: None,
+                    remove: None,
+                    body: None,
+                    body_base: Some(revision(from.as_bytes())),
+                    body_base_text: None,
+                    base: None,
+                    body_edits: Some(vec![w::intent::BodyEdit {
+                        start: start as u64,
+                        end: (before.len() - suffix) as u64,
+                        insert: after[start..after.len() - suffix].iter().collect(),
+                    }]),
+                    if_revision: Some(n.r.store().record(&RID).unwrap().unwrap().revision),
+                    update_refs: None,
+                };
+                n.r.submit(
+                    n.s,
+                    SubmitParams {
+                        ops: vec![Op::Update(u)],
+                        room: Some(w::common::Bytes(vec![7])),
+                        wait: None,
+                        mutation_id: None,
+                        conflict_mode: None,
+                        timezone: None,
+                        allow_partial: None,
+                        mutation_ids: None,
+                        dry_run: None,
+                        include: None,
+                        validation: None,
+                        source: None,
+                    },
+                )
+                .unwrap()
+                .remove(0)
+                .mutation
+            }
+
+            fn observe_now(h: &mut Node) {
+                let read = h.r.store_mut().observe_editor_file(PATH).unwrap();
+                h.r.ingest(read);
+            }
+
+            #[test]
+            fn regression_stale_autosave_must_not_erase_peer_keystroke() {
+                let (_, mut p, mut h) = bound("red-stale");
+                p.r.room_join(p.s, RID).unwrap();
+                checkpoint(&mut p, "base", "bas");
+                p.drive();
+                h.drive();
+                fs::write(h.file(), OLD.replace("base", "bas")).unwrap();
+                checkpoint(&mut p, "bas", "base");
+                p.drive();
+                h.drive();
+                observe_now(&mut h);
+                h.r.fence_report(h.s, vec![]).unwrap();
+                h.drive();
+                p.drive();
+                assert_eq!(record_text(&p).as_deref(), Some(OLD));
+            }
+
+            #[test]
+            fn regression_stale_autosave_must_not_publish_typed_suffix_twice_after_restart() {
+                let (svc, mut p, mut h) = bound("red-restart");
+                p.r.room_join(p.s, RID).unwrap();
+                checkpoint(&mut p, "base", "base first");
+                p.drive();
+                h.drive();
+                fs::write(h.file(), OLD.replace("base", "base first")).unwrap();
+                checkpoint(&mut p, "base first", "base first second");
+                p.drive();
+                h.drive();
+                observe_now(&mut h);
+                let seq = p.r.head().seq;
+                let (dir, now) = (h.dir.clone(), h.now.clone());
+                drop(h);
+                let mut h = reopen(&svc, dir, 2, now);
+                h.advance(ROOM_FILE_RECLAIM_MS);
+                p.drive();
+                assert_eq!(p.r.head().seq, seq);
+            }
+
+            #[test]
+            fn regression_rejected_body_must_not_block_verified_header() {
+                let (_, mut p, mut h) = bound("red-rejected");
+                p.r.room_join(p.s, RID).unwrap();
+                let mine = checkpoint(&mut h, "base", "typing");
+                fs::write(h.file(), AHEAD).unwrap();
+                observe_now(&mut h);
+                checkpoint(&mut p, "base", "other");
+                p.drive();
+                h.drive();
+                assert_eq!(
+                    h.r.receipt(h.s, mine).unwrap().state,
+                    w::client::ReceiptState::Rejected
+                );
+                let old = record_text(&p).unwrap();
+                let m = p.change(Some(&old), &old.replace("old", "new")).mutation;
+                p.drive();
+                h.drive();
+                let mut buf = old;
+                answer_requests(&mut h, &mut buf);
+                save_file(&mut p, &mut h, &buf);
+                assert_eq!(h.publication(m), Some(PublishState::Published));
+            }
+
+            #[test]
+            fn regression_clean_merged_header_save_must_publish() {
+                let (_, mut p, mut h) = bound("red-header");
+                let m = acknowledge_change(&mut p, &mut h, OLD, HEADER);
+                save_file(&mut p, &mut h, &HEADER.replace("new", "new\nextra: mine"));
+                assert_eq!(h.publication(m), Some(PublishState::Published));
+            }
+
+            #[test]
+            #[cfg(unix)]
+            fn regression_room_handoff_must_publish_despite_transient_read_error() {
+                use std::os::unix::fs::PermissionsExt;
+                let (_, mut p, mut h) = bound("red-io");
+                let perms = fs::metadata(h.file()).unwrap().permissions();
+                fs::set_permissions(h.file(), fs::Permissions::from_mode(0o000)).unwrap();
+                assert!(fs::read(h.file()).is_err());
+                let m = update_body(&mut p, false);
+                p.drive();
+                h.drive();
+                fs::set_permissions(h.file(), perms).unwrap();
+                let pushes = h.r.take_pushes();
+                assert!(
+                    pushes.iter().any(
+                        |(_, ev)| matches!(ev,Push::RoomEntry{body:Some(b),..} if b=="typing")
+                    )
+                );
+                save_file(&mut p, &mut h, AHEAD);
+                assert_eq!(h.publication(m), Some(PublishState::Published));
+            }
+            #[test]
+            fn regression_keep_mine_must_not_submit_room_body() {
+                for explicit in [false, true] {
+                    let (_, mut p, mut h) = bound("red-header-hold");
+                    p.r.room_join(p.s, RID).unwrap();
+                    p.change(Some(OLD), HEADER);
+                    p.drive();
+                    h.drive();
+                    let (cb, _) = h.callback();
+                    let mine = AHEAD.replace("old", "mine");
+                    h.r.fence_result(h.s, cb, FenceResult::BufferChanged(mine.clone()))
+                        .unwrap();
+                    save_file(&mut p, &mut h, &mine);
+                    assert!(h.r.store().hold(&RID).unwrap().is_some());
+                    confirm_body(&mut p, &mut h, "base", "checkpoint during hold");
+                    if explicit {
+                        checkpoint(&mut h, "checkpoint during hold", "own pending body");
+                    }
+                    h.r.resolve_hold(
+                        h.s,
+                        RID,
+                        if explicit {
+                            r::api::HoldResolution::Use(mine.clone())
+                        } else {
+                            r::api::HoldResolution::KeepMine
+                        },
+                    )
+                    .unwrap();
+                    h.drive();
+                    p.drive();
+                    h.drive();
+                    assert_eq!(
+                        record_text(&p),
+                        Some(OLD.replace("old", "mine").replace(
+                            "base",
+                            if explicit {
+                                "own pending body"
+                            } else {
+                                "checkpoint during hold"
+                            }
+                        ))
+                    );
+                    assert_eq!(fs::read_to_string(h.file()).unwrap(), mine);
+                }
+            }
+            #[test]
+            fn regression_take_theirs_must_resume_header_delivery() {
+                let (_, mut p, mut h) = open_pair("take-theirs-live", OLD);
+                h.r.room_join(h.s, RID).unwrap();
+                p.r.room_join(p.s, RID).unwrap();
+                p.change(Some(OLD), HEADER);
+                p.drive();
+                h.drive();
+                let (cb, _) = h.callback();
+                let mut buf = AHEAD.replace("old", "mine");
+                h.r.fence_result(h.s, cb, FenceResult::BufferChanged(buf.clone()))
+                    .unwrap();
+                save_file(&mut p, &mut h, &buf);
+                assert!(h.r.store().hold(&RID).unwrap().is_some());
+                h.r.resolve_hold(h.s, RID, r::api::HoldResolution::TakeTheirs)
+                    .unwrap();
+                h.drive();
+                p.drive();
+                h.drive();
+                for _ in 0..4 {
+                    answer_requests(&mut h, &mut buf);
+                    h.report(h.s, &buf).unwrap();
+                    answer_requests(&mut h, &mut buf);
+                    buf.push('x');
+                    save_file(&mut p, &mut h, &buf);
+                }
+                h.advance(300_001);
+                answer_requests(&mut h, &mut buf);
+                save_file(&mut p, &mut h, &buf);
+                let old = record_text(&p).unwrap();
+                let latest = old.replace("status: new", "status: latest");
+                let m = p.change(Some(&old), &latest).mutation;
+                p.drive();
+                h.drive();
+                for _ in 0..3 {
+                    answer_requests(&mut h, &mut buf);
+                    save_file(&mut p, &mut h, &buf);
+                }
+                h.advance(300_001);
+                assert_eq!(h.publication(m), Some(PublishState::Published));
+            }
+            #[test]
+            fn regression_historical_snapshot_must_preserve_ahead_edit() {
+                for historical in [false, true] {
+                    let (svc, mut p, mut h) = bound("snapshot-ahead");
+                    save_file(&mut p, &mut h, AHEAD);
+                    let doc = if historical {
+                        "L".repeat(1024 * 1024 + 1)
+                    } else {
+                        OLD.replace("base", "peer changed")
+                    };
+                    if historical {
+                        p.op(Op::Create(Create {
+                            id: B16([44; 16]),
+                            path: Some("notes/other.md".into()),
+                            type_name: None,
+                            frontmatter: None,
+                            body: None,
+                            document: Some(Text::Inline("other".into())),
+                        }));
+                        p.drive();
+                        let mut row = p.r.store().record(&RID).unwrap().unwrap();
+                        row.doc = doc.clone();
+                        row.revision = revision(doc.as_bytes());
+                        row.modified_seq = p.r.head().seq;
+                        p.r.store_mut()
+                            .commit(Tx {
+                                records_put: vec![row],
+                                ..Tx::default()
+                            })
+                            .unwrap();
+                        fs::write(p.file(), &doc).unwrap();
+                    } else {
+                        p.change(Some(OLD), &doc);
+                        p.drive();
+                    }
+                    p.r.build_snapshot_now().unwrap();
+                    p.drive();
+                    svc.compact(&COL, p.r.head().seq);
+                    let _ = h.log.poll_pushes();
+                    h.r.on_log_push(LogPush::Reconnected);
+                    h.drive();
+                    assert_eq!(h.r.stats.snapshots_installed, 1);
+                    for _ in 0..5 {
+                        h.advance(60_001);
+                        observe_pair(&mut p, &mut h);
+                        p.drive();
+                    }
+                    assert_eq!(fs::read_to_string(h.file()).unwrap(), AHEAD);
+                    if historical {
+                        clean(&mut h, AHEAD);
+                        h.advance(ROOM_FILE_RECLAIM_MS);
+                        p.drive();
+                        assert!(h.r.store().hold(&RID).unwrap().is_none());
+                        // The snapshot removed the header. Verify its delivery
+                        // before the body conflict offers either whole file.
+                        let (cb, _) = h.callback();
+                        h.r.fence_result(h.s, cb, FenceResult::BufferChanged(AHEAD.into()))
+                            .unwrap();
+                        let (retry, apply) = h.callback();
+                        assert_eq!(apply.edits[0].2, "typing");
+                        h.r.fence_result(h.s, retry, FenceResult::Applied).unwrap();
+                        save_file(&mut p, &mut h, "typing");
+                        clean(&mut h, "typing");
+                        let hold = h.r.store().hold(&RID).unwrap().unwrap();
+                        assert_eq!(hold.reason, w::client::HoldReason::Conflict);
+                        assert_eq!(hold.mine, w::snapshot::TextOrBlob::Text("typing".into()));
+                        assert_eq!(fs::read_to_string(h.file()).unwrap(), "typing");
+                    }
+                }
+            }
+
+            fn clean(h: &mut Node, file: &str) {
+                h.r.fence_report(
+                    h.s,
+                    vec![FenceEditor {
+                        path: PATH.into(),
+                        dirty: false,
+                        buffer: revision(file.as_bytes()),
+                    }],
+                )
+                .unwrap();
+            }
+
+            fn confirm_body(p: &mut Node, h: &mut Node, from: &str, to: &str) {
+                checkpoint(p, from, to);
+                p.drive();
+                h.drive();
+            }
+
+            #[test]
+            fn binding_with_an_outstanding_body_holds_divergent_typing() {
+                let confirmed = OLD.replace("base", "base first");
+                let file = OLD.replace("base", "base local");
+                for keep in [false, true] {
+                    let (_, mut p, mut h) = open_pair("room-file-bind-gap", OLD);
+                    acknowledge_change(&mut p, &mut h, OLD, &confirmed);
+                    let seq = p.r.head().seq;
+                    h.r.room_join(h.s, RID).unwrap();
+                    save_file(&mut p, &mut h, &file);
+                    h.r.fence_report(h.s, vec![]).unwrap();
+                    h.drive();
+                    p.drive();
+                    h.advance(ROOM_FILE_RECLAIM_MS);
+                    p.drive();
+                    let hold = h.r.store().hold(&RID).unwrap().unwrap();
+                    assert_eq!(hold.reason, w::client::HoldReason::Conflict);
+                    assert_eq!(hold.mine, w::snapshot::TextOrBlob::Text(file.clone()));
+                    assert_eq!(record_text(&p).as_ref(), Some(&confirmed));
+                    assert_eq!(fs::read_to_string(h.file()).unwrap(), file);
+                    assert_eq!(p.r.head().seq, seq);
+                    h.r.resolve_hold(
+                        h.s,
+                        RID,
+                        if keep {
+                            r::api::HoldResolution::KeepMine
+                        } else {
+                            r::api::HoldResolution::TakeTheirs
+                        },
+                    )
+                    .unwrap();
+                    h.drive();
+                    p.drive();
+                    h.drive();
+                    let wanted = if keep { &file } else { &confirmed };
+                    assert_eq!(record_text(&p).as_ref(), Some(wanted));
+                    assert_eq!(&fs::read_to_string(h.file()).unwrap(), wanted);
+                    assert_eq!(p.r.head().seq, seq + u64::from(keep));
+                }
+            }
+
+            #[test]
+            fn binding_after_an_agreement_allows_a_later_ahead_save() {
+                for pending in [true, false] {
+                    let (_, mut p, mut h) = open_pair("room-file-bind-agreement", OLD);
+                    let mut confirmed = OLD.to_owned();
+                    if pending {
+                        confirmed.push_str(" first");
+                        acknowledge_change(&mut p, &mut h, OLD, &confirmed);
+                    }
+                    h.r.room_join(h.s, RID).unwrap();
+                    if pending {
+                        save_file(&mut p, &mut h, &confirmed);
+                    }
+                    let seq = p.r.head().seq;
+                    let file = confirmed.replace("base", "local");
+                    save_file(&mut p, &mut h, &file);
+                    h.r.fence_report(h.s, vec![]).unwrap();
+                    h.drive();
+                    p.drive();
+                    h.advance(ROOM_FILE_RECLAIM_MS);
+                    p.drive();
+                    assert!(h.r.store().hold(&RID).unwrap().is_none());
+                    assert_eq!(record_text(&p).as_ref(), Some(&file));
+                    assert_eq!(p.r.head().seq, seq + 1);
+                }
+            }
+
+            #[test]
+            fn stale_saves_keep_confirmed_text_at_every_exit() {
+                for route in ["leave", "drop", "disconnect", "restart", "move"] {
+                    for (first, last) in [("base first", "base first second"), ("bas", "base")] {
+                        let (svc, mut p, mut h) = bound("room-file-stale");
+                        p.r.room_join(p.s, RID).unwrap();
+                        confirm_body(&mut p, &mut h, "base", first);
+                        confirm_body(&mut p, &mut h, first, last);
+                        let seq = p.r.head().seq;
+                        let file = OLD.replace("base", first);
+                        let wanted = OLD.replace("base", last);
+                        let mut path = h.file();
+                        if route == "leave" {
+                            h.r.room_leave(h.s, RID).unwrap();
+                            clean(&mut h, &file); // report arrives before its save
+                        } else if route == "disconnect" {
+                            h.r.close(h.s);
+                            h.s = session(&mut h.r);
+                        } else if route == "restart" {
+                            let (dir, now) = (h.dir.clone(), h.now.clone());
+                            drop(h);
+                            h = reopen(&svc, dir, 2, now);
+                        }
+                        fs::write(&path, &file).unwrap();
+                        observe_now(&mut h);
+                        match route {
+                            "leave" => {
+                                let mut buf = file.clone();
+                                answer_requests(&mut h, &mut buf);
+                                assert_eq!(buf, wanted);
+                                save_file(&mut p, &mut h, &buf);
+                            }
+                            "drop" => h.r.fence_report(h.s, vec![]).unwrap(),
+                            "move" => {
+                                let dest = h.dir.join("vault/notes/b.md");
+                                fs::rename(&path, &dest).unwrap();
+                                path = dest;
+                                observe_pair(&mut p, &mut h);
+                            }
+                            _ => h.advance(ROOM_FILE_RECLAIM_MS),
+                        }
+                        h.drive();
+                        p.drive();
+                        h.drive();
+                        assert_eq!(record_text(&p), Some(wanted.clone()), "{route} {first}");
+                        assert_eq!(
+                            fs::read_to_string(&path).unwrap(),
+                            wanted,
+                            "{route} {first}"
+                        );
+                        assert_eq!(
+                            p.r.head().seq,
+                            seq + u64::from(route == "move"),
+                            "{route} {first}"
+                        );
+                    }
+                }
+            }
+
+            #[test]
+            fn clean_report_distinguishes_a_deliberate_restore_from_a_delayed_save() {
+                for confirmed_save in [false, true] {
+                    let (_, mut p, mut h) = bound("room-file-agreement");
+                    p.r.room_join(p.s, RID).unwrap();
+                    confirm_body(&mut p, &mut h, "base", "bas");
+                    confirm_body(&mut p, &mut h, "bas", "base");
+                    let seq = p.r.head().seq;
+                    fs::write(h.file(), OLD).unwrap(); // indistinguishable from a touch
+                    observe_now(&mut h);
+                    if confirmed_save {
+                        clean(&mut h, OLD);
+                    }
+                    let file = OLD.replace("base", "bas");
+                    save_file(&mut p, &mut h, &file);
+                    h.r.fence_report(h.s, vec![]).unwrap();
+                    h.drive();
+                    p.drive();
+                    h.advance(ROOM_FILE_RECLAIM_MS);
+                    p.drive();
+                    assert_eq!(
+                        record_text(&p).as_deref(),
+                        Some(if confirmed_save { file.as_str() } else { OLD })
+                    );
+                    assert_eq!(p.r.head().seq, seq + u64::from(confirmed_save));
+                    // Once the path's claim and decision have ended this is an ordinary edit.
+                    save_file(&mut p, &mut h, "ordinary");
+                    assert_eq!(record_text(&p).as_deref(), Some("ordinary"));
+                }
+            }
+
+            #[test]
+            fn divergent_bodies_hold_until_resolved_and_historical_bodies_are_behind() {
+                for (file, last, held) in [
+                    ("base first s", "base first", true),
+                    ("base first second", "base first", false),
+                    ("base fir", "base first second", false),
+                    ("base LOCAL", "base first second", true),
+                ] {
+                    for keep in [false, true] {
+                        let (_, mut p, mut h) = bound("room-file-direction");
+                        p.r.room_join(p.s, RID).unwrap();
+                        confirm_body(&mut p, &mut h, "base", "base first second");
+                        if last != "base first second" {
+                            confirm_body(&mut p, &mut h, "base first second", last);
+                        }
+                        let seq = p.r.head().seq;
+                        let file = OLD.replace("base", file);
+                        save_file(&mut p, &mut h, &file);
+                        h.r.fence_report(h.s, vec![]).unwrap();
+                        h.drive();
+                        p.drive();
+                        h.advance(ROOM_FILE_RECLAIM_MS);
+                        p.drive();
+                        let hold = h.r.store().hold(&RID).unwrap();
+                        assert_eq!(hold.is_some(), held, "{file}");
+                        assert_eq!(p.r.head().seq, seq);
+                        if let Some(hold) = hold {
+                            assert_eq!(hold.reason, w::client::HoldReason::Conflict);
+                            assert_eq!(hold.mine, w::snapshot::TextOrBlob::Text(file.clone()));
+                            h.r.resolve_hold(
+                                h.s,
+                                RID,
+                                if keep {
+                                    r::api::HoldResolution::KeepMine
+                                } else {
+                                    r::api::HoldResolution::TakeTheirs
+                                },
+                            )
+                            .unwrap();
+                            h.drive();
+                            p.drive();
+                            h.drive();
+                        }
+                        let wanted = if keep && held {
+                            file
+                        } else {
+                            OLD.replace("base", last)
+                        };
+                        assert_eq!(record_text(&p), Some(wanted.clone()));
+                        assert_eq!(fs::read_to_string(h.file()).unwrap(), wanted);
+                        assert_eq!(p.r.head().seq, seq + u64::from(held && keep));
+                    }
+                }
+            }
+
+            #[test]
+            fn crash_with_typing_beyond_confirmed_insertions_captures_only_the_remainder() {
+                let (svc, mut p, mut h) = bound("room-file-ahead-crash");
+                p.r.room_join(p.s, RID).unwrap();
+                confirm_body(&mut p, &mut h, "base", "base first");
+                confirm_body(&mut p, &mut h, "base first", "base first second");
+                let seq = p.r.head().seq;
+                let file = OLD.replace("base", "base first second third");
+                save_file(&mut p, &mut h, &file);
+                let (dir, now) = (h.dir.clone(), h.now.clone());
+                drop(h);
+                let mut h = reopen(&svc, dir, 2, now);
+                h.advance(ROOM_FILE_RECLAIM_MS);
+                p.drive();
+                assert_eq!(record_text(&p), Some(file.clone()));
+                assert_eq!(fs::read_to_string(h.file()).unwrap(), file);
+                assert_eq!(p.r.head().seq, seq + 1);
+            }
+
+            #[test]
+            fn evicted_history_costs_at_most_a_conflict_prompt() {
+                for remove in [false, true] {
+                    let (_, mut p, mut h) = bound("room-file-history-limit");
+                    p.r.room_join(p.s, RID).unwrap();
+                    let mut current = "base X".to_owned();
+                    confirm_body(&mut p, &mut h, "base", &current);
+                    if remove {
+                        confirm_body(&mut p, &mut h, &current, "base Y");
+                        current = "base Y".into();
+                    }
+                    for _ in 0..33 {
+                        let next = format!("{current}x");
+                        confirm_body(&mut p, &mut h, &current, &next);
+                        current = next;
+                    }
+                    let history =
+                        h.r.store()
+                            .editor_writes()
+                            .unwrap()
+                            .remove(0)
+                            .room_file
+                            .unwrap();
+                    assert_eq!(history.bodies.len(), 32);
+                    assert!(!history.bodies.contains(&revision(b"base X")));
+                    let seq = p.r.head().seq;
+                    save_file(&mut p, &mut h, &OLD.replace("base", "base X"));
+                    h.r.fence_report(h.s, vec![]).unwrap();
+                    h.drive();
+                    p.drive();
+                    h.advance(ROOM_FILE_RECLAIM_MS);
+                    p.drive();
+                    assert_eq!(h.r.store().hold(&RID).unwrap().is_some(), remove);
+                    assert_eq!(p.r.head().seq, seq);
+                    assert_eq!(record_text(&p), Some(OLD.replace("base", &current)));
+                }
+            }
+
+            #[test]
+            fn conflicting_path_spelling_is_refused_in_both_join_orders() {
+                for join_first in [true, false] {
+                    let (_, mut p, mut h) = open_pair("room-file-spelling", OLD);
+                    h.r.fence_report(h.s, vec![]).unwrap();
+                    if join_first {
+                        h.r.room_join(h.s, RID).unwrap();
+                    }
+                    let report = h.r.fence_report(
+                        h.s,
+                        vec![FenceEditor {
+                            path: "Notes/a.md".into(),
+                            dirty: true,
+                            buffer: revision(OLD.as_bytes()),
+                        }],
+                    );
+                    if join_first {
+                        assert!(report.is_err());
+                    } else {
+                        report.unwrap();
+                        assert!(h.r.room_join(h.s, RID).is_err());
+                        h.r.fence_report(h.s, vec![]).unwrap();
+                    }
+                    save_file(&mut p, &mut h, AHEAD);
+                    assert_eq!(record_text(&p).as_deref(), Some(AHEAD));
+                }
+            }
+
+            #[test]
+            fn source_claim_ends_even_when_ahead_bytes_win_the_conditional_removal() {
+                for rename in [false, true] {
+                    let (_, mut p, mut h) = bound("room-file-retire");
+                    save_file(&mut p, &mut h, AHEAD);
+                    if rename {
+                        p.op(Op::Rename(w::intent::Rename {
+                            id: RID,
+                            from: PATH.into(),
+                            to: "notes/b.md".into(),
+                            update_refs: false,
+                            if_revision: None,
+                        }));
+                    } else {
+                        p.op(Op::Delete(w::intent::Delete {
+                            id: RID,
+                            base_revision: None,
+                            if_revision: None,
+                        }));
+                    }
+                    p.drive();
+                    h.drive();
+                    observe_pair(&mut p, &mut h);
+                    assert_eq!(fs::read_to_string(h.file()).unwrap(), AHEAD);
+                    assert!(
+                        h.r.store()
+                            .holds()
+                            .unwrap()
+                            .iter()
+                            .any(|h| h.mine == w::snapshot::TextOrBlob::Text(AHEAD.into()))
+                    );
+                    let other = session(&mut h.r);
+                    h.report(other, AHEAD).unwrap();
+                }
+            }
+
+            #[test]
+            fn a_leave_waits_for_the_clean_buffer_while_a_peer_types() {
+                let (_, mut p, mut h) = bound("room-file-late-save");
+                p.r.room_join(p.s, RID).unwrap();
+                confirm_body(&mut p, &mut h, "base", "bas");
+                confirm_body(&mut p, &mut h, "bas", "base");
+                let stale = OLD.replace("base", "bas");
+                save_file(&mut p, &mut h, &stale);
+                h.r.room_leave(h.s, RID).unwrap();
+                confirm_body(&mut p, &mut h, "base", "base now");
+                let seq = p.r.head().seq;
+                let final_save = OLD.replace("base", "base now");
+                fs::write(h.file(), &final_save).unwrap();
+                observe_now(&mut h);
+                assert!(h.r.store().editor_writes().unwrap()[0].room_file.is_some());
+                clean(&mut h, &final_save);
+                h.drive();
+                p.drive();
+                assert_eq!(p.r.head().seq, seq);
+                assert_eq!(fs::read_to_string(h.file()).unwrap(), final_save);
+                assert!(h.r.store().editor_writes().unwrap().is_empty());
+            }
+
+            fn bound(tag: &str) -> (FakeLogService, Node, Node) {
+                let (svc, peer, mut holder) = open_pair(tag, OLD);
+                holder.r.room_join(holder.s, RID).unwrap();
+                (svc, peer, holder)
+            }
+
+            mod exit_regressions {
+                use super::*;
+
+                fn drop_path(p: &mut Node, h: &mut Node) {
+                    h.r.fence_report(h.s, vec![]).unwrap();
+                    h.drive();
+                    p.drive();
+                    h.drive();
+                }
+                fn snapshot(p: &mut Node, h: &mut Node, svc: &FakeLogService) {
+                    p.r.build_snapshot_now().unwrap();
+                    p.drive();
+                    svc.compact(&COL, p.r.head().seq);
+                    let _ = h.log.poll_pushes();
+                    h.r.on_log_push(LogPush::Reconnected);
+                    h.drive();
+                    assert_eq!(h.r.stats.snapshots_installed, 1);
+                }
+                #[test]
+                fn dirty_reclaim_after_restart_preserves_the_restored_letter() {
+                    let (svc, mut p, mut h) = bound("r2-dirty-return");
+                    p.r.room_join(p.s, RID).unwrap();
+                    confirm_body(&mut p, &mut h, "base", "bas");
+                    confirm_body(&mut p, &mut h, "bas", "base");
+                    let seq = p.r.head().seq;
+                    let (dir, now) = (h.dir.clone(), h.now.clone());
+                    drop(h);
+                    let mut h = reopen(&svc, dir, 2, now);
+                    let delayed = OLD.replace("base", "bas");
+                    h.report(h.s, &delayed).unwrap(); // reclaimed the path, the buffer is still dirty
+                    h.advance(ROOM_FILE_RECLAIM_MS);
+                    save_file(&mut p, &mut h, &delayed);
+                    clean(&mut h, &delayed);
+                    h.drive();
+                    p.drive();
+                    assert_eq!(record_text(&p).as_deref(), Some(OLD));
+                    assert_eq!(p.r.head().seq, seq);
+                }
+                #[test]
+                fn clean_report_after_leave_survives_a_peer_checkpoint_before_the_save() {
+                    let (_, mut p, mut h) = bound("r2-clean-peer");
+                    p.r.room_join(p.s, RID).unwrap();
+                    h.r.room_leave(h.s, RID).unwrap();
+                    let file = OLD.replace("base", "base PS");
+                    clean(&mut h, &file);
+                    let m = checkpoint(&mut p, "base", "base P");
+                    p.drive();
+                    h.drive();
+                    h.no_callback(); // no change was delivered to the reporting editor
+                    save_file(&mut p, &mut h, &file);
+                    assert_eq!(h.publication(m), Some(PublishState::Published));
+                    for _ in 0..6 {
+                        h.advance(60_001);
+                    }
+                    p.drive();
+                    assert_eq!(record_text(&p).as_ref(), Some(&file));
+                }
+                #[test]
+                #[cfg(unix)]
+                fn failed_report_keeps_the_claim_and_the_asked_callback() {
+                    use std::os::unix::fs::PermissionsExt;
+                    let (_, mut p, mut h) = bound("r2-report-read");
+                    p.change(Some(OLD), HEADER);
+                    p.drive();
+                    h.drive();
+                    let (cb, _) = h.callback();
+                    let perms = fs::metadata(h.file()).unwrap().permissions();
+                    fs::set_permissions(h.file(), fs::Permissions::from_mode(0o000)).unwrap();
+                    let result = h.r.fence_report(h.s, vec![]);
+                    fs::set_permissions(h.file(), perms).unwrap();
+                    let other = session(&mut h.r);
+                    let competitor = h.report(other, OLD);
+                    let answer = h.r.fence_result(h.s, cb, FenceResult::Applied);
+                    assert_eq!(
+                        result.unwrap_err().code(),
+                        Some(r::api::ErrorCode::Unavailable)
+                    );
+                    assert_eq!(
+                        competitor.unwrap_err().code(),
+                        Some(r::api::ErrorCode::Conflict)
+                    );
+                    answer.unwrap();
+                }
+                #[test]
+                fn snapshot_body_is_retained_when_a_later_checkpoint_replaces_it() {
+                    let (svc, mut p, mut h) = bound("r2-snap-history");
+                    p.r.room_join(p.s, RID).unwrap();
+                    checkpoint(&mut p, "base", "SNAP");
+                    p.drive();
+                    snapshot(&mut p, &mut h, &svc);
+                    confirm_body(&mut p, &mut h, "SNAP", "NEXT");
+                    let seq = p.r.head().seq;
+                    save_file(&mut p, &mut h, &OLD.replace("base", "SNAP"));
+                    drop_path(&mut p, &mut h);
+                    assert_eq!(p.r.head().seq, seq);
+                    assert!(
+                        h.r.store().hold(&RID).unwrap().is_none(),
+                        "actual retained snapshot body produced a conflict"
+                    );
+                    assert_eq!(
+                        fs::read_to_string(h.file()).unwrap(),
+                        OLD.replace("base", "NEXT")
+                    );
+                }
+                #[test]
+                fn agreement_during_a_header_hold_allows_a_later_backspace() {
+                    let (_, mut p, mut h) = bound("r2-header-agree");
+                    p.r.room_join(p.s, RID).unwrap();
+                    confirm_body(&mut p, &mut h, "base", "bas");
+                    confirm_body(&mut p, &mut h, "bas", "base");
+                    p.change(Some(OLD), HEADER);
+                    p.drive();
+                    h.drive();
+                    let (cb, _) = h.callback();
+                    let mine = AHEAD.replace("old", "mine");
+                    h.r.fence_result(h.s, cb, FenceResult::BufferChanged(mine.clone()))
+                        .unwrap();
+                    save_file(&mut p, &mut h, &mine);
+                    assert!(h.r.store().hold(&RID).unwrap().is_some());
+                    let agreed = OLD.replace("old", "mine");
+                    save_file(&mut p, &mut h, &agreed);
+                    clean(&mut h, &agreed); // fresh, verified save at confirmed base
+                    let final_file = agreed.replace("base", "bas");
+                    h.report(h.s, &final_file).unwrap();
+                    save_file(&mut p, &mut h, &final_file);
+                    h.r.resolve_hold(h.s, RID, r::api::HoldResolution::KeepMine)
+                        .unwrap();
+                    h.drive();
+                    p.drive();
+                    h.drive();
+                    assert!(h.r.store().hold(&RID).unwrap().is_none());
+                    assert_eq!(fs::read_to_string(h.file()).unwrap(), final_file);
+                    drop_path(&mut p, &mut h);
+                    h.advance(ROOM_FILE_RECLAIM_MS);
+                    p.drive();
+                    assert_eq!(record_text(&p).as_ref(), Some(&final_file));
+                }
+                #[test]
+                fn a_checkpoint_with_an_explicit_removal_cannot_restore_the_deleted_prefix() {
+                    let (_, mut p, mut h) = open_pair("r2-explicit-removal", "ab");
+                    h.r.room_join(h.s, RID).unwrap();
+                    p.r.room_join(p.s, RID).unwrap();
+                    // The holder saved the visible insertion before the peer's delete of the leading a.
+                    fs::write(h.file(), "abaab").unwrap();
+                    observe_now(&mut h);
+                    let op = Op::Update(w::intent::Update {
+                        id: RID,
+                        patch: None,
+                        unset: None,
+                        add: None,
+                        remove: None,
+                        body: None,
+                        body_base: Some(revision(b"ab")),
+                        body_base_text: None,
+                        base: None,
+                        body_edits: Some(vec![
+                            w::intent::BodyEdit {
+                                start: 0,
+                                end: 1,
+                                insert: String::new(),
+                            },
+                            w::intent::BodyEdit {
+                                start: 2,
+                                end: 2,
+                                insert: "aab".into(),
+                            },
+                        ]),
+                        if_revision: Some(p.r.store().record(&RID).unwrap().unwrap().revision),
+                        update_refs: None,
+                    });
+                    let m =
+                        p.r.submit(
+                            p.s,
+                            SubmitParams {
+                                ops: vec![op],
+                                room: Some(w::common::Bytes(vec![7])),
+                                wait: None,
+                                mutation_id: None,
+                                conflict_mode: None,
+                                timezone: None,
+                                allow_partial: None,
+                                mutation_ids: None,
+                                dry_run: None,
+                                include: None,
+                                validation: None,
+                                source: None,
+                            },
+                        )
+                        .unwrap()
+                        .remove(0)
+                        .mutation;
+                    p.drive();
+                    h.drive();
+                    assert_eq!(record_text(&p).as_deref(), Some("baab"));
+                    assert_eq!(h.publication(m), Some(PublishState::Published));
+                    let seq = p.r.head().seq;
+                    drop_path(&mut p, &mut h);
+                    h.advance(ROOM_FILE_RECLAIM_MS);
+                    p.drive();
+                    assert_eq!(
+                        p.r.head().seq,
+                        seq,
+                        "a held file must not undo the checkpoint's explicit deletion"
+                    );
+                    assert!(h.r.store().hold(&RID).unwrap().is_some());
+                }
+                #[test]
+                fn drop_before_local_checkpoint_confirmation_captures_only_unconfirmed_typing() {
+                    for (tag, own, file) in [
+                        ("exact", "base first", "base first"),
+                        ("more", "base first", "base first second"),
+                        ("erase", "bas", "bas"),
+                        ("newline", "base\nfirst", "base\nfirst\nsecond"),
+                    ] {
+                        let (_, mut p, mut h) = bound(&format!("r2-outstanding-{tag}"));
+                        let seq = h.r.head().seq;
+                        let m = checkpoint(&mut h, "base", own);
+                        let file = OLD.replace("base", file);
+                        fs::write(h.file(), &file).unwrap();
+                        observe_now(&mut h);
+                        h.r.fence_report(h.s, vec![]).unwrap();
+                        h.drive();
+                        p.drive();
+                        h.drive();
+                        h.advance(ROOM_FILE_RECLAIM_MS);
+                        p.drive();
+                        assert!(h.r.store().hold(&RID).unwrap().is_none(), "{tag}");
+                        assert_eq!(
+                            h.r.receipt(h.s, m).unwrap().state,
+                            w::client::ReceiptState::Confirmed
+                        );
+                        assert_eq!(record_text(&p).as_ref(), Some(&file), "{tag}");
+                        assert_eq!(fs::read_to_string(h.file()).unwrap(), file, "{tag}");
+                        assert_eq!(
+                            p.r.head().seq,
+                            seq + 1 + u64::from(file != OLD.replace("base", own)),
+                            "{tag}"
+                        );
+                    }
+                }
+                #[test]
+                fn snapshot_replacing_record_at_same_path_releases_old_claim() {
+                    let (svc, mut p, mut h) = bound("r2-snap-new-id");
+                    save_file(&mut p, &mut h, AHEAD);
+                    p.op(Op::Delete(w::intent::Delete {
+                        id: RID,
+                        base_revision: None,
+                        if_revision: None,
+                    }));
+                    p.drive();
+                    let new = B16([77; 16]);
+                    p.op(Op::Create(Create {
+                        id: new,
+                        path: Some(PATH.into()),
+                        type_name: None,
+                        frontmatter: None,
+                        body: None,
+                        document: Some(Text::Inline("unrelated".into())),
+                    }));
+                    p.drive();
+                    snapshot(&mut p, &mut h, &svc);
+                    assert!(h.r.store().record(&RID).unwrap().is_none());
+                    assert_eq!(h.r.store().record(&new).unwrap().unwrap().doc, "unrelated");
+                    let other = session(&mut h.r);
+                    let result = h.report(other, "unrelated");
+                    assert!(
+                        result.is_ok(),
+                        "removed record's session still owns unrelated replacement path"
+                    );
+                    assert_eq!(fs::read_to_string(h.file()).unwrap(), AHEAD);
+                    let hold = h.r.store().hold(&RID).unwrap().unwrap();
+                    assert_eq!(hold.mine, w::snapshot::TextOrBlob::Text(AHEAD.into()));
+                    assert_eq!(hold.reason, w::client::HoldReason::UnknownProvenance);
+                }
+                #[test]
+                fn a_room_valid_snapshot_retains_ownership_until_explicit_leave() {
+                    let (svc, mut p, mut h) = bound("r2-snapshot-exit");
+                    p.r.room_join(p.s, RID).unwrap();
+                    let local = OLD.replace("base", "base local");
+                    save_file(&mut p, &mut h, &local);
+                    checkpoint(&mut p, "base", "base peer");
+                    p.drive();
+                    snapshot(&mut p, &mut h, &svc);
+                    let reset = h.r.take_pushes().into_iter().any(|(s, push)| {
+                        matches!(push, Push::RoomEntry { record, reset: true, .. } if s == h.s && record == RID)
+                    });
+                    assert!(reset);
+                    clean(&mut h, &local);
+                    h.advance(300_001);
+                    let hold_after_install = h.r.store().hold(&RID).unwrap();
+                    let bound_after_install =
+                        h.r.store()
+                            .editor_writes()
+                            .unwrap()
+                            .first()
+                            .is_some_and(|r| r.room_file.is_some());
+                    h.r.room_leave(h.s, RID).unwrap();
+                    clean(&mut h, &local);
+                    h.advance(ROOM_FILE_RECLAIM_MS);
+                    p.drive();
+                    let hold_after_leave = h.r.store().hold(&RID).unwrap();
+                    assert!(bound_after_install);
+                    assert!(hold_after_install.is_none());
+                    let hold = hold_after_leave.unwrap();
+                    assert_eq!(hold.mine, w::snapshot::TextOrBlob::Text(local));
+                    assert_eq!(
+                        hold.theirs,
+                        Some(w::snapshot::TextOrBlob::Text(
+                            OLD.replace("base", "base peer")
+                        ))
+                    );
+                }
+            }
+
+            #[test]
+            fn pending_checkpoint_waits_across_link_loss_restart_and_refusal() {
+                for (offline, restart, refuse) in [
+                    (true, false, false),
+                    (true, true, false),
+                    (false, false, true),
+                ] {
+                    let (svc, mut p, mut h) = bound("room-exit-checkpoint");
+                    p.r.room_join(p.s, RID).unwrap();
+                    let seq = p.r.head().seq;
+                    h.log.faults.offline = offline;
+                    let m = checkpoint(&mut h, "base", "base mine");
+                    let file = OLD.replace("base", "base mine more");
+                    fs::write(h.file(), &file).unwrap();
+                    observe_now(&mut h);
+                    h.r.fence_report(h.s, vec![]).unwrap();
+                    assert_eq!(h.r.store().pending_count().unwrap(), 1);
+                    if refuse {
+                        checkpoint(&mut p, "base", "base peer");
+                        p.drive();
+                    }
+                    if offline {
+                        h.drive();
+                        assert_eq!(p.r.head().seq, seq);
+                        assert_eq!(fs::read_to_string(h.file()).unwrap(), file);
+                    }
+                    if restart {
+                        let (dir, now) = (h.dir.clone(), h.now.clone());
+                        drop(h);
+                        h = reopen(&svc, dir, 2, now);
+                        h.advance(ROOM_FILE_RECLAIM_MS);
+                    } else if offline {
+                        h.log.faults.offline = false;
+                        h.r.on_log_push(LogPush::Reconnected);
+                        h.advance(ROOM_FILE_RECLAIM_MS);
+                    }
+                    h.advance(ROOM_FILE_RECLAIM_MS);
+                    p.drive();
+                    h.drive();
+                    p.drive();
+                    h.drive();
+                    if refuse {
+                        assert_eq!(
+                            h.r.receipt(h.s, m).unwrap().state,
+                            w::client::ReceiptState::Rejected
+                        );
+                        let hold = h.r.store().hold(&RID).unwrap().unwrap();
+                        assert_eq!(hold.mine, w::snapshot::TextOrBlob::Text(file.clone()));
+                        assert_eq!(record_text(&p), Some(OLD.replace("base", "base peer")));
+                        assert_eq!(p.r.head().seq, seq + 1);
+                    } else {
+                        assert_eq!(record_text(&p), Some(file.clone()));
+                        assert_eq!(record_text(&h), Some(file.clone()));
+                        assert_eq!(p.r.head().seq, seq + 2);
+                    }
+                    assert_eq!(fs::read_to_string(h.file()).unwrap(), file);
+                }
+            }
+
+            #[test]
+            fn outside_move_waits_for_the_pending_checkpoint() {
+                let (_, mut p, mut h) = bound("room-move-pending");
+                h.log.faults.offline = true;
+                checkpoint(&mut h, "base", "base first");
+                let seq = p.r.head().seq;
+                let file = OLD.replace("base", "base first second");
+                fs::write(h.file(), &file).unwrap();
+                observe_now(&mut h);
+                let dest = h.dir.join("vault/notes/b.md");
+                fs::rename(h.file(), &dest).unwrap();
+                observe_pair(&mut p, &mut h);
+                assert_eq!(h.r.store().pending_count().unwrap(), 2);
+                h.log.faults.offline = false;
+                h.r.on_log_push(LogPush::Reconnected);
+                h.advance(ROOM_FILE_RECLAIM_MS);
+                observe_pair(&mut p, &mut h);
+                let row = p.r.store().record(&RID).unwrap().unwrap();
+                assert_eq!(row.path, "notes/b.md");
+                assert_eq!(row.doc, file);
+                assert_eq!(fs::read_to_string(dest).unwrap(), file);
+                assert!(!h.file().exists());
+                assert_eq!(p.r.head().seq, seq + 3);
+            }
+
+            #[test]
+            fn lost_holder_waits_for_the_peers_five_second_checkpoint() {
+                let (_, mut p, mut h) = bound("room-peer-save-grace");
+                p.r.set_stream_link(true);
+                h.r.set_stream_link(true);
+                p.r.room_join(p.s, RID).unwrap();
+                let seq = p.r.head().seq;
+                h.advance(100);
+                p.advance(100);
+                h.advance(100);
+                // The peer has the room frame; its body has not been checkpointed.
+                h.r.room_send(h.s, RID, vec![42]).unwrap();
+                h.advance(100);
+                p.advance(100);
+                assert!(
+                    p.r.take_pushes()
+                        .iter()
+                        .any(|(_, p)| matches!(p,Push::RoomFrame{frame,..} if frame==&[42]))
+                );
+                save_file(&mut p, &mut h, AHEAD);
+                h.r.close(h.s);
+                h.s = session(&mut h.r);
+                h.advance(5_000);
+                p.drive();
+                assert_eq!(p.r.head().seq, seq);
+                checkpoint(&mut p, "base", "typing");
+                p.drive();
+                h.drive();
+                h.advance(ROOM_FILE_RECLAIM_MS - 5_000);
+                p.drive();
+                assert_eq!(p.r.head().seq, seq + 1);
+                assert_eq!(record_text(&p).as_deref(), Some(AHEAD));
+                assert_eq!(record_text(&h).as_deref(), Some(AHEAD));
+                assert_eq!(fs::read_to_string(h.file()).unwrap(), AHEAD);
+                assert_eq!(fs::read_to_string(p.file()).unwrap(), AHEAD);
+                assert!(h.r.store().editor_writes().unwrap().is_empty());
+            }
+
+            #[test]
+            fn a_removal_between_checkpoints_can_return_as_an_outside_edit() {
+                let (_, mut p, mut h) = bound("room-unlogged-removal");
+                p.r.set_stream_link(true);
+                h.r.set_stream_link(true);
+                p.r.room_join(p.s, RID).unwrap();
+                p.advance(100);
+                h.advance(100);
+                p.advance(100);
+                p.r.room_send(p.s, RID, b" first second".to_vec()).unwrap();
+                p.advance(100);
+                h.advance(100);
+                assert!(h.r.take_pushes().iter().any(|(_, push)|
+                    matches!(push, Push::RoomFrame { frame, .. } if frame == b" first second")));
+                let file = OLD.replace("base", "base first second");
+                save_file(&mut p, &mut h, &file);
+                h.r.close(h.s);
+                h.s = session(&mut h.r);
+                // To the replica both the insertion and its partial undo are
+                // opaque. Only the net insertion of " first" reaches the log.
+                p.r.room_send(p.s, RID, b"remove second".to_vec()).unwrap();
+                checkpoint(&mut p, "base", "base first");
+                p.drive();
+                h.drive();
+                let seq = p.r.head().seq;
+                h.advance(ROOM_FILE_RECLAIM_MS);
+                p.drive();
+                assert_eq!(record_text(&p), Some(file.clone()));
+                assert_eq!(record_text(&h), Some(file));
+                assert_eq!(p.r.head().seq, seq + 1);
+            }
+
+            mod exit_ownership {
+                include!("file_reopen/room_exit.rs");
+            }
+
+            fn known(holder: &Node) -> String {
+                holder.r.store().editor_writes().unwrap()[0]
+                    .disk
+                    .clone()
+                    .unwrap()
+            }
+
+            #[test]
+            fn ahead_body_is_set_aside_and_only_the_header_is_captured() {
+                let (_, mut p, mut h) = bound("rf-split");
+                let seq = h.r.head().seq;
+                save_file(&mut p, &mut h, AHEAD);
+                assert_eq!(p.r.head().seq, seq);
+                assert_eq!(known(&h), OLD);
+                assert!(h.r.store().hold(&RID).unwrap().is_none());
+                save_file(&mut p, &mut h, BOTH);
+                assert_eq!(p.r.store().record(&RID).unwrap().unwrap().doc, HEADER);
+                assert_eq!(known(&h), HEADER);
+                assert_eq!(fs::read_to_string(h.file()).unwrap(), BOTH);
+                assert_eq!(p.r.head().seq, seq + 1);
+                h.no_callback();
+            }
+
+            #[test]
+            fn restart_waits_for_both_parts_of_a_reclaim_before_capturing() {
+                for restart in [true, false] {
+                    for rejoin in [true, false] {
+                        let (svc, mut p, mut h) = bound("rf-return");
+                        let seq = p.r.head().seq;
+                        if restart {
+                            let (dir, now) = (h.dir.clone(), h.now.clone());
+                            drop(h);
+                            h = reopen(&svc, dir, 2, now);
+                        } else {
+                            h.r.close(h.s);
+                            h.s = session(&mut h.r);
+                        }
+                        h.report(h.s, OLD).unwrap();
+                        fs::write(h.file(), AHEAD).unwrap();
+                        h.observe();
+                        p.drive();
+                        assert_eq!(p.r.head().seq, seq);
+                        if rejoin {
+                            h.r.room_join(h.s, RID).unwrap();
+                        }
+                        h.advance(ROOM_FILE_RECLAIM_MS);
+                        p.drive();
+                        assert_eq!(fs::read_to_string(h.file()).unwrap(), AHEAD);
+                        assert_eq!(p.r.head().seq, seq);
+                        if !rejoin {
+                            clean(&mut h, AHEAD);
+                            h.drive();
+                            p.drive();
+                        }
+                        assert_eq!(p.r.head().seq, seq + u64::from(!rejoin));
+                        assert_eq!(
+                            p.r.store().record(&RID).unwrap().unwrap().doc,
+                            if rejoin { OLD } else { AHEAD }
+                        );
+                    }
+                }
+            }
+
+            #[test]
+            fn crash_recovers_ahead_bytes_after_grace_without_rewriting_them() {
+                for offline in [AHEAD, BOTH] {
+                    let (svc, mut p, mut h) = bound("rf-crash");
+                    let seq = p.r.head().seq;
+                    save_file(&mut p, &mut h, AHEAD);
+                    let (dir, now, file) = (h.dir.clone(), h.now.clone(), h.file());
+                    drop(h);
+                    fs::write(&file, offline).unwrap();
+                    let mut h = reopen(&svc, dir, 2, now);
+                    h.observe();
+                    p.drive();
+                    assert_eq!(fs::read_to_string(&file).unwrap(), offline);
+                    assert_eq!(p.r.head().seq, seq);
+                    h.advance(ROOM_FILE_RECLAIM_MS);
+                    p.drive();
+                    assert_eq!(fs::read_to_string(file).unwrap(), offline);
+                    assert_eq!(p.r.head().seq, seq + 1);
+                    assert_eq!(p.r.store().record(&RID).unwrap().unwrap().doc, offline);
+                }
+            }
+
+            fn update_body(node: &mut Node, checkpoint: bool) -> B16 {
+                let mut edit = w::intent::Update {
+                    id: RID,
+                    patch: None,
+                    unset: None,
+                    add: None,
+                    remove: None,
+                    body: None,
+                    body_base: Some(revision(b"base")),
+                    body_base_text: None,
+                    base: None,
+                    body_edits: Some(vec![w::intent::BodyEdit {
+                        start: 0,
+                        end: 4,
+                        insert: "typing".into(),
+                    }]),
+                    if_revision: Some(node.r.store().record(&RID).unwrap().unwrap().revision),
+                    update_refs: None,
+                };
+                if !checkpoint {
+                    edit.if_revision = None;
+                }
+                node.r
+                    .submit(
+                        node.s,
+                        SubmitParams {
+                            ops: vec![Op::Update(edit)],
+                            room: checkpoint.then(|| w::common::Bytes(vec![7])),
+                            mutation_id: None,
+                            conflict_mode: None,
+                            timezone: None,
+                            allow_partial: None,
+                            mutation_ids: None,
+                            dry_run: None,
+                            include: None,
+                            wait: None,
+                            validation: None,
+                            source: None,
+                        },
+                    )
+                    .unwrap()
+                    .remove(0)
+                    .mutation
+            }
+
+            #[test]
+            fn checkpoints_and_updates_publish_through_the_room_in_either_save_order() {
+                for checkpoint in [true, false] {
+                    for save_first in [true, false] {
+                        let (_, mut p, mut h) = bound("rf-order");
+                        p.r.room_join(p.s, RID).unwrap();
+                        let seq = p.r.head().seq;
+                        if save_first {
+                            save_file(&mut p, &mut h, AHEAD);
+                        }
+                        let m = update_body(&mut p, checkpoint);
+                        p.drive();
+                        h.drive();
+                        let pushes = h.r.take_pushes();
+                        assert!(pushes.iter().any(|(_,event)| matches!(event,Push::RoomEntry {body:Some(b),..} if b=="typing")));
+                        assert!(
+                            !pushes
+                                .iter()
+                                .any(|(_, event)| matches!(event, Push::FenceApply { .. }))
+                        );
+                        assert_eq!(
+                            fs::read_to_string(h.file()).unwrap(),
+                            if save_first { AHEAD } else { OLD }
+                        );
+                        assert_eq!(h.publication(m), Some(PublishState::Published));
+                        if !save_first {
+                            save_file(&mut p, &mut h, AHEAD);
+                        }
+                        assert_eq!(known(&h), AHEAD);
+                        assert_eq!(
+                            h.r.store().disk_revision(PATH),
+                            Some(revision(AHEAD.as_bytes()))
+                        );
+                        h.r.room_leave(h.s, RID).unwrap();
+                        h.observe();
+                        p.drive();
+                        h.no_callback();
+                        assert_eq!(p.r.head().seq, seq + 1);
+                    }
+                }
+            }
+
+            #[test]
+            fn publishing_a_body_does_not_wait_for_an_earlier_header_or_for_typing_to_stop() {
+                let (_, mut p, mut h) = bound("rf-publish");
+                let header = p.change(Some(OLD), HEADER).mutation;
+                p.drive();
+                h.drive();
+                let (cb, _) = h.callback();
+                h.r.fence_result(h.s, cb, FenceResult::Applied).unwrap();
+                let body = update_body(&mut p, false);
+                p.drive();
+                h.drive();
+                for n in 1..4 {
+                    save_file(&mut p, &mut h, &format!("{AHEAD}{n}"));
+                    assert_eq!(h.publication(body), Some(PublishState::Published));
+                    assert_eq!(h.publication(header), Some(PublishState::Publishing));
+                }
+                save_file(&mut p, &mut h, &format!("{BOTH}!"));
+                assert_eq!(h.publication(header), Some(PublishState::Published));
+            }
+
+            #[test]
+            fn expiring_a_header_does_not_transfer_it_to_a_body_waiting_for_confirmation() {
+                let (_, mut p, mut h) = bound("rf-expiry-order");
+                let clock = h.now.0.get();
+                let header = h.change(Some(OLD), HEADER).mutation;
+                h.drive();
+                p.drive();
+                h.callback();
+                h.now.0.set(clock + 299_000);
+                let body = update_body(&mut h, false);
+                fs::write(h.file(), AHEAD).unwrap();
+                let read = h.r.store_mut().observe_editor_file(PATH).unwrap();
+                h.r.ingest(read);
+                assert_eq!(h.publication(body), Some(PublishState::Publishing));
+                h.now.0.set(clock + 300_001);
+                h.r.tick();
+                assert_eq!(h.publication(header), Some(PublishState::NotPublished));
+                h.drive();
+                p.drive();
+                assert_eq!(h.publication(body), Some(PublishState::Published));
+                assert_eq!(p.r.store().record(&RID).unwrap().unwrap().doc, BOTH);
+                assert_eq!(fs::read_to_string(h.file()).unwrap(), AHEAD);
+            }
+
+            #[test]
+            fn a_room_member_without_the_claim_does_not_change_file_ownership() {
+                for claim in [false, true] {
+                    let (_, mut p, mut h) = open_pair("rf-control", OLD);
+                    if !claim {
+                        h.r.fence_report(h.s, vec![]).unwrap();
+                    }
+                    let member = session(&mut h.r);
+                    h.r.room_join(member, RID).unwrap();
+                    save_file(&mut p, &mut h, AHEAD);
+                    assert_eq!(p.r.store().record(&RID).unwrap().unwrap().doc, AHEAD);
+                    p.change(Some(AHEAD), OLD);
+                    p.drive();
+                    h.drive();
+                    if claim {
+                        assert_eq!(h.callback().1.expected, revision(OLD.as_bytes()));
+                        assert_eq!(fs::read_to_string(h.file()).unwrap(), AHEAD);
+                    } else {
+                        h.no_callback();
+                        assert_eq!(fs::read_to_string(h.file()).unwrap(), OLD);
+                    }
+                }
+            }
+
+            #[test]
+            fn reporting_after_join_binds_the_file_without_requesting_the_marker() {
+                let (_, mut p, mut h) = open_pair("rf-join-first", OLD);
+                h.r.fence_report(h.s, vec![]).unwrap();
+                h.r.room_join(h.s, RID).unwrap();
+                h.report(h.s, OLD).unwrap();
+                let seq = p.r.head().seq;
+                save_file(&mut p, &mut h, AHEAD);
+                assert_eq!(p.r.head().seq, seq);
+                let (_, hello) =
+                    h.r.hello(
+                        SessionAuth::Host,
+                        HelloParams {
+                            versions: vec![Version { major: 1, minor: 0 }],
+                            client_name: "probe".into(),
+                            client_version: "1".into(),
+                            features: Some(vec!["room-file-v1".into()]),
+                            timezone: None,
+                        },
+                    )
+                    .unwrap();
+                assert_eq!(hello.features, vec!["room-file-v1".to_string()]);
+            }
+
+            #[test]
+            fn a_released_header_with_an_ahead_body_keeps_its_deadline() {
+                let (_, mut p, mut h) = bound("rf-not-open-expiry");
+                save_file(&mut p, &mut h, AHEAD);
+                let m = p.change(Some(OLD), HEADER).mutation;
+                p.drive();
+                h.drive();
+                let (cb, _) = h.callback();
+                h.r.fence_result(h.s, cb, FenceResult::NotOpen).unwrap();
+                h.advance(300_001);
+                assert_eq!(h.publication(m), Some(PublishState::NotPublished));
+                assert_eq!(fs::read_to_string(h.file()).unwrap(), AHEAD);
+                save_file(&mut p, &mut h, BOTH);
+                assert_eq!(h.publication(m), Some(PublishState::NotPublished));
+            }
+
+            #[test]
+            fn a_split_save_still_requires_the_indexed_file_as_its_predecessor() {
+                let (_, mut p, mut h) = bound("rf-provenance");
+                save_file(&mut p, &mut h, BOTH);
+                let seq = p.r.head().seq;
+                fs::write(h.file(), format!("{BOTH} more")).unwrap();
+                let mut read = h.r.store_mut().observe_editor_file(PATH).unwrap();
+                assert_eq!(read.len(), 1);
+                read[0].base = Some(revision(b"unknown file"));
+                h.r.ingest(read);
+                h.drive();
+                p.drive();
+                assert_eq!(p.r.head().seq, seq);
+                assert_eq!(
+                    h.r.store().hold(&RID).unwrap().unwrap().reason,
+                    w::client::HoldReason::UnknownProvenance
+                );
+            }
+
+            #[test]
+            fn binary_replacement_invalidates_the_bound_file_base() {
+                let (_, mut p, mut h) = bound("rf-binary");
+                p.change(Some(OLD), HEADER);
+                p.drive();
+                h.drive();
+                let (cb, _) = h.callback();
+                fs::write(h.file(), [0xff, 0xfe]).unwrap();
+                observe_pair(&mut p, &mut h);
+                assert!(h.r.fence_result(h.s, cb, FenceResult::NotOpen).is_err());
+                assert!(h.r.store().editor_writes().unwrap()[0].disk.is_none());
+                assert_eq!(fs::read(h.file()).unwrap(), [0xff, 0xfe]);
+            }
+
+            #[test]
+            fn rename_and_delete_end_the_source_claim() {
+                for rename in [false, true] {
+                    let (_, mut p, mut h) = bound("rf-remove");
+                    let seq = p.r.head().seq;
+                    let op = if rename {
+                        Op::Rename(w::intent::Rename {
+                            id: RID,
+                            from: PATH.into(),
+                            to: "notes/b.md".into(),
+                            update_refs: false,
+                            if_revision: None,
+                        })
+                    } else {
+                        Op::Delete(w::intent::Delete {
+                            id: RID,
+                            base_revision: None,
+                            if_revision: None,
+                        })
+                    };
+                    p.op(op);
+                    p.drive();
+                    h.drive();
+                    assert!(!h.file().exists());
+                    assert!(h.r.store().editor_writes().unwrap().is_empty());
+                    let other = session(&mut h.r);
+                    h.report(other, OLD).unwrap();
+                    h.r.fence_report(other, vec![]).unwrap();
+                    let path = if rename {
+                        h.dir.join("vault/notes/b.md")
+                    } else {
+                        h.file()
+                    };
+                    fs::write(path, AHEAD).unwrap();
+                    observe_pair(&mut p, &mut h);
+                    assert_eq!(p.r.head().seq, seq + 2);
+                }
+            }
+
+            #[test]
+            fn header_delivery_waits_when_joining_its_pieces_would_reparse_the_body() {
+                let old = "---\nouter: yes\n---\n---\ntitle: example\n---\ntext";
+                let (_, mut p, mut h) = open_pair("rf-pieces", old);
+                h.r.room_join(h.s, RID).unwrap();
+                let m = p.change(Some(old), "new body").mutation;
+                p.drive();
+                h.drive();
+                h.no_callback();
+                assert_eq!(fs::read_to_string(h.file()).unwrap(), old);
+                assert_eq!(h.publication(m), Some(PublishState::Publishing));
+                h.advance(300_001);
+                assert_eq!(h.publication(m), Some(PublishState::NotPublished));
+                save_file(&mut p, &mut h, "new body");
+                h.r.room_leave(h.s, RID).unwrap();
+                assert_eq!(p.r.store().record(&RID).unwrap().unwrap().doc, "new body");
+            }
+
+            #[test]
+            fn property_and_combined_changes_ask_only_for_the_header() {
+                for target in [HEADER, BOTH] {
+                    let (_, mut p, mut h) = bound("rf-header");
+                    let m = p.change(Some(OLD), target).mutation;
+                    p.drive();
+                    h.drive();
+                    let (cb, req) = h.callback();
+                    assert_eq!(req.base, revision(OLD.as_bytes()));
+                    assert_eq!(req.edits[0].2, HEADER);
+                    h.r.fence_result(h.s, cb, FenceResult::Applied).unwrap();
+                    let typing = format!("{HEADER} live");
+                    save_file(&mut p, &mut h, &typing);
+                    assert_eq!(h.publication(m), Some(PublishState::Published));
+                    assert_eq!(p.r.store().record(&RID).unwrap().unwrap().doc, target);
+                    assert_eq!(fs::read_to_string(h.file()).unwrap(), typing);
+                    h.no_callback();
+                }
+            }
+
+            #[test]
+            fn owner_leaving_captures_once_even_when_another_member_stays() {
+                for drop_path in [false, true] {
+                    let (_, mut p, mut h) = bound("rf-leave");
+                    let spectator = session(&mut h.r);
+                    h.r.room_join(spectator, RID).unwrap();
+                    let seq = p.r.head().seq;
+                    save_file(&mut p, &mut h, AHEAD);
+                    assert_eq!(p.r.head().seq, seq);
+                    if drop_path {
+                        h.r.fence_report(h.s, vec![]).unwrap();
+                    } else {
+                        h.r.room_leave(h.s, RID).unwrap();
+                        assert_eq!(p.r.head().seq, seq);
+                        clean(&mut h, AHEAD);
+                    }
+                    h.advance(ROOM_FILE_RECLAIM_MS);
+                    p.drive();
+                    h.drive();
+                    p.drive();
+                    assert_eq!(p.r.head().seq, seq + 1);
+                    save_file(&mut p, &mut h, BOTH);
+                    assert_eq!(p.r.store().record(&RID).unwrap().unwrap().doc, BOTH);
+                    assert_eq!(p.r.head().seq, seq + 2);
+                }
+            }
+
+            #[test]
+            fn not_open_releases_only_the_header_and_preserves_the_claim() {
+                for (file, drop_path) in [(OLD, false), (AHEAD, false), (AHEAD, true)] {
+                    let (_, mut p, mut h) = bound("rf-not-open");
+                    save_file(&mut p, &mut h, file);
+                    let target = if file == OLD { BOTH } else { HEADER };
+                    let m = p.change(Some(OLD), target).mutation;
+                    p.drive();
+                    h.drive();
+                    let (cb, _) = h.callback();
+                    h.r.fence_result(h.s, cb, FenceResult::NotOpen).unwrap();
+                    h.drive();
+                    let other = session(&mut h.r);
+                    assert!(h.report(other, file).is_err());
+                    if file == OLD {
+                        assert_eq!(fs::read_to_string(h.file()).unwrap(), HEADER);
+                    } else {
+                        assert_eq!(fs::read_to_string(h.file()).unwrap(), AHEAD);
+                        assert_eq!(h.publication(m), Some(PublishState::Publishing));
+                        if drop_path {
+                            h.r.fence_report(h.s, vec![]).unwrap();
+                            h.advance(ROOM_FILE_RECLAIM_MS);
+                            p.drive();
+                            h.drive();
+                            p.drive();
+                            h.drive();
+                        } else {
+                            save_file(&mut p, &mut h, BOTH);
+                        }
+                        assert_eq!(fs::read_to_string(h.file()).unwrap(), BOTH);
+                    }
+                    assert_eq!(h.publication(m), Some(PublishState::Published));
+                }
+            }
+        }
+
         fn open_pair(tag: &str, base: &str) -> (FakeLogService, Node, Node) {
             let svc = service();
             let mut a = start(&svc, &format!("r4-p-{tag}"), 1);
