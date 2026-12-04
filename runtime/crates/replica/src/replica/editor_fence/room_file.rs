@@ -1096,6 +1096,50 @@ impl<S: Store> Replica<S> {
         Ok(())
     }
 
+    /// The editor can bind the destination after a peer rename but before the
+    /// watcher delivers the same move. Its source and tombstone identify the
+    /// deleted note even though neither path has a current record.
+    pub(in crate::replica) fn ingest_deleted_room_move(
+        &mut self,
+        id: B16,
+        from: &str,
+        source: Option<B16>,
+        o: &crate::store::Observation,
+        file: &str,
+    ) -> Result<bool, StoreError> {
+        if o.from_replaced_file
+            || o.provenance != crate::store::Provenance::Normal
+            || source.is_some_and(|other| other != id)
+            || o.base.is_none()
+            || self.store.disk_revision(from)? != o.base
+            || self.store.alias(&path_key(from))? != Some(id)
+        {
+            return Ok(false);
+        }
+        let Some(tomb) = self.store.tombstone(&id)? else {
+            return Ok(false);
+        };
+        let crate::store::TombstoneLast::Doc(old) = tomb.last else {
+            return Ok(false);
+        };
+        if tomb.path != o.path {
+            return Ok(false);
+        }
+        if file == old {
+            self.ack(o.token)?;
+            self.before.insert(
+                DiskKey::Record(id),
+                Some(Shown {
+                    path: o.path.clone(),
+                    rev: sha256(file.as_bytes()),
+                }),
+            );
+        } else {
+            self.hold_unknown(Some(id), o, file, HoldReason::DeletedElsewhere)?;
+        }
+        Ok(true)
+    }
+
     /// Move the note with its verified file. A choice travels in the same
     /// transaction. A room file also carries its agreement and exit deadline.
     pub(in crate::replica) fn move_room_file(

@@ -1259,6 +1259,89 @@ fn inspect(pair: &mut Pair, ev: &mut Evidence, final_state: bool) {
     }
 }
 
+#[test]
+fn a_correlated_move_to_a_deleted_room_file_keeps_the_choice_on_its_original_id() {
+    let path = "new/folder/c.md";
+    for extra_word in [false, true] {
+        for preference in 0..3 {
+            let mut pair = Pair::new(153);
+            let dirs = [pair.holder.dir.clone(), pair.peer.dir.clone()];
+            let mut evidence = Evidence::default();
+            for peer in [false, true] {
+                execute(
+                    &mut pair,
+                    &mut evidence,
+                    Step::Rename {
+                        peer,
+                        from: PATH.into(),
+                        to: path.into(),
+                    },
+                )
+                .unwrap();
+            }
+            execute(&mut pair, &mut evidence, Step::Report(path.into())).unwrap();
+            execute(&mut pair, &mut evidence, Step::Join(path.into())).unwrap();
+            if extra_word {
+                pair.edit_index = Some(4);
+                execute(
+                    &mut pair,
+                    &mut evidence,
+                    Step::Edit {
+                        peer: false,
+                        header: false,
+                        path: path.into(),
+                    },
+                )
+                .unwrap();
+            }
+            let latest = files(&pair.holder)[path].clone();
+            execute(
+                &mut pair,
+                &mut evidence,
+                Step::Delete {
+                    peer: true,
+                    path: path.into(),
+                },
+            )
+            .unwrap();
+            settle_files(&mut pair).unwrap();
+            let choices = visible_choices(&mut pair);
+            if extra_word {
+                assert!(latest.contains("token04z"));
+                let [(false, hold)] = choices.as_slice() else {
+                    panic!("expected the holder's choice: {choices:?}")
+                };
+                assert_eq!(hold.id, RID);
+                assert_eq!(hold.path, path);
+                assert_eq!(hold.mine, w::snapshot::TextOrBlob::Text(latest.clone()));
+                assert_eq!(hold.theirs, None);
+            } else {
+                assert!(choices.is_empty(), "{choices:?}");
+                for node in [&pair.holder, &pair.peer] {
+                    assert!(!files(node).contains_key(path));
+                    assert!(node.r.store().record(&RID).unwrap().is_none());
+                }
+            }
+            final_checks(&mut pair, &mut evidence, preference).unwrap();
+            assert!(evidence.problems.is_empty(), "{:?}", evidence.problems);
+            for node in [&pair.holder, &pair.peer] {
+                let docs = records(node);
+                assert_eq!(
+                    docs.values().any(|(id, _)| *id == RID),
+                    extra_word && preference == 0
+                );
+                assert_eq!(
+                    files(node).values().any(|text| text.contains("token04z")),
+                    extra_word && preference != 2
+                );
+            }
+            drop(pair);
+            for dir in dirs {
+                fs::remove_dir_all(dir).unwrap();
+            }
+        }
+    }
+}
 fn final_checks(pair: &mut Pair, ev: &mut Evidence, preferred: usize) -> Result<(), String> {
     settle_files(pair)?;
     let mut refused = BTreeSet::new();

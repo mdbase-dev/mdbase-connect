@@ -1400,6 +1400,14 @@ impl<S: Store> Replica<S> {
         }
         .or_else(|| fence.as_ref().and_then(|f| f.id));
         let fence = refused(id).or(fence);
+        if let (Some(source), Some(file)) = (&o.moved_from, text.as_deref())
+            && let Some(room) = self
+                .room_file_row(&o.path)
+                .and_then(|row| row.room_file.as_ref())
+            && self.ingest_deleted_room_move(room.record, source, id, &o, file)?
+        {
+            return Ok(());
+        }
         let room_row = self.room_file_row(&from);
         let id = room_row
             .and_then(|r| r.room_file.as_ref())
