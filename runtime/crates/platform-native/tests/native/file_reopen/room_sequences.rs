@@ -225,19 +225,6 @@ impl Pair {
         self
     }
 
-    fn moved_file<'a>(
-        &'a self,
-        original: &str,
-        id: B16,
-        disk: &'a BTreeMap<String, String>,
-    ) -> Option<(&'a str, &'a str)> {
-        let first = self.removed_sources.get(original)?;
-        if first.rename.as_ref()?.1 != Some(id) {
-            return None;
-        }
-        self.renamed_file(first, disk)
-    }
-
     fn renamed_file<'a>(
         &'a self,
         first: &'a RemovedSource,

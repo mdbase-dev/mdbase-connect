@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 #[derive(Default)]
 struct Evidence {
-    documents: BTreeMap<B16, BTreeSet<String>>,
+    identities: BTreeSet<B16>,
     deletes: BTreeSet<B16>,
     problems: BTreeSet<String>,
     moved_conflict: Option<(B16, ConflictRename)>,
@@ -317,69 +317,41 @@ fn physical_owner(pair: &Pair, path: &str) -> Option<B16> {
 // After a physical or peer rename the holder can still have the peer's
 // exact document under its former or next name. Only one file can stand for
 // that replica. Any additional copy must still protect its own words.
-fn replica_of_deleted_note(
-    pair: &Pair,
-    ev: &Evidence,
-    id: B16,
-    name: &str,
-    doc: &str,
-) -> Option<String> {
-    let files = files(&pair.holder);
-    // A peer delete already discounts the current indexed publication.
-    // A witnessed rename of the same bytes is the holder's moved replica
-    // even if the daemon has since published the note again at its old name.
-    if files.get(name).is_some_and(|current| current == doc)
-        && let Some(row) = pair.holder.r.store().disk_state(name)
-        && row.id == Some(id)
-        && row.file_id.is_some()
-        && physical_file(&pair.holder, name) == row.file_id
-        && let Some((moved, version)) = pair.moved_file(name, id, &files)
-        && moved != name
-        && version == doc
-        && pair
-            .holder
-            .r
-            .store()
-            .disk_state(moved)
-            .and_then(|row| row.id)
-            .is_none_or(|owner| owner == id)
-    {
-        return Some(moved.to_owned());
+// Deleting a confirmed document also discards exact, indexed physical copies
+// of that note. A different draft, another identity or a displayed side keeps
+// its words even when its bytes overlap the deleted document.
+fn protected_after_peer_delete(pair: &mut Pair, id: B16, confirmed: &str) -> BTreeSet<String> {
+    let mut kept = Vec::new();
+    for node in [&mut pair.holder, &mut pair.peer] {
+        for (owner, doc) in records(node).into_values() {
+            if owner != id {
+                kept.push(doc);
+            }
+        }
+        for (path, file) in files(node) {
+            let discarded = file == confirmed
+                && node.r.store().disk_state(&path).is_some_and(|row| {
+                    row.id == Some(id)
+                        && row.file_id.is_some()
+                        && physical_file(node, &path) == row.file_id
+                });
+            if !discarded {
+                kept.push(file);
+            }
+        }
+        for hold in node.r.list_holds(node.s).unwrap() {
+            for side in [Some(&hold.mine), hold.theirs.as_ref()] {
+                if let Some(doc) = text(side) {
+                    kept.push(doc.to_owned());
+                }
+            }
+        }
     }
-    let mut matching = files.iter().filter(|(p, content)| {
-        if content.as_str() == doc {
-            return physical_owner(pair, p) == Some(id);
-        }
-        // An offline or fenced replica can still show an earlier publication.
-        // Check both its bytes and its native identity before counting that file
-        // as the same copy of the note the person explicitly deleted.
-        let store = pair.holder.r.store();
-        let Some(row) = store.disk_state(p) else {
-            return false;
-        };
-        if (p.as_str() != name && !row.ours)
-            || row.id != Some(id)
-            || row.file_id.is_none()
-            || row.file_id != physical_file(&pair.holder, p)
-        {
-            return false;
-        }
-        let indexed_document = row.rev == mdbn_store_file::publish::revision(content.as_bytes())
-            && ev
-                .documents
-                .get(&id)
-                .is_some_and(|seen| seen.contains(content.as_str()));
-        // The fence can also verify a header on an older body. The exact file
-        // then belongs to this note even if no whole revision had those bytes.
-        indexed_document
-            || store
-                .editor_writes()
-                .unwrap()
-                .iter()
-                .any(|r| r.path == p.as_str() && r.disk.as_ref() == Some(content))
-    });
-    let (path, _) = matching.next()?;
-    matching.next().is_none().then(|| path.clone())
+    pair.written
+        .iter()
+        .filter(|word| kept.iter().any(|doc| doc.contains(word.as_str())))
+        .cloned()
+        .collect()
 }
 
 fn execute(pair: &mut Pair, evidence: &mut Evidence, action: Step) -> Result<(), String> {
@@ -477,22 +449,11 @@ fn execute(pair: &mut Pair, evidence: &mut Evidence, action: Step) -> Result<(),
                     evidence.removed_files.insert((node.n, path.clone(), doc));
                 }
             }
-            let device = if *peer { pair.peer.n } else { pair.holder.n };
-            let discarded_replica = peer_doc
-                .and_then(|(id, doc)| replica_of_deleted_note(pair, evidence, id, path, &doc));
-            protected = protected_words(
-                pair,
-                evidence,
-                delete,
-                device,
-                path,
-                &[],
-                if *peer {
-                    discarded_replica.as_deref()
-                } else {
-                    Some(path)
-                },
-            );
+            protected = if let Some((id, confirmed)) = peer_doc {
+                protected_after_peer_delete(pair, id, &confirmed)
+            } else {
+                protected_words(pair, evidence, delete, pair.holder.n, path, &[], Some(path))
+            };
         }
         Step::Answer(dev, id, how) => {
             let node = if *dev {
@@ -651,9 +612,9 @@ fn execute(pair: &mut Pair, evidence: &mut Evidence, action: Step) -> Result<(),
     pair.written.extend(protected);
     evidence.deletes.extend(delete);
     for node in [&pair.holder, &pair.peer] {
-        for (id, doc) in records(node).into_values() {
-            evidence.documents.entry(id).or_default().insert(doc);
-        }
+        evidence
+            .identities
+            .extend(records(node).into_values().map(|(id, _)| id));
     }
     Ok(())
 }
@@ -770,6 +731,82 @@ fn seed_28_take_theirs_preserves_a_word_typed_after_the_offer() {
 }
 
 #[test]
+fn an_explicit_peer_delete_discards_only_its_exact_document() {
+    for extra in [false, true] {
+        let mut pair = Pair::new(155);
+        let dirs = [pair.holder.dir.clone(), pair.peer.dir.clone()];
+        let mut evidence = Evidence::default();
+        let rename = |peer, from: &str, to: &str| Step::Rename {
+            peer,
+            from: from.into(),
+            to: to.into(),
+        };
+        let b = "notes/b.md";
+        let c = "new/folder/c.md";
+        for step in [
+            Step::Report(PATH.into()),
+            Step::Join(PATH.into()),
+            rename(false, PATH, "notes/a1.md"),
+            rename(true, PATH, c),
+            rename(false, "notes/a1.md", PATH),
+            Step::Edit {
+                peer: false,
+                header: true,
+                path: PATH.into(),
+            },
+            Step::Advance(15_000),
+            rename(true, c, b),
+        ] {
+            execute(&mut pair, &mut evidence, step).unwrap();
+        }
+        let confirmed = records(&pair.peer)[b].1.clone();
+        let word = pair.written.iter().next().unwrap().clone();
+        assert!(confirmed.contains(&word));
+        assert_eq!(files(&pair.holder)[PATH], confirmed);
+        assert_eq!(files(&pair.holder)[b], confirmed);
+        if extra {
+            execute(
+                &mut pair,
+                &mut evidence,
+                Step::Edit {
+                    peer: false,
+                    header: false,
+                    path: PATH.into(),
+                },
+            )
+            .unwrap();
+        }
+        let saved = files(&pair.holder)[PATH].clone();
+        assert_eq!(saved != confirmed, extra);
+        execute(
+            &mut pair,
+            &mut evidence,
+            Step::Delete {
+                peer: true,
+                path: b.into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(pair.written.contains(&word), extra);
+        pair = pair.restart();
+        if extra {
+            assert_eq!(files(&pair.holder)[PATH], saved);
+            assert!(
+                visible_choices(&mut pair)
+                    .iter()
+                    .any(|(_, hold)| text(Some(&hold.mine)) == Some(&saved))
+            );
+        } else {
+            assert!(!files(&pair.holder).contains_key(PATH));
+        }
+        drop(pair);
+        for dir in dirs {
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+}
+
+#[test]
 fn the_peer_renames_before_the_watcher_pairs_the_room_file_move() {
     let c = "new/folder/c.md";
     let b = "notes/b.md";
@@ -861,6 +898,14 @@ fn the_peer_renames_before_the_watcher_pairs_the_room_file_move() {
                 settle_files(&mut pair).unwrap();
                 let confirmed = records(&pair.peer);
                 assert_eq!(confirmed[final_path].0, RID);
+                if peer_path == b {
+                    assert_eq!(
+                        confirmed.len(),
+                        2,
+                        "only the original and the untouched note"
+                    );
+                    assert!(!confirmed.contains_key(c));
+                }
                 assert_eq!(records(&pair.holder), confirmed);
                 assert!(visible_choices(&mut pair).is_empty());
                 for node in [&pair.holder, &pair.peer] {
@@ -930,7 +975,7 @@ fn inspect(pair: &mut Pair, ev: &mut Evidence, final_state: bool) {
         }
     }
     if final_state {
-        for id in ev.documents.keys().filter(|id| !ev.deletes.contains(id)) {
+        for id in ev.identities.iter().filter(|id| !ev.deletes.contains(id)) {
             if !confirmed.values().any(|(found, _)| found == id) {
                 ev.problems
                     .insert(format!("identity disappeared {}", id.to_hex()));
@@ -1020,9 +1065,8 @@ fn comparison(
     let dirs = [pair.holder.dir.clone(), pair.peer.dir.clone()];
     let mut ev = Evidence::default();
     let debug = std::env::var_os("ROOM_SEQUENCE_TRACE").is_some();
-    for (id, doc) in records(&pair.peer).into_values() {
-        ev.documents.entry(id).or_default().insert(doc);
-    }
+    ev.identities
+        .extend(records(&pair.peer).into_values().map(|(id, _)| id));
     let mut rng = Dice(seed);
     let mut room_rng = Dice(seed ^ 0x5183);
     let mut program = vec![];
