@@ -446,7 +446,10 @@ impl<S: Store> Replica<S> {
         for (path, target) in targets {
             if target.is_some()
                 && (!tx.ack_observations.is_empty()
-                    || tx.editor_writes_put.iter().any(|r| r.path == path))
+                    || tx
+                        .editor_writes_put
+                        .iter()
+                        .any(|r| r.room_file.is_some() && r.path == path))
             {
                 continue;
             }
@@ -541,6 +544,7 @@ impl<S: Store> Replica<S> {
             return Ok(());
         }
         self.editor_publications.outcomes = self.store.editor_outcomes()?.into_iter().collect();
+        let now = self.now();
         let rows = self.store.editor_writes()?;
         let paths: Vec<_> = rows.iter().map(|r| r.path.clone()).collect();
         self.editor_publications.paths = rows.into_iter().map(|r| (path_key(&r.path), r)).collect();
@@ -550,7 +554,7 @@ impl<S: Store> Replica<S> {
             let wanted = self.wanted(&path)?;
             if let Some((id, _)) = wanted {
                 awaiting.push(path.clone());
-                self.editor_claim_ended(&key);
+                self.reserve_editor_file(&key, now);
                 self.before
                     .insert(DiskKey::Record(id), self.editor_shown(&path));
             } else if !self.unverified_editor_file(&path)
@@ -617,13 +621,17 @@ impl<S: Store> Replica<S> {
     pub(super) fn editor_claim_ended(&mut self, key: &str) {
         self.abandon_delivery(key);
         self.editor_publications.exits.remove(key);
+        self.reserve_editor_file(key, self.now());
+    }
+
+    fn reserve_editor_file(&mut self, key: &str, now: i64) {
         if let Some(row) = self.editor_publications.paths.get(key) {
             let delay = if row.room_file.is_some() {
                 ROOM_FILE_RECLAIM_MS
             } else {
                 RECLAIM_MS
             };
-            let until = self.now().saturating_add(delay as i64);
+            let until = now.saturating_add(delay as i64);
             self.editor_publications
                 .deliveries
                 .insert(key.to_owned(), Delivery::Grace(until));
@@ -958,14 +966,13 @@ impl<S: Store> Replica<S> {
         path: &str,
         wanted: &str,
     ) -> Result<bool, StoreError> {
-        let key = path_key(path);
         if self.room_file_row(path).is_some() {
             if !self.reclaiming_room_file(path)
                 && let Some(id) = self.read_holder_at(path)?
             {
                 if self.bound_room(path, id) {
                     self.deliver(path)?;
-                } else if !self.editor_publications.exits.contains_key(&key) {
+                } else if !self.editor_publications.exits.contains_key(&path_key(path)) {
                     self.resume_room_file(path)?;
                 }
             }
@@ -974,6 +981,7 @@ impl<S: Store> Replica<S> {
         if !self.fences_target(path, Some(wanted)) {
             return Ok(false);
         }
+        let key = path_key(path);
         if self.editor_row(path).is_none() {
             let base = self.known_disk(path)?;
             let absent = base == FileBase::Absent;
