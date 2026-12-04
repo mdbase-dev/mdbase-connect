@@ -2366,3 +2366,57 @@ fn answering_a_moved_room_choice_after_unlink_publishes_the_original_again() {
         }
     }
 }
+
+#[test]
+fn the_room_decides_a_paired_destination_from_its_latest_saved_header() {
+    let c = "new/folder/c.md";
+    for answer in 0..3 {
+        let mut pair = Pair::new(3170);
+        let dirs = [pair.holder.dir.clone(), pair.peer.dir.clone()];
+        pair.step(Step::Report(PATH.into())).unwrap();
+        pair.step(Step::Join(PATH.into())).unwrap();
+        for peer in [false, true] {
+            pair.step(Step::Rename {
+                peer,
+                from: PATH.into(),
+                to: c.into(),
+            })
+            .unwrap();
+        }
+        for peer in [true, false] {
+            pair.step(Step::Edit {
+                peer,
+                header: true,
+                path: c.into(),
+            })
+            .unwrap();
+        }
+        let local = files(&pair.holder)[c].clone();
+        let remote = records(&pair.peer)[c].1.clone();
+        assert_ne!(local, remote);
+        pair.step(Step::Advance(15_000)).unwrap();
+        let hold = pair.holder.r.store().hold(&RID).unwrap().unwrap();
+        assert_eq!(hold.path, c);
+        assert_eq!(text(Some(&hold.mine)), Some(local.as_str()));
+        assert_eq!(text(hold.theirs.as_ref()), Some(remote.as_str()));
+        assert_eq!(files(&pair.holder)[c], local);
+        pair.step(Step::Answer(false, RID, answer)).unwrap();
+        let mut evidence = Evidence::default();
+        final_checks(&mut pair, &mut evidence, answer).unwrap();
+        assert!(
+            evidence.problems.is_empty(),
+            "answer {answer}: {:?}",
+            evidence.problems
+        );
+        for node in [&pair.holder, &pair.peer] {
+            let docs = records(node);
+            assert_eq!(docs[c].0, RID);
+            assert_eq!(docs[c].1, files(node)[c]);
+            assert!(docs[c].1.contains(&format!("final{}z", RID.to_hex())));
+        }
+        drop(pair);
+        for dir in dirs {
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+}

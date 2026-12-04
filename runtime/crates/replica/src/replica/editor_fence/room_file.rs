@@ -1189,7 +1189,12 @@ impl<S: Store> Replica<S> {
             self.commit_editor(tx)?;
             self.start_room_exit(&path_key(&record.path)).deadline = deadline;
             if self.store.hold(&id)?.is_none() {
-                self.reconcile_room_save(id, row, file, None)?;
+                if o.path == record.path {
+                    // The paired event can precede a second save at this name.
+                    self.resume_room_file(&record.path)?;
+                } else {
+                    self.reconcile_room_save(id, row, file, None)?;
+                }
             }
             return Ok(());
         }
