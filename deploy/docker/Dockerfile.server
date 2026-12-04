@@ -6,7 +6,7 @@ WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY patches patches
 # The workspace lock resolves file-pinned editor SDK bytes even for filtered installs.
-COPY apps/editor/vendor/sdk-645ec6e1-production-0.9.1.tgz apps/editor/vendor/mdbase-dev-connect-protocol-0.1.0-beta.152-9b36f55c7774.tgz apps/editor/vendor/
+COPY apps/editor/vendor/sdk-5e0e2a3d-production-0.9.4.tgz apps/editor/vendor/mdbase-dev-connect-protocol-0.1.0-beta.152-9b36f55c7774.tgz apps/editor/vendor/
 COPY apps/editor/vendor/sdk-self-hosted-*.tgz apps/editor/vendor/
 COPY apps/portal/package.json apps/portal/package.json
 COPY packages/app-ui/package.json packages/app-ui/package.json
