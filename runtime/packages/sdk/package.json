@@ -70,8 +70,6 @@
   "files": [
     "dist",
     "LICENSE",
-    "vendor/*.tgz",
-    "vendor/*.json",
     "README.md"
   ],
   "engines": {
@@ -108,11 +106,8 @@
       "optional": true
     }
   },
-  "bundleDependencies": [
-    "@mdbase-dev/connect-protocol"
-  ],
   "dependencies": {
-    "@mdbase-dev/connect-protocol": "file:vendor/mdbase-dev-connect-protocol-0.1.0-beta.152-9b36f55c7774.tgz",
+    "@mdbase-dev/connect-protocol": "0.2.105",
     "@noble/ciphers": "2.4.0",
     "@noble/curves": "2.4.0",
     "@noble/hashes": "2.4.0"
@@ -129,7 +124,6 @@
   },
   "publishConfig": {
     "access": "public",
-    "registry": "https://registry.npmjs.org/",
-    "tag": "next"
+    "registry": "https://registry.npmjs.org/"
   }
 }

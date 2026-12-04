@@ -32,7 +32,7 @@ export function refreshSdkRuntimePin(file, manifest, commit) {
 export function validateSdkPublication(publication, root) {
   assert.deepEqual(Object.keys(publication).sort(),
     ["environments", "prerelease", "productionRegistry", "ready", "workflow"]);
-  assert.equal(publication.workflow, "publish-sdk-npm.yml");
+  assert.equal(publication.workflow, "publish-npm.yml");
   assert.equal(typeof publication.ready, "boolean");
   assert.equal(publication.productionRegistry, "https://registry.npmjs.org/");
   assert.deepEqual(publication.prerelease, {
@@ -99,13 +99,9 @@ export function verifySdkArchive(archive, environment, version, commit, publicat
   const manifest = member("package.json");
   assert.equal(manifest.name, sdkTarget(publication, environment).package);
   assert.equal(manifest.version, exactSdkVersion(version));
-  if (environment === "production") {
-    assert.notEqual(manifest.private, true);
-    assert.equal(manifest.publishConfig?.registry, publication.productionRegistry);
-  } else {
-    assert.equal(manifest.private, true);
-    assert.equal(manifest.publishConfig, undefined);
-  }
+  assert.notEqual(manifest.private, true);
+  assert.equal(manifest.publishConfig?.registry, publication.productionRegistry);
+  assert.equal(manifest.dependencies["@mdbase-dev/connect-protocol"], version);
   const provenance = member("dist/native/provenance.json");
   assert.match(commit, /^[a-f0-9]{40}$/);
   assert.equal(provenance.schema, "mdbase-sdk/npm-publication/1");

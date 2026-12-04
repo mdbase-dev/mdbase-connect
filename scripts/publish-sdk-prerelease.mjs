@@ -1,78 +1,88 @@
+// Compatibility assets for archive consumers. Remove with the last archive intake.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
-import { requireSdkPublicationReady, sdkReleaseTag, validateSdkPublication, verifySdkArchive } from "./lib/sdk-publication.mjs";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { releaseVersion, repository } from "./lib/continuous-client-release.mjs";
+import { sdkReleaseTag, verifySdkArchive } from "./lib/sdk-publication.mjs";
 
-const repository = "mdbase-dev/mdbase-connect";
+const hash = bytes => "sha256:" + createHash("sha256").update(bytes).digest("hex");
 
-export async function publishSdkPrerelease({ directory, version, commit, publication, token, request = fetch }) {
-  validateSdkPublication(publication, resolve(import.meta.dirname, ".."));
-  requireSdkPublicationReady(publication);
+export async function ensureSdkRelease({ directory, version, commit, publication, token, readProduction,
+  request = fetch, verifyBundle = verifyReleaseBundle }) {
+  assert.match(version, releaseVersion);
   assert.match(commit, /^[a-f0-9]{40}$/);
-  assert.equal(typeof token, "string");
-  assert(token.length > 0, "GitHub release token is required");
+  assert(token);
   const tag = sdkReleaseTag(publication, version);
-  // Plain semver publishes a normal release; a suffixed version stays a GitHub
-  // prerelease. Editor staging intake requires the flag to match the version.
-  const prerelease = version.includes("-");
-  const files = [];
-  for (const [environment, name] of Object.entries(publication.prerelease.assets)) {
-    verifySdkArchive(join(directory, name), environment, version, commit, publication);
-    const bundle = JSON.parse(readFileSync(join(directory, `${name}.sigstore.json`)));
-    assert(bundle && typeof bundle === "object" && !Array.isArray(bundle));
-    for (const filename of [name, `${name}.sigstore.json`]) {
-      files.push({ name: filename, bytes: readFileSync(join(directory, filename)) });
-    }
+  const files = new Map();
+  for (const [tier, name] of Object.entries(publication.prerelease.assets)) {
+    const path = join(directory, name);
+    verifySdkArchive(path, tier, version, commit, publication);
+    verifyBundle(path, path + ".sigstore.json", version, commit);
+    files.set(name, readFileSync(path));
+    files.set(name + ".sigstore.json", readFileSync(path + ".sigstore.json"));
   }
-  const headers = {
-    Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json",
-    "X-GitHub-Api-Version": "2022-11-28", "Content-Type": "application/json",
-  };
-  const api = (path, method = "GET", body) => request(`https://api.github.com/repos/${repository}/${path}`, {
-    method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  });
-  const json = async (response, expectedStatus) => {
-    assert.equal(response.status, expectedStatus, `GitHub SDK prerelease refused: HTTP ${response.status}`);
+  const headers = { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28" };
+  const api = async (path, method = "GET", body) => {
+    const response = await request(`https://api.github.com/repos/${repository}/${path}`, {
+      method, headers, redirect: "error", ...(body && { body: JSON.stringify(body) }),
+    });
+    if (method === "GET" && response.status === 404) return null;
+    assert.equal(response.ok, true, `${method} ${path}: HTTP ${response.status}`);
     return response.json();
   };
-  for (const path of [`git/ref/tags/${tag}`, `releases/tags/${tag}`]) {
-    const response = await api(path);
-    assert.equal(response.status, 404,
-      `SDK tag/release must be absent; HTTP ${response.status} is not absence proof`);
-  }
-  const ref = await json(await api("git/refs", "POST", { ref: `refs/tags/${tag}`, sha: commit }), 201);
-  assert.equal(ref.object.sha, commit);
-  const release = await json(await api("releases", "POST", {
-    tag_name: tag, target_commitish: commit, name: `SDK ${version}: staging and LAB`,
-    body: `Source: ${commit}. Packages and attached Sigstore bundles were produced by publish-sdk-npm.yml.`,
-    draft: true, prerelease, make_latest: "false",
-  }), 201);
+  const refPath = "git/ref/tags/" + tag;
+  let ref = await api(refPath);
+  if (!ref) ref = await api("git/refs", "POST", { ref: "refs/tags/" + tag, sha: commit });
+  assert.deepEqual([ref.object.type, ref.object.sha], ["commit", commit]);
+  let release = await api("releases/tags/" + tag);
+  if (!release) release = await api("releases", "POST", { tag_name: tag, target_commitish: commit,
+    name: `SDK ${version}: staging and LAB`, draft: true, prerelease: false, make_latest: "false" });
+  assert.equal(release.tag_name, tag);
+  assert.equal(release.prerelease, false);
   assert(Number.isSafeInteger(release.id) && release.id > 0);
-  assert.deepEqual(release.assets, [], "refuse any release with existing assets");
-  for (const file of files) {
-    const uploaded = await json(await request(
-      `https://uploads.github.com/repos/${repository}/releases/${release.id}/assets?name=${encodeURIComponent(file.name)}`,
-      { method: "POST", headers: { ...headers, "Content-Type": "application/octet-stream" }, body: file.bytes },
-    ), 201);
-    assert.equal(uploaded.name, file.name);
-    assert.equal(uploaded.size, file.bytes.length);
-    assert.equal(uploaded.state, "uploaded");
+  assert(release.assets.every(asset => files.has(asset.name)), "Unexpected SDK release asset");
+  for (const [name, bytes] of files) {
+    const existing = release.assets.find(asset => asset.name === name);
+    if (existing) {
+      assert.equal(existing.state, "uploaded");
+      if (name.endsWith(".sigstore.json")) {
+        // A rerun signs the same tarball again. Authenticate the retained bundle.
+        assert(Number.isSafeInteger(existing.id) && existing.id > 0);
+        const response = await request(`https://api.github.com/repos/${repository}/releases/assets/${existing.id}`,
+          { headers: { ...headers, Accept: "application/octet-stream" } });
+        assert(response.ok);
+        const bundle = Buffer.from(await response.arrayBuffer());
+        assert.equal(hash(bundle), existing.digest);
+        const file = join(directory, name + ".retained");
+        writeFileSync(file, bundle);
+        verifyBundle(join(directory, name.slice(0, -".sigstore.json".length)), file, version, commit);
+      } else {
+        assert.equal(existing.digest, hash(bytes), "Retained SDK archive differs from the promoted bytes");
+      }
+      continue;
+    }
+    assert.equal(release.draft, true, "An immutable SDK release is incomplete");
+    const uploaded = await request(`https://uploads.github.com/repos/${repository}/releases/${release.id}/assets?name=${encodeURIComponent(name)}`,
+      { method: "POST", headers: { ...headers, "Content-Type": "application/octet-stream" }, body: bytes, redirect: "error" });
+    assert.equal(uploaded.status, 201);
+    const asset = await uploaded.json();
+    assert.deepEqual([asset.name, asset.state, asset.digest], [name, "uploaded", hash(bytes)]);
   }
-  const currentRef = await json(await api(`git/ref/tags/${tag}`), 200);
-  assert.equal(currentRef.object.sha, commit, "SDK tag changed before publication");
-  const published = await json(await api(`releases/${release.id}`, "PATCH", {
-    draft: false, prerelease, make_latest: "false",
-  }), 200);
-  assert.equal(published.tag_name, tag);
-  assert.equal(published.draft, false);
-  assert.equal(published.prerelease, prerelease);
+  if (release.draft) {
+    assert.equal((await api(refPath)).object.sha, commit);
+    const production = await readProduction();
+    if (production !== commit) return production;
+    const visible = await api(`releases/${release.id}`, "PATCH", { draft: false, make_latest: "false" });
+    assert.deepEqual([visible.tag_name, visible.draft, visible.prerelease], [tag, false, false]);
+  }
+  return commit;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const root = resolve(import.meta.dirname, "..");
-  const publication = JSON.parse(readFileSync(join(root, "config/release-components.json"))).sdkPublication;
-  const { version } = JSON.parse(readFileSync(join(root, "runtime/packages/sdk/package.json")));
-  await publishSdkPrerelease({ directory: resolve(process.argv[2]), version,
-    commit: process.env.GITHUB_SHA, publication, token: process.env.GH_TOKEN });
+function verifyReleaseBundle(path, bundle, version, commit) {
+  execFileSync("gh", ["attestation", "verify", path, "--bundle", bundle, "--repo", repository,
+    "--deny-self-hosted-runners", "--signer-workflow", repository + "/.github/workflows/publish-npm.yml",
+    "--source-ref", "refs/tags/v" + version, "--source-digest", commit], { stdio: "inherit" });
 }

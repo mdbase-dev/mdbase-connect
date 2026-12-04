@@ -133,7 +133,7 @@ dependency direction, and quality gates are enforced by
 `cargo xtask arch` (Rust crate boundaries and WASM portability). See
 [code-quality.md](code-quality.md) and [maintainability.md](maintainability.md).
 
-The proposed [npm release line](npm-release-line.md) binds the six SDK, UI,
+The [npm release line](continuous-sdk-release.md) binds the six SDK, UI,
 translation and protocol package identities to one qualified build and version.
 
 ### TaskNotes setup from a plugin collection

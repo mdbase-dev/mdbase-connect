@@ -125,3 +125,14 @@ fn duplicate_json_field_with_matching_digest_is_refused() {
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
 }
+
+#[test]
+fn pack_verifier_refuses_unrecognized_material_even_with_matching_asset_digest() {
+    let fixture = Fixture::new("public-fields");
+    let mut asset: serde_json::Value = serde_json::from_slice(&vector()).unwrap();
+    asset["roots"][0]["private_key"] = serde_json::json!("synthetic fixture");
+    let bytes = serde_json::to_vec(&asset).unwrap();
+    let output = run(&args(&fixture.write(&bytes), &bytes));
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+}
