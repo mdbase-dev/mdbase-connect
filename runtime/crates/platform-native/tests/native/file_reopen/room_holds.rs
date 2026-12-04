@@ -180,3 +180,39 @@ fn a_whole_document_conflict_raised_before_join_stays_whole() {
     settle(&mut p, &mut h);
     assert_bodies(&p, &h, &mine, &mine, &mine);
 }
+
+#[test]
+fn a_viewer_autosave_stays_in_the_bound_room_file() {
+    use w::policy::{MemberSet, PolicyOp, Role};
+
+    for in_room in [false, true] {
+        let (svc, mut p, mut h) = open_pair("viewer-autosave", OLD);
+        if in_room {
+            h.r.room_join(h.s, RID).unwrap();
+        }
+        r::testkit::TestControlPlane::new(COL).append(
+            &svc,
+            vec![
+                PolicyOp::MemberSet(MemberSet {
+                    account: B16([0xab; 16]),
+                    role: Role::Owner,
+                }),
+                PolicyOp::MemberSet(MemberSet {
+                    account: r::testkit::TEST_OWNER,
+                    role: Role::Viewer,
+                }),
+            ],
+        );
+        settle(&mut p, &mut h);
+        let draft = doc("viewer draft");
+        save_file(&mut p, &mut h, &draft);
+        assert_bodies(&p, &h, OLD, OLD, &draft);
+        let holds = h.r.store().holds().unwrap();
+        if in_room {
+            assert!(holds.is_empty());
+        } else {
+            assert_eq!(holds.len(), 1);
+            assert_eq!(holds[0].reason, w::client::HoldReason::ReadOnly);
+        }
+    }
+}
