@@ -61,6 +61,12 @@ const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const REFRESH_MS = 30_000;
 /** Wall time one alarm may spend on back-to-back log catch-up wakes (connect#1993). */
 const CATCHUP_ALARM_MS = 10_000;
+/** Wall time one sync turn's log pump may run before it gives the turn back and
+ * continues at once (connect#2583). After a burst a hosted copy can pump about 200
+ * object uploads (about 0.46 s each, 3.6 s per round) for over 90 s; every
+ * activation, and so a new device's key grant, queued behind that one turn. Normal
+ * pumps take 0.1-0.6 s, and a catch-up turn is one round, which never stops here. */
+const PUMP_TURN_MS = 3_000;
 /** Both caught failures and unfinished opens back off (capped at 16 min).
  * Only consecutive unfinished opens on the same deployment can park the actor. */
 const OPEN_BACKOFF_STEPS = 5;
@@ -757,7 +763,7 @@ export class HostedCollection extends DurableObject<Env> {
       if (current() && hasGrantAppend(call.frame)) wakeLog(tag, this.escrow ? "escrow" : "hosted", "grant_emitted", undefined, grantRecipients(call.frame));
     } : undefined, tag ? (call, observation) => {
       if (current() && hasGrantAppend(call.frame)) wakeLog(tag, this.escrow ? "escrow" : "hosted", "grant_append_outcome", observation);
-    } : undefined, { tokenRefused: () => this.dropLogToken(), report, objectOrigins: this.objectOrigins, nonces: this.logNonces }));
+    } : undefined, { tokenRefused: () => this.dropLogToken(), report, objectOrigins: this.objectOrigins, nonces: this.logNonces, budgetMs: PUMP_TURN_MS }));
     if (observed) addPump(observed.pump, report);
     if (!current() || !await this.checkPinRebuild(engine) || !current()) return;
     if (!openingTimings) {
@@ -821,7 +827,8 @@ export class HostedCollection extends DurableObject<Env> {
     const probe = engine.nextWakeup(lab && !active && installMs == null && !engine.serving());
     // Preserve earlier deadlines; inhibited or stale storage continuations must
     // not schedule another wake. This local fence is not deletion currentness.
-    const at = Math.min(probe ?? poll, poll);
+    // A pump that gave the turn back continues at once, after any queued turn.
+    const at = report.yielded ? Date.now() : Math.min(probe ?? poll, poll);
     // During open, only the opener installs the poll, after its final native checks.
     if (!openingTimings) await timed(steps, "schedule", () => this.alarms.schedule(at, current));
     return { at, logDrained: report.drained && report.failed === 0 };

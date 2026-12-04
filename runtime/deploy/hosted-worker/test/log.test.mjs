@@ -364,3 +364,40 @@ test("the pump report counts rounds, calls, failures, refusals and timeouts, and
     { rounds: 2, calls: 4, failed: 3, refused: 1, timedOut: 1, slowestMs: 15_000, slowestMethod: "head" });
   assert.deepEqual(e.seen.filter(([kind]) => kind === "failed").map(([, id]) => id), [2, 3, 4]);
 });
+
+test("past its budget the pump stops at a round boundary, leaving the rest queued in order (connect#2583)", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const log = { async fetch(url) {
+    if (url.endsWith("/v1/nonce")) return new Response(nonce);
+    t.mock.timers.tick(1_000);
+    return new Response(new Uint8Array([1]));
+  } };
+  const queued = [[1, 2], [3, 4], [5, 6], [7, 8]].map((ids) => ids.map((id) => ({ id, frame: frame("put_object") })));
+  const e = pumpEngine(queued);
+  const first = new PumpReport();
+  await pumpLog(log, e, async () => "t", () => true, new StaleAppendStore(), 64, undefined, undefined, undefined, { report: first, budgetMs: 3_000 });
+  // Round 1 ends at 2 s (under budget), round 2 at 4 s: the third round is not taken.
+  assert.deepEqual({ yielded: first.yielded, drained: first.drained, rounds: first.rounds, calls: first.calls }, { yielded: true, drained: false, rounds: 2, calls: 4 });
+  const rest = new PumpReport();
+  await pumpLog(log, e, async () => "t", () => true, new StaleAppendStore(), 64, undefined, undefined, undefined, { report: rest, budgetMs: 3_000 });
+  assert.deepEqual({ yielded: rest.yielded, calls: rest.calls }, { yielded: true, calls: 4 });
+  const last = new PumpReport();
+  await pumpLog(log, e, async () => "t", () => true, new StaleAppendStore(), 64, undefined, undefined, undefined, { report: last, budgetMs: 3_000 });
+  assert.deepEqual({ yielded: last.yielded, drained: last.drained, calls: last.calls }, { yielded: false, drained: true, calls: 0 });
+  assert.deepEqual(e.seen.map(([kind, id]) => [kind, id]), [1, 2, 3, 4, 5, 6, 7, 8].map((id) => ["reply", id]), "each call once, in order");
+});
+
+test("a pump within its budget, or with none, never stops early", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const log = { async fetch(url) {
+    if (url.endsWith("/v1/nonce")) return new Response(nonce);
+    t.mock.timers.tick(1_000);
+    return new Response(new Uint8Array([1]));
+  } };
+  for (const budgetMs of [10_000, undefined]) {
+    const e = pumpEngine([[{ id: 1, frame: frame("read") }], [{ id: 2, frame: frame("read") }], [{ id: 3, frame: frame("read") }], [{ id: 4, frame: frame("read") }]]);
+    const report = new PumpReport();
+    await pumpLog(log, e, async () => "t", () => true, new StaleAppendStore(), 64, undefined, undefined, undefined, { report, budgetMs });
+    assert.deepEqual({ yielded: report.yielded, drained: report.drained, calls: report.calls }, { yielded: false, drained: true, calls: 4 }, `budget ${budgetMs}`);
+  }
+});

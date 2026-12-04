@@ -354,6 +354,9 @@ export class PumpReport {
   /** The slowest call's wall time and LS method. */
   slowestMs = 0;
   slowestMethod: string | null = null;
+  /** The pump ended at a round boundary past its wall-time budget (`hooks.budgetMs`)
+   * with calls possibly still queued: the caller continues it at once. */
+  yielded = false;
   /** True when the pump sent no work and nothing failed. */
   get quiet(): boolean { return this.work === 0 && this.failed === 0; }
 }
@@ -366,12 +369,16 @@ export interface PumpHooks {
   report?: PumpReport;
   /** The actor's piggybacked nonces, kept across pumps (default: this pump's own). */
   nonces?: SpareNonces;
+  /** Wall time after which the pump stops at the next round boundary (connect#2583). */
+  budgetMs?: number;
 }
 
 /** Move every queued log call (and the calls their replies queue) until quiet.
  * A log-service 401/403 drops the held token (`hooks.tokenRefused`); the rest of
  * that round fails to the engine and the next round mints a fresh token, once:
- * a second refusal in the same pump ends it. */
+ * a second refusal in the same pump ends it. Past `hooks.budgetMs` the pump stops
+ * before taking another round from the engine, so no call is left half-sent and
+ * the engine keeps the rest queued in order (`report.yielded`). */
 export async function pumpLog(
   log: Fetcher,
   engine: Engine,
@@ -386,8 +393,13 @@ export async function pumpLog(
 ): Promise<void> {
   let refreshed = false;
   const nonces = hooks.nonces ?? new SpareNonces();
+  const began = Date.now();
   rounds: for (let i = 0; i < maxRounds; i++) {
     if (!fence()) return;
+    if (i > 0 && hooks.budgetMs !== undefined && Date.now() - began >= hooks.budgetMs) {
+      if (hooks.report) hooks.report.yielded = true;
+      return;
+    }
     // A bound session with nothing queued needs no token: quiet.
     let calls = engine.logBound ? engine.logCalls() : [];
     if (engine.logBound && !calls.length) {
