@@ -140,6 +140,32 @@ fn moved_choice_file<'a>(
     pair.renamed_file(source, disk).map(|(path, _)| path)
 }
 
+// Take theirs discards the offered document even when the same record's
+// only physical draft is now at its new name. An unindexed or independent
+// copy, or a single byte of later typing, must keep its own evidence.
+fn discarded_mine_file(pair: &Pair, hold: &w::client::Hold) -> Option<String> {
+    let mine = text(Some(&hold.mine))?;
+    let mut holder_path = None;
+    for node in [&pair.holder, &pair.peer] {
+        for (path, doc) in files(node) {
+            if doc != mine {
+                continue;
+            }
+            let indexed = node.r.store().disk_state(&path)?;
+            if indexed.id != Some(hold.id)
+                || indexed.file_id.is_none()
+                || indexed.file_id != physical_file(node, &path)
+            {
+                return None;
+            }
+            if node.n == pair.holder.n && holder_path.replace(path).is_some() {
+                return None;
+            }
+        }
+    }
+    holder_path.filter(|path| path != &hold.path)
+}
+
 // The peer's copy of the same note is not a second local choice. A different
 // identity, a different physical path, or a selected side still owns its words.
 fn protected_words(
@@ -533,10 +559,7 @@ fn execute(pair: &mut Pair, evidence: &mut Evidence, action: Step) -> Result<(),
             }
             let device = node.n;
             let discarded = if !*dev && *how == 2 {
-                let disk = files(&pair.holder);
-                moved_choice_file(pair, evidence, &disk, &h)
-                    .filter(|p| disk.get(*p).map(String::as_str) == mine)
-                    .map(str::to_owned)
+                discarded_mine_file(pair, &h)
             } else {
                 None
             };
@@ -693,6 +716,102 @@ fn settle_files(pair: &mut Pair) -> Result<(), String> {
     pair.step(Step::Advance(310_000))?;
     pair.observe_until_settled();
     Ok(())
+}
+
+// Seed 28 leaves an original-ID choice at a.md after its file moved to b.md.
+fn answer_seed_28_with_moved_file(late_word: bool) {
+    let mut pair = Pair::new(28);
+    let dirs = [pair.holder.dir.clone(), pair.peer.dir.clone()];
+    let b = "notes/b.md";
+    let edit = |peer, header, path: &str| Step::Edit {
+        peer,
+        header,
+        path: path.into(),
+    };
+    for step in [
+        Step::Link(false),
+        Step::Rename {
+            peer: true,
+            from: PATH.into(),
+            to: b.into(),
+        },
+        edit(false, false, PATH),
+        Step::Advance(3001),
+        edit(true, false, b),
+        Step::Link(true),
+        Step::Advance(3001),
+        Step::Report(b.into()),
+        edit(true, true, b),
+        edit(true, false, b),
+        Step::Join(b.into()),
+        Step::Leave,
+        Step::Release,
+    ] {
+        pair.step(step).unwrap();
+    }
+    settle_files(&mut pair).unwrap();
+    let original = pair
+        .holder
+        .r
+        .list_holds(pair.holder.s)
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!((original.id, original.path.as_str()), (RID, PATH));
+    let mine = text(Some(&original.mine)).unwrap();
+    assert!(mine.contains("token02z"));
+    assert!(text(original.theirs.as_ref()).unwrap().contains("token04z"));
+    assert!(!files(&pair.holder).contains_key(PATH));
+    assert_eq!(files(&pair.holder)[b], mine);
+    assert_eq!(pair.holder.r.store().disk_state(b).unwrap().id, Some(RID));
+
+    if late_word {
+        fs::write(
+            pair.holder.dir.join("vault").join(b),
+            format!("{mine} neighbour"),
+        )
+        .unwrap();
+        pair.written.insert("neighbour".into());
+        assert_eq!(
+            pair.holder.r.list_holds(pair.holder.s).unwrap(),
+            [original.clone()]
+        );
+        assert_eq!(discarded_mine_file(&pair, &original), None);
+    } else {
+        assert_eq!(discarded_mine_file(&pair, &original).as_deref(), Some(b));
+    }
+    let mut evidence = Evidence::default();
+    execute(&mut pair, &mut evidence, Step::Answer(false, RID, 2)).unwrap();
+    settle_files(&mut pair).unwrap();
+    let confirmed = records(&pair.peer);
+    assert_eq!(confirmed[b].0, RID);
+    assert_eq!(records(&pair.holder), confirmed);
+    assert_eq!(files(&pair.peer)[b], confirmed[b].1);
+    if late_word {
+        assert!(pair.written.contains("neighbour"));
+        let choices = pair.holder.r.list_holds(pair.holder.s).unwrap();
+        let current = choices.iter().find(|h| h.id == RID && h.path == b).unwrap();
+        assert!(text(Some(&current.mine)).unwrap().contains("neighbour"));
+        assert_eq!(text(current.theirs.as_ref()), Some(confirmed[b].1.as_str()));
+    } else {
+        assert!(!pair.written.contains("token02z"));
+        assert!(visible_choices(&mut pair).is_empty());
+        assert_eq!(files(&pair.holder)[b], confirmed[b].1);
+    }
+    drop(pair);
+    for dir in dirs {
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn seed_28_take_theirs_discards_the_exact_offered_file_on_its_original_id() {
+    answer_seed_28_with_moved_file(false);
+}
+
+#[test]
+fn seed_28_take_theirs_preserves_a_word_typed_after_the_offer() {
+    answer_seed_28_with_moved_file(true);
 }
 
 fn inspect(pair: &mut Pair, ev: &mut Evidence, final_state: bool) {
