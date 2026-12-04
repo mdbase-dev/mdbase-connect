@@ -425,3 +425,34 @@ test("LAB invocation lines: one tagged line per alarm and activation; none outsi
   }
   assert.deepEqual(lab.map(l => [l.applied, l.behind]), [[20, 20], [36, 4]]);
 });
+
+test("LAB invocation lines: the wait for the sync turn and each awaited sync step, in ms (connect#2583)", async () => {
+  let clock = 1_000_000_000_000;
+  const lines = [];
+  mock.method(console, "info", (line) => lines.push(JSON.parse(line)));
+  mock.method(Date, "now", () => clock);
+  const t = labObject();
+  t.o.pitrClosed = false;
+  const e = Object.assign(servingEngine(["subscribe", "read"]), { refresh() {},
+    catchupFacts: () => ({ applied: 1, headKnown: 1, caughtUp: true, grantWaiting: false, grantDue: false }) });
+  t.o.engine = e;
+  t.o.lastRefresh = 0;
+  // An earlier turn holds the sync turn for 11 ms; a token takes 7, each log call 13, the alarm write 5.
+  t.o.syncing = new Promise((resolve) => setTimeout(() => { clock += 11; resolve(); }, 5));
+  t.o.token = async () => { clock += 7; return "t"; };
+  const log = t.o.log;
+  let calls = 0;
+  t.o.log = () => { const l = log(); return { fetch: async (...args) => { calls++; clock += 13; return l.fetch(...args); } }; };
+  const { storage } = t.o.ctx;
+  const setAlarm = storage.setAlarm;
+  storage.setAlarm = async (at) => { clock += 5; return setAlarm(at); };
+  const started = clock;
+  await t.o.alarm();
+  mock.restoreAll();
+  const [line] = lines.filter((l) => l.event === "hosted_invocation");
+  assert.ok(calls > 0);
+  assert.deepEqual([line.turn_ms, line.pump_ms, line.token_ms, line.cache_ms, line.poll_ms, line.wake_ms, line.schedule_ms],
+    [11, 7 + 13 * calls, 7, 0, 0, 0, 5], "the token is part of the pump");
+  assert.equal(line.elapsed_ms, clock - started);
+  assert.equal(line.elapsed_ms, line.turn_ms + line.pump_ms + line.schedule_ms, "nothing else awaited");
+});

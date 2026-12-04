@@ -48,6 +48,19 @@ export function wakeLog(tag: string, role: "hosted" | "escrow", phase: "wake_rec
 }
 /** Engine catch-up diagnostics (`hd_catchup_facts`): numbers and flags only. */
 export type CatchupFacts = { applied: number; headKnown: number; caughtUp: boolean; grantWaiting: boolean; grantDue: boolean };
+/** Milliseconds one invocation spent, summed over its sync turns, waiting for a
+ * turn and in each awaited step of `sync()` (connect#2583). `token` is the part of
+ * `pump` (and of attachment reads) spent getting a log token. Durations only. */
+export type SyncSteps = { turn: number; pump: number; token: number; cache: number; poll: number; wake: number; schedule: number };
+export function syncSteps(): SyncSteps {
+  return { turn: 0, pump: 0, token: 0, cache: 0, poll: 0, wake: 0, schedule: 0 };
+}
+/** Run `work`, adding its duration to `steps[step]` when the invocation is observed. */
+export async function timed<T>(steps: SyncSteps | undefined, step: keyof SyncSteps, work: () => Promise<T>): Promise<T> {
+  if (!steps) return work();
+  const from = Date.now();
+  try { return await work(); } finally { steps[step] += Date.now() - from; }
+}
 /** One alarm or activation invocation, as the host saw it at its end. */
 export type InvocationSample = {
   kind: "alarm" | "activate";
@@ -62,6 +75,7 @@ export type InvocationSample = {
   /** Engine's next wakeup and the stored alarm, as absolute host ms. */
   nextWakeup: number | null;
   alarm: number | null;
+  steps: SyncSteps;
   started: number;
   now: number;
 };
@@ -86,6 +100,8 @@ export function invocationLog(lab: boolean, tag: string | null, s: InvocationSam
       next_wakeup_ms: s.nextWakeup === null ? null : s.nextWakeup - s.now,
       alarm_ms: s.alarm === null ? null : s.alarm - s.now,
       elapsed_ms: Math.max(0, s.now - s.started),
+      turn_ms: s.steps.turn, pump_ms: s.steps.pump, token_ms: s.steps.token, cache_ms: s.steps.cache,
+      poll_ms: s.steps.poll, wake_ms: s.steps.wake, schedule_ms: s.steps.schedule,
     }));
   } catch { /* Logging is not authority. */ }
 }
