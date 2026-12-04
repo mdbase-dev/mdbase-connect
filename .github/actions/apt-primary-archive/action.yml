@@ -9,11 +9,17 @@ runs:
     - shell: bash
       run: |
         set -euo pipefail
+        primary=http://archive.ubuntu.com/ubuntu/
+        # Hosted runners name the mirror through mirror+file:/etc/apt/apt-mirrors.txt.
         for f in /etc/apt/sources.list /etc/apt/sources.list.d/*; do
-          if [[ -f $f ]]; then sudo sed -i 's#azure\.archive\.ubuntu\.com#archive.ubuntu.com#g' "$f"; fi
+          if [[ -f $f ]]; then
+            sudo sed -i -E "s#mirror\+file:/etc/apt/apt-mirrors\.txt/?#$primary#g; s#azure\.archive\.ubuntu\.com#archive.ubuntu.com#g" "$f"
+          fi
         done
-        if grep -rqs 'azure\.archive\.ubuntu\.com' /etc/apt/sources.list /etc/apt/sources.list.d; then
-          echo '::error::apt sources still name azure.archive.ubuntu.com'
+        if [[ -f /etc/apt/apt-mirrors.txt ]]; then echo "$primary" | sudo tee /etc/apt/apt-mirrors.txt >/dev/null; fi
+        if grep -rqsE 'azure\.archive\.ubuntu\.com|mirror\+file:' /etc/apt/sources.list /etc/apt/sources.list.d /etc/apt/apt-mirrors.txt; then
+          echo '::error::apt still uses azure.archive.ubuntu.com or a mirror list'
           exit 1
         fi
         printf 'Acquire::http::Timeout "30";\nAcquire::Retries "3";\n' | sudo tee /etc/apt/apt.conf.d/80primary-archive >/dev/null
+        grep -rhE '^(URIs:|deb )' /etc/apt/sources.list /etc/apt/sources.list.d || true

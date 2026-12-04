@@ -20,7 +20,12 @@ test("Editor and Server CI browser installs fetch system packages from archive.u
     }
   }
   const action = await readFile(resolve(repoRoot, ".github/actions/apt-primary-archive/action.yml"), "utf8");
-  assert.match(action, /sed -i 's#azure\\\.archive\\\.ubuntu\\\.com#archive\.ubuntu\.com#g'/);
+  // Hosted runners' deb822 sources read the mirror from a mirror list, which
+  // named the Azure mirror for every suite, security included.
+  assert.match(action, /s#mirror\\\+file:\/etc\/apt\/apt-mirrors\\\.txt\/\?#\$primary#g; s#azure\\\.archive\\\.ubuntu\\\.com#archive\.ubuntu\.com#g/);
+  assert.match(action, /primary=http:\/\/archive\.ubuntu\.com\/ubuntu\/\n/);
+  assert.match(action, /echo "\$primary" \| sudo tee \/etc\/apt\/apt-mirrors\.txt/);
+  assert.match(action, /grep -rqsE 'azure\\\.archive\\\.ubuntu\\\.com\|mirror\\\+file:' \/etc\/apt\/sources\.list \/etc\/apt\/sources\.list\.d \/etc\/apt\/apt-mirrors\.txt; then/);
   assert.match(action, /Acquire::http::Timeout "30";\\nAcquire::Retries "3";/);
   assert.match(action, /exit 1/);
 });
