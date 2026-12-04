@@ -1982,9 +1982,9 @@ the editor or publishing to the path.
 When the session holding a file also joins its record's room, it owns the
 body in the file. The fence continues to deliver confirmed headers. The
 replica captures header edits separately and compares verified body bytes
-with confirmed room entries to establish agreement. Each editor row can
-remember the body's agreement, confirmation history, and an outstanding
-conditional capture. This local format is version 4.
+with confirmed room entries to establish agreement. Store format version 4
+keeps the agreement and confirmed-body history on the editor row. The
+existing pending mutation records a conditional capture until it settles.
 
 Leaving the room or releasing the path starts exit. A disconnected holder
 can reclaim its path and rejoin within 15 seconds, including after restart.
@@ -2021,8 +2021,8 @@ Let K be the agreed body, F the verified file body and R the confirmed record bo
    above. A conflict or any other result waits until 15 seconds from exit.
    Recompute on each intervening record revision. Submit the merged body
    conditional on the revision compared. A stale-revision refusal requires a
-   fresh decision from K. On confirmation by entry or snapshot receipt, F becomes the agreement and the
-   new history starts with the confirmed result. If the file has changed
+   fresh decision from K. On confirmation by entry or snapshot receipt, F
+   becomes the agreement and the new history starts with the confirmed result. If the file has changed
    again, merge the later save from F using the same elapsed deadline.
    Otherwise the fence delivers the result while the path is held and
    ordinary conditional publication delivers it after release. A merge
@@ -2042,8 +2042,8 @@ keeps the newest 32 confirmed body hashes since agreement and whether
 a body-changing entry deleted a nonempty range in its body edits. A body
 change without inspectable edits also counts as a possible removal. When an
 exit capture confirms, its fresh history records a removal if the result
-does not contain F's scalars in order. A
-snapshot gap counts as a possible removal and retains the received body's
+does not contain F's scalars in order. A snapshot gap counts as a possible
+removal and retains the received body's
 hash among the 32. A header conflict leaves body agreement active on
 verified reads and clean reports. Agreement needs newly observed bytes whose
 body matches the record in either order, or a fresh clean report matching
