@@ -1294,7 +1294,21 @@ fn comparison(
         }
         let mut ordinary_index = 0;
         let mut local_rename = false;
+        // The same literal moves need the same native evidence on both builds.
+        // A deleted inode can otherwise be reused for an unrelated publication
+        // before the watcher's move window expires (ordinary seed 1573).
+        let mut ordinary_files = BTreeMap::new();
         for slot in 0..tape.map_or(12, <[String]>::len) {
+            if profile == Profile::Ordinary {
+                for node in [&pair.holder, &pair.peer] {
+                    for path in files(node).keys() {
+                        let id = physical_file(node, path).expect("physical Markdown file");
+                        ordinary_files.entry((node.n, id)).or_insert_with(|| {
+                            fs::File::open(node.dir.join("vault").join(path)).unwrap()
+                        });
+                    }
+                }
+            }
             let input = tape.map(|script| script[slot].as_str());
             if let Some(literal) = input {
                 program.push(literal.to_owned());
