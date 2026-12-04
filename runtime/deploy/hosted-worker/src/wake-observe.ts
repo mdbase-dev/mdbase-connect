@@ -64,12 +64,13 @@ export async function timed<T>(steps: SyncSteps | undefined, step: keyof SyncSte
 /** What one invocation's log pumps did, summed over its sync turns (connect#2583).
  * `failed` counts every call the engine must retry; `timedOut` and `refused` are
  * part of it. Numbers and LS method names only. */
-export type PumpCounts = { rounds: number; calls: number; failed: number; refused: number; timedOut: number; slowestMs: number; slowestMethod: string | null };
+export type PumpCounts = { rounds: number; calls: number; failed: number; refused: number; timedOut: number; slowestMs: number; slowestMethod: string | null; yields: number };
 export function pumpCounts(): PumpCounts {
-  return { rounds: 0, calls: 0, failed: 0, refused: 0, timedOut: 0, slowestMs: 0, slowestMethod: null };
+  return { rounds: 0, calls: 0, failed: 0, refused: 0, timedOut: 0, slowestMs: 0, slowestMethod: null, yields: 0 };
 }
-/** Add one pump's counts to an invocation's. */
-export function addPump(total: PumpCounts, pump: PumpCounts): void {
+/** Add one pump's counts to an invocation's; `yielded` counts a pump that gave the turn back. */
+export function addPump(total: PumpCounts, pump: Omit<PumpCounts, "yields"> & { yielded: boolean }): void {
+  if (pump.yielded) total.yields++;
   total.rounds += pump.rounds; total.calls += pump.calls; total.failed += pump.failed;
   total.refused += pump.refused; total.timedOut += pump.timedOut;
   if (pump.slowestMs > total.slowestMs) { total.slowestMs = pump.slowestMs; total.slowestMethod = pump.slowestMethod; }
@@ -122,6 +123,7 @@ export function invocationLog(lab: boolean, tag: string | null, s: InvocationSam
       pump_rounds: s.pump.rounds, pump_calls: s.pump.calls, pump_failed: s.pump.failed,
       pump_refused: s.pump.refused, pump_timed_out: s.pump.timedOut, pump_slowest_ms: s.pump.slowestMs,
       pump_slowest_method: method === null || /^[a-z_]{1,24}$/.test(method) ? method : "other",
+      pump_yields: s.pump.yields,
     }));
   } catch { /* Logging is not authority. */ }
 }
