@@ -2465,3 +2465,67 @@ fn a_released_editor_file_receives_the_next_edit_after_keep_mine() {
     }
     assert_eq!(saved, latest.1);
 }
+
+#[test]
+#[ignore = "after both sides delete a held note, Keep mine can recreate its record without its file"]
+fn keep_mine_recreates_the_ordinary_file_after_both_deletes_and_a_restart() {
+    let mut pair = Pair::new(4587);
+    let dirs = [pair.holder.dir.clone(), pair.peer.dir.clone()];
+    let path = "new/folder/c.md";
+    let earlier = DOCUMENT.replace("initial", "earlier");
+    let local = DOCUMENT.replace("initial", "token07z initial");
+    pair.peer.change(Some(DOCUMENT), &earlier);
+    pair.step(Step::Rename {
+        peer: true,
+        from: PATH.into(),
+        to: path.into(),
+    })
+    .unwrap();
+    pair.step(Step::Link(false)).unwrap();
+    fs::write(pair.holder.dir.join("vault").join(path), &local).unwrap();
+    pair.holder.observe();
+    let version = |doc: String| DocVersion {
+        path: path.into(),
+        doc: Text::Inline(doc),
+    };
+    pair.peer.op(Op::Document(Document {
+        id: RID,
+        base: Some(version(earlier)),
+        new: Some(version(DOCUMENT.into())),
+        if_revision: None,
+    }));
+    pair.peer.drive();
+    pair.step(Step::Link(true)).unwrap();
+    observe_pair(&mut pair.peer, &mut pair.holder);
+    let assert_displayed = |p: &Pair| {
+        let shown = p.holder.r.store().hold(&RID).unwrap().unwrap();
+        assert_eq!(shown.path, path);
+        assert_eq!(shown.reason, w::client::HoldReason::Conflict);
+        assert_eq!(text(Some(&shown.mine)), Some(local.as_str()));
+        assert_eq!(text(shown.theirs.as_ref()), Some(DOCUMENT));
+    };
+    assert_displayed(&pair);
+    for peer in [true, false] {
+        pair.step(Step::Delete {
+            peer,
+            path: path.into(),
+        })
+        .unwrap();
+    }
+    pair = pair.restart();
+    settle_files(&mut pair).unwrap();
+    assert_displayed(&pair);
+    assert!(!files(&pair.holder).contains_key(path));
+    let mut evidence = Evidence::default();
+    final_checks(&mut pair, &mut evidence, 0).unwrap();
+    let latest = records(&pair.peer)[path].clone();
+    assert_eq!(latest.0, RID);
+    assert!(latest.1.starts_with(&local));
+    assert_eq!(records(&pair.holder)[path], latest);
+    let saved = files(&pair.holder).remove(path);
+    drop(pair);
+    for dir in dirs {
+        fs::remove_dir_all(dir).unwrap();
+    }
+    assert_eq!(saved, Some(latest.1));
+}
