@@ -17,6 +17,25 @@ struct Evidence {
 }
 
 impl Evidence {
+    fn observe_republished_files(&mut self, pair: &Pair) {
+        // Publication can restore a discarded version, making it an independent
+        // surviving source again. Check the holder's own file before a later act.
+        if !self.retired_documents.is_empty() {
+            let disk = files(&pair.holder);
+            for (path, doc) in disk {
+                if let Some(owner) = pair
+                    .holder
+                    .r
+                    .store()
+                    .disk_state(&path)
+                    .and_then(|row| row.id)
+                {
+                    self.retired_documents.remove(&(owner, doc));
+                }
+            }
+        }
+    }
+
     fn remember_records(&mut self, pair: &Pair) {
         for node in [&pair.peer, &pair.holder] {
             for (id, doc) in records(node).into_values() {
@@ -390,22 +409,7 @@ fn protected_after_peer_delete(
 }
 
 fn execute(pair: &mut Pair, evidence: &mut Evidence, action: Step) -> Result<(), String> {
-    // Publication can restore a discarded version, making it an independent
-    // surviving source again. Check the holder's own file before a later act.
-    if !evidence.retired_documents.is_empty() {
-        let disk = files(&pair.holder);
-        for (path, doc) in disk {
-            if let Some(owner) = pair
-                .holder
-                .r
-                .store()
-                .disk_state(&path)
-                .and_then(|row| row.id)
-            {
-                evidence.retired_documents.remove(&(owner, doc));
-            }
-        }
-    }
+    evidence.observe_republished_files(pair);
     let mut protected = BTreeSet::new();
     let mut delete = None;
     let mut unlinked_occupant = None;
@@ -1435,7 +1439,12 @@ fn tape_bytes(hex: &str) -> Result<Vec<u8>, String> {
         .collect()
 }
 
-fn replay_editor_call(pair: &mut Pair, literal: &str) -> Result<(), String> {
+fn replay_editor_call(
+    pair: &mut Pair,
+    evidence: &mut Evidence,
+    literal: &str,
+) -> Result<(), String> {
+    evidence.observe_republished_files(pair);
     let claim = if literal == "editor release" {
         None
     } else {
@@ -1467,6 +1476,7 @@ fn replay_editor_call(pair: &mut Pair, literal: &str) -> Result<(), String> {
     pair.claim = path;
     pair.trace.push(literal.into());
     settle(&mut pair.peer, &mut pair.holder);
+    evidence.remember_records(pair);
     Ok(())
 }
 
@@ -1514,16 +1524,19 @@ fn comparison(
                 program.push(literal.to_owned());
                 if literal.starts_with("editor ") {
                     if profile == Profile::EditorControl {
-                        replay_editor_call(&mut pair, literal)?;
-                        ev.remember_records(&pair);
+                        replay_editor_call(&mut pair, &mut ev, literal)?;
                     }
                     continue;
                 }
                 if let Some(ms) = literal.strip_prefix(WATCHER_WAIT) {
-                    pair.step(Step::Advance(
-                        ms.parse()
-                            .map_err(|_| format!("invalid watcher wait {ms}"))?,
-                    ))?;
+                    execute(
+                        &mut pair,
+                        &mut ev,
+                        Step::Advance(
+                            ms.parse()
+                                .map_err(|_| format!("invalid watcher wait {ms}"))?,
+                        ),
+                    )?;
                     continue;
                 }
             }
@@ -1634,7 +1647,7 @@ fn comparison(
                 };
                 *program.last_mut().unwrap() = action_name(&selected);
                 program.insert(program.len() - 1, dirty.clone());
-                replay_editor_call(&mut pair, &dirty)?;
+                replay_editor_call(&mut pair, &mut ev, &dirty)?;
                 Some(clean)
             } else {
                 None
@@ -1649,9 +1662,8 @@ fn comparison(
                 ev.problems.insert(format!("action error {e}"));
             }
             if let Some(clean) = editor_save {
-                replay_editor_call(&mut pair, &clean)?;
+                replay_editor_call(&mut pair, &mut ev, &clean)?;
                 program.push(clean);
-                ev.remember_records(&pair);
             }
             if debug {
                 eprintln!(
