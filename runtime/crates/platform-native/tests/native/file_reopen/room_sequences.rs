@@ -159,10 +159,6 @@ struct Pair {
     // Local sources that the watcher has not finished correlating. A native
     // ID and a byte match can name different sources in this window on main.
     removed_sources: BTreeMap<String, RemovedSource>,
-    dismissed_unlinks: BTreeMap<B16, i64>,
-    discarded_sources: BTreeSet<(B16, B16)>,
-    missing_save_sources: BTreeMap<B16, (String, bool)>,
-    compacted_through: u64,
 }
 
 impl Pair {
@@ -190,10 +186,6 @@ impl Pair {
             edit_index: None,
             written: BTreeSet::new(),
             removed_sources: BTreeMap::new(),
-            dismissed_unlinks: BTreeMap::new(),
-            discarded_sources: BTreeSet::new(),
-            missing_save_sources: BTreeMap::new(),
-            compacted_through: 0,
         };
         pair.create(NAMES[1]);
         settle(&mut pair.peer, &mut pair.holder);
@@ -270,33 +262,6 @@ impl Pair {
     }
 
     fn step(&mut self, step: Step) -> Result<(), String> {
-        let copy = match &step {
-            Step::Answer(false, id, 2) => self.holder.r.store().hold(id).unwrap(),
-            Step::Delete { peer: false, path } => self
-                .holder
-                .r
-                .store()
-                .holds()
-                .unwrap()
-                .into_iter()
-                .find(|h| h.path == *path && h.base.is_none() && h.theirs.is_none()),
-            Step::Answer(false, id, _) => {
-                self.discarded_sources.retain(|(_, copy)| copy != id);
-                None
-            }
-            _ => None,
-        };
-        if let Some(copy) = copy.filter(|h| h.base.is_none() && h.theirs.is_none()) {
-            for row in self.holder.r.store().pending(None, 64).unwrap() {
-                if !row.submitted && row.mutation.source == w::intent::Source::External
-                    && row.mutation.ops.iter().any(|op| {
-                        matches!(op, w::attachment_runtime_v1::Op::Legacy(Op::Document(d))
-                            if d.id != copy.id && d.new.as_ref().is_some_and(|v| v.path == copy.path))
-                    }) {
-                    self.discarded_sources.insert((row.mutation.id, copy.id));
-                }
-            }
-        }
         let p = &mut self.peer;
         let h = &mut self.holder;
         let index = self.edit_index.take().unwrap_or(self.trace.len());
@@ -389,27 +354,6 @@ impl Pair {
                         if_revision: None,
                     }));
                 } else {
-                    for pending in h.r.store().pending(None, 64).unwrap() {
-                        for op in &pending.mutation.ops {
-                            if let w::attachment_runtime_v1::Op::Legacy(Op::Document(d)) = op
-                                && let (Some(base), Some(saved)) = (&d.base, &d.new)
-                                && saved.path == path
-                                && let (Text::Inline(before), Text::Inline(after)) =
-                                    (&base.doc, &saved.doc)
-                                && after == &old
-                            {
-                                let header = |s: &str| {
-                                    mdbn_core::doc::Document::parse_at(&path, s)
-                                        .frontmatter_block_source()
-                                        .to_owned()
-                                };
-                                self.missing_save_sources.insert(
-                                    pending.mutation.id,
-                                    (path.clone(), header(before) != header(after)),
-                                );
-                            }
-                        }
-                    }
                     // This unlink ends every witnessed move of this physical
                     // file. The OS may reuse its native ID for a later arrival.
                     let unlinked = physical_file(h, &path);
@@ -477,25 +421,13 @@ impl Pair {
             Step::Snapshot => {
                 p.r.build_snapshot_now().map_err(|e| format!("{e:?}"))?;
                 p.drive();
-                self.compacted_through = p.r.head().seq;
-                self.svc.compact(&COL, self.compacted_through);
+                self.svc.compact(&COL, p.r.head().seq);
                 let _ = h.log.poll_pushes();
                 if self.online {
                     h.r.on_log_push(LogPush::Reconnected);
                 }
             }
             Step::Dismiss(id, mutation) => {
-                if let Some(hold) = h.r.store().hold(&id).unwrap()
-                    && hold.saves == 1
-                    && hold.mine == w::snapshot::TextOrBlob::Text(String::new())
-                    && h.r.store().local_receipt(&mutation).unwrap().is_some()
-                    && p.r.store().conflicts(Some(&id)).unwrap().iter().any(|row| {
-                        row.mutation == mutation
-                            && row.conflict.kind == w::entry::ConflictKind::Delete
-                    })
-                {
-                    self.dismissed_unlinks.insert(id, hold.since);
-                }
                 p.op(Op::ConflictDismiss(w::intent::ConflictDismiss {
                     mutation,
                     record: id,
@@ -543,178 +475,6 @@ impl Pair {
             }
         }
         settle(&mut self.peer, &mut self.holder);
-        Ok(())
-    }
-
-    fn check(&mut self) -> Result<(), String> {
-        let confirmed = records(&self.peer);
-        if records(&self.holder) != confirmed {
-            return Err("confirmed records differ".into());
-        }
-        let mut offered = confirmed
-            .values()
-            .map(|(_, doc)| doc.clone())
-            .collect::<Vec<_>>();
-        for node in [&mut self.holder, &mut self.peer] {
-            let disk = files(node);
-            let holds = node.r.list_holds(node.s).unwrap();
-            let mut ids = BTreeSet::new();
-            let mut held_paths = BTreeSet::new();
-            for hold in &holds {
-                if !ids.insert(hold.id) || !held_paths.insert(hold.path.as_str()) {
-                    return Err(format!(
-                        "device {} offers duplicate choices at {}: {holds:?}; records {confirmed:?}; files {disk:?}",
-                        node.n, hold.path
-                    ));
-                }
-                let local = disk
-                    .get(&hold.path)
-                    .map(|f| w::snapshot::TextOrBlob::Text(f.clone()));
-                let current = confirmed.iter().find(|(_, (id, _))| id == &hold.id);
-                let tombstone = node.r.store().tombstone(&hold.id).unwrap();
-                // An existing conflict can survive agreement on deletion. The
-                // empty side denotes an unlink only with indexed and physical
-                // absence. A zero-byte document follows the content cases below.
-                let both_deleted = local.is_none()
-                    && node.r.store().disk_revision(&hold.path).is_none()
-                    && current.is_none()
-                    && tombstone.as_ref().is_some_and(|t| t.path == hold.path)
-                    && hold.mine == w::snapshot::TextOrBlob::Text(String::new())
-                    && hold.theirs.is_none();
-                if both_deleted && !confirmed.contains_key(&hold.path) {
-                    continue;
-                }
-                // A queued unlink that conflicts with a peer edit offers the
-                // deletion against the current text on the original identity.
-                // A stale index entry for a different, subsequently moved
-                // file does not contradict physical absence and a logged unlink.
-                if local.is_none()
-                    && (node.r.store().disk_revision(&hold.path).is_none()
-                        || node
-                            .r
-                            .store()
-                            .disk_state(&hold.path)
-                            .and_then(|row| row.id)
-                            .is_some_and(|id| id != hold.id)
-                            && node
-                                .r
-                                .store()
-                                .conflicts(Some(&hold.id))
-                                .unwrap()
-                                .iter()
-                                .any(|c| {
-                                    c.conflict.lost
-                                        == w::attachment_runtime_v1::ConflictValue::Legacy(
-                                            w::entry::ConflictValue::Deleted,
-                                        )
-                                        && node
-                                            .r
-                                            .store()
-                                            .local_receipt(&c.mutation)
-                                            .unwrap()
-                                            .is_some_and(|r| r.seq == Some(c.seq))
-                                }))
-                    && hold.mine == w::snapshot::TextOrBlob::Text(String::new())
-                    && current.is_some_and(|(path, (_, doc))| {
-                        path == &hold.path
-                            && hold.theirs == Some(w::snapshot::TextOrBlob::Text(doc.clone()))
-                    })
-                {
-                    continue;
-                }
-                // A save whose source disappeared can survive only in its queued
-                // write. Verify that provenance independently of the offered text.
-                if local.is_some()
-                    && local != Some(hold.mine.clone())
-                    && current.is_some_and(|(path, (_, doc))| {
-                        path == &hold.path && disk.get(path) == Some(doc) && hold.theirs == local
-                    })
-                    && !disk.keys().any(|path| {
-                        path != &hold.path
-                            && node.r.store().disk_state(path).and_then(|row| row.id)
-                                == Some(hold.id)
-                    })
-                {
-                    let store = node.r.store();
-                    let mut writes = store.pending(None, 64).unwrap();
-                    for conflict in store.conflicts(Some(&hold.id)).unwrap() {
-                        if let Some((seq, row)) = store
-                            .own_retained(conflict.seq.saturating_sub(1), 1)
-                            .unwrap()
-                            .into_iter()
-                            .next()
-                            && seq == conflict.seq
-                            && row.mutation.id == conflict.mutation
-                        {
-                            writes.push(row);
-                        }
-                    }
-                    if writes.iter().any(|row| !row.submitted && row.mutation.source == w::intent::Source::External
-                        && row.mutation.ops.iter().any(|op| matches!(op,
-                            w::attachment_runtime_v1::Op::Legacy(Op::Document(d)) if d.id == hold.id
-                            && d.new.as_ref().is_some_and(|v| matches!((&v.doc,&hold.mine),
-                                (Text::Inline(saved),w::snapshot::TextOrBlob::Text(mine)) if saved == mine)))))
-                    {
-                        if let w::snapshot::TextOrBlob::Text(text) = &hold.mine {
-                            offered.push(text.clone());
-                        }
-                        continue;
-                    }
-                }
-                if local.as_ref() != Some(&hold.mine) {
-                    return Err(format!(
-                        "device {} prompt for {} offers {:?} but disk has {:?}",
-                        node.n, hold.path, hold.mine, local
-                    ));
-                }
-                match (current, tombstone) {
-                    // An original-identity conflict at its confirmed path offers
-                    // the verified local file against the current confirmed bytes.
-                    (Some((path, (_, doc))), None)
-                        if path == &hold.path
-                            && hold.theirs == Some(w::snapshot::TextOrBlob::Text(doc.clone())) => {}
-                    // A deleted original offers the file against deletion. Its
-                    // tombstone identifies the note that Keep mine can restore.
-                    (None, Some(tomb)) if tomb.path == hold.path && hold.theirs.is_none() => {}
-                    // A detached draft owns these bytes independently. No
-                    // confirmed record or tombstone ever held its identity.
-                    (None, None) if hold.base.is_none() && hold.theirs.is_none() => {}
-                    _ => {
-                        return Err(format!(
-                            "device {} invalid ownership or offered text for choice {:?} at {}",
-                            node.n, hold, hold.path
-                        ));
-                    }
-                }
-                for side in [Some(&hold.mine), hold.theirs.as_ref()]
-                    .into_iter()
-                    .flatten()
-                {
-                    if let w::snapshot::TextOrBlob::Text(s) = side {
-                        offered.push(s.clone());
-                    }
-                }
-            }
-            for (path, (_, doc)) in &confirmed {
-                if disk.get(path) != Some(doc) && !held_paths.contains(path.as_str()) {
-                    return Err(format!(
-                        "device {} lacks confirmed file {path}: actual {:?}, wanted {doc:?}",
-                        node.n,
-                        disk.get(path)
-                    ));
-                }
-            }
-            for path in disk.keys() {
-                if !confirmed.contains_key(path) && !held_paths.contains(path.as_str()) {
-                    return Err(format!("device {} has orphan file {path}", node.n));
-                }
-            }
-        }
-        for t in &self.written {
-            if !offered.iter().any(|doc| doc.contains(t)) {
-                return Err(format!("missing typed text {t}"));
-            }
-        }
         Ok(())
     }
 

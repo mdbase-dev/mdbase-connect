@@ -9,9 +9,6 @@ struct Evidence {
     deletes: BTreeSet<B16>,
     problems: BTreeSet<String>,
     moved_conflict: Option<(B16, ConflictRename)>,
-    witnessed_conflict_move: bool,
-    shape: usize,
-    unavailable: usize,
     removed_files: BTreeSet<(u8, String, String)>,
     // A physical unlink or rename over an occupied note already discarded
     // this exact version on the holder. Its still-confirmed replica is the
@@ -25,12 +22,7 @@ struct Evidence {
 struct ConflictRename {
     from: String,
     to: String,
-    // Some for a Conflict, None for UnknownProvenance. at_move validates
-    // the actual visible choice kind before recording its documents.
-    base: Option<String>,
     mine: String,
-    theirs: String,
-    at_answer: String,
 }
 
 impl ConflictRename {
@@ -39,11 +31,11 @@ impl ConflictRename {
         let confirmed = records(node);
         let (id, theirs) = confirmed.get(from)?;
         let h = node.r.store().hold(id).unwrap()?;
-        let base = match h.reason {
-            w::client::HoldReason::Conflict => Some(text(h.base.as_ref())?.to_owned()),
-            w::client::HoldReason::UnknownProvenance if h.base.is_none() => None,
+        match h.reason {
+            w::client::HoldReason::Conflict if text(h.base.as_ref()).is_some() => {}
+            w::client::HoldReason::UnknownProvenance if h.base.is_none() => {}
             _ => return None,
-        };
+        }
         if h.path != from
             || text(h.theirs.as_ref()) != Some(theirs)
             || confirmed.contains_key(to)
@@ -73,25 +65,9 @@ impl ConflictRename {
             Self {
                 from: from.into(),
                 to: to.into(),
-                base,
-                at_answer: theirs.clone(),
                 mine: mine.clone(),
-                theirs: theirs.clone(),
             },
         ))
-    }
-
-    fn verified_orphan(&self, pair: &Pair, ev: &Evidence) -> bool {
-        // Match the orphan's origin. Other end-state failures are reported
-        // independently, even when the ordinary control also loses this file.
-        ev.problems
-            .contains(&format!("device {} orphan {}", pair.holder.n, self.to))
-            && files(&pair.holder).get(&self.to) == Some(&self.mine)
-            && pair.removed_sources.get(&self.from).is_some_and(|source| {
-                source.rename.as_ref().is_some_and(|(to, _)| to == &self.to)
-                    && source.physical.is_some()
-                    && source.physical == physical_file(&pair.holder, &self.to)
-            })
     }
 }
 
@@ -533,18 +509,6 @@ fn execute(pair: &mut Pair, evidence: &mut Evidence, action: Step) -> Result<(),
                 .unwrap();
             let mine = text(Some(&h.mine));
             let theirs = text(h.theirs.as_ref());
-            if !*dev
-                && let Some((owner, w)) = evidence.moved_conflict.as_mut()
-                && owner == id
-                && h.path == w.from
-                && mine == Some(w.mine.as_str())
-                && let Some(doc) = theirs
-                && records(node)
-                    .get(&h.path)
-                    .is_some_and(|(confirmed, s)| confirmed == id && s == doc)
-            {
-                w.at_answer = doc.to_owned();
-            }
             let mut selected = Vec::new();
             if *how != 2 {
                 selected.extend(mine);
@@ -581,15 +545,7 @@ fn execute(pair: &mut Pair, evidence: &mut Evidence, action: Step) -> Result<(),
             // A local replacement of another confirmed note edits that
             // destination and deletes its source (including a pending unlink).
             let disk = files(&pair.holder);
-            before_move = ConflictRename::at_move(pair, from, to).map(|(id, choice)| {
-                let indexed = pair.holder.r.store().disk_state(from);
-                let physical = physical_file(&pair.holder, from);
-                let witnessed = physical.is_some()
-                    && indexed.is_some_and(|row| {
-                        row.file_id == physical && row.rev == revision(choice.mine.as_bytes())
-                    });
-                (id, choice, witnessed)
-            });
+            before_move = ConflictRename::at_move(pair, from, to);
             let source = physical_owner(pair, from);
             mover = source.map(|id| (from.clone(), id));
             if let Some(replaced) = disk.get(to) {
@@ -669,7 +625,7 @@ fn execute(pair: &mut Pair, evidence: &mut Evidence, action: Step) -> Result<(),
     pair.step(action)?;
     // The local unlink verified absence before either replica could republish.
     evidence.deletes.extend(unlinked_occupant);
-    if let Some((id, witness, witnessed)) = before_move {
+    if let Some((id, witness)) = before_move {
         let node = &pair.holder;
         if node
             .r
@@ -679,7 +635,6 @@ fn execute(pair: &mut Pair, evidence: &mut Evidence, action: Step) -> Result<(),
             .is_some_and(|h| h.path == witness.from)
             && files(node).get(&witness.to) == Some(&witness.mine)
         {
-            evidence.witnessed_conflict_move = witnessed;
             evidence.moved_conflict = Some((id, witness));
         }
     }
@@ -812,6 +767,106 @@ fn seed_28_take_theirs_discards_the_exact_offered_file_on_its_original_id() {
 #[test]
 fn seed_28_take_theirs_preserves_a_word_typed_after_the_offer() {
     answer_seed_28_with_moved_file(true);
+}
+
+#[test]
+fn the_peer_renames_before_the_watcher_pairs_the_room_file_move() {
+    let c = "new/folder/c.md";
+    let b = "notes/b.md";
+    for restart in [false, true] {
+        for onward in [false, true] {
+            for answer in 0..3 {
+                let mut pair = Pair::new(21);
+                let dirs = [pair.holder.dir.clone(), pair.peer.dir.clone()];
+                for step in [
+                    Step::Report(PATH.into()),
+                    Step::Join(PATH.into()),
+                    Step::Edit {
+                        peer: false,
+                        header: false,
+                        path: PATH.into(),
+                    },
+                    Step::Rename {
+                        peer: false,
+                        from: PATH.into(),
+                        to: c.into(),
+                    },
+                    Step::Rename {
+                        peer: true,
+                        from: PATH.into(),
+                        to: c.into(),
+                    },
+                ] {
+                    pair.step(step).unwrap();
+                }
+                if restart {
+                    pair = pair.restart();
+                }
+                let final_path = if onward {
+                    pair.step(Step::Rename {
+                        peer: true,
+                        from: c.into(),
+                        to: b.into(),
+                    })
+                    .unwrap();
+                    b
+                } else {
+                    c
+                };
+                settle_files(&mut pair).unwrap();
+                let choices = visible_choices(&mut pair);
+                if choices.is_empty() {
+                    for node in [&pair.holder, &pair.peer] {
+                        let confirmed = records(node);
+                        assert_eq!(confirmed[final_path].0, RID);
+                        assert!(confirmed[final_path].1.contains("token02z"));
+                        assert_eq!(files(node)[final_path], confirmed[final_path].1);
+                    }
+                } else {
+                    let [(false, hold)] = choices.as_slice() else {
+                        panic!("the moved room file has extra choices: {choices:?}");
+                    };
+                    assert_eq!(hold.id, RID, "restart={restart} onward={onward}");
+                    assert!(text(Some(&hold.mine)).unwrap().contains("token02z"));
+                    assert_eq!(
+                        text(hold.theirs.as_ref()),
+                        Some(records(&pair.peer)[final_path].1.as_str())
+                    );
+                    pair.step(Step::Answer(false, RID, answer)).unwrap();
+                    settle_files(&mut pair).unwrap();
+                }
+                pair.step(Step::Edit {
+                    peer: true,
+                    header: false,
+                    path: final_path.into(),
+                })
+                .unwrap();
+                settle_files(&mut pair).unwrap();
+                let confirmed = records(&pair.peer);
+                assert_eq!(confirmed[final_path].0, RID);
+                assert_eq!(records(&pair.holder), confirmed);
+                assert!(visible_choices(&mut pair).is_empty());
+                for node in [&pair.holder, &pair.peer] {
+                    let disk = files(node);
+                    assert_eq!(disk.len(), confirmed.len());
+                    for (path, (_, wanted)) in &confirmed {
+                        assert_eq!(
+                            disk.get(path),
+                            Some(wanted),
+                            "restart={restart} onward={onward} answer={answer}"
+                        );
+                    }
+                    if answer != 2 {
+                        assert!(disk.values().any(|doc| doc.contains("token02z")));
+                    }
+                }
+                drop(pair);
+                for dir in dirs {
+                    fs::remove_dir_all(dir).unwrap();
+                }
+            }
+        }
+    }
 }
 
 fn inspect(pair: &mut Pair, ev: &mut Evidence, final_state: bool) {
@@ -1040,7 +1095,6 @@ fn comparison(
             }
             let selected = if let Some(literal) = input {
                 let Some(action) = choices.iter().find(|s| action_name(s) == literal) else {
-                    ev.unavailable += 1;
                     continue;
                 };
                 action.clone()
@@ -1107,27 +1161,15 @@ fn comparison(
                     pair.step(step)?;
                 }
             }
-            if !visible_choices(&mut pair).is_empty() && pair.check().is_err() {
-                ev.shape += 1;
-            }
         }
         final_checks(&mut pair, &mut ev, preferred)?;
         if debug {
             eprintln!("TRACE {seed} {preferred} room={room} {:?}", pair.trace);
         }
-        // A rename already identified by its native ID and revision must
-        // carry the choice. Main's orphan can qualify only without that proof.
-        if let Some((id, witness)) = ev.moved_conflict.take()
-            && !ev.witnessed_conflict_move
-            && witness.verified_orphan(&pair, &ev)
-        {
-            ev.moved_conflict = Some((id, witness));
-        }
         Ok(())
     })();
     if let Err(e) = result {
         ev.problems.insert(format!("action error {e}"));
-        ev.moved_conflict = None;
     }
 
     for dir in dirs {
