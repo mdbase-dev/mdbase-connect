@@ -394,7 +394,7 @@ impl<S: Store> Replica<S> {
         for (k, ms, publication) in issued {
             let state = outcome.get(&k).copied().flatten();
             if let Some(st) = state
-                && let Err(e) = self.finish_editor_publication(&publication, st)
+                && let Err(e) = self.finish_editor_publication(&k, &publication, st)
             {
                 self.terminal_store_fault(&format!("file publication verification: {e}"));
                 return;
@@ -478,8 +478,8 @@ impl<S: Store> Replica<S> {
         // `read_only`: volume capabilities are fixed for the open; never retry.
         // `locked`/others: retry on the next tick from the same state.
         if let Publish::Move { from, to, .. } = &d.publish
+            && self.room_file_row(from).is_some()
             && mdbn_core::paths::path_key(from) != mdbn_core::paths::path_key(to)
-            && self.editor_row(from).is_some_and(|r| r.room_file.is_some())
             && matches!(d.reason.as_str(), "changed" | "missing")
         {
             // Keep a changed source as an ordinary leftover. The confirmed
@@ -1211,9 +1211,7 @@ impl<S: Store> Replica<S> {
                 && o.moved_from.is_none()
                 && !o.from_replaced_file
                 && o.provenance == Provenance::Normal
-                && self
-                    .editor_row(&o.path)
-                    .is_some_and(|r| r.room_file.is_some())
+                && self.room_file_row(&o.path).is_some()
                 && self.editor_observation_base(o)?.is_some()
                 && let Some(Observed::Text(file)) = &o.now
                 && self.record_write_admission().check_source(file).is_ok()
@@ -1424,19 +1422,19 @@ impl<S: Store> Replica<S> {
             return self.commit_editor(tx);
         }
 
-        if let (Some(i), Some(from), Some(file)) = (id, o.moved_from.as_deref(), text.as_deref())
+        if let (Some(i), Some(row), Some(file)) = (id, room_row, text.as_deref())
+            && o.moved_from.is_some()
             && o.provenance == Provenance::Normal
             && !o.from_replaced_file
-            && let Some(row) = self.room_file_row(from).cloned()
             && self.editor_observation_base(&o)?.is_some()
         {
-            return self.move_room_file(i, row, &o, file);
+            return self.move_room_file(i, row.clone(), &o, file);
         }
         // A held record collects saves.
         if let Some(i) = id
             && let Some(mut h) = self.store.hold(&i)?
         {
-            let room = self.room_file_row(&from).is_some();
+            let room = room_row.is_some();
             let mut tx = Tx::default();
             if room {
                 self.observe_held_room_body(&mut tx, &h, &o)?;

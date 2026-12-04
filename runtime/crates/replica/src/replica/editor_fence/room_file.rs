@@ -91,7 +91,7 @@ impl<S: Store> Replica<S> {
         path: &str,
         next: B16,
     ) -> Result<bool, StoreError> {
-        let Some(row) = self.editor_row(path).filter(|r| r.room_file.is_some()) else {
+        let Some(row) = self.room_file_row(path) else {
             return Ok(false);
         };
         let Some(old) = self.store.record_at(&path_key(path))? else {
@@ -299,10 +299,7 @@ impl<S: Store> Replica<S> {
             .flatten()
         {
             if !paths.contains_key(key) {
-                if self
-                    .editor_row(&editor.path)
-                    .is_some_and(|r| r.room_file.is_some())
-                {
+                if self.room_file_row(&editor.path).is_some() {
                     read_paths.insert(editor.path.clone());
                 }
                 ended.push((key.clone(), editor.path.clone()));
@@ -320,10 +317,7 @@ impl<S: Store> Replica<S> {
                 read_paths.insert(editor.path.clone());
             } else if editor.clean_buffer.is_some()
                 && (self.editor_publications.exits.contains_key(key)
-                    || (bound.is_some()
-                        && self
-                            .editor_row(&editor.path)
-                            .is_some_and(|r| r.room_file.is_some())))
+                    || (bound.is_some() && self.room_file_row(&editor.path).is_some()))
             {
                 read_paths.insert(editor.path.clone());
             }
@@ -802,10 +796,7 @@ impl<S: Store> Replica<S> {
         }
         if self.room_member(id, session) {
             self.bind_room_file(&path, id)
-        } else if self
-            .editor_row(&path)
-            .is_some_and(|r| r.room_file.is_some())
-        {
+        } else if self.room_file_row(&path).is_some() {
             self.resume_room_file(&path)
         } else {
             Ok(())

@@ -384,10 +384,9 @@ impl<S: Store> Replica<S> {
             && problem.reason.as_deref() == Some("revision")
             && let [rt::Op::Legacy(Op::Document(d))] = &m.ops[..]
             && d.if_revision.is_some()
-            && d.base.as_ref().is_some_and(|v| {
-                self.editor_row(&v.path)
-                    .is_some_and(|r| r.room_file.is_some())
-            })
+            && d.base
+                .as_ref()
+                .is_some_and(|v| self.room_file_row(&v.path).is_some())
         {
             return Ok(Vec::new());
         }

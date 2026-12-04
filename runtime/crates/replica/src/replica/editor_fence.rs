@@ -598,7 +598,7 @@ impl<S: Store> Replica<S> {
         ) {
             self.abandon_delivery(&key);
         }
-        if self.editor_row(path).is_some_and(|r| r.room_file.is_some())
+        if self.room_file_row(path).is_some()
             && !self.bound_room(path, id)
             && !self.reclaiming_room_file(path)
         {
@@ -959,7 +959,7 @@ impl<S: Store> Replica<S> {
         wanted: &str,
     ) -> Result<bool, StoreError> {
         let key = path_key(path);
-        if self.editor_row(path).is_some_and(|r| r.room_file.is_some()) {
+        if self.room_file_row(path).is_some() {
             if !self.reclaiming_room_file(path)
                 && let Some(id) = self.read_holder_at(path)?
             {
@@ -1206,8 +1206,7 @@ impl<S: Store> Replica<S> {
             self.commit_editor(tx)?;
         }
         for (key, release) in wake {
-            let expired_room =
-                release && self.editor_row(&key).is_some_and(|r| r.room_file.is_some());
+            let expired_room = release && self.room_file_row(&key).is_some();
             self.abandon_delivery(&key);
             if expired_room {
                 self.editor_publications
@@ -1289,6 +1288,7 @@ impl<S: Store> Replica<S> {
 
     pub(super) fn finish_editor_publication(
         &mut self,
+        key: &DiskKey,
         targets: &[(String, Option<mdbn_wire::common::Hash>)],
         state: PublishState,
     ) -> Result<(), StoreError> {
@@ -1323,8 +1323,11 @@ impl<S: Store> Replica<S> {
                     _ => false,
                 });
             self.finish_editor_file(path, text, shown, expected.is_none())?;
-            if shown && expected.is_some() {
-                self.bind_current_room_file(path)?;
+            if shown
+                && expected.is_some()
+                && let DiskKey::Record(id) = key
+            {
+                self.bind_current_room_file(path, *id)?;
             }
             if !observations.is_empty() {
                 self.ingest(observations);
