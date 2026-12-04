@@ -897,6 +897,7 @@ impl<S: Store> Replica<S> {
             .push((LAST_MANIFEST.into(), manifest.to_bytes().ok()));
         let changes = self
             .stage_snapshot_editor_writes(&mut staged, self.install_rows.index.record_files())
+            .and_then(|()| self.stage_snapshot_room_files(&mut staged, &self.install_rows.index))
             .and_then(|()| self.editor_changes(&mut staged));
         let editor_writes = match changes {
             Ok(changes) => changes,

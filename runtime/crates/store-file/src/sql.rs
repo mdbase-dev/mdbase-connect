@@ -1535,7 +1535,7 @@ impl<I: IndexStorage> Store for SqlStore<I> {
                 let Cbor::Array(items) = editor_cbor(r.first())? else {
                     return Err(corrupt("editor path row"));
                 };
-                let [path, disk, ack, Cbor::Array(steps)] = items.as_slice() else {
+                let [path, disk, ack, Cbor::Array(steps), tail @ ..] = items.as_slice() else {
                     return Err(corrupt("editor path columns"));
                 };
                 let steps = steps
@@ -1556,6 +1556,26 @@ impl<I: IndexStorage> Store for SqlStore<I> {
                     })
                     .collect::<StoreResult<_>>()?;
                 Ok(mdbn_replica::store::EditorWrite {
+                    room_file: match tail {
+                        [] => None, // Ordinary fence row (including stores upgraded from v3).
+                        [Cbor::Array(fields)] => {
+                            let [Cbor::Array(bodies), removed, saved] = fields.as_slice() else {
+                                return Err(corrupt("room file history"));
+                            };
+                            if bodies.len() > 32 {
+                                return Err(corrupt("room file history size"));
+                            }
+                            Some(mdbn_replica::store::RoomFileHistory {
+                                bodies: bodies
+                                    .iter()
+                                    .map(|b| w(b, "confirmed body"))
+                                    .collect::<StoreResult<_>>()?,
+                                removed: w(removed, "removed text")?,
+                                saw_save: w(saved, "observed save")?,
+                            })
+                        }
+                        _ => return Err(corrupt("editor path columns")),
+                    },
                     path: w(path, "path")?,
                     disk: opt_w(disk, "disk")?,
                     acknowledged: match ack {
@@ -1635,6 +1655,12 @@ impl<I: IndexStorage> Store for SqlStore<I> {
 
     fn stages(&self) -> bool {
         true
+    }
+    /// Read one document from the staged snapshot for a room file at swap.
+    fn staged_record(&self, id: &Uuid) -> StoreResult<Option<RecordRow>> {
+        self.one("SELECT row FROM sg_rec WHERE id = ?", vec![b(id)], |r| {
+            record_d(row0(r)?)
+        })
     }
     fn blob_size(&self, digest: &Hash) -> StoreResult<Option<u64>> {
         self.one(
@@ -1934,14 +1960,22 @@ impl<I: IndexStorage> SqlStore<I> {
                     ])
                 })
                 .collect();
-            let value = Cbor::Array(vec![
+            let mut fields = vec![
                 row.path.to_cbor(),
                 opt_c(&row.disk),
                 row.acknowledged.as_ref().map_or(Cbor::Null, |ack| {
                     Cbor::Array(vec![ack.logical.to_cbor(), ack.buffer.to_cbor()])
                 }),
                 Cbor::Array(steps),
-            ]);
+            ];
+            if let Some(h) = &row.room_file {
+                fields.push(Cbor::Array(vec![
+                        Cbor::Array(h.bodies.iter().map(|b| b.to_cbor()).collect()),
+                        h.removed.to_cbor(),
+                        h.saw_save.to_cbor(),
+                ]));
+            }
+            let value = Cbor::Array(fields);
             let key = mdbn_core::paths::path_key(&row.path);
             s.push(st(
                 "INSERT OR REPLACE INTO st_editor_write(kind,key,row) VALUES(0,?,?)",

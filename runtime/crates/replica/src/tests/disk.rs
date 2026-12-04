@@ -5289,6 +5289,7 @@ fn a_save_with_the_expected_body_and_old_field_is_still_unpublished() {
     let old = "---\nstatus: draft\n---\nFirst\n";
     let target = "---\nstatus: done\n---\nSecond\n";
     let write = EditorWrite {
+        room_file: None,
         path: "a.md".into(),
         disk: Some(old.into()),
         acknowledged: None,
@@ -6326,6 +6327,26 @@ fn editor_fence_an_observed_removal_ends_the_claim() {
         !n.r.take_pushes()
             .iter()
             .any(|(_, p)| matches!(p, crate::api::Push::FenceApply { .. }))
+    );
+}
+
+#[test]
+fn a_queued_file_store_grants_rooms_without_the_room_file_rule() {
+    let mut n = node(&FakeLogService::new(), 1);
+    n.disk.borrow_mut().defer = true;
+    let mut request = editor_hello();
+    request.features = Some(vec![
+        "fence".into(),
+        "room-v1".into(),
+        "room-file-v1".into(),
+    ]);
+    let (_, hello) = n.r.hello(SessionAuth::Host, request).unwrap();
+    assert!(hello.features.iter().any(|f| f == "room-v1"));
+    assert!(
+        !hello
+            .features
+            .iter()
+            .any(|f| f == "fence" || f == "room-file-v1")
     );
 }
 

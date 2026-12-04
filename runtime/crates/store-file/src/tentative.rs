@@ -420,6 +420,10 @@ impl<I: IndexStorage> Store for TentativeStore<I> {
     fn stages(&self) -> bool {
         self.inner.stages()
     }
+    /// Read one document from the staged snapshot for a room file at swap.
+    fn staged_record(&self, id: &Uuid) -> StoreResult<Option<RecordRow>> {
+        read!(self.staged_record(id))
+    }
 
     fn keyring_persistence(&self) -> KeyringPersistence {
         KeyringPersistence::RebuildOnOpen

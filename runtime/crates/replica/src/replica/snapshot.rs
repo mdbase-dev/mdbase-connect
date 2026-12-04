@@ -76,8 +76,9 @@ use install_chunk::alias_path_ok;
 use rows::*;
 
 pub use blocked::{MAX_REQUEST_NODES, SnapshotBlocked, snapshot_refs_fit};
+pub(super) use digest::DigestIndex;
 pub use digest::state_digest;
-use digest::{DigestIndex, state_digest_within};
+use digest::state_digest_within;
 use install::{ChunkError, chunk_queue};
 pub(crate) use install_chunk::ChunkRows;
 

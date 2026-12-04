@@ -27,6 +27,7 @@ use crate::store::{RecordRow, Store, StoreError, Tx};
 
 /// The hello marker of this implementation.
 pub(super) const FEATURE: &str = "room-v1";
+pub(super) const FILE_FEATURE: &str = "room-file-v1";
 /// Records with rooms on one replica. With presence, the log service's
 /// streams per connection.
 const MAX_RECORDS: usize = 16;
@@ -315,6 +316,20 @@ impl<S: Store> Replica<S> {
         ))
     }
 
+    pub(super) fn session_in_room(&self, session: SessionId) -> bool {
+        self.rooms
+            .records
+            .keys()
+            .any(|id| self.room_member(*id, session))
+    }
+
+    pub(super) fn room_member(&self, record: B16, session: SessionId) -> bool {
+        self.rooms
+            .records
+            .get(&record)
+            .is_some_and(|room| room.local.contains_key(&session))
+    }
+
     pub(super) fn room_join_now(
         &mut self,
         session: SessionId,
@@ -357,6 +372,10 @@ impl<S: Store> Replica<S> {
                     shown: None,
                 },
             );
+            if let Err(error) = self.editor_room_changed(record, session) {
+                self.room_remove(record, session);
+                return Err(super::submit::store_err(error));
+            }
         }
         // The stream is asked for before the answer is built, so the answer's
         // `link` is the one later pushes change.
@@ -435,7 +454,10 @@ impl<S: Store> Replica<S> {
 
     pub(super) fn room_leave_now(&mut self, session: SessionId, record: Uuid) -> ApiResult<()> {
         self.session(session)?;
-        self.room_remove(record, session);
+        if self.room_remove(record, session) {
+            self.editor_room_changed(record, session)
+                .map_err(super::submit::store_err)?;
+        }
         self.room_step();
         Ok(())
     }
@@ -458,7 +480,7 @@ impl<S: Store> Replica<S> {
         self.room_step();
     }
 
-    fn room_remove(&mut self, record: Uuid, session: SessionId) {
+    fn room_remove(&mut self, record: Uuid, session: SessionId) -> bool {
         let left = self
             .rooms
             .records
@@ -467,6 +489,7 @@ impl<S: Store> Replica<S> {
         if left {
             self.room_notify(record);
         }
+        left
     }
 
     /// The record is gone or can no longer hold a room: every session is out.
@@ -795,9 +818,14 @@ impl<S: Store> Replica<S> {
     }
 
     /// The entry at `seq` is committed: tell the rooms what it did.
-    pub(super) fn room_applied(&mut self, seq: u64, changes: Vec<(Uuid, RoomChange)>) {
+    pub(super) fn room_applied(
+        &mut self,
+        seq: u64,
+        mutation: B16,
+        changes: Vec<(Uuid, RoomChange)>,
+    ) -> Result<(), StoreError> {
         if changes.is_empty() || !self.room_open() {
-            return;
+            return Ok(());
         }
         for (record, change) in changes {
             let RoomChange::Entry {
@@ -845,7 +873,9 @@ impl<S: Store> Replica<S> {
                     },
                 ));
             }
+            self.room_entry_delivered(record, Some(mutation), body.is_some())?;
         }
+        Ok(())
     }
 
     /// Confirmed state changed without the entries between (a snapshot or a
@@ -900,6 +930,7 @@ impl<S: Store> Replica<S> {
                     },
                 ));
             }
+            self.room_entry_delivered(record, None, true)?;
         }
         self.room_step();
         Ok(())

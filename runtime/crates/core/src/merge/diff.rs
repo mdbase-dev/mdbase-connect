@@ -9,7 +9,11 @@
 
 /// Matched index pairs `(i, j)` with `a[i] == b[j]`, strictly increasing in both
 /// components, forming a longest common subsequence of `a` and `b`.
-pub(crate) fn lcs_pairs<T: Eq, const BOUNDED: bool>(a: &[T], b: &[T], work: &mut u64) -> Option<Vec<(usize, usize)>> {
+pub(crate) fn lcs_pairs<T: Eq, const BOUNDED: bool>(
+    a: &[T],
+    b: &[T],
+    work: &mut u64,
+) -> Option<Vec<(usize, usize)>> {
     enum Task {
         Range(usize, usize, usize, usize),
         Emit(Vec<(usize, usize)>),

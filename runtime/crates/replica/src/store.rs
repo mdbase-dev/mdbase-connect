@@ -801,6 +801,7 @@ impl FileBase {
         Some(EditorWrite {
             path: path.into(),
             disk,
+            room_file: None,
             acknowledged: None,
             steps: Vec::new(),
         })
@@ -815,19 +816,41 @@ impl FileBase {
     }
 }
 
-/// A mirrored path whose file has yet to show the wanted state. Verification
-/// at that state, removal of the source path, or exclusion ends the row.
+/// A mirrored path with an outstanding editor write or an editor in its room.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditorWrite {
     /// Exact collection path; its canonical path key identifies this row.
     pub path: String,
-    /// Verified text, or None until a live read supplies admitted record text.
+    /// Known source pieces, or None until a live read supplies admitted record text.
     /// A verified removal ends the path row.
     pub disk: Option<String>,
+    /// The holder joined this record’s room. Retain the known pieces during reclaim.
+    pub room_file: Option<RoomFileHistory>,
     /// Logical target and hash of a delivered buffer the file has yet to show.
     pub acknowledged: Option<AcknowledgedBuffer>,
     /// Ordered targets with a live mutation wait.
     pub steps: Vec<EditorTarget>,
+}
+
+/// Body evidence since the editor file last agreed with the confirmed record.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RoomFileHistory {
+    /// Up to 32 newest confirmed body hashes, oldest first.
+    pub bodies: Vec<Hash>,
+    /// A confirmed change removed text, or a gap prevents proving insertions only.
+    pub removed: bool,
+    /// A changed file was observed since agreement, even if its body later reverted.
+    pub saw_save: bool,
+}
+
+impl RoomFileHistory {
+    pub(crate) fn confirmed(&mut self, body: Hash, removed: bool) {
+        self.removed |= removed;
+        self.bodies.push(body);
+        if self.bodies.len() > 32 {
+            self.bodies.remove(0);
+        }
+    }
 }
 
 /// Last editor acknowledgement, independent of publication receipts.
@@ -871,17 +894,31 @@ pub enum EditorOutcome {
 
 impl EditorWrite {
     /// Only a live read can continue or reconfirm the verified file.
-    pub(crate) fn observation_base(&self, o: &Observation) -> Option<&String> {
+    pub(crate) fn observation_base(
+        &self,
+        o: &Observation,
+        indexed: Option<Hash>,
+    ) -> Option<&String> {
         self.disk.as_ref().filter(|d| {
             !o.from_replaced_file
-                && (Some(mdbn_wire::hash::sha256(d.as_bytes())) == o.base
+                && ((self.room_file.is_some()
+                    && indexed.is_some()
+                    && indexed == o.base
+                    && matches!(o.now, Some(Observed::Text(_))))
+                    || Some(mdbn_wire::hash::sha256(d.as_bytes())) == o.base
                     || (o.moved_from.is_none()
                         && matches!(&o.now,Some(Observed::Text(text)) if text == *d)))
         })
     }
 
-    /// An unshown source piece still has to be shown by the next live step.
+    /// Retire completed waits, carrying unshown pieces forward on ordinary fences.
     pub(crate) fn retire(&mut self, finished: &std::collections::BTreeSet<Uuid>) {
+        if self.room_file.is_some() {
+            // Each header proof covers the entire prefix. A later body-only
+            // step publishes on confirmation independently of any earlier header.
+            self.steps.retain(|step| !finished.contains(&step.mutation));
+            return;
+        }
         let mut changed = [false; 2];
         self.steps.retain_mut(|s| {
             changed[0] |= s.changed[0];
@@ -900,6 +937,49 @@ impl EditorWrite {
         text.split_at(text.len() - body)
     }
 
+    /// Replace the body while preserving the exact bytes before it.
+    pub(crate) fn with_body(&self, document: &str, body: &str) -> Option<String> {
+        let (head, _) = self.pieces(document);
+        let joined = [head, body].concat();
+        (self.pieces(&joined) == (head, body)).then_some(joined)
+    }
+
+    /// A bare reread at a reverted revision supplies no evidence about the
+    /// editor. Only changed bytes or a matching clean report renew agreement.
+    pub(crate) fn observe_room_body(
+        &mut self,
+        file: &str,
+        confirmed: &str,
+        changed: bool,
+        clean: bool,
+    ) -> bool {
+        let body = self.pieces(file).1;
+        let agrees = body == confirmed;
+        if let Some(history) = &mut self.room_file {
+            history.saw_save |= changed;
+            if agrees && (history.saw_save || clean) {
+                *history = RoomFileHistory::default();
+            }
+        }
+        if agrees
+            && let Some(disk) = &self.disk
+            && self.pieces(disk).1 != body
+            && let Some(known) = self.with_body(disk, body)
+        {
+            self.disk = Some(known);
+        }
+        agrees
+    }
+
+    /// Source participating in file-to-record merge for this claim.
+    pub(crate) fn file_part<'a>(&self, document: &'a str) -> &'a str {
+        if self.room_file.is_some() {
+            self.pieces(document).0
+        } else {
+            document
+        }
+    }
+
     /// Which exact source pieces this write changed.
     pub fn changed(&self, before: Option<&str>, after: Option<&str>) -> [bool; 2] {
         match (before, after) {
@@ -914,10 +994,18 @@ impl EditorWrite {
 
     /// Largest ordered prefix whose cumulative changes are visible in the file (§14).
     pub fn published_prefix(&self, observed: Option<&str>) -> usize {
-        let file = observed.map(|s| self.pieces(s));
+        self.published_pieces(observed.map(|s| self.pieces(s)), self.room_file.is_some())
+    }
+
+    pub(crate) fn published_pieces(&self, file: Option<(&str, &str)>, room_handoff: bool) -> usize {
         let mut changed = [false; 2];
         let mut through = 0;
         for (i, step) in self.steps.iter().enumerate() {
+            // The room proves this piece by confirmed handoff. A matching early
+            // save (including a checkpoint's own optimistic text) cannot prove it.
+            if room_handoff && step.target.is_some() && step.changed[1] {
+                break;
+            }
             changed[0] |= step.changed[0];
             changed[1] |= step.changed[1];
             let shown = match (file, step.expected.as_deref()) {
@@ -1537,6 +1625,10 @@ pub trait Store {
     /// holds the whole staged state in memory.
     fn stages(&self) -> bool {
         false
+    }
+    /// Read one document from the staged snapshot for a room file at swap.
+    fn staged_record(&self, _id: &Uuid) -> StoreResult<Option<RecordRow>> {
+        Err(StoreError::Io("snapshot record staging unavailable".into()))
     }
     /// Whether the epoch keyring may be written to this store at all
     /// ([`KeyringPersistence`]). Default: [`KeyringPersistence::Plaintext`].

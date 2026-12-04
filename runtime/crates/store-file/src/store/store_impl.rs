@@ -370,6 +370,10 @@ impl<P: FilePlatform + 'static, M: Store, D: DiskDb> Store for FileStore<P, M, D
     fn stages(&self) -> bool {
         self.inner.stages()
     }
+    /// Read one document from the staged snapshot for a room file at swap.
+    fn staged_record(&self, id: &Uuid) -> StoreResult<Option<RecordRow>> {
+        self.inner.staged_record(id)
+    }
 
     fn materializes_attachments(&self) -> bool {
         self.attachments_supported()

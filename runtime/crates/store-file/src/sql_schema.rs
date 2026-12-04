@@ -6,7 +6,7 @@ use super::{SCHEMA, corrupt, idx_err, st, staging_schema};
 use crate::index::{Batch, BatchMode, IndexStorage, SqlValue};
 use mdbn_replica::store::{StoreError, StoreResult};
 
-const VERSION: i64 = 3;
+const VERSION: i64 = 4;
 
 pub(super) fn migrate(index: &mut impl IndexStorage) -> StoreResult<()> {
     let result = index
@@ -67,6 +67,9 @@ pub(super) fn migrate(index: &mut impl IndexStorage) -> StoreResult<()> {
                 "CREATE TABLE IF NOT EXISTS st_editor_write(kind INTEGER NOT NULL, key BLOB NOT NULL, row BLOB NOT NULL, PRIMARY KEY(kind,key)) WITHOUT ROWID",
                 vec![],
             )),
+            // Editor path rows append the room-file bit. The decoder adopts v3 rows
+            // in place; older writers must decline the new codec.
+            4 => (),
             _ => unreachable!("missing SQL store migration"),
         }
     }

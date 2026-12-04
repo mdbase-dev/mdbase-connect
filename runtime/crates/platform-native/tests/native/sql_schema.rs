@@ -68,7 +68,7 @@ fn fresh_database_gets_schema_and_derived_versions_and_warm_open_does_not_reinde
     let idx = index(&path);
     assert_eq!(version(&idx), 0);
     let store = SqlStore::open(idx.clone()).unwrap();
-    assert_eq!(version(&idx), 3);
+    assert_eq!(version(&idx), 4);
     let app = replica(store).unwrap();
     assert_eq!(app.stats.reindexed, 0);
     let store = app.into_store();
@@ -165,7 +165,7 @@ fn unversioned_database_is_adopted_without_losing_any_durable_row_family() {
     drop(idx);
     let idx = index(&path);
     let store = SqlStore::open(idx.clone()).unwrap();
-    assert_eq!(version(&idx), 3);
+    assert_eq!(version(&idx), 4);
     let after: Vec<_> = sql(&idx, &queries).into_iter().map(|r| r.values).collect();
     assert_eq!(before, after);
     assert_eq!(store.record(&row.id).unwrap(), Some(row));
@@ -202,7 +202,7 @@ fn version_1_field_index_is_replaced_for_rebuild_and_records_are_kept() {
     drop(idx);
     let idx = index(&path);
     let store = SqlStore::open(idx.clone()).unwrap();
-    assert_eq!(version(&idx), 3);
+    assert_eq!(version(&idx), 4);
     assert_eq!(store.record(&row.id).unwrap(), Some(row));
     // No version 1 position survives, and the index is not served until rebuilt.
     let after = sql(
@@ -239,7 +239,7 @@ fn newer_schema_refuses_before_ddl_and_does_not_reset() {
         &[
             "CREATE TABLE future(bytes BLOB)",
             "INSERT INTO future VALUES(x'0102')",
-            "PRAGMA user_version=4",
+            "PRAGMA user_version=5",
         ],
     );
     let err = SqlStore::open(idx.clone())
@@ -249,7 +249,7 @@ fn newer_schema_refuses_before_ddl_and_does_not_reset() {
         matches!(err, r::StoreError::Io(ref m) if m.contains("newer") && m.contains("upgrade")),
         "{err}"
     );
-    assert_eq!(version(&idx), 4);
+    assert_eq!(version(&idx), 5);
     assert_eq!(
         sql(&idx, &["SELECT bytes FROM future"])[0].values,
         vec![SqlValue::Blob(vec![1, 2])]
@@ -425,7 +425,7 @@ fn failed_schema_migration_rolls_back_ddl_and_version_then_cold_retry_succeeds()
         vec![SqlValue::Integer(0)]
     );
     SqlStore::open(idx.clone()).unwrap();
-    assert_eq!(version(&idx), 3);
+    assert_eq!(version(&idx), 4);
 }
 #[test]
 fn interrupted_reindex_does_not_advance_version_and_cold_retry_completes() {

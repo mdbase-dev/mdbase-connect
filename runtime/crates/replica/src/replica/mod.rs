@@ -99,6 +99,7 @@ mod client_upload_resume;
 mod client_uploads;
 mod disk;
 mod editor_fence;
+pub use editor_fence::ROOM_FILE_RECLAIM_MS;
 pub mod gen0;
 mod handover;
 mod history;

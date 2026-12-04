@@ -377,6 +377,20 @@ impl<S: Store> Replica<S> {
     ) -> Result<Vec<RefusedFile>, StoreError> {
         // `submitted` marks a client `submit` row, distinct from disk captures
         // (including resource disk edits, which are `api`) and hold resolutions.
+        // The room exit owns these bytes until its conditional capture settles.
+        // A stale decision is retried against the newly confirmed record.
+        if !submitted
+            && m.source == Source::External
+            && problem.reason.as_deref() == Some("revision")
+            && let [rt::Op::Legacy(Op::Document(d))] = &m.ops[..]
+            && d.if_revision.is_some()
+            && d.base.as_ref().is_some_and(|v| {
+                self.editor_row(&v.path)
+                    .is_some_and(|r| r.room_file.is_some())
+            })
+        {
+            return Ok(Vec::new());
+        }
         let from_app = submitted;
         Ok(self
             .targets(m, effects)?

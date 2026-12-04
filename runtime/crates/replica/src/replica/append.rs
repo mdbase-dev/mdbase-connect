@@ -1327,8 +1327,9 @@ impl<S: Store> Replica<S> {
         seq: u64,
     ) -> Result<(), StoreError> {
         let now = self.now();
-        let grant = self.store.pending_get(&id)?.and_then(|r| r.grant);
-        self.store.commit(Tx {
+        let pending = self.store.pending_get(&id)?;
+        let grant = pending.as_ref().and_then(|r| r.grant);
+        let mut tx = Tx {
             pending_del: vec![id],
             local_receipts_put: vec![LocalReceipt {
                 mutation: id,
@@ -1341,7 +1342,29 @@ impl<S: Store> Replica<S> {
                 grant,
             }],
             ..Tx::default()
-        })?;
+        };
+        if let Some(p) = pending
+            && let [
+                mdbn_wire::attachment_runtime_v1::Op::Legacy(mdbn_wire::intent::Op::Document(d)),
+            ] = p.mutation.ops.as_slice()
+            && let Some(new) = &d.new
+            && let Some(mut row) = self.room_file_row(&new.path).cloned()
+            && let Some(record) = self.store.record(&d.id)?
+            && self.settle_room_capture(&mut row, &p.mutation, d.id)?
+        {
+            if record.modified_seq > seq {
+                let body = mdbn_wire::hash::sha256(row.pieces(&record.doc).1.as_bytes());
+                if let Some(history) = &mut row.room_file {
+                    history.confirmed(body, true);
+                }
+            }
+            tx.editor_writes_put.push(row);
+        }
+        if tx.editor_writes_put.is_empty() {
+            self.store.commit(tx)?;
+        } else {
+            self.commit_editor(tx)?;
+        }
         let receipt = mdbn_wire::client::Receipt {
             relocated_from: None,
             mutation: id,

@@ -958,11 +958,12 @@ impl<S: Store> ClientApi for Replica<S> {
             return Err(ErrorCode::InvalidRequest
                 .err_with_reason("invalid_timezone", format!("unknown time zone {tz}")));
         }
-        let fence = matches!(auth, SessionAuth::Host)
+        let serves_fence = matches!(auth, SessionAuth::Host)
             && !self.local_only()
             && !self.is_hosted()
             && self.store.has_files()
-            && self.store.publishes_immediately()
+            && self.store.publishes_immediately();
+        let fence = serves_fence
             && params
                 .features
                 .as_ref()
@@ -1029,7 +1030,7 @@ impl<S: Store> ClientApi for Replica<S> {
                                 || (mtime_order_supported
                                     && f == CONTRACT_QUERY_ORDER_MTIME_FEATURE)
                         } else {
-                            (fence && f == "fence")
+                            (serves_fence && (f == "fence" || f == super::room::FILE_FEATURE))
                                 || GRANTABLE_FEATURES.contains(&f.as_str())
                                 || (f == super::presence::FEATURE && !self.is_hosted())
                                 || (f == super::room::FEATURE && !self.is_hosted())
@@ -1619,8 +1620,7 @@ impl<S: Store> ClientApi for Replica<S> {
         }
         let catalog = self.layer.catalog().unwrap_or_else(|| self.catalog.clone());
         let mut paths = std::collections::BTreeMap::new();
-        let mut reported = Vec::new();
-        let mut tx = crate::store::Tx::default();
+        let mut reported = std::collections::BTreeMap::new();
         let settings = self.store.settings().map_err(store_err)?;
         for editor in editors {
             mdbn_core::paths::check_path(&editor.path)
@@ -1645,7 +1645,18 @@ impl<S: Store> ClientApi for Replica<S> {
             }
             // Resolve the publication key before accepting any part of the report.
             let record = self.read_holder_at(&editor.path).map_err(store_err)?;
-            reported.push((editor.path.clone(), record));
+            if let Some(id) = record
+                && self.room_member(id, session)
+                && self
+                    .read_view_doc(&super::disk::DiskKey::Record(id))
+                    .map_err(store_err)?
+                    .is_some_and(|(resolved, _)| resolved != editor.path)
+            {
+                return Err(
+                    ErrorCode::InvalidRequest.err("editor path spelling differs from the record")
+                );
+            }
+            reported.insert(key.clone(), record);
             paths.insert(
                 key,
                 super::editor_fence::EditorClaim {
@@ -1654,37 +1665,8 @@ impl<S: Store> ClientApi for Replica<S> {
                 },
             );
         }
-        for editor in paths.values() {
-            if let Some(stored) = self.editor_row(&editor.path) {
-                let mut row = std::borrow::Cow::Borrowed(stored);
-                if self
-                    .confirm_clean_file(&mut row, editor, None)
-                    .map_err(store_err)?
-                {
-                    tx.editor_writes_put.push(row.into_owned());
-                }
-            }
-        }
-        if !tx.editor_writes_put.is_empty() {
-            self.commit_editor(tx).map_err(store_err)?;
-        }
-        let claims = self
-            .sessions
-            .get_mut(&session)
-            .and_then(|s| s.editors.as_mut())
-            .expect("negotiated editor session");
-        let ended: Vec<_> = claims
-            .keys()
-            .filter(|k| !paths.contains_key(*k))
-            .cloned()
-            .collect();
-        *claims = paths;
-        for key in ended {
-            self.editor_claim_ended(&key);
-        }
-        for (path, record) in reported {
-            self.editor_claim_reported(&path, record);
-        }
+        self.replace_editors(session, paths, reported)
+            .map_err(store_err)?;
         // As with a committed mutation, subsequent file delivery has its own
         // outcome. A store error during delivery cannot retroactively reject a report.
         if let Err(error) = self.materialize() {
