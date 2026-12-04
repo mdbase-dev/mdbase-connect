@@ -65,12 +65,18 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
-          cache: pnpm
+          package-manager-cache: false
+      - name: Restore the pnpm store
+        uses: ./.github/actions/pnpm-store
       - name: Prefetch pinned Electron through authenticated release assets
         uses: ./.github/actions/prefetch-electron
         with:
           token: ${{ github.token }}
       - run: pnpm install --frozen-lockfile
+      - name: Save the pnpm store (push to main only)
+        uses: ./.github/actions/pnpm-store
+        with:
+          save: 'true'
       - run: pnpm build:packages
       - run: pnpm --filter mdbase-editor i18n:check
       - run: git diff --exit-code -- apps/editor/src/i18n/locales
@@ -81,8 +87,10 @@ jobs:
       - run: pnpm --filter mdbase-editor test:deployment
       - run: pnpm --filter mdbase-editor test:publisher
       - run: node --test scripts/lib/*publication*.test.mjs
+      # Restored on any ref, saved only from a push to main. Server CI's browser
+      # job restores this entry too.
       - name: Restore Playwright cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: playwright-cache
         with:
           path: ~/.cache/ms-playwright
@@ -104,6 +112,12 @@ jobs:
         if: steps.playwright-cache.outputs.cache-hit == 'true'
         run: pnpm exec playwright install chromium && pnpm exec playwright install --with-deps webkit
         timeout-minutes: 15
+      - name: Save Playwright cache (push to main only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.playwright-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-webkit-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
       - name: Test Editor browser behaviour
         id: editor_behaviour
         run: pnpm --filter mdbase-editor test:e2e --project=chromium --project=portal --project=mobile-chromium --project=mobile-webkit
