@@ -66,7 +66,10 @@ jobs:
         if: matrix.shard == 'daemon'
         with:
           node-version: 24
-          cache: pnpm
+          package-manager-cache: false
+      - name: Restore the pnpm store
+        if: matrix.shard == 'daemon'
+        uses: ./.github/actions/pnpm-store
       - name: Runtime daemon request path (pnpm e2e)
         if: matrix.shard == 'daemon'
         working-directory: .

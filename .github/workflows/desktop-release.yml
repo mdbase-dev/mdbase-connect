@@ -206,8 +206,11 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
-          cache: pnpm
-          cache-dependency-path: mdbase-connect/pnpm-lock.yaml
+          package-manager-cache: false
+      - name: Restore the pnpm store
+        uses: ./mdbase-connect/.github/actions/pnpm-store
+        with:
+          root: mdbase-connect
 
       - name: Install Linux packaging tools
         if: matrix.platform == 'linux'
@@ -944,7 +947,9 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
-          cache: pnpm
+          package-manager-cache: false
+      - name: Restore the pnpm store
+        uses: ./.github/actions/pnpm-store
       - name: Prefetch pinned Electron through authenticated release assets
         uses: ./.github/actions/prefetch-electron
         with:
@@ -993,8 +998,11 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
-          cache: pnpm
-          cache-dependency-path: mdbase-connect/pnpm-lock.yaml
+          package-manager-cache: false
+      - name: Restore the pnpm store
+        uses: ./mdbase-connect/.github/actions/pnpm-store
+        with:
+          root: mdbase-connect
 
       - name: Prefetch pinned Electron through authenticated release assets
         uses: ./mdbase-connect/.github/actions/prefetch-electron
@@ -1036,8 +1044,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
-          cache: pnpm
-          cache-dependency-path: mdbase-connect/pnpm-lock.yaml
+          package-manager-cache: false
 
       # Restore only: rust-caches.yml saves from main.
       - name: Restore Rust dependency cache
