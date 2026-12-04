@@ -657,6 +657,26 @@ fn room_exit_merges_a_peer_paragraph_deletion_and_a_local_correction() {
 }
 
 #[test]
+fn room_exit_merges_separate_checklist_edits_across_repeated_lines() {
+    let base = "- [ ] first\n- [ ] repeat\n- [ ] repeat\n- [ ] last\n";
+    let first = base.replace("[ ] first", "[x] first");
+    let last = base.replace("[ ] last", "[x] last");
+    let merged = first.replace("[ ] last", "[x] last");
+    for (record, file) in [(&first, &last), (&last, &first)] {
+        let (_, mut peer, mut holder) = open_pair("repeated-checklist", base);
+        peer.r.room_join(peer.s, RID).unwrap();
+        holder.r.room_join(holder.s, RID).unwrap();
+        confirm_body(&mut peer, &mut holder, base, record);
+        save_file(&mut peer, &mut holder, file);
+        release(&mut peer, &mut holder);
+        holder.advance(ROOM_FILE_RECLAIM_MS);
+        settle(&mut peer, &mut holder);
+        assert!(holder.r.store().hold(&RID).unwrap().is_none());
+        assert_bodies(&peer, &holder, &merged, &merged, &merged);
+    }
+}
+
+#[test]
 fn room_exit_same_chunk_conflicts_and_literal_continuations() {
     for (base, record, file, conflict) in [
         ("a", "aP", "aU", true),
