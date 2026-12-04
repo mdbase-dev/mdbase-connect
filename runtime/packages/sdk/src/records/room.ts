@@ -9,6 +9,7 @@ import type { HelloResult, Uuid } from "../wire.js";
 /** The `hello` marker of a replica that serves rooms (`replica-client-api.md`
  * §15). The client asks for it on every connection. */
 export const ROOM_FEATURE = "room-v1";
+export const ROOM_FILE_FEATURE = "room-file-v1";
 
 export function servesRooms(hello: HelloResult, feature = ROOM_FEATURE): boolean {
     return hello.features.includes(feature);

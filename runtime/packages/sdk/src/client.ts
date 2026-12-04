@@ -33,7 +33,7 @@ import { contractQueryResult, type ContractQueryOptions, type ContractQueryResul
 import { LiveListener, LiveQueryState, LiveResult } from "./live.js";
 import { RecordSet, type RecordSetOptions } from "./record-set.js";
 import { PRESENCE_FEATURE, PresenceApi } from "./presence.js";
-import { ROOM_FEATURE } from "./records/room.js";
+import { ROOM_FEATURE, ROOM_FILE_FEATURE } from "./records/room.js";
 import { rememberWitness, witnessesFor } from "./witness.js";
 import { API_VERSIONS, isReplicaResponseProblem, problemCodec, schemaToError, Session, withMutation, WriteRefusal } from "./session.js";
 import type { Connector } from "./transport/port.js";
@@ -768,7 +768,7 @@ export class MdbaseClient {
       versions: API_VERSIONS,
       clientName: opts.app.name,
       clientVersion: opts.app.version,
-      features: [...new Set([...(opts.features ?? []), PRESENCE_FEATURE, ROOM_FEATURE, "declared-collection-setup-v1", "file-stream-failure-v1", VALIDATE_PAGE, BASES_DISCOVERY_UNREADABLE, BASES_ROW_PROPERTIES, CONTRACT_QUERY_ORDER, CONTRACT_QUERY_ORDER_MTIME, SUBMIT_EXTERNAL_SOURCE])],
+      features: [...new Set([...(opts.features ?? []), PRESENCE_FEATURE, ROOM_FEATURE, ROOM_FILE_FEATURE, "declared-collection-setup-v1", "file-stream-failure-v1", VALIDATE_PAGE, BASES_DISCOVERY_UNREADABLE, BASES_ROW_PROPERTIES, CONTRACT_QUERY_ORDER, CONTRACT_QUERY_ORDER_MTIME, SUBMIT_EXTERNAL_SOURCE])],
       ...(tz ? { timezone: tz } : {}),
     };
   }

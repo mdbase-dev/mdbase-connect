@@ -93,7 +93,8 @@ and **negotiated**. A failed hello or an unavailable current session is an error
 not a negative feature result. Absence of an unrequested marker says nothing about
 support. Do not use a prior session's hello to certify a new session.
 
-The current Replica producer's marker list is `presence-v1` (§11), `validate-page-v1`
+The current Replica producer admits `fence` (§14), `room-v1` (§15),
+and `room-file-v1` on a host serving both. Its other markers include `presence-v1` (§11), `validate-page-v1`
 (`validate` pages, §4), `file-stream-failure-v1`, `bases-discovery-unreadable-v1`
 (app Bases discovery request version 2, which skips and names records it cannot
 classify instead of refusing), `bases-row-properties-v1` (app Bases execute
@@ -1087,6 +1088,12 @@ so no replica lists a conflict the hold decision settled. `<device>` in a `keep_
 path is the host's computer name when it sets one, else the device ID's first eight
 hex digits.
 
+A header conflict on a room file carries a durable header-only marker.
+Keep mine and Use apply the chosen header to the current confirmed body.
+Keep both also preserves the saved file as a conflict copy. The replica
+settles the header before comparing the body. A body conflict offers the
+file and confirmed text on the original record ID through the choices above.
+
 **`suspect_write`** covers files whose provenance could not be verified: torn writes,
 the first scan after an OS crash, and the rule that one "missing" observation is not
 a delete. The exact rules are a `FilePlatform` concern, pending platform-specific implementation. The reasons
@@ -1559,6 +1566,9 @@ Presence says who has a record open and what they are doing there. It is never
 an exclusive editing or write permit, and it never touches the log or the
 local store. Writer's local editor lease flow does not require it.
 
+A file-backed editor can request `room-file-v1` at hello. A session that
+both joins the room and holds its record path uses the file rule in §14.1.
+
 A producer that implements this section admits the hello marker `presence-v1`.
 The earlier marker `presence` named a producer whose methods returned
 `not_yet("presence")`; no producer admits it any more.
@@ -1967,6 +1977,79 @@ guarded with an unverified base. Ordinary ingest keeps its evidence, and receipt
 deadlines continue to run. The replica waits for verified text before asking
 the editor or publishing to the path.
 
+### 14.1 File held by a room member
+
+When the session holding a file also joins its record's room, it owns the
+body in the file. The fence continues to deliver confirmed headers. The
+replica captures header edits separately and compares verified body bytes
+with confirmed room entries to establish agreement. Each editor row can
+remember the body's agreement, confirmation history, and an outstanding
+conditional capture. This local format is version 4.
+
+Leaving the room or releasing the path starts exit. A disconnected holder
+can reclaim its path and rejoin within 15 seconds, including after restart.
+The body decision waits for queued writes and header resolution. An editor
+still holding the path supplies a clean report matching the verified file
+or releases the path. A local rename of the bound or exit-pending file to
+a free name carries its identity and agreement through the correlated move.
+
+Let K be the agreed body, F the verified file body and R the confirmed record body.
+
+1. If F equals R, K or one of the remembered record bodies since agreement,
+   the result is R.
+2. If no body change was confirmed since agreement, the result is F.
+3. Otherwise, align K with F and R by the same longest common subsequences
+   of lines as the ordinary three-way body merge. Skip its append-append
+   shortcut. Between successive base lines unchanged on both sides, keep a
+   one-sided change or an identical change once. For different changes to the
+   same chunk, let S be the shorter side and L the longer. Take L only when
+   all three conditions hold, in this order.
+
+   - Every Unicode scalar of the base chunk occurs in S in order.
+   - L is S with one contiguous insertion. Trim the common prefix, then the
+     common suffix of the remaining scalars of S and L. S must have nothing
+     left. The insertion offset in S is the end of the common prefix.
+   - Trim the base chunk and S the same way. The insertion falls before,
+     at either boundary of, or after the region left in S. An insertion
+     strictly inside that region gives a choice.
+
+   Taking a longer file chunk also requires that no removal was confirmed
+   since agreement. An unresolved chunk, an exhausted alignment budget, or a
+   merged document above the synced-record size limit gives a body conflict.
+   Inputs are bounded to one MiB.
+4. If the result equals R, the file can take R immediately after the gates
+   above. A conflict or any other result waits until 15 seconds from exit.
+   Recompute on each intervening record revision. Submit the merged body
+   conditional on the revision compared. A stale-revision refusal requires a
+   fresh decision from K. On confirmation by entry or snapshot receipt, F becomes the agreement and the
+   new history starts with the confirmed result. If the file has changed
+   again, merge the later save from F using the same elapsed deadline.
+   Otherwise the fence delivers the result while the path is held and
+   ordinary conditional publication delivers it after release. A merge
+   credits a file publication proof only when its body equals the observed
+   file body byte for byte.
+
+The deadline reserves a lost holder's row and gives peers time to checkpoint
+before an uncertain decision. Expiry of the reservation adds no second wait.
+A restart starts the reservation again, so repeated restarts can postpone
+the decision. A restart during capture can recover F from the verified
+file index if its bytes still match. If those bytes are unavailable and
+the file changed, a provenance hold preserves that file and the confirmed
+result for resolution.
+
+The row keeps the newest 32 confirmed body hashes since agreement and whether
+a body-changing entry deleted a nonempty range in its body edits. A body
+change without inspectable edits also counts as a possible removal. When an
+exit capture confirms, its fresh history records a removal if the result
+does not contain F's scalars in order. A
+snapshot gap counts as a possible removal and retains the received body's
+hash among the 32. A header conflict leaves body agreement active on
+verified reads and clean reports. Agreement needs newly observed bytes whose
+body matches the record in either order, or a fresh clean report matching
+verified bytes with that body. Re-reading unchanged bytes, including after a
+timestamp change, supplies no new evidence. An editor’s saves arrive in order,
+so an agreement can retire the evidence preceding it.
+
 ## 15. Rooms
 
 A room lets the app sessions that have one record open see each other's typing
@@ -1975,6 +2058,9 @@ between sessions, tells each session exactly what the log does to the record,
 and accepts the room's checkpoints. It never reads a frame or a checkpoint's
 `data`. What those hold, and what a session does with them, is
 `room-profile.md`.
+
+A file-backed editor can request `room-file-v1` at hello. A session that
+both joins the room and holds its record path uses the file rule in §14.1.
 
 A producer that implements this section admits the hello marker `room-v1`. The
 replica does, in the daemon and in the browser. The hosted replica does not

@@ -975,19 +975,18 @@ pin (0.7.8), with experiments on the binding and the record session.
   has applied the entry to its text. A file whose body is the record's is
   known, as always, so what the replica knows of the file follows the room
   whenever typing pauses for longer than a save.
-- **When it ends.** When that session leaves the room, stops holding the
-  path, or is gone. The file is then read as any file is: what differs from
-  what the replica last knew of it is an edit from outside, merged by lines.
-  After an ordinary leave that is nothing, because the room's last checkpoint
-  and Obsidian's last save carry the same text. After a crash, or a room that
-  ended with text it could not save, it is the text the log lacks, with the
-  limits of §10.
-- **A restart, or a plugin that reconnects.** The replica keeps what it last
-  knew of the file as it does for a write through the fence, and waits the
-  same 5 seconds for a session to hold the path and join the room again
-  before it reads the file as above. Without the wait, what Obsidian saves
-  while the plugin reconnects would be captured as an edit and then arrive
-  again from the room.
+- **When it ends.** Settle the header first. Compare the saved body with the
+  confirmed body, the last agreement and up to 32 confirmed bodies since
+  agreement. A matching file takes the confirmed body. If the record body
+  stayed at the agreement, capture the file. Otherwise merge lines from the
+  agreement using the overlap rule in §14.1 of the replica client API.
+  When the overlap cannot be resolved, offer both texts on the original
+  note. A local rename to a free name carries the identity and agreement.
+- **Reclaim and confirmation.** A disconnected holder has 15 seconds to
+  report the path and rejoin. An uncertain exit waits 15 seconds from exit
+  before offering a choice or submitting against the compared revision.
+  A log confirmation or a snapshot settles the submission. If the file
+  changed again, compare it from the captured file body.
 - **Another program that writes the file** while the rule holds is not
   captured by the replica either. Obsidian reloads the file into the buffer,
   the binding sends the difference to the room, and it is saved as the
@@ -1060,7 +1059,7 @@ pin (0.7.8), with experiments on the binding and the record session.
 - **A connection that returns.** The SDK joins the room again on the new
   connection. The plugin reports its open paths on every new connection, not
   only the first, so that the session holds the path again within the
-  replica's 5 seconds.
+  replica's 15-second room reservation.
 - **Cursors.** A bound note joins presence for the record with the state
   `{ selection }`, the value the binding's `onSelection` gives or null, and
   draws the peers whose state has one. The Editor uses the same state, so
