@@ -1477,3 +1477,70 @@ fn r9_leave_reads_the_current_claim_when_two_paths_name_the_same_room() {
         "current file missed by leave: records={records:?} holds={holds:?} rows={rows:?} idx={idx:?}"
     );
 }
+
+#[test]
+#[ignore = "#2590: a rejected offline answer can lose the selected side"]
+fn r8_check_both_offline_keep_mine_suffixes_against_the_pristine_main_log() {
+    for delete in [false, true] {
+        let (_, mut peer, mut holder) = conflicted_pair("r9-offline-answer-suffixes");
+        move_peer(&mut peer);
+        holder.drive();
+        let offered = holder.r.store().hold(&RID).unwrap().unwrap();
+        assert_eq!(offered.mine, w::snapshot::TextOrBlob::Text("lemon".into()));
+        assert_eq!(
+            offered.theirs,
+            Some(w::snapshot::TextOrBlob::Text("apple".into()))
+        );
+        holder.log.faults.offline = true;
+        let answer = holder
+            .r
+            .resolve_hold(holder.s, RID, r::api::HoldResolution::KeepMine)
+            .unwrap();
+        let version = |text: &str| DocVersion {
+            path: DEST.into(),
+            doc: Text::Inline(text.into()),
+        };
+        peer.op(Op::Document(Document {
+            id: RID,
+            base: Some(version("apple")),
+            new: Some(version("apple later")),
+            if_revision: None,
+        }));
+        peer.drive();
+        if delete {
+            peer.op(Op::Delete(w::intent::Delete {
+                id: RID,
+                if_revision: None,
+                base_revision: None,
+            }));
+            peer.drive();
+        }
+        holder.log.faults.offline = false;
+        holder.r.on_log_push(LogPush::Reconnected);
+        for _ in 0..3 {
+            holder.advance(310_000);
+            observe_pair(&mut peer, &mut holder);
+        }
+        assert_eq!(
+            holder.r.receipt(holder.s, answer.mutation).unwrap().state,
+            w::client::ReceiptState::Rejected
+        );
+        assert!(
+            [&mut peer, &mut holder].into_iter().any(|n| {
+                n.r.confirmed_records()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r.doc.contains("lemon"))
+                    || super::sequences::files(n)
+                        .values()
+                        .any(|s| s.contains("lemon"))
+                    || n.r.list_holds(n.s).unwrap().iter().any(|h| {
+                        [Some(&h.mine), h.theirs.as_ref()].into_iter().flatten().any(|side| {
+                        matches!(side, w::snapshot::TextOrBlob::Text(s) if s.contains("lemon"))
+                    })
+                    })
+            }),
+            "the rejected answer must retain the selected lemon (delete={delete})"
+        );
+    }
+}

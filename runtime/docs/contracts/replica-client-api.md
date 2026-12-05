@@ -1989,8 +1989,9 @@ with confirmed room entries to establish agreement. Store format version 4
 keeps the agreement and confirmed-body history on the editor row. The
 existing pending mutation records a conditional capture until it settles.
 
-Leaving the room or releasing the path starts exit. A disconnected holder
-can reclaim its path and rejoin within 15 seconds, including after restart.
+Leaving the room or releasing the path starts exit. If the holder loses its
+local editor session, it can reclaim its path and rejoin within 15 seconds,
+including after restart.
 The body decision waits for queued writes and header resolution. An editor
 still holding the path supplies a clean report matching the verified file
 or releases the path. A local rename of the bound or exit-pending file to

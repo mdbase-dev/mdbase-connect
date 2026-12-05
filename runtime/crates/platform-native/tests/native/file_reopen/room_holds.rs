@@ -943,9 +943,165 @@ fn r9_custom_use_on_marked_missing_source_after_peer_rename() {
             }
             states.push((records, holds, files));
         }
-        let survives = survivors.iter().any(|text| text.contains("unique manually selected text"));
+        let survives = survivors
+            .iter()
+            .any(|text| text.contains("unique manually selected text"));
         if to.as_deref() != Some(DEST) || !survives {
             failures.push(format!("moved={move_file} queued={to:?} selected survives={survives} after answer={after_answer:?} final={states:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn r9_pending_answer_then_move_and_refill_source() {
+    use r::api::HoldResolution::*;
+    let mut failures = vec![];
+    for offline in [false, true] {
+        for answer in ["mine", "both", "theirs", "use", "delete"] {
+            let tag = format!("r9-after-{offline}-{answer}");
+            let (_, mut p, mut h) = bound(&tag);
+            let mine = doc("unconfirmed selected words").replace("old", "holder");
+            header_conflict(&mut p, &mut h, &mine);
+            let offer = h.r.store().hold(&RID).unwrap().unwrap();
+            eprintln!("{tag} offer={offer:?}");
+            h.log.faults.offline = offline;
+            let selected = match answer {
+                "mine" => KeepMine,
+                "both" => KeepBoth,
+                "theirs" => TakeTheirs,
+                "use" => Use(mine.replace("holder", "edited header")),
+                _ => Delete,
+            };
+            let receipt = h.r.resolve_hold(h.s, RID, selected).unwrap();
+            let moved = "notes/c.md";
+            fs::rename(h.file(), h.dir.join("vault").join(moved)).unwrap();
+            fs::write(h.file(), "replacement words at original path").unwrap();
+            h.observe();
+            h.drive();
+            if offline {
+                h.log.faults.offline = false;
+                h.r.on_log_push(LogPush::Reconnected);
+            }
+            settle(&mut p, &mut h);
+            release(&mut p, &mut h);
+            h.advance(ROOM_FILE_RECLAIM_MS + 3001);
+            observe_pair(&mut p, &mut h);
+            let mut identity_ok = !matches!(answer, "mine" | "use" | "both");
+            let mut replacement_ok = false;
+            let mut witness = vec![];
+            for n in [&mut p, &mut h] {
+                let rec = n.r.confirmed_records().unwrap();
+                let holds = n.r.list_holds(n.s).unwrap();
+                let files = super::sequences::files(n);
+                if matches!(answer, "mine" | "use") {
+                    assert!(
+                        rec.iter().any(|r| r.id == RID && r.path == PATH),
+                        "{tag} {rec:?}"
+                    );
+                    assert!(
+                        rec.iter().any(|r| r.id != RID
+                            && r.path == moved
+                            && r.doc.contains("unconfirmed selected words")),
+                        "{tag} {rec:?}"
+                    );
+                    identity_ok = true;
+                }
+                for (id, s) in
+                    rec.iter()
+                        .map(|r| (r.id, r.doc.as_str()))
+                        .chain(holds.iter().filter_map(|h| match &h.mine {
+                            w::snapshot::TextOrBlob::Text(s) => Some((h.id, s.as_str())),
+                            _ => None,
+                        }))
+                {
+                    identity_ok |= (if answer == "both" {
+                        id != RID
+                    } else {
+                        id == RID
+                    }) && s.contains("unconfirmed selected words");
+                    replacement_ok |= s.contains("replacement words");
+                }
+                replacement_ok |= files.values().any(|s| s.contains("replacement words"));
+                witness.push((rec, holds, files));
+            }
+            if !identity_ok || !replacement_ok {
+                failures.push(format!("{tag} selected={identity_ok} replacement={replacement_ok} receipt={:?} {witness:?}", h.r.receipt(h.s,receipt.mutation)));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn r9_move_only_and_ordinary_controls() {
+    use r::api::HoldResolution::*;
+    let mut failures = vec![];
+    for ordinary in [false, true] {
+        let offline = true;
+        for refill in [false, true] {
+            for answer in ["mine", "use"] {
+                let tag = format!("r9-control-{ordinary}-{refill}-{answer}");
+                let (_, mut p, mut h) = if ordinary {
+                    open_pair(&tag, OLD)
+                } else {
+                    bound(&tag)
+                };
+                let mine = doc("unconfirmed selected words").replace("old", "holder");
+                header_conflict(&mut p, &mut h, &mine);
+                h.log.faults.offline = offline;
+                let selected = match answer {
+                    "mine" => KeepMine,
+                    "both" => KeepBoth,
+                    "theirs" => TakeTheirs,
+                    "use" => Use(mine.replace("holder", "edited header")),
+                    _ => Delete,
+                };
+                let receipt = h.r.resolve_hold(h.s, RID, selected).unwrap();
+                let moved = "notes/c.md";
+                fs::rename(h.file(), h.dir.join("vault").join(moved)).unwrap();
+                if refill {
+                    fs::write(h.file(), "replacement words at original path").unwrap();
+                }
+                h.observe();
+                h.drive();
+                if offline {
+                    h.log.faults.offline = false;
+                    h.r.on_log_push(LogPush::Reconnected);
+                }
+                settle(&mut p, &mut h);
+                release(&mut p, &mut h);
+                h.advance(ROOM_FILE_RECLAIM_MS + 3001);
+                observe_pair(&mut p, &mut h);
+                let mut offered_or_confirmed = false;
+                for node in [&mut p, &mut h] {
+                    let rows = node.r.confirmed_records().unwrap();
+                    if refill {
+                        assert!(
+                            rows.iter().any(|r| r.id == RID && r.path == PATH),
+                            "{tag} {rows:?}"
+                        );
+                        if !rows.iter().any(|r| {
+                            r.id != RID
+                                && r.path == moved
+                                && r.doc.contains("unconfirmed selected words")
+                        }) {
+                            failures.push(format!("{tag} receipt={receipt:?} rows={rows:?}"));
+                        }
+                    } else {
+                        assert!(
+                            rows.iter().any(|r| r.id == RID && r.path == moved),
+                            "{tag} {rows:?}"
+                        );
+                        offered_or_confirmed |= rows.iter().any(|r| r.id == RID && r.doc.contains("unconfirmed selected words"))
+                            || node.r.list_holds(node.s).unwrap().iter().any(|h| h.id == RID && matches!(&h.mine, w::snapshot::TextOrBlob::Text(s) if s.contains("unconfirmed selected words")));
+                    }
+                }
+                assert!(
+                    refill || offered_or_confirmed,
+                    "{tag}: selected words missing on the original ID"
+                );
+            }
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));

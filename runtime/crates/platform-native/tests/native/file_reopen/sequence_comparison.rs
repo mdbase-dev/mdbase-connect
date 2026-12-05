@@ -203,14 +203,20 @@ fn discarded_mine_file(
     let holder_files = files(answered);
     let mut candidates = holder_files.iter().filter(|(path, doc)| {
         if path.as_str() == hold.path {
+            let native = physical_file(answered, path);
+            let moved = pair
+                .renamed_from_index
+                .get(path.as_str())
+                .filter(|(file, _)| answered.n == pair.holder.n && Some(*file) == native)
+                .map(|(_, owner)| *owner);
             let indexed = answered
                 .r
                 .store()
                 .disk_state(path)
-                .filter(|row| row.file_id.is_some() && row.file_id == physical_file(answered, path))
+                .filter(|row| native.is_some() && row.file_id == native)
                 .and_then(|row| row.id);
             return doc.as_str() == mine
-                && indexed.is_none_or(|owner| {
+                && indexed.into_iter().chain(moved).all(|owner| {
                     owner == hold.id
                         || [&pair.peer, &pair.holder]
                             .iter()
@@ -4717,5 +4723,147 @@ fn r8_checker_keeps_the_words_of_a_different_file_at_the_displayed_path() {
     assert!(
         kept.contains("token00z"),
         "Take theirs exempted the independent file by its path"
+    );
+}
+
+#[test]
+fn r9_checker_protects_the_known_mover_with_identical_bytes() {
+    let mut pair = Pair::new(283);
+    let mut ev = Evidence::default();
+    execute(&mut pair, &mut ev, Step::Link(false)).unwrap();
+    pair.edit_index = Some(0);
+    execute(
+        &mut pair,
+        &mut ev,
+        Step::Edit {
+            peer: false,
+            header: false,
+            path: PATH.into(),
+        },
+    )
+    .unwrap();
+    pair.edit_index = Some(1);
+    execute(
+        &mut pair,
+        &mut ev,
+        Step::Edit {
+            peer: true,
+            header: false,
+            path: PATH.into(),
+        },
+    )
+    .unwrap();
+    execute(&mut pair, &mut ev, Step::Link(true)).unwrap();
+    let h = pair
+        .holder
+        .r
+        .list_holds(pair.holder.s)
+        .unwrap()
+        .into_iter()
+        .find(|h| h.id == RID)
+        .unwrap();
+    let mine = text(Some(&h.mine)).unwrap();
+    assert!(mine.contains("token00z"));
+    let sibling = NAMES[1];
+    let owner = physical_owner(&pair, sibling).unwrap();
+    assert_ne!(owner, h.id);
+    let native = physical_file(&pair.holder, sibling).unwrap();
+    let source = pair.holder.dir.join("vault").join(sibling);
+    fs::write(&source, mine).unwrap();
+    fs::rename(source, pair.holder.file()).unwrap();
+    // Record the same verified source identity Pair::step records for a user rename.
+    // The watcher has not observed the occupied destination at answer time.
+    pair.renamed_from_index.insert(PATH.into(), (native, owner));
+    assert_eq!(physical_owner(&pair, PATH), Some(owner));
+    assert!(pair.holder.r.store().record(&owner).unwrap().is_some());
+    let discarded = discarded_mine_file(&pair, &pair.holder, &ev, &h);
+    let kept = protected_words(
+        &mut pair,
+        &ev,
+        Some(RID),
+        (2, Some(PATH)),
+        None,
+        &[text(h.theirs.as_ref()).unwrap()],
+        discarded.as_deref(),
+    );
+    assert!(
+        kept.contains("token00z"),
+        "known live sibling {owner:?} at {PATH} was discarded: {discarded:?}"
+    );
+}
+
+#[test]
+fn r9_checker_through_a_generated_move() {
+    let mut pair = Pair::new(283);
+    let mut ev = Evidence::default();
+    execute(&mut pair, &mut ev, Step::Link(false)).unwrap();
+    pair.edit_index = Some(0);
+    execute(
+        &mut pair,
+        &mut ev,
+        Step::Edit {
+            peer: false,
+            header: false,
+            path: PATH.into(),
+        },
+    )
+    .unwrap();
+    pair.edit_index = Some(1);
+    execute(
+        &mut pair,
+        &mut ev,
+        Step::Edit {
+            peer: true,
+            header: false,
+            path: PATH.into(),
+        },
+    )
+    .unwrap();
+    execute(&mut pair, &mut ev, Step::Link(true)).unwrap();
+    let h = pair
+        .holder
+        .r
+        .list_holds(pair.holder.s)
+        .unwrap()
+        .into_iter()
+        .find(|h| h.id == RID)
+        .unwrap();
+    let mine = text(Some(&h.mine)).unwrap();
+    assert!(mine.contains("token00z"));
+    let sibling = NAMES[1];
+    let owner = physical_owner(&pair, sibling).unwrap();
+    assert_ne!(owner, h.id);
+    let source = pair.holder.dir.join("vault").join(sibling);
+    fs::write(&source, mine).unwrap();
+    pair.step(Step::Rename {
+        peer: false,
+        from: sibling.into(),
+        to: PATH.into(),
+    })
+    .unwrap();
+    let h = pair
+        .holder
+        .r
+        .list_holds(pair.holder.s)
+        .unwrap()
+        .into_iter()
+        .find(|v| v.id == RID)
+        .unwrap();
+    assert_eq!(text(Some(&h.mine)), Some(mine));
+    assert_eq!(physical_owner(&pair, PATH), Some(owner));
+    assert!(pair.holder.r.store().record(&owner).unwrap().is_some());
+    let discarded = discarded_mine_file(&pair, &pair.holder, &ev, &h);
+    let kept = protected_words(
+        &mut pair,
+        &ev,
+        Some(RID),
+        (2, Some(PATH)),
+        None,
+        &[text(h.theirs.as_ref()).unwrap()],
+        discarded.as_deref(),
+    );
+    assert!(
+        kept.contains("token00z"),
+        "known live sibling {owner:?} at {PATH} was discarded: {discarded:?}"
     );
 }
