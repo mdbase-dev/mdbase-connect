@@ -183,6 +183,32 @@ impl<S: Store> Replica<S> {
         Self::end_editor_file(tx, path_key(path), true);
     }
 
+    fn detach_room_file(&self, tx: &mut Tx, row: &mut EditorWrite) {
+        self.retire_room_source(tx, &row.path);
+        row.steps.clear();
+        row.acknowledged = None;
+    }
+
+    fn moved_file_conflict(
+        &self,
+        row: &EditorWrite,
+        id: B16,
+        file: String,
+        confirmed: &str,
+        existing: Option<&Hold>,
+    ) -> Hold {
+        Hold {
+            id,
+            path: row.path.clone(),
+            reason: HoldReason::Conflict,
+            since: existing.map_or_else(|| self.now(), |h| h.since),
+            base: row.disk.clone().map(TextOrBlob::Text),
+            mine: TextOrBlob::Text(file),
+            theirs: Some(TextOrBlob::Text(confirmed.into())),
+            saves: existing.map_or(1, |h| h.saves),
+        }
+    }
+
     /// A confirmed move ends ownership of the source. Hand the verified
     /// draft and the confirmed document to the existing record-wide choice.
     pub(in crate::replica) fn handoff_room_move(
@@ -201,28 +227,18 @@ impl<S: Store> Replica<S> {
             {
                 tx.holds_del.push(id);
                 tx.holds_put.retain(|h| h.id != id);
-                tx.holds_put.push(Hold {
-                    id,
-                    path: row.path.clone(),
-                    reason: HoldReason::Conflict,
-                    since: existing.as_ref().map_or_else(|| self.now(), |h| h.since),
-                    base: row.disk.clone().map(TextOrBlob::Text),
-                    mine: TextOrBlob::Text(file),
-                    theirs: Some(TextOrBlob::Text(confirmed.to_owned())),
-                    saves: existing.map_or(1, |h| h.saves),
-                });
+                tx.holds_put
+                    .push(self.moved_file_conflict(row, id, file, confirmed, existing.as_ref()));
             }
             FileBase::Unverified => source.disk = None,
             _ => return Ok(()),
         }
-        self.retire_room_source(tx, &row.path);
+        self.detach_room_file(tx, &mut source);
         source
             .room_file
             .as_mut()
             .expect("room source")
             .header_choice = None;
-        source.steps.clear();
-        source.acknowledged = None;
         tx.editor_writes_put.push(source);
         Ok(())
     }
@@ -1144,16 +1160,8 @@ impl<S: Store> Replica<S> {
         });
         row.path = target.path.clone();
         if file != *doc && row.disk.as_ref() != Some(&file) {
-            tx.holds_put.push(Hold {
-                id,
-                path: row.path.clone(),
-                reason: HoldReason::Conflict,
-                since: self.now(),
-                base: row.disk.clone().map(TextOrBlob::Text),
-                mine: TextOrBlob::Text(file),
-                theirs: Some(TextOrBlob::Text(doc.clone())),
-                saves: 1,
-            });
+            tx.holds_put
+                .push(self.moved_file_conflict(row, id, file, doc, None));
         }
         before.insert(
             key,
@@ -1229,10 +1237,8 @@ impl<S: Store> Replica<S> {
             hold.mine = TextOrBlob::Text(file.into());
             tx.holds_put.push(hold);
         }
-        self.retire_room_source(&mut tx, &from);
+        self.detach_room_file(&mut tx, &mut row);
         row.path = o.path.clone();
-        row.steps.clear();
-        row.acknowledged = None;
         let Some(record) = self.store.record(&id)? else {
             if tx.holds_put.is_empty()
                 && self.awaiting_room_move(&from)
