@@ -2064,8 +2064,11 @@ Ordinary ingest offers a changed file against the confirmed record when
 its provenance cannot be established.
 
 When a confirmed move leaves a verified draft at the old name, the replica
-offers the whole document on the original note. In that transaction it
-acknowledges the file observation for the offered bytes and ends the binding.
+offers the whole document on the original note. An existing choice keeps
+its base and theirs and takes the verified bytes as mine. The replica
+commits the choice and ends the binding before acknowledging the file
+observation. A stop between those durable writes can leave a second
+answerable choice on the successor offering the same draft after restart.
 At handoff an ordinary editor row remains if the file is still claimed or
 publication steps are still owed there. Its disk base is the indexed draft.
 Ordinary editor handling takes over from then on. A later release can leave
@@ -2075,9 +2078,10 @@ A room row can remain at a name its note has left in three circumstances.
 A missing source waits for the watcher's paired move or verified unlink until
 the existing move window expires. Bytes at a vacated source that cannot yet
 be verified, including unreadable text or a read that differs from the
-watcher's observation, have one reservation. A matching observation hands
-off the draft. Expiry releases the row even if the note was deleted or a
-successor owns the name. A verified local move can carry the row while its
+watcher's observation, have one deadline. A restart re-arms it once.
+A matching in-place observation before expiry hands the draft to the original
+note. Expiry releases the row even if the read fails, the note was deleted
+or a successor owns the name. A verified local move can carry the row while its
 mutation is pending. Confirmation binds it at the agreed destination;
 settlement elsewhere reconciles its bytes on the original note.
 A join is declined while another note owns the claimed path or has a carried
