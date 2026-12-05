@@ -25,26 +25,15 @@ fn choice_fingerprint(hold: &Hold) -> Hash {
 
 impl EditorWrite {
     pub(in crate::replica) fn mark_header_choice(&mut self, hold: &Hold) {
-        let TextOrBlob::Text(mine) = &hold.mine else {
-            return;
-        };
-        let saved = sha256(self.pieces(mine).1.as_bytes());
         self.room_file.as_mut().expect("room choice").header_choice =
-            Some((choice_fingerprint(hold), saved));
+            Some(choice_fingerprint(hold));
     }
 
-    fn marked_body(&self, hold: &Hold) -> Option<Hash> {
-        let (fingerprint, saved) = self.room_file.as_ref()?.header_choice?;
-        (fingerprint == choice_fingerprint(hold)).then_some(saved)
-    }
-
-    pub(in crate::replica) fn matches_header_choice(&self, hold: &Hold, selected: &str) -> bool {
-        let Some(saved) = self.marked_body(hold) else {
-            return false;
-        };
-        let body = self.pieces(selected).1;
-        matches!(&hold.base,Some(TextOrBlob::Text(base)) if self.pieces(base).1 == body)
-            || sha256(body.as_bytes()) == saved
+    pub(in crate::replica) fn matches_header_choice(&self, hold: &Hold) -> bool {
+        self.room_file
+            .as_ref()
+            .and_then(|r| r.header_choice)
+            .is_some_and(|marked| marked == choice_fingerprint(hold))
     }
 }
 
@@ -426,9 +415,7 @@ impl<S: Store> Replica<S> {
                 // the index. Later saves stay unacknowledged while pending.
                 let indexed = self.store.disk_revision(&row.path)?;
                 match self.store.editor_file_base(&row.path)? {
-                    FileBase::Text(file) if Some(sha256(file.as_bytes())) == indexed => {
-                        Some(file)
-                    }
+                    FileBase::Text(file) if Some(sha256(file.as_bytes())) == indexed => Some(file),
                     _ => None,
                 }
             }
@@ -708,7 +695,7 @@ impl<S: Store> Replica<S> {
         {
             let mut row = previous.clone();
             let changed = !matches!(&hold.mine, TextOrBlob::Text(old) if old == file);
-            if changed && row.marked_body(hold).is_some() {
+            if changed && row.matches_header_choice(hold) {
                 let mut updated = hold.clone();
                 updated.mine = TextOrBlob::Text(file.into());
                 row.mark_header_choice(&updated);

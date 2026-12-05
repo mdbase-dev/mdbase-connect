@@ -1577,9 +1577,7 @@ impl<I: IndexStorage> Store for SqlStore<I> {
                                 saw_save: w(saved, "observed save")?,
                                 header_choice: match marker {
                                     [] => None,
-                                    [choice, body] => {
-                                        Some((w(choice, "header choice")?, w(body, "saved body")?))
-                                    }
+                                    [choice] => Some(w(choice, "header choice")?),
                                     _ => return Err(corrupt("header choice columns")),
                                 },
                             })
@@ -1985,8 +1983,8 @@ impl<I: IndexStorage> SqlStore<I> {
                     h.removed.to_cbor(),
                     h.saw_save.to_cbor(),
                 ];
-                if let Some((choice, body)) = &h.header_choice {
-                    history.extend([choice.to_cbor(), body.to_cbor()]);
+                if let Some(choice) = &h.header_choice {
+                    history.push(choice.to_cbor());
                 }
                 fields.push(Cbor::Array(history));
             }

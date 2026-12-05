@@ -1090,8 +1090,9 @@ hex digits.
 
 The room editor row remembers the displayed sides of its header choice.
 When those sides still match, Keep mine and Use apply the chosen header to
-the current confirmed body if the chosen body matches the base or the saved
-body the row recorded. A different body is answered as a whole document.
+the current confirmed body when the chosen body equals the base or the
+confirmed body, or a live read of the room file still contains it. Otherwise
+the answer submits the entire chosen document.
 Keep both also preserves the saved file as a conflict copy. If the peer
 deletes the record before the answer, the marker clears and the ordinary
 choice applies to the complete document. If deletion races a queued header

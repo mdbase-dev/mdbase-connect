@@ -2025,6 +2025,8 @@ impl<S: Store> Replica<S> {
                     && held.path == path
                     && let (TextOrBlob::Text(shown), TextOrBlob::Text(saved)) = (&held.mine, &mine)
                     && row.pieces(shown).0 != row.pieces(saved).0
+                    && (row.pieces(saved).1 == row.pieces(shown).1
+                        || matches!(&held.base, Some(TextOrBlob::Text(base)) if row.pieces(saved).1 == row.pieces(base).1))
                     && let Some(known) = &row.disk
                     && row.pieces(known).0 == row.pieces(saved).0
                 {
@@ -2032,7 +2034,7 @@ impl<S: Store> Replica<S> {
                     let Some(staged) = Self::staged_room_row(tx, row, id) else {
                         continue;
                     };
-                    if !staged.matches_header_choice(&held, saved) {
+                    if !staged.matches_header_choice(&held) {
                         continue;
                     }
                     held.mine = mine;
@@ -2246,16 +2248,14 @@ impl<S: Store> Replica<S> {
             HoldResolution::Use(doc) => doc,
             _ => &mine,
         };
-        let header =
-            if let Some(row) = marked.filter(|row| row.matches_header_choice(&hold, selected)) {
-                debug_assert!(row.matches_header_choice(&hold, &mine));
-                self.store
-                    .record(&id)
-                    .map_err(store_err)?
-                    .map(|record| (row, record))
-            } else {
-                None
-            };
+        let header = if let Some(row) = marked.filter(|row| row.matches_header_choice(&hold)) {
+            self.store
+                .record(&id)
+                .map_err(store_err)?
+                .map(|record| (row, record))
+        } else {
+            None
+        };
         let moved_room_choice = room_row.is_some()
             && header.is_none()
             && (!self.bound_room(&hold.path, id)
