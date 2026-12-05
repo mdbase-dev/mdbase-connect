@@ -1615,9 +1615,11 @@ impl<S: Store> ClientApi for Replica<S> {
 
     fn fence_report(&mut self, session: SessionId, editors: Vec<FenceEditor>) -> ApiResult<()> {
         self.host_only(session)?;
-        if self.session(session)?.editors.is_none() {
-            return Err(ErrorCode::Unavailable.err("editor fence was not negotiated"));
-        }
+        let old = self
+            .session(session)?
+            .editors
+            .as_ref()
+            .ok_or_else(|| ErrorCode::Unavailable.err("editor fence was not negotiated"))?;
         let catalog = self.layer.catalog().unwrap_or_else(|| self.catalog.clone());
         let mut paths = std::collections::BTreeMap::new();
         let mut reported = Vec::new();
@@ -1647,7 +1649,13 @@ impl<S: Store> ClientApi for Replica<S> {
             // Resolve the publication key before accepting any part of the report.
             let record = self.read_holder_at(&editor.path).map_err(store_err)?;
             let member = record.filter(|id| self.room_member(*id, session));
-            room_report |= member.is_some() || self.room_file_row(&editor.path).is_some();
+            let row = self.room_file_row(&editor.path);
+            if let (Some(row), Some(id)) = (row, record)
+                && (member.is_some() || !old.contains_key(&key))
+            {
+                row.check_room_claim(id)?;
+            }
+            room_report |= member.is_some() || row.is_some();
             if let Some(id) = member
                 && self
                     .read_view_doc(&super::disk::DiskKey::Record(id))
@@ -1667,10 +1675,6 @@ impl<S: Store> ClientApi for Replica<S> {
                 },
             );
         }
-        let old = self.sessions[&session]
-            .editors
-            .as_ref()
-            .expect("negotiated editor session");
         let ended: Vec<_> = old
             .keys()
             .filter(|key| !paths.contains_key(*key))

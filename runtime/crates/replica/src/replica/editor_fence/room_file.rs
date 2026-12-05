@@ -24,6 +24,15 @@ fn choice_fingerprint(hold: &Hold) -> Hash {
 }
 
 impl EditorWrite {
+    pub(in crate::replica) fn check_room_claim(&self, id: B16) -> ApiResult<()> {
+        if self.room_file.as_ref().is_some_and(|h| h.record != id) {
+            return Err(
+                ErrorCode::Conflict.err("the file still holds an unresolved draft of another note")
+            );
+        }
+        Ok(())
+    }
+
     pub(in crate::replica) fn mark_header_choice(&mut self, hold: &Hold) {
         self.room_file.as_mut().expect("room choice").header_choice =
             Some(choice_fingerprint(hold));
@@ -917,7 +926,7 @@ impl<S: Store> Replica<S> {
         id: B16,
         session: SessionId,
         confirmed_path: String,
-    ) -> Result<(), StoreError> {
+    ) -> ApiResult<()> {
         let path = match self.layer.record_change(&crate::convert::uuid(&id)) {
             Some(Some(row)) => &row.path,
             Some(None) => return Ok(()),
@@ -931,11 +940,15 @@ impl<S: Store> Replica<S> {
             return Ok(());
         };
         if claim.path != *path {
-            return Err(StoreError::Io(
+            return Err(super::super::submit::store_err(StoreError::Io(
                 "editor path spelling differs from the room record".into(),
-            ));
+            )));
+        }
+        if let Some(row) = self.room_file_row(path) {
+            row.check_room_claim(id)?;
         }
         self.bind_room_file(&claim.path.clone(), id)
+            .map_err(super::super::submit::store_err)
     }
 
     pub(in crate::replica) fn leave_room_file(

@@ -380,7 +380,7 @@ impl<S: Store> Replica<S> {
             );
             if let Err(error) = self.join_room_file(record, session, path) {
                 self.room_remove(record, session);
-                return Err(super::submit::store_err(error));
+                return Err(error);
             }
         }
         // The stream is asked for before the answer is built, so the answer's

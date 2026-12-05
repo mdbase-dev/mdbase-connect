@@ -1170,3 +1170,57 @@ fn r10_rename_away_from_a_reused_source_stages_its_publication() {
         Some(w::client::PublishState::NotPublished)
     );
 }
+
+#[test]
+fn r10_claim_on_reused_source_follows_the_new_records_id() {
+    let (_, mut p, mut h) = bound("r10-reused-source");
+    let draft = doc("old note private words").replace("old", "holder title");
+    header_conflict(&mut p, &mut h, &draft);
+    p.op(Op::Rename(w::intent::Rename {
+        id: RID,
+        from: PATH.into(),
+        to: DEST.into(),
+        if_revision: None,
+        update_refs: false,
+    }));
+    p.drive();
+    settle(&mut p, &mut h);
+    let new = B16([72; 16]);
+    let second = doc("new note document");
+    p.op(Op::Create(Create {
+        id: new,
+        path: Some(PATH.into()),
+        type_name: None,
+        frontmatter: None,
+        body: None,
+        document: Some(Text::Inline(second.clone())),
+    }));
+    p.drive();
+    settle(&mut p, &mut h);
+    assert_eq!(h.r.store().record(&RID).unwrap().unwrap().path, DEST);
+    assert_eq!(h.r.store().record(&new).unwrap().unwrap().path, PATH);
+    let other = session(&mut h.r);
+    let local = fs::read_to_string(h.file()).unwrap();
+    let before = h.r.store().hold(&RID).unwrap().unwrap();
+    let rows = h.r.store().editor_writes().unwrap();
+    let message = "the file still holds an unresolved draft of another note";
+    let refusal =
+        h.r.fence_report(other, vec![claim(PATH, false, &local)])
+            .unwrap_err();
+    assert_eq!(refusal.0.message, message);
+    // Membership without a file claim is still available. Claiming after joining
+    // must refuse the same unresolved file.
+    h.r.room_join(other, new).unwrap();
+    let refusal =
+        h.r.fence_report(
+            other,
+            vec![claim(PATH, true, "fresh typing for the new note")],
+        )
+        .unwrap_err();
+    assert_eq!(refusal.0.message, message);
+    assert_eq!(h.r.store().editor_writes().unwrap(), rows);
+    assert_eq!(h.r.store().hold(&RID).unwrap().unwrap(), before);
+    assert!(h.r.store().hold(&new).unwrap().is_none());
+    assert_eq!(fs::read_to_string(h.file()).unwrap(), local);
+    assert_eq!(h.r.store().record(&new).unwrap().unwrap().doc, second);
+}

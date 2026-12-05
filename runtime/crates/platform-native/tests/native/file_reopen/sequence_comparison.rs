@@ -4867,3 +4867,70 @@ fn r9_checker_through_a_generated_move() {
         "known live sibling {owner:?} at {PATH} was discarded: {discarded:?}"
     );
 }
+
+#[test]
+fn r10_checker_requires_current_native_identity() {
+    let mut pair = Pair::new(283);
+    let mut ev = Evidence::default();
+    execute(&mut pair, &mut ev, Step::Link(false)).unwrap();
+    pair.edit_index = Some(0);
+    execute(
+        &mut pair,
+        &mut ev,
+        Step::Edit {
+            peer: false,
+            header: false,
+            path: PATH.into(),
+        },
+    )
+    .unwrap();
+    pair.edit_index = Some(1);
+    execute(
+        &mut pair,
+        &mut ev,
+        Step::Edit {
+            peer: true,
+            header: false,
+            path: PATH.into(),
+        },
+    )
+    .unwrap();
+    execute(&mut pair, &mut ev, Step::Link(true)).unwrap();
+    let h = pair
+        .holder
+        .r
+        .list_holds(pair.holder.s)
+        .unwrap()
+        .into_iter()
+        .find(|h| h.id == RID)
+        .unwrap();
+    let mine = text(Some(&h.mine)).unwrap();
+    assert!(mine.contains("token00z"));
+    let sibling = NAMES[1];
+    let owner = physical_owner(&pair, sibling).unwrap();
+    assert_ne!(owner, h.id);
+    let native = physical_file(&pair.holder, sibling).unwrap();
+    let source = pair.holder.dir.join("vault").join(sibling);
+    fs::write(&source, mine).unwrap();
+    fs::rename(source, pair.holder.file()).unwrap();
+    let evidence = |pair: &Pair| discarded_mine_file(pair, &pair.holder, &ev, &h);
+    let peer_inode = physical_file(&pair.peer, sibling).unwrap();
+    assert_ne!(native, peer_inode);
+    pair.renamed_from_index
+        .insert(PATH.into(), (peer_inode, owner));
+    eprintln!(
+        "watcher={:?} sibling={owner:?} stale ledger decision={:?}",
+        observed_move_owner(&pair.holder, PATH),
+        evidence(&pair)
+    );
+    let observed = observed_move_owner(&pair.holder, PATH);
+    if observed == Some(owner) {
+        assert_eq!(
+            evidence(&pair),
+            None,
+            "watcher and source index verified the live sibling"
+        );
+    }
+    pair.renamed_from_index.insert(PATH.into(), (native, owner));
+    assert_eq!(evidence(&pair), None);
+}
