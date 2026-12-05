@@ -59,26 +59,21 @@ impl RoomFileHistory {
 impl<S: Store> Replica<S> {
     pub(in crate::replica) fn room_file_row(&self, path: &str) -> Option<&EditorWrite> {
         // An exit retains its durable room history until the decision settles.
-        if self.editor_publications.room_rows == 0 {
+        if self.editor_publications.room_paths.is_empty() {
             return None;
         }
         self.editor_row(path).filter(|row| row.room_file.is_some())
-    }
-
-    pub(super) fn room_files(&self) -> impl Iterator<Item = (&EditorWrite, B16)> {
-        (self.editor_publications.room_rows != 0)
-            .then_some(&self.editor_publications.paths)
-            .into_iter()
-            .flat_map(|rows| rows.values())
-            .filter_map(|row| Some((row, row.room_file.as_ref()?.record)))
     }
 
     pub(in crate::replica) fn room_rows_for_record(
         &self,
         id: B16,
     ) -> impl Iterator<Item = &EditorWrite> {
-        self.room_files()
-            .filter_map(move |(row, record)| (record == id).then_some(row))
+        self.editor_publications
+            .room_paths
+            .range((id, String::new())..)
+            .take_while(move |(record, _)| *record == id)
+            .map(|(_, key)| &self.editor_publications.paths[key])
     }
 
     pub(in crate::replica) fn awaiting_room_move(&self, path: &str) -> bool {
@@ -299,7 +294,7 @@ impl<S: Store> Replica<S> {
         tx: &mut Tx,
         mutation: &mdbn_wire::attachment_runtime_v1::Mutation,
     ) -> Result<(), StoreError> {
-        if self.editor_publications.room_rows == 0 {
+        if self.editor_publications.room_paths.is_empty() {
             return Ok(());
         }
         for i in 0..tx.records_put.len() {
@@ -468,28 +463,28 @@ impl<S: Store> Replica<S> {
         &mut self,
         session: SessionId,
         paths: BTreeMap<String, EditorClaim>,
-        reported: BTreeMap<String, Option<B16>>,
+        reported: BTreeMap<String, (String, Option<B16>)>,
+        ended: Vec<String>,
     ) -> Result<(), StoreError> {
         let mut tx = Tx::default();
         let mut bind = BTreeMap::new();
         let mut read_paths = BTreeSet::new();
-        let mut ended = Vec::new();
-        for (key, editor) in self
-            .sessions
-            .get(&session)
-            .and_then(|s| s.editors.as_ref())
+        let old = self.sessions[&session]
+            .editors
+            .as_ref()
+            .expect("negotiated editor session");
+        let ended: Vec<_> = ended
             .into_iter()
-            .flatten()
-        {
-            if !paths.contains_key(key) {
-                if self.room_file_row(&editor.path).is_some() {
-                    read_paths.insert(editor.path.clone());
+            .map(|key| {
+                let path = old[&key].path.clone();
+                if self.room_file_row(&path).is_some() {
+                    read_paths.insert(path.clone());
                 }
-                ended.push((key.clone(), editor.path.clone()));
-            }
-        }
+                (key, path)
+            })
+            .collect();
         for (key, editor) in &paths {
-            let id = reported.get(key).copied().flatten();
+            let id = reported[key].1;
             let bound = id.filter(|id| self.room_member(*id, session));
             let new = match bound {
                 Some(id) => self.prepare_room_binding(&editor.path, id)?,
@@ -527,15 +522,15 @@ impl<S: Store> Replica<S> {
                 self.editor_claim_ended(&key);
             }
         }
-        for (key, record) in reported {
-            let Some(path) = self
+        for (key, (path, record)) in reported {
+            if !self
                 .sessions
                 .get(&session)
-                .and_then(|s| s.editors.as_ref()?.get(&key))
-                .map(|c| c.path.clone())
-            else {
+                .and_then(|s| s.editors.as_ref())
+                .is_some_and(|claims| claims.contains_key(&key))
+            {
                 continue;
-            };
+            }
             self.editor_claim_reported(&path, record);
             if let Some(id) = bind.get(&key) {
                 result = result.and(self.activate_room_file(
@@ -581,7 +576,8 @@ impl<S: Store> Replica<S> {
         tx: &mut Tx,
         index: &super::super::snapshot::DigestIndex,
     ) -> Result<(), StoreError> {
-        for (previous, id) in self.room_files() {
+        for &(id, ref key) in &self.editor_publications.room_paths {
+            let previous = &self.editor_publications.paths[key];
             let Some((path, revision)) = index.record_path(&id) else {
                 if let Some(next) = index.replacement_at(&previous.path) {
                     self.retire_replaced_room_file(tx, previous, next)?;
@@ -902,18 +898,12 @@ impl<S: Store> Replica<S> {
         Ok(true)
     }
 
-    pub(in crate::replica) fn bound_room(&self, path: &str, record: B16) -> bool {
-        self.owner(path)
-            .is_some_and(|session| self.room_member(record, session))
-    }
-
     pub(in crate::replica) fn bind_current_room_file(
         &mut self,
         path: &str,
         id: B16,
     ) -> Result<(), StoreError> {
-        if self.has_room(id)
-            && self.bound_room(path, id)
+        if self.bound_room(path, id)
             && self.room_file_row(path).is_none()
             && self.store.record_at(&path_key(path))? == Some(id)
         {

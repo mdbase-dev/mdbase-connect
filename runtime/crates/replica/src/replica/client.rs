@@ -1667,18 +1667,25 @@ impl<S: Store> ClientApi for Replica<S> {
                 },
             );
         }
-        room_report |= self.editor_publications.room_rows != 0
-            && self
-                .sessions
-                .get(&session)
-                .and_then(|s| s.editors.as_ref())
-                .is_some_and(|old| old.values().any(|e| self.room_file_row(&e.path).is_some()));
-        if room_report {
+        let old = self.sessions[&session]
+            .editors
+            .as_ref()
+            .expect("negotiated editor session");
+        let ended: Vec<_> = old
+            .keys()
+            .filter(|key| !paths.contains_key(*key))
+            .cloned()
+            .collect();
+        if room_report
+            || ended
+                .iter()
+                .any(|key| self.room_file_row(&old[key].path).is_some())
+        {
             let ids = reported
                 .into_iter()
-                .map(|(p, id)| (mdbn_core::paths::path_key(&p), id))
+                .map(|(p, id)| (mdbn_core::paths::path_key(&p), (p, id)))
                 .collect();
-            self.replace_room_editors(session, paths, ids)
+            self.replace_room_editors(session, paths, ids, ended)
                 .map_err(store_err)?;
         } else {
             let mut tx = crate::store::Tx::default();
@@ -1701,11 +1708,6 @@ impl<S: Store> ClientApi for Replica<S> {
                 .get_mut(&session)
                 .and_then(|s| s.editors.as_mut())
                 .expect("negotiated editor session");
-            let ended: Vec<_> = claims
-                .keys()
-                .filter(|k| !paths.contains_key(*k))
-                .cloned()
-                .collect();
             *claims = paths;
             for key in ended {
                 self.editor_claim_ended(&key);

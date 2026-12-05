@@ -316,8 +316,17 @@ impl<S: Store> Replica<S> {
         ))
     }
 
-    pub(super) fn has_room(&self, id: B16) -> bool {
-        self.rooms.records.contains_key(&id)
+    pub(super) fn bound_room(&self, path: &str, id: B16) -> bool {
+        let Some(room) = self.rooms.records.get(&id) else {
+            return false;
+        };
+        let key = mdbn_core::paths::path_key(path);
+        room.local.keys().any(|s| {
+            self.sessions
+                .get(s)
+                .and_then(|state| state.editors.as_ref())
+                .is_some_and(|claims| claims.contains_key(&key))
+        })
     }
 
     pub(super) fn room_member(&self, record: B16, session: SessionId) -> bool {

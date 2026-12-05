@@ -38,6 +38,7 @@ pub(super) struct Disk {
     pub(super) published_in_window: u64,
     /// The row reads so far, by store method (the reads `fail_row_read` counts).
     pub(super) row_reads: Vec<&'static str>,
+    read_probe: Option<(Uuid, usize)>,
     /// Fail the row read this many reads from now.
     pub(super) fail_row_read: Option<u64>,
     files: BTreeMap<String, String>,
@@ -214,6 +215,11 @@ impl Store for DiskStore {
         self.inner.head()
     }
     fn record(&self, id: &Uuid) -> StoreResult<Option<RecordRow>> {
+        if let Some((wanted, count)) = &mut self.disk.borrow_mut().read_probe
+            && wanted == id
+        {
+            *count += 1;
+        }
         self.row_read("record")?;
         self.inner.record(id)
     }
@@ -7789,4 +7795,46 @@ fn repeating_a_clean_report_before_a_request_is_answered_commits_no_row() {
             .acknowledged
             .is_some()
     );
+}
+
+#[test]
+fn an_unrelated_write_reads_the_same_records_with_one_reserved_room_file() {
+    let reads = |bind| {
+        let svc = FakeLogService::new();
+        let mut n = node(&svc, 1);
+        n.r.planner = Box::new(crate::plan::CorePlanner);
+        create(&mut n, 1, "a.md", "first");
+        create(&mut n, 2, "b.md", "reserved");
+        settle(&mut [&mut n]);
+        let mut hello = editor_hello();
+        hello.features = Some(vec![
+            "fence".into(),
+            "room-v1".into(),
+            "room-file-v1".into(),
+        ]);
+        let (editor, _) = n.r.hello(SessionAuth::Host, hello).unwrap();
+        n.r.fence_report(
+            editor,
+            vec![crate::api::FenceEditor {
+                path: "b.md".into(),
+                dirty: false,
+                buffer: h("reserved"),
+            }],
+        )
+        .unwrap();
+        if bind {
+            n.r.room_join(editor, B16([2; 16])).unwrap();
+        }
+        n.r.close(editor);
+        assert_eq!(
+            n.r.store().editor_writes().unwrap().len(),
+            usize::from(bind)
+        );
+        n.disk.borrow_mut().read_probe = Some((B16([1; 16]), 0));
+        app_document(&mut n, "first", "second");
+        settle(&mut [&mut n]);
+        assert_eq!(n.file("a.md").as_deref(), Some("second"));
+        n.disk.borrow().read_probe.unwrap().1
+    };
+    assert_eq!(reads(true), reads(false));
 }

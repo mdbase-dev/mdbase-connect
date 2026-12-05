@@ -28,7 +28,7 @@ pub const ROOM_FILE_RECLAIM_MS: u64 = 15_000;
 #[derive(Default)]
 pub(crate) struct EditorPublications {
     paths: BTreeMap<String, EditorWrite>,
-    pub(super) room_rows: usize,
+    pub(super) room_paths: BTreeSet<(B16, String)>,
     outcomes: BTreeMap<B16, EditorOutcome>,
     deliveries: BTreeMap<String, Delivery>,
     exits: BTreeMap<String, RoomExit>,
@@ -141,9 +141,11 @@ impl<S: Store> Replica<S> {
         }
         for (key, end_claim) in changes.removed {
             if let Some(row) = self.editor_publications.paths.remove(&key)
-                && row.room_file.is_some()
+                && let Some(room) = row.room_file
             {
-                self.editor_publications.room_rows -= 1;
+                self.editor_publications
+                    .room_paths
+                    .remove(&(room.record, key.clone()));
                 self.editor_publications.missing_room_sources.remove(&key);
             }
             self.editor_publications.exits.remove(&key);
@@ -160,22 +162,25 @@ impl<S: Store> Replica<S> {
             {
                 self.abandon_delivery(&key);
             }
-            let bound = row.room_file.is_some();
-            let was_bound = self
-                .editor_publications
+            let publications = &mut self.editor_publications;
+            let room = row.room_file.as_ref().map(|h| h.record);
+            let previous = publications
                 .paths
                 .get(&key)
-                .is_some_and(|r| r.room_file.is_some());
-            if bound && !was_bound {
-                self.editor_publications.room_rows += 1;
-            } else if !bound && was_bound {
-                self.editor_publications.room_rows -= 1;
-                self.editor_publications.missing_room_sources.remove(&key);
+                .and_then(|r| r.room_file.as_ref());
+            if previous.map(|h| h.record) != room {
+                if let Some(h) = previous {
+                    publications.room_paths.remove(&(h.record, key.clone()));
+                    publications.missing_room_sources.remove(&key);
+                }
+                if let Some(id) = room {
+                    publications.room_paths.insert((id, key.clone()));
+                }
             }
-            if !bound {
-                self.editor_publications.exits.remove(&key);
+            if room.is_none() {
+                publications.exits.remove(&key);
             }
-            self.editor_publications.paths.insert(key, row);
+            publications.paths.insert(key, row);
         }
         for m in changes.pruned {
             self.editor_publications.outcomes.remove(&m);
@@ -248,18 +253,21 @@ impl<S: Store> Replica<S> {
         for (mutation, path) in overflow {
             self.complete_key(tx, mutation, &path, false);
         }
-        for receipt in &tx.local_receipts_put {
-            if receipt.state == mdbn_wire::client::ReceiptState::Rejected
-                && self
-                    .room_files()
-                    .any(|(row, _)| row.steps.iter().any(|s| s.mutation == receipt.mutation))
-                && matches!(
-                    self.editor_publications.outcomes.get(&receipt.mutation),
-                    Some(EditorOutcome::Pending { .. })
-                )
-            {
-                tx.editor_outcomes_put
-                    .push((receipt.mutation, EditorOutcome::NotPublished));
+        if !self.editor_publications.room_paths.is_empty() {
+            for receipt in &tx.local_receipts_put {
+                if receipt.state == mdbn_wire::client::ReceiptState::Rejected
+                    && let Some(EditorOutcome::Pending { paths, .. }) =
+                        self.editor_publications.outcomes.get(&receipt.mutation)
+                    && paths.iter().any(|key| {
+                        self.editor_publications.paths.get(key).is_some_and(|row| {
+                            row.room_file.is_some()
+                                && row.steps.iter().any(|s| s.mutation == receipt.mutation)
+                        })
+                    })
+                {
+                    tx.editor_outcomes_put
+                        .push((receipt.mutation, EditorOutcome::NotPublished));
+                }
             }
         }
         let finished: BTreeSet<_> =
@@ -422,11 +430,23 @@ impl<S: Store> Replica<S> {
         effects: &[Effect],
         m: B16,
     ) -> Result<(), StoreError> {
-        if self.editor_publications.paths.is_empty()
+        let reserved_only = self.editor_publications.paths.len()
+            == self.editor_publications.room_paths.len()
             && !self
                 .sessions
                 .values()
-                .any(|s| s.editors.as_ref().is_some_and(|e| !e.is_empty()))
+                .any(|s| s.editors.as_ref().is_some_and(|e| !e.is_empty()));
+        if reserved_only
+            && (self.editor_publications.paths.is_empty()
+                || !effects.iter().any(|effect| {
+                    let (id, path) = match effect {
+                        Effect::PutRecord(r) => (r.id, &r.path),
+                        Effect::RemoveRecord(r) => (r.id, &r.path),
+                        _ => return false,
+                    };
+                    self.room_rows_for_record(id).next().is_some()
+                        || self.room_file_row(path).is_some()
+                }))
         {
             return Ok(());
         }
@@ -467,15 +487,17 @@ impl<S: Store> Replica<S> {
         for (path, target) in targets {
             if target.is_some()
                 && (!tx.ack_observations.is_empty()
-                    || self.editor_publications.room_rows != 0 && {
-                        let key = path_key(&path);
-                        tx.editor_writes_del.iter().any(|(k, _)| *k == key)
-                            && self.room_file_row(&path).is_some()
-                            || tx
-                                .editor_writes_put
-                                .iter()
-                                .any(|r| r.room_file.is_some() && path_key(&r.path) == key)
-                    })
+                    || !self.editor_publications.room_paths.is_empty()
+                        && (!tx.editor_writes_put.is_empty() || !tx.editor_writes_del.is_empty())
+                        && {
+                            let key = path_key(&path);
+                            tx.editor_writes_del.iter().any(|(k, _)| *k == key)
+                                && self.room_file_row(&path).is_some()
+                                || tx
+                                    .editor_writes_put
+                                    .iter()
+                                    .any(|r| r.room_file.is_some() && path_key(&r.path) == key)
+                        })
             {
                 continue;
             }
@@ -573,12 +595,17 @@ impl<S: Store> Replica<S> {
         let now = self.now();
         let rows = self.store.editor_writes()?;
         let paths: Vec<_> = rows.iter().map(|r| r.path.clone()).collect();
-        self.editor_publications.room_rows = 0;
+        self.editor_publications.room_paths.clear();
         self.editor_publications.paths = rows
             .into_iter()
             .map(|r| {
-                self.editor_publications.room_rows += usize::from(r.room_file.is_some());
-                (path_key(&r.path), r)
+                let key = path_key(&r.path);
+                if let Some(h) = &r.room_file {
+                    self.editor_publications
+                        .room_paths
+                        .insert((h.record, key.clone()));
+                }
+                (key, r)
             })
             .collect();
         let mut awaiting = Vec::new();
