@@ -50,10 +50,6 @@ impl<S: Store> Replica<S> {
             .filter_map(move |(row, record)| (record == id).then_some(row))
     }
 
-    fn room_row_for_record(&self, id: B16) -> Option<&EditorWrite> {
-        self.room_rows_for_record(id).next()
-    }
-
     pub(in crate::replica) fn awaiting_room_move(&self, path: &str) -> bool {
         self.editor_publications
             .missing_room_sources
@@ -65,7 +61,7 @@ impl<S: Store> Replica<S> {
         id: B16,
         current_path: &str,
     ) -> Result<bool, StoreError> {
-        let Some(row) = self.room_row_for_record(id) else {
+        let Some(row) = self.room_rows_for_record(id).next() else {
             return Ok(false);
         };
         if row.path == current_path {
@@ -139,7 +135,7 @@ impl<S: Store> Replica<S> {
         );
     }
 
-    fn retire_room_source(&self, tx: &mut Tx, path: &str) {
+    pub(super) fn retire_room_source(&self, tx: &mut Tx, path: &str) {
         for mutation in self.waiting_on_path(path) {
             self.complete_key(tx, mutation, path, false);
         }
@@ -186,38 +182,37 @@ impl<S: Store> Replica<S> {
     }
 
     /// Checked against the confirmed predecessor before the entry or snapshot swaps it out.
-    pub(super) fn retire_replaced_room_file(
+    fn retire_replaced_room_file(
         &self,
         tx: &mut Tx,
-        path: &str,
+        row: &EditorWrite,
         next: B16,
-    ) -> Result<bool, StoreError> {
-        let Some(row) = self.room_file_row(path) else {
-            return Ok(false);
+    ) -> Result<(), StoreError> {
+        let path = row.path.as_str();
+        let Some(old) = self
+            .store
+            .record_at(&path_key(path))?
+            .filter(|id| *id != next)
+        else {
+            return Ok(());
         };
-        let Some(old) = self.store.record_at(&path_key(path))? else {
-            return Ok(false);
-        };
-        if old == next {
-            return Ok(false);
-        }
         if let FileBase::Text(live) = self.store.editor_file_base(path)?
             && row.disk.as_deref() != Some(&live)
         {
             tx.clear_hold(old);
-            tx.holds_put.push(mdbn_wire::client::Hold {
+            tx.holds_put.push(Hold {
                 id: old,
                 path: path.into(),
-                reason: mdbn_wire::client::HoldReason::UnknownProvenance,
+                reason: HoldReason::UnknownProvenance,
                 since: self.now(),
                 base: None,
-                mine: mdbn_wire::snapshot::TextOrBlob::Text(live),
+                mine: TextOrBlob::Text(live),
                 theirs: None,
                 saves: 1,
             });
         }
         self.retire_room_source(tx, path);
-        Ok(true)
+        Ok(())
     }
 
     // Handoff can retire the old path and stage a row for the same ID in one
@@ -259,15 +254,13 @@ impl<S: Store> Replica<S> {
         for i in 0..tx.records_put.len() {
             let record = &tx.records_put[i];
             let id = record.id;
-            if self
-                .room_file_row(&record.path)
-                .is_some_and(|r| r.room_file.as_ref().unwrap().record != id)
+            if let Some(row) = self.room_file_row(&record.path)
+                && row.room_file.as_ref().unwrap().record != id
             {
-                let path = record.path.clone();
-                self.retire_replaced_room_file(tx, &path, id)?;
+                self.retire_replaced_room_file(tx, row, id)?;
             }
             let record = &tx.records_put[i];
-            let Some(previous) = self.room_row_for_record(id) else {
+            let Some(previous) = self.room_rows_for_record(id).next() else {
                 continue;
             };
             let Some(old) = self.store.record(&id)? else {
@@ -423,7 +416,7 @@ impl<S: Store> Replica<S> {
         }
         for (key, editor) in &paths {
             let id = reported.get(key).copied().flatten();
-            let bound = self.room_binding(Some(session), id);
+            let bound = id.filter(|id| self.room_member(*id, session));
             let new = match bound {
                 Some(id) => self.prepare_room_binding(&editor.path, id)?,
                 None => None,
@@ -533,7 +526,7 @@ impl<S: Store> Replica<S> {
         for (previous, id) in self.room_files() {
             let Some((path, revision)) = index.record_path(&id) else {
                 if let Some(next) = index.replacement_at(&previous.path) {
-                    self.retire_replaced_room_file(tx, &previous.path, next)?;
+                    self.retire_replaced_room_file(tx, previous, next)?;
                 }
                 continue;
             };
@@ -846,16 +839,8 @@ impl<S: Store> Replica<S> {
     }
 
     pub(in crate::replica) fn bound_room(&self, path: &str, record: B16) -> bool {
-        self.room_binding(self.owner(path), Some(record)).is_some()
-    }
-
-    pub(super) fn room_binding(
-        &self,
-        owner: Option<SessionId>,
-        occupant: Option<B16>,
-    ) -> Option<B16> {
-        let session = owner?;
-        occupant.filter(|id| self.room_member(*id, session))
+        self.owner(path)
+            .is_some_and(|session| self.room_member(record, session))
     }
 
     pub(in crate::replica) fn bind_current_room_file(
@@ -864,9 +849,7 @@ impl<S: Store> Replica<S> {
         id: B16,
     ) -> Result<(), StoreError> {
         if self.has_room(id)
-            && self
-                .owner(path)
-                .is_some_and(|session| self.room_member(id, session))
+            && self.bound_room(path, id)
             && self.room_file_row(path).is_none()
             && self.store.record_at(&path_key(path))? == Some(id)
         {
@@ -891,15 +874,13 @@ impl<S: Store> Replica<S> {
         let Some((path, _)) = self.read_view_doc(&DiskKey::Record(id))? else {
             return Ok(());
         };
-        if let Some(claim) = paths.get(&path_key(&path))
-            && claim.path != path
-        {
+        let Some(claim) = paths.get(&path_key(&path)) else {
+            return Ok(());
+        };
+        if claim.path != path {
             return Err(StoreError::Io(
                 "editor path spelling differs from the room record".into(),
             ));
-        }
-        if !paths.contains_key(&path_key(&path)) {
-            return Ok(());
         }
         if self.room_member(id, session) {
             self.bind_room_file(&path, id)
@@ -915,16 +896,13 @@ impl<S: Store> Replica<S> {
         path: &str,
         id: B16,
     ) -> Result<Option<EditorWrite>, StoreError> {
-        let mut row = match self.editor_row(path) {
-            Some(row) => row.clone(),
-            None => {
-                let Some(row) = self.known_disk(path)?.obligation(path, None) else {
-                    return Ok(None);
-                };
-                row
-            }
+        let previous = match self.editor_row(path) {
+            Some(row) => Some(row.clone()),
+            None => self.known_disk(path)?.obligation(path, None),
         };
-        let key = path_key(path);
+        let Some(mut row) = previous else {
+            return Ok(None);
+        };
         if row.room_file.is_none() {
             let Some(record) = self.store.record(&id)? else {
                 return Ok(None);
@@ -936,11 +914,8 @@ impl<S: Store> Replica<S> {
                 history.confirmed(sha256(body.as_bytes()), true);
             }
             row.room_file = Some(history);
-        } else if !self.editor_publications.exits.contains_key(&key)
-            && !matches!(
-                self.editor_publications.deliveries.get(&key),
-                Some(Delivery::Grace(_))
-            )
+        } else if !self.editor_publications.exits.contains_key(&path_key(path))
+            && !self.reclaiming_room_file(path)
         {
             return Ok(None);
         }
@@ -1160,10 +1135,19 @@ impl<S: Store> Replica<S> {
         let crate::store::TombstoneLast::Doc(old) = tomb.last else {
             return Ok(false);
         };
-        if tomb.path != o.path {
+        if let Some(mut hold) = self.store.hold(&id)?.filter(|h| h.path == o.path) {
+            // The pair identifies a later save to the file already offered on this ID.
+            hold.mine = TextOrBlob::Text(file.into());
+            hold.saves += 1;
+            self.store.commit(Tx {
+                holds_put: vec![hold],
+                ack_observations: vec![o.token],
+                ..Tx::default()
+            })?;
+            self.push_holds();
+        } else if tomb.path != o.path {
             return Ok(false);
-        }
-        if file == old {
+        } else if file == old {
             self.ack(o.token)?;
             self.remember_room_file(id, &o.path, sha256(file.as_bytes()));
         } else {
@@ -1194,6 +1178,22 @@ impl<S: Store> Replica<S> {
         row.steps.clear();
         row.acknowledged = None;
         let Some(record) = self.store.record(&id)? else {
+            if tx.holds_put.is_empty()
+                && self.awaiting_room_move(&from)
+                && self.room_file_row(&o.path).is_none()
+                && self.store.tombstone(&id)?.is_some_and(|t| t.path == o.path)
+                && self.read_holder_at(&o.path)?.is_none()
+            {
+                // The confirmed deletion now has a verified file at its final name.
+                // Publish it against the source agreement, preserving any later save.
+                self.retire_room_source(&mut tx, &o.path);
+                tx.editor_writes_put.push(row);
+                tx.ack_observations.push(o.token);
+                self.commit_editor(tx)?;
+                let shown = self.editor_shown(&o.path);
+                self.before.insert(DiskKey::Record(id), shown);
+                return self.materialize();
+            }
             if !tx.holds_put.is_empty() && self.read_holder_at(&o.path)?.is_none() {
                 tx.ack_observations.push(o.token);
                 self.commit_editor(tx)?;
@@ -1255,7 +1255,8 @@ impl<S: Store> Replica<S> {
         let deadline = self.start_room_exit(&old).deadline;
         self.remember_room_file(id, &o.path, sha256(file.as_bytes()));
         self.queue_mutation_inner(m, vec![o.token], None, false, tx)?;
-        if let Some(row) = self.room_row_for_record(id)
+        let remaining = self.room_rows_for_record(id).next();
+        if let Some(row) = remaining
             && !self.bound_room(&row.path, id)
         {
             self.editor_publications.exits.insert(
@@ -1284,7 +1285,7 @@ impl<S: Store> Replica<S> {
         mutation: Option<B16>,
         changed_buffer: bool,
     ) -> Result<(), StoreError> {
-        if self.room_row_for_record(id).is_none() {
+        if self.room_rows_for_record(id).next().is_none() {
             return Ok(());
         }
         let Some(record) = self.store.record(&id)? else {

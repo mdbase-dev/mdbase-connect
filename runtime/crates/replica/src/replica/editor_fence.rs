@@ -1400,13 +1400,24 @@ impl<S: Store> Replica<S> {
         // operation conflicts, the pending result will establish the hold.
         // After a peer rename the room row still identifies the unlinked
         // file. Its new name must wait for that same operation's result.
-        if let Some(id) = self.read_holder_at(path)?.or_else(|| {
-            self.room_file_row(path)
-                .map(|row| row.room_file.as_ref().unwrap().record)
-        }) {
-            self.before.remove(&DiskKey::Record(id));
-        }
         let mut tx = Tx::default();
+        let room = self
+            .room_file_row(path)
+            .map(|r| r.room_file.as_ref().unwrap().record);
+        if let Some(id) = self.read_holder_at(path)?.or(room) {
+            self.before.remove(&DiskKey::Record(id));
+            if room == Some(id) {
+                // The same unlink also settles an unverified room destination that is still absent.
+                for row in self
+                    .room_rows_for_record(id)
+                    .filter(|r| r.path != path && r.disk.is_none())
+                {
+                    if self.store.editor_file_base(&row.path)? == FileBase::Absent {
+                        self.retire_room_source(&mut tx, &row.path);
+                    }
+                }
+            }
+        }
         Self::end_editor_file(&mut tx, path_key(path), true);
         self.commit_editor(tx)
     }

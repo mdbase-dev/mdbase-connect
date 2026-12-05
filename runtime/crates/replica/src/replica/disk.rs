@@ -1371,8 +1371,9 @@ impl<S: Store> Replica<S> {
             && !o.from_replaced_file
             && o.moved_from.is_none()
             && o.provenance == Provenance::Normal
-            && self.reclaiming_room_file(&o.path)
+            && (self.reclaiming_room_file(&o.path) || self.awaiting_room_move(&o.path))
         {
+            // An unpaired save can be a different file occupying the missing source.
             return self.store.release_disk_observation(o.token);
         }
         // Resources edited on disk are written blind (spec 04: ingested and reported).

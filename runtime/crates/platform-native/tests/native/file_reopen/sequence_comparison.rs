@@ -187,17 +187,13 @@ fn is_note_file(
     let Some(file) = physical_file(node, path) else {
         return false;
     };
-    if node.n == 2
-        && let Some((moved, owner)) = renamed.get(path)
-        && *moved == file
-    {
-        // A later index assignment cannot transfer another note's physical file.
-        return *owner == id;
-    }
-    node.r
-        .store()
-        .disk_state(path)
-        .is_some_and(|r| r.file_id == Some(file) && r.id == Some(id))
+    let witnessed_move = node.n == 2 && renamed.get(path) == Some(&(file, id));
+    witnessed_move
+        || node
+            .r
+            .store()
+            .disk_state(path)
+            .is_some_and(|r| r.file_id == Some(file) && r.id == Some(id))
         || observed_move_owner(node, path) == Some(id)
 }
 
@@ -3321,5 +3317,248 @@ fn deleting_the_original_after_two_local_moves_keeps_the_second_note() {
                 }
             });
         assert!(evidence.problems.is_empty(), "{:?}", evidence.problems);
+    }
+}
+
+#[test]
+fn a_saved_header_at_the_waiting_room_source_survives_the_peer_delete() {
+    let c = "new/folder/c.md";
+    let rename = |peer, from: &str, to: &str| Step::Rename {
+        peer,
+        from: from.into(),
+        to: to.into(),
+    };
+    for answer in 0..3 {
+        for restart_before_pair in [false, true] {
+            let mut p = Pair::new(415);
+            let dirs = [p.holder.dir.clone(), p.peer.dir.clone()];
+            let mut ev = Evidence::default();
+            ev.remember_records(&p);
+            for step in [
+                Step::Report(PATH.into()),
+                Step::Join(PATH.into()),
+                Step::Delete {
+                    peer: false,
+                    path: PATH.into(),
+                },
+            ] {
+                execute(&mut p, &mut ev, step).unwrap();
+            }
+            p = p.restart();
+            for step in [
+                rename(true, PATH, DEST),
+                rename(false, NAMES[1], PATH),
+                Step::Edit {
+                    peer: false,
+                    header: true,
+                    path: PATH.into(),
+                },
+                rename(false, PATH, c),
+                rename(false, c, DEST),
+                Step::Delete {
+                    peer: true,
+                    path: DEST.into(),
+                },
+            ] {
+                p.edit_index = Some(4);
+                execute(&mut p, &mut ev, step).unwrap();
+            }
+            let saved = files(&p.holder)[DEST].clone();
+            assert!(saved.contains("token04z"));
+            if restart_before_pair {
+                p = p.restart();
+            } else {
+                execute(&mut p, &mut ev, Step::Advance(3001)).unwrap();
+            }
+            p = p.restart();
+            execute(&mut p, &mut ev, Step::Link(false)).unwrap();
+            p = p.restart();
+            if restart_before_pair {
+                settle_files(&mut p).unwrap();
+                let offers = visible_choices(&mut p);
+                assert_eq!(offers.len(), 1);
+                let (peer, choice) = &offers[0];
+                assert!(!peer);
+                assert_eq!(choice.path, DEST);
+                assert_eq!(text(Some(&choice.mine)), Some(saved.as_str()));
+                assert!(choice.theirs.is_none());
+                assert_eq!(
+                    files(&p.holder),
+                    BTreeMap::from([(DEST.into(), saved.clone())])
+                );
+                assert!(files(&p.peer).is_empty());
+                assert!(records(&p.holder).is_empty() && records(&p.peer).is_empty());
+                execute(&mut p, &mut ev, Step::Answer(false, choice.id, answer)).unwrap();
+            }
+            final_checks(&mut p, &mut ev, answer).unwrap();
+            for node in [&p.holder, &p.peer] {
+                let docs = records(node);
+                let found = docs.iter().any(|(path, (id, doc))| {
+                    (restart_before_pair || *id == B16([32; 16]))
+                        && doc.contains("token04z")
+                        && files(node).get(path) == Some(doc)
+                });
+                assert_eq!(found, !restart_before_pair || answer != 2);
+            }
+            drop(p);
+            for dir in dirs {
+                fs::remove_dir_all(dir).unwrap();
+            }
+            assert!(!ev.problems.contains("missing word token04z"));
+            if !restart_before_pair {
+                assert!(ev.problems.is_empty(), "{:?}", ev.problems);
+            }
+        }
+    }
+}
+
+#[test]
+fn unlinking_both_names_of_the_room_file_settles_the_missing_destination() {
+    let c = "new/folder/c.md";
+    for answer in 0..3 {
+        let (_, full) = comparison(875, answer, true, None, Profile::Room);
+        assert!(full.problems.is_empty(), "{:?}", full.problems);
+        let mut pair = Pair::new(875);
+        let dirs = [pair.peer.dir.clone(), pair.holder.dir.clone()];
+        let mut ev = Evidence::default();
+        for step in [
+            Step::Report(PATH.into()),
+            Step::Join(PATH.into()),
+            Step::Rename {
+                peer: false,
+                from: PATH.into(),
+                to: c.into(),
+            },
+            Step::Rename {
+                peer: true,
+                from: PATH.into(),
+                to: c.into(),
+            },
+            Step::Report(c.into()),
+            Step::Delete {
+                peer: false,
+                path: c.into(),
+            },
+            Step::Link(false),
+            Step::Leave,
+            Step::Rename {
+                peer: true,
+                from: c.into(),
+                to: "notes/b.md".into(),
+            },
+            Step::Advance(3001),
+            Step::Advance(15000),
+            Step::Advance(15000),
+        ] {
+            execute(&mut pair, &mut ev, step).unwrap();
+        }
+        final_checks(&mut pair, &mut ev, answer).unwrap();
+        assert!(!files(&pair.holder).contains_key(c));
+        drop(pair);
+        for dir in dirs {
+            fs::remove_dir_all(dir).unwrap();
+        }
+        assert!(ev.problems.is_empty(), "{:?}", ev.problems);
+    }
+}
+
+#[test]
+fn a_peer_delete_follows_the_verified_room_file_to_its_reported_name() {
+    for answer in 0..3 {
+        let (_, full) = comparison(392, answer, true, None, Profile::Room);
+        assert!(full.problems.is_empty(), "{:?}", full.problems);
+        for extra in [false, true] {
+            let mut p = Pair::new(392);
+            let dirs = [p.holder.dir.clone(), p.peer.dir.clone()];
+            let mut ev = Evidence::default();
+            ev.remember_records(&p);
+            for step in [
+                Step::Report(PATH.into()),
+                Step::Join(PATH.into()),
+                Step::Rename {
+                    peer: false,
+                    from: PATH.into(),
+                    to: DEST.into(),
+                },
+                Step::Edit {
+                    peer: true,
+                    header: false,
+                    path: PATH.into(),
+                },
+                Step::Rename {
+                    peer: true,
+                    from: PATH.into(),
+                    to: DEST.into(),
+                },
+            ] {
+                execute(&mut p, &mut ev, step).unwrap();
+            }
+            p = p.restart();
+            execute(&mut p, &mut ev, Step::Report(DEST.into())).unwrap();
+            if extra {
+                p.edit_index = Some(7);
+                execute(
+                    &mut p,
+                    &mut ev,
+                    Step::Edit {
+                        peer: false,
+                        header: true,
+                        path: DEST.into(),
+                    },
+                )
+                .unwrap();
+            }
+            execute(
+                &mut p,
+                &mut ev,
+                Step::Delete {
+                    peer: true,
+                    path: DEST.into(),
+                },
+            )
+            .unwrap();
+            execute(&mut p, &mut ev, Step::Advance(3001)).unwrap();
+            settle_files(&mut p).unwrap();
+            let choices = visible_choices(&mut p);
+            if extra {
+                assert!(choices.iter().any(|(peer, h)| !peer
+                    && h.id == RID
+                    && h.path == DEST
+                    && text(Some(&h.mine)).is_some_and(|doc| doc.contains("token07z"))));
+            } else {
+                assert!(choices.is_empty(), "{choices:?}");
+                assert!(!files(&p.holder).contains_key(DEST));
+            }
+            final_checks(&mut p, &mut ev, answer).unwrap();
+            drop(p);
+            for dir in dirs {
+                fs::remove_dir_all(dir).unwrap();
+            }
+            assert!(ev.problems.is_empty(), "{:?}", ev.problems);
+        }
+    }
+}
+
+#[test]
+fn a_delayed_room_move_updates_the_choice_already_at_its_destination() {
+    for answer in 0..3 {
+        let (_, ev) = comparison_with_end_state(1379, answer, true, None, Profile::Room, |pair| {
+            let answers: Vec<_> = pair
+                .trace
+                .iter()
+                .filter(|s| s.starts_with("holder chooses "))
+                .collect();
+            assert!(!answers.is_empty());
+            assert!(
+                answers.iter().all(|s| s.ends_with(&RID.to_hex())),
+                "{answers:?}"
+            );
+            for node in [&pair.holder, &pair.peer] {
+                for (path, (_, document)) in records(node) {
+                    assert_eq!(files(node).get(&path), Some(&document));
+                }
+            }
+        });
+        assert!(ev.problems.is_empty(), "answer {answer}: {:?}", ev.problems);
     }
 }
