@@ -833,6 +833,7 @@ impl<S: Store> Replica<S> {
         if changes.is_empty() || !self.room_open() {
             return Ok(());
         }
+        let mut result = Ok(());
         for (record, change) in changes {
             let RoomChange::Entry {
                 revision,
@@ -879,9 +880,9 @@ impl<S: Store> Replica<S> {
                     },
                 ));
             }
-            self.room_entry_delivered(record, Some(mutation), body.is_some())?;
+            result = result.and(self.room_entry_delivered(record, Some(mutation), body.is_some()));
         }
-        Ok(())
+        result
     }
 
     /// Confirmed state changed without the entries between (a snapshot or a
