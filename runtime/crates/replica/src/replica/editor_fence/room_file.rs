@@ -175,8 +175,8 @@ impl<S: Store> Replica<S> {
         Self::end_editor_file(tx, path_key(path), end_claim);
     }
 
-    fn detach_room_file(&self, tx: &mut Tx, row: &mut EditorWrite) {
-        self.retire_room_source(tx, &row.path);
+    fn detach_room_file(&self, tx: &mut Tx, row: &mut EditorWrite, end_claim: bool) {
+        self.end_room_source(tx, &row.path, end_claim);
         row.steps.clear();
         row.acknowledged = None;
     }
@@ -257,7 +257,7 @@ impl<S: Store> Replica<S> {
             }
             FileBase::Unverified => {
                 let mut source = row.clone();
-                self.detach_room_file(tx, &mut source);
+                self.detach_room_file(tx, &mut source, false);
                 source.disk = None;
                 source
                     .room_file
@@ -1339,7 +1339,15 @@ impl<S: Store> Replica<S> {
                         self.accept_editor_file_base(path, FileBase::Absent)?;
                     }
                     FileBase::Unverified if self.store.record_at(&path_key(path))?.is_none() => {
+                        let holder = self.owner(path).zip(
+                            self.room_file_row(path)
+                                .and_then(|r| r.room_file.as_ref())
+                                .map(|room| room.record),
+                        );
                         self.finish_editor_file(path, None, false, true)?;
+                        if let Some(member) = holder {
+                            self.end_released_room_members(vec![member]);
+                        }
                     }
                     _ => {}
                 }
@@ -1523,7 +1531,7 @@ impl<S: Store> Replica<S> {
             hold.mine = TextOrBlob::Text(file.into());
             tx.holds_put.push(hold);
         }
-        self.detach_room_file(&mut tx, &mut row);
+        self.detach_room_file(&mut tx, &mut row, true);
         row.path = o.path.clone();
         let Some(record) = self.store.record(&id)? else {
             if tx.holds_put.is_empty()

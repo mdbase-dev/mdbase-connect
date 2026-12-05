@@ -3439,6 +3439,49 @@ mod review_r3 {
             }
         }
 
+        #[test]
+        fn r13_retire_after_non_text_source() {
+            for restored in [true, false] {
+                let (_, mut p, mut h) = open_pair("r13-unver", "original");
+                let observer = session(&mut h.r);
+                h.r.room_join(h.s, RID).unwrap();
+                h.r.room_join(observer, RID).unwrap();
+                save_file(&mut p, &mut h, "my draft");
+                p.change(Some("original"), "peer");
+                r12_sync(&mut p, &mut h);
+                fs::write(h.file(), [0xff, 0xfe]).unwrap();
+                p.op(Op::Rename(w::intent::Rename {
+                    id: RID,
+                    from: PATH.into(),
+                    to: "notes/r13b.md".into(),
+                    update_refs: false,
+                    if_revision: None,
+                }));
+                r12_sync(&mut p, &mut h);
+                assert!(h.r.testing_file_claim(h.s, PATH));
+                if restored {
+                    fs::write(h.file(), "restored draft").unwrap();
+                }
+                h.observe();
+                h.advance(16001);
+                h.observe();
+                r12_sync(&mut p, &mut h);
+                let rows = h.r.store().editor_writes().unwrap();
+                let row = rows.iter().find(|r| r.path == PATH);
+                if restored {
+                    let row = row.unwrap();
+                    assert!(row.room_file.is_none());
+                    assert_eq!(row.disk.as_deref(), Some("restored draft"));
+                } else {
+                    assert!(row.is_none());
+                    assert_eq!(fs::read(h.file()).unwrap(), [0xff, 0xfe]);
+                }
+                assert_eq!(r12_ends(&mut h, RID), ["file_released"]);
+                assert!(h.r.room_send(observer, RID, vec![3]).is_ok());
+                assert!(h.r.room_send(h.s, RID, vec![2]).is_err());
+            }
+        }
+
         include!("file_reopen/r12_room_state.rs");
 
         fn open_pair(tag: &str, base: &str) -> (FakeLogService, Node, Node) {
