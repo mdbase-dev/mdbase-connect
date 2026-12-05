@@ -4313,3 +4313,69 @@ fn keep_mine_publishes_the_restored_room_note_at_its_verified_absent_source() {
     }
     assert_eq!(holder, Some(record.1));
 }
+
+#[test]
+fn releasing_a_room_with_a_pending_title_preserves_later_publication() {
+    for answer in [1, 2] {
+        let mut p = Pair::new(7750);
+        let dirs = [p.holder.dir.clone(), p.peer.dir.clone()];
+        let path = "notes/b.md";
+        let transit = "new/folder/c.md";
+        let header = |peer| Step::Edit {
+            peer,
+            header: true,
+            path: path.into(),
+        };
+        for (from, to) in [(PATH, transit), (transit, path)] {
+            p.step(Step::Rename {
+                peer: true,
+                from: from.into(),
+                to: to.into(),
+            })
+            .unwrap();
+        }
+        p.step(Step::Report(path.into())).unwrap();
+        p.step(header(true)).unwrap();
+        p.step(Step::Link(false)).unwrap();
+        p.step(Step::Join(path.into())).unwrap();
+        p.step(header(true)).unwrap();
+        let pending = p
+            .holder
+            .r
+            .store()
+            .editor_writes()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.path == path)
+            .unwrap();
+        assert!(!pending.steps.is_empty());
+        assert_ne!(
+            pending.steps.last().unwrap().target.as_ref(),
+            files(&p.holder).get(path)
+        );
+        p.step(Step::Release).unwrap();
+        let ordinary = p
+            .holder
+            .r
+            .store()
+            .editor_writes()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.path == path)
+            .unwrap();
+        assert!(!has_room_file(&p.holder, path));
+        assert_eq!(ordinary.steps, pending.steps);
+        p.step(header(false)).unwrap();
+        p.step(header(false)).unwrap();
+        final_checks(&mut p, &mut Evidence::default(), answer).unwrap();
+        let record = records(&p.peer)[path].clone();
+        let holder = files(&p.holder).remove(path);
+        assert_eq!(record.0, RID);
+        assert_eq!(records(&p.holder)[path], record);
+        drop(p);
+        for dir in dirs {
+            fs::remove_dir_all(dir).unwrap();
+        }
+        assert_eq!(holder, Some(record.1));
+    }
+}

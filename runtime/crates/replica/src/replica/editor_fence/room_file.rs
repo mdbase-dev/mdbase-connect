@@ -889,6 +889,10 @@ impl<S: Store> Replica<S> {
         self.editor_publications.exits.remove(&key);
         row.room_file = None;
         row.disk = Some(file.into());
+        let header_owed = room_wait
+            && file_body == record_body
+            && !row.steps.is_empty()
+            && row.steps.iter().all(|step| step.changed == [true, false]);
         let finished = file == chosen && row.steps.is_empty();
         if finished {
             Self::end_editor_file(&mut tx, key.clone(), false);
@@ -899,9 +903,14 @@ impl<S: Store> Replica<S> {
         self.commit_editor(tx)?;
         // Committing an older deletion target can clear the previous delivery.
         if !finished && self.owner(&path).is_none() {
-            self.editor_publications
-                .deliveries
-                .insert(key, Delivery::Released(record.doc));
+            if header_owed {
+                // The body is settled. The undelivered title still has ordinary editor grace.
+                self.editor_claim_ended(&key);
+            } else {
+                self.editor_publications
+                    .deliveries
+                    .insert(key, Delivery::Released(record.doc));
+            }
         }
         Ok(true)
     }
