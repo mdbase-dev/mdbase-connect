@@ -37,38 +37,7 @@ fn confirmed_atomic_replacement_must_retire_old_bound_identity() {
     let (_, mut p, mut h) = bound("independent-replacement-entry");
     save_file(&mut p, &mut h, AHEAD);
     let new = B16([47; 16]);
-    p.r.submit(
-        p.s,
-        SubmitParams {
-            ops: vec![
-                Op::Delete(w::intent::Delete {
-                    id: RID,
-                    base_revision: None,
-                    if_revision: None,
-                }),
-                Op::Create(Create {
-                    id: new,
-                    path: Some(PATH.into()),
-                    type_name: None,
-                    frontmatter: None,
-                    body: None,
-                    document: Some(Text::Inline("replacement body".into())),
-                }),
-            ],
-            room: None,
-            wait: None,
-            mutation_id: None,
-            conflict_mode: None,
-            timezone: None,
-            allow_partial: None,
-            mutation_ids: None,
-            dry_run: None,
-            include: None,
-            validation: None,
-            source: None,
-        },
-    )
-    .unwrap();
+    atomic_replacement(&mut p, new);
     settle(&mut p, &mut h);
     assert!(h.r.store().record(&RID).unwrap().is_none());
     let other = session(&mut h.r);
@@ -944,3 +913,38 @@ mod settlement;
 
 #[path = "room_sequences.rs"]
 mod sequences;
+
+fn atomic_replacement(p: &mut Node, new: B16) {
+    p.r.submit(
+        p.s,
+        SubmitParams {
+            ops: vec![
+                Op::Delete(w::intent::Delete {
+                    id: RID,
+                    base_revision: None,
+                    if_revision: None,
+                }),
+                Op::Create(Create {
+                    id: new,
+                    path: Some(PATH.into()),
+                    type_name: None,
+                    frontmatter: None,
+                    body: None,
+                    document: Some(Text::Inline("replacement body".into())),
+                }),
+            ],
+            room: None,
+            wait: None,
+            mutation_id: None,
+            conflict_mode: None,
+            timezone: None,
+            allow_partial: None,
+            mutation_ids: None,
+            dry_run: None,
+            include: None,
+            validation: None,
+            source: None,
+        },
+    )
+    .unwrap();
+}

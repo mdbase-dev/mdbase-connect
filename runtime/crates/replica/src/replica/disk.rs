@@ -72,21 +72,6 @@ fn rev(s: &str) -> Hash {
     mdbn_wire::hash::sha256(s.as_bytes())
 }
 
-fn header_hold_key(id: B16) -> String {
-    format!("header-hold:{}", id.to_hex())
-}
-
-impl Tx {
-    pub(super) fn mark_header_hold(&mut self, id: B16) {
-        self.meta.push((header_hold_key(id), Some(vec![1])));
-    }
-
-    pub(super) fn clear_hold(&mut self, id: B16) {
-        self.holds_del.push(id);
-        self.meta.push((header_hold_key(id), None));
-    }
-}
-
 impl<S: Store> Replica<S> {
     pub(super) fn read_view_doc(
         &self,
@@ -2045,23 +2030,25 @@ impl<S: Store> Replica<S> {
                 }
                 _ => None,
             };
-            let base = document_base.or(conflict_base);
-            if let Some(row) = self.room_file_row(&path)
-                && let (Some(TextOrBlob::Text(a)), TextOrBlob::Text(b)) = (&base, &mine)
-                && row.pieces(a).1 == row.pieces(b).1
-            {
-                tx.mark_header_hold(id);
-            }
-            tx.holds_put.push(Hold {
+            let hold = Hold {
                 id,
                 path,
                 reason: HoldReason::Conflict,
                 since: self.now(),
-                base,
+                base: document_base.or(conflict_base),
                 mine,
                 theirs,
                 saves: 1,
-            });
+            };
+            if let Some(row) = self.room_file_row(&hold.path)
+                && row.room_file.as_ref().is_some_and(|r| r.record == id)
+                && let (Some(TextOrBlob::Text(a)), TextOrBlob::Text(b)) = (&hold.base, &hold.mine)
+                && row.pieces(a).1 == row.pieces(b).1
+                && let Some(staged) = Self::staged_room_row(tx, row, id)
+            {
+                staged.mark_header_choice(&hold);
+            }
+            tx.holds_put.push(hold);
         }
         Ok(())
     }
@@ -2211,20 +2198,25 @@ impl<S: Store> Replica<S> {
         let room_row = self
             .room_file_row(&hold.path)
             .filter(|r| r.room_file.as_ref().is_some_and(|h| h.record == id));
-        let header = if let Some(row) = room_row
-            && self
-                .store
-                .meta(&header_hold_key(id))
-                .map_err(store_err)?
-                .is_some()
-        {
-            self.store
-                .record(&id)
-                .map_err(store_err)?
-                .map(|record| (row, record))
-        } else {
-            None
+        let marked = room_row.filter(|row| {
+            row.room_file
+                .as_ref()
+                .is_some_and(|r| r.header_choice.is_some())
+        });
+        let selected = match &how {
+            HoldResolution::Use(doc) => doc,
+            _ => &mine,
         };
+        let header =
+            if let Some(row) = marked.filter(|row| row.matches_header_choice(&hold, selected)) {
+                debug_assert!(row.matches_header_choice(&hold, &mine));
+                self.store
+                    .record(&id)
+                    .map_err(store_err)?
+                    .map(|record| (row, record))
+            } else {
+                None
+            };
         let moved_room_choice = room_row.is_some()
             && header.is_none()
             && (!self.bound_room(&hold.path, id)
@@ -2242,12 +2234,12 @@ impl<S: Store> Replica<S> {
         if moved_room_choice {
             Self::end_editor_file(&mut release, mdbn_core::paths::path_key(&hold.path), true);
         }
-        if room_release {
-            release.meta.push((header_hold_key(id), None));
-        }
-        if let Some((row, record)) = &header {
-            let mut row = (*row).clone();
-            if let Some(known) = row.disk.as_deref() {
+        if let Some(row) = marked.filter(|_| !moved_room_choice) {
+            let mut row = row.clone();
+            row.room_file.as_mut().expect("marked choice").header_choice = None;
+            if let Some((_, record)) = &header
+                && let Some(known) = row.disk.as_deref()
+            {
                 // An offline answer can race a pending file move. Only a
                 // confirmed header can become the agreement at a missing source.
                 let head = if matches!(how, HoldResolution::KeepMine) && missing_source {
@@ -2259,9 +2251,10 @@ impl<S: Store> Replica<S> {
                     ErrorCode::Conflict.err("the saved header cannot represent the known body")
                 })?);
                 row.acknowledged = None;
-                release.editor_writes_put.push(row);
             }
+            release.editor_writes_put.push(row);
         }
+        let commit_room_row = room_release || marked.is_some();
         let doc_op = |new: Option<(String, String)>| -> ApiResult<Op> {
             let confirmed;
             let (base, new) = if let Some((row, record)) = &header {
@@ -2332,7 +2325,7 @@ impl<S: Store> Replica<S> {
         let mut ops = match how {
             HoldResolution::TakeTheirs if dismiss.is_empty() => {
                 // Nothing to submit: releasing the hold is the whole decision.
-                if room_release {
+                if commit_room_row {
                     self.commit_editor(release).map_err(store_err)?;
                 } else {
                     self.store.commit(release).map_err(store_err)?;
@@ -2392,7 +2385,7 @@ impl<S: Store> Replica<S> {
         // the user's bytes on disk) exactly as it was.
         self.before.insert(DiskKey::Record(id), disk_shown);
         let m = self.capture(ops, Source::Api);
-        let r = if room_release {
+        let r = if commit_room_row {
             self.queue_mutation_inner(m, Vec::new(), Some(session), false, release)
         } else {
             self.queue_hold_resolution(m, session, id)

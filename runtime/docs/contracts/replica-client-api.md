@@ -1088,8 +1088,10 @@ so no replica lists a conflict the hold decision settled. `<device>` in a `keep_
 path is the host's computer name when it sets one, else the device ID's first eight
 hex digits.
 
-A header conflict on a room file carries a durable header-only marker.
-Keep mine and Use apply the chosen header to the current confirmed body.
+The room editor row remembers the displayed sides of its header choice.
+When those sides still match, Keep mine and Use apply the chosen header to
+the current confirmed body if the chosen body matches the base or the saved
+body the row recorded. A different body is answered as a whole document.
 Keep both also preserves the saved file as a conflict copy. If the peer
 deletes the record before the answer, the marker clears and the ordinary
 choice applies to the complete document. If deletion races a queued header

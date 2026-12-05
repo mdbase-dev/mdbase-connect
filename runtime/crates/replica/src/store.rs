@@ -843,6 +843,8 @@ pub struct RoomFileHistory {
     pub removed: bool,
     /// A changed file was observed since agreement, even if its body later reverted.
     pub saw_save: bool,
+    /// Fingerprint of the header choice and hash of the saved body it accounts for.
+    pub header_choice: Option<(Hash, Hash)>,
 }
 
 impl RoomFileHistory {
@@ -852,6 +854,7 @@ impl RoomFileHistory {
             bodies: Vec::new(),
             removed: false,
             saw_save: false,
+            header_choice: None,
         }
     }
 

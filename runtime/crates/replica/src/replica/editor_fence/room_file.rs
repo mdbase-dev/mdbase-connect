@@ -7,6 +7,47 @@ use mdbn_wire::{
     snapshot::TextOrBlob,
 };
 
+// A verified move changes the path and a repeated save changes the counter.
+fn choice_fingerprint(hold: &Hold) -> Hash {
+    use mdbn_wire::{
+        cbor::{self, Cbor},
+        schema::Wire,
+    };
+    let sides = Cbor::Array(vec![
+        hold.since.to_cbor(),
+        hold.reason.to_cbor(),
+        hold.base.as_ref().map_or(Cbor::Null, Wire::to_cbor),
+        hold.mine.to_cbor(),
+        hold.theirs.as_ref().map_or(Cbor::Null, Wire::to_cbor),
+    ]);
+    sha256(&cbor::encode(&sides).expect("stored choice encodes"))
+}
+
+impl EditorWrite {
+    pub(in crate::replica) fn mark_header_choice(&mut self, hold: &Hold) {
+        let TextOrBlob::Text(mine) = &hold.mine else {
+            return;
+        };
+        let saved = sha256(self.pieces(mine).1.as_bytes());
+        self.room_file.as_mut().expect("room choice").header_choice =
+            Some((choice_fingerprint(hold), saved));
+    }
+
+    fn marked_body(&self, hold: &Hold) -> Option<Hash> {
+        let (fingerprint, saved) = self.room_file.as_ref()?.header_choice?;
+        (fingerprint == choice_fingerprint(hold)).then_some(saved)
+    }
+
+    pub(in crate::replica) fn matches_header_choice(&self, hold: &Hold, selected: &str) -> bool {
+        let Some(saved) = self.marked_body(hold) else {
+            return false;
+        };
+        let body = self.pieces(selected).1;
+        matches!(&hold.base,Some(TextOrBlob::Text(base)) if self.pieces(base).1 == body)
+            || sha256(body.as_bytes()) == saved
+    }
+}
+
 impl RoomFileHistory {
     /// Merge the file against the confirmed body. None preserves both sides in a hold.
     fn exit_body<'a>(
@@ -158,7 +199,7 @@ impl<S: Store> Replica<S> {
                 if existing.is_some()
                     || (row.disk.as_deref() != Some(&file) && file != confirmed) =>
             {
-                tx.clear_hold(id);
+                tx.holds_del.push(id);
                 tx.holds_put.retain(|h| h.id != id);
                 tx.holds_put.push(Hold {
                     id,
@@ -175,6 +216,11 @@ impl<S: Store> Replica<S> {
             _ => return Ok(()),
         }
         self.retire_room_source(tx, &row.path);
+        source
+            .room_file
+            .as_mut()
+            .expect("room source")
+            .header_choice = None;
         source.steps.clear();
         source.acknowledged = None;
         tx.editor_writes_put.push(source);
@@ -199,7 +245,7 @@ impl<S: Store> Replica<S> {
         if let FileBase::Text(live) = self.store.editor_file_base(path)?
             && row.disk.as_deref() != Some(&live)
         {
-            tx.clear_hold(old);
+            tx.holds_del.push(old);
             tx.holds_put.push(Hold {
                 id: old,
                 path: path.into(),
@@ -217,7 +263,7 @@ impl<S: Store> Replica<S> {
 
     // Handoff can retire the old path and stage a row for the same ID in one
     // transaction. Advance that row, or the surviving source still waiting for a move.
-    fn staged_room_row<'a>(
+    pub(in crate::replica) fn staged_room_row<'a>(
         tx: &'a mut Tx,
         previous: &EditorWrite,
         id: B16,
@@ -637,6 +683,11 @@ impl<S: Store> Replica<S> {
         {
             let mut row = previous.clone();
             let changed = !matches!(&hold.mine, TextOrBlob::Text(old) if old == file);
+            if changed && row.marked_body(hold).is_some() {
+                let mut updated = hold.clone();
+                updated.mine = TextOrBlob::Text(file.into());
+                row.mark_header_choice(&updated);
+            }
             row.observe_room_body(
                 file,
                 row.pieces(&record.doc).1,
@@ -776,7 +827,7 @@ impl<S: Store> Replica<S> {
             if head.conflicts.is_empty() {
                 Self::end_editor_file(&mut tx, key, false);
             } else {
-                tx.mark_header_hold(id);
+                row.mark_header_choice(tx.holds_put.last().expect("new header choice"));
                 tx.editor_writes_put.push(row);
             }
             tx.ack_observations.extend(token);

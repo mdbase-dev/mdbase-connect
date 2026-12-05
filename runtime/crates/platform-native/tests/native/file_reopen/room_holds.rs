@@ -325,3 +325,351 @@ fn a_viewer_autosave_stays_in_the_bound_room_file() {
         }
     }
 }
+
+fn has_header_marker(node: &Node, id: B16) -> bool {
+    node.r.store().editor_writes().unwrap().iter().any(|row| {
+        row.room_file
+            .as_ref()
+            .is_some_and(|room| room.record == id && room.header_choice.is_some())
+    })
+}
+
+#[test]
+fn a_retired_rooms_header_choice_cannot_change_a_later_body_answer() {
+    use r::api::HoldResolution::{KeepBoth, KeepMine, TakeTheirs};
+    use w::client::ReceiptState::{Confirmed, Pending, Rejected};
+    use w::policy::{MemberSet, PolicyOp, Role};
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum History {
+        QueuedDismissal,
+        PeerDismissal,
+        AnswerForbidden,
+        RelayRefused,
+        ReadOnlyDiscard,
+        OpenWhileJoined,
+        SameSidesAfterClockRollback,
+    }
+    use History::*;
+
+    for history in [
+        QueuedDismissal,
+        PeerDismissal,
+        AnswerForbidden,
+        RelayRefused,
+        ReadOnlyDiscard,
+        OpenWhileJoined,
+        SameSidesAfterClockRollback,
+    ] {
+        for answer in [KeepMine, KeepBoth, TakeTheirs] {
+            let (svc, mut peer, mut holder) = bound("room-header-choice-lifetime");
+            let header_draft = OLD.replace("old", "tart").replace("base", "peel");
+            header_conflict(&mut peer, &mut holder, &header_draft);
+            let first_choice = holder.r.store().hold(&RID).unwrap().unwrap();
+            fs::remove_file(holder.file()).unwrap();
+            holder.observe();
+            holder.advance(3_001);
+            holder.observe();
+            settle(&mut peer, &mut holder);
+            release(&mut peer, &mut holder);
+            holder.r.room_leave(holder.s, RID).unwrap();
+            holder.advance(ROOM_FILE_RECLAIM_MS + 1);
+            observe_pair(&mut peer, &mut holder);
+            assert!(
+                holder
+                    .r
+                    .store()
+                    .editor_writes()
+                    .unwrap()
+                    .iter()
+                    .all(|row| row.room_file.is_none())
+            );
+
+            let change_role = |peer: &mut Node, holder: &mut Node, role| {
+                r::testkit::TestControlPlane::new(COL).append(
+                    &svc,
+                    vec![
+                        PolicyOp::MemberSet(MemberSet {
+                            account: B16([0xab; 16]),
+                            role: Role::Owner,
+                        }),
+                        PolicyOp::MemberSet(MemberSet {
+                            account: r::testkit::TEST_OWNER,
+                            role,
+                        }),
+                    ],
+                );
+                settle(peer, holder);
+            };
+            match history {
+                PeerDismissal => {
+                    let conflicts = peer.r.store().conflicts(Some(&RID)).unwrap();
+                    assert!(!conflicts.is_empty());
+                    for c in conflicts {
+                        peer.op(Op::ConflictDismiss(w::intent::ConflictDismiss {
+                            mutation: c.mutation,
+                            record: c.conflict.id,
+                        }));
+                    }
+                    settle(&mut peer, &mut holder);
+                    assert!(holder.r.store().conflicts(Some(&RID)).unwrap().is_empty());
+                    assert!(holder.r.store().hold(&RID).unwrap().is_some());
+                }
+                AnswerForbidden => {
+                    change_role(&mut peer, &mut holder, Role::Viewer);
+                    let err = holder.r.resolve_hold(holder.s, RID, KeepBoth).unwrap_err();
+                    assert_eq!(err.problem().code, "forbidden");
+                    assert!(holder.r.store().hold(&RID).unwrap().is_some());
+                    change_role(&mut peer, &mut holder, Role::Owner);
+                }
+                RelayRefused => holder.log.faults.item_bytes_limit = Some(1),
+                _ => {}
+            }
+            let first = holder.r.resolve_hold(holder.s, RID, TakeTheirs).unwrap();
+            assert_eq!(
+                first.state,
+                if history == PeerDismissal {
+                    Confirmed
+                } else {
+                    Pending
+                }
+            );
+            settle(&mut peer, &mut holder);
+            assert!(holder.r.store().hold(&RID).unwrap().is_none());
+            if history == RelayRefused {
+                assert_eq!(
+                    holder.r.receipt(holder.s, first.mutation).unwrap().state,
+                    Rejected
+                );
+                holder.log.faults.item_bytes_limit = None;
+            }
+            if history == ReadOnlyDiscard {
+                change_role(&mut peer, &mut holder, Role::Viewer);
+                fs::write(holder.file(), "separate view-only draft").unwrap();
+                holder.observe();
+                assert_eq!(
+                    holder.r.store().hold(&RID).unwrap().unwrap().reason,
+                    w::client::HoldReason::ReadOnly
+                );
+                assert_eq!(
+                    holder
+                        .r
+                        .resolve_hold(holder.s, RID, TakeTheirs)
+                        .unwrap()
+                        .state,
+                    Confirmed
+                );
+                change_role(&mut peer, &mut holder, Role::Owner);
+            }
+
+            let (mine, theirs) = if history == SameSidesAfterClockRollback {
+                let current = record_text(&peer).unwrap();
+                peer.change(Some(&current), OLD);
+                observe_pair(&mut peer, &mut holder);
+                holder.now.0.set(first_choice.since as u64);
+                (header_draft.as_str(), HEADER)
+            } else {
+                ("unique holder lemon", "unique peer apple")
+            };
+            let before = record_text(&peer).unwrap();
+            holder.log.faults.offline = true;
+            fs::write(holder.file(), mine).unwrap();
+            holder.observe();
+            peer.change(Some(&before), theirs);
+            peer.drive();
+            if history == OpenWhileJoined {
+                assert!(holder.r.store().hold(&RID).unwrap().is_none());
+                holder.report(holder.s, mine).unwrap();
+                holder.r.room_join(holder.s, RID).unwrap();
+            }
+            holder.log.faults.offline = false;
+            holder.r.on_log_push(LogPush::Reconnected);
+            observe_pair(&mut peer, &mut holder);
+            let choice = holder.r.store().hold(&RID).unwrap().unwrap();
+            assert_eq!(choice.mine, w::snapshot::TextOrBlob::Text(mine.into()));
+            assert_eq!(
+                choice.theirs,
+                Some(w::snapshot::TextOrBlob::Text(theirs.into()))
+            );
+            if history == SameSidesAfterClockRollback {
+                assert_eq!(
+                    (choice.since, &choice.base, &choice.mine, &choice.theirs),
+                    (
+                        first_choice.since,
+                        &first_choice.base,
+                        &first_choice.mine,
+                        &first_choice.theirs
+                    )
+                );
+            }
+            if history != OpenWhileJoined {
+                holder.report(holder.s, mine).unwrap();
+                holder.r.room_join(holder.s, RID).unwrap();
+            }
+            assert!(holder.r.store().editor_writes().unwrap().iter().any(|row| {
+                row.room_file
+                    .as_ref()
+                    .is_some_and(|room| room.record == RID)
+            }));
+            // In the repeated-sides case, the holder changed the body and
+            // the peer changed the header. Their record already contains both.
+            let confirmed = record_text(&holder).unwrap();
+            if history == SameSidesAfterClockRollback {
+                assert_eq!(confirmed, HEADER.replace("base", "peel"));
+            } else {
+                assert_eq!(confirmed, theirs);
+            }
+            holder
+                .r
+                .resolve_hold(holder.s, RID, answer.clone())
+                .unwrap();
+            settle(&mut peer, &mut holder);
+            release(&mut peer, &mut holder);
+            holder.advance(ROOM_FILE_RECLAIM_MS + 1);
+            observe_pair(&mut peer, &mut holder);
+            let expected = if answer == KeepMine { mine } else { &confirmed };
+            for node in [&peer, &holder] {
+                let docs = super::sequences::files(node);
+                assert_eq!(
+                    record_text(node).as_deref(),
+                    Some(expected),
+                    "{history:?} {answer:?}"
+                );
+                assert_eq!(
+                    docs.get(PATH).map(String::as_str),
+                    Some(expected),
+                    "{history:?} {answer:?}"
+                );
+                if answer == KeepBoth {
+                    assert!(
+                        docs.iter().any(|(path, doc)| path != PATH && doc == mine),
+                        "{history:?}"
+                    );
+                }
+                assert!(
+                    node.r.store().holds().unwrap().is_empty(),
+                    "{history:?} {answer:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_header_answer_carries_a_custom_body_that_the_room_never_saw() {
+    let (_, mut peer, mut holder) = bound("room-header-custom-body");
+    let saved = OLD.replace("old", "tart").replace("base", "saved lemon");
+    header_conflict(&mut peer, &mut holder, &saved);
+    let custom = saved.replace("saved lemon", "my hand-merged lemon and apple");
+    let receipt = holder
+        .r
+        .resolve_hold(holder.s, RID, r::api::HoldResolution::Use(custom.clone()))
+        .unwrap();
+    settle(&mut peer, &mut holder);
+    assert_eq!(
+        holder.r.receipt(holder.s, receipt.mutation).unwrap().state,
+        w::client::ReceiptState::Confirmed
+    );
+    let original_after_answer = record_text(&holder);
+    release(&mut peer, &mut holder);
+    holder.advance(ROOM_FILE_RECLAIM_MS + 1);
+    observe_pair(&mut peer, &mut holder);
+    assert_eq!(original_after_answer.as_ref(), Some(&custom));
+    for node in [&peer, &holder] {
+        assert_eq!(record_text(node).as_ref(), Some(&custom));
+    }
+}
+
+#[test]
+fn retiring_a_marked_room_source_opens_a_whole_document_choice() {
+    use r::api::HoldResolution::{KeepBoth, KeepMine, TakeTheirs};
+    for replace in [false, true] {
+        for answer in [KeepMine, KeepBoth, TakeTheirs] {
+            let (_, mut p, mut h) = bound("marked-room-source-retirement");
+            let mine = OLD
+                .replace("old", "holder title")
+                .replace("base", "unconfirmed lemon");
+            header_conflict(&mut p, &mut h, &mine);
+            assert!(has_header_marker(&h, RID));
+            let new = B16([47; 16]);
+            if replace {
+                atomic_replacement(&mut p, new);
+            } else {
+                p.op(Op::Rename(w::intent::Rename {
+                    id: RID,
+                    from: PATH.into(),
+                    to: DEST.into(),
+                    if_revision: None,
+                    update_refs: false,
+                }));
+            }
+            settle(&mut p, &mut h);
+            let hold = h.r.store().hold(&RID).unwrap().unwrap();
+            assert_eq!(hold.mine, w::snapshot::TextOrBlob::Text(mine.clone()));
+            assert_eq!(hold.path, PATH);
+            assert_eq!(
+                hold.reason,
+                if replace {
+                    w::client::HoldReason::UnknownProvenance
+                } else {
+                    w::client::HoldReason::Conflict
+                }
+            );
+            assert_eq!(
+                hold.theirs,
+                (!replace).then(|| w::snapshot::TextOrBlob::Text(HEADER.into()))
+            );
+            assert!(!has_header_marker(&h, RID));
+            let has_source =
+                h.r.store().editor_writes().unwrap().into_iter().any(|r| {
+                    r.path == PATH && r.room_file.as_ref().is_some_and(|x| x.record == RID)
+                });
+            assert_eq!(has_source, !replace);
+            h.r.resolve_hold(h.s, RID, answer.clone()).unwrap();
+            settle(&mut p, &mut h);
+            release(&mut p, &mut h);
+            h.advance(ROOM_FILE_RECLAIM_MS + 1);
+            observe_pair(&mut p, &mut h);
+            let holder_dir = h.dir.clone();
+            for node in [&mut p, &mut h] {
+                let docs = node.r.confirmed_records().unwrap();
+                let files = super::sequences::files(node);
+                let original = docs.iter().find(|r| r.id == RID);
+                let holds = node.r.store().holds().unwrap();
+                if replace {
+                    assert_eq!(
+                        docs.iter().find(|r| r.id == new).unwrap().doc,
+                        "replacement body"
+                    );
+                    assert!(original.is_none());
+                    if answer == KeepMine && node.dir == holder_dir {
+                        assert!(holds.iter().any(|h| h.id == RID
+                            && h.mine == w::snapshot::TextOrBlob::Text(mine.clone())));
+                    }
+                } else {
+                    let original = original.unwrap();
+                    let (path, doc) = if answer == KeepMine {
+                        (PATH, mine.as_str())
+                    } else {
+                        (DEST, HEADER)
+                    };
+                    assert_eq!((&*original.path, &*original.doc), (path, doc));
+                    assert_eq!(files.get(path).map(String::as_str), Some(doc));
+                    assert!(holds.is_empty());
+                }
+                if answer == KeepBoth {
+                    let copy = docs
+                        .iter()
+                        .find(|r| r.id != RID && r.id != new && r.doc == mine)
+                        .unwrap();
+                    assert_eq!(files.get(&copy.path), Some(&mine));
+                }
+                if answer == TakeTheirs {
+                    assert!(!docs.iter().any(|r| r.doc == mine));
+                    assert!(!files.values().any(|doc| doc == &mine));
+                }
+                assert!(!has_header_marker(node, RID));
+            }
+        }
+    }
+}

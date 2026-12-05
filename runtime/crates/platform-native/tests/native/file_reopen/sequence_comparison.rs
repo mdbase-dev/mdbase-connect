@@ -68,12 +68,6 @@ impl ConflictRename {
         if h.path != from
             || text(h.theirs.as_ref()) != Some(theirs)
             || confirmed.contains_key(to)
-            || node
-                .r
-                .store()
-                .meta(&format!("header-hold:{}", id.to_hex()))
-                .unwrap()
-                .is_some()
             || has_room_file(node, from)
         {
             return None;
@@ -1769,6 +1763,26 @@ fn comparison_with_end_state(
                                 Some(Step::Report(path))
                             }
                         }
+                    }
+                    5 if profile == Profile::Room => {
+                        // A whole-document choice can already be open when an
+                        // editor reports this note and joins its room.
+                        let Some(hold) = pair.holder.r.store().hold(&RID).unwrap() else {
+                            continue;
+                        };
+                        if hold.reason != w::client::HoldReason::Conflict
+                            || has_room_file(&pair.holder, &hold.path)
+                            || !files(&pair.holder).contains_key(&hold.path)
+                            || records(&pair.holder)
+                                .get(&hold.path)
+                                .is_none_or(|(id, _)| *id != RID)
+                        {
+                            continue;
+                        }
+                        let report = Step::Report(hold.path.clone());
+                        program.push(editor_call(&pair, &report).unwrap());
+                        execute(&mut pair, &mut ev, report)?;
+                        Some(Step::Join(hold.path))
                     }
                     _ => None,
                 };
