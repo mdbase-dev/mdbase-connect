@@ -263,6 +263,14 @@ impl Pair {
     }
 
     fn step(&mut self, step: Step) -> Result<(), String> {
+        self.step_checking_destination(step, None)
+    }
+
+    fn step_checking_destination(
+        &mut self,
+        step: Step,
+        expected_path: Option<&str>,
+    ) -> Result<(), String> {
         let p = &mut self.peer;
         let h = &mut self.holder;
         let index = self.edit_index.take().unwrap_or(self.trace.len());
@@ -477,6 +485,22 @@ impl Pair {
                     .r
                     .resolve_hold(node.s, id, how)
                     .map_err(|e| format!("resolution: {e:?}"))?;
+                if let Some(path) = expected_path {
+                    let pending = node
+                        .r
+                        .store()
+                        .pending_get(&receipt.mutation)
+                        .unwrap()
+                        .unwrap();
+                    assert!(
+                        pending.mutation.ops.iter().any(|op| matches!(op,
+                            w::attachment_runtime_v1::Op::Legacy(Op::Document(d))
+                                if d.id == id && d.new.as_ref().is_some_and(|v| v.path == path)
+                        )),
+                        "expected document at {path}: {:?}",
+                        pending.mutation.ops
+                    );
+                }
                 if receipt.state == w::client::ReceiptState::Rejected {
                     // A previous Keep both can already own the device/date
                     // conflict name. The refused answer discards neither side.

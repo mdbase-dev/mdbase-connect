@@ -2450,7 +2450,11 @@ fn a_moved_room_header_answer_keeps_its_confirmed_ancestor_across_restart() {
         pair.step(Step::Link(false)).unwrap();
         pair.step(peer_edit()).unwrap();
         assert!(pair.holder.r.store().disk_revision(PATH).is_some());
-        pair.step(Step::Answer(false, RID, answer)).unwrap();
+        pair.step_checking_destination(
+            Step::Answer(false, RID, answer),
+            (answer == 0).then_some(PATH),
+        )
+        .unwrap();
         pair = pair.restart();
         let mut evidence = Evidence::default();
         final_checks(&mut pair, &mut evidence, answer).unwrap();
@@ -2518,6 +2522,9 @@ fn answering_a_moved_room_choice_after_unlink_publishes_the_original_again() {
             .find(|(_, (id, _))| *id == RID)
             .unwrap()
             .0;
+        if answer == 0 {
+            assert_eq!(path, c);
+        }
         let b = "notes/b.md";
         pair.step(Step::Rename {
             peer: true,
@@ -3869,7 +3876,8 @@ fn an_answered_room_move_keeps_the_newer_header_in_the_physical_file() {
     let h = p.holder.r.store().hold(&RID).unwrap().unwrap();
     assert_eq!(text(Some(&h.mine)), Some(later.as_str()));
     assert_eq!(files(&p.holder)[c], body_ahead);
-    p.step(Step::Answer(false, RID, 0)).unwrap();
+    p.step_checking_destination(Step::Answer(false, RID, 0), Some(&h.path))
+        .unwrap();
     settle_files(&mut p).unwrap();
     let mut ev = Evidence::default();
     p.written = BTreeSet::from(["token02z".into()]);
@@ -4408,16 +4416,35 @@ fn keep_mine_publishes_the_restored_room_note_at_its_verified_absent_source() {
     assert!(has_room_file(&p.holder, PATH));
     assert!(!files(&p.holder).contains_key(PATH));
     assert!(p.holder.r.store().disk_revision(PATH).is_none());
-    p.step(Step::Answer(false, RID, 0)).unwrap();
-    let chosen = records(&p.peer)[PATH].clone();
+    let surviving = "new/folder/c.md";
+    assert_eq!(
+        p.holder.r.store().record(&RID).unwrap().unwrap().path,
+        surviving
+    );
+    p.step_checking_destination(Step::Answer(false, RID, 0), Some(surviving))
+        .unwrap();
+    // This fixture bound only the original note. Its former source must no
+    // longer reserve publication once Keep mine has been accepted.
+    assert!(
+        p.holder
+            .r
+            .store()
+            .editor_writes()
+            .unwrap()
+            .iter()
+            .all(|row| !has_room_file(&p.holder, &row.path)),
+        "answered room still reserves its file"
+    );
+    let chosen = records(&p.peer)[surviving].clone();
     assert_eq!(chosen.0, RID);
     assert_eq!(text(Some(&shown.mine)), Some(chosen.1.as_str()));
     final_checks(&mut p, &mut Evidence::default(), 0).unwrap();
-    let record = records(&p.peer)[PATH].clone();
-    let holder = files(&p.holder).remove(PATH);
+    let record = records(&p.peer)[surviving].clone();
+    let holder = files(&p.holder).remove(surviving);
     assert_eq!(record.0, RID);
     assert!(record.1.starts_with(&chosen.1));
-    assert_eq!(records(&p.holder)[PATH], record);
+    assert!(record.1.contains(&format!("final{}z", RID.to_hex())));
+    assert_eq!(records(&p.holder)[surviving], record);
     drop(p);
     for dir in dirs {
         fs::remove_dir_all(dir).unwrap();

@@ -1093,6 +1093,13 @@ When those sides still match, Keep mine and Use apply the chosen header to
 the current confirmed body when the chosen body equals the base or the
 confirmed body, or a live read of the room file still contains it. Otherwise
 the answer submits the entire chosen document.
+
+A header-only answer preserves the current confirmed path and never reverses a rename.
+A whole-document answer at a note’s earlier displayed name returns the note to that
+name, as it does without a room. For a room choice, if the source is verified gone,
+or if the choice was displaced and the source file is missing, the replica uses the
+surviving name when the note still exists.
+
 Keep both also preserves the saved file as a conflict copy. If the peer
 deletes the record before the answer, the marker clears and the ordinary
 choice applies to the complete document. If deletion races a queued header

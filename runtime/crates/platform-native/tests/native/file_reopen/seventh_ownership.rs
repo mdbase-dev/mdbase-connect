@@ -691,3 +691,56 @@ fn a_rejected_offline_keep_mine_preserves_the_selected_text() {
     });
     assert!(survived, "selected text vanished after {outcome:?}");
 }
+
+#[test]
+fn ordinary_use_or_keep_mine_returns_a_renamed_note_to_the_displayed_path() {
+    for custom in [false, true] {
+        let (_, mut peer, mut holder) = open_pair(&format!("r10-ordinary-use-{custom}"), "pear");
+        holder.r.fence_report(holder.s, vec![]).unwrap();
+        holder.log.faults.offline = true;
+        save_file(&mut peer, &mut holder, "lemon");
+        peer.change(Some("pear"), "apple");
+        peer.drive();
+        holder.log.faults.offline = false;
+        holder.r.on_log_push(LogPush::Reconnected);
+        observe_pair(&mut peer, &mut holder);
+        let before = holder.r.store().hold(&RID).unwrap().unwrap();
+        assert_eq!(before.path, PATH);
+        peer.op(Op::Rename(w::intent::Rename {
+            id: RID,
+            from: PATH.into(),
+            to: "notes/b.md".into(),
+            update_refs: false,
+            if_revision: None,
+        }));
+        for _ in 0..3 {
+            observe_pair(&mut peer, &mut holder);
+        }
+        assert_eq!(
+            holder.r.store().record(&RID).unwrap().unwrap().path,
+            "notes/b.md"
+        );
+        let shown = holder.r.store().hold(&RID).unwrap().unwrap();
+        assert_eq!(
+            (shown.path.as_str(), &shown.mine, &shown.theirs),
+            (PATH, &before.mine, &before.theirs)
+        );
+        assert_eq!(fs::read_to_string(holder.file()).unwrap(), "lemon");
+        let (how, text) = if custom {
+            let doc = "---\nstatus: edited header\n---\nfresh body";
+            (r::api::HoldResolution::Use(doc.into()), doc)
+        } else {
+            (r::api::HoldResolution::KeepMine, "lemon")
+        };
+        let receipt = holder.r.resolve_hold(holder.s, RID, how).unwrap();
+        let pending = holder.r.store().pending(None, 100).unwrap();
+        assert!(pending.iter().any(|p| p.mutation.id == receipt.mutation && p.mutation.ops.iter().any(|op| matches!(op, w::attachment_runtime_v1::Op::Legacy(Op::Document(d)) if d.id == RID && d.new.as_ref().is_some_and(|v| v.path == PATH && v.doc == Text::Inline(text.into()))))));
+        for _ in 0..3 {
+            observe_pair(&mut peer, &mut holder);
+        }
+        for node in [&peer, &holder] {
+            let record = node.r.store().record(&RID).unwrap().unwrap();
+            assert_eq!((record.path.as_str(), record.doc.as_str()), (PATH, text));
+        }
+    }
+}

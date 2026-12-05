@@ -2287,8 +2287,7 @@ impl<S: Store> Replica<S> {
         };
         if moved_room_choice {
             Self::end_editor_file(&mut release, mdbn_core::paths::path_key(&hold.path), true);
-        }
-        if let Some(row) = marked.filter(|_| !moved_room_choice) {
+        } else if let Some(row) = marked {
             let mut row = row.clone();
             row.room_file.as_mut().expect("marked choice").header_choice = None;
             if let Some((_, record)) = &header
@@ -2310,34 +2309,30 @@ impl<S: Store> Replica<S> {
         if restore_absent {
             self.retire_room_source(&mut release, &hold.path);
         }
-        let commit_room_row = moved_room_choice || marked.is_some();
-        let doc_op = |new: Option<(String, String)>| -> ApiResult<Op> {
-            let confirmed;
-            let (base, new) = if let Some((row, record)) = &header {
-                let new = new
-                    .map(|(p, text)| {
-                        row.with_body(&text, row.pieces(&record.doc).1)
-                            .map(|doc| (p, doc))
-                            .ok_or_else(|| {
-                                ErrorCode::Conflict.err("header cannot represent the room body")
-                            })
-                    })
-                    .transpose()?;
-                confirmed = Some((record.path.clone(), record.doc.clone()));
-                (&confirmed, new)
-            } else {
-                (&current, new)
+        let publish_absent = restore_absent || moved_room_choice && missing_source;
+        let base = header
+            .as_ref()
+            .map(|(_, r)| (&r.path, &r.doc))
+            .or_else(|| current.as_ref().map(|(path, doc)| (path, doc)));
+        let doc_op = |text: String| -> ApiResult<Op> {
+            let path = base
+                .filter(|_| header.is_some() || publish_absent)
+                .map_or(&hold.path, |(path, _)| path);
+            let text = match &header {
+                Some((row, r)) => row.with_body(&text, row.pieces(&r.doc).1).ok_or_else(|| {
+                    ErrorCode::Conflict.err("header cannot represent the room body")
+                })?,
+                None => text,
             };
-
             Ok(Op::Document(Document {
                 id,
-                base: base.as_ref().map(|(p, d)| DocVersion {
+                base: base.map(|(p, d)| DocVersion {
                     path: p.clone(),
                     doc: Text::Inline(d.clone()),
                 }),
-                new: new.map(|(p, d)| DocVersion {
-                    path: p,
-                    doc: Text::Inline(d),
+                new: Some(DocVersion {
+                    path: path.clone(),
+                    doc: Text::Inline(text),
                 }),
                 if_revision: None,
             }))
@@ -2371,19 +2366,11 @@ impl<S: Store> Replica<S> {
             }
             other => other,
         };
-        // When the moved choice lost its source, publish the selected text
-        // at the record’s surviving name from a verified absence.
-        let (disk_shown, chosen_path) = if moved_room_choice && missing_source {
-            (None, current.as_ref().map_or(&hold.path, |(path, _)| path))
-        } else if restore_absent {
-            (None, &hold.path)
-        } else {
-            (disk_shown, &hold.path)
-        };
+        let disk_shown = if publish_absent { None } else { disk_shown };
         let mut ops = match how {
             HoldResolution::TakeTheirs if dismiss.is_empty() => {
                 // Nothing to submit: releasing the hold is the whole decision.
-                if commit_room_row {
+                if moved_room_choice || marked.is_some() {
                     self.commit_editor(release).map_err(store_err)?;
                 } else {
                     self.store.commit(release).map_err(store_err)?;
@@ -2410,8 +2397,8 @@ impl<S: Store> Replica<S> {
             }
             // Theirs stays; only the dismissals are submitted.
             HoldResolution::TakeTheirs => Vec::new(),
-            HoldResolution::KeepMine => vec![doc_op(Some((chosen_path.clone(), mine.clone())))?],
-            HoldResolution::Use(doc) => vec![doc_op(Some((chosen_path.clone(), doc)))?],
+            HoldResolution::KeepMine => vec![doc_op(mine.clone())?],
+            HoldResolution::Use(doc) => vec![doc_op(doc)?],
             HoldResolution::Delete => vec![Op::Delete(mdbn_wire::intent::Delete {
                 id,
                 base_revision: None,

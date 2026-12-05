@@ -63,6 +63,9 @@ fn a_room_header_answer_settles_when_a_peer_deletes_the_record() {
                 );
                 h.r.resolve_hold(h.s, RID, how.clone()).unwrap()
             });
+            if how == KeepMine && !pending {
+                assert_eq!(queued_choice_path(&h, receipt.mutation), PATH);
+            }
             settle(&mut p, &mut h);
             release(&mut p, &mut h);
             h.advance(ROOM_FILE_RECLAIM_MS);
@@ -144,7 +147,8 @@ fn whole_file_choices_survive_a_new_binding() {
         } else {
             (r::api::HoldResolution::KeepMine, mine.clone())
         };
-        h.r.resolve_hold(h.s, RID, choice).unwrap();
+        let receipt = h.r.resolve_hold(h.s, RID, choice).unwrap();
+        assert_eq!(queued_choice_path(&h, receipt.mutation), PATH);
         settle(&mut p, &mut h);
         assert_bodies(&p, &h, &chosen, &chosen, &mine);
         save_file(&mut p, &mut h, &chosen);
@@ -708,10 +712,11 @@ fn r8_keep_mine_with_absent_header_source_preserves_its_saved_body() {
     assert!(has_header_marker(&holder, RID));
     assert_eq!(hold.mine, w::snapshot::TextOrBlob::Text(mine.clone()));
     fs::remove_file(holder.file()).unwrap();
-    holder
+    let receipt = holder
         .r
         .resolve_hold(holder.s, RID, r::api::HoldResolution::KeepMine)
         .unwrap();
+    assert_eq!(queued_choice_path(&holder, receipt.mutation), PATH);
     settle(&mut peer, &mut holder);
     release(&mut peer, &mut holder);
     holder.advance(ROOM_FILE_RECLAIM_MS + 3_001);
@@ -772,7 +777,10 @@ fn r9_answers_around_a_filesystem_change() {
                     "use" => Use(use_doc),
                     _ => Delete,
                 };
-                h.r.resolve_hold(h.s, RID, choice).unwrap();
+                let receipt = h.r.resolve_hold(h.s, RID, choice).unwrap();
+                if matches!(answer, "mine" | "use") {
+                    assert_eq!(queued_choice_path(&h, receipt.mutation), PATH, "{tag}");
+                }
                 if offline {
                     h.drive();
                     h.log.faults.offline = false;
@@ -860,6 +868,7 @@ fn r9_same_marked_offer_rereads_the_saved_body_for_use() {
                     let Text::Inline(s) = &d.new.as_ref()?.doc else {
                         return None;
                     };
+                    assert_eq!(d.new.as_ref().unwrap().path, PATH);
                     s.contains("custom header").then_some(s.as_str())
                 } else {
                     None
@@ -1223,4 +1232,108 @@ fn r10_claim_on_reused_source_follows_the_new_records_id() {
     assert!(h.r.store().hold(&new).unwrap().is_none());
     assert_eq!(fs::read_to_string(h.file()).unwrap(), local);
     assert_eq!(h.r.store().record(&new).unwrap().unwrap().doc, second);
+}
+
+#[test]
+fn r10_answer_after_peer_rename() {
+    use r::api::HoldResolution::{KeepMine, Use};
+    let mut failures = Vec::new();
+    for file in ["removed", "free-move", "still-present", "returned"] {
+        for answer in ["use", "mine", "use-accounted"] {
+            let (_, mut p, mut h) = bound(&format!("r10-path-{file}-{answer}"));
+            let draft = doc("draft words").replace("old", "holder title");
+            header_conflict(&mut p, &mut h, &draft);
+            let backup = h.dir.join("vault/notes/c.md");
+            match file {
+                "removed" => fs::remove_file(h.file()).unwrap(),
+                "free-move" | "returned" => fs::rename(h.file(), &backup).unwrap(),
+                _ => {}
+            }
+            p.op(Op::Rename(w::intent::Rename {
+                id: RID,
+                from: PATH.into(),
+                to: DEST.into(),
+                if_revision: None,
+                update_refs: false,
+            }));
+            p.drive();
+            settle(&mut p, &mut h);
+            if file == "returned" {
+                fs::rename(&backup, h.file()).unwrap();
+            }
+            assert_eq!(h.r.store().record(&RID).unwrap().unwrap().path, DEST);
+            assert_eq!(h.r.store().hold(&RID).unwrap().unwrap().path, PATH);
+            let marked = has_header_marker(&h, RID);
+            if file != "still-present" {
+                assert!(marked);
+            }
+            let (choice, expected) = match answer {
+                "mine" => (KeepMine, draft.clone()),
+                "use" => {
+                    let text = doc("fresh body").replace("old", "edited header");
+                    (Use(text.clone()), text)
+                }
+                _ => {
+                    let text = doc("base").replace("old", "edited header");
+                    (Use(text.clone()), text)
+                }
+            };
+            let receipt = h.r.resolve_hold(h.s, RID, choice).unwrap();
+            let pending = h.r.store().pending(None, 100).unwrap();
+            let sent = pending
+                .iter()
+                .find(|p| p.mutation.id == receipt.mutation)
+                .and_then(|p| {
+                    p.mutation.ops.iter().find_map(|op| match op {
+                        w::attachment_runtime_v1::Op::Legacy(Op::Document(d)) => d.new.clone(),
+                        _ => None,
+                    })
+                })
+                .unwrap();
+            settle(&mut p, &mut h);
+            let peer = p.r.store().record(&RID).unwrap().unwrap();
+            eprintln!(
+                "r10 {file} {answer} marker={marked} queued={} peer={} text={:?}",
+                sent.path, peer.path, peer.doc
+            );
+            // A header-only answer keeps the confirmed name. With the same file
+            // returned, a novel Use body is a whole-document answer at the displayed name.
+            let destination = match (file, answer) {
+                ("still-present", _) | ("returned", "use") => PATH,
+                _ => DEST,
+            };
+            let expected = if file == "returned" && answer == "mine" {
+                doc("base").replace("old", "holder title")
+            } else {
+                expected
+            };
+            if sent.path != destination || peer.path != destination || peer.doc != expected {
+                failures.push(format!(
+                    "{file} {answer} marker={marked} queued={} peer={:?}",
+                    sent.path,
+                    (peer.path, peer.doc)
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+fn queued_choice_path(holder: &Node, mutation: B16) -> String {
+    holder
+        .r
+        .store()
+        .pending_get(&mutation)
+        .unwrap()
+        .unwrap()
+        .mutation
+        .ops
+        .iter()
+        .find_map(|op| match op {
+            w::attachment_runtime_v1::Op::Legacy(Op::Document(d)) if d.id == RID => {
+                Some(d.new.as_ref().unwrap().path.clone())
+            }
+            _ => None,
+        })
+        .expect("a document answer on the original note")
 }
