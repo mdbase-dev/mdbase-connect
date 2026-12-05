@@ -217,13 +217,16 @@ fn edited_note(old: &str, header: bool, step: usize) -> String {
 }
 
 pub(super) fn physical_file(node: &Node, path: &str) -> Option<mdbn_store_file::platform::FileId> {
-    run_ready(
+    match run_ready(
         &Timers::default(),
         node.r.store().platform().stat(&rp(path)),
     )
     .unwrap()
-    .unwrap()
-    .id
+    {
+        Ok(stat) => stat.id,
+        Err(e) if e.kind == mdbn_store_file::platform::FsErrorKind::NotFound => None,
+        Err(e) => panic!("stat {path}: {e:?}"),
+    }
 }
 
 struct RemovedSource {
