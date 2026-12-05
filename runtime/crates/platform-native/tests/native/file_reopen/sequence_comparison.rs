@@ -4435,7 +4435,7 @@ fn save_room_draft(pair: &mut Pair, index: usize) {
 }
 
 #[test]
-#[ignore = "L1: answering a held file while both devices rename it can leave an intermediate file"]
+#[ignore = "#2596 (L1): answering a held file while both devices rename it can leave an intermediate file"]
 fn two_warm_renames_leave_only_the_current_room_file() {
     let b = "notes/b.md";
     let c = "new/folder/c.md";
@@ -4457,7 +4457,7 @@ fn two_warm_renames_leave_only_the_current_room_file() {
 }
 
 #[test]
-#[ignore = "L1: reopening before both devices finish a rename can leave the surviving file missing"]
+#[ignore = "#2596 (L1): reopening before both devices finish a rename can leave the surviving file missing"]
 fn two_renames_before_restart_publish_the_surviving_room_file() {
     let c = "new/folder/c.md";
     verify_room_file_after_moves(
@@ -4489,7 +4489,7 @@ fn two_renames_before_restart_publish_the_surviving_room_file() {
 }
 
 #[test]
-#[ignore = "L2: taking the peer's side after its rename and the holder's unlink can leave its current file missing"]
+#[ignore = "#2596 (L2): taking the peer's side after its rename and the holder's unlink can leave its current file missing"]
 fn taking_theirs_after_a_room_unlink_publishes_the_renamed_file() {
     let b = "notes/b.md";
     verify_room_file_after_moves(
@@ -4525,7 +4525,7 @@ fn taking_theirs_after_a_room_unlink_publishes_the_renamed_file() {
 }
 
 #[test]
-#[ignore = "L3: two ordinary answers after a room restart and peer delete can leave the holder's file stale"]
+#[ignore = "#2596 (L3): two ordinary answers after a room restart and peer delete can leave the holder's file stale"]
 fn two_answers_after_peer_moves_and_deletion_publish_the_next_edit() {
     let b = "notes/b.md";
     let c = "new/folder/c.md";
