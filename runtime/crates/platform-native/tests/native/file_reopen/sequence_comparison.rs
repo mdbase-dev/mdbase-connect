@@ -3441,17 +3441,66 @@ fn deleting_the_original_after_two_local_moves_keeps_the_second_note() {
     let second = B16([32; 16]);
     let expected = format!("{DOCUMENT}\nfinal{}z", second.to_hex());
     for answer in 0..3 {
-        let (_, evidence) =
-            comparison_with_end_state(899, answer, true, None, Profile::FileManager, |pair| {
-                for node in [&pair.holder, &pair.peer] {
-                    let confirmed = records(node);
-                    let (path, (_, doc)) =
-                        confirmed.iter().find(|(_, (id, _))| *id == second).unwrap();
-                    assert_eq!(doc, &expected);
-                    assert_eq!(files(node).get(path), Some(doc));
-                }
-            });
+        let mut pair = Pair::new(899);
+        let dirs = [pair.holder.dir.clone(), pair.peer.dir.clone()];
+        let mut evidence = Evidence::default();
+        evidence.remember_records(&pair);
+        let b = "notes/b.md";
+        let rename = |peer, from: &str, to: &str| Step::Rename {
+            peer,
+            from: from.into(),
+            to: to.into(),
+        };
+        pair.edit_index = Some(3);
+        for op in [
+            Step::Report(PATH.into()),
+            Step::Join(PATH.into()),
+            rename(false, PATH, b),
+            rename(false, NAMES[1], PATH),
+            rename(true, PATH, b),
+            Step::Release,
+            Step::Edit {
+                peer: false,
+                header: true,
+                path: b.into(),
+            },
+            Step::Leave,
+            Step::Link(false),
+            Step::Report(b.into()),
+        ] {
+            execute(&mut pair, &mut evidence, op).unwrap();
+        }
+        let choices = visible_choices(&mut pair);
+        assert_eq!(choices.len(), 1);
+        let (dev, hold) = &choices[0];
+        for op in [
+            Step::Answer(*dev, hold.id, answer),
+            Step::Advance(15_000),
+            Step::Link(true),
+            Step::Delete {
+                peer: true,
+                path: b.into(),
+            },
+            Step::Advance(3_001),
+            Step::Advance(3_001),
+            Step::Link(false),
+        ] {
+            execute(&mut pair, &mut evidence, op).unwrap();
+        }
+        pair = pair.restart();
+        final_checks(&mut pair, &mut evidence, answer).unwrap();
+        for node in [&pair.holder, &pair.peer] {
+            let confirmed = records(node);
+            assert!(confirmed.values().all(|(id, _)| *id != RID));
+            let (path, (_, doc)) = confirmed.iter().find(|(_, (id, _))| *id == second).unwrap();
+            assert_eq!(doc, &expected);
+            assert_eq!(files(node).get(path), Some(doc));
+        }
         assert!(evidence.problems.is_empty(), "{:?}", evidence.problems);
+        drop(pair);
+        for dir in dirs {
+            fs::remove_dir_all(dir).unwrap();
+        }
     }
 }
 
