@@ -189,12 +189,12 @@ impl<S: Store> Replica<S> {
         row.acknowledged = None;
     }
 
-    fn moved_file_conflict(
+    fn room_file_conflict(
         &self,
         row: &EditorWrite,
         id: B16,
         file: String,
-        confirmed: &str,
+        confirmed: impl Into<String>,
         existing: Option<&Hold>,
     ) -> Hold {
         Hold {
@@ -227,8 +227,8 @@ impl<S: Store> Replica<S> {
             {
                 tx.holds_del.push(id);
                 tx.holds_put.retain(|h| h.id != id);
-                tx.holds_put
-                    .push(self.moved_file_conflict(row, id, file, confirmed, existing.as_ref()));
+                let hold = self.room_file_conflict(row, id, file, confirmed, existing.as_ref());
+                tx.holds_put.push(hold);
             }
             FileBase::Unverified => source.disk = None,
             _ => return Ok(()),
@@ -836,16 +836,8 @@ impl<S: Store> Replica<S> {
         row.acknowledged = None;
         let path = row.path.clone();
         let Some(chosen) = chosen else {
-            tx.holds_put.push(Hold {
-                id,
-                path: path.clone(),
-                reason: HoldReason::Conflict,
-                since: self.now(),
-                base: row.disk.clone().map(TextOrBlob::Text),
-                mine: TextOrBlob::Text(file.into()),
-                theirs: Some(TextOrBlob::Text(record.doc)),
-                saves: 1,
-            });
+            tx.holds_put
+                .push(self.room_file_conflict(&row, id, file.into(), record.doc, None));
             for m in self.waiting_on_path(&path) {
                 self.complete_key(&mut tx, m, &path, false);
             }
@@ -1161,7 +1153,7 @@ impl<S: Store> Replica<S> {
         row.path = target.path.clone();
         if file != *doc && row.disk.as_ref() != Some(&file) {
             tx.holds_put
-                .push(self.moved_file_conflict(row, id, file, doc, None));
+                .push(self.room_file_conflict(row, id, file, doc, None));
         }
         before.insert(
             key,
