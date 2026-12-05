@@ -1180,9 +1180,8 @@ fn r10_rename_away_from_a_reused_source_stages_its_publication() {
     );
 }
 
-#[test]
-fn r10_claim_on_reused_source_follows_the_new_records_id() {
-    let (_, mut p, mut h) = bound("r10-reused-source");
+fn reused_room_source(tag: &str) -> (Node, Node, B16, String) {
+    let (_, mut p, mut h) = bound(tag);
     let draft = doc("old note private words").replace("old", "holder title");
     header_conflict(&mut p, &mut h, &draft);
     p.op(Op::Rename(w::intent::Rename {
@@ -1208,17 +1207,17 @@ fn r10_claim_on_reused_source_follows_the_new_records_id() {
     settle(&mut p, &mut h);
     assert_eq!(h.r.store().record(&RID).unwrap().unwrap().path, DEST);
     assert_eq!(h.r.store().record(&new).unwrap().unwrap().path, PATH);
+    (p, h, new, second)
+}
+
+#[test]
+fn r10_claim_on_reused_source_follows_the_new_records_id() {
+    let (_, mut h, new, second) = reused_room_source("r10-reused-source");
     let other = session(&mut h.r);
     let local = fs::read_to_string(h.file()).unwrap();
     let before = h.r.store().hold(&RID).unwrap().unwrap();
     let rows = h.r.store().editor_writes().unwrap();
     let message = "the file still holds an unresolved draft of another note";
-    let refusal =
-        h.r.fence_report(other, vec![claim(PATH, false, &local)])
-            .unwrap_err();
-    assert_eq!(refusal.0.message, message);
-    // Membership without a file claim is still available. Claiming after joining
-    // must refuse the same unresolved file.
     h.r.room_join(other, new).unwrap();
     let refusal =
         h.r.fence_report(
@@ -1232,6 +1231,77 @@ fn r10_claim_on_reused_source_follows_the_new_records_id() {
     assert!(h.r.store().hold(&new).unwrap().is_none());
     assert_eq!(fs::read_to_string(h.file()).unwrap(), local);
     assert_eq!(h.r.store().record(&new).unwrap().unwrap().doc, second);
+}
+
+#[test]
+fn an_ordinary_editor_can_save_a_reused_room_source_and_an_unrelated_file() {
+    let (mut peer, mut holder, replacement, replacement_text) =
+        reused_room_source("ordinary-claim-on-reused-source");
+    let ordinary = B16([73; 16]);
+    let path = "notes/ordinary.md";
+    let original = doc("ordinary text");
+    peer.op(Op::Create(Create {
+        id: ordinary,
+        path: Some(path.into()),
+        type_name: None,
+        frontmatter: None,
+        body: None,
+        document: Some(Text::Inline(original.clone())),
+    }));
+    peer.drive();
+    settle(&mut peer, &mut holder);
+
+    let editor = session(&mut holder.r);
+    let local = fs::read_to_string(holder.file()).unwrap();
+    let before = holder.r.store().hold(&RID).unwrap().unwrap();
+    holder
+        .r
+        .fence_report(
+            editor,
+            vec![claim(PATH, false, &local), claim(path, false, &original)],
+        )
+        .unwrap();
+    let refusal = holder.r.room_join(editor, replacement).unwrap_err();
+    assert_eq!(
+        refusal.0.message,
+        "the file still holds an unresolved draft of another note"
+    );
+    assert_eq!(holder.r.store().hold(&RID).unwrap().unwrap(), before);
+    // An independent session cannot claim either file, even after the refused join.
+    let observer = session(&mut holder.r);
+    for (path, contents) in [(PATH, &local), (path, &original)] {
+        let conflict = holder
+            .r
+            .fence_report(observer, vec![claim(path, false, contents)])
+            .unwrap_err();
+        assert_eq!(conflict.0.message, "another editor session holds this path");
+    }
+
+    let draft = format!("{local}continued draft\n");
+    let other = doc("independent save");
+    fs::write(holder.file(), &draft).unwrap();
+    fs::write(holder.dir.join("vault").join(path), &other).unwrap();
+    observe_pair(&mut peer, &mut holder);
+    settle(&mut peer, &mut holder);
+    let held = holder.r.store().hold(&RID).unwrap().unwrap();
+    assert_eq!(held.mine, w::snapshot::TextOrBlob::Text(draft.clone()));
+    assert_eq!(held.theirs, before.theirs);
+    assert_eq!(fs::read_to_string(holder.file()).unwrap(), draft);
+    for node in [&holder, &peer] {
+        assert_eq!(
+            node.r.store().record(&replacement).unwrap().unwrap().doc,
+            replacement_text
+        );
+        assert!(node.r.store().hold(&replacement).unwrap().is_none());
+        assert_eq!(
+            node.r.store().record(&ordinary).unwrap().unwrap().doc,
+            other
+        );
+        assert_eq!(
+            fs::read_to_string(node.dir.join("vault").join(path)).unwrap(),
+            other
+        );
+    }
 }
 
 #[test]
