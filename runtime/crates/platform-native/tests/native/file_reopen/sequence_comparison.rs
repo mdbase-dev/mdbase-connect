@@ -597,8 +597,7 @@ fn confirmed_parts<'a>(
 }
 
 // An explicit delete discards the indexed note's file if both exact parts
-// were confirmed for this identity. Each other file, note and offered side
-// continues to protect the words that it contains.
+// were confirmed for this identity. Other files and notes still own their text.
 fn protected_after_peer_delete(
     pair: &mut Pair,
     evidence: &Evidence,
@@ -624,6 +623,9 @@ fn protected_after_peer_delete(
             }
         }
         for hold in node.r.list_holds(node.s).unwrap() {
+            if hold.id == id {
+                continue;
+            }
             for side in [Some(&hold.mine), hold.theirs.as_ref()] {
                 if let Some(doc) = text(side) {
                     kept.push(doc.to_owned());
@@ -633,7 +635,15 @@ fn protected_after_peer_delete(
     }
     pair.written
         .iter()
-        .filter(|word| kept.iter().any(|doc| doc.contains(word.as_str())))
+        .filter(|word| {
+            // A stale side can still display the deleted note's confirmed text.
+            // A word never confirmed on that note remains owed wherever it was typed.
+            let confirmed_on_deleted_note = headers
+                .iter()
+                .chain(&bodies)
+                .any(|s| s.contains(word.as_str()));
+            !confirmed_on_deleted_note || kept.iter().any(|doc| doc.contains(word.as_str()))
+        })
         .cloned()
         .collect()
 }
@@ -865,7 +875,11 @@ fn execute(pair: &mut Pair, evidence: &mut Evidence, action: Step) -> Result<(),
         }
         _ => {}
     }
+    let peer_delete = matches!(action, Step::Delete { peer: true, .. });
     pair.step(action)?;
+    if peer_delete {
+        pair.written.clear();
+    }
     // The local unlink verified absence before either replica could republish.
     evidence.deletes.extend(unlinked_occupant);
     if let Some((id, witness)) = before_move {
@@ -2303,6 +2317,35 @@ fn ordinary_stale_choice(change: OrdinaryChange) -> Pair {
     assert_eq!(text(Some(&choice.mine)), Some(mine));
     assert_eq!(text(choice.theirs.as_ref()), Some("apple"));
     pair
+}
+
+#[test]
+fn deleting_a_note_discards_its_confirmed_words_still_displayed_in_its_choice() {
+    for separate_copy in [false, true] {
+        let mut pair = ordinary_stale_choice(OrdinaryChange::Save);
+        let dirs = [pair.holder.dir.clone(), pair.peer.dir.clone()];
+        if separate_copy {
+            fs::write(pair.holder.dir.join("vault/notes/copy.md"), "apple").unwrap();
+        }
+        pair.written = BTreeSet::from(["lemon".into(), "apple".into()]);
+        let mut ev = Evidence::default();
+        ev.remember_records(&pair);
+        execute(
+            &mut pair,
+            &mut ev,
+            Step::Delete {
+                peer: true,
+                path: PATH.into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(pair.written.contains("apple"), separate_copy);
+        assert!(pair.written.contains("lemon"));
+        drop(pair);
+        for dir in dirs {
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
 }
 
 fn ordinary_stale_answer(change: OrdinaryChange, later: Option<&str>, answers: &[usize]) {
