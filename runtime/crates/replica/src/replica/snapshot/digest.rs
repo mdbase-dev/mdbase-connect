@@ -64,15 +64,12 @@ impl DigestIndex {
         self.records.get(id)
     }
 
-    pub(in crate::replica) fn replacement_at(&self, path: &str) -> Option<mdbn_wire::common::Uuid> {
-        let key = mdbn_core::paths::path_key(path);
-        if !self.live.contains(&key) {
-            return None;
-        }
-        self.records
-            .iter()
-            .find(|(_, (name, _))| mdbn_core::paths::path_key(name) == key)
-            .map(|(id, _)| *id)
+    pub(in crate::replica) fn has_record_at(&self, key: &str) -> bool {
+        self.live.contains(key)
+            && self
+                .records
+                .values()
+                .any(|(name, _)| mdbn_core::paths::path_key(name) == key)
     }
 
     /// Index a store's records, a page at a time, so their documents are never

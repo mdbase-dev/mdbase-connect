@@ -366,6 +366,12 @@ fn ordinary_actions(pair: &mut Pair, preferred: usize, replay: bool) -> Vec<Step
         Step::Advance(310_000),
         Step::Advance(3_001),
     ];
+    if !pair.online && pair.holder.r.store().pending(None, 100).unwrap().iter().any(|p| {
+        !p.submitted && matches!(p.mutation.ops.as_slice(), [w::attachment_runtime_v1::Op::Legacy(Op::Document(d))]
+            if matches!((&d.base, &d.new), (Some(a), Some(b)) if a.path != b.path))
+    }) {
+        steps.push(Step::RefuseMove);
+    }
     for name in NAMES {
         if !confirmed.contains_key(name) && confirmed.len() < 3 {
             steps.push(Step::Create(name.into()));
@@ -1645,6 +1651,7 @@ fn replay_editor_call(
     pair.claim = path;
     pair.trace.push(literal.into());
     settle(&mut pair.peer, &mut pair.holder);
+    pair.check_room_owners();
     evidence.remember_records(pair);
     Ok(())
 }
@@ -1741,6 +1748,10 @@ fn comparison_with_end_state(
                         if profile == Profile::FileManager {
                             bound_path(from)
                                 || bound_path(to)
+                                || (!pair.online
+                                    && !holder.contains_key(to)
+                                    && physical_owner(&pair, from)
+                                        .is_some_and(|owner| owner != RID))
                                 || pair.removed_sources.iter().any(|(path, src)| {
                                     bound_path(path)
                                         && src.rename.as_ref().is_some_and(|(name, id)| {
@@ -1772,16 +1783,19 @@ fn comparison_with_end_state(
                     Step::Edit {
                         peer: true, path, ..
                     }
-                    | Step::Delete { peer: true, path }
-                    | Step::Rename {
+                    | Step::Delete { peer: true, path } => {
+                        peer.get(path).is_some_and(|(id, _)| *id == RID)
+                    }
+                    Step::Rename {
                         peer: true,
-                        from: path,
-                        ..
-                    } => peer.get(path).is_some_and(|(id, _)| *id == RID),
-                    Step::Advance(310_000)
-                    | Step::Create(_)
-                    | Step::Snapshot
-                    | Step::Dismiss(..) => false,
+                        from,
+                        to,
+                    } => {
+                        peer.get(from).is_some_and(|(id, _)| *id == RID)
+                            || bound_path(to)
+                            || to == PATH
+                    }
+                    Step::Advance(310_000) | Step::Dismiss(..) => false,
                     _ => true,
                 });
             }
@@ -3739,23 +3753,83 @@ fn a_peer_delete_follows_the_verified_room_file_to_its_reported_name() {
 #[test]
 fn a_delayed_room_move_updates_the_choice_already_at_its_destination() {
     for answer in 0..3 {
-        let (_, ev) = comparison_with_end_state(1379, answer, true, None, Profile::Room, |pair| {
-            let answers: Vec<_> = pair
-                .trace
-                .iter()
-                .filter(|s| s.starts_with("holder chooses "))
-                .collect();
-            assert!(!answers.is_empty());
-            assert!(
-                answers.iter().all(|s| s.ends_with(&RID.to_hex())),
-                "{answers:?}"
-            );
-            for node in [&pair.holder, &pair.peer] {
-                for (path, (_, document)) in records(node) {
-                    assert_eq!(files(node).get(&path), Some(&document));
-                }
+        let mut pair = Pair::new(1379);
+        let dirs = [pair.peer.dir.clone(), pair.holder.dir.clone()];
+        let mut ev = Evidence::default();
+        let c = "new/folder/c.md";
+        let rename = |peer, from: &str, to: &str| Step::Rename {
+            peer,
+            from: from.into(),
+            to: to.into(),
+        };
+        for step in [
+            Step::Report(PATH.into()),
+            Step::Join(PATH.into()),
+            rename(false, PATH, c),
+            rename(true, PATH, c),
+            Step::Report(c.into()),
+        ] {
+            execute(&mut pair, &mut ev, step).unwrap();
+        }
+        pair.edit_index = Some(2);
+        let draft = edited_note(&files(&pair.holder)[c], false, 2);
+        let hash = revision(draft.as_bytes()).to_hex();
+        replay_editor_call(&mut pair, &mut ev, &format!("editor dirty {hash} {c}")).unwrap();
+        execute(
+            &mut pair,
+            &mut ev,
+            Step::SaveBuffer {
+                path: c.into(),
+                doc: draft,
+            },
+        )
+        .unwrap();
+        replay_editor_call(&mut pair, &mut ev, &format!("editor clean {hash} {c}")).unwrap();
+        for step in [
+            Step::Link(false),
+            Step::Leave,
+            rename(true, c, PATH),
+            Step::Restart,
+            Step::Link(false),
+            Step::Delete {
+                peer: true,
+                path: PATH.into(),
+            },
+            Step::Link(true),
+            Step::Edit {
+                peer: false,
+                header: true,
+                path: c.into(),
+            },
+            Step::Restart,
+            Step::Advance(3_001),
+        ] {
+            if step == Step::Restart {
+                pair = pair.restart();
+            } else {
+                execute(&mut pair, &mut ev, step).unwrap();
             }
-        });
+        }
+        final_checks(&mut pair, &mut ev, answer).unwrap();
+        let answers: Vec<_> = pair
+            .trace
+            .iter()
+            .filter(|s| s.starts_with("holder chooses "))
+            .collect();
+        assert!(!answers.is_empty());
+        assert!(
+            answers.iter().all(|s| s.ends_with(&RID.to_hex())),
+            "{answers:?}"
+        );
+        for node in [&pair.holder, &pair.peer] {
+            for (path, (_, document)) in records(node) {
+                assert_eq!(files(node).get(&path), Some(&document));
+            }
+        }
+        drop(pair);
+        for dir in dirs {
+            fs::remove_dir_all(dir).unwrap();
+        }
         assert!(ev.problems.is_empty(), "answer {answer}: {:?}", ev.problems);
     }
 }
@@ -4960,4 +5034,83 @@ fn r10_checker_requires_current_native_identity() {
     }
     pair.renamed_from_index.insert(PATH.into(), (native, owner));
     assert_eq!(evidence(&pair), None);
+}
+
+#[test]
+fn the_room_profile_can_generate_name_reuse() {
+    let (steps, _) = comparison(10, 0, true, None, Profile::Room);
+    let positions = [
+        "peer renames notes/a.md to new/folder/c.md",
+        "peer creates notes/b.md",
+        "peer renames notes/b.md to notes/a.md",
+    ]
+    .map(|step| steps.iter().position(|s| s == step).unwrap());
+    assert!(positions[0] < positions[1] && positions[1] < positions[2]);
+}
+
+#[test]
+fn the_holder_catches_up_across_generated_compaction() {
+    let mut pair = Pair::new(10);
+    let dirs = [pair.holder.dir.clone(), pair.peer.dir.clone()];
+    pair.step(Step::Report(PATH.into())).unwrap();
+    pair.step(Step::Join(PATH.into())).unwrap();
+    for action in [
+        Step::Link(false),
+        Step::Edit {
+            peer: true,
+            header: false,
+            path: PATH.into(),
+        },
+        Step::Snapshot,
+        Step::Link(true),
+    ] {
+        assert!(
+            ordinary_actions(&mut pair, 0, false)
+                .iter()
+                .any(|s| action_name(s) == action_name(&action))
+        );
+        pair.step(action).unwrap();
+    }
+    assert_eq!(pair.holder.r.stats.snapshots_installed, 1);
+    assert_eq!(records(&pair.holder), records(&pair.peer));
+    drop(pair);
+    for dir in dirs {
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn the_file_manager_profile_can_refuse_a_verified_move() {
+    let mut pair = Pair::new(11);
+    let dirs = [pair.holder.dir.clone(), pair.peer.dir.clone()];
+    pair.step(Step::Report(PATH.into())).unwrap();
+    pair.step(Step::Join(PATH.into())).unwrap();
+    pair.step(Step::Link(false)).unwrap();
+    for (from, to) in [(NAMES[1], DEST), (PATH, NAMES[1])] {
+        pair.step(Step::Rename {
+            peer: false,
+            from: from.into(),
+            to: to.into(),
+        })
+        .unwrap();
+        pair.step(Step::Advance(3001)).unwrap();
+    }
+    let queue = pair.holder.r.store().pending(None, 100).unwrap();
+    assert_eq!(queue.len(), 2);
+    assert!(ordinary_actions(&mut pair, 0, true).contains(&Step::RefuseMove));
+    pair.step(Step::RefuseMove).unwrap();
+    for m in queue {
+        assert_eq!(
+            pair.holder
+                .r
+                .receipt(pair.holder.s, m.mutation.id)
+                .unwrap()
+                .state,
+            w::client::ReceiptState::Rejected
+        );
+    }
+    drop(pair);
+    for dir in dirs {
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

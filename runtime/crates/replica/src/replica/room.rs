@@ -498,6 +498,20 @@ impl<S: Store> Replica<S> {
         left
     }
 
+    pub(super) fn room_file_released(&mut self, record: Uuid, path: &str) {
+        if let Some(session) = self.owner(path)
+            && self.room_remove(record, session)
+        {
+            self.pushes.push((
+                session,
+                Push::RoomEnd {
+                    record,
+                    reason: "file_released",
+                },
+            ));
+        }
+    }
+
     /// The record is gone or can no longer hold a room: every session is out.
     fn room_end(&mut self, record: Uuid) {
         let Some(room) = self.rooms.records.get_mut(&record) else {

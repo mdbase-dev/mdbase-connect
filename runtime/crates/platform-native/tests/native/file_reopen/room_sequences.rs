@@ -46,6 +46,7 @@ enum Step {
     Advance(u64),
     Restart,
     Link(bool),
+    RefuseMove,
     Snapshot,
     Answer(bool, B16, usize),
     Dismiss(B16, B16),
@@ -78,6 +79,7 @@ impl std::fmt::Display for Step {
             Self::Advance(ms) => write!(f, "advance {ms} ms and scan"),
             Self::Restart => write!(f, "restart holder"),
             Self::Link(v) => write!(f, "holder goes {}", if *v { "online" } else { "offline" }),
+            Self::RefuseMove => write!(f, "reconnect with the pending move refused"),
             Self::Snapshot => write!(f, "peer snapshots and compacts the log"),
             Self::Dismiss(id, _) => {
                 write!(f, "peer dismisses the logged conflict on {}", id.to_hex())
@@ -100,6 +102,59 @@ fn has_room_file(node: &Node, path: &str) -> bool {
         .unwrap()
         .iter()
         .any(|row| row.path == path && row.room_file.is_some())
+}
+
+pub(super) fn check_room_owners(node: &Node, step: usize, action: &str) {
+    check_room_owners_after_move(node, step, action, |_, _| false);
+}
+
+pub(super) fn check_room_owners_after_move(
+    node: &Node,
+    step: usize,
+    action: &str,
+    verified: impl Fn(&str, B16) -> bool,
+) {
+    let rows = node.r.store().editor_writes().unwrap();
+    let pending_move = |path: &str, id| {
+        node.r.store().pending(None, 100).unwrap().iter().any(|p| {
+            !p.submitted && p.mutation.source == w::intent::Source::External
+                && matches!(p.mutation.ops.as_slice(), [w::attachment_runtime_v1::Op::Legacy(Op::Document(d))]
+                    if d.id == id && matches!((&d.base,&d.new),(Some(a),Some(b)) if a.path != b.path
+                        && (a.path == path || b.path == path) && verified(&b.path,id)))
+        })
+    };
+    for (path, id) in node.r.testing_claimed_rooms() {
+        assert!(
+            rows.iter()
+                .any(|r| r.path == path && r.room_file.as_ref().is_some_and(|h| h.record == id))
+                || pending_move(&path, id),
+            "step {step} ({action}): joined holder of {id:?} claims {path} without a binding"
+        );
+    }
+    for row in rows {
+        let Some(room) = row.room_file else { continue };
+        let owner = node
+            .r
+            .store()
+            .record_at(&mdbn_core::paths::path_key(&row.path))
+            .unwrap();
+        let pending_move = verified(&row.path, room.record) && pending_move(&row.path, room.record);
+        assert!(
+            owner.is_none_or(|id| id == room.record) || pending_move,
+            "step {step} ({action}): {:?} reserves {} owned by {owner:?}",
+            room.record,
+            row.path
+        );
+        assert!(
+            owner.is_some()
+                || pending_move
+                || node.r.store().hold(&room.record).unwrap().is_some()
+                || node.r.testing_room_deadline(&row.path),
+            "step {step} ({action}): {:?} at {} has no confirmed owner, choice or deadline",
+            room.record,
+            row.path
+        );
+    }
 }
 
 pub(super) fn files(node: &Node) -> BTreeMap<String, String> {
@@ -138,7 +193,7 @@ fn edited_note(old: &str, header: bool, step: usize) -> String {
     }
 }
 
-fn physical_file(node: &Node, path: &str) -> Option<mdbn_store_file::platform::FileId> {
+pub(super) fn physical_file(node: &Node, path: &str) -> Option<mdbn_store_file::platform::FileId> {
     run_ready(
         &Timers::default(),
         node.r.store().platform().stat(&rp(path)),
@@ -236,6 +291,7 @@ impl Pair {
         self.room = None;
         self.online = true;
         self.trace.push("Restart holder".into());
+        self.check_room_owners();
         self
     }
 
@@ -262,8 +318,29 @@ impl Pair {
         None
     }
 
+    fn check_room_owners(&self) {
+        for node in [&self.holder, &self.peer] {
+            check_room_owners_after_move(
+                node,
+                self.trace.len(),
+                self.trace.last().map_or("initial", String::as_str),
+                |path, id| {
+                    node.n == self.holder.n
+                        && self
+                            .renamed_from_index
+                            .get(path)
+                            .is_some_and(|(file, owner)| {
+                                *owner == id && physical_file(node, path) == Some(*file)
+                            })
+                },
+            );
+        }
+    }
+
     fn step(&mut self, step: Step) -> Result<(), String> {
-        self.step_checking_destination(step, None)
+        let result = self.step_checking_destination(step, None);
+        self.check_room_owners();
+        result
     }
 
     fn step_checking_destination(
@@ -447,11 +524,23 @@ impl Pair {
                 }
             }
             Step::Restart => unreachable!("restart owns and drops the old replica"),
+            Step::RefuseMove => {
+                h.log.faults.offline = false;
+                self.online = true;
+                h.log.faults.item_bytes_limit = Some(1);
+                h.r.on_log_push(LogPush::Reconnected);
+                settle(p, h);
+                h.log.faults.item_bytes_limit = None;
+            }
             Step::Snapshot => {
                 p.r.build_snapshot_now().map_err(|e| format!("{e:?}"))?;
                 p.drive();
                 self.svc.compact(&COL, p.r.head().seq);
+                // The fake transport keeps offline pushes queued. Drop the missed
+                // entries so reconnect actually reads past the compacted prefix.
+                h.log.faults.offline = false;
                 let _ = h.log.poll_pushes();
+                h.log.faults.offline = !self.online;
                 if self.online {
                     h.r.on_log_push(LogPush::Reconnected);
                 }
@@ -533,6 +622,7 @@ impl Pair {
         }
         self.holder.observe();
         settle(&mut self.peer, &mut self.holder);
+        self.check_room_owners();
     }
 }
 

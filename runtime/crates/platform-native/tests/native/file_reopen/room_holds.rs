@@ -611,17 +611,10 @@ fn retiring_a_marked_room_source_opens_a_whole_document_choice() {
             let hold = h.r.store().hold(&RID).unwrap().unwrap();
             assert_eq!(hold.mine, w::snapshot::TextOrBlob::Text(mine.clone()));
             assert_eq!(hold.path, PATH);
-            assert_eq!(
-                hold.reason,
-                if replace {
-                    w::client::HoldReason::UnknownProvenance
-                } else {
-                    w::client::HoldReason::Conflict
-                }
-            );
+            assert_eq!(hold.reason, w::client::HoldReason::Conflict);
             assert_eq!(
                 hold.theirs,
-                (!replace).then(|| w::snapshot::TextOrBlob::Text(HEADER.into()))
+                Some(w::snapshot::TextOrBlob::Text(HEADER.into()))
             );
             assert!(!has_header_marker(&h, RID));
             let has_source =
@@ -1145,11 +1138,18 @@ fn r10_rename_away_from_a_reused_source_stages_its_publication() {
     assert_eq!(h.r.store().record(&RID).unwrap().unwrap().path, DEST);
     assert_eq!(h.r.store().record(&new).unwrap().unwrap().path, PATH);
     h.r.fence_report(h.s, vec![]).unwrap();
+    assert!(!has_header_marker(&h, RID));
+    assert!(h.r.store().editor_writes().unwrap().is_empty());
+    // Only the current occupant can leave a reservation for this file.
+    let editor = session(&mut h.r);
+    h.r.fence_report(editor, vec![claim(PATH, true, &draft)])
+        .unwrap();
+    h.r.room_join(editor, new).unwrap();
+    h.r.close(editor);
     let rows = h.r.store().editor_writes().unwrap();
-    assert!(!rows.is_empty() && rows.iter().all(|r| r.room_file.is_some()));
     assert!(
         rows.iter()
-            .any(|r| r.path == PATH && r.room_file.as_ref().unwrap().record == RID)
+            .any(|r| r.path == PATH && r.room_file.as_ref().is_some_and(|h| h.record == new))
     );
     let receipt = p.op(Op::Rename(w::intent::Rename {
         id: new,
@@ -1172,11 +1172,19 @@ fn r10_rename_away_from_a_reused_source_stages_its_publication() {
             .find(|(id, _)| *id == receipt.mutation);
     assert_eq!(
         outcome,
-        Some((receipt.mutation, r::store::EditorOutcome::NotPublished))
+        Some((receipt.mutation, r::store::EditorOutcome::Published))
     );
     assert_eq!(
         h.r.receipt(h.s, receipt.mutation).unwrap().published,
-        Some(w::client::PublishState::NotPublished)
+        Some(w::client::PublishState::Published)
+    );
+    assert_eq!(
+        fs::read_to_string(h.dir.join("vault/notes/c.md")).unwrap(),
+        second
+    );
+    assert_eq!(
+        h.r.store().hold(&RID).unwrap().unwrap().mine,
+        w::snapshot::TextOrBlob::Text(draft)
     );
 }
 
@@ -1212,24 +1220,16 @@ fn reused_room_source(tag: &str) -> (Node, Node, B16, String) {
 
 #[test]
 fn r10_claim_on_reused_source_follows_the_new_records_id() {
-    let (_, mut h, new, second) = reused_room_source("r10-reused-source");
+    let (mut p, mut h, new, second) = reused_room_source("r10-reused-source");
     let other = session(&mut h.r);
-    let local = fs::read_to_string(h.file()).unwrap();
     let before = h.r.store().hold(&RID).unwrap().unwrap();
-    let rows = h.r.store().editor_writes().unwrap();
-    let message = "the file still holds an unresolved draft of another note";
     h.r.room_join(other, new).unwrap();
-    let refusal =
-        h.r.fence_report(
-            other,
-            vec![claim(PATH, true, "fresh typing for the new note")],
-        )
-        .unwrap_err();
-    assert_eq!(refusal.0.message, message);
-    assert_eq!(h.r.store().editor_writes().unwrap(), rows);
+    let fresh = "fresh typing for the new note";
+    h.r.fence_report(other, vec![claim(PATH, true, fresh)])
+        .unwrap();
+    save_file(&mut p, &mut h, fresh);
     assert_eq!(h.r.store().hold(&RID).unwrap().unwrap(), before);
-    assert!(h.r.store().hold(&new).unwrap().is_none());
-    assert_eq!(fs::read_to_string(h.file()).unwrap(), local);
+    assert_eq!(fs::read_to_string(h.file()).unwrap(), fresh);
     assert_eq!(h.r.store().record(&new).unwrap().unwrap().doc, second);
 }
 
@@ -1261,13 +1261,8 @@ fn an_ordinary_editor_can_save_a_reused_room_source_and_an_unrelated_file() {
             vec![claim(PATH, false, &local), claim(path, false, &original)],
         )
         .unwrap();
-    let refusal = holder.r.room_join(editor, replacement).unwrap_err();
-    assert_eq!(
-        refusal.0.message,
-        "the file still holds an unresolved draft of another note"
-    );
     assert_eq!(holder.r.store().hold(&RID).unwrap().unwrap(), before);
-    // An independent session cannot claim either file, even after the refused join.
+    // Both reported paths remain claimed by the ordinary editor.
     let observer = session(&mut holder.r);
     for (path, contents) in [(PATH, &local), (path, &original)] {
         let conflict = holder
@@ -1284,15 +1279,19 @@ fn an_ordinary_editor_can_save_a_reused_room_source_and_an_unrelated_file() {
     observe_pair(&mut peer, &mut holder);
     settle(&mut peer, &mut holder);
     let held = holder.r.store().hold(&RID).unwrap().unwrap();
-    assert_eq!(held.mine, w::snapshot::TextOrBlob::Text(draft.clone()));
-    assert_eq!(held.theirs, before.theirs);
+    assert_eq!(held, before);
     assert_eq!(fs::read_to_string(holder.file()).unwrap(), draft);
     for node in [&holder, &peer] {
         assert_eq!(
             node.r.store().record(&replacement).unwrap().unwrap().doc,
             replacement_text
         );
-        assert!(node.r.store().hold(&replacement).unwrap().is_none());
+        if node.n == holder.n {
+            assert_eq!(
+                node.r.store().hold(&replacement).unwrap().unwrap().mine,
+                w::snapshot::TextOrBlob::Text(draft.clone())
+            );
+        }
         assert_eq!(
             node.r.store().record(&ordinary).unwrap().unwrap().doc,
             other
@@ -1406,4 +1405,609 @@ fn queued_choice_path(holder: &Node, mutation: B16) -> String {
             _ => None,
         })
         .expect("a document answer on the original note")
+}
+
+#[test]
+fn r11_compacted_third_occupant_keeps_first_draft_off_second_id() {
+    let (svc, mut p, mut h) = bound("r11-third-occupant");
+    let draft = doc("private words only for X").replace("old", "holder title");
+    header_conflict(&mut p, &mut h, &draft);
+    let rename = |id, from: &str, to: &str| {
+        Op::Rename(w::intent::Rename {
+            id,
+            from: from.into(),
+            to: to.into(),
+            if_revision: None,
+            update_refs: false,
+        })
+    };
+    let create = |id, path: &str, body: &str| {
+        Op::Create(Create {
+            id,
+            path: Some(path.into()),
+            type_name: None,
+            frontmatter: None,
+            body: None,
+            document: Some(Text::Inline(doc(body))),
+        })
+    };
+    let y = B16([72; 16]);
+    let z = B16([73; 16]);
+    p.op(rename(RID, PATH, DEST));
+    p.drive();
+    settle(&mut p, &mut h);
+    p.op(create(y, PATH, "note Y"));
+    p.drive();
+    settle(&mut p, &mut h);
+    assert_eq!(h.r.store().record(&y).unwrap().unwrap().path, PATH);
+    assert!(h.r.store().hold(&y).unwrap().is_none());
+    assert_eq!(
+        h.r.store().hold(&RID).unwrap().unwrap().mine,
+        w::snapshot::TextOrBlob::Text(draft.clone())
+    );
+    p.op(rename(y, PATH, "notes/y.md"));
+    p.drive();
+    p.op(create(z, PATH, "note Z"));
+    p.drive();
+    p.op(Op::Delete(w::intent::Delete {
+        id: RID,
+        base_revision: None,
+        if_revision: None,
+    }));
+    p.drive();
+    p.r.build_snapshot_now().unwrap();
+    p.drive();
+    svc.compact(&COL, p.r.head().seq);
+    let _ = h.log.poll_pushes();
+    h.r.on_log_push(LogPush::Reconnected);
+    settle(&mut p, &mut h);
+    assert_eq!(h.r.stats.snapshots_installed, 1);
+    let holds = h.r.store().holds().unwrap();
+    eprintln!("snapshot holds {holds:?}");
+    if let Some(wrong) = holds
+        .iter()
+        .find(|hold| hold.id == y && hold.mine == w::snapshot::TextOrBlob::Text(draft.clone()))
+    {
+        assert_eq!(wrong.path, PATH);
+        let result =
+            h.r.resolve_hold(h.s, y, r::api::HoldResolution::KeepMine)
+                .unwrap();
+        settle(&mut p, &mut h);
+        eprintln!(
+            "wrong answer {:?} confirmed Y {:?}",
+            h.r.receipt(h.s, result.mutation),
+            p.r.store().record(&y).unwrap()
+        );
+        panic!("first note's private draft offered on second note's ID");
+    }
+}
+
+#[test]
+fn r11_reused_path_without_existing_header_choice() {
+    for shape in ["clean", "unobserved-text", "binary", "absent"] {
+        let (_, mut p, mut h) = bound(&format!("r11-no-choice-{shape}"));
+        match shape {
+            "unobserved-text" => fs::write(h.file(), doc("private typed words")).unwrap(),
+            "binary" => fs::write(h.file(), [0xff, 0, 0xaa]).unwrap(),
+            "absent" => fs::remove_file(h.file()).unwrap(),
+            _ => {}
+        }
+        let y = B16([78; 16]);
+        p.op(Op::Rename(w::intent::Rename {
+            id: RID,
+            from: PATH.into(),
+            to: DEST.into(),
+            if_revision: None,
+            update_refs: false,
+        }));
+        p.drive();
+        settle(&mut p, &mut h);
+        super::sequences::check_room_owners(&h, 1, "peer moves X");
+        if shape == "binary" {
+            assert!(h.r.testing_room_deadline(PATH));
+            h.advance(ROOM_FILE_RECLAIM_MS + 1);
+            settle(&mut p, &mut h);
+            assert!(
+                !h.r.store()
+                    .editor_writes()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r.path == PATH && r.room_file.is_some())
+            );
+            assert_eq!(fs::read(h.file()).unwrap(), [0xff, 0, 0xaa]);
+        }
+        p.op(Op::Create(Create {
+            id: y,
+            path: Some(PATH.into()),
+            type_name: None,
+            body: None,
+            frontmatter: None,
+            document: Some(Text::Inline(doc("Y"))),
+        }));
+        p.drive();
+        settle(&mut p, &mut h);
+        super::sequences::check_room_owners(&h, 2, "peer creates Y");
+        p.op(Op::Delete(w::intent::Delete {
+            id: RID,
+            base_revision: None,
+            if_revision: None,
+        }));
+        p.drive();
+        settle(&mut p, &mut h);
+        super::sequences::check_room_owners(&h, 3, "peer deletes X");
+        h.r.fence_report(h.s, vec![]).unwrap();
+        for _ in 0..3 {
+            observe_pair(&mut p, &mut h);
+            h.advance(20_000);
+            settle(&mut p, &mut h);
+        }
+        let s = session(&mut h.r);
+        h.r.fence_report(s, vec![claim(PATH, true, "Y")]).unwrap();
+        let join = h.r.room_join(s, y);
+        let choice = h.r.store().hold(&RID).unwrap();
+        eprintln!(
+            "QUIET {shape} join={join:?} original hold={choice:?} rows={:?}",
+            h.r.store().editor_writes().unwrap()
+        );
+        assert!(
+            join.is_ok() || choice.is_some(),
+            "refused replacement without an answerable original"
+        );
+        if shape == "binary" {
+            assert!(join.is_ok());
+        }
+        if join.is_err() {
+            h.r.resolve_hold(s, RID, r::api::HoldResolution::TakeTheirs)
+                .unwrap();
+            settle(&mut p, &mut h);
+            h.r.room_join(s, y).unwrap();
+        }
+    }
+}
+
+#[test]
+fn optimistic_reuse_before_the_local_rename_confirms() {
+    for reject in [false, true] {
+        let (_, mut p, mut h) = bound("optimistic-room-reuse");
+        let draft = doc("private X").replace("old", "holder");
+        header_conflict(&mut p, &mut h, &draft);
+        let mv = |id, from: &str, to: &str| {
+            Op::Rename(w::intent::Rename {
+                id,
+                from: from.into(),
+                to: to.into(),
+                if_revision: None,
+                update_refs: false,
+            })
+        };
+        p.op(mv(RID, PATH, DEST));
+        p.drive();
+        settle(&mut p, &mut h);
+        let y = B16([82; 16]);
+        let c = "notes/y.md";
+        p.op(Op::Create(Create {
+            id: y,
+            path: Some(c.into()),
+            type_name: None,
+            frontmatter: None,
+            body: None,
+            document: Some(Text::Inline(doc("Y"))),
+        }));
+        p.drive();
+        settle(&mut p, &mut h);
+        h.r.fence_report(h.s, vec![]).unwrap();
+        let s = session(&mut h.r);
+        h.r.fence_report(s, vec![claim(PATH, true, &draft)])
+            .unwrap();
+        h.log.faults.offline = true;
+        let m = h.op(mv(y, c, PATH));
+        assert_eq!(m.state, w::client::ReceiptState::Pending);
+        assert_eq!(h.r.store().record_at(PATH).unwrap(), None);
+        let original = h.r.store().hold(&RID).unwrap().unwrap();
+        let refusal = h.r.room_join(s, y).unwrap_err();
+        assert_eq!(
+            refusal.0.message,
+            "the file still holds an unresolved draft of another note"
+        );
+        assert_eq!(h.r.store().hold(&RID).unwrap().unwrap(), original);
+        if reject {
+            h.log.faults.item_bytes_limit = Some(1);
+        }
+        h.log.faults.offline = false;
+        h.r.on_log_push(LogPush::Reconnected);
+        settle(&mut p, &mut h);
+        let receipt = h.r.receipt(h.s, m.mutation).unwrap().state;
+        if reject {
+            assert_eq!(receipt, w::client::ReceiptState::Rejected);
+            assert_eq!(h.r.store().record(&y).unwrap().unwrap().path, c);
+            assert_eq!(h.r.store().hold(&RID).unwrap().unwrap(), original);
+        } else {
+            assert_eq!(receipt, w::client::ReceiptState::Confirmed);
+            assert_eq!(h.r.store().record_at(PATH).unwrap(), Some(y));
+            assert_eq!(h.r.store().hold(&RID).unwrap().unwrap(), original);
+            h.r.fence_report(s, vec![claim(PATH, true, "Y typing")])
+                .unwrap();
+            h.r.room_join(s, y).unwrap();
+            assert!(h.r.store().editor_writes().unwrap().iter().any(
+                |row| row.path == PATH && row.room_file.as_ref().is_some_and(|r| r.record == y)
+            ));
+        }
+    }
+}
+
+#[test]
+fn joining_an_optimistic_reuse_with_no_previous_room_row() {
+    for reject in [false, true] {
+        let (_, mut p, mut h) = open_pair("unconfirmed-name-reuse", OLD);
+        let y = B16([83; 16]);
+        let src = "notes/y.md";
+        p.op(Op::Create(Create {
+            id: y,
+            path: Some(src.into()),
+            type_name: None,
+            frontmatter: None,
+            body: None,
+            document: Some(Text::Inline(doc("Y"))),
+        }));
+        settle(&mut p, &mut h);
+        h.log.faults.offline = true;
+        for (id, from, to) in [(RID, PATH, DEST), (y, src, PATH)] {
+            let m = h.op(Op::Rename(w::intent::Rename {
+                id,
+                from: from.into(),
+                to: to.into(),
+                if_revision: None,
+                update_refs: false,
+            }));
+            assert_eq!(m.state, w::client::ReceiptState::Pending);
+        }
+        assert_eq!(h.r.store().record_at(PATH).unwrap(), Some(RID));
+        h.r.fence_report(h.s, vec![claim(PATH, true, OLD)]).unwrap();
+        let refusal = h.r.room_join(h.s, y).unwrap_err();
+        assert_eq!(refusal.0.code, "conflict");
+        super::sequences::check_room_owners(&h, 4, "join after both local renames");
+        if reject {
+            h.log.faults.item_bytes_limit = Some(1);
+        }
+        h.log.faults.offline = false;
+        h.r.on_log_push(LogPush::Reconnected);
+        settle(&mut p, &mut h);
+        let path = if reject { src } else { PATH };
+        assert_eq!(h.r.store().record_at(path).unwrap(), Some(y));
+        h.r.fence_report(h.s, vec![claim(path, true, "Y")]).unwrap();
+        h.r.room_join(h.s, y).unwrap();
+        super::sequences::check_room_owners(&h, 5, "join after settlement");
+    }
+}
+
+#[test]
+fn a_verified_room_file_move_follows_its_own_receipt() {
+    let y = B16([84; 16]);
+    let src = "notes/y.md";
+    for ending in [
+        "confirmed",
+        "peer-rename",
+        "peer-delete",
+        "refused",
+        "peer-rename-refused",
+    ] {
+        let (_, mut p, mut h) = open_pair(&format!("optimistic-files-{ending}"), "X words");
+        p.op(Op::Create(Create {
+            id: y,
+            path: Some(src.into()),
+            type_name: None,
+            frontmatter: None,
+            body: None,
+            document: Some(Text::Inline("Y words".into())),
+        }));
+        settle(&mut p, &mut h);
+        h.r.fence_report(h.s, vec![claim(src, false, "Y words")])
+            .unwrap();
+        h.r.room_join(h.s, y).unwrap();
+        let observer = session(&mut h.r);
+        h.r.room_join(observer, y).unwrap();
+        h.log.faults.offline = true;
+        let moved_file = super::sequences::physical_file(&h, src).unwrap();
+        let check = |h: &Node, step, event| {
+            super::sequences::check_room_owners_after_move(h, step, event, |p, id| {
+                p == PATH && id == y && super::sequences::physical_file(h, p) == Some(moved_file)
+            })
+        };
+        check(&h, 0, "bound");
+        if ending.starts_with("peer-rename") {
+            p.op(Op::Rename(w::intent::Rename {
+                id: RID,
+                from: PATH.into(),
+                to: "notes/other.md".into(),
+                if_revision: None,
+                update_refs: false,
+            }));
+            p.drive();
+        } else if ending == "peer-delete" {
+            p.op(Op::Delete(w::intent::Delete {
+                id: RID,
+                base_revision: None,
+                if_revision: None,
+            }));
+            p.drive();
+        }
+        fs::rename(h.file(), h.dir.join("vault").join(DEST)).unwrap();
+        h.observe();
+        h.advance(3001);
+        h.observe();
+        check(&h, 1, "X moved");
+        fs::rename(h.dir.join("vault").join(src), h.file()).unwrap();
+        h.observe();
+        h.advance(3001);
+        h.observe();
+        check(&h, 2, "Y moved");
+        h.r.fence_report(h.s, vec![claim(PATH, false, "Y words")])
+            .unwrap();
+        check(&h, 3, "reported new editor name");
+        let pending = h.r.store().pending(None, 100).unwrap();
+        if ending.ends_with("refused") {
+            h.log.faults.item_bytes_limit = Some(1);
+        }
+        h.log.faults.offline = false;
+        h.r.on_log_push(LogPush::Reconnected);
+        settle(&mut p, &mut h);
+        let refused = ending.ends_with("refused");
+        let competing = ending.starts_with("peer-rename");
+        for (step, event) in ["receipts settled", "first rescan", "second rescan"]
+            .into_iter()
+            .enumerate()
+        {
+            if step > 0 {
+                h.advance(16_000);
+                h.observe();
+                settle(&mut p, &mut h);
+            }
+            check(&h, 4 + step, event);
+            assert_eq!(
+                h.r.store().editor_writes().unwrap().iter().any(
+                    |r| r.path == PATH && r.room_file.as_ref().is_some_and(|rf| rf.record == y)
+                ),
+                !refused
+            );
+        }
+        assert_eq!(pending.len(), 2);
+        for m in &pending {
+            assert_eq!(
+                h.r.receipt(h.s, m.mutation.id).unwrap().state,
+                if refused {
+                    w::client::ReceiptState::Rejected
+                } else {
+                    w::client::ReceiptState::Confirmed
+                }
+            );
+        }
+        let x_path = if competing {
+            "notes/other.md"
+        } else if refused {
+            PATH
+        } else {
+            DEST
+        };
+        let y_path = if refused { src } else { PATH };
+        for n in [&h, &p] {
+            let x = n.r.store().record(&RID).unwrap().unwrap();
+            let y_record = n.r.store().record(&y).unwrap().unwrap();
+            assert_eq!((x.path.as_str(), x.doc.as_str()), (x_path, "X words"));
+            assert_eq!(
+                (y_record.path.as_str(), y_record.doc.as_str()),
+                (y_path, "Y words")
+            );
+        }
+        assert_eq!(fs::read_to_string(h.file()).unwrap(), "Y words");
+        assert_eq!(
+            fs::read_to_string(h.dir.join("vault").join(DEST)).unwrap(),
+            "X words"
+        );
+        assert_eq!(
+            fs::read_to_string(p.dir.join("vault").join(x_path)).unwrap(),
+            "X words"
+        );
+        assert_eq!(
+            fs::read_to_string(p.dir.join("vault").join(y_path)).unwrap(),
+            "Y words"
+        );
+        let holds = h.r.store().holds().unwrap();
+        assert_eq!(holds.len(), usize::from(competing));
+        if let Some(held) = holds.first() {
+            assert_eq!((held.id, held.path.as_str()), (RID, DEST));
+            assert_eq!(held.mine, w::snapshot::TextOrBlob::Text("X words".into()));
+        }
+        let ends =
+            h.r.take_pushes()
+                .into_iter()
+                .filter_map(|(s, push)| match push {
+                    Push::RoomEnd { record, reason } if record == y => Some((s, reason)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+        assert_eq!(
+            ends,
+            if refused {
+                vec![(h.s, "file_released")]
+            } else {
+                vec![]
+            }
+        );
+        assert_eq!(h.r.room_send(h.s, y, vec![1]).is_err(), refused);
+        h.r.room_send(observer, y, vec![2]).unwrap();
+        if refused {
+            h.r.fence_report(h.s, vec![claim(src, true, "Y words")])
+                .unwrap();
+            h.r.room_join(h.s, y).unwrap();
+            h.r.room_send(h.s, y, vec![3]).unwrap();
+            check(&h, 7, "holder rejoins at confirmed name");
+        }
+    }
+}
+
+#[test]
+fn the_first_save_at_an_absent_room_file_agrees_with_the_record() {
+    absent_room_file("same");
+}
+#[test]
+fn an_editor_creates_an_absent_room_file_with_a_new_body() {
+    absent_room_file("different");
+}
+#[test]
+fn leaving_an_absent_room_file_queues_nothing() {
+    absent_room_file("leave");
+}
+#[test]
+fn publication_waits_for_the_holder_to_release_an_absent_room_file() {
+    absent_room_file("publish");
+}
+
+fn absent_room_file(action: &str) {
+    for joined_first in [false, true] {
+        let (_, mut p, mut h) = open_pair(&format!("absent-join-{joined_first}-{action}"), OLD);
+        h.r.fence_report(h.s, vec![]).unwrap();
+        h.r.store_mut()
+            .commit(r::store::Tx {
+                publish: vec![r::store::Publish::Delete {
+                    id: Some(RID),
+                    path: PATH.into(),
+                    expect: r::store::Expect::Revision(revision(OLD.as_bytes())),
+                }],
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(!h.file().exists());
+        assert!(h.r.store().disk_revision(PATH).is_none());
+        if joined_first {
+            h.r.room_join(h.s, RID).unwrap();
+        }
+        h.r.fence_report(h.s, vec![claim(PATH, false, OLD)])
+            .unwrap();
+        if !joined_first {
+            h.r.room_join(h.s, RID).unwrap();
+        }
+        let row =
+            |h: &Node| {
+                h.r.store().editor_writes().unwrap().into_iter().find(|r| {
+                    r.path == PATH && r.room_file.as_ref().is_some_and(|r| r.record == RID)
+                })
+            };
+        super::sequences::check_room_owners(&h, 1, "absent room file");
+        assert_eq!(row(&h).unwrap().disk, None);
+        let before = h.r.head().seq;
+        if action == "same" || action == "different" {
+            let expected = if action == "same" {
+                OLD.to_owned()
+            } else {
+                doc("different words")
+            };
+            fs::write(h.file(), &expected).unwrap();
+            h.observe();
+            h.r.fence_report(h.s, vec![claim(PATH, false, &expected)])
+                .unwrap();
+            super::sequences::check_room_owners(&h, 2, "first verified save");
+            assert_eq!(h.r.head().seq, before, "{action} save captured before exit");
+            assert!(
+                h.r.store().holds().unwrap().is_empty(),
+                "{action} first save held"
+            );
+            h.r.room_leave(h.s, RID).unwrap();
+            h.r.fence_report(h.s, vec![]).unwrap();
+            h.advance(16_000);
+            h.observe();
+            settle(&mut p, &mut h);
+            assert_eq!(h.r.store().record(&RID).unwrap().unwrap().doc, expected);
+            assert_eq!(p.r.store().record(&RID).unwrap().unwrap().doc, expected);
+            assert_eq!(
+                h.r.head().seq,
+                before + u64::from(action == "different"),
+                "one capture"
+            );
+            assert!(row(&h).is_none());
+        } else {
+            let confirmed = if action == "publish" {
+                p.change(Some(OLD), HEADER);
+                settle(&mut p, &mut h);
+                h.observe();
+                assert!(!h.file().exists());
+                assert_eq!(row(&h).unwrap().disk, None);
+                super::sequences::check_room_owners(&h, 2, "owning editor has not saved");
+                HEADER
+            } else {
+                OLD
+            };
+            let confirmed_seq = h.r.head().seq;
+            h.r.room_leave(h.s, RID).unwrap();
+            h.advance(16_000);
+            h.observe();
+            settle(&mut p, &mut h);
+            assert!(row(&h).is_none());
+            assert_eq!(h.r.head().seq, confirmed_seq);
+            assert!(h.r.store().pending(None, 100).unwrap().is_empty());
+            assert_eq!(fs::read_to_string(h.file()).unwrap(), confirmed);
+        }
+        super::sequences::check_room_owners(&h, 3, action);
+    }
+}
+
+#[test]
+fn a_confirmed_replacement_ends_only_the_room_member_still_claiming_the_source() {
+    for exit in ["retired", "released", "left"] {
+        let (_, mut p, mut h) = bound(&format!("room-source-released-{exit}"));
+        let draft = doc("private X").replace("old", "holder");
+        header_conflict(&mut p, &mut h, &draft);
+        let observer = session(&mut h.r);
+        h.r.room_join(observer, RID).unwrap();
+        p.op(Op::Rename(w::intent::Rename {
+            id: RID,
+            from: PATH.into(),
+            to: DEST.into(),
+            if_revision: None,
+            update_refs: false,
+        }));
+        settle(&mut p, &mut h);
+        h.r.fence_report(h.s, vec![claim(PATH, true, &draft)])
+            .unwrap();
+        h.r.room_join(h.s, RID).unwrap();
+        if exit == "released" {
+            h.r.fence_report(h.s, vec![]).unwrap();
+        }
+        if exit == "left" {
+            h.r.room_leave(h.s, RID).unwrap();
+        }
+        h.r.take_pushes();
+        let old = h.r.store().hold(&RID).unwrap().unwrap();
+        let y = B16([73; 16]);
+        p.op(Op::Create(Create {
+            id: y,
+            path: Some(PATH.into()),
+            type_name: None,
+            body: None,
+            frontmatter: None,
+            document: Some(Text::Inline(doc("Y"))),
+        }));
+        settle(&mut p, &mut h);
+        let ends =
+            h.r.take_pushes()
+                .into_iter()
+                .filter_map(|(s, event)| match event {
+                    Push::RoomEnd { record, reason } if record == RID => Some((s, reason)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+        assert_eq!(
+            ends,
+            if exit == "retired" {
+                vec![(h.s, "file_released")]
+            } else {
+                vec![]
+            }
+        );
+        assert_eq!(h.r.room_send(h.s, RID, vec![1]).is_ok(), exit == "released");
+        h.r.room_send(observer, RID, vec![2]).unwrap();
+        assert_eq!(h.r.store().hold(&RID).unwrap().unwrap(), old);
+        h.r.fence_report(h.s, vec![claim(PATH, true, "Y")]).unwrap();
+        h.r.room_join(h.s, y).unwrap();
+        super::sequences::check_room_owners(&h, 1, "join successor");
+    }
 }

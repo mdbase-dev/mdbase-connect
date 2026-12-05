@@ -84,7 +84,7 @@ impl<S: Store> Replica<S> {
             .find_map(|(id, state)| Some((*id, state.editors.as_ref()?.get(&key)?)))
     }
 
-    fn owner(&self, path: &str) -> Option<SessionId> {
+    pub(super) fn owner(&self, path: &str) -> Option<SessionId> {
         self.editor_claim(path).map(|(id, _)| id)
     }
     pub(super) fn editor_row(&self, path: &str) -> Option<&EditorWrite> {
@@ -143,6 +143,15 @@ impl<S: Store> Replica<S> {
             if let Some(row) = self.editor_publications.paths.remove(&key)
                 && let Some(room) = row.room_file
             {
+                // A verified move carries the room row in the same commit.
+                if !changes
+                    .paths
+                    .iter()
+                    .filter_map(|r| r.room_file.as_ref())
+                    .any(|h| h.record == room.record)
+                {
+                    self.room_file_released(room.record, &key);
+                }
                 self.editor_publications
                     .room_paths
                     .remove(&(room.record, key.clone()));
@@ -168,6 +177,7 @@ impl<S: Store> Replica<S> {
                 .paths
                 .get(&key)
                 .and_then(|r| r.room_file.as_ref());
+            let released = previous.map(|h| h.record).filter(|id| Some(*id) != room);
             if previous.map(|h| h.record) != room {
                 if let Some(h) = previous {
                     publications.room_paths.remove(&(h.record, key.clone()));
@@ -180,7 +190,10 @@ impl<S: Store> Replica<S> {
             if room.is_none() {
                 publications.exits.remove(&key);
             }
-            publications.paths.insert(key, row);
+            if let Some(id) = released {
+                self.room_file_released(id, &key);
+            }
+            self.editor_publications.paths.insert(key, row);
         }
         for m in changes.pruned {
             self.editor_publications.outcomes.remove(&m);
@@ -1576,15 +1589,16 @@ impl<S: Store> Replica<S> {
         text: &str,
         token: Option<crate::store::ObservationId>,
     ) -> Result<bool, StoreError> {
-        let Some(mut row) = self.editor_row(path).cloned() else {
+        let Some(row) = self.editor_row(path) else {
             return Ok(false);
         };
         let Some((owner, target)) = self.wanted(path)? else {
             return Ok(false);
         };
-        if owner != id {
+        if owner != id || row.room_file.as_ref().is_some_and(|room| room.record != id) {
             return Ok(false);
         }
+        let mut row = row.clone();
         let bound = row.room_file.is_some() && self.bound_room(path, id);
         if !bound && row.room_file.is_some() {
             return self.reconcile_room_save(id, row, text, token);
@@ -1667,6 +1681,7 @@ impl<S: Store> Replica<S> {
             None
         };
         if matches!(known, Cow::Owned(_))
+            && row.disk.is_some()
             && let Some(t) = token.take()
         {
             self.store.release_disk_observation(t)?;

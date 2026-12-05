@@ -1390,6 +1390,7 @@ impl<S: Store> Replica<S> {
             last = Some(l.order);
             for row in rows {
                 if removed.contains(&row.mutation.id) {
+                    self.finish_room_move(&mut tx, &row.mutation)?;
                     continue;
                 }
                 max_order = max_order.max(row.order);

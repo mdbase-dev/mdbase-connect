@@ -2700,6 +2700,564 @@ mod review_r3 {
             }
         }
 
+        #[test]
+        fn r11_shared_snapshot_identity() {
+            for joined in [false, true] {
+                let base = "---\nstatus: old\n---\nbase";
+                let head = "---\nstatus: new\n---\nbase";
+                let draft = "---\nstatus: holder title\n---\nprivate words only for X";
+                let (svc, mut p, mut h) = open_pair(&format!("r11-shared-{joined}"), base);
+                if joined {
+                    h.r.room_join(h.s, RID).unwrap();
+                }
+                let sync = |p: &mut Node, h: &mut Node| {
+                    for _ in 0..3 {
+                        h.drive();
+                        p.drive();
+                    }
+                };
+                p.change(Some(base), head);
+                sync(&mut p, &mut h);
+                let (cb, _) = h.callback();
+                h.r.fence_result(h.s, cb, FenceResult::BufferChanged(draft.into()))
+                    .unwrap();
+                save_file(&mut p, &mut h, draft);
+                let rename = |id, from: &str, to: &str| {
+                    Op::Rename(w::intent::Rename {
+                        id,
+                        from: from.into(),
+                        to: to.into(),
+                        if_revision: None,
+                        update_refs: false,
+                    })
+                };
+                let create = |id, path: &str, body: &str| {
+                    Op::Create(Create {
+                        id,
+                        path: Some(path.into()),
+                        type_name: None,
+                        frontmatter: None,
+                        body: None,
+                        document: Some(Text::Inline(body.into())),
+                    })
+                };
+                let y = B16([72; 16]);
+                let z = B16([73; 16]);
+                p.op(rename(RID, PATH, "notes/b.md"));
+                p.drive();
+                sync(&mut p, &mut h);
+                p.op(create(y, PATH, "note Y"));
+                p.drive();
+                sync(&mut p, &mut h);
+                assert_eq!(h.r.store().record(&y).unwrap().unwrap().path, PATH);
+                let before = h.r.store().holds().unwrap();
+                eprintln!("BEFORE joined={joined} holds={before:?}");
+                assert!(before.iter().any(|hold| hold.id == RID
+                    && hold.mine == w::snapshot::TextOrBlob::Text(draft.into())));
+                assert!(
+                    !before.iter().any(|hold| hold.id == y
+                        && hold.mine == w::snapshot::TextOrBlob::Text(draft.into()))
+                );
+                p.op(rename(y, PATH, "notes/y.md"));
+                p.drive();
+                p.op(create(z, PATH, "note Z"));
+                p.drive();
+                p.op(Op::Delete(w::intent::Delete {
+                    id: RID,
+                    base_revision: None,
+                    if_revision: None,
+                }));
+                p.drive();
+                p.r.build_snapshot_now().unwrap();
+                p.drive();
+                svc.compact(&COL, p.r.head().seq);
+                let _ = h.log.poll_pushes();
+                h.r.on_log_push(LogPush::Reconnected);
+                sync(&mut p, &mut h);
+                assert_eq!(h.r.stats.snapshots_installed, 1);
+                let holds = h.r.store().holds().unwrap();
+                let wrong = holds.iter().any(|hold| {
+                    hold.id == y && hold.mine == w::snapshot::TextOrBlob::Text(draft.into())
+                });
+                eprintln!("AFTER joined={joined} wrong={wrong} holds={holds:?}");
+                if wrong {
+                    p.op(rename(z, PATH, "notes/z.md"));
+                    p.drive();
+                    sync(&mut p, &mut h);
+                    let offer = h.r.store().hold(&y).unwrap();
+                    eprintln!("AT ANSWER {offer:?}");
+                    if offer.is_some_and(|h| h.mine == w::snapshot::TextOrBlob::Text(draft.into()))
+                    {
+                        let r =
+                            h.r.resolve_hold(h.s, y, r::api::HoldResolution::KeepMine)
+                                .unwrap();
+                        sync(&mut p, &mut h);
+                        eprintln!(
+                            "WRONG ANSWER receipt={r:?} peer Y={:?}",
+                            p.r.store().record(&y).unwrap()
+                        );
+                    }
+                }
+                assert!(!wrong, "snapshot offered X's private draft on Y");
+            }
+        }
+
+        #[test]
+        fn r11_repeated_join_after_record_moves_under_both_claims() {
+            let base = "---\nstatus: old\n---\nbase";
+            let head = "---\nstatus: new\n---\nbase";
+            let draft = "---\nstatus: holder title\n---\nprivate X";
+            let mut failures = Vec::new();
+            for (bind_x, report_first) in [(false, true), (true, false), (true, true)] {
+                let (_, mut p, mut h) =
+                    open_pair(&format!("r11-moved-member-{bind_x}-{report_first}"), base);
+                let sync = |p: &mut Node, h: &mut Node| {
+                    for _ in 0..3 {
+                        h.drive();
+                        p.drive();
+                    }
+                };
+                if bind_x {
+                    h.r.room_join(h.s, RID).unwrap();
+                }
+                p.change(Some(base), head);
+                sync(&mut p, &mut h);
+                let (cb, _) = h.callback();
+                h.r.fence_result(h.s, cb, FenceResult::BufferChanged(draft.into()))
+                    .unwrap();
+                save_file(&mut p, &mut h, draft);
+                let y = B16([72; 16]);
+                let c = "notes/c.md";
+                let ytext = "note Y file";
+                let mv = |id, from: &str, to: &str| {
+                    Op::Rename(w::intent::Rename {
+                        id,
+                        from: from.into(),
+                        to: to.into(),
+                        if_revision: None,
+                        update_refs: false,
+                    })
+                };
+                p.op(mv(RID, PATH, "notes/b.md"));
+                p.drive();
+                sync(&mut p, &mut h);
+                p.op(Op::Create(Create {
+                    id: y,
+                    path: Some(c.into()),
+                    type_name: None,
+                    body: None,
+                    frontmatter: None,
+                    document: Some(Text::Inline(ytext.into())),
+                }));
+                p.drive();
+                sync(&mut p, &mut h);
+                h.r.fence_report(h.s, vec![]).unwrap();
+                let s = session(&mut h.r);
+                let claim = |path: &str, body: &str| FenceEditor {
+                    path: path.into(),
+                    dirty: false,
+                    buffer: revision(body.as_bytes()),
+                };
+                let claims = || vec![claim(c, ytext), claim(PATH, draft)];
+                h.r.fence_report(s, claims()).unwrap();
+                h.r.room_join(s, y).unwrap();
+                p.op(mv(y, c, PATH));
+                p.drive();
+                sync(&mut p, &mut h);
+                assert_eq!(h.r.store().record(&y).unwrap().unwrap().path, PATH);
+                let observer = session(&mut h.r);
+                let claimed =
+                    h.r.fence_report(observer, vec![claim(PATH, draft)])
+                        .is_err();
+                if !claimed {
+                    h.r.fence_report(observer, vec![]).unwrap();
+                }
+                let rejoin = h.r.room_join(s, y);
+                let frame = h.r.room_send(s, y, vec![1]);
+                let report = if report_first {
+                    Some(h.r.fence_report(s, vec![claim(PATH, draft)]))
+                } else {
+                    None
+                };
+                let typing = "new words written after opening Y";
+                save_file(&mut p, &mut h, typing);
+                let x = h.r.store().hold(&RID).unwrap();
+                let wrong = x
+                    .as_ref()
+                    .is_some_and(|hold| hold.mine == w::snapshot::TextOrBlob::Text(typing.into()));
+                eprintln!(
+                    "MOVED_MEMBER bind_x={bind_x} report_first={report_first} claimed={claimed} rejoin_ok={} frame_ok={} report={report:?} old_hold_received_new_typing={wrong} x={x:?} y={:?}",
+                    rejoin.is_ok(),
+                    frame.is_ok(),
+                    h.r.store().record(&y).unwrap()
+                );
+                if claimed && rejoin.is_ok() && frame.is_ok() && wrong {
+                    failures.push((bind_x, report_first));
+                }
+            }
+            assert!(
+                failures.is_empty(),
+                "accepted join and fresh typing on X (bound X, repeated report): {failures:?}"
+            );
+        }
+
+        #[test]
+        fn r11_plain_control_for_moving_member() {
+            let base = "---\nstatus: old\n---\nbase";
+            let head = "---\nstatus: new\n---\nbase";
+            let draft = "---\nstatus: holder title\n---\nprivate X";
+            let mut failures = Vec::new();
+            for (bind_x, report_first) in [(false, false), (false, true)] {
+                let (_, mut p, mut h) =
+                    open_pair(&format!("r11-never-in-room-{bind_x}-{report_first}"), base);
+                let sync = |p: &mut Node, h: &mut Node| {
+                    for _ in 0..3 {
+                        h.drive();
+                        p.drive();
+                    }
+                };
+                if bind_x {
+                    h.r.room_join(h.s, RID).unwrap();
+                }
+                p.change(Some(base), head);
+                sync(&mut p, &mut h);
+                let (cb, _) = h.callback();
+                h.r.fence_result(h.s, cb, FenceResult::BufferChanged(draft.into()))
+                    .unwrap();
+                save_file(&mut p, &mut h, draft);
+                let y = B16([72; 16]);
+                let c = "notes/c.md";
+                let ytext = "note Y file";
+                let mv = |id, from: &str, to: &str| {
+                    Op::Rename(w::intent::Rename {
+                        id,
+                        from: from.into(),
+                        to: to.into(),
+                        if_revision: None,
+                        update_refs: false,
+                    })
+                };
+                p.op(mv(RID, PATH, "notes/b.md"));
+                p.drive();
+                sync(&mut p, &mut h);
+                p.op(Op::Create(Create {
+                    id: y,
+                    path: Some(c.into()),
+                    type_name: None,
+                    body: None,
+                    frontmatter: None,
+                    document: Some(Text::Inline(ytext.into())),
+                }));
+                p.drive();
+                sync(&mut p, &mut h);
+                h.r.fence_report(h.s, vec![]).unwrap();
+                let s = session(&mut h.r);
+                let claim = |path: &str, body: &str| FenceEditor {
+                    path: path.into(),
+                    dirty: false,
+                    buffer: revision(body.as_bytes()),
+                };
+                let claims = || vec![claim(c, ytext), claim(PATH, draft)];
+                h.r.fence_report(s, claims()).unwrap();
+
+                p.op(mv(y, c, PATH));
+                p.drive();
+                sync(&mut p, &mut h);
+                assert_eq!(h.r.store().record(&y).unwrap().unwrap().path, PATH);
+                let observer = session(&mut h.r);
+                let claimed =
+                    h.r.fence_report(observer, vec![claim(PATH, draft)])
+                        .is_err();
+                if !claimed {
+                    h.r.fence_report(observer, vec![]).unwrap();
+                }
+
+                let report = if report_first {
+                    Some(h.r.fence_report(s, vec![claim(PATH, draft)]))
+                } else {
+                    None
+                };
+                let typing = "new words written after opening Y";
+                save_file(&mut p, &mut h, typing);
+                let x = h.r.store().hold(&RID).unwrap();
+                let wrong = x
+                    .as_ref()
+                    .is_some_and(|hold| hold.mine == w::snapshot::TextOrBlob::Text(typing.into()));
+                eprintln!(
+                    "MOVED_MEMBER bind_x={bind_x} report_first={report_first} claimed={claimed} rejoin_ok={} frame_ok={} report={report:?} old_hold_received_new_typing={wrong} x={x:?} y={:?}",
+                    false,
+                    false,
+                    h.r.store().record(&y).unwrap()
+                );
+                if wrong {
+                    failures.push((bind_x, report_first));
+                }
+            }
+            assert!(
+                failures.is_empty(),
+                "accepted join and fresh typing on X (bound X, repeated report): {failures:?}"
+            );
+        }
+
+        #[test]
+        fn r11_shared_reuse_after_unverified_source() {
+            let mut unresolved = Vec::new();
+            for (joined, shape) in [(false, "binary"), (true, "absent"), (true, "binary")] {
+                let (svc, mut p, mut h) =
+                    open_pair(&format!("r11-unverified-{joined}-{shape}"), "original");
+                if joined {
+                    h.r.room_join(h.s, RID).unwrap();
+                }
+                let sync = |p: &mut Node, h: &mut Node| {
+                    for _ in 0..3 {
+                        h.drive();
+                        p.drive();
+                    }
+                };
+                if shape == "binary" {
+                    fs::write(h.file(), b"caf\xe9").unwrap();
+                } else {
+                    fs::remove_file(h.file()).unwrap();
+                }
+                let y = B16([78; 16]);
+                p.op(Op::Rename(w::intent::Rename {
+                    id: RID,
+                    from: PATH.into(),
+                    to: "notes/b.md".into(),
+                    if_revision: None,
+                    update_refs: false,
+                }));
+                p.drive();
+                sync(&mut p, &mut h);
+                p.op(Op::Create(Create {
+                    id: y,
+                    path: Some(PATH.into()),
+                    type_name: None,
+                    body: None,
+                    frontmatter: None,
+                    document: Some(Text::Inline("valid Y".into())),
+                }));
+                p.drive();
+                sync(&mut p, &mut h);
+                p.op(Op::Delete(w::intent::Delete {
+                    id: RID,
+                    base_revision: None,
+                    if_revision: None,
+                }));
+                p.drive();
+                sync(&mut p, &mut h);
+                h.r.fence_report(h.s, vec![]).unwrap();
+                let cycle = |p: &mut Node, h: &mut Node| {
+                    for _ in 0..3 {
+                        observe_pair(p, h);
+                        h.advance(20_000);
+                        sync(p, h);
+                    }
+                };
+                cycle(&mut p, &mut h);
+                let attempt = |h: &mut Node| {
+                    h.r.fence_report(
+                        h.s,
+                        vec![FenceEditor {
+                            path: PATH.into(),
+                            dirty: false,
+                            buffer: revision(b"valid Y"),
+                        }],
+                    )
+                    .unwrap();
+                    let join = h.r.room_join(h.s, y);
+                    let offer = h.r.store().hold(&RID).unwrap();
+                    let displayed = h.r.list_holds(h.s).unwrap();
+                    let answer = if join.is_err() && offer.is_none() {
+                        Some(
+                            h.r.resolve_hold(h.s, RID, r::api::HoldResolution::TakeTheirs)
+                                .unwrap_err()
+                                .0
+                                .code,
+                        )
+                    } else {
+                        None
+                    };
+                    eprintln!(
+                        "RESERVATION joined={joined} {shape} accepted={} old_choice={} holds={displayed:?} answer_error={answer:?}",
+                        join.is_ok(),
+                        offer.is_some()
+                    );
+                    !(join.is_err() && offer.is_none())
+                };
+                if !attempt(&mut h) {
+                    let (dir, now) = (h.dir.clone(), h.now.clone());
+                    drop(h);
+                    h = reopen(&svc, dir, 2, now);
+                    cycle(&mut p, &mut h);
+                    let unrepaired = attempt(&mut h);
+                    eprintln!("REOPEN UNREPAIRED joined={joined} {shape} recovered={unrepaired}");
+                    // The user restores an ordinary UTF-8 text file, then reopens the editor.
+                    fs::write(h.file(), "valid Y").unwrap();
+                    cycle(&mut p, &mut h);
+                    let warm = attempt(&mut h);
+                    let (dir, now) = (h.dir.clone(), h.now.clone());
+                    drop(h);
+                    h = reopen(&svc, dir, 2, now);
+                    cycle(&mut p, &mut h);
+                    let cold = attempt(&mut h);
+                    eprintln!(
+                        "RECOVERY joined={joined} {shape} warm={warm} cold={cold} file={:?}",
+                        fs::read(h.file())
+                    );
+                    unresolved.push((joined, shape, warm, cold));
+                }
+            }
+            assert!(
+                unresolved.is_empty(),
+                "refused file with no answer on its original ID, and recovery (warm,cold): {unresolved:?}"
+            );
+        }
+
+        #[derive(Debug, Copy, Clone)]
+        enum WindowSave {
+            Changed,
+            Rewritten,
+            Touched,
+        }
+
+        #[test]
+        fn changed_save_during_a_pending_rename_continues_the_displayed_file() {
+            save_with_pending_owner(WindowSave::Changed)
+        }
+
+        #[test]
+        fn rewriting_the_displayed_draft_during_a_pending_rename_queues_no_document() {
+            save_with_pending_owner(WindowSave::Rewritten)
+        }
+
+        #[test]
+        fn touching_the_displayed_draft_during_a_pending_rename_queues_no_document() {
+            save_with_pending_owner(WindowSave::Touched)
+        }
+
+        fn save_with_pending_owner(action: WindowSave) {
+            use w::snapshot::TextOrBlob;
+            let base = "---\nstatus: old\n---\nbase";
+            let head = "---\nstatus: new\n---\nbase";
+            let draft = "---\nstatus: holder title\n---\nprivate X";
+
+            for &bind_x in &[false, true][..] {
+                let (_, mut p, mut h) =
+                    open_pair(&format!("optimistic-save-{action:?}-{bind_x}"), base);
+                let sync = |p: &mut Node, h: &mut Node| {
+                    for _ in 0..3 {
+                        h.drive();
+                        p.drive();
+                    }
+                };
+                if bind_x {
+                    h.r.room_join(h.s, RID).unwrap();
+                }
+                p.change(Some(base), head);
+                sync(&mut p, &mut h);
+                let (cb, _) = h.callback();
+                h.r.fence_result(h.s, cb, FenceResult::BufferChanged(draft.into()))
+                    .unwrap();
+                save_file(&mut p, &mut h, draft);
+                let y = B16([72; 16]);
+                let c = "notes/c.md";
+                let ytext = "note Y file";
+                let mv = |id, from: &str, to: &str| {
+                    Op::Rename(w::intent::Rename {
+                        id,
+                        from: from.into(),
+                        to: to.into(),
+                        if_revision: None,
+                        update_refs: false,
+                    })
+                };
+                p.op(mv(RID, PATH, "notes/b.md"));
+                p.drive();
+                sync(&mut p, &mut h);
+                p.op(Op::Create(Create {
+                    id: y,
+                    path: Some(c.into()),
+                    type_name: None,
+                    body: None,
+                    frontmatter: None,
+                    document: Some(Text::Inline(ytext.into())),
+                }));
+                p.drive();
+                sync(&mut p, &mut h);
+                h.r.fence_report(h.s, vec![]).unwrap();
+                let s = session(&mut h.r);
+                let claim = |path: &str, body: &str| FenceEditor {
+                    path: path.into(),
+                    dirty: false,
+                    buffer: revision(body.as_bytes()),
+                };
+                let claims = || vec![claim(c, ytext), claim(PATH, draft)];
+                h.r.fence_report(s, claims()).unwrap();
+                if bind_x {
+                    h.r.room_join(s, y).unwrap();
+                }
+                h.log.faults.offline = true;
+                let rename = h.op(mv(y, c, PATH));
+                assert_eq!(h.r.store().pending(None, 100).unwrap().len(), 1);
+                let prior = fs::metadata(h.file()).unwrap().modified().unwrap();
+                let typing = "new words written after opening Y";
+                match action {
+                    WindowSave::Changed => fs::write(h.file(), typing).unwrap(),
+                    WindowSave::Rewritten => fs::write(h.file(), draft).unwrap(),
+                    WindowSave::Touched => (),
+                }
+                // Force a distinct mtime even on a coarse or very fast filesystem.
+                fs::File::open(h.file())
+                    .unwrap()
+                    .set_modified(prior + std::time::Duration::from_secs(1))
+                    .unwrap();
+                observe_pair(&mut p, &mut h);
+                let queue = h.r.store().pending(None, 100).unwrap();
+                let docs: Vec<_> = queue
+                    .iter()
+                    .flat_map(|p| &p.mutation.ops)
+                    .filter_map(|op| match op {
+                        w::attachment_runtime_v1::Op::Legacy(Op::Document(d)) => Some(d),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(
+                    h.r.store().hold(&RID).unwrap().unwrap().mine,
+                    TextOrBlob::Text(draft.into())
+                );
+                match action {
+                    WindowSave::Changed => {
+                        assert_eq!(docs.len(), 1);
+                        let doc = docs[0];
+                        assert_eq!(doc.id, y);
+                        assert_eq!(doc.base.as_ref().unwrap().doc, Text::Inline(draft.into()));
+                        assert_eq!(doc.new.as_ref().unwrap().doc, Text::Inline(typing.into()));
+                    }
+                    _ => assert!(docs.is_empty(), "{action:?} in room={bind_x}: {docs:?}"),
+                }
+                h.log.faults.offline = false;
+                h.r.on_log_push(LogPush::Reconnected);
+                sync(&mut p, &mut h);
+                assert_eq!(
+                    h.r.receipt(h.s, rename.mutation).unwrap().state,
+                    w::client::ReceiptState::Confirmed
+                );
+                assert_eq!(
+                    h.r.store().hold(&RID).unwrap().unwrap().mine,
+                    TextOrBlob::Text(draft.into())
+                );
+                assert_eq!(h.r.store().record(&y).unwrap().unwrap().doc, ytext);
+                if matches!(action, WindowSave::Changed) {
+                    assert_eq!(
+                        h.r.store().hold(&y).unwrap().unwrap().mine,
+                        TextOrBlob::Text(typing.into())
+                    );
+                    assert_eq!(fs::read_to_string(h.file()).unwrap(), typing);
+                }
+            }
+        }
+
         fn open_pair(tag: &str, base: &str) -> (FakeLogService, Node, Node) {
             let svc = service();
             let mut a = start(&svc, &format!("r4-p-{tag}"), 1);

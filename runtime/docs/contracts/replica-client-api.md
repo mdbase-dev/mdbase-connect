@@ -1995,6 +1995,9 @@ replica captures header edits separately and compares verified body bytes
 with confirmed room entries to establish agreement. Store format version 4
 keeps the agreement and confirmed-body history on the editor row. The
 existing pending mutation records a conditional capture until it settles.
+The room rule adds no reads, hashes, document copies or scans over editor
+rows for a note without a room row. A pending confirmation compares its
+mutation ID against the active room exits.
 
 Leaving the room or releasing the path starts exit. If the holder loses its
 local editor session, it can reclaim its path and rejoin within 15 seconds,
@@ -2059,6 +2062,24 @@ for retry. A successful read that cannot verify F ends the agreement.
 Ordinary ingest offers a changed file against the confirmed record when
 its provenance cannot be established.
 
+When a live entry or snapshot confirms a different note at a reserved path,
+the same transaction retires the old row. Its existing choice stays with the
+old note, including after deletion. In the absence of a choice, verified
+text that differs from the agreement becomes a choice on the old ID.
+Unverified bytes stay on disk for ordinary file handling. When only the
+old note has moved away, unverified bytes can reserve its previous path
+until the exit deadline. A fresh join is declined when the reported path has another confirmed
+owner or carries a room row for another note. A report containing that path
+still establishes the ordinary editor claims. A verified file move can
+carry an existing binding ahead of confirmation. If the move settles at a
+different name, the replica retires the carried row and reconciles the file
+on the same note. Confirmation retires the previous note’s reservation. Rejection leaves the
+incoming note at its confirmed name. When the replica retires a binding, it
+sends `room-end` with `file_released` to the member still claiming that file.
+A claimed file that is absent at admission has no disk ancestor. The editor
+can create the file with its first save. If it leaves the file absent, ordinary
+publication can create the confirmed document after the binding ends.
+
 Each room row follows its record ID across a confirmed rename. If an editor
 rejoins at the new name while the old file still awaits settlement, both rows
 remember body changes on that ID until their own agreements advance or end.
@@ -2108,7 +2129,7 @@ Rooms use the ephemeral per-record streams of the log service
 | `room-frame {0: uuid record, 1: bstr from, 2: bool writer, 3: bstr frame}` | a frame from another member, and whether its sender may write the record |
 | `room-members {0: uuid record, 1: [* room-member], 2: bool link, 3: bool writer}` | who else is reachable, whether the stream is, and whether this session may write the record; on every change |
 | `room-entry {0: uuid record, 1: seq, 2: hash, ? 3: tstr body, ? 4: bstr data, ? 5: bool reset}` | the log changed the record |
-| `room-end {0: uuid record, 1: tstr reason}` | the session is no longer joined: `removed` (the record was deleted, is no longer an indexed record, or its body passed 1 MiB) or `forbidden` (the session may no longer read) |
+| `room-end {0: uuid record, 1: tstr reason}` | the session is no longer joined: `removed` (the record was deleted, is no longer an indexed record, or its body passed 1 MiB), `forbidden` (the session may no longer read), or `file_released` (the replica retired the file binding of this session) |
 
 ```cddl
 ; ---- rooms (replica-client-api.md §15) ----

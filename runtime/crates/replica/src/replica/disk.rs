@@ -164,6 +164,11 @@ impl<S: Store> Replica<S> {
                 .as_ref()
                 .map(|(p, _)| p.as_str())
                 .or_else(|| was.as_ref().map(|w| w.path.as_str()));
+            if let Some(i) = id
+                && !held_ids.contains(&i)
+            {
+                self.reserve_vacated_room_sources(i, now.as_ref().map(|(p, _)| p.as_str()));
+            }
             if let (Some(i), Some((new_path, _))) = (id, &now) {
                 if self.wait_for_room_move(i, new_path)? {
                     continue;
@@ -1380,7 +1385,8 @@ impl<S: Store> Replica<S> {
                 .cloned()
         };
         let fence = refused(None);
-        let id = match self.read_holder_at(&from)? {
+        let source_owner = self.read_holder_at(&from)?;
+        let id = match source_owner {
             None if from != o.path => self.read_holder_at(&o.path)?,
             found => found,
         }
@@ -1394,11 +1400,12 @@ impl<S: Store> Replica<S> {
         {
             return Ok(());
         }
-        let room_row = self.room_file_row(&from);
-        let id = room_row
+        let source_row = self.room_file_row(&from);
+        let reserved = source_row
             .and_then(|r| r.room_file.as_ref())
-            .map(|h| h.record)
-            .or(id);
+            .map(|h| h.record);
+        let id = source_owner.or(reserved).or(id);
+        let room_row = source_row.filter(|_| reserved == id);
         if let (Some(i), Some(row), Some(_)) = (id, room_row, text.as_deref())
             && o.moved_from.is_none()
             && row.disk.is_none()
@@ -1449,17 +1456,15 @@ impl<S: Store> Replica<S> {
             self.push_holds();
             return Ok(());
         }
-        if let Some(row) = room_row.filter(|r| r.disk.is_none())
-            && let (Some(file), Some(base), None) = (text.as_deref(), o.base, &o.moved_from)
+        if room_row.is_some_and(|row| row.disk.is_none())
+            && let (Some(file), None, Some(i)) = (text.as_deref(), &o.moved_from, id)
             && o.provenance == Provenance::Normal
             && !o.from_replaced_file
-            && let Some(i) = id.filter(|id| !self.bound_room(&from, *id))
-            && self.store.disk_revision(&from)? == Some(base)
+            && self.store.disk_revision(&from)? == o.base
             && self.store.record_at(&mdbn_core::paths::path_key(&from))? == Some(i)
+            && self.ingest_editor_save(i, &from, file, Some(o.token))?
         {
-            return self
-                .reconcile_room_save(i, row.clone(), file, Some(o.token))
-                .map(|_| ());
+            return Ok(());
         }
         // What did this replica show at the path before the edit?
         let shown = id
@@ -1479,7 +1484,16 @@ impl<S: Store> Replica<S> {
         {
             return self.ack_releasing(o.token, id, &o.path);
         }
-        let editor_base = if id.is_some() {
+        // An optimistic rename may cover a vacated room source. Only the last
+        // indexed file can be the ancestor of a save on the incoming note.
+        let previous_file;
+        let editor_base = if let Some(old) = reserved.filter(|old| Some(*old) != id) {
+            previous_file = self.store.hold(&old)?.and_then(|h| match h.mine {
+                TextOrBlob::Text(s) if Some(rev(&s)) == o.base => Some(s),
+                _ => None,
+            });
+            previous_file.as_ref()
+        } else if id.is_some() {
             self.editor_observation_base(&o)?
         } else {
             None

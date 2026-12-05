@@ -1446,7 +1446,7 @@ export const roomEntryPush = struct<RoomEntryPush>("room-entry", [
 
 export interface RoomEndPush {
   record: Uuid;
-  /** `removed` or `forbidden`. */
+  /** `removed`, `forbidden`, or `file_released`. */
   reason: string;
 }
 

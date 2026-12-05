@@ -1648,9 +1648,6 @@ impl<S: Store> ClientApi for Replica<S> {
             let record = self.read_holder_at(&editor.path).map_err(store_err)?;
             let member = record.filter(|id| self.room_member(*id, session));
             let row = self.room_file_row(&editor.path);
-            if let (Some(row), Some(id)) = (row, member) {
-                row.check_room_claim(id)?;
-            }
             room_report |= member.is_some() || row.is_some();
             if let Some(id) = member
                 && self

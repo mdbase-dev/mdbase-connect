@@ -1348,6 +1348,7 @@ impl<S: Store> Replica<S> {
                 mdbn_wire::attachment_runtime_v1::Op::Legacy(mdbn_wire::intent::Op::Document(d)),
             ] = p.mutation.ops.as_slice()
         {
+            self.finish_room_move(&mut tx, &p.mutation)?;
             for previous in self.room_rows_for_record(d.id) {
                 let mut row = previous.clone();
                 if let Some(record) = self.store.record(&d.id)?
@@ -1363,7 +1364,7 @@ impl<S: Store> Replica<S> {
                 }
             }
         }
-        if tx.editor_writes_put.is_empty() {
+        if tx.editor_writes_put.is_empty() && tx.editor_writes_del.is_empty() {
             self.store.commit(tx)?;
         } else {
             self.commit_editor(tx)?;

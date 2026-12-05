@@ -484,6 +484,14 @@ fn peer_rename_materializes_the_destination_with_a_changed_source() {
                     assert_eq!(fs::read_to_string(dest).unwrap(), doc(record));
                     assert!(!h.file().exists());
                 }
+                // A replica-initiated retirement tells the editor to rejoin once
+                // it follows the clean file to the record's confirmed name.
+                let released = h.r.take_pushes().iter().any(|(s, push)| *s == h.s
+                    && matches!(push, Push::RoomEnd{record: id,reason:"file_released"} if *id == RID));
+                if released {
+                    assert!(h.r.room_send(h.s, RID, vec![1]).is_err());
+                    h.r.room_join(h.s, RID).unwrap();
+                }
                 if !early {
                     h.r.fence_report(h.s, vec![claim(DEST, true, &doc(record))])
                         .unwrap();
