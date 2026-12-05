@@ -638,7 +638,7 @@ fn seventh_one_note_return_move_preserves_the_confirmed_identity() {
 }
 
 #[test]
-#[ignore = "A rejected offline Keep mine after a peer rename can discard the selected file text."]
+#[ignore = "#2590: a rejected offline Keep mine after a peer rename can discard the selected file text."]
 fn a_rejected_offline_keep_mine_preserves_the_selected_text() {
     let (_, mut peer, mut holder) = open_pair("offline-keep", "pear");
     holder.r.fence_report(holder.s, vec![]).unwrap();

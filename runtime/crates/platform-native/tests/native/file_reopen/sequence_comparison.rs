@@ -191,36 +191,40 @@ fn is_note_file(
         || observed_move_owner(node, path) == Some(id)
 }
 
-// Take theirs can discard the exact displayed mine at the note's new name
-// when no independent file, record or offered side owns those bytes.
-fn discarded_mine_file(pair: &Pair, hold: &w::client::Hold) -> Option<String> {
+// A moved file belongs to the answered note only with evidence of ownership.
+fn discarded_mine_file(pair: &Pair, evidence: &Evidence, hold: &w::client::Hold) -> Option<String> {
     let mine = text(Some(&hold.mine))?;
-    let mut holder_path = None;
-    for node in [&pair.holder, &pair.peer] {
+    let (headers, bodies) = confirmed_parts(evidence, hold.id, &hold.path, mine);
+    let holder_files = files(&pair.holder);
+    let mut candidates = holder_files.iter().filter(|(path, doc)| {
+        let (header, body) = document_parts(path, doc);
+        path.as_str() != hold.path
+            && headers.contains(header)
+            && bodies.contains(body)
+            && is_note_file(&pair.holder, &pair.renamed_from_index, path, hold.id)
+    });
+    let (path, file) = candidates.next()?;
+    if candidates.next().is_some() || holder_files.iter().any(|(p, doc)| p != path && doc == file) {
+        return None;
+    }
+    for node in [&pair.peer, &pair.holder] {
         if records(node)
             .values()
-            .any(|(id, doc)| *id != hold.id && doc == mine)
+            .any(|(id, doc)| *id != hold.id && doc == file)
             || node.r.store().holds().unwrap().iter().any(|h| {
-                text(h.theirs.as_ref()) == Some(mine)
+                text(h.theirs.as_ref()) == Some(file)
                     || (node.n != pair.holder.n || h.id != hold.id)
-                        && text(Some(&h.mine)) == Some(mine)
+                        && text(Some(&h.mine)) == Some(file)
             })
+            || (node.n == pair.peer.n
+                && files(node).iter().any(|(p, doc)| {
+                    doc == file && !is_note_file(node, &pair.renamed_from_index, p, hold.id)
+                }))
         {
             return None;
         }
-        for (path, doc) in files(node) {
-            if doc != mine {
-                continue;
-            }
-            if !is_note_file(node, &pair.renamed_from_index, &path, hold.id) {
-                return None;
-            }
-            if node.n == pair.holder.n && holder_path.replace(path).is_some() {
-                return None;
-            }
-        }
     }
-    holder_path.filter(|path| path != &hold.path)
+    Some(path.clone())
 }
 
 // The peer's copy of the same note is not a second local choice. A different
@@ -401,6 +405,29 @@ fn document_parts<'a>(path: &str, doc: &'a str) -> (&'a str, &'a str) {
     doc.split_at(doc.len() - body_len)
 }
 
+fn confirmed_parts<'a>(
+    evidence: &'a Evidence,
+    id: B16,
+    record_path: &str,
+    included: &'a str,
+) -> (BTreeSet<&'a str>, BTreeSet<&'a str>) {
+    let mut headers = BTreeSet::new();
+    let mut bodies = BTreeSet::new();
+    for doc in evidence
+        .confirmed
+        .get(&id)
+        .into_iter()
+        .flatten()
+        .map(String::as_str)
+        .chain([included])
+    {
+        let (header, body) = document_parts(record_path, doc);
+        headers.insert(header);
+        bodies.insert(body);
+    }
+    (headers, bodies)
+}
+
 // An explicit delete discards the indexed note's file if both exact parts
 // were confirmed for this identity. Each other file, note and offered side
 // continues to protect the words that it contains.
@@ -411,20 +438,7 @@ fn protected_after_peer_delete(
     record_path: &str,
     confirmed: &str,
 ) -> BTreeSet<String> {
-    let mut headers = BTreeSet::new();
-    let mut bodies = BTreeSet::new();
-    for doc in evidence
-        .confirmed
-        .get(&id)
-        .into_iter()
-        .flatten()
-        .map(String::as_str)
-        .chain([confirmed])
-    {
-        let (header, body) = document_parts(record_path, doc);
-        headers.insert(header);
-        bodies.insert(body);
-    }
+    let (headers, bodies) = confirmed_parts(evidence, id, record_path, confirmed);
     let mut kept = Vec::new();
     for node in [&mut pair.holder, &mut pair.peer] {
         for (owner, doc) in records(node).into_values() {
@@ -571,7 +585,7 @@ fn execute(pair: &mut Pair, evidence: &mut Evidence, action: Step) -> Result<(),
             }
             let device = node.n;
             let discarded = if !*dev && *how == 2 {
-                discarded_mine_file(pair, &h)
+                discarded_mine_file(pair, evidence, &h)
             } else {
                 None
             };
@@ -775,9 +789,15 @@ fn answer_seed_28_with_moved_file(late_word: bool) {
             pair.holder.r.list_holds(pair.holder.s).unwrap(),
             std::slice::from_ref(&original)
         );
-        assert_eq!(discarded_mine_file(&pair, &original), None);
+        assert_eq!(
+            discarded_mine_file(&pair, &Evidence::default(), &original),
+            None
+        );
     } else {
-        assert_eq!(discarded_mine_file(&pair, &original).as_deref(), Some(b));
+        assert_eq!(
+            discarded_mine_file(&pair, &Evidence::default(), &original).as_deref(),
+            Some(b)
+        );
     }
     let mut evidence = Evidence::default();
     execute(&mut pair, &mut evidence, Step::Answer(false, RID, 2)).unwrap();
@@ -1001,43 +1021,85 @@ fn a_peer_delete_checks_the_confirmed_header_and_body_independently() {
 }
 
 #[test]
-fn an_explicit_peer_delete_discards_only_its_exact_document() {
+fn a_returned_file_keeps_its_unconfirmed_title_through_peer_delete_and_restart() {
+    let mut pair = Pair::new(155);
+    let dirs = [pair.holder.dir.clone(), pair.peer.dir.clone()];
+    let mut evidence = Evidence::default();
+    let rename = |peer, from: &str, to: &str| Step::Rename {
+        peer,
+        from: from.into(),
+        to: to.into(),
+    };
+    let b = "notes/b.md";
+    let c = "new/folder/c.md";
+    for step in [
+        Step::Report(PATH.into()),
+        Step::Join(PATH.into()),
+        rename(false, PATH, "notes/a1.md"),
+        rename(true, PATH, c),
+        rename(false, "notes/a1.md", PATH),
+        Step::Edit {
+            peer: false,
+            header: true,
+            path: PATH.into(),
+        },
+        Step::Advance(15_000),
+        rename(true, c, b),
+    ] {
+        execute(&mut pair, &mut evidence, step).unwrap();
+    }
+    let confirmed = records(&pair.peer)[b].1.clone();
+    let word = pair.written.iter().next().unwrap().clone();
+    execute(
+        &mut pair,
+        &mut evidence,
+        Step::Delete {
+            peer: true,
+            path: b.into(),
+        },
+    )
+    .unwrap();
+    pair = pair.restart();
+    assert_eq!(confirmed, DOCUMENT);
+    assert!(files(&pair.holder)[PATH].contains(&word));
+    assert!(
+        pair.holder
+            .r
+            .store()
+            .holds()
+            .unwrap()
+            .iter()
+            .any(|h| h.reason == w::client::HoldReason::UnknownProvenance
+                && text(Some(&h.mine)).is_some_and(|s| s.contains(&word)))
+    );
+    drop(pair);
+    for dir in dirs {
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn deleting_a_confirmed_room_title_preserves_a_never_confirmed_word() {
     for extra in [false, true] {
-        let mut pair = Pair::new(155);
-        let dirs = [pair.holder.dir.clone(), pair.peer.dir.clone()];
-        let mut evidence = Evidence::default();
-        let rename = |peer, from: &str, to: &str| Step::Rename {
-            peer,
-            from: from.into(),
-            to: to.into(),
-        };
-        let b = "notes/b.md";
-        let c = "new/folder/c.md";
-        for step in [
-            Step::Report(PATH.into()),
-            Step::Join(PATH.into()),
-            rename(false, PATH, "notes/a1.md"),
-            rename(true, PATH, c),
-            rename(false, "notes/a1.md", PATH),
-            Step::Edit {
-                peer: false,
-                header: true,
-                path: PATH.into(),
-            },
-            Step::Advance(15_000),
-            rename(true, c, b),
-        ] {
-            execute(&mut pair, &mut evidence, step).unwrap();
+        let mut p = Pair::new(155);
+        let dirs = [p.peer.dir.clone(), p.holder.dir.clone()];
+        let mut e = Evidence::default();
+        let title = edited_note(DOCUMENT, true, 5);
+        p.peer.change(Some(DOCUMENT), &title);
+        p.peer.drive();
+        settle(&mut p.peer, &mut p.holder);
+        for n in [&p.holder, &p.peer] {
+            assert_eq!(n.r.store().record(&RID).unwrap().unwrap().doc, title);
+            assert_eq!(files(n)[PATH], title);
         }
-        let confirmed = records(&pair.peer)[b].1.clone();
-        let word = pair.written.iter().next().unwrap().clone();
-        assert!(confirmed.contains(&word));
-        assert_eq!(files(&pair.holder)[PATH], confirmed);
-        assert_eq!(files(&pair.holder)[b], confirmed);
+        p.written.insert("token05z".into());
+        execute(&mut p, &mut e, Step::Report(PATH.into())).unwrap();
+        execute(&mut p, &mut e, Step::Join(PATH.into())).unwrap();
         if extra {
+            p.edit_index = Some(6);
             execute(
-                &mut pair,
-                &mut evidence,
+                &mut p,
+                &mut e,
                 Step::Edit {
                     peer: false,
                     header: false,
@@ -1046,30 +1108,34 @@ fn an_explicit_peer_delete_discards_only_its_exact_document() {
             )
             .unwrap();
         }
-        let saved = files(&pair.holder)[PATH].clone();
-        assert_eq!(saved != confirmed, extra);
+        let before = files(&p.holder)[PATH].clone();
+        assert_eq!(before.contains("token06z"), extra);
         execute(
-            &mut pair,
-            &mut evidence,
+            &mut p,
+            &mut e,
             Step::Delete {
                 peer: true,
-                path: b.into(),
+                path: PATH.into(),
             },
         )
         .unwrap();
-        assert_eq!(pair.written.contains(&word), extra);
-        pair = pair.restart();
+        p = p.restart();
+        settle_files(&mut p).unwrap();
+        assert!(!records(&p.peer).values().any(|(id, _)| *id == RID));
+        assert_eq!(p.written.contains("token05z"), extra);
         if extra {
-            assert_eq!(files(&pair.holder)[PATH], saved);
+            assert!(p.written.contains("token06z"));
             assert!(
-                visible_choices(&mut pair)
-                    .iter()
-                    .any(|(_, hold)| text(Some(&hold.mine)) == Some(&saved))
+                files(&p.holder).values().any(|doc| doc == &before)
+                    || visible_choices(&mut p)
+                        .into_iter()
+                        .any(|(_, h)| text(Some(&h.mine)) == Some(before.as_str()))
             );
         } else {
-            assert!(!files(&pair.holder).contains_key(PATH));
+            assert!(visible_choices(&mut p).is_empty());
+            assert!(!files(&p.holder).contains_key(PATH));
         }
-        drop(pair);
+        drop(p);
         for dir in dirs {
             fs::remove_dir_all(dir).unwrap();
         }
@@ -2483,7 +2549,7 @@ fn the_room_decides_a_paired_destination_from_its_latest_saved_header() {
 }
 
 #[test]
-#[ignore = "after an ordinary conflict and peer rename, Keep mine can leave the next peer edit unpublished"]
+#[ignore = "#2591: after an ordinary conflict and peer rename, Keep mine can leave the next peer edit unpublished"]
 fn a_released_editor_file_receives_the_next_edit_after_keep_mine() {
     let mut pair = Pair::new(3065);
     let dirs = [pair.peer.dir.clone(), pair.holder.dir.clone()];
@@ -2528,7 +2594,7 @@ fn a_released_editor_file_receives_the_next_edit_after_keep_mine() {
 }
 
 #[test]
-#[ignore = "after both sides delete a held note, Keep mine can recreate its record without its file"]
+#[ignore = "#2490: after both sides delete a held note, Keep mine can recreate its record without its file"]
 fn keep_mine_recreates_the_ordinary_file_after_both_deletes_and_a_restart() {
     let mut pair = Pair::new(4587);
     let dirs = [pair.holder.dir.clone(), pair.peer.dir.clone()];
@@ -2592,7 +2658,7 @@ fn keep_mine_recreates_the_ordinary_file_after_both_deletes_and_a_restart() {
 }
 
 #[test]
-#[ignore = "Keep mine on an offline save against a peer rename can leave the chosen file at the abandoned name"]
+#[ignore = "#2591: Keep mine on an offline save against a peer rename can leave the chosen file at the abandoned name"]
 fn keep_mine_after_an_offline_header_edit_publishes_at_the_chosen_name() {
     let mut pair = Pair::new(3092);
     let dirs = [pair.holder.dir.clone(), pair.peer.dir.clone()];
@@ -2798,7 +2864,7 @@ fn an_unverified_room_file_that_disappears_releases_its_path_at_the_exit_deadlin
 }
 
 #[test]
-#[ignore = "Keep mine on a moved ordinary choice can restore the original record without its file"]
+#[ignore = "#2490: Keep mine on a moved ordinary choice can restore the original record without its file"]
 fn keep_mine_restores_the_original_file_after_a_held_file_moves_and_the_peer_deletes_it() {
     let b = "notes/b.md";
     let c = "new/folder/c.md";
@@ -3013,7 +3079,7 @@ fn take_theirs_discards_the_renamed_physical_file_and_protects_a_separate_copy()
         let mine = files(&p.holder)[c].clone();
         assert_eq!(text(Some(&choice.mine)), Some(mine.as_str()));
         assert_eq!(
-            discarded_mine_file(&p, &choice).as_deref(),
+            discarded_mine_file(&p, &Evidence::default(), &choice).as_deref(),
             (!keep_source).then_some(c)
         );
         let mut evidence = Evidence::default();
@@ -3252,7 +3318,7 @@ fn a_restored_ordinary_draft_receives_the_next_peer_edit() {
 }
 
 #[test]
-#[ignore = "an ordinary offline conflict can leave the holder's file behind its answered record"]
+#[ignore = "#2591: an ordinary offline conflict can leave the holder's file behind its answered record"]
 fn a_conflict_from_an_offline_edit_receives_the_next_peer_edit_after_each_answer() {
     let b = "notes/b.md";
     let mut results = Vec::new();
@@ -3744,5 +3810,369 @@ fn an_observation_of_the_current_room_file_settles_a_row_without_a_disk_ancestor
     drop(p);
     for dir in dirs {
         fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+#[ignore = "#2575: an unknown-provenance unlink answer after restart can delete two unseen peer edits"]
+fn an_ordinary_unobserved_unlink_keeps_peer_edits_confirmed_before_restart() {
+    let mut p = Pair::new(3304);
+    let dirs = [p.holder.dir.clone(), p.peer.dir.clone()];
+    p.step(Step::Rename {
+        peer: true,
+        from: PATH.into(),
+        to: DEST.into(),
+    })
+    .unwrap();
+    settle_files(&mut p).unwrap();
+    let source = p.holder.dir.join("vault").join(DEST);
+    let mine = edited_note(DOCUMENT, false, 0);
+    fs::write(&source, &mine).unwrap();
+    let edit = |p: &mut Pair, header, index| {
+        p.edit_index = Some(index);
+        p.step(Step::Edit {
+            peer: true,
+            header,
+            path: DEST.into(),
+        })
+        .unwrap();
+    };
+    let shown = edited_note(&edited_note(DOCUMENT, false, 2), false, 7);
+    let version = |doc: &str| DocVersion {
+        path: DEST.into(),
+        doc: Text::Inline(doc.into()),
+    };
+    p.peer.op(Op::Document(Document {
+        id: RID,
+        base: Some(version(DOCUMENT)),
+        new: Some(version(&shown)),
+        if_revision: None,
+    }));
+    p.peer.drive();
+    settle(&mut p.peer, &mut p.holder);
+    observe_pair(&mut p.peer, &mut p.holder);
+    let check = |p: &Pair, local: &str| {
+        let h = p.holder.r.store().hold(&RID).unwrap().unwrap();
+        assert_eq!(h.path, DEST);
+        assert_eq!(h.reason, w::client::HoldReason::UnknownProvenance);
+        assert!(h.base.is_none());
+        assert_eq!(text(Some(&h.mine)), Some(local));
+        assert_eq!(text(h.theirs.as_ref()), Some(shown.as_str()));
+    };
+    check(&p, &mine);
+    p.create(PATH);
+    observe_pair(&mut p.peer, &mut p.holder);
+    fs::write(p.holder.file(), &mine).unwrap();
+    p.step(Step::Delete {
+        peer: true,
+        path: PATH.into(),
+    })
+    .unwrap();
+    observe_pair(&mut p.peer, &mut p.holder);
+    let second = p
+        .holder
+        .r
+        .store()
+        .holds()
+        .unwrap()
+        .into_iter()
+        .find(|h| h.path == PATH && h.id != RID)
+        .unwrap();
+    assert_eq!(second.reason, w::client::HoldReason::UnknownProvenance);
+    assert!(second.base.is_none() && second.theirs.is_none());
+    assert_eq!(text(Some(&second.mine)), Some(mine.as_str()));
+    fs::remove_file(&source).unwrap();
+    for (header, index) in [(false, 9), (true, 10)] {
+        edit(&mut p, header, index);
+        check(&p, &mine);
+    }
+    p = p.restart();
+    p.step(Step::Advance(310_000)).unwrap();
+    settle_files(&mut p).unwrap();
+    check(&p, "");
+    assert!(!source.exists());
+    let mut evidence = Evidence::default();
+    execute(&mut p, &mut evidence, Step::Answer(false, second.id, 0)).unwrap();
+    settle_files(&mut p).unwrap();
+    check(&p, "");
+    let current = &p.holder.r.store().record(&RID).unwrap().unwrap().doc;
+    assert!(current.contains("token09z") && current.contains("token10z"));
+    execute(&mut p, &mut evidence, Step::Answer(false, RID, 0)).unwrap();
+    settle_files(&mut p).unwrap();
+    p.written = BTreeSet::from(["token09z".into(), "token10z".into()]);
+    inspect(&mut p, &mut evidence, false);
+    drop(p);
+    for dir in dirs {
+        fs::remove_dir_all(dir).unwrap();
+    }
+    assert!(evidence.problems.is_empty(), "{:?}", evidence.problems);
+}
+
+#[test]
+#[ignore = "#2575: Take theirs can discard the displayed peer text after an unobserved save and peer deletion"]
+fn an_ordinary_unobserved_save_keeps_the_selected_peer_text_after_deletion() {
+    ordinary_stale_answer(OrdinaryChange::SaveBeforeScan, None, &[2]);
+}
+
+#[test]
+#[ignore = "an ordinary queued unlink can remove the only peer file and record carrying a held draft"]
+fn moving_a_held_file_over_another_note_keeps_the_word_after_its_queued_unlink() {
+    let c = "notes/prior.md";
+    let other = "notes/a1.md";
+    let mine = edited_note(DOCUMENT, false, 0);
+    let rename = |peer, from: &str, to: &str| Step::Rename {
+        peer,
+        from: from.into(),
+        to: to.into(),
+    };
+    for answer in [1, 2] {
+        let mut p = Pair::new(6627);
+        let dirs = [p.peer.dir.clone(), p.holder.dir.clone()];
+        p.step(rename(true, PATH, c)).unwrap();
+        settle_files(&mut p).unwrap();
+        p.step(Step::Link(false)).unwrap();
+        let source = p.holder.dir.join("vault").join(c);
+        fs::write(&source, &mine).unwrap();
+        fs::rename(source, p.holder.file()).unwrap();
+        p.holder.observe();
+        p.holder.advance(3001);
+        p.holder.observe();
+        p.step(rename(true, c, DEST)).unwrap();
+        p.step(Step::Link(true)).unwrap();
+        observe_pair(&mut p.peer, &mut p.holder);
+        let v = |doc: String| DocVersion {
+            path: DEST.into(),
+            doc: Text::Inline(doc),
+        };
+        let original = p.peer.r.store().record(&RID).unwrap().unwrap();
+        p.peer.op(Op::Document(Document {
+            id: RID,
+            base: Some(v(original.doc)),
+            new: Some(v(DOCUMENT.into())),
+            if_revision: None,
+        }));
+        p.peer.drive();
+        settle(&mut p.peer, &mut p.holder);
+        let h = p.holder.r.store().hold(&RID).unwrap().unwrap();
+        assert_eq!(h.path, PATH);
+        assert_eq!(h.reason, w::client::HoldReason::Conflict);
+        assert_eq!(text(h.base.as_ref()), Some(DOCUMENT));
+        assert_eq!(text(Some(&h.mine)), Some(mine.as_str()));
+        assert_eq!(text(h.theirs.as_ref()), Some(DOCUMENT));
+        p.step(rename(false, PATH, other)).unwrap();
+        p.edit_index = Some(3);
+        p.step(Step::Edit {
+            peer: true,
+            header: false,
+            path: DEST.into(),
+        })
+        .unwrap();
+        p = p.restart().restart();
+        p.step(rename(false, other, DEST)).unwrap();
+        p.holder
+            .r
+            .fence_report(p.holder.s, vec![claim(DEST, false, &mine)])
+            .unwrap();
+        p.claim = Some(DEST.into());
+        p.step(Step::Link(false)).unwrap();
+        p.step(Step::Advance(15_000)).unwrap();
+        p.step(Step::Delete {
+            peer: false,
+            path: DEST.into(),
+        })
+        .unwrap();
+        for (index, wait) in [(9, true), (11, false)] {
+            p.edit_index = Some(index);
+            p.step(Step::Edit {
+                peer: true,
+                header: true,
+                path: DEST.into(),
+            })
+            .unwrap();
+            if wait {
+                p.step(Step::Advance(3001)).unwrap();
+            }
+        }
+        assert_eq!(records(&p.peer)[other].1, mine);
+        assert_eq!(files(&p.peer)[other], mine);
+        p.step(Step::Link(true)).unwrap();
+        let mut evidence = Evidence::default();
+        p.written = BTreeSet::from(["token00z".into()]);
+        inspect(&mut p, &mut evidence, false);
+        let lost_on_reconnect = evidence.problems.contains("missing word token00z");
+        final_checks(&mut p, &mut evidence, answer).unwrap();
+        drop(p);
+        for dir in dirs {
+            fs::remove_dir_all(dir).unwrap();
+        }
+        assert!(
+            !lost_on_reconnect,
+            "the queued unlink removed the last copy of token00z"
+        );
+    }
+}
+#[test]
+#[ignore = "#2595: a file moved over a held or occupied file replaces its text"]
+fn an_ordinary_file_moved_over_a_held_file_preserves_its_shown_word() {
+    for seed in [3750, 4653] {
+        for pref in 0..3 {
+            let mut p = Pair::new(seed);
+            let dirs = [p.peer.dir.clone(), p.holder.dir.clone()];
+            let mut e = Evidence::default();
+            let mine = edited_note(DOCUMENT, false, 0);
+            let theirs = if seed == 3750 {
+                edited_note(&edited_note(DOCUMENT, false, 1), false, 2)
+            } else {
+                DOCUMENT.into()
+            };
+            let common = if seed == 3750 {
+                DOCUMENT
+            } else {
+                "---\ntitle: initial\n---\nprior paragraph"
+            };
+            if common != DOCUMENT {
+                p.peer.change(Some(DOCUMENT), common);
+                p.peer.drive();
+                settle(&mut p.peer, &mut p.holder);
+            }
+            p.step(Step::Link(false)).unwrap();
+            fs::write(p.holder.file(), &mine).unwrap();
+            p.holder.observe();
+            p.peer.change(Some(common), &theirs);
+            p.peer.drive();
+            p.step(Step::Link(true)).unwrap();
+            observe_pair(&mut p.peer, &mut p.holder);
+            let h = p.holder.r.store().hold(&RID).unwrap().unwrap();
+            assert_eq!(h.path, PATH);
+            assert_eq!(h.reason, w::client::HoldReason::Conflict);
+            assert_eq!(text(Some(&h.mine)), Some(mine.as_str()));
+            assert_eq!(text(h.theirs.as_ref()), Some(theirs.as_str()));
+            assert_eq!(records(&p.holder)[PATH].0, RID);
+            assert_eq!(records(&p.holder)[PATH].1, theirs);
+            let rename = |a: &str, b: &str| Step::Rename {
+                peer: false,
+                from: a.into(),
+                to: b.into(),
+            };
+            let c = "new/folder/c.md";
+            let other = "notes/a1.md";
+            p.step(rename(PATH, c)).unwrap();
+            if seed == 3750 {
+                p.step(rename(c, PATH)).unwrap();
+                p.step(Step::Advance(3001)).unwrap();
+                p.step(Step::Advance(3001)).unwrap();
+                p.step(Step::Link(false)).unwrap();
+                p.step(rename(other, PATH)).unwrap();
+                p.step(Step::Link(true)).unwrap();
+                p.step(Step::Advance(310_000)).unwrap();
+                p.observe_until_settled();
+            } else {
+                p.step(rename(other, PATH)).unwrap();
+                p.step(Step::Advance(15_000)).unwrap();
+                p.step(rename(PATH, c)).unwrap();
+            }
+
+            p.written = BTreeSet::from(["token00z".into()]);
+            inspect(&mut p, &mut e, false);
+            let lost_before_answer = e.problems.contains("missing word token00z");
+            if p.holder.r.store().hold(&RID).unwrap().is_some() {
+                p.step(Step::Answer(false, RID, pref)).unwrap();
+            }
+            final_checks(&mut p, &mut e, pref).unwrap();
+            drop(p);
+            for d in dirs {
+                fs::remove_dir_all(d).unwrap();
+            }
+            assert!(
+                !lost_before_answer,
+                "the moved-in file replaced the last copy of token00z"
+            );
+        }
+    }
+}
+
+#[test]
+fn take_theirs_discards_a_displayed_header_with_a_confirmed_body_but_protects_further_typing() {
+    for extra in [false, true] {
+        let mut pair = Pair::new(4097);
+        let dirs = [pair.holder.dir.clone(), pair.peer.dir.clone()];
+        let mut ev = Evidence::default();
+        ev.remember_records(&pair);
+        let b = "notes/b.md";
+        let c = "new/folder/c.md";
+        let edit = |header| Step::Edit {
+            peer: true,
+            header,
+            path: PATH.into(),
+        };
+        let rename = |peer, from: &str, to: &str| Step::Rename {
+            peer,
+            from: from.into(),
+            to: to.into(),
+        };
+        for (index, step) in [
+            (0, Step::Report(PATH.into())),
+            (0, Step::Join(PATH.into())),
+            (0, edit(true)),
+            (1, edit(false)),
+            (2, Step::Link(false)),
+        ] {
+            pair.edit_index = Some(index);
+            execute(&mut pair, &mut ev, step).unwrap();
+        }
+        let saved = edited_note(DOCUMENT, true, 3);
+        pair.holder
+            .r
+            .fence_report(pair.holder.s, vec![claim(PATH, true, &saved)])
+            .unwrap();
+        pair.edit_index = Some(3);
+        execute(
+            &mut pair,
+            &mut ev,
+            Step::SaveBuffer {
+                path: PATH.into(),
+                doc: saved.clone(),
+            },
+        )
+        .unwrap();
+        pair.holder
+            .r
+            .fence_report(pair.holder.s, vec![claim(PATH, false, &saved)])
+            .unwrap();
+        for step in [
+            rename(false, PATH, b),
+            Step::Link(true),
+            Step::Leave,
+            edit(false),
+            rename(true, PATH, c),
+        ] {
+            execute(&mut pair, &mut ev, step).unwrap();
+        }
+        pair = pair.restart();
+        let choice = pair.holder.r.store().hold(&RID).unwrap().unwrap();
+        assert!(text(Some(&choice.mine)).unwrap().contains("token03z"));
+        assert_eq!(files(&pair.holder)[b], saved);
+        if extra {
+            fs::write(
+                pair.holder.dir.join("vault").join(b),
+                format!("{saved} unshownlime"),
+            )
+            .unwrap();
+            pair.written.insert("unshownlime".into());
+        }
+        assert_eq!(
+            discarded_mine_file(&pair, &ev, &choice).as_deref(),
+            (!extra).then_some(b)
+        );
+        execute(&mut pair, &mut ev, Step::Answer(false, RID, 2)).unwrap();
+        assert_eq!(pair.written.contains("token03z"), extra);
+        if extra {
+            assert!(pair.written.contains("unshownlime"));
+            assert!(files(&pair.holder)[b].contains("unshownlime"));
+        }
+        drop(pair);
+        for dir in dirs {
+            fs::remove_dir_all(dir).unwrap();
+        }
     }
 }
