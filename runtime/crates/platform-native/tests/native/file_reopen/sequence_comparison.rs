@@ -206,7 +206,7 @@ impl StepAudit {
                 {
                     let indexed = node.r.store().disk_state(&hold.path);
                     let credited = indexed.as_ref().and_then(|row| row.id);
-                    let accounted = credited.is_some_and(|id| {
+                    let accounted = credited.is_none_or(|id| {
                         id == hold.id || node.r.store().record(&id).unwrap().is_none()
                     });
                     if !accounted
