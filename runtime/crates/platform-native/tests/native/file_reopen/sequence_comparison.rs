@@ -5438,3 +5438,96 @@ fn room_ownership_review_seeds() {
         "membership, attribution or room-row invariants failed"
     );
 }
+
+#[test]
+fn ordinary_held_draft_follows_an_owed_delivery_through_source_reuse() {
+    for answer in 0..3 {
+        let mut pair = Pair::new(51669);
+        let dirs = [pair.peer.dir.clone(), pair.holder.dir.clone()];
+        let x = records(&pair.holder)[PATH].0;
+        let y = records(&pair.holder)[NAMES[1]].0;
+        let moved = NAMES[3];
+        let mine = DOCUMENT.replace("initial", "token05z token02z initial");
+        pair.step(Step::Report(PATH.into())).unwrap();
+        pair.step(Step::Edit {
+            peer: true,
+            header: true,
+            path: PATH.into(),
+        })
+        .unwrap();
+        pair.step(Step::SaveBuffer {
+            path: PATH.into(),
+            doc: mine.clone(),
+        })
+        .unwrap();
+        let offer = pair
+            .holder
+            .r
+            .store()
+            .hold(&x)
+            .unwrap()
+            .expect("ordinary conflict on X");
+        assert_eq!(text(Some(&offer.mine)), Some(mine.as_str()));
+        assert!(
+            pair.holder
+                .r
+                .store()
+                .editor_writes()
+                .unwrap()
+                .iter()
+                .any(|r| r.path == PATH
+                    && r.disk.as_deref() == Some(mine.as_str())
+                    && !r.steps.is_empty())
+        );
+        pair.step(Step::Rename {
+            peer: false,
+            from: PATH.into(),
+            to: moved.into(),
+        })
+        .unwrap();
+        pair.step(Step::Release).unwrap();
+        pair.step(Step::Delete {
+            peer: true,
+            path: PATH.into(),
+        })
+        .unwrap();
+        pair.step(Step::Rename {
+            peer: true,
+            from: NAMES[1].into(),
+            to: PATH.into(),
+        })
+        .unwrap();
+        pair.step(Step::Advance(310_000)).unwrap();
+        let st = pair.holder.r.store();
+        assert_eq!(
+            text(Some(&st.hold(&x).unwrap().unwrap().mine)),
+            Some(mine.as_str())
+        );
+        assert!(st.hold(&y).unwrap().is_none());
+        pair.step(Step::Answer(false, x, answer)).unwrap();
+        pair.step(Step::Advance(310_000)).unwrap();
+        assert!(
+            pair.holder
+                .r
+                .store()
+                .editor_writes()
+                .unwrap()
+                .iter()
+                .all(|r| r.path != PATH)
+        );
+        for node in [&pair.holder, &pair.peer] {
+            let confirmed = records(node);
+            assert_eq!(confirmed[moved], (y, DOCUMENT.into()));
+            assert_eq!(confirmed.values().any(|(id, _)| *id == x), answer == 0);
+            assert_eq!(
+                confirmed.values().filter(|(_, body)| body == &mine).count(),
+                usize::from(answer != 2)
+            );
+            assert!(node.r.store().holds().unwrap().is_empty());
+        }
+        drop(pair);
+        for d in dirs {
+            fs::remove_dir_all(d).unwrap();
+        }
+    }
+}
