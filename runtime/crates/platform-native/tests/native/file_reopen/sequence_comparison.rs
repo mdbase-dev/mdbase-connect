@@ -4176,3 +4176,81 @@ fn take_theirs_discards_a_displayed_header_with_a_confirmed_body_but_protects_fu
         }
     }
 }
+
+#[test]
+#[ignore = "#2558: moving an ordinary held file can leave a Markdown file without a note after Take theirs"]
+fn taking_theirs_after_renaming_a_held_file_leaves_only_the_notes_current_file() {
+    let mut pair = Pair::new(1873);
+    let dirs = [pair.holder.dir.clone(), pair.peer.dir.clone()];
+    let old = "notes/initial-name.md";
+    let moved = "notes/b.md";
+    let current = "new/folder/c.md";
+    let mine = DOCUMENT.replace("paragraph", "token00z paragraph");
+    let rename = |peer, from: &str, to: &str| Step::Rename {
+        peer,
+        from: from.into(),
+        to: to.into(),
+    };
+    pair.step(rename(true, PATH, old)).unwrap();
+    pair.step(Step::Link(false)).unwrap();
+    let vault = pair.holder.dir.join("vault");
+    fs::rename(vault.join(old), vault.join(PATH)).unwrap();
+    fs::write(vault.join(PATH), &mine).unwrap();
+    pair.holder.observe();
+    pair.holder.advance(3001);
+    pair.holder.observe();
+    pair.step(rename(true, old, current)).unwrap();
+    pair.step(Step::Link(true)).unwrap();
+    observe_pair(&mut pair.peer, &mut pair.holder);
+    assert_eq!(records(&pair.peer)[current], (RID, mine.clone()));
+    let version = |doc: &str| DocVersion {
+        path: current.into(),
+        doc: Text::Inline(doc.into()),
+    };
+    pair.peer.op(Op::Document(Document {
+        id: RID,
+        base: Some(version(&mine)),
+        new: Some(version(DOCUMENT)),
+        if_revision: None,
+    }));
+    pair.peer.drive();
+    settle(&mut pair.peer, &mut pair.holder);
+    let choice = pair.holder.r.store().hold(&RID).unwrap().unwrap();
+    assert_eq!(choice.path, PATH);
+    assert_eq!(text(choice.base.as_ref()), Some(DOCUMENT));
+    assert_eq!(text(Some(&choice.mine)), Some(mine.as_str()));
+    assert_eq!(text(choice.theirs.as_ref()), Some(DOCUMENT));
+    pair.step(Step::Report(PATH.into())).unwrap();
+    let edit = |peer, header, path: &str| Step::Edit {
+        peer,
+        header,
+        path: path.into(),
+    };
+    for step in [
+        rename(true, current, PATH),
+        edit(true, true, PATH),
+        rename(false, PATH, moved),
+        rename(true, PATH, moved),
+        edit(true, false, moved),
+        Step::Link(false),
+        edit(true, true, moved),
+        Step::Answer(false, RID, 2),
+        rename(true, moved, current),
+        Step::Release,
+        edit(false, true, moved),
+    ] {
+        pair.step(step).unwrap();
+    }
+    final_checks(&mut pair, &mut Evidence::default(), 2).unwrap();
+    let latest = records(&pair.peer)[current].clone();
+    assert_eq!(latest.0, RID);
+    let holder = files(&pair.holder);
+    drop(pair);
+    for dir in dirs {
+        fs::remove_dir_all(dir).unwrap();
+    }
+    assert_eq!(
+        (holder.get(current), holder.get(moved)),
+        (Some(&latest.1), None),
+    );
+}
