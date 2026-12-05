@@ -148,6 +148,25 @@ impl StepAudit {
             );
             self.binding = None;
         }
+        if let Some((id, source)) = &self.binding
+            && let Some((carried, dest)) = &self.carried
+            && id == carried
+            && holder.r.store().disk_state(source).is_none()
+            && holder
+                .r
+                .store()
+                .disk_state(dest)
+                .is_some_and(|d| d.id == Some(*id))
+            && pair.claim.as_ref() == Some(source)
+            && confirmed.get(dest).is_some_and(|r| r.0 == *id)
+            && !holder.dir.join("vault").join(source).exists()
+        {
+            // The session reported the source alone. Once its physical move
+            // has settled at the confirmed destination neither name is claimed.
+            assert!(!holder.r.testing_file_claim(holder.s, source));
+            assert!(!holder.r.testing_file_claim(holder.s, dest));
+            self.binding = None;
+        }
         if let Some((id, source)) = &self.binding {
             let displaced = confirmed.get(source).is_some_and(|r| r.0 != *id);
             // A move ends the source claim. Retirement at its destination can end
@@ -180,6 +199,7 @@ impl StepAudit {
             }
         }
         if let Some(path) = &pair.claim
+            && holder.r.testing_file_claim(holder.s, path)
             && self.unlinked_claim.as_ref() != Some(path)
             && let Some((id, _)) = confirmed.get(path)
             && self.joined.contains(id)
@@ -222,6 +242,28 @@ impl StepAudit {
                             node.n
                         ));
                     }
+                }
+
+                if let Some(file) = physical.get(&hold.path)
+                    && node.r.store().disk_state(&hold.path).is_some_and(|index| {
+                        index.id == Some(hold.id) && index.rev == revision(file.as_bytes())
+                    })
+                    && node
+                        .r
+                        .store()
+                        .record_at(&mdbn_core::paths::path_key(&hold.path))
+                        .unwrap()
+                        != Some(hold.id)
+                    && text(Some(&hold.mine)) != Some(file)
+                {
+                    self.findings.insert(format!(
+                        "step {step} ({action}), indexed bytes for {} at {} differ from its offered mine on device {} (file {}, mine {:?})",
+                        hold.id.to_hex(),
+                        hold.path,
+                        node.n,
+                        revision(file.as_bytes()).to_hex(),
+                        text(Some(&hold.mine)).map(|doc| revision(doc.as_bytes()).to_hex()),
+                    ));
                 }
 
                 for (side, doc) in [
@@ -2154,6 +2196,46 @@ fn comparison_with_end_state(
         }
         final_result?;
         check(&pair);
+        if room && matches!(profile, Profile::Room | Profile::FileManager) {
+            // settle_files already crossed the deadline, reconnected and scanned.
+            // Probe admission only after sampling every endpoint of the program.
+            for node in [&mut pair.holder, &mut pair.peer] {
+                for row in node.r.store().editor_writes().unwrap() {
+                    if let Some(room) = row.room_file {
+                        let owner = node
+                            .r
+                            .store()
+                            .record_at(&mdbn_core::paths::path_key(&row.path))
+                            .unwrap();
+                        assert_eq!(
+                            owner,
+                            Some(room.record),
+                            "seed {seed} left a vacated room at {}",
+                            row.path
+                        );
+                    }
+                }
+                if !node.r.store().pending(None, 100).unwrap().is_empty() {
+                    continue;
+                }
+                let held = node.r.store().holds().unwrap();
+                for (path, (id, doc)) in records(node) {
+                    if held.iter().any(|h| h.id == id || h.path == path)
+                        || files(node).get(&path) != Some(&doc)
+                    {
+                        continue;
+                    }
+                    node.r
+                        .fence_report(node.s, vec![claim(&path, false, &doc)])
+                        .unwrap();
+                    node.r.room_join(node.s, id).unwrap_or_else(|e| {
+                        panic!("seed {seed} refused the settled {path}: {e:?}")
+                    });
+                    node.r.room_leave(node.s, id).unwrap();
+                    node.r.fence_report(node.s, vec![]).unwrap();
+                }
+            }
+        }
         if debug {
             eprintln!("TRACE {seed} {preferred} room={room} {:?}", pair.trace);
         }
@@ -5479,6 +5561,7 @@ fn room_ownership_review_seeds() {
         .flat_map(|(label, profile)| {
             (51_631..51_703)
                 .chain(89_240..89_256)
+                .chain(109_716..109_728)
                 .map(move |seed| (label, profile, seed))
         })
         .collect();
@@ -6012,4 +6095,78 @@ fn carried_handoff_interruption(before: bool) {
     drop(h);
     fs::remove_dir_all(peer_dir).unwrap();
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn r14_verified_unoffered_save_passes_five_checks() {
+    let mut pair = Pair::new(88001);
+    pair.audit = Some(StepAudit::default());
+    for s in [Step::Report(PATH.into()), Step::Join(PATH.into())] {
+        pair.step(s).unwrap();
+    }
+    let mine = DOCUMENT.replace("initial", "holder");
+    let late = mine.replace("paragraph", "token777z paragraph");
+    pair.peer
+        .change(Some(DOCUMENT), &DOCUMENT.replace("initial", "peer"));
+    settle(&mut pair.peer, &mut pair.holder);
+    let (cb, _) = pair.holder.callback();
+    pair.holder
+        .r
+        .fence_result(pair.holder.s, cb, FenceResult::BufferChanged(mine.clone()))
+        .unwrap();
+    save_file(&mut pair.peer, &mut pair.holder, &mine);
+    pair.check_room_owners();
+    pair.audit
+        .as_mut()
+        .unwrap()
+        .origins
+        .insert("token777z".into(), RID);
+    fs::write(pair.holder.file(), &late).unwrap();
+    pair.check_room_owners();
+    for s in [
+        Step::Link(false),
+        move_note(true, PATH, NAMES[3]),
+        Step::Create(PATH.into()),
+        Step::Snapshot,
+        Step::Link(true),
+    ] {
+        pair.step(s).unwrap();
+    }
+    assert_eq!(pair.holder.r.stats.snapshots_installed, 1);
+    let h = &pair.holder;
+    let hold = h.r.store().hold(&RID).unwrap().unwrap();
+    assert_eq!(
+        h.r.store().disk_state(PATH).map(|d| (d.id, d.rev)),
+        Some((Some(RID), revision(late.as_bytes())))
+    );
+    assert!(
+        pair.audit.as_ref().unwrap().findings.is_empty(),
+        "{:?}",
+        pair.audit.as_ref().unwrap().findings
+    );
+
+    assert_eq!(text(Some(&hold.mine)), Some(late.as_str()));
+}
+
+#[test]
+fn r14_seed_109724_membership_owner() {
+    let mut pair = Pair::new(109724);
+    pair.audit = Some(StepAudit::default());
+    for s in [
+        Step::Report(PATH.into()),
+        Step::Join(PATH.into()),
+        move_note(true, PATH, DEST),
+        Step::Report(DEST.into()),
+        move_note(false, DEST, PATH),
+        Step::Advance(15000),
+        Step::Create(DEST.into()),
+    ] {
+        pair.step(s).unwrap();
+    }
+    assert!(!pair.holder.r.testing_file_claim(pair.holder.s, DEST));
+    assert!(pair.holder.r.room_send(pair.holder.s, RID, vec![7]).is_ok());
+    assert!(
+        pair.audit.as_ref().unwrap().findings.is_empty(),
+        "verified move ended the source claim before reuse"
+    );
 }

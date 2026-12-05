@@ -162,17 +162,22 @@ pub(super) fn check_room_owners_after_move(
             continue;
         }
         let base = node.r.store().editor_file_base(&row.path).unwrap();
-        let waiting = node.r.store().testing_waits_for_move(&row.path)
-            || node.r.testing_awaiting_room_move(&row.path);
+        let store = node.r.store();
+        // A missing or appeared entry itself schedules the next recheck or
+        // move-window expiry. A separate room reservation need not be armed.
+        let watcher_deadline =
+            store.testing_waits_for_move(&row.path) && store.next_wakeup().is_some();
+        let waiting = watcher_deadline || node.r.testing_awaiting_room_move(&row.path);
         let reserved = node.r.testing_room_deadline(&row.path);
         assert!(
-            owner.is_none()
-                && (waiting
-                    || (reserved
-                        && matches!(
-                            base,
-                            r::store::FileBase::Absent | r::store::FileBase::Unverified
-                        ))),
+            (owner.is_none() && waiting && (reserved || watcher_deadline))
+                || (reserved
+                    && (row.disk.is_none()
+                        || (owner.is_none()
+                            && matches!(
+                                base,
+                                r::store::FileBase::Absent | r::store::FileBase::Unverified
+                            )))),
             "step {step} ({action}): {:?} retains {} (owner {owner:?}, file {base:?}, watcher {waiting}, reservation {reserved})",
             room.record,
             row.path
