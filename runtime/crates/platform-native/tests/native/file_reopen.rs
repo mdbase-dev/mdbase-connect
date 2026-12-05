@@ -3263,6 +3263,71 @@ mod review_r3 {
         }
 
         const R12_ROOM: bool = true;
+        #[test]
+        fn r13_join_confirmed_y_while_x_draft_is_displayed() {
+            const BASE: &str = "---\ntitle: X\n---\nfirst";
+            const MINE: &str = "---\ntitle: X\n---\nmatching body";
+            const PEER: &str = "---\ntitle: X\n---\npeer body";
+            const Y: &str = "---\ntitle: Y\n---\nmatching body";
+            let (_, mut p, mut h) = open_pair("r13-confirmed-y-join", BASE);
+            h.r.room_join(h.s, RID).unwrap();
+            h.log.faults.offline = true;
+            save_file(&mut p, &mut h, MINE);
+            p.change(Some(BASE), PEER);
+            p.drive();
+            h.log.faults.offline = false;
+            h.r.on_log_push(LogPush::Reconnected);
+            r12_sync(&mut p, &mut h);
+            h.r.fence_report(
+                h.s,
+                vec![FenceEditor {
+                    path: PATH.into(),
+                    buffer: revision(MINE.as_bytes()),
+                    dirty: false,
+                }],
+            )
+            .unwrap();
+            p.op(Op::Rename(w::intent::Rename {
+                id: RID,
+                from: PATH.into(),
+                to: "notes/now-x.md".into(),
+                update_refs: false,
+                if_revision: None,
+            }));
+            r12_sync(&mut p, &mut h);
+            let y = B16([88; 16]);
+            p.op(Op::Create(Create {
+                id: y,
+                path: Some(PATH.into()),
+                type_name: None,
+                frontmatter: None,
+                body: None,
+                document: Some(Text::Inline(Y.into())),
+            }));
+            r12_sync(&mut p, &mut h);
+            h.r.fence_report(
+                h.s,
+                vec![FenceEditor {
+                    path: PATH.into(),
+                    buffer: revision(MINE.as_bytes()),
+                    dirty: false,
+                }],
+            )
+            .unwrap();
+            assert_eq!(fs::read_to_string(h.file()).unwrap(), MINE);
+            assert_eq!(
+                h.r.store().hold(&RID).unwrap().unwrap().mine,
+                w::snapshot::TextOrBlob::Text(MINE.into())
+            );
+            assert_eq!(h.r.store().record_at(PATH).unwrap(), Some(y));
+            assert_eq!(h.r.sync_status().pending, 0);
+            let join = h.r.room_join(h.s, y);
+            assert_eq!(join.unwrap_err().0.code, "conflict");
+            h.r.resolve_hold(h.s, RID, r::api::HoldResolution::TakeTheirs)
+                .unwrap();
+            h.r.room_join(h.s, y).unwrap();
+        }
+
         fn r12_sync(p: &mut Node, h: &mut Node) {
             for _ in 0..3 {
                 p.drive();

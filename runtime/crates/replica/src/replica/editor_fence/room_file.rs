@@ -1167,7 +1167,7 @@ impl<S: Store> Replica<S> {
             Some(owner) if owner != id => {
                 Some("the file belongs to another note until the local rename confirms")
             }
-            None if self
+            _ if self
                 .store
                 .holds()?
                 .iter()

@@ -1167,6 +1167,7 @@ fn r9_move_only_and_ordinary_controls() {
 #[test]
 fn r10_rename_away_from_a_reused_source_stages_its_publication() {
     let mut deliveries = Vec::new();
+    let mut endpoints = Vec::new();
     for room in [false, true] {
         let draft = doc("old note private words").replace("old", "holder title");
         let (mut p, mut h) = if room {
@@ -1213,21 +1214,14 @@ fn r10_rename_away_from_a_reused_source_stages_its_publication() {
         assert_eq!(owed.target.as_deref(), Some(second.as_str()));
         assert_eq!(row.disk.as_deref(), Some(draft.as_str()));
         deliveries.push(rows);
-        if !room {
-            continue;
-        }
-        assert_eq!(deliveries[0], deliveries[1]);
-        // Only the current occupant can leave a reservation for this file.
         let editor = session(&mut h.r);
         h.r.fence_report(editor, vec![claim(PATH, true, &draft)])
             .unwrap();
-        h.r.room_join(editor, new).unwrap();
+        if room {
+            assert_eq!(deliveries[0], deliveries[1]);
+            assert_eq!(h.r.room_join(editor, new).unwrap_err().0.code, "conflict");
+        }
         h.r.close(editor);
-        let rows = h.r.store().editor_writes().unwrap();
-        assert!(
-            rows.iter()
-                .any(|r| r.path == PATH && r.room_file.as_ref().is_some_and(|h| h.record == new))
-        );
         let receipt = p.op(Op::Rename(w::intent::Rename {
             id: new,
             from: PATH.into(),
@@ -1247,18 +1241,13 @@ fn r10_rename_away_from_a_reused_source_stages_its_publication() {
                 .unwrap()
                 .into_iter()
                 .find(|(id, _)| *id == receipt.mutation);
-        assert_eq!(
-            outcome,
-            Some((receipt.mutation, r::store::EditorOutcome::Published))
-        );
-        assert_eq!(
-            h.r.receipt(h.s, receipt.mutation).unwrap().published,
-            Some(w::client::PublishState::Published)
-        );
-        assert_eq!(
-            fs::read_to_string(h.dir.join("vault/notes/c.md")).unwrap(),
-            second
-        );
+        let published = h.r.receipt(h.s, receipt.mutation).unwrap().published;
+        let current_file = fs::read_to_string(h.dir.join("vault/notes/c.md")).ok();
+        endpoints.push((outcome, published, current_file));
+        if room {
+            assert_eq!(endpoints[0], endpoints[1]);
+            assert_eq!(endpoints[1].2.as_ref(), Some(&second));
+        }
         assert_eq!(
             h.r.store().hold(&RID).unwrap().unwrap().mine,
             w::snapshot::TextOrBlob::Text(draft)
@@ -1720,6 +1709,12 @@ fn optimistic_reuse_before_the_local_rename_confirms() {
             assert_eq!(h.r.store().hold(&RID).unwrap().unwrap(), original);
             h.r.fence_report(s, vec![claim(PATH, true, "Y typing")])
                 .unwrap();
+            assert_eq!(h.r.room_join(s, y).unwrap_err().0.code, "conflict");
+            h.r.resolve_hold(s, RID, r::api::HoldResolution::TakeTheirs)
+                .unwrap();
+            settle(&mut p, &mut h);
+            h.r.fence_report(s, vec![claim(PATH, true, "Y typing")])
+                .unwrap();
             h.r.room_join(s, y).unwrap();
             assert!(h.r.store().editor_writes().unwrap().iter().any(
                 |row| row.path == PATH && row.room_file.as_ref().is_some_and(|r| r.record == y)
@@ -2104,6 +2099,11 @@ fn a_confirmed_replacement_ends_only_the_room_member_still_claiming_the_source()
                 .any(|(_, event)| matches!(event, Push::RoomEnd { record, .. } if record == RID))
         );
         assert_eq!(h.r.store().hold(&RID).unwrap().unwrap(), old);
+        h.r.fence_report(h.s, vec![claim(PATH, true, "Y")]).unwrap();
+        assert_eq!(h.r.room_join(h.s, y).unwrap_err().0.code, "conflict");
+        h.r.resolve_hold(h.s, RID, r::api::HoldResolution::TakeTheirs)
+            .unwrap();
+        settle(&mut p, &mut h);
         h.r.fence_report(h.s, vec![claim(PATH, true, "Y")]).unwrap();
         h.r.room_join(h.s, y).unwrap();
         super::sequences::check_room_owners(&h, 1, "join successor");

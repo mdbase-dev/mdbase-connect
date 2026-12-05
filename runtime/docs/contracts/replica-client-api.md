@@ -2076,8 +2076,9 @@ move may carry the row to its destination while its mutation is pending.
 If the move settles elsewhere, the file is reconciled on its original note.
 Confirmation of another note at a reserved name retires the old row.
 A join is declined while another note owns the claimed path or has a
-carried room row there. At a name the holder has reused before confirmation,
-a different note’s open choice on that file also prevents binding. The editor can still report its ordinary claims. When retirement
+carried room row there. A different note's open choice on that file also
+prevents binding, even after the joining note is confirmed at that name.
+Answering the choice removes that restriction. The editor can still report its ordinary claims. When retirement
 ends a member's last binding for that note, the replica sends that member
 `room-end` with `file_released`.
 A claimed file that is absent at admission has no disk ancestor. The editor
