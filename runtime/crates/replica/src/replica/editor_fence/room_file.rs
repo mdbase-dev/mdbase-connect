@@ -525,9 +525,11 @@ impl<S: Store> Replica<S> {
             .collect();
         for (key, editor) in &paths {
             let id = reported[key].1;
-            let bound = id.filter(|id| self.room_member(*id, session));
+            let bound = match id.filter(|id| self.room_member(*id, session)) {
+                Some(id) if self.room_claim_conflict(&editor.path, id)?.is_none() => Some(id),
+                _ => None,
+            };
             let new = match bound {
-                Some(id) if self.room_claim_conflict(&editor.path, id)?.is_some() => continue,
                 Some(id) => self.prepare_room_binding(&editor.path, id)?,
                 None => None,
             };

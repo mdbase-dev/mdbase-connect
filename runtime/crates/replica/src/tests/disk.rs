@@ -8378,3 +8378,84 @@ fn a_failed_file_read_at_room_exit_expiry_is_retried() {
         );
     }
 }
+
+#[test]
+fn r12_clean_report_after_two_optimistic_renames() {
+    let mut ordinary = None;
+    for joined in [false, true] {
+        let old = "---\nx: old\n---\nbody";
+        let wanted = "---\nx: new\n---\nbody";
+        let svc = FakeLogService::new();
+        let (mut n, s) = fenced_note(&svc, old);
+        create(&mut n, 2, "y.md", "Y");
+        settle(&mut [&mut n]);
+        app_document(&mut n, old, wanted);
+        if joined {
+            n.r.room_join(s, B16([2; 16])).unwrap();
+        }
+        let (cb, _) = editor_apply(&mut n, s);
+        n.r.fence_result(s, cb, crate::api::FenceResult::Applied)
+            .unwrap();
+        let before_renames = n.r.store().editor_writes().unwrap();
+        eprintln!("OPT-ACK before renames: {before_renames:?}");
+        n.disk.borrow_mut().defer = true;
+        for (id, from, to) in [(1, "a.md", "b.md"), (2, "y.md", "a.md")] {
+            n.r.submit(
+                n.s,
+                SubmitParams {
+                    ops: vec![Op::Rename(mdbn_wire::intent::Rename {
+                        id: B16([id; 16]),
+                        from: from.into(),
+                        to: to.into(),
+                        if_revision: None,
+                        update_refs: false,
+                    })],
+                    mutation_id: Some(B16([id + 30; 16])),
+                    conflict_mode: None,
+                    timezone: None,
+                    allow_partial: None,
+                    mutation_ids: None,
+                    dry_run: None,
+                    include: None,
+                    wait: None,
+                    validation: None,
+                    source: None,
+                    room: None,
+                },
+            )
+            .unwrap();
+        }
+        let before = n.r.store().editor_writes().unwrap();
+        let disk = n.file("a.md");
+        eprintln!("OPT-ACK joined={joined} before={before:?} live={disk:?}");
+        assert_eq!(disk.as_deref(), Some(old));
+        assert!(
+            before
+                .iter()
+                .any(|r| r.path == "a.md" && r.acknowledged.is_some()),
+            "setup must have an outstanding acknowledgement"
+        );
+        let result = n.r.fence_report(
+            s,
+            vec![crate::api::FenceEditor {
+                path: "a.md".into(),
+                dirty: false,
+                buffer: h(old),
+            }],
+        );
+        let rows = n.r.store().editor_writes().unwrap();
+        eprintln!("OPT-ACK joined={joined} result={result:?} after={rows:?}");
+        result.unwrap();
+        assert!(
+            !rows
+                .iter()
+                .any(|r| r.path == "a.md" && r.acknowledged.is_some()),
+            "the acknowledged clean save still blocks publication"
+        );
+        if joined {
+            assert_eq!(Some(rows), ordinary);
+        } else {
+            ordinary = Some(rows);
+        }
+    }
+}
