@@ -305,7 +305,7 @@ impl<S: Store> Replica<S> {
         };
         // The ordinary held file has already ingested mine. Commit that
         // observation with the offer so a rescan cannot offer it to a successor.
-        let observations = self.store.observe_room_draft(&row.path, &file, id)?;
+        let observations = self.store.observe_room_draft(&row.path)?;
         let mut verified = false;
         for o in observations {
             if o.moved_from.is_none()
@@ -313,6 +313,9 @@ impl<S: Store> Replica<S> {
                 && !o.from_replaced_file
                 && matches!(o.now, Some(crate::store::Observed::Text(ref text)) if text == &file)
             {
+                if needs_choice {
+                    self.store.credit_room_draft(o.token, id)?;
+                }
                 tx.ack_observations.push(o.token);
                 verified = true;
             } else {

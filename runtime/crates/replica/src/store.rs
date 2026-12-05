@@ -1485,14 +1485,13 @@ pub trait Store {
     fn observe_editor_file(&mut self, path: &str) -> StoreResult<Vec<Observation>> {
         self.observe(Some(&[path.to_owned()]))
     }
-    /// Verify a room draft at handoff, attributing its matching observation to the room note.
-    fn observe_room_draft(
-        &mut self,
-        path: &str,
-        _draft: &str,
-        _id: Uuid,
-    ) -> StoreResult<Vec<Observation>> {
+    /// Obtain a named observation, including a stable empty draft at handoff.
+    fn observe_room_draft(&mut self, path: &str) -> StoreResult<Vec<Observation>> {
         self.observe_editor_file(path)
+    }
+    /// Credit verified bytes while the room row still owns them, before committing its handoff.
+    fn credit_room_draft(&mut self, _token: ObservationId, _id: Uuid) -> StoreResult<()> {
+        Ok(())
     }
     /// Read the current record file (or verify absence) independently of the disk index.
     fn editor_file_base(&self, _path: &str) -> StoreResult<FileBase> {

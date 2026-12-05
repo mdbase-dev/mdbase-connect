@@ -3473,6 +3473,132 @@ mod review_r3 {
             let actual = p.r.store().record(&y).unwrap().unwrap().doc;
             assert_eq!(actual, "nonempty Y");
         }
+        #[test]
+        fn r13_crash_between_inner_rename_and_file_index() {
+            interrupted_handoff(false, true, false);
+        }
+        #[test]
+        fn r13_snapshot_cut_unclaimed() {
+            interrupted_handoff(true, false, false);
+        }
+        #[test]
+        fn room_draft_indexed_before_the_handoff_recovers_from_the_old_room_row() {
+            interrupted_handoff(false, true, true);
+            interrupted_handoff(true, false, true);
+        }
+
+        fn interrupted_handoff(snapshot: bool, claimed: bool, before: bool) {
+            const MINE: &str = "unconfirmed X only";
+            let (svc, mut p, mut h) = open_pair(&format!("r13-crash-window-{snapshot}"), "base");
+            h.r.room_join(h.s, RID).unwrap();
+            h.log.faults.offline = true;
+            save_file(&mut p, &mut h, MINE);
+            p.change(Some("base"), "peer text");
+            p.drive();
+            h.log.faults.offline = false;
+            h.r.on_log_push(LogPush::Reconnected);
+            r12_sync(&mut p, &mut h);
+            if claimed {
+                h.r.fence_report(
+                    h.s,
+                    vec![FenceEditor {
+                        path: PATH.into(),
+                        buffer: revision(MINE.as_bytes()),
+                        dirty: false,
+                    }],
+                )
+                .unwrap();
+            } else {
+                h.r.close(h.s);
+                h.s = session(&mut h.r);
+            }
+            p.op(Op::Rename(w::intent::Rename {
+                id: RID,
+                from: PATH.into(),
+                to: "notes/r13crash.md".into(),
+                update_refs: false,
+                if_revision: None,
+            }));
+            p.drive();
+            let y = B16([98; 16]);
+            let create_y = |p: &mut Node| {
+                p.op(Op::Create(Create {
+                    id: y,
+                    path: Some(PATH.into()),
+                    type_name: None,
+                    frontmatter: None,
+                    body: None,
+                    document: Some(Text::Inline("only Y".into())),
+                }));
+                p.drive();
+            };
+            if snapshot {
+                create_y(&mut p);
+                p.r.build_snapshot_now().unwrap();
+                p.drive();
+                svc.compact(&COL, p.r.head().seq);
+                let _ = h.log.poll_pushes();
+                h.r.on_log_push(LogPush::Reconnected);
+            }
+            h.r.store()
+                .testing_stop_at_inner_commit("notes/r13crash.md", before);
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| h.drive())).is_err());
+            let dir = h.dir.clone();
+            let now = h.now.clone();
+            // Copy the committed database and WAL before any original SQLite handle closes.
+            // Reopening this image does not get a graceful Drop of the original connection.
+            let cut = dir.join("cut-image");
+            fs::create_dir_all(&cut).unwrap();
+            for name in ["state.db", "state.db-wal"] {
+                let from = dir.join(name);
+                if from.exists() {
+                    fs::copy(from, cut.join(name)).unwrap();
+                }
+            }
+            drop(h);
+            fs::rename(dir.join("vault"), cut.join("vault")).unwrap();
+            let durable = open_store(&cut);
+            let offered = durable.hold(&RID).unwrap();
+            let index = durable.disk_state(PATH).map(|d| (d.id, d.rev));
+            let complete = index == Some((Some(RID), revision(MINE.as_bytes())));
+            if before {
+                assert!(
+                    durable
+                        .editor_writes()
+                        .unwrap()
+                        .iter()
+                        .any(|r| r.room_file.as_ref().is_some_and(|h| h.record == RID))
+                );
+            }
+            drop(durable);
+            if !snapshot {
+                create_y(&mut p);
+            }
+            let mut h = reopen(&svc, cut, 2, now);
+            for _ in 0..3 {
+                h.observe();
+                h.advance(16001);
+                r12_sync(&mut p, &mut h);
+            }
+            if !before {
+                assert!(
+                    offered.is_some_and(|h| h.mine == w::snapshot::TextOrBlob::Text(MINE.into()))
+                );
+            }
+            let mine = w::snapshot::TextOrBlob::Text(MINE.into());
+            assert!(
+                h.r.store()
+                    .hold(&RID)
+                    .unwrap()
+                    .is_some_and(|h| h.mine == mine)
+            );
+            assert!(h.r.store().hold(&y).unwrap().is_none_or(|h| h.mine != mine));
+            assert!(
+                complete,
+                "the durable choice and its watcher index did not commit together"
+            );
+        }
+
         fn r12_sync(p: &mut Node, h: &mut Node) {
             for _ in 0..3 {
                 p.drive();

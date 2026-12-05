@@ -1440,6 +1440,7 @@ impl<S: Store> Replica<S> {
                         expect: Expect::Revision(rev(&record.doc)),
                     });
                 }
+                self.store.credit_room_draft(o.token, i)?;
                 tx.ack_observations.push(o.token);
                 self.commit_editor(tx)?;
                 self.end_released_room_members(releases);

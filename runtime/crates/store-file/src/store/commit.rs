@@ -2,6 +2,19 @@
 
 use super::*;
 
+#[cfg(feature = "testing")]
+std::thread_local! {
+    static INTERRUPT_INNER_COMMIT: std::cell::RefCell<Option<(String,bool)>> = const {std::cell::RefCell::new(None)};
+}
+
+#[cfg(feature = "testing")]
+impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
+    /// Interrupt the matching record move or snapshot swap at its inner store commit.
+    pub fn testing_stop_at_inner_commit(&self, path: &str, before: bool) {
+        INTERRUPT_INNER_COMMIT.replace(Some((path.into(), before)));
+    }
+}
+
 impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
     /// Retain one original transaction, including evidence ACK and publication.
     /// This explicit owner is not yet Replica deferred/progress integration.
@@ -237,7 +250,26 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
         {
             self.end_deferral()?;
         }
+        #[cfg(feature = "testing")]
+        let stop = INTERRUPT_INNER_COMMIT.with_borrow(|armed| {
+            armed.as_ref().and_then(|(path, before)| {
+                (matches!(tx.stage, mdbn_replica::store::Stage::Swap)
+                    || (matches!(tx.stage, mdbn_replica::store::Stage::None)
+                        && tx.records_put.iter().any(|r| &r.path == path)))
+                .then_some(*before)
+            })
+        });
+        #[cfg(feature = "testing")]
+        if stop == Some(true) {
+            INTERRUPT_INNER_COMMIT.replace(None);
+            panic!("test interruption before the inner commit");
+        }
         self.inner.commit(tx).map_err(inner_commit_error)?;
+        #[cfg(feature = "testing")]
+        if stop == Some(false) {
+            INTERRUPT_INNER_COMMIT.replace(None);
+            panic!("test interruption after the inner commit");
+        }
         Ok((publishes, acks))
     }
 

@@ -260,29 +260,33 @@ impl<P: FilePlatform + 'static, M: Store, D: DiskDb> Store for FileStore<P, M, D
         let timers = self.timers.clone();
         run_ready(&timers, self.editor_observation_task(path, false)).ok_or_else(suspended)?
     }
-    fn observe_room_draft(
-        &mut self,
-        path: &str,
-        draft: &str,
-        id: Uuid,
-    ) -> StoreResult<Vec<Observation>> {
+    fn observe_room_draft(&mut self, path: &str) -> StoreResult<Vec<Observation>> {
         let timers = self.timers.clone();
-        let observations = run_ready(&timers, self.editor_observation_task(path, true))
-            .ok_or_else(suspended)??;
-        for observation in &observations {
-            if observation.moved_from.is_none()
-                && !observation.from_replaced_file
-                && observation.provenance == Provenance::Normal
-                && matches!(&observation.now, Some(Observed::Text(file)) if file == draft)
-                && let Some(file) = self
-                    .outstanding
-                    .get_mut(&observation.token.0)
-                    .and_then(|o| o.known_after.as_mut())
-            {
-                file.id = Some(id);
-            }
+        run_ready(&timers, self.editor_observation_task(path, true)).ok_or_else(suspended)?
+    }
+    fn credit_room_draft(&mut self, token: ObservationId, id: Uuid) -> StoreResult<()> {
+        self.end_deferral()?;
+        let observation = self
+            .outstanding
+            .get_mut(&token.0)
+            .ok_or_else(|| StoreError::Corrupt("missing verified room observation".into()))?;
+        let disk = observation
+            .known_after
+            .as_mut()
+            .ok_or_else(|| StoreError::Corrupt("verified room observation has no file".into()))?;
+        disk.id = Some(id);
+        // Keep the token outstanding for ordinary acknowledgement. If the inner commit
+        // is interrupted, either the room row or the ordinary choice owns these bytes.
+        if self.disk.get(&observation.path) == Some(disk) {
+            return Ok(());
         }
-        Ok(observations)
+        self.db
+            .apply(vec![(
+                Kind::Disk,
+                observation.path.as_bytes().to_vec(),
+                Some(disk.to_bytes()),
+            )])
+            .map_err(db_err)
     }
     fn editor_file_base(&self, path: &str) -> StoreResult<mdbn_replica::store::FileBase> {
         use mdbn_replica::store::FileBase;
