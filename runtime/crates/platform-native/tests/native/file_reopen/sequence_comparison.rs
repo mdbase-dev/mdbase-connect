@@ -55,6 +55,7 @@ pub(super) struct StepAudit {
     carried: Option<(B16, String)>,
     offline_deletions: BTreeMap<B16, u64>,
     snapshots_seen: u64,
+    reservations: BTreeMap<(u8, B16, String), i64>,
     findings: BTreeSet<String>,
 }
 
@@ -99,6 +100,11 @@ impl StepAudit {
         if let Some(id) = owner {
             self.origins.insert(token.to_owned(), id);
         }
+    }
+
+    pub(super) fn restarted(&mut self, device: u8) {
+        self.reservations
+            .retain(|(owner, _, _), _| *owner != device);
     }
 
     pub(super) fn check(&mut self, pair: &Pair) {
@@ -211,6 +217,7 @@ impl StepAudit {
         }) {
             self.binding = None;
         }
+        let previous = std::mem::take(&mut self.reservations);
         for node in [&pair.holder, &pair.peer] {
             let actual = node.r.testing_session_rooms(node.s);
             let expected = if node.n == pair.holder.n {
@@ -221,7 +228,58 @@ impl StepAudit {
             if actual != expected {
                 self.findings.insert(format!("step {step} ({action}), membership on device {} expected {expected:?}, got {actual:?}",node.n));
             }
+            for row in node.r.store().editor_writes().unwrap() {
+                let Some(history) = row.room_file else {
+                    continue;
+                };
+                let key = mdbn_core::paths::path_key(&row.path);
+                if row.disk.is_none()
+                    && node.r.store().record_at(&key).unwrap() != Some(history.record)
+                    && let Some(until) = node.r.testing_room_expiry(&row.path)
+                {
+                    let reservation = (node.n, history.record, key);
+                    if let Some(first) = previous.get(&reservation) {
+                        assert!(
+                            until <= *first,
+                            "step {step} ({action}), reservation for {reservation:?} advanced from {first} to {until} without a restart"
+                        );
+                    }
+                    self.reservations.insert(reservation, until);
+                }
+            }
             let physical = files(node);
+            // Start from the index so an entirely missing choice is visible.
+            for (path, indexed) in node.r.store().disk_paths() {
+                let Some(id) = node.r.store().disk_state(&path).and_then(|d| d.id) else {
+                    continue;
+                };
+                // A later physical save or unlink has yet to earn this credit.
+                let Some(file) = physical
+                    .get(&path)
+                    .filter(|file| revision(file.as_bytes()) == indexed)
+                else {
+                    continue;
+                };
+                let record = node.r.store().record(&id).unwrap();
+                let key = mdbn_core::paths::path_key(&path);
+                if record
+                    .as_ref()
+                    .is_some_and(|r| mdbn_core::paths::path_key(&r.path) == key || &r.doc == file)
+                {
+                    continue;
+                }
+                let choice = node.r.store().hold(&id).unwrap();
+                let mine = choice
+                    .as_ref()
+                    .filter(|h| mdbn_core::paths::path_key(&h.path) == key)
+                    .and_then(|h| text(Some(&h.mine)));
+                if mine != Some(file.as_str()) {
+                    self.findings.insert(format!(
+                        "step {step} ({action}), indexed bytes for {} at {path} lack the matching offer or confirmed text on device {} (file {}, mine {:?})",
+                        id.to_hex(), node.n, indexed.to_hex(), mine.map(|text| revision(text.as_bytes()).to_hex()),
+                    ));
+                }
+            }
             for hold in node.r.store().holds().unwrap() {
                 if let Some(mine) = text(Some(&hold.mine))
                     && physical.get(&hold.path).is_some_and(|file| file == mine)
@@ -242,28 +300,6 @@ impl StepAudit {
                             node.n
                         ));
                     }
-                }
-
-                if let Some(file) = physical.get(&hold.path)
-                    && node.r.store().disk_state(&hold.path).is_some_and(|index| {
-                        index.id == Some(hold.id) && index.rev == revision(file.as_bytes())
-                    })
-                    && node
-                        .r
-                        .store()
-                        .record_at(&mdbn_core::paths::path_key(&hold.path))
-                        .unwrap()
-                        != Some(hold.id)
-                    && text(Some(&hold.mine)) != Some(file)
-                {
-                    self.findings.insert(format!(
-                        "step {step} ({action}), indexed bytes for {} at {} differ from its offered mine on device {} (file {}, mine {:?})",
-                        hold.id.to_hex(),
-                        hold.path,
-                        node.n,
-                        revision(file.as_bytes()).to_hex(),
-                        text(Some(&hold.mine)).map(|doc| revision(doc.as_bytes()).to_hex()),
-                    ));
                 }
 
                 for (side, doc) in [
@@ -6113,6 +6149,32 @@ fn carried_handoff_interruption(before: bool) {
 
 #[test]
 fn r14_verified_unoffered_save_passes_five_checks() {
+    verified_replacement_with_choice();
+}
+
+#[test]
+fn r15_audit_detects_missing_offer() {
+    let mut pair = verified_replacement_with_choice();
+    pair.holder
+        .r
+        .store_mut()
+        .commit(Tx {
+            holds_del: vec![RID],
+            ..Tx::default()
+        })
+        .unwrap();
+    pair.check_room_owners();
+    assert!(
+        pair.audit
+            .as_ref()
+            .unwrap()
+            .findings
+            .iter()
+            .any(|f| f.contains("lack the matching offer"))
+    );
+}
+
+fn verified_replacement_with_choice() -> Pair {
     let mut pair = Pair::new(88001);
     pair.audit = Some(StepAudit::default());
     for s in [Step::Report(PATH.into()), Step::Join(PATH.into())] {
@@ -6160,6 +6222,7 @@ fn r14_verified_unoffered_save_passes_five_checks() {
     );
 
     assert_eq!(text(Some(&hold.mine)), Some(late.as_str()));
+    pair
 }
 
 #[test]

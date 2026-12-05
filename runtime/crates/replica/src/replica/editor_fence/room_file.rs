@@ -1885,6 +1885,19 @@ impl<S: Store> Replica<S> {
         self.awaiting_room_move(path)
     }
 
+    /// Absolute deadline for the current reservation, including grace after reopen.
+    pub fn testing_room_expiry(&self, path: &str) -> Option<i64> {
+        let key = path_key(path);
+        self.editor_publications
+            .exits
+            .get(&key)
+            .and_then(|e| e.deadline)
+            .or_else(|| match self.editor_publications.deliveries.get(&key) {
+                Some(Delivery::Grace(until)) => Some(*until),
+                _ => None,
+            })
+    }
+
     /// Whether this room source has a scheduled exit or file-move expiry.
     pub fn testing_room_deadline(&self, path: &str) -> bool {
         self.reclaiming_room_file(path)

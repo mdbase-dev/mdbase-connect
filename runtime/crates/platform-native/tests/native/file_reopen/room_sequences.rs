@@ -324,6 +324,7 @@ impl Pair {
         self.claim = None;
         self.room = None;
         if let Some(audit) = &mut self.audit {
+            audit.restarted(self.holder.n);
             audit.unlinked_claim = None;
             audit.joined.clear();
             audit.binding = None;

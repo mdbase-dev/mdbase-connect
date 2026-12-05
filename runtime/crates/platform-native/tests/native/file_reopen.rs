@@ -3742,7 +3742,14 @@ mod review_r3 {
                     .is_some_and(|h| h.mine == mine)
             );
             assert_eq!(fs::read_to_string(h.file()).unwrap(), MINE);
-            if let Some(duplicate) = h.r.store().hold(&y).unwrap() {
+            let duplicate = h.r.store().hold(&y).unwrap();
+            if !before && snapshot && !claimed {
+                assert!(
+                    duplicate.is_some(),
+                    "pristine main re-offers the unclaimed file on Y"
+                );
+            }
+            if let Some(duplicate) = duplicate {
                 assert_eq!(duplicate.mine, mine);
                 h.r.resolve_hold(h.s, y, r::api::HoldResolution::TakeTheirs)
                     .unwrap();
@@ -3755,6 +3762,10 @@ mod review_r3 {
                 }
                 assert_eq!(p.r.store().record(&y).unwrap().unwrap().doc, "only Y");
                 assert_eq!(fs::read_to_string(h.file()).unwrap(), MINE);
+                assert_eq!(
+                    h.r.store().disk_state(PATH).map(|d| (d.id, d.rev)),
+                    Some((Some(RID), revision(MINE.as_bytes())))
+                );
                 assert!(h.r.store().hold(&y).unwrap().is_none());
                 assert_eq!(h.r.store().hold(&RID).unwrap().unwrap().mine, mine);
             }
