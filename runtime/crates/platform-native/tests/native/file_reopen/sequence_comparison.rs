@@ -273,7 +273,9 @@ impl StepAudit {
                     .as_ref()
                     .filter(|h| mdbn_core::paths::path_key(&h.path) == key)
                     .and_then(|h| text(Some(&h.mine)));
-                if mine != Some(file.as_str()) {
+                if mine != Some(file.as_str())
+                    && !pair.pending_answer_accounts_for(node, id, &path, file)
+                {
                     self.findings.insert(format!(
                         "step {step} ({action}), indexed bytes for {} at {path} lack the matching offer or confirmed text on device {} (file {}, mine {:?})",
                         id.to_hex(), node.n, indexed.to_hex(), mine.map(|text| revision(text.as_bytes()).to_hex()),
@@ -1948,6 +1950,34 @@ fn replay_editor_call(
     pair.check_room_owners();
     evidence.remember_records(pair);
     Ok(())
+}
+
+impl Pair {
+    // The indexed file can already contain the result of an offline answer.
+    // Only that answer's own mutation accounts for it, until the receipt settles.
+    fn pending_answer_accounts_for(&self, node: &Node, id: B16, path: &str, file: &str) -> bool {
+        node.n == self.holder.n
+            && self.offline_answer_mutations.iter().any(|mutation| {
+                node.r
+                    .store()
+                    .pending_get(mutation)
+                    .unwrap()
+                    .is_some_and(|pending| {
+                        pending.mutation.ops.iter().any(|op| match op {
+                            w::attachment_runtime_v1::Op::Legacy(Op::Document(d)) if d.id == id => {
+                                d.new.as_ref().is_some_and(|v| {
+                                    v.path == path && matches!(&v.doc, Text::Inline(s) if s == file)
+                                })
+                            }
+                            w::attachment_runtime_v1::Op::Legacy(Op::Create(c)) if c.id == id => {
+                                c.path.as_deref() == Some(path)
+                                    && matches!(&c.document, Some(Text::Inline(s)) if s == file)
+                            }
+                            _ => false,
+                        })
+                    })
+            })
+    }
 }
 
 fn comparison(
@@ -6246,4 +6276,60 @@ fn r14_seed_109724_membership_owner() {
         pair.audit.as_ref().unwrap().findings.is_empty(),
         "verified move ended the source claim before reuse"
     );
+}
+
+#[test]
+fn an_offline_answer_accounts_only_for_the_file_its_mutation_publishes() {
+    for answer in [0, 1] {
+        let (_, evidence) = comparison(109717, answer, true, None, Profile::Room);
+        assert!(
+            !evidence
+                .problems
+                .iter()
+                .any(|f| f.contains("lack the matching offer")),
+            "{:?}",
+            evidence.problems
+        );
+    }
+    let (_, evidence) = comparison(51656, 1, true, None, Profile::FileManager);
+    let step = evidence
+        .problems
+        .iter()
+        .filter(|f| f.starts_with("step 15 ") && f.contains("lack the matching offer"))
+        .collect::<Vec<_>>();
+    assert_eq!(step.len(), 1, "{step:?}");
+    assert!(step[0].contains("at notes/a.md "), "{step:?}");
+}
+
+#[test]
+fn an_offline_answer_credit_expires_when_the_mutation_settles() {
+    for answer in [0, 1] {
+        let mut pair = ordinary_stale_choice(OrdinaryChange::Save);
+        let dirs = [pair.peer.dir.clone(), pair.holder.dir.clone()];
+        pair.step(Step::Link(false)).unwrap();
+        pair.step(Step::Answer(false, RID, answer)).unwrap();
+        let path = if answer == 0 {
+            PATH.to_owned()
+        } else {
+            files(&pair.holder)
+                .into_keys()
+                .find(|p| p.contains("(conflict "))
+                .unwrap()
+        };
+        let id = pair.holder.r.store().disk_state(&path).unwrap().id.unwrap();
+        let file = files(&pair.holder)[&path].clone();
+        assert!(pair.pending_answer_accounts_for(&pair.holder, id, &path, &file));
+        assert!(!pair.pending_answer_accounts_for(&pair.holder, id, DEST, &file));
+        assert!(!pair.pending_answer_accounts_for(&pair.holder, B16([32; 16]), &path, &file));
+        assert!(!pair.pending_answer_accounts_for(&pair.holder, id, &path, "different bytes"));
+        let answers = std::mem::take(&mut pair.offline_answer_mutations);
+        assert!(!pair.pending_answer_accounts_for(&pair.holder, id, &path, &file));
+        pair.offline_answer_mutations = answers;
+        pair.step(Step::Link(true)).unwrap();
+        assert!(!pair.pending_answer_accounts_for(&pair.holder, id, &path, &file));
+        drop(pair);
+        for dir in dirs {
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
 }

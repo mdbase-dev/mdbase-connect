@@ -251,6 +251,7 @@ struct Pair {
     claim: Option<String>,
     room: Option<B16>,
     audit: Option<comparison::StepAudit>,
+    offline_answer_mutations: BTreeSet<B16>,
     fresh: u8,
     trace: Vec<String>,
     edit_index: Option<usize>,
@@ -283,6 +284,7 @@ impl Pair {
             claim: None,
             room: None,
             audit: None,
+            offline_answer_mutations: BTreeSet::new(),
             fresh: 32,
             trace: vec![],
             edit_index: None,
@@ -663,6 +665,9 @@ impl Pair {
                         return Ok(());
                     }
                     return Err(format!("refused choice: {:?}", receipt.problem));
+                }
+                if !peer && !self.online && receipt.state == w::client::ReceiptState::Pending {
+                    self.offline_answer_mutations.insert(receipt.mutation);
                 }
                 if let Some(w::snapshot::TextOrBlob::Text(s)) = discarded {
                     self.written.retain(|t| !s.contains(t));
