@@ -1349,7 +1349,9 @@ impl<S: Store> Replica<S> {
                 mdbn_wire::attachment_runtime_v1::Op::Legacy(mdbn_wire::intent::Op::Document(d)),
             ] = p.mutation.ops.as_slice()
         {
-            self.finish_room_move(&mut tx, &p.mutation, &mut releases)?;
+            if let Some(carried) = self.carried_room_row(&p) {
+                self.finish_room_move(&mut tx, carried, &mut releases)?;
+            }
             for previous in self.room_rows_for_record(d.id) {
                 let mut row = previous.clone();
                 if let Some(record) = self.store.record(&d.id)?

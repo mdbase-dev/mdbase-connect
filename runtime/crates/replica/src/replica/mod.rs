@@ -1320,6 +1320,12 @@ impl<S: Store> Replica<S> {
         i64::try_from(self.host.clock.now_ms()).unwrap_or(i64::MAX)
     }
 
+    /// Give paired fixture runs identical future UUIDs after their setup actions diverged.
+    #[cfg(feature = "test-fixtures")]
+    pub fn testing_set_entropy(&mut self, entropy: Box<dyn crate::crypto::CsprngEntropy>) {
+        self.host.entropy = entropy;
+    }
+
     /// A fresh UUIDv7 from the injected clock and entropy.
     pub(crate) fn mint_v7(&mut self) -> Uuid {
         let mut r = [0u8; 10];
@@ -1391,7 +1397,9 @@ impl<S: Store> Replica<S> {
             last = Some(l.order);
             for row in rows {
                 if removed.contains(&row.mutation.id) {
-                    self.finish_room_move(&mut tx, &row.mutation, &mut releases)?;
+                    if let Some(carried) = self.carried_room_row(&row) {
+                        self.finish_room_move(&mut tx, carried, &mut releases)?;
+                    }
                     continue;
                 }
                 max_order = max_order.max(row.order);
@@ -1455,6 +1463,13 @@ impl<S: Store> Replica<S> {
                         })
                         .unwrap_or_default();
                     if effects != row.effects {
+                        if let Some(carried) = self.carried_room_row(&row)
+                            && !effects.iter().any(|e| matches!(e, mdbn_wire::entry::Effect::PutRecord(r)
+                                if r.id == carried.room_file.as_ref().unwrap().record
+                                    && mdbn_core::paths::path_key(&r.path) == mdbn_core::paths::path_key(&carried.path)))
+                        {
+                            self.finish_room_move(&mut tx, carried, &mut releases)?;
+                        }
                         for k in crate::plan::effect_keys(&effects)
                             .into_iter()
                             .chain(crate::plan::effect_keys(&row.effects))
@@ -1518,6 +1533,9 @@ impl<S: Store> Replica<S> {
         let holds_changed = !tx.holds_put.is_empty();
         if !removed.is_empty() || !tx.pending_put.is_empty() || holds_changed {
             self.stage_rebuilt_editor_writes(&mut tx, &layer)?;
+            if holds_changed && !self.editor_publications.room_paths.is_empty() {
+                self.handoff_replanned_drafts(&mut tx, &mut releases)?;
+            }
             let changes = self.editor_changes(&mut tx)?;
             self.store.commit(tx)?;
             self.remember_editor_writes(changes);

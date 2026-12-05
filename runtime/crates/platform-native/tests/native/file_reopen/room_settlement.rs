@@ -957,12 +957,7 @@ fn a_stale_file_on_the_second_rename_must_preserve_the_peers_replacement() {
     }
 }
 
-pub(super) fn state_after_peer_edit(
-    peer: &mut Node,
-    holder: &mut Node,
-    id: B16,
-    answer: usize,
-) -> std::collections::BTreeMap<String, String> {
+pub(super) fn answer_then_peer_edit(peer: &mut Node, holder: &mut Node, id: B16, answer: usize) {
     let how = [
         r::api::HoldResolution::KeepMine,
         r::api::HoldResolution::KeepBoth,
@@ -990,6 +985,15 @@ pub(super) fn state_after_peer_edit(
     settle(peer, holder);
     holder.advance(310_000);
     observe_pair(peer, holder);
+}
+
+pub(super) fn state_after_peer_edit(
+    peer: &mut Node,
+    holder: &mut Node,
+    id: B16,
+    answer: usize,
+) -> std::collections::BTreeMap<String, String> {
+    answer_then_peer_edit(peer, holder, id, answer);
     let mut snapshots = vec![];
     for node in [peer, holder] {
         let records: std::collections::BTreeMap<_, _> = node
@@ -1073,6 +1077,8 @@ fn a_peer_body_confirmed_at_the_new_name_is_remembered_by_the_old_room_row() {
         let ahead = doc("holder ahead").replace("old", "holder title");
         save_file(&mut p, &mut h, &ahead);
         assert!(h.r.store().hold(&RID).unwrap().is_some());
+        // The old file cannot hand off until the watcher verifies its text.
+        fs::write(h.file(), [0xff]).unwrap();
         if snapshot {
             h.log.faults.offline = true;
         }
@@ -1161,6 +1167,8 @@ fn compacted_confirmation_remembers_the_peer_body_after_the_original_record_move
     let ahead = "a\na\nlocally ahead";
     fs::write(h.file(), ahead).unwrap();
     h.report(h.s, ahead).unwrap();
+    // The old file cannot hand off until the watcher verifies its text.
+    fs::write(h.file(), [0xff]).unwrap();
     p.drive();
     let merged = record_text(&p).unwrap();
     assert_eq!(merged, "b\na\na\n");
@@ -1237,6 +1245,8 @@ fn both_room_files_for_the_moved_id_remember_its_next_confirmed_body() {
     settle(&mut p, &mut h);
     let draft = doc("holder words").replace("old", "holder title");
     save_file(&mut p, &mut h, &draft);
+    // The old file cannot hand off until the watcher verifies its text.
+    fs::write(h.file(), [0xff]).unwrap();
     move_peer(&mut p);
     settle(&mut p, &mut h);
     let dest = h.dir.join("vault").join(DEST);
@@ -1435,6 +1445,8 @@ fn r9_leave_reads_the_current_claim_when_two_paths_name_the_same_room() {
     settle(&mut p, &mut h);
     let draft = doc("draft words").replacen("old", "holder title", 1);
     save_file(&mut p, &mut h, &draft);
+    // The old file cannot hand off until the watcher verifies its text.
+    fs::write(h.file(), [0xff]).unwrap();
     move_peer(&mut p);
     settle(&mut p, &mut h);
     let dest = h.dir.join("vault").join(DEST);
@@ -1555,6 +1567,8 @@ fn r10_two_file_leave_order_and_owner() {
             settle(&mut p, &mut h);
             let draft = doc("draft words").replace("old", "holder title");
             save_file(&mut p, &mut h, &draft);
+            // The old file cannot hand off until the watcher verifies its text.
+            fs::write(h.file(), [0xff]).unwrap();
             p.op(Op::Rename(w::intent::Rename {
                 id: RID,
                 from: PATH.into(),
@@ -1637,6 +1651,8 @@ fn r10_leave_observes_both_files() {
             settle(&mut p, &mut h);
             let draft = doc("draft words").replace("old", "holder title");
             save_file(&mut p, &mut h, &draft);
+            // The old file cannot hand off until the watcher verifies its text.
+            fs::write(h.file(), [0xff]).unwrap();
             p.op(Op::Rename(w::intent::Rename {
                 id: RID,
                 from: PATH.into(),
@@ -1723,5 +1739,121 @@ fn r10_leave_observes_both_files() {
                 "{destination} split={split}: missed current save"
             );
         }
+    }
+}
+
+#[test]
+fn an_answer_after_a_handed_off_exit_capture_matches_the_ordinary_choice() {
+    use r::api::HoldResolution::{KeepBoth, KeepMine, TakeTheirs, Use};
+
+    for answer in [KeepMine, TakeTheirs, KeepBoth, Use("kumquat".into())] {
+        let mut controls = Vec::new();
+        for mode in ["ordinary", "queued", "sent"] {
+            let (_, mut p, mut h) = open_pair("handed-off-receipt", "pear");
+            if mode == "ordinary" {
+                release(&mut p, &mut h);
+                h.log.faults.offline = true;
+                save_file(&mut p, &mut h, "lemon");
+                p.change(Some("pear"), "apple");
+                p.drive();
+                h.log.faults.offline = false;
+                h.r.on_log_push(LogPush::Reconnected);
+                settle(&mut p, &mut h);
+                move_peer(&mut p);
+            } else {
+                h.r.room_join(h.s, RID).unwrap();
+                p.r.room_join(p.s, RID).unwrap();
+                save_file(&mut p, &mut h, "lemon");
+                release(&mut p, &mut h);
+                if mode == "queued" {
+                    h.r.on_log_push(LogPush::Disconnected);
+                    h.log.faults.offline = true;
+                }
+                h.now.0.set(h.now.0.get() + ROOM_FILE_RECLAIM_MS);
+                h.r.tick();
+                let capture = h.r.store().pending(None, 1).unwrap()[0].mutation.id;
+                let mut sent = None;
+                for _ in 0..if mode == "sent" { 8 } else { 0 } {
+                    for call in h.r.take_log_calls() {
+                        if matches!(call.request, LogRequest::Append(_)) {
+                            assert!(sent.replace(call).is_none());
+                        } else {
+                            let reply = h.log.call(call.request);
+                            h.r.on_log_reply(call.id, reply);
+                        }
+                    }
+                    h.r.tick();
+                }
+                assert_eq!(sent.is_some(), mode == "sent");
+                checkpoint(&mut p, "pear", "apple");
+                p.drive();
+                move_peer(&mut p);
+                if let Some(call) = sent {
+                    for push in h.log.poll_pushes() {
+                        h.r.on_log_push(push);
+                    }
+                    let reply = h.log.call(call.request);
+                    h.r.on_log_reply(call.id, reply);
+                } else {
+                    h.log.faults.offline = false;
+                    h.r.on_log_push(LogPush::Reconnected);
+                }
+                settle(&mut p, &mut h);
+                assert_eq!(
+                    h.r.receipt(h.s, capture).unwrap().state,
+                    w::client::ReceiptState::Rejected
+                );
+                assert_eq!(h.r.refused_files().count(), 0);
+            }
+            settle(&mut p, &mut h);
+            assert_original_choice(&mut h, PATH, "lemon", "apple");
+            assert!(h.r.store().editor_writes().unwrap().is_empty());
+            h.now.0.set(1_700_000_310_000);
+            h.r.testing_set_entropy(Box::new(r::crypto::TestEntropy::new(84)));
+            h.r.resolve_hold(h.s, RID, answer.clone()).unwrap();
+            let mut outcome = Vec::new();
+            for later in [false, true] {
+                if later {
+                    let doc = p.r.store().record(&RID).unwrap().unwrap();
+                    let at = |text| DocVersion {
+                        path: doc.path.clone(),
+                        doc: Text::Inline(text),
+                    };
+                    p.op(Op::Document(Document {
+                        id: RID,
+                        base: Some(at(doc.doc.clone())),
+                        new: Some(at(format!("{} later", doc.doc))),
+                        if_revision: None,
+                    }));
+                }
+                settle(&mut p, &mut h);
+                h.advance(310_000);
+                observe_pair(&mut p, &mut h);
+                for node in [&p, &h] {
+                    let rows = node
+                        .r
+                        .confirmed_records()
+                        .unwrap()
+                        .into_iter()
+                        .map(|r| (r.path, (r.id, r.doc)))
+                        .collect::<std::collections::BTreeMap<_, _>>();
+                    let files = super::sequences::files(node);
+                    let holds = node.r.store().holds().unwrap();
+                    if answer == KeepBoth {
+                        assert!(holds.is_empty());
+                        assert_eq!(files[DEST], if later { "apple later" } else { "apple" });
+                        assert!(
+                            files
+                                .iter()
+                                .any(|(p, d)| p.contains("(conflict ") && d == "lemon")
+                        );
+                    }
+                    outcome.push((rows, files, holds));
+                }
+            }
+            controls.push(outcome);
+        }
+        assert_eq!(controls[0], controls[1], "queued capture, {answer:?}");
+        assert_eq!(controls[0], controls[2], "sent capture, {answer:?}");
     }
 }

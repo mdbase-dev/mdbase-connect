@@ -1096,9 +1096,10 @@ the answer submits the entire chosen document.
 
 A header-only answer preserves the current confirmed path and never reverses a rename.
 A whole-document answer at a note’s earlier displayed name returns the note to that
-name, as it does without a room. For a room choice, if the source is verified gone,
-or if the choice was displaced and the source file is missing, the replica uses the
-surviving name when the note still exists.
+name, as it does without a room. One exception applies while the room row at
+the missing source is waiting for the watcher to report its move or unlink.
+A whole-document answer to that displaced choice uses the note’s surviving
+name during this window.
 
 Keep both also preserves the saved file as a conflict copy. If the peer
 deletes the record before the answer, the marker clears and the ordinary
@@ -2062,20 +2063,23 @@ for retry. A successful read that cannot verify F ends the agreement.
 Ordinary ingest offers a changed file against the confirmed record when
 its provenance cannot be established.
 
-When a live entry or snapshot confirms a different note at a reserved path,
-the same transaction retires the old row. Its existing choice stays with the
-old note, including after deletion. In the absence of a choice, verified
-text that differs from the agreement becomes a choice on the old ID.
-Unverified bytes stay on disk for ordinary file handling. When only the
-old note has moved away, unverified bytes can reserve its previous path
-until the exit deadline. A fresh join is declined when the reported path has another confirmed
-owner or carries a room row for another note. A report containing that path
-still establishes the ordinary editor claims. A verified file move can
-carry an existing binding ahead of confirmation. If the move settles at a
-different name, the replica retires the carried row and reconciles the file
-on the same note. Confirmation retires the previous note’s reservation. Rejection leaves the
-incoming note at its confirmed name. When the replica retires a binding, it
-sends `room-end` with `file_released` to the member still claiming that file.
+When a confirmed move leaves a verified draft at the old name, the replica
+offers the whole document on the original note. In that transaction it
+acknowledges the file observation for the offered bytes and ends the binding.
+An editor still claiming the path keeps its ordinary editor row with those
+bytes as its disk base. A later genuine save follows ordinary file handling.
+
+A room row can remain at a name its note has left in three circumstances.
+A missing file waits for the watcher's existing move or unlink window.
+Unreadable bytes reserve the path until the exit deadline. A verified local
+move may carry the row to its destination while its mutation is pending.
+If the move settles elsewhere, the file is reconciled on its original note.
+Confirmation of another note at a reserved name retires the old row.
+A join is declined while another note owns the claimed path or has a
+carried room row there. At a name the holder has reused before confirmation,
+a different note’s open choice on that file also prevents binding. The editor can still report its ordinary claims. When retirement
+ends a member's last binding for that note, the replica sends that member
+`room-end` with `file_released`.
 A claimed file that is absent at admission has no disk ancestor. The editor
 can create the file with its first save. If it leaves the file absent, ordinary
 publication can create the confirmed document after the binding ends.

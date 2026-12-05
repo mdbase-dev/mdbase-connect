@@ -898,9 +898,7 @@ impl<S: Store> Replica<S> {
         let mut releases = Vec::new();
         let changes = self
             .stage_snapshot_editor_writes(&mut staged, self.install_rows.index.record_files())
-            .and_then(|()| {
-                self.stage_snapshot_room_files(&mut staged, &self.install_rows.index, &mut releases)
-            })
+            .and_then(|()| self.stage_snapshot_room_files(&mut staged, &mut releases))
             .and_then(|()| self.editor_changes(&mut staged));
         let editor_writes = match changes {
             Ok(changes) => changes,

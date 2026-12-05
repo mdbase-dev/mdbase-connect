@@ -1742,6 +1742,10 @@ mod review_r3 {
                             .any(|h| h.mine == w::snapshot::TextOrBlob::Text(AHEAD.into()))
                     );
                     let other = session(&mut h.r);
+                    if rename {
+                        assert!(h.report(other, AHEAD).is_err());
+                        h.r.fence_report(h.s, vec![]).unwrap();
+                    }
                     h.report(other, AHEAD).unwrap();
                 }
             }

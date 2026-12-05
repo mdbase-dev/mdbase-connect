@@ -1406,25 +1406,45 @@ impl<S: Store> Replica<S> {
             .map(|h| h.record);
         let id = source_owner.or(reserved).or(id);
         let room_row = source_row.filter(|_| reserved == id);
-        if let (Some(i), Some(row), Some(_)) = (id, room_row, text.as_deref())
+        if let (Some(i), Some(row), Some(file)) = (id, room_row, text.as_deref())
             && o.moved_from.is_none()
-            && row.disk.is_none()
-            && let Some(record) = self.store.record(&i)?
-            && record.path != from
+            && o.provenance == Provenance::Normal
+            && !o.from_replaced_file
+            && self.store.record_at(&mdbn_core::paths::path_key(&from))? != Some(i)
+            && source_owner != Some(i)
         {
-            let mut tx = Tx::default();
-            self.handoff_room_move(&mut tx, row, i, &record.doc)?;
-            if !tx.holds_put.is_empty() && self.editor_row(&record.path).is_none() {
-                // While the source was unreadable the record had a second physical
-                // file. The choice now reserves the source for the original ID.
-                tx.publish.push(Publish::Delete {
-                    id: Some(i),
-                    path: record.path,
-                    expect: Expect::Revision(rev(&record.doc)),
-                });
+            let record = self.store.record(&i)?;
+            let hold = self.store.hold(&i)?;
+            if hold.is_some()
+                || (row.disk.as_deref() != Some(file)
+                    && record.as_ref().is_none_or(|r| r.doc != file))
+            {
+                let mut tx = Tx::default();
+                let mut releases = Vec::new();
+                self.handoff_verified_source(
+                    &mut tx,
+                    row,
+                    file.into(),
+                    record.as_ref().map(|r| r.doc.as_str()),
+                    hold,
+                    &mut releases,
+                );
+                if let Some(record) = record
+                    && row.disk.is_none()
+                    && self.editor_row(&record.path).is_none()
+                {
+                    tx.publish.push(Publish::Delete {
+                        id: Some(i),
+                        path: record.path,
+                        expect: Expect::Revision(rev(&record.doc)),
+                    });
+                }
+                tx.ack_observations.push(o.token);
+                self.commit_editor(tx)?;
+                self.end_released_room_members(releases);
+                self.push_holds();
+                return Ok(());
             }
-            tx.ack_observations.push(o.token);
-            return self.commit_editor(tx);
         }
 
         if let (Some(i), Some(row), Some(file)) = (id, room_row, text.as_deref())
@@ -2287,14 +2307,6 @@ impl<S: Store> Replica<S> {
                 || matches!(&source, Some(crate::store::FileBase::Text(file)) if body == row.pieces(file).1)
         });
         let moved_room_choice = displaced && header.is_none();
-        let restore_absent = missing_source
-            && !moved_room_choice
-            && matches!(how, HoldResolution::KeepMine | HoldResolution::Use(_))
-            && self
-                .store
-                .disk_revision(&hold.path)
-                .map_err(store_err)?
-                .is_none();
         let mut release = Tx {
             holds_del: vec![id],
             ..Tx::default()
@@ -2320,17 +2332,17 @@ impl<S: Store> Replica<S> {
             }
             release.editor_writes_put.push(row);
         }
-        if restore_absent {
-            self.retire_room_source(&mut release, &hold.path);
-        }
-        let publish_absent = restore_absent || moved_room_choice && missing_source;
+        // During the watcher's move window the missing source may have been
+        // renamed locally. The record's surviving name owns a whole-file answer.
+        let pending_room_move =
+            moved_room_choice && missing_source && self.awaiting_room_move(&hold.path);
         let base = header
             .as_ref()
             .map(|(_, r)| (&r.path, &r.doc))
             .or_else(|| current.as_ref().map(|(path, doc)| (path, doc)));
         let doc_op = |text: String| -> ApiResult<Op> {
             let path = base
-                .filter(|_| header.is_some() || publish_absent)
+                .filter(|_| header.is_some() || pending_room_move)
                 .map_or(&hold.path, |(path, _)| path);
             let text = match &header {
                 Some((row, r)) => row.with_body(&text, row.pieces(&r.doc).1).ok_or_else(|| {
@@ -2380,7 +2392,11 @@ impl<S: Store> Replica<S> {
             }
             other => other,
         };
-        let disk_shown = if publish_absent { None } else { disk_shown };
+        let disk_shown = if moved_room_choice && missing_source {
+            None
+        } else {
+            disk_shown
+        };
         let mut ops = match how {
             HoldResolution::TakeTheirs if dismiss.is_empty() => {
                 // Nothing to submit: releasing the hold is the whole decision.

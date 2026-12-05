@@ -105,29 +105,48 @@ fn has_room_file(node: &Node, path: &str) -> bool {
 }
 
 pub(super) fn check_room_owners(node: &Node, step: usize, action: &str) {
-    check_room_owners_after_move(node, step, action, |_, _| false);
+    check_room_owners_after_move(node, step, action, |_, _, _| false);
 }
 
 pub(super) fn check_room_owners_after_move(
     node: &Node,
     step: usize,
     action: &str,
-    verified: impl Fn(&str, B16) -> bool,
+    verified: impl Fn(&str, &str, B16) -> bool,
 ) {
     let rows = node.r.store().editor_writes().unwrap();
-    let pending_move = |path: &str, id| {
+    let pending_move = |path: &str, id, allow_source| {
         node.r.store().pending(None, 100).unwrap().iter().any(|p| {
-            !p.submitted && p.mutation.source == w::intent::Source::External
-                && matches!(p.mutation.ops.as_slice(), [w::attachment_runtime_v1::Op::Legacy(Op::Document(d))]
-                    if d.id == id && matches!((&d.base,&d.new),(Some(a),Some(b)) if a.path != b.path
-                        && (a.path == path || b.path == path) && verified(&b.path,id)))
+            let [w::attachment_runtime_v1::Op::Legacy(Op::Document(d))] = p.mutation.ops.as_slice()
+            else {
+                return false;
+            };
+            let (Some(from), Some(to)) = (&d.base, &d.new) else {
+                return false;
+            };
+            if p.mutation.source != w::intent::Source::External
+                || d.id != id
+                || from.path == to.path
+            {
+                return false;
+            }
+            let assigned = p
+                .effects
+                .iter()
+                .find_map(|e| match e {
+                    w::entry::Effect::PutRecord(r) if r.id == id => Some(&r.path),
+                    _ => None,
+                })
+                .unwrap_or(&to.path);
+            ((allow_source && from.path == path) || assigned == path)
+                && verified(&from.path, &to.path, id)
         })
     };
     for (path, id) in node.r.testing_claimed_rooms() {
         assert!(
             rows.iter()
                 .any(|r| r.path == path && r.room_file.as_ref().is_some_and(|h| h.record == id))
-                || pending_move(&path, id),
+                || pending_move(&path, id, true),
             "step {step} ({action}): joined holder of {id:?} claims {path} without a binding"
         );
     }
@@ -138,19 +157,23 @@ pub(super) fn check_room_owners_after_move(
             .store()
             .record_at(&mdbn_core::paths::path_key(&row.path))
             .unwrap();
-        let pending_move = verified(&row.path, room.record) && pending_move(&row.path, room.record);
+        let pending_move = pending_move(&row.path, room.record, false);
+        if owner == Some(room.record) || pending_move {
+            continue;
+        }
+        let base = node.r.store().editor_file_base(&row.path).unwrap();
+        let waiting = node.r.store().testing_waits_for_move(&row.path)
+            || node.r.testing_awaiting_room_move(&row.path);
+        let reserved = node.r.testing_room_deadline(&row.path);
         assert!(
-            owner.is_none_or(|id| id == room.record) || pending_move,
-            "step {step} ({action}): {:?} reserves {} owned by {owner:?}",
-            room.record,
-            row.path
-        );
-        assert!(
-            owner.is_some()
-                || pending_move
-                || node.r.store().hold(&room.record).unwrap().is_some()
-                || node.r.testing_room_deadline(&row.path),
-            "step {step} ({action}): {:?} at {} has no confirmed owner, choice or deadline",
+            owner.is_none()
+                && (waiting
+                    || (reserved
+                        && matches!(
+                            base,
+                            r::store::FileBase::Absent | r::store::FileBase::Unverified
+                        ))),
+            "step {step} ({action}): {:?} retains {} (owner {owner:?}, file {base:?}, watcher {waiting}, reservation {reserved})",
             room.record,
             row.path
         );
@@ -206,6 +229,7 @@ pub(super) fn physical_file(node: &Node, path: &str) -> Option<mdbn_store_file::
 struct RemovedSource {
     /// Identity of the indexed file physically replaced by this rename.
     replaced: Option<B16>,
+    verified_owner: Option<B16>,
     text: String,
     physical: Option<mdbn_store_file::platform::FileId>,
     rename: Option<(String, Option<B16>)>,
@@ -334,14 +358,12 @@ impl Pair {
                 node,
                 self.trace.len(),
                 self.trace.last().map_or("initial", String::as_str),
-                |path, id| {
+                |from, to, id| {
                     node.n == self.holder.n
-                        && self
-                            .renamed_from_index
-                            .get(path)
-                            .is_some_and(|(file, owner)| {
-                                *owner == id && physical_file(node, path) == Some(*file)
-                            })
+                        && self.removed_sources.get(from).is_some_and(|source| {
+                            source.verified_owner == Some(id)
+                                && source.rename.as_ref().is_some_and(|(dest, _)| dest == to)
+                        })
                 },
             );
         }
@@ -421,12 +443,13 @@ impl Pair {
                     let physical = physical_file(h, &from);
                     let prior = self.renamed_from_index.remove(&from);
                     self.renamed_from_index.remove(&to);
-                    if let Some(file) = physical
-                        && let Some(owner) = prior
+                    let verified_owner = physical.and_then(|file| {
+                        prior
                             .filter(|(previous, _)| *previous == file)
                             .map(|(_, owner)| owner)
                             .or_else(|| indexed.filter(|row| row.file_id == Some(file))?.id)
-                    {
+                    });
+                    if let (Some(file), Some(owner)) = (physical, verified_owner) {
                         self.renamed_from_index.insert(to.clone(), (file, owner));
                     }
                     let dst = h.dir.join("vault").join(&to);
@@ -441,6 +464,7 @@ impl Pair {
                         from.clone(),
                         RemovedSource {
                             replaced,
+                            verified_owner,
                             text,
                             physical,
                             rename: Some((to.clone(), id)),
@@ -480,6 +504,7 @@ impl Pair {
                         path.clone(),
                         RemovedSource {
                             replaced: None,
+                            verified_owner: None,
                             text: old,
                             physical: None,
                             rename: None,

@@ -4261,6 +4261,70 @@ fn save(n: &mut Node, path: &str, text: Option<&str>) -> Uuid {
     rows.last().unwrap().mutation.id
 }
 
+// A conditional exit capture can settle after ownership passed to an ordinary choice.
+fn refused_document_targets(conditional: bool, offered: Option<(B16, &str)>) -> Vec<String> {
+    let mut holder = node(&FakeLogService::new(), 1);
+    create(&mut holder, 1, "a.md", "pear");
+    settle(&mut [&mut holder]);
+    let mutation = save(&mut holder, "a.md", Some("lemon"));
+    let mut row = holder.r.store().pending_get(&mutation).unwrap().unwrap();
+    let [mdbn_wire::attachment_runtime_v1::Op::Legacy(Op::Document(doc))] =
+        row.mutation.ops.as_mut_slice()
+    else {
+        panic!("expected the disk capture")
+    };
+    if conditional {
+        doc.if_revision = Some(h("pear"));
+    }
+    if let Some((id, mine)) = offered {
+        holder
+            .r
+            .store_mut()
+            .commit(Tx {
+                holds_put: vec![Hold {
+                    id,
+                    path: "a.md".into(),
+                    reason: mdbn_wire::client::HoldReason::Conflict,
+                    since: 0,
+                    base: Some(mdbn_wire::snapshot::TextOrBlob::Text("pear".into())),
+                    mine: mdbn_wire::snapshot::TextOrBlob::Text(mine.into()),
+                    theirs: Some(mdbn_wire::snapshot::TextOrBlob::Text("apple".into())),
+                    saves: 1,
+                }],
+                ..Tx::default()
+            })
+            .unwrap();
+    }
+    let problem = crate::api::ErrorCode::Conflict.problem_with_reason("revision", "stale");
+    holder
+        .r
+        .refused_targets(&row.mutation, row.submitted, &row.effects, &problem)
+        .unwrap()
+        .into_iter()
+        .map(|file| file.path)
+        .collect()
+}
+
+#[test]
+fn an_ordinary_refused_write_keeps_its_fence_with_an_identical_offer() {
+    assert_eq!(
+        refused_document_targets(false, Some((B16([1; 16]), "lemon"))),
+        ["a.md"]
+    );
+}
+
+#[test]
+fn a_refused_exit_capture_needs_its_exact_document_on_its_own_choice() {
+    for offer in [
+        None,
+        Some((B16([1; 16]), "lemon!")),
+        Some((B16([2; 16]), "lemon")),
+    ] {
+        assert_eq!(refused_document_targets(true, offer), ["a.md"]);
+    }
+    assert!(refused_document_targets(true, Some((B16([1; 16]), "lemon"))).is_empty());
+}
+
 fn refused(n: &Node) -> Vec<(String, Option<String>)> {
     n.r.refused_files()
         .map(|(p, problem, _)| (p.to_string(), problem.reason.clone()))

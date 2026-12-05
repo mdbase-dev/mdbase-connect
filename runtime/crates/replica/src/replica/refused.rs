@@ -384,11 +384,20 @@ impl<S: Store> Replica<S> {
             && problem.reason.as_deref() == Some("revision")
             && let [rt::Op::Legacy(Op::Document(d))] = &m.ops[..]
             && d.if_revision.is_some()
-            && d.base
-                .as_ref()
-                .is_some_and(|v| self.room_file_row(&v.path).is_some())
+            && let (Some(base), Some(proposed)) = (&d.base, &d.new)
         {
-            return Ok(Vec::new());
+            // A live exit retries the decision. After handoff the ordinary choice
+            // owns the rejected capture only while it offers those exact bytes.
+            if self.room_file_row(&base.path).is_some_and(|row| {
+                row.room_file
+                    .as_ref()
+                    .is_some_and(|room| room.record == d.id)
+            }) || matches!(
+                (&proposed.doc, self.store.hold(&d.id)?.as_ref().map(|hold| &hold.mine)),
+                (Text::Inline(doc), Some(TextOrBlob::Text(mine))) if doc == mine
+            ) {
+                return Ok(Vec::new());
+            }
         }
         let from_app = submitted;
         Ok(self

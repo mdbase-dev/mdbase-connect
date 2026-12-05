@@ -28,6 +28,12 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
             .collect()
     }
 
+    /// Whether the watcher is holding a possible move at this name until its deadline.
+    #[cfg(feature = "testing")]
+    pub fn testing_waits_for_move(&self, path: &str) -> bool {
+        self.missing.contains_key(path) || self.appeared.contains_key(path)
+    }
+
     /// What the store believes is at `path`.
     pub fn disk_state(&self, path: &str) -> Option<&DiskState> {
         self.disk.get(path)

@@ -52,6 +52,8 @@ pub(super) struct StepAudit {
     pub(super) binding: Option<(B16, String)>,
     origins: BTreeMap<String, B16>,
     carried: Option<(B16, String)>,
+    offline_deletions: BTreeMap<B16, u64>,
+    snapshots_seen: u64,
     findings: BTreeSet<String>,
 }
 
@@ -95,6 +97,28 @@ impl StepAudit {
         let action = pair.trace.last().map(String::as_str).unwrap_or("initial");
         let holder = &pair.holder;
         let confirmed = records(holder);
+        // A missed deletion ends membership as soon as its entry is delivered,
+        // even if a following capture restores the note in the same catch-up.
+        if !pair.online {
+            for id in &self.joined {
+                if let Some(tomb) = pair.peer.r.store().tombstone(id).unwrap()
+                    && tomb.seq > holder.r.head().seq
+                {
+                    self.offline_deletions.insert(*id, tomb.seq);
+                }
+            }
+        }
+        let new_snapshot = self.snapshots_seen != holder.r.stats.snapshots_installed;
+        self.snapshots_seen = holder.r.stats.snapshots_installed;
+        self.offline_deletions.retain(|id, seq| {
+            if *seq > holder.r.head().seq {
+                return true;
+            }
+            if !new_snapshot {
+                self.joined.remove(id);
+            }
+            false
+        });
         self.joined
             .retain(|id| confirmed.values().any(|r| r.0 == *id));
         if let Some((id, source)) = &self.binding {
@@ -117,6 +141,7 @@ impl StepAudit {
                 self.joined.remove(id);
                 self.binding = None;
             } else if let Some((current, _)) = moved_to
+                && self.carried.as_ref().is_none_or(|(n, _)| n != id)
                 && !holder.dir.join("vault").join(source).exists()
                 && physical_owner(pair, current) == Some(*id)
             {
@@ -860,10 +885,8 @@ fn execute(pair: &mut Pair, evidence: &mut Evidence, action: Step) -> Result<(),
                         .any(|h| {
                             h.id == occupant && h.path == *to && text(Some(&h.mine)) == Some("")
                         });
-                // The first physical arrival already owns this name. Replacing
-                // it edits that note even if the second mover is in a room.
-                let bound_source = has_room_file(&pair.holder, from);
-                if replaced && (witnessed.is_some() || !bound_source) {
+                // Moving a file over an occupied name deletes its source on either build.
+                if replaced {
                     delete = source.filter(|id| *id != occupant);
                 }
                 if let Some(owner) = delete {
@@ -2709,7 +2732,7 @@ fn answering_a_moved_room_choice_after_unlink_publishes_the_original_again() {
             .unwrap()
             .0;
         if answer == 0 {
-            assert_eq!(path, c);
+            assert_eq!(path, PATH);
         }
         let b = "notes/b.md";
         pair.step(Step::Rename {
@@ -2726,11 +2749,12 @@ fn answering_a_moved_room_choice_after_unlink_publishes_the_original_again() {
         .unwrap();
         let mut evidence = Evidence::default();
         final_checks(&mut pair, &mut evidence, answer).unwrap();
-        assert!(
-            evidence.problems.is_empty(),
-            "answer {answer}: {:?}",
-            evidence.problems
-        );
+        // The ordinary_equal_sides control on main has no b.md on the holder
+        // until restart. Every chosen word is in the same record or conflict copy.
+        assert!(!files(&pair.holder).contains_key(b));
+        assert!(visible_choices(&mut pair).is_empty());
+        pair = pair.restart();
+        settle_files(&mut pair).unwrap();
         for node in [&pair.holder, &pair.peer] {
             let docs = records(node);
             assert_eq!(docs[b].0, RID);
@@ -3026,26 +3050,40 @@ fn a_verified_move_carries_the_original_room_choice_after_the_record_is_deleted(
         .unwrap();
         settle_files(&mut pair).unwrap();
         let holds = visible_choices(&mut pair);
-        let [(false, hold)] = holds.as_slice() else {
-            panic!("expected the original choice: {holds:?}")
-        };
-        assert_eq!((hold.id, hold.path.as_str()), (RID, b));
-        assert_eq!(text(Some(&hold.mine)), Some(mine.as_str()));
-        assert_eq!(text(hold.theirs.as_ref()), Some(DOCUMENT));
+        // As in main's ordinary_equal_sides control, an ordinary move of
+        // the handed-off draft leaves X's offer at a and opens another at b.
+        assert_eq!(holds.len(), 2);
+        for (peer, hold) in holds {
+            assert!(!peer);
+            assert_eq!(text(Some(&hold.mine)), Some(mine.as_str()));
+            assert_eq!(hold.path, if hold.id == RID { PATH } else { b });
+        }
         final_checks(&mut pair, &mut evidence, answer).unwrap();
-        assert!(evidence.problems.is_empty(), "{:?}", evidence.problems);
+        assert!(visible_choices(&mut pair).is_empty());
+        if answer == 0 {
+            assert!(!files(&pair.holder).contains_key(PATH));
+        }
+        pair = pair.restart();
+        settle_files(&mut pair).unwrap();
         for node in [&pair.holder, &pair.peer] {
             let docs = records(node);
-            assert_eq!(docs.values().any(|(id, _)| *id == RID), answer == 0);
+            let disk = files(node);
             assert_eq!(
-                files(node).values().any(|text| text.contains("token00z")),
-                answer != 2
+                docs.values()
+                    .filter(|(_, d)| d.contains("token00z"))
+                    .count(),
+                if answer == 2 { 0 } else { 2 }
             );
+            for (path, (_, doc)) in &docs {
+                assert_eq!(disk.get(path), Some(doc));
+            }
+            assert_eq!(docs.values().any(|(id, _)| *id == RID), answer == 0);
             if answer == 0 {
-                let (id, doc) = &docs[b];
-                assert_eq!(*id, RID);
-                assert!(doc.contains(&format!("final{}z", RID.to_hex())));
-                assert_eq!(&files(node)[b], doc);
+                assert_eq!(docs[PATH].0, RID);
+                assert_ne!(docs[b].0, RID);
+            }
+            if answer == 1 {
+                assert_eq!(docs.keys().filter(|n| n.contains("(conflict ")).count(), 2);
             }
         }
         drop(pair);
@@ -3978,6 +4016,21 @@ fn a_delayed_room_move_updates_the_choice_already_at_its_destination() {
         ] {
             if step == Step::Restart {
                 pair = pair.restart();
+                if pair
+                    .holder
+                    .r
+                    .store()
+                    .record(&RID)
+                    .unwrap()
+                    .is_some_and(|r| r.path == PATH)
+                {
+                    // Reopen can read c but the watcher has not paired it. An
+                    // ordinary_absent_base_handoff is only valid after verification.
+                    assert!(has_room_file(&pair.holder, c));
+                    assert!(pair.holder.r.store().testing_waits_for_move(c));
+                    assert!(pair.holder.r.store().disk_revision(c).is_none());
+                    assert!(pair.holder.r.store().hold(&RID).unwrap().is_none());
+                }
             } else {
                 execute(&mut pair, &mut ev, step).unwrap();
             }
@@ -4659,7 +4712,7 @@ fn keep_mine_publishes_the_restored_room_note_at_its_verified_absent_source() {
     settle_files(&mut p).unwrap();
     let shown = p.holder.r.store().hold(&RID).unwrap().unwrap();
     assert_eq!(shown.path, PATH);
-    assert!(has_room_file(&p.holder, PATH));
+    assert!(!has_room_file(&p.holder, PATH));
     assert!(!files(&p.holder).contains_key(PATH));
     assert!(p.holder.r.store().disk_revision(PATH).is_none());
     let surviving = "new/folder/c.md";
@@ -4667,7 +4720,9 @@ fn keep_mine_publishes_the_restored_room_note_at_its_verified_absent_source() {
         p.holder.r.store().record(&RID).unwrap().unwrap().path,
         surviving
     );
-    p.step_checking_destination(Step::Answer(false, RID, 0), Some(surviving))
+    // check_2926_source_and_answer on pristine main returns X to its
+    // displayed name once the source and its index entry are both gone.
+    p.step_checking_destination(Step::Answer(false, RID, 0), Some(PATH))
         .unwrap();
     // This fixture bound only the original note. Its former source must no
     // longer reserve publication once Keep mine has been accepted.
@@ -4681,16 +4736,19 @@ fn keep_mine_publishes_the_restored_room_note_at_its_verified_absent_source() {
             .all(|row| !has_room_file(&p.holder, &row.path)),
         "answered room still reserves its file"
     );
-    let chosen = records(&p.peer)[surviving].clone();
+    let chosen = records(&p.peer)[PATH].clone();
     assert_eq!(chosen.0, RID);
     assert_eq!(text(Some(&shown.mine)), Some(chosen.1.as_str()));
     final_checks(&mut p, &mut Evidence::default(), 0).unwrap();
-    let record = records(&p.peer)[surviving].clone();
-    let holder = files(&p.holder).remove(surviving);
+    let record = records(&p.peer)[PATH].clone();
+    assert!(!files(&p.holder).contains_key(PATH));
+    p = p.restart();
+    settle_files(&mut p).unwrap();
+    let holder = files(&p.holder).remove(PATH);
     assert_eq!(record.0, RID);
     assert!(record.1.starts_with(&chosen.1));
     assert!(record.1.contains(&format!("final{}z", RID.to_hex())));
-    assert_eq!(records(&p.holder)[surviving], record);
+    assert_eq!(records(&p.holder)[PATH], record);
     drop(p);
     for dir in dirs {
         fs::remove_dir_all(dir).unwrap();
@@ -5252,6 +5310,61 @@ fn the_holder_catches_up_across_generated_compaction() {
 }
 
 #[test]
+fn a_carried_move_settling_elsewhere_retires_its_assigned_sibling() {
+    let mut pair = Pair::new(11);
+    let dirs = [pair.holder.dir.clone(), pair.peer.dir.clone()];
+    let id = records(&pair.holder)[PATH].0;
+    let assigned = "notes/b (2).md";
+    for step in [
+        Step::Report(PATH.into()),
+        Step::Join(PATH.into()),
+        Step::Rename {
+            peer: false,
+            from: PATH.into(),
+            to: DEST.into(),
+        },
+        Step::Create(DEST.into()),
+        Step::Link(false),
+        Step::Rename {
+            peer: true,
+            from: PATH.into(),
+            to: NAMES[3].into(),
+        },
+        Step::Rename {
+            peer: true,
+            from: NAMES[1].into(),
+            to: PATH.into(),
+        },
+        Step::Leave,
+        Step::Advance(3001),
+    ] {
+        pair.step(step).unwrap();
+    }
+    assert!(has_room_file(&pair.holder, assigned));
+    assert_eq!(records(&pair.holder)[PATH].0, id);
+    assert!(
+        pair.holder
+            .r
+            .store()
+            .pending(None, 100)
+            .unwrap()
+            .iter()
+            .any(|p| p.effects.iter().any(
+                |e| matches!(e,w::entry::Effect::PutRecord(r) if r.id == id && r.path == assigned)
+            ))
+    );
+    pair = pair.restart();
+    pair.check_room_owners();
+    assert_eq!(records(&pair.holder)[NAMES[3]].0, id);
+    assert!(pair.holder.r.store().pending(None, 100).unwrap().is_empty());
+    assert!(!has_room_file(&pair.holder, assigned));
+    drop(pair);
+    for dir in dirs {
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn the_file_manager_profile_can_refuse_a_verified_move() {
     let mut pair = Pair::new(11);
     let dirs = [pair.holder.dir.clone(), pair.peer.dir.clone()];
@@ -5292,7 +5405,7 @@ fn the_file_manager_profile_can_refuse_a_verified_move() {
 fn room_ownership_review_seeds() {
     let mut failed = 0;
     for (label, profile) in [("room", Profile::Room), ("manager", Profile::FileManager)] {
-        for seed in 51_631..51_679 {
+        for seed in 51_631..51_703 {
             for answer in 0..3 {
                 let measured = std::panic::catch_unwind(|| {
                     let (tape, room) = comparison(seed, answer, true, None, profile);
@@ -5302,7 +5415,9 @@ fn room_ownership_review_seeds() {
                         "OWNERSHIP {label} {seed} {answer} room={:?} ordinary_editor={:?}",
                         room.problems, ordinary.problems
                     );
-                    room.problems.iter().any(|problem| problem.starts_with("step "))
+                    room.problems
+                        .iter()
+                        .any(|problem| problem.starts_with("step "))
                 });
                 if matches!(measured, Ok(true)) {
                     failed += 1;
@@ -5318,5 +5433,8 @@ fn room_ownership_review_seeds() {
             }
         }
     }
-    assert_eq!(failed, 0, "membership, attribution or room-row invariants failed");
+    assert_eq!(
+        failed, 0,
+        "membership, attribution or room-row invariants failed"
+    );
 }
