@@ -150,8 +150,10 @@ impl StepAudit {
         }
         if let Some((id, source)) = &self.binding {
             let displaced = confirmed.get(source).is_some_and(|r| r.0 != *id);
+            // A move ends the source claim. Retirement at its destination can end
+            // membership only if the session reported a claim there.
             let refused = self.carried.as_ref().is_some_and(|(m,dest)|
-                m == id && confirmed.get(dest).is_none_or(|r| r.0 != *id) &&
+                m == id && pair.claim.as_ref() == Some(dest) && confirmed.get(dest).is_none_or(|r| r.0 != *id) &&
                 holder.r.store().pending(None,100).unwrap().iter().all(|p| !matches!(p.mutation.ops.as_slice(),
                     [w::attachment_runtime_v1::Op::Legacy(Op::Document(d))] if d.id == *id && d.new.as_ref().is_some_and(|v|v.path == *dest))) &&
                 action == "reconnect with the pending move refused");
@@ -5610,6 +5612,55 @@ fn ordinary_held_draft_follows_an_owed_delivery_through_source_reuse() {
         for d in dirs {
             fs::remove_dir_all(d).unwrap();
         }
+    }
+}
+
+#[test]
+fn refusal_of_a_move_to_an_unclaimed_file_keeps_membership() {
+    let mut pair = Pair::new(89243);
+    let dirs = [pair.holder.dir.clone(), pair.peer.dir.clone()];
+    pair.audit = Some(StepAudit::default());
+    let destination = NAMES[2];
+    for step in [
+        Step::Report(PATH.into()),
+        Step::Join(PATH.into()),
+        Step::Link(false),
+        Step::Rename {
+            peer: false,
+            from: PATH.into(),
+            to: destination.into(),
+        },
+        Step::Rename {
+            peer: false,
+            from: destination.into(),
+            to: NAMES[1].into(),
+        },
+        Step::Create(destination.into()),
+        Step::Advance(15_000),
+    ] {
+        pair.step(step).unwrap();
+    }
+    assert!(has_room_file(&pair.holder, destination));
+    for path in [PATH, destination] {
+        assert!(!pair.holder.r.testing_file_claim(pair.holder.s, path));
+    }
+    pair.step(Step::RefuseMove).unwrap();
+    assert!(!has_room_file(&pair.holder, destination));
+    pair.holder
+        .r
+        .room_send(pair.holder.s, RID, vec![1])
+        .unwrap();
+    assert!(
+        !pair
+            .audit
+            .unwrap()
+            .findings
+            .iter()
+            .any(|f| f.contains("membership"))
+    );
+    drop((pair.holder, pair.peer));
+    for dir in dirs {
+        fs::remove_dir_all(dir).unwrap();
     }
 }
 
