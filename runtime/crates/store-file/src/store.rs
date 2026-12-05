@@ -214,10 +214,7 @@ pub struct FileStore<P: FilePlatform, M: Store, D: DiskDb> {
     cfg: Config,
     release: ReleasePolicy,
     timers: Timers,
-    #[cfg(not(feature = "testing"))]
     disk: BTreeMap<String, DiskState>,
-    #[cfg(feature = "testing")]
-    disk: state::CountedDiskIndex,
     /// How many `disk` entries hold each revision and each file ID: a new
     /// path asks whether it could be a move's far end without a full scan.
     disk_revs: BTreeMap<Hash, u32>,
