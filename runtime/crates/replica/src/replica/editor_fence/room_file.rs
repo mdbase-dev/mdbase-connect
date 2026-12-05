@@ -216,13 +216,18 @@ impl<S: Store> Replica<S> {
     ) -> Result<(), StoreError> {
         let id = row.room_file.as_ref().expect("room source").record;
         let key = path_key(&row.path);
-        if tx
-            .editor_writes_del
-            .iter()
-            .any(|(deleted, _)| deleted == &key)
-        {
-            return Ok(());
-        }
+        // Puts follow deletes in the store transaction. An earlier effect may
+        // have reinserted this source as an unverified reservation.
+        let staged;
+        let row = if tx.editor_writes_del.iter().any(|(k, _)| k == &key) {
+            let Some(source) = Self::staged_room_row(tx, row, id) else {
+                return Ok(());
+            };
+            staged = source.clone();
+            &staged
+        } else {
+            row
+        };
         let existing = tx.holds_put.iter().rev().find(|h| h.id == id).cloned().or(
             if tx.holds_del.contains(&id) {
                 None
@@ -276,10 +281,6 @@ impl<S: Store> Replica<S> {
                 );
                 return Ok(());
             }
-            FileBase::Unverified if replaced => {
-                self.end_room_draft(tx, row, None, false, releases);
-                return Ok(());
-            }
             FileBase::Absent
                 if existing.is_some() && self.store.disk_revision(&row.path)?.is_none() =>
             {
@@ -291,15 +292,7 @@ impl<S: Store> Replica<S> {
                 return Ok(());
             }
             FileBase::Unverified => {
-                let mut source = row.clone();
-                self.detach_room_file(tx, &mut source, false);
-                source.disk = None;
-                source
-                    .room_file
-                    .as_mut()
-                    .expect("room source")
-                    .header_choice = None;
-                tx.editor_writes_put.push(source);
+                self.reserve_unverified_room_source(tx, row);
                 return Ok(());
             }
             _ => return Ok(()),
@@ -308,6 +301,7 @@ impl<S: Store> Replica<S> {
         // observation with the offer so a rescan cannot offer it to a successor.
         let observations = self.store.observe_room_draft(&row.path)?;
         let mut verified = false;
+        let observed = !observations.is_empty();
         for o in observations {
             if o.moved_from.is_none()
                 && o.provenance == crate::store::Provenance::Normal
@@ -324,7 +318,9 @@ impl<S: Store> Replica<S> {
             }
         }
         if !verified {
-            // A readable destination may still be waiting for the watcher's move pair.
+            if observed || replaced {
+                self.reserve_unverified_room_source(tx, row);
+            }
             return Ok(());
         }
         if needs_choice {
@@ -333,6 +329,31 @@ impl<S: Store> Replica<S> {
             self.retire_room_source(tx, &row.path);
         }
         Ok(())
+    }
+
+    fn reserve_unverified_room_source(&mut self, tx: &mut Tx, row: &EditorWrite) {
+        let id = row.room_file.as_ref().expect("room source").record;
+        let key = path_key(&row.path);
+        let source = Self::staged_room_row(tx, row, id).expect("reserved room source");
+        // Removing X at this path cannot be delivered against an unknown
+        // file. A simultaneous target for the successor is still owed.
+        let removed: Vec<_> = source
+            .steps
+            .iter()
+            .filter(|s| s.target.is_none())
+            .map(|s| s.mutation)
+            .collect();
+        source.steps.retain(|s| s.target.is_some());
+        source.disk = None;
+        source
+            .room_file
+            .as_mut()
+            .expect("room source")
+            .header_choice = None;
+        for mutation in removed {
+            self.complete_key(tx, mutation, &row.path, false);
+        }
+        self.start_room_exit(&key);
     }
 
     pub(in crate::replica) fn handoff_verified_source(
@@ -394,13 +415,13 @@ impl<S: Store> Replica<S> {
         if let Some(session) = claimant.filter(|s| self.room_member(id, *s)) {
             releases.push((session, id));
         }
-        let Some(draft) = draft else {
+        if draft.is_none() && row.disk.is_some() {
             self.retire_room_source(tx, &row.path);
             return;
-        };
+        }
         // An editor save collected into the existing choice leaves its header
         // delivery owed, just as an ordinary held-file save does.
-        if ((row.disk.as_deref() == Some(draft) || saved_since_offer) && !row.steps.is_empty())
+        if ((row.disk.as_deref() == draft || saved_since_offer) && !row.steps.is_empty())
             || (claimant.is_some() && tx.records_del.contains(&id))
         {
             // Include delivery to a successor which was staged in this transaction.
@@ -409,7 +430,7 @@ impl<S: Store> Replica<S> {
                 .clone();
             Self::end_editor_file(tx, path_key(&row.path), false);
             ordinary.room_file = None;
-            ordinary.disk = Some(draft.into());
+            ordinary.disk = draft.map(str::to_owned);
             ordinary.acknowledged = None;
             tx.editor_writes_put.push(ordinary);
         } else {
@@ -417,7 +438,7 @@ impl<S: Store> Replica<S> {
             if claimant.is_some() {
                 tx.editor_writes_put.push(EditorWrite {
                     path: row.path.clone(),
-                    disk: Some(draft.into()),
+                    disk: draft.map(str::to_owned),
                     room_file: None,
                     acknowledged: None,
                     steps: Vec::new(),
@@ -1372,25 +1393,37 @@ impl<S: Store> Replica<S> {
         let mut file_error = false;
         let mut failed_read = |_: &StoreError| file_error = true;
         let result: Result<(), StoreError> = (|| {
-            let observations = read(&mut self.store).inspect_err(&mut failed_read)?;
-            self.try_ingest(observations)?;
+            if verify
+                && let Some(row) = self.room_file_row(path)
+                && row.disk.is_none()
+                && self
+                    .store
+                    .tombstone(&row.room_file.as_ref().expect("room source").record)?
+                    .is_some_and(|tomb| tomb.path_key == path_key(path))
+            {
+                // Process a due pair before treating the unverified source as a plain save.
+                self.observe(Some(&[path.to_owned()]))
+                    .inspect_err(&mut failed_read)?;
+            } else {
+                let observations = read(&mut self.store).inspect_err(&mut failed_read)?;
+                self.try_ingest(observations)?;
+            }
             if verify && self.unverified_editor_file(path) {
-                match self.store.editor_file_base(path).inspect_err(failed_read)? {
-                    FileBase::Absent => {
-                        self.accept_editor_file_base(path, FileBase::Absent)?;
-                    }
-                    FileBase::Unverified if self.store.record_at(&path_key(path))?.is_none() => {
-                        let holder = self.owner(path).zip(
-                            self.room_file_row(path)
-                                .and_then(|r| r.room_file.as_ref())
-                                .map(|room| room.record),
-                        );
-                        self.finish_editor_file(path, None, false, true)?;
-                        if let Some(member) = holder {
-                            self.end_released_room_members(vec![member]);
-                        }
-                    }
-                    _ => {}
+                let base = self.store.editor_file_base(path).inspect_err(failed_read)?;
+                if let Some(row) = self.room_file_row(path).cloned()
+                    && self.store.record_at(&path_key(path))?
+                        != Some(row.room_file.as_ref().expect("room source").record)
+                {
+                    // The final named observation ran through ordinary ingestion.
+                    // Release the vacated source even when a successor now owns it.
+                    let mut tx = Tx::default();
+                    let mut releases = Vec::new();
+                    self.end_room_draft(&mut tx, &row, None, false, &mut releases);
+                    self.commit_editor(tx)?;
+                    self.end_released_room_members(releases);
+                    self.verify_editor_base(path)?;
+                } else if base == FileBase::Absent {
+                    self.accept_editor_file_base(path, base)?;
                 }
             }
             Ok(())

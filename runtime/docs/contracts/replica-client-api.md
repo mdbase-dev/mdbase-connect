@@ -2072,15 +2072,18 @@ Ordinary editor handling takes over from then on. A later release can leave
 an unclaimed row with no steps. A later genuine save follows ordinary file handling.
 
 A room row can remain at a name its note has left in three circumstances.
-A missing file waits for the watcher's existing move or unlink window.
-Unreadable bytes reserve the path until the exit deadline. A verified local
-move may carry the row to its destination while its mutation is pending.
-If the move settles elsewhere, the file is reconciled on its original note.
-Confirmation of another note at a reserved name retires the old row.
-A join is declined while another note owns the claimed path or has a
-carried room row there. A different note's open choice on that file also
-prevents binding, even after the joining note is confirmed at that name.
-Answering the choice removes that restriction. The editor can still report its ordinary claims. When retirement
+A missing source waits for the watcher's paired move or verified unlink until
+the existing move window expires. Bytes at a vacated source that cannot yet
+be verified, including unreadable text or a read that differs from the
+watcher's observation, have one reservation. A matching observation hands
+off the draft. Expiry releases the row even if the note was deleted or a
+successor owns the name. A verified local move can carry the row while its
+mutation is pending. Confirmation binds it at the agreed destination;
+settlement elsewhere reconciles its bytes on the original note.
+A join is declined while another note owns the claimed path or has a carried
+room row there. A different note's open choice displaying that path also
+prevents binding, even if the joining note is confirmed there with its own
+independent file. Answering that choice removes the restriction. The editor can still report its ordinary claims. When retirement
 ends a member's last binding for that note, the replica sends that member
 `room-end` with `file_released`.
 A claimed file that is absent at admission has no disk ancestor. The editor

@@ -3696,6 +3696,339 @@ mod review_r3 {
             }
         }
 
+        #[test]
+        fn r14_read_race_must_retire_replaced_binding() {
+            for replace_inode in [false, true] {
+                let (svc, mut p, mut h) =
+                    open_pair(&format!("concurrent-replacement-{replace_inode}"), "base");
+                h.r.room_join(h.s, RID).unwrap();
+                h.log.faults.offline = true;
+                save_file(&mut p, &mut h, "first X draft");
+                p.change(Some("base"), "peer text");
+                p.drive();
+                h.log.faults.offline = false;
+                h.r.on_log_push(LogPush::Reconnected);
+                r12_sync(&mut p, &mut h);
+                h.r.fence_report(
+                    h.s,
+                    vec![FenceEditor {
+                        path: PATH.into(),
+                        dirty: false,
+                        buffer: revision(b"first X draft"),
+                    }],
+                )
+                .unwrap();
+                let y = B16([91; 16]);
+                p.op(Op::Rename(w::intent::Rename {
+                    id: RID,
+                    from: PATH.into(),
+                    to: "notes/final-X.md".into(),
+                    update_refs: false,
+                    if_revision: None,
+                }));
+                p.drive();
+                p.op(Op::Create(Create {
+                    id: y,
+                    path: Some(PATH.into()),
+                    type_name: None,
+                    frontmatter: None,
+                    body: None,
+                    document: Some(Text::Inline("only Y".into())),
+                }));
+                p.drive();
+                p.r.build_snapshot_now().unwrap();
+                p.drive();
+                svc.compact(&COL, p.r.head().seq);
+                let _ = h.log.poll_pushes();
+                h.r.on_log_push(LogPush::Reconnected);
+                let filename = h.file();
+                h.r.store()
+                    .testing_before_room_observation(Box::new(move || {
+                        if replace_inode {
+                            let new = filename.with_extension("new");
+                            fs::write(&new, "latest X only").unwrap();
+                            fs::rename(new, filename).unwrap();
+                        } else {
+                            fs::write(filename, "latest X only").unwrap();
+                        }
+                    }));
+                r12_sync(&mut p, &mut h);
+                for _ in 0..3 {
+                    h.observe();
+                    h.advance(16001);
+                    r12_sync(&mut p, &mut h);
+                }
+                let dir = h.dir.clone();
+                let now = h.now.clone();
+                drop(h);
+                let mut h = reopen(&svc, dir, 2, now);
+                for _ in 0..3 {
+                    h.observe();
+                    h.advance(16001);
+                    r12_sync(&mut p, &mut h);
+                }
+                let offers = h.r.store().holds().unwrap();
+                eprintln!(
+                    "RACE reopened offers={offers:?} rows={:?}",
+                    h.r.store().editor_writes().unwrap()
+                );
+                // Refuse the foreign draft. Restore the confirmed file, clear any other
+                // displayed choices, then report its actual bytes before attempting to join.
+                for q in offers {
+                    h.r.resolve_hold(h.s, q.id, r::api::HoldResolution::TakeTheirs)
+                        .unwrap();
+                    r12_sync(&mut p, &mut h);
+                }
+                fs::write(h.file(), "only Y").unwrap();
+                for _ in 0..3 {
+                    h.observe();
+                    h.advance(16001);
+                    r12_sync(&mut p, &mut h);
+                }
+                let claims = vec![FenceEditor {
+                    path: PATH.into(),
+                    dirty: false,
+                    buffer: revision(b"only Y"),
+                }];
+                h.r.fence_report(h.s, claims).unwrap();
+                for q in h.r.list_holds(h.s).unwrap() {
+                    h.r.resolve_hold(h.s, q.id, r::api::HoldResolution::TakeTheirs)
+                        .unwrap();
+                }
+                let accessible = h.r.list_holds(h.s).unwrap();
+                let join = h.r.room_join(h.s, y);
+                eprintln!(
+                    "RACE end Y={:?} file={:?} choices={accessible:?} room_join={join:?} rows={:?} pending={}",
+                    h.r.store().record(&y).unwrap().map(|r| r.doc),
+                    fs::read_to_string(h.file()).ok(),
+                    h.r.store().editor_writes().unwrap(),
+                    h.r.sync_status().pending
+                );
+                assert!(join.is_ok());
+                {
+                    let dir = h.dir.clone();
+                    let now = h.now.clone();
+                    drop(h);
+                    let mut again = reopen(&svc, dir, 2, now);
+                    for _ in 0..3 {
+                        again.observe();
+                        again.advance(16001);
+                        r12_sync(&mut p, &mut again);
+                    }
+                    let file = fs::read_to_string(again.file()).unwrap();
+                    again
+                        .r
+                        .fence_report(
+                            again.s,
+                            vec![FenceEditor {
+                                path: PATH.into(),
+                                dirty: false,
+                                buffer: revision(file.as_bytes()),
+                            }],
+                        )
+                        .unwrap();
+                    let choices = again.r.list_holds(again.s).unwrap();
+                    for q in &choices {
+                        again
+                            .r
+                            .resolve_hold(again.s, q.id, r::api::HoldResolution::TakeTheirs)
+                            .unwrap();
+                        r12_sync(&mut p, &mut again);
+                    }
+                    let joined = again.r.room_join(again.s, y);
+                    assert!(joined.is_ok());
+                    eprintln!(
+                        "RACE second reopen Y={:?} file={file:?} choices={choices:?} now_choices={:?} pending={} room_join={joined:?} rows={:?}",
+                        again.r.store().record(&y).unwrap().map(|r| r.doc),
+                        again.r.list_holds(again.s).unwrap(),
+                        again.r.sync_status().pending,
+                        again.r.store().editor_writes().unwrap()
+                    );
+                }
+                assert!(
+                    join.is_ok(),
+                    "confirmed Y cannot bind after answering all choices and restoring Y's verified file"
+                );
+            }
+        }
+        #[test]
+        fn r14_atomic_reuse_retires_the_restored_source() {
+            let (_, mut p, mut h) =
+                open_pair("atomic-reuse-malformed", "---\ntitle: initial\n---\nbody");
+            h.r.room_join(h.s, RID).unwrap();
+            let peer = "---\ntitle: peer\n---\nbody";
+            let shown = "---\ntitle: holder\n---\nbody";
+            p.change(Some("---\ntitle: initial\n---\nbody"), peer);
+            r12_sync(&mut p, &mut h);
+            let (cb, _) = h.callback();
+            h.r.fence_result(h.s, cb, FenceResult::BufferChanged(shown.into()))
+                .unwrap();
+            save_file(&mut p, &mut h, shown);
+            assert!(h.r.store().hold(&RID).unwrap().is_some());
+            fs::write(h.file(), [0xff, 0xfe]).unwrap();
+            let y = B16([91; 16]);
+            let del = Op::Delete(w::intent::Delete {
+                id: RID,
+                if_revision: None,
+                base_revision: None,
+            });
+            let create = Op::Create(Create {
+                id: y,
+                path: Some(PATH.into()),
+                type_name: None,
+                frontmatter: None,
+                body: None,
+                document: Some(Text::Inline("Y text".into())),
+            });
+
+            p.r.submit(
+                p.s,
+                SubmitParams {
+                    ops: vec![del, create],
+                    room: None,
+                    wait: None,
+                    mutation_id: None,
+                    mutation_ids: None,
+                    conflict_mode: None,
+                    timezone: None,
+                    allow_partial: None,
+                    dry_run: None,
+                    include: None,
+                    validation: None,
+                    source: None,
+                },
+            )
+            .unwrap();
+            p.drive();
+            r12_sync(&mut p, &mut h);
+            for _ in 0..2 {
+                h.observe();
+                h.advance(16001);
+                r12_sync(&mut p, &mut h);
+            }
+            fs::write(h.file(), "Y text").unwrap();
+            h.observe();
+            h.advance(16001);
+            h.observe();
+            assert!(h.r.testing_file_claim(h.s, PATH));
+            let leaked =
+                h.r.store().editor_writes().unwrap().into_iter().any(|r| {
+                    r.path == PATH && r.room_file.as_ref().is_some_and(|f| f.record == RID)
+                });
+            assert!(
+                !leaked,
+                "atomic reuse left deleted X bound to readable Y after expiry"
+            );
+        }
+        #[test]
+        fn r14_unreadable_interval() {
+            for oversized in [false, true] {
+                for second in [false, true] {
+                    for reuse in [false, true] {
+                        for late in [false, true] {
+                            let (_, mut p, mut h) = open_pair(
+                                &format!("interval-{oversized}-{second}-{reuse}-{late}"),
+                                "base",
+                            );
+                            h.r.room_join(h.s, RID).unwrap();
+                            let other = session(&mut h.r);
+                            if second {
+                                h.r.room_join(other, RID).unwrap();
+                            }
+                            h.log.faults.offline = true;
+                            save_file(&mut p, &mut h, "blue draft");
+                            p.change(Some("base"), "peer");
+                            p.drive();
+                            h.log.faults.offline = false;
+                            h.r.on_log_push(LogPush::Reconnected);
+                            r12_sync(&mut p, &mut h);
+                            h.r.fence_report(
+                                h.s,
+                                vec![FenceEditor {
+                                    path: PATH.into(),
+                                    dirty: false,
+                                    buffer: revision(b"blue draft"),
+                                }],
+                            )
+                            .unwrap();
+                            if oversized {
+                                fs::File::create(h.file())
+                                    .unwrap()
+                                    .set_len(1048577)
+                                    .unwrap();
+                            } else {
+                                fs::write(h.file(), [0xff, 0xfe]).unwrap();
+                            }
+                            p.op(Op::Rename(w::intent::Rename {
+                                id: RID,
+                                from: PATH.into(),
+                                to: "notes/moved.md".into(),
+                                update_refs: false,
+                                if_revision: None,
+                            }));
+                            r12_sync(&mut p, &mut h);
+                            let y = B16([91; 16]);
+                            if reuse {
+                                p.op(Op::Create(Create {
+                                    id: y,
+                                    path: Some(PATH.into()),
+                                    type_name: None,
+                                    frontmatter: None,
+                                    body: None,
+                                    document: Some(Text::Inline("new Y".into())),
+                                }));
+                                r12_sync(&mut p, &mut h);
+                            }
+                            let before = h.r.testing_file_claim(h.s, PATH);
+                            if late {
+                                h.advance(16001);
+                                h.observe();
+                            }
+                            fs::write(h.file(), "restored blue").unwrap();
+                            for _ in 0..2 {
+                                h.observe();
+                                h.advance(16001);
+                                r12_sync(&mut p, &mut h);
+                            }
+                            let ends=h.r.take_pushes().into_iter().filter(|(s,push)|*s==h.s && matches!(push,Push::RoomEnd{record,reason} if *record==RID && *reason=="file_released")).count();
+                            let holder = h.r.room_send(h.s, RID, vec![2]).is_ok();
+                            let observer = h.r.room_send(other, RID, vec![3]).is_ok();
+                            let hold = |id| h.r.store().hold(&id).unwrap().map(|q| q.mine);
+                            eprintln!(
+                                "INTERVAL {oversized} {second} {reuse} {late} initial_claim={before} final_claim={} rows={:?} x={:?} y={:?} idx={:?} file={:?} ends={ends} holder={holder} observer={observer}",
+                                h.r.testing_file_claim(h.s, PATH),
+                                h.r.store()
+                                    .editor_writes()
+                                    .unwrap()
+                                    .iter()
+                                    .map(|r| (&r.path, &r.disk, &r.steps))
+                                    .collect::<Vec<_>>(),
+                                hold(RID),
+                                hold(y),
+                                h.r.store().disk_state(PATH).map(|r| (r.id, r.rev)),
+                                fs::read_to_string(h.file()).ok()
+                            );
+                            let rows = h.r.store().editor_writes().unwrap();
+                            let [ordinary] = rows.as_slice() else {
+                                panic!("expected the claimed ordinary row: {rows:?}")
+                            };
+                            assert!(ordinary.room_file.is_none());
+                            assert_eq!(ordinary.path, PATH);
+                            assert_eq!(ordinary.disk.as_deref(), Some("restored blue"));
+                            assert_eq!(ordinary.steps.len(), usize::from(reuse));
+                            if let Some(owed) = ordinary.steps.first() {
+                                assert_eq!(owed.target.as_deref(), Some("new Y"));
+                                assert_eq!(owed.expected.as_deref(), Some("new Y"));
+                            }
+                            assert_eq!(observer, second);
+                            assert_eq!(ends, 1);
+                            assert!(!holder);
+                            assert!(h.r.testing_file_claim(h.s, PATH));
+                        }
+                    }
+                }
+            }
+        }
         fn r12_sync(p: &mut Node, h: &mut Node) {
             for _ in 0..3 {
                 p.drive();
@@ -3906,7 +4239,9 @@ mod review_r3 {
                     assert!(row.room_file.is_none());
                     assert_eq!(row.disk.as_deref(), Some("restored draft"));
                 } else {
-                    assert!(row.is_none());
+                    let row = row.expect("the holder still claims the unverified file");
+                    assert!(row.room_file.is_none() && row.disk.is_none() && row.steps.is_empty());
+                    assert!(h.r.testing_file_claim(h.s, PATH));
                     assert_eq!(fs::read(h.file()).unwrap(), [0xff, 0xfe]);
                 }
                 assert_eq!(r12_ends(&mut h, RID), ["file_released"]);

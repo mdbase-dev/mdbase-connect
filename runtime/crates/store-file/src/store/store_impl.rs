@@ -261,6 +261,10 @@ impl<P: FilePlatform + 'static, M: Store, D: DiskDb> Store for FileStore<P, M, D
         run_ready(&timers, self.editor_observation_task(path, false)).ok_or_else(suspended)?
     }
     fn observe_room_draft(&mut self, path: &str) -> StoreResult<Vec<Observation>> {
+        #[cfg(feature = "testing")]
+        if let Some(save) = BEFORE_ROOM_OBSERVATION.take() {
+            save();
+        }
         let timers = self.timers.clone();
         run_ready(&timers, self.editor_observation_task(path, true)).ok_or_else(suspended)?
     }
@@ -484,5 +488,17 @@ impl<P: FilePlatform + 'static, M: Store, D: DiskDb> Store for FileStore<P, M, D
     ) -> mdbn_replica::store::StoreFuture<'a, Vec<Observation>> {
         let paths = paths.map(<[String]>::to_vec);
         Box::pin(self.observe_task(paths))
+    }
+}
+
+#[cfg(feature = "testing")]
+std::thread_local! {
+    static BEFORE_ROOM_OBSERVATION: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+#[cfg(feature = "testing")]
+impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
+    /// Race a file save with the next room handoff's named observation.
+    pub fn testing_before_room_observation(&self, save: Box<dyn FnOnce()>) {
+        BEFORE_ROOM_OBSERVATION.replace(Some(save));
     }
 }
