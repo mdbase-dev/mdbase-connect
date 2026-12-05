@@ -425,8 +425,8 @@ impl<S: Store> Replica<S> {
                 // Queueing the capture acknowledged its observation in
                 // the index. Later saves stay unacknowledged while pending.
                 let indexed = self.store.disk_revision(&row.path)?;
-                match self.store.editor_file_base(&row.path) {
-                    Ok(FileBase::Text(file)) if Some(sha256(file.as_bytes())) == indexed => {
+                match self.store.editor_file_base(&row.path)? {
+                    FileBase::Text(file) if Some(sha256(file.as_bytes())) == indexed => {
                         Some(file)
                     }
                     _ => None,
@@ -442,8 +442,8 @@ impl<S: Store> Replica<S> {
             row.room_file = Some(history);
             row.disk = Some(file);
         } else {
-            // The ordinary unverified-file path keeps a newer file in
-            // a provenance hold, or verifies it if a failed read recovers.
+            // The file no longer proves the captured bytes. Ordinary ingest
+            // preserves a newer file in a provenance hold.
             row.room_file = None;
             row.disk = None;
         }
@@ -554,7 +554,7 @@ impl<S: Store> Replica<S> {
                 result = result.and(self.activate_room_file(
                     &path,
                     *id,
-                    reads.remove(&path).unwrap_or_default(),
+                    reads.remove(&path).expect("prepared room file"),
                 ));
             } else if let Some(read) = reads.remove(&path) {
                 result = result.and(self.try_ingest(read));
