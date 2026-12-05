@@ -40,6 +40,7 @@ pub(super) struct Disk {
     pub(super) row_reads: Vec<&'static str>,
     read_probe: Option<(Uuid, usize)>,
     fail_confirmed_read: Option<(Uuid, String)>,
+    skip_confirmed_reads: usize,
     fail_editor_observation: bool,
     /// Fail the row read this many reads from now.
     pub(super) fail_row_read: Option<u64>,
@@ -232,6 +233,10 @@ impl Store for DiskStore {
                 target == id && row.as_ref().is_some_and(|r| r.doc == *doc)
             })
         {
+            if disk.skip_confirmed_reads != 0 {
+                disk.skip_confirmed_reads -= 1;
+                return Ok(row);
+            }
             disk.fail_confirmed_read = None;
             return Err(StoreError::Io("transient read after confirmation".into()));
         }
@@ -8187,4 +8192,134 @@ fn r10_retry_leave_after_transient_read_settles_an_already_observed_save() {
             "retry and elapsed exit deadline (fail={fail})"
         );
     }
+}
+
+#[test]
+fn a_failed_file_read_does_not_suppress_another_rooms_snapshot_reset() {
+    use mdbn_wire::intent::{DocVersion, Document};
+    let mut missed = Vec::new();
+    for (remove_second, fail) in [(false, false), (true, false), (false, true), (true, true)] {
+        let svc = FakeLogService::new();
+        let mut p = node(&svc, 1);
+        let mut h = node(&svc, 2);
+        p.r.planner = Box::new(crate::plan::CorePlanner);
+        h.r.planner = Box::new(crate::plan::CorePlanner);
+        create(&mut p, 1, "a.md", "old");
+        create(&mut p, 2, "b.md", "old");
+        settle(&mut [&mut p, &mut h]);
+        let (editor, _) = h.r.hello(SessionAuth::Host, editor_hello()).unwrap();
+        h.r.fence_report(
+            editor,
+            vec![crate::api::FenceEditor {
+                path: "a.md".into(),
+                dirty: false,
+                buffer: self::h("old"),
+            }],
+        )
+        .unwrap();
+        for id in [1, 2] {
+            h.r.room_join(editor, B16([id; 16])).unwrap();
+        }
+        settle(&mut [&mut p, &mut h]);
+        h.r.take_pushes();
+        let ops = ["a.md", "b.md"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, path)| {
+                if i == 1 && remove_second {
+                    return Op::Delete(mdbn_wire::intent::Delete {
+                        id: B16([2; 16]),
+                        base_revision: None,
+                        if_revision: None,
+                    });
+                }
+                let v = |doc: &str| DocVersion {
+                    path: path.into(),
+                    doc: Text::Inline(doc.into()),
+                };
+                Op::Document(Document {
+                    id: B16([(i + 1) as u8; 16]),
+                    base: Some(v("old")),
+                    new: Some(v("new")),
+                    if_revision: None,
+                })
+            })
+            .collect();
+        let m =
+            p.r.submit(
+                p.s,
+                SubmitParams {
+                    ops,
+                    mutation_id: None,
+                    conflict_mode: None,
+                    timezone: None,
+                    allow_partial: None,
+                    mutation_ids: None,
+                    dry_run: None,
+                    include: None,
+                    wait: None,
+                    validation: None,
+                    source: None,
+                    room: None,
+                },
+            )
+            .unwrap()
+            .remove(0);
+        settle(&mut [&mut p]);
+        p.r.build_snapshot_now().unwrap();
+        settle(&mut [&mut p]);
+        svc.compact(&COL, p.r.head().seq);
+        let _ = crate::log::LogClient::poll_pushes(&mut h.log);
+        crate::log::LogPort::on_log_push(&mut h.r, crate::log::LogPush::Reconnected);
+        if fail {
+            h.disk.borrow_mut().fail_confirmed_read = Some((B16([1; 16]), "new".into()));
+            h.disk.borrow_mut().skip_confirmed_reads = 1;
+        }
+        settle(&mut [&mut h]);
+        assert_eq!(h.r.stats.snapshots_installed, 1);
+        assert!(h.disk.borrow().fail_confirmed_read.is_none());
+        let seq = p.r.receipt(p.s, m.mutation).unwrap().seq.unwrap();
+        let mut delivered = Vec::new();
+        for _ in 0..3 {
+            delivered.extend(
+                h.r.take_pushes()
+                    .into_iter()
+                    .filter_map(|(_, push)| match push {
+                        crate::api::Push::RoomEntry {
+                            record,
+                            body: Some(body),
+                            reset: true,
+                            ..
+                        } if body == "new" => Some(record),
+                        crate::api::Push::RoomEnd {
+                            record,
+                            reason: "removed",
+                        } if remove_second => Some(record),
+                        _ => None,
+                    }),
+            );
+            settle(&mut [&mut p, &mut h]);
+        }
+        for id in [1, 2] {
+            let row = h.r.store().record(&B16([id; 16])).unwrap();
+            if id == 2 && remove_second {
+                assert!(row.is_none());
+            } else {
+                let row = row.unwrap();
+                assert_eq!((row.modified_seq, row.doc.as_str()), (seq, "new"));
+            }
+        }
+        eprintln!(
+            "fault={fail} head={} committed seq={seq} rooms notified={delivered:?}",
+            h.r.head().seq
+        );
+        if !delivered.contains(&B16([2; 16])) {
+            missed.push((remove_second, fail));
+        }
+        assert!(delivered.contains(&B16([1; 16])));
+    }
+    assert!(
+        missed.is_empty(),
+        "snapshot failed to deliver second room (removal, fault): {missed:?}"
+    );
 }

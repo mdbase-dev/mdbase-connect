@@ -905,8 +905,15 @@ impl<S: Store> Replica<S> {
 
     fn room_reconcile_now(&mut self) -> Result<(), StoreError> {
         let records: Vec<Uuid> = self.rooms.records.keys().copied().collect();
+        let mut result = Ok(());
         for record in records {
-            let row = self.store.record(&record)?;
+            let row = match self.store.record(&record) {
+                Ok(row) => row,
+                Err(e) => {
+                    result = result.and(Err(e));
+                    continue;
+                }
+            };
             let Some(row) = row else {
                 self.room_end(record);
                 continue;
@@ -937,10 +944,10 @@ impl<S: Store> Replica<S> {
                     },
                 ));
             }
-            self.room_entry_delivered(record, None, true)?;
+            result = result.and(self.room_entry_delivered(record, None, true));
         }
         self.room_step();
-        Ok(())
+        result
     }
 
     /// The stream `record`'s room is joined on.
