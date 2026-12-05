@@ -389,13 +389,21 @@ fn ordinary_actions(pair: &mut Pair, preferred: usize, replay: bool) -> Vec<Step
 // A move may be visible to the person before its destination is indexed.
 fn physical_owner(pair: &Pair, path: &str) -> Option<B16> {
     let holder = &pair.holder;
+    let file = physical_file(holder, path)?;
+    if let Some((_, id)) = pair
+        .renamed_from_index
+        .get(path)
+        .filter(|(f, _)| *f == file)
+    {
+        return Some(*id);
+    }
     holder
         .r
         .store()
         .disk_state(path)
+        .filter(|row| row.file_id == Some(file))
         .and_then(|row| row.id)
         .or_else(|| {
-            let file = physical_file(holder, path)?;
             pair.removed_sources.values().find_map(|source| {
                 let (to, id) = source.rename.as_ref()?;
                 (to == path && source.physical == Some(file))
@@ -403,6 +411,7 @@ fn physical_owner(pair: &Pair, path: &str) -> Option<B16> {
                     .flatten()
             })
         })
+        .or_else(|| observed_move_owner(holder, path))
 }
 
 // The header includes every byte preceding the body, including delimiters.
