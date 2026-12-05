@@ -3,7 +3,8 @@ use super::*;
 use crate::store::{ObservationId, RoomFileHistory};
 use mdbn_core::merge::merge_room_body;
 use mdbn_wire::{
-    client::{Hold, HoldReason},
+    client::{Hold, HoldReason, IncidentKind},
+    common::Value,
     snapshot::TextOrBlob,
 };
 
@@ -1050,8 +1051,17 @@ impl<S: Store> Replica<S> {
         read: impl FnOnce(&mut S) -> Result<Vec<crate::store::Observation>, StoreError>,
     ) -> Result<(), StoreError> {
         let exit = self.start_room_exit(&path_key(path));
-        let verify = exit.deadline.is_none() && exit.pending.is_none();
-        let observations = read(&mut self.store)?;
+        let expired = exit.deadline.is_none();
+        let verify = expired && exit.pending.is_none();
+        let observations = match read(&mut self.store) {
+            Err(e) if expired => {
+                let deadline = self.now().saturating_add(ROOM_FILE_RECLAIM_MS as i64);
+                self.start_room_exit(&path_key(path)).deadline = Some(deadline);
+                self.incident(IncidentKind::Integrity, Some(Value::Text(e.to_string())));
+                return Ok(());
+            }
+            result => result?,
+        };
         if verify
             && observations.is_empty()
             && self.unverified_editor_file(path)

@@ -8323,3 +8323,58 @@ fn a_failed_file_read_does_not_suppress_another_rooms_snapshot_reset() {
         "snapshot failed to deliver second room (removal, fault): {missed:?}"
     );
 }
+
+#[test]
+fn a_failed_file_read_at_room_exit_expiry_is_retried() {
+    for fail in [false, true] {
+        let svc = FakeLogService::new();
+        let mut n = node(&svc, 1);
+        n.r.planner = Box::new(crate::plan::CorePlanner);
+        create(&mut n, 1, "a.md", "initial");
+        settle(&mut [&mut n]);
+        let (s, _) = n.r.hello(SessionAuth::Host, editor_hello()).unwrap();
+        let report = |txt: &str| {
+            vec![crate::api::FenceEditor {
+                path: "a.md".into(),
+                dirty: false,
+                buffer: h(txt),
+            }]
+        };
+        n.r.fence_report(s, report("initial")).unwrap();
+        n.r.room_join(s, B16([1; 16])).unwrap();
+        editor_save(&mut n, "saved while in the room");
+        n.r.fence_report(s, report("saved while in the room"))
+            .unwrap();
+        settle(&mut [&mut n]);
+        assert_eq!(
+            n.r.store().record(&B16([1; 16])).unwrap().unwrap().doc,
+            "initial"
+        );
+
+        let first = n.r.room_leave(s, B16([1; 16]));
+        assert!(first.is_ok());
+        n.disk.borrow_mut().fail_editor_observation = fail;
+        n.r.room_leave(s, B16([1; 16])).unwrap();
+        n.clock.set(n.clock.get() + 20_000);
+        n.r.tick();
+        assert!(
+            !n.r.requires_reopen(),
+            "a transient file read fenced the replica"
+        );
+        if fail {
+            assert!(n.file("a.md").is_some());
+            assert!(!n.r.store().editor_writes().unwrap().is_empty());
+            n.clock.set(n.clock.get() + 20_000);
+            n.r.tick();
+        }
+        settle(&mut [&mut n]);
+        let rec = n.r.store().record(&B16([1; 16])).unwrap().unwrap();
+        let rows = n.r.store().editor_writes().unwrap();
+        assert!(rows.is_empty(), "unsettled row after leave: {rows:?}");
+        assert!(n.r.store().holds().unwrap().is_empty());
+        assert_eq!(
+            rec.doc, "saved while in the room",
+            "retry and elapsed exit deadline (fail={fail})"
+        );
+    }
+}
