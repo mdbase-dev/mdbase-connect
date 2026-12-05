@@ -319,6 +319,7 @@ impl Pair {
         self.claim = None;
         self.room = None;
         if let Some(audit) = &mut self.audit {
+            audit.unlinked_claim = None;
             audit.joined.clear();
             audit.binding = None;
         }
@@ -535,11 +536,17 @@ impl Pair {
                 let doc = files(h)[&path].clone();
                 h.r.fence_report(h.s, vec![claim(&path, false, &doc)])
                     .map_err(|e| format!("{e:?}"))?;
+                if let Some(audit) = &mut self.audit {
+                    audit.unlinked_claim = None;
+                }
                 self.claim = Some(path);
             }
             Step::Release => {
                 h.r.fence_report(h.s, vec![])
                     .map_err(|e| format!("{e:?}"))?;
+                if let Some(audit) = &mut self.audit {
+                    audit.unlinked_claim = None;
+                }
                 self.claim = None;
             }
             Step::Join(path) => {

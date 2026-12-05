@@ -50,6 +50,7 @@ impl Evidence {
 pub(super) struct StepAudit {
     pub(super) joined: BTreeSet<B16>,
     pub(super) binding: Option<(B16, String)>,
+    pub(super) unlinked_claim: Option<String>,
     origins: BTreeMap<String, B16>,
     carried: Option<(B16, String)>,
     offline_deletions: BTreeMap<B16, u64>,
@@ -71,6 +72,14 @@ impl StepAudit {
                 claimed
                     .map(|(id, _)| *id)
                     .or_else(|| physical_owner(pair, path))
+            }
+            Step::Delete { peer: false, path } => {
+                if self.binding.as_ref().is_some_and(|(id, source)| {
+                    source == path && physical_owner(pair, source) == Some(*id)
+                }) {
+                    self.unlinked_claim = Some(path.clone());
+                }
+                None
             }
             Step::Rename {
                 peer: false,
@@ -121,6 +130,24 @@ impl StepAudit {
         });
         self.joined
             .retain(|id| confirmed.values().any(|r| r.0 == *id));
+        // Only the test's explicit unlink followed by a verified disappearance
+        // ends this binding. It leaves membership alone. Check the replica's
+        // claim and row independently of those inputs.
+        if let Some((_, path)) = &self.binding
+            && self.unlinked_claim.as_ref() == Some(path)
+            && holder.r.store().disk_state(path).is_none()
+            && !holder.dir.join("vault").join(path).exists()
+        {
+            assert!(
+                !holder.r.testing_file_claim(holder.s, path),
+                "step {step} ({action}) kept claim on {path}"
+            );
+            assert!(
+                !has_room_file(holder, path),
+                "step {step} ({action}) kept room row at {path}"
+            );
+            self.binding = None;
+        }
         if let Some((id, source)) = &self.binding {
             let displaced = confirmed.get(source).is_some_and(|r| r.0 != *id);
             let refused = self.carried.as_ref().is_some_and(|(m,dest)|
@@ -151,6 +178,7 @@ impl StepAudit {
             }
         }
         if let Some(path) = &pair.claim
+            && self.unlinked_claim.as_ref() != Some(path)
             && let Some((id, _)) = confirmed.get(path)
             && self.joined.contains(id)
         {
@@ -1810,6 +1838,9 @@ fn replay_editor_call(
         .fence_report(pair.holder.s, claim.into_iter().collect())
         .map_err(|e| format!("{e:?}"))?;
     pair.claim = path;
+    if let Some(audit) = &mut pair.audit {
+        audit.unlinked_claim = None;
+    }
     pair.trace.push(literal.into());
     settle(&mut pair.peer, &mut pair.holder);
     pair.check_room_owners();
@@ -5528,6 +5559,56 @@ fn ordinary_held_draft_follows_an_owed_delivery_through_source_reuse() {
         drop(pair);
         for d in dirs {
             fs::remove_dir_all(d).unwrap();
+        }
+    }
+}
+
+#[test]
+fn verified_unlink_ends_the_file_claim_while_membership_continues() {
+    for room in [false, true] {
+        let mut pair = Pair::new(51683);
+        let dirs = [pair.peer.dir.clone(), pair.holder.dir.clone()];
+        pair.audit = Some(StepAudit::default());
+        pair.step(Step::Report(PATH.into())).unwrap();
+        if room {
+            pair.step(Step::Join(PATH.into())).unwrap();
+        }
+        assert!(pair.holder.r.testing_file_claim(pair.holder.s, PATH));
+        pair.step(Step::Delete {
+            peer: false,
+            path: PATH.into(),
+        })
+        .unwrap();
+        pair.step(Step::Rename {
+            peer: true,
+            from: PATH.into(),
+            to: NAMES[3].into(),
+        })
+        .unwrap();
+        pair.step(Step::Advance(3001)).unwrap();
+        assert!(pair.holder.r.store().disk_state(PATH).is_none());
+        assert!(!pair.holder.r.testing_file_claim(pair.holder.s, PATH));
+        assert!(!has_room_file(&pair.holder, PATH));
+        pair.step(Step::Rename {
+            peer: true,
+            from: NAMES[1].into(),
+            to: PATH.into(),
+        })
+        .unwrap();
+        assert_eq!(
+            pair.holder
+                .r
+                .testing_session_rooms(pair.holder.s)
+                .contains(&RID),
+            room
+        );
+        let audit = pair.audit.unwrap();
+        assert!(audit.binding.is_none());
+        assert!(audit.findings.is_empty(), "{:?}", audit.findings);
+        drop(pair.holder);
+        drop(pair.peer);
+        for dir in dirs {
+            fs::remove_dir_all(dir).unwrap();
         }
     }
 }
