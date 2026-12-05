@@ -953,14 +953,17 @@ impl<S: Store> Replica<S> {
         id: B16,
         session: SessionId,
     ) -> Result<(), StoreError> {
-        let path = self
+        let Some(claims) = self.sessions.get(&session).and_then(|s| s.editors.as_ref()) else {
+            return Ok(());
+        };
+        let paths: Vec<_> = self
             .room_rows_for_record(id)
-            .find(|row| self.owner(&row.path) == Some(session))
-            .map(|row| row.path.clone());
-        if let Some(path) = path {
-            self.resume_room_file(&path)?;
-        }
-        Ok(())
+            .filter(|row| claims.contains_key(&path_key(&row.path)))
+            .map(|row| row.path.clone())
+            .collect();
+        paths.into_iter().fold(Ok(()), |result, path| {
+            result.and(self.resume_room_file(&path))
+        })
     }
 
     pub(super) fn prepare_room_binding(

@@ -1358,3 +1358,122 @@ fn rejecting_offline_keep_mine_preserves_the_selected_body_after_edit_or_delete(
         "selected lemon is missing after {losses:?}"
     );
 }
+
+#[test]
+fn r9_failed_cold_capture_file_read_keeps_pending_evidence() {
+    let k = "a\n";
+    let f = "a\na\n";
+    let r = "b\na\n";
+    let merged = "b\na\na\n";
+    let (svc, mut p, mut h) = open_pair("r9-snap-cold-io", k);
+    p.r.room_join(p.s, RID).unwrap();
+    h.r.room_join(h.s, RID).unwrap();
+    confirm_body(&mut p, &mut h, k, r);
+    save_file(&mut p, &mut h, f);
+    release(&mut p, &mut h);
+    h.now.0.set(h.now.0.get() + ROOM_FILE_RECLAIM_MS);
+    h.r.tick();
+    for _ in 0..20 {
+        for call in h.r.take_log_calls() {
+            let append = matches!(call.request, r::log::LogRequest::Append(_));
+            let reply = h.log.call(call.request);
+            if append && reply.is_ok() {
+                h.log.faults.offline = true;
+                h.r.on_log_reply(call.id, Err(r::log::LogError::NoResponse));
+                break;
+            }
+            h.r.on_log_reply(call.id, reply);
+        }
+        if h.log.faults.offline {
+            break;
+        }
+        h.r.tick();
+    }
+    p.drive();
+    assert_eq!(record_text(&p).as_deref(), Some(merged));
+    assert_eq!(h.r.store().pending_count().unwrap(), 1);
+    let (dir, now, path) = (h.dir.clone(), h.now.clone(), h.file());
+    drop(h);
+    let backup = path.with_extension("saved");
+    fs::rename(&path, &backup).unwrap();
+    fs::create_dir(&path).unwrap();
+    p.op(Op::Create(Create {
+        id: B16([44; 16]),
+        path: Some("notes/other.md".into()),
+        document: Some(Text::Inline("next entry".into())),
+        type_name: None,
+        frontmatter: None,
+        body: None,
+    }));
+    p.drive();
+    p.r.build_snapshot_now().unwrap();
+    p.drive();
+    svc.compact(&COL, p.r.head().seq);
+    let h = reopen(&svc, dir.clone(), 2, now.clone());
+    let rows = h.r.store().editor_writes().unwrap();
+    assert!(
+        rows.iter().any(|r| r.path == PATH && r.room_file.is_some()),
+        "{rows:?}"
+    );
+    assert_eq!(h.r.store().pending_count().unwrap(), 1);
+    drop(h);
+    fs::remove_dir(&path).unwrap();
+    fs::rename(&backup, &path).unwrap();
+    let mut h = reopen(&svc, dir, 2, now);
+    h.advance(ROOM_FILE_RECLAIM_MS + 3_001);
+    observe_pair(&mut p, &mut h);
+    assert_eq!(h.r.store().pending_count().unwrap(), 0);
+    assert_eq!(record_text(&h).as_deref(), Some(merged));
+}
+
+#[test]
+fn r9_leave_reads_the_current_claim_when_two_paths_name_the_same_room() {
+    use std::collections::BTreeSet;
+
+    let (_, mut p, mut h) = bound("r9-two-owned-rows");
+    p.change(Some(OLD), HEADER);
+    settle(&mut p, &mut h);
+    let draft = doc("draft words").replacen("old", "holder title", 1);
+    save_file(&mut p, &mut h, &draft);
+    move_peer(&mut p);
+    settle(&mut p, &mut h);
+    let dest = h.dir.join("vault").join(DEST);
+    fs::write(&dest, &draft).unwrap();
+    h.r.fence_report(
+        h.s,
+        vec![claim(PATH, false, &draft), claim(DEST, false, &draft)],
+    )
+    .unwrap();
+    h.r.room_join(h.s, RID).unwrap();
+    let active = || {
+        h.r.store()
+            .editor_writes()
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.room_file.as_ref().is_some_and(|v| v.record == RID))
+            .map(|r| r.path)
+            .collect::<BTreeSet<_>>()
+    };
+    assert_eq!(active(), BTreeSet::from([PATH.to_owned(), DEST.to_owned()]));
+    let latest = doc("second file saved during leave").replace("old", "second title");
+    fs::write(&dest, &latest).unwrap();
+    assert_ne!(
+        h.r.store().disk_revision(DEST),
+        Some(revision(latest.as_bytes()))
+    );
+    h.r.room_leave(h.s, RID).unwrap();
+    h.advance(ROOM_FILE_RECLAIM_MS + 1);
+    settle(&mut p, &mut h);
+    let records = h.r.confirmed_records().unwrap();
+    let holds = h.r.store().holds().unwrap();
+    let idx = h.r.store().disk_revision(DEST);
+    let rows = h.r.store().editor_writes().unwrap();
+    assert!(
+        idx == Some(revision(latest.as_bytes()))
+            || records.iter().any(|row| row.doc == latest)
+            || holds
+                .iter()
+                .any(|h| h.mine == w::snapshot::TextOrBlob::Text(latest.clone())),
+        "current file missed by leave: records={records:?} holds={holds:?} rows={rows:?} idx={idx:?}"
+    );
+}

@@ -1101,3 +1101,153 @@ fn r8_leaving_an_unbound_room_never_reads_the_note_document() {
     fault_sql(&holder, "DROP VIEW temp.st_rec");
     assert!(left.is_ok(), "unrelated record read broke leave: {left:?}");
 }
+
+#[test]
+fn r9_snapshot_folded_directory_early_delete_false() {
+    let (svc, mut peer, mut holder) = bound("r9-folded-no-prior-del");
+    let draft = doc("local draft never transmitted");
+    save_file(&mut peer, &mut holder, &draft);
+    peer.op(Op::Delete(w::intent::Delete {
+        id: RID,
+        base_revision: None,
+        if_revision: None,
+    }));
+    peer.drive();
+    let new = B16([77; 16]);
+    peer.op(Op::Create(Create {
+        id: new,
+        path: Some("noteſ/A.md".into()),
+        type_name: None,
+        frontmatter: None,
+        body: None,
+        document: Some(Text::Inline("replacement".into())),
+    }));
+    peer.drive();
+    assert_eq!(
+        peer.r.store().record(&new).unwrap().unwrap().path,
+        "noteſ/A.md"
+    );
+    peer.r.build_snapshot_now().unwrap();
+    peer.drive();
+    svc.compact(&COL, peer.r.head().seq);
+    let _ = holder.log.poll_pushes();
+    holder.r.on_log_push(LogPush::Reconnected);
+    holder.drive();
+    assert_eq!(holder.r.stats.snapshots_installed, 1);
+    let other = session(&mut holder.r);
+    let result = holder
+        .r
+        .fence_report(other, vec![claim("noteſ/A.md", false, "replacement")]);
+    let holds = holder.r.list_holds(holder.s).unwrap();
+    assert!(
+        result.is_ok(),
+        "deleted original's claim still blocks its replacement: {result:?}; holds {holds:?}"
+    );
+    let offered_id = holds.iter().find_map(|hold| {
+        (hold.mine == w::snapshot::TextOrBlob::Text(draft.clone())).then_some(hold.id)
+    });
+    if let Some(id) = offered_id {
+        holder
+            .r
+            .resolve_hold(holder.s, id, r::api::HoldResolution::KeepMine)
+            .unwrap();
+        release(&mut peer, &mut holder);
+        holder.advance(ROOM_FILE_RECLAIM_MS + 3_001);
+        observe_pair(&mut peer, &mut holder);
+    }
+    let replacement = peer.r.store().record(&new).unwrap();
+    assert!(
+        offered_id == Some(RID) && replacement.as_ref().is_some_and(|r| r.doc == "replacement"),
+        "wrong draft attribution: offers {holds:?}, peer replacement after Keep mine {replacement:?}"
+    );
+}
+
+#[test]
+fn r9_snapshot_folded_directory_early_delete_true() {
+    let (svc, mut peer, mut holder) = bound("r9-folded-prior-del");
+    let draft = doc("local draft never transmitted");
+    save_file(&mut peer, &mut holder, &draft);
+    peer.op(Op::Delete(w::intent::Delete {
+        id: RID,
+        base_revision: None,
+        if_revision: None,
+    }));
+    peer.drive();
+    holder.drive();
+    assert!(holder.r.store().record(&RID).unwrap().is_none());
+    let new = B16([77; 16]);
+    peer.op(Op::Create(Create {
+        id: new,
+        path: Some("noteſ/A.md".into()),
+        type_name: None,
+        frontmatter: None,
+        body: None,
+        document: Some(Text::Inline("replacement".into())),
+    }));
+    peer.drive();
+    assert_eq!(
+        peer.r.store().record(&new).unwrap().unwrap().path,
+        "noteſ/A.md"
+    );
+    peer.r.build_snapshot_now().unwrap();
+    peer.drive();
+    svc.compact(&COL, peer.r.head().seq);
+    let _ = holder.log.poll_pushes();
+    holder.r.on_log_push(LogPush::Reconnected);
+    holder.drive();
+    assert_eq!(holder.r.stats.snapshots_installed, 1);
+    let other = session(&mut holder.r);
+    let result = holder
+        .r
+        .fence_report(other, vec![claim("noteſ/A.md", false, "replacement")]);
+    let holds = holder.r.list_holds(holder.s).unwrap();
+    assert!(
+        result.is_ok(),
+        "deleted original's claim still blocks its replacement: {result:?}; holds {holds:?}"
+    );
+    let offered_id = holds.iter().find_map(|hold| {
+        (hold.mine == w::snapshot::TextOrBlob::Text(draft.clone())).then_some(hold.id)
+    });
+    if let Some(id) = offered_id {
+        holder
+            .r
+            .resolve_hold(holder.s, id, r::api::HoldResolution::KeepMine)
+            .unwrap();
+        release(&mut peer, &mut holder);
+        holder.advance(ROOM_FILE_RECLAIM_MS + 3_001);
+        observe_pair(&mut peer, &mut holder);
+    }
+    let replacement = peer.r.store().record(&new).unwrap();
+    assert!(
+        offered_id == Some(RID) && replacement.as_ref().is_some_and(|r| r.doc == "replacement"),
+        "wrong draft attribution: offers {holds:?}, peer replacement after Keep mine {replacement:?}"
+    );
+}
+
+#[test]
+fn r9_unbound_leave_with_a_different_active_room_row() {
+    let (_, mut p, mut h) = bound("r9-mixed-leave");
+    let second = B16([55; 16]);
+    p.op(Op::Create(Create {
+        id: second,
+        path: Some(DEST.into()),
+        document: Some(Text::Inline("other".into())),
+        type_name: None,
+        frontmatter: None,
+        body: None,
+    }));
+    settle(&mut p, &mut h);
+    h.r.room_join(h.s, second).unwrap();
+    assert!(h.r.store().editor_writes().unwrap().iter().any(|row| {
+        row.room_file
+            .as_ref()
+            .is_some_and(|room| room.record == RID)
+    }));
+    fault_sql(
+        &h,
+        "CREATE TEMP VIEW st_rec AS SELECT id,path_key,bucket,X'ff' AS row FROM main.st_rec",
+    );
+    let result = h.r.room_leave(h.s, second);
+    fault_sql(&h, "DROP VIEW temp.st_rec");
+    assert!(result.is_ok(), "{result:?}");
+}
