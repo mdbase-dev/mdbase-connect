@@ -3070,3 +3070,109 @@ fn confirmed_body_survives_the_moved_file_program_for_each_answer() {
         );
     }
 }
+
+#[test]
+fn a_verified_move_followed_by_unlink_reaches_the_note_back_at_its_original_name() {
+    let b = "notes/b.md";
+    let c = "new/folder/c.md";
+    let rename = |peer, from: &str, to: &str| Step::Rename {
+        peer,
+        from: from.into(),
+        to: to.into(),
+    };
+    for answer in 0..3 {
+        for with_save in [false, true] {
+            let mut pair = Pair::new(279);
+            let dirs = [pair.holder.dir.clone(), pair.peer.dir.clone()];
+            let mut evidence = Evidence::default();
+            for step in [
+                Step::Report(PATH.into()),
+                Step::Join(PATH.into()),
+                rename(false, PATH, b),
+                rename(true, PATH, c),
+            ] {
+                execute(&mut pair, &mut evidence, step).unwrap();
+            }
+            if with_save {
+                for i in [2, 3] {
+                    pair.edit_index = Some(i);
+                    execute(
+                        &mut pair,
+                        &mut evidence,
+                        Step::Edit {
+                            peer: true,
+                            header: false,
+                            path: c.into(),
+                        },
+                    )
+                    .unwrap();
+                }
+                for step in [
+                    rename(true, c, b),
+                    Step::Report(b.into()),
+                    rename(true, b, c),
+                ] {
+                    execute(&mut pair, &mut evidence, step).unwrap();
+                }
+                pair.edit_index = Some(6);
+                let doc = edited_note(&files(&pair.holder)[b], false, 6);
+                let hash = revision(doc.as_bytes()).to_hex();
+                replay_editor_call(
+                    &mut pair,
+                    &mut evidence,
+                    &format!("editor dirty {hash} {b}"),
+                )
+                .unwrap();
+                execute(
+                    &mut pair,
+                    &mut evidence,
+                    Step::SaveBuffer {
+                        path: b.into(),
+                        doc,
+                    },
+                )
+                .unwrap();
+                replay_editor_call(
+                    &mut pair,
+                    &mut evidence,
+                    &format!("editor clean {hash} {b}"),
+                )
+                .unwrap();
+            }
+            for step in [
+                rename(true, c, PATH),
+                Step::Delete {
+                    peer: false,
+                    path: b.into(),
+                },
+                Step::Advance(3_001),
+                Step::Advance(3_001),
+            ] {
+                execute(&mut pair, &mut evidence, step).unwrap();
+            }
+            if with_save {
+                execute(&mut pair, &mut evidence, Step::Link(false)).unwrap();
+            } else {
+                settle_files(&mut pair).unwrap();
+                let hold = pair.holder.r.store().hold(&RID).unwrap().unwrap();
+                assert_eq!(hold.reason, w::client::HoldReason::Conflict);
+                assert_eq!(text(Some(&hold.mine)), Some(""));
+                assert_eq!(text(hold.theirs.as_ref()), Some(DOCUMENT));
+            }
+            final_checks(&mut pair, &mut evidence, answer).unwrap();
+            if !with_save {
+                assert_eq!(
+                    records(&pair.peer).get(PATH).map(|r| r.0),
+                    (answer != 0).then_some(RID)
+                );
+            }
+            drop(pair);
+            for dir in dirs {
+                fs::remove_dir_all(dir).unwrap();
+            }
+            assert!(evidence.problems.is_empty(), "{:?}", evidence.problems);
+        }
+        let (_, generated) = comparison(279, answer, true, None, Profile::Room);
+        assert!(generated.problems.is_empty(), "{:?}", generated.problems);
+    }
+}

@@ -35,14 +35,19 @@ impl<S: Store> Replica<S> {
         self.editor_row(path).filter(|row| row.room_file.is_some())
     }
 
+    fn room_files(&self) -> impl Iterator<Item = (&EditorWrite, B16)> {
+        self.editor_publications
+            .paths
+            .values()
+            .filter_map(|row| Some((row, row.room_file.as_ref()?.record)))
+    }
+
     pub(in crate::replica) fn room_rows_for_record(
         &self,
         id: B16,
     ) -> impl Iterator<Item = &EditorWrite> {
-        self.editor_publications
-            .paths
-            .values()
-            .filter(move |r| r.room_file.as_ref().is_some_and(|h| h.record == id))
+        self.room_files()
+            .filter_map(move |(row, record)| (record == id).then_some(row))
     }
 
     fn room_row_for_record(&self, id: B16) -> Option<&EditorWrite> {
@@ -248,12 +253,7 @@ impl<S: Store> Replica<S> {
         tx: &mut Tx,
         mutation: &mdbn_wire::attachment_runtime_v1::Mutation,
     ) -> Result<(), StoreError> {
-        if !self
-            .editor_publications
-            .paths
-            .values()
-            .any(|r| r.room_file.is_some())
-        {
+        if self.room_files().next().is_none() {
             return Ok(());
         }
         for i in 0..tx.records_put.len() {
@@ -530,13 +530,7 @@ impl<S: Store> Replica<S> {
         tx: &mut Tx,
         index: &super::super::snapshot::DigestIndex,
     ) -> Result<(), StoreError> {
-        for previous in self
-            .editor_publications
-            .paths
-            .values()
-            .filter(|r| r.room_file.is_some())
-        {
-            let id = previous.room_file.as_ref().unwrap().record;
+        for (previous, id) in self.room_files() {
             let Some((path, revision)) = index.record_path(&id) else {
                 if let Some(next) = index.replacement_at(&previous.path) {
                     self.retire_replaced_room_file(tx, &previous.path, next)?;
@@ -1209,6 +1203,13 @@ impl<S: Store> Replica<S> {
             return self.store.release_disk_observation(o.token);
         };
         if self.awaiting_room_move(&from) {
+            tx.ack_observations.push(o.token);
+            if record.path == from && self.store.editor_file_base(&o.path)? == FileBase::Absent {
+                // The record is back at the source. Let the watcher's following
+                // unlink of the paired destination reach the same note.
+                tx.editor_writes_put.push(row);
+                return self.commit_editor(tx);
+            }
             // The watcher's pair proves whose draft arrived. The record may
             // already have moved onward while publication was waiting.
             if o.path != record.path {
@@ -1225,7 +1226,6 @@ impl<S: Store> Replica<S> {
                 hold.path.clone_from(&record.path);
             }
             tx.editor_writes_put.push(row.clone());
-            tx.ack_observations.push(o.token);
             let deadline = self.start_room_exit(&old).deadline;
             self.commit_editor(tx)?;
             self.start_room_exit(&path_key(&record.path)).deadline = deadline;
