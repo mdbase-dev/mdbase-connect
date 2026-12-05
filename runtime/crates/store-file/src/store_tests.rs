@@ -559,6 +559,7 @@ fn only_authenticated_resource_dependency_reads_arm_redelivery() {
 fn mirror_gate_blocks_resource_read_and_currentness_before_filesystem_io() {
     closed_mirror_effect(|s| {
         let observation = Observation {
+            in_place_credit: None,
             from_replaced_file: false,
             token: mdbn_replica::store::ObservationId(1),
             path: "local.md".into(),

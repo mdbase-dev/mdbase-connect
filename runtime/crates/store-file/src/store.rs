@@ -192,6 +192,7 @@ struct Appeared {
 /// An observation handed out and not yet acknowledged.
 #[derive(Clone, Debug)]
 struct Outstanding {
+    in_place_credit: Option<Uuid>,
     path: String,
     /// Original observed base; redelivery must not infer it from a later row.
     base: Option<Hash>,

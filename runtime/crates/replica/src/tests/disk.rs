@@ -170,6 +170,7 @@ impl Disk {
         };
         self.next += 1;
         self.queued.push(Observation {
+            in_place_credit: None,
             from_replaced_file: false,
             token: ObservationId(self.next),
             path: path.into(),
@@ -435,6 +436,7 @@ impl Store for DiskStore {
         {
             d.next += 1;
             let observation = Observation {
+                in_place_credit: None,
                 from_replaced_file: false,
                 token: ObservationId(d.next),
                 path: path.into(),
@@ -663,6 +665,7 @@ fn public_disk_watch_is_quarantined_until_known_retry_or_terminal_reopen() {
         a.r.ingest(observations);
         // Even invalid namespace observations must not be auto-acknowledged.
         a.r.ingest(vec![Observation {
+            in_place_credit: None,
             from_replaced_file: false,
             token: ObservationId(999),
             path: "../invalid.md".into(),
@@ -7010,6 +7013,7 @@ mod fence_observations {
         let m = app_document(&mut n, &new, old).mutation;
         // FileStore's retained evidence has no known_after and ack leaves the live index alone.
         n.r.ingest(vec![Observation {
+            in_place_credit: None,
             from_replaced_file: true,
             token: ObservationId(999),
             path: "a.md".into(),
@@ -7045,6 +7049,7 @@ mod fence_observations {
             now: Some(Observed::Text("base typing".into())),
             moved_from: None,
             provenance: Provenance::Normal,
+            in_place_credit: None,
             from_replaced_file: true,
         }]);
         let (_, req) = editor_apply(&mut n, editor);
@@ -7117,6 +7122,7 @@ mod fence_lifecycle {
                 path: "a.md".into(),
                 token: ObservationId(999),
                 base: Some(h("A")),
+                in_place_credit: None,
                 from_replaced_file: false,
                 now: Some(Observed::Attachment {
                     digest: mdbn_wire::hash::sha256(&[0xff]),
@@ -7676,6 +7682,7 @@ fn review_r3_suspect_unchanged_text_cannot_publish_a_cyclic_prefix() {
         base: Some(h("A")),
         now: Some(Observed::Text("A".into())),
         moved_from: None,
+        in_place_credit: None,
         from_replaced_file: false,
         provenance: Provenance::Suspect,
     }]);
@@ -7815,6 +7822,7 @@ fn a_displaced_write_with_the_live_base_revision_proves_no_fenced_target() {
     let m = app_document(&mut n, "A", "B").mutation;
     n.r.ingest(vec![Observation {
         token: ObservationId(999),
+        in_place_credit: None,
         from_replaced_file: true,
         path: "a.md".into(),
         base: Some(h("A")),

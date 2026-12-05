@@ -4,11 +4,16 @@ use super::*;
 
 #[cfg(feature = "testing")]
 std::thread_local! {
+    static INTERRUPT_FILE_ACK: std::cell::RefCell<Option<(String,bool,Box<dyn FnOnce()>)>> = const {std::cell::RefCell::new(None)};
     static INTERRUPT_INNER_COMMIT: std::cell::RefCell<Option<(String,bool)>> = const {std::cell::RefCell::new(None)};
 }
 
 #[cfg(feature = "testing")]
 impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
+    /// Copy the durable image on either side of the commit that retires the named file and acknowledges its observation.
+    pub fn testing_interrupt_file_ack(&self, path: &str, before: bool, cut: Box<dyn FnOnce()>) {
+        INTERRUPT_FILE_ACK.replace(Some((path.into(), before, cut)));
+    }
     /// Interrupt the matching record move or snapshot swap at its inner store commit.
     pub fn testing_stop_at_inner_commit(&self, path: &str, before: bool) {
         INTERRUPT_INNER_COMMIT.replace(Some((path.into(), before)));
@@ -264,7 +269,25 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
             INTERRUPT_INNER_COMMIT.replace(None);
             panic!("test interruption before the inner commit");
         }
+        #[cfg(feature = "testing")]
+        let cut = INTERRUPT_FILE_ACK.with_borrow(|armed| {
+            armed.as_ref().and_then(|(path, before, _)| {
+                (tx.editor_writes_del.iter().any(|(k, _)| k == path)
+                    && acks
+                        .iter()
+                        .any(|a| self.outstanding.get(&a.0).is_some_and(|o| &o.path == path)))
+                .then_some(*before)
+            })
+        });
+        #[cfg(feature = "testing")]
+        if cut == Some(true) {
+            (INTERRUPT_FILE_ACK.take().unwrap().2)();
+        }
         self.inner.commit(tx).map_err(inner_commit_error)?;
+        #[cfg(feature = "testing")]
+        if cut == Some(false) {
+            (INTERRUPT_FILE_ACK.take().unwrap().2)();
+        }
         #[cfg(feature = "testing")]
         if stop == Some(false) {
             INTERRUPT_INNER_COMMIT.replace(None);

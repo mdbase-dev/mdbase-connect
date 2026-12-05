@@ -239,6 +239,7 @@ fn deferred_resource_ingestion_reports_paths_before_source_reads() {
         })
         .unwrap();
     a.r.ingest(vec![crate::store::Observation {
+        in_place_credit: None,
         from_replaced_file: false,
         token: crate::store::ObservationId(901),
         path: "_types/task.md".into(),
@@ -249,6 +250,7 @@ fn deferred_resource_ingestion_reports_paths_before_source_reads() {
     }]);
     let failure_paths = a.r.resource_ingest_paths();
     a.r.ingest(vec![crate::store::Observation {
+        in_place_credit: None,
         from_replaced_file: false,
         token: crate::store::ObservationId(902),
         path: "ordinary.md".into(),

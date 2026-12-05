@@ -4076,6 +4076,7 @@ fn owner_repro_faulted_public_ingest_must_not_commit() {
     assert!(a.r.requires_reopen());
     let before = a.r.store().data().borrow().commits;
     a.r.ingest(vec![crate::store::Observation {
+        in_place_credit: None,
         from_replaced_file: false,
         token: crate::store::ObservationId(999),
         path: "while-faulted.md".into(),

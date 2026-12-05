@@ -4090,6 +4090,21 @@ fn a_delayed_room_move_updates_the_choice_already_at_its_destination() {
                 execute(&mut pair, &mut ev, step).unwrap();
             }
         }
+        let offered = pair
+            .holder
+            .r
+            .store()
+            .hold(&RID)
+            .unwrap()
+            .expect("verified draft");
+        assert_eq!(offered.path, c);
+        assert_eq!(
+            pair.holder.r.store().disk_state(c).map(|d| (d.id, d.rev)),
+            Some((
+                Some(RID),
+                revision(text(Some(&offered.mine)).unwrap().as_bytes())
+            ))
+        );
         final_checks(&mut pair, &mut ev, answer).unwrap();
         let answers: Vec<_> = pair
             .trace
@@ -5868,4 +5883,133 @@ fn unclaimed_room_draft_leaves_the_same_owed_editor_steps_as_an_ordinary_draft()
             }
         }
     }
+}
+
+#[test]
+fn r14_receipt_cut() {
+    for before in [true, false] {
+        carried_handoff_interruption(before);
+    }
+}
+#[test]
+fn r14_receipt_cut_without_early_credit() {
+    // A stop before the choice commits leaves the unconfirmed write on disk.
+    // Ordinary provenance recovery offers it on a new identity.
+    carried_handoff_interruption(true);
+}
+fn carried_handoff_interruption(before: bool) {
+    let mut pair = Pair::new(11);
+
+    let id = records(&pair.holder)[PATH].0;
+    let assigned = "notes/b (2).md";
+    for step in [
+        Step::Report(PATH.into()),
+        Step::Join(PATH.into()),
+        Step::Rename {
+            peer: false,
+            from: PATH.into(),
+            to: DEST.into(),
+        },
+        Step::Create(DEST.into()),
+        Step::Link(false),
+        Step::Rename {
+            peer: true,
+            from: PATH.into(),
+            to: NAMES[3].into(),
+        },
+        Step::Rename {
+            peer: true,
+            from: NAMES[1].into(),
+            to: PATH.into(),
+        },
+        Step::Leave,
+        Step::Advance(3001),
+    ] {
+        pair.step(step).unwrap();
+    }
+    assert!(has_room_file(&pair.holder, assigned));
+    assert_eq!(records(&pair.holder)[PATH].0, id);
+    assert!(
+        pair.holder
+            .r
+            .store()
+            .pending(None, 100)
+            .unwrap()
+            .iter()
+            .any(|p| p.effects.iter().any(
+                |e| matches!(e,w::entry::Effect::PutRecord(r) if r.id == id && r.path == assigned)
+            ))
+    );
+
+    let peer_dir = pair.peer.dir.clone();
+    let dir = pair.holder.dir.clone();
+    let now = pair.holder.now.clone();
+    let svc = pair.svc.clone();
+    let cut = dir.join("cut-image");
+    let saved = cut.clone();
+    let state = dir.clone();
+    let draft = "r14 assigned file save";
+    let root = dir.join("vault");
+    pair.holder
+        .r
+        .testing_before_carried_handoff(Box::new(move |path| {
+            assert_eq!(path, assigned);
+            fs::write(root.join(path), draft).unwrap();
+        }));
+
+    pair.holder.r.store().testing_interrupt_file_ack(
+        assigned,
+        before,
+        Box::new(move || {
+            fs::create_dir_all(&saved).unwrap();
+            for name in ["state.db", "state.db-wal"] {
+                if state.join(name).exists() {
+                    fs::copy(state.join(name), saved.join(name)).unwrap();
+                }
+            }
+            panic!("r14 persisted cut");
+        }),
+    );
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pair.restart()));
+    assert!(
+        cut.join("state.db").exists(),
+        "no credited handoff at the assigned name"
+    );
+    fs::rename(dir.join("vault"), cut.join("vault")).unwrap();
+    let durable = open_store(&cut);
+    assert_eq!(
+        durable
+            .disk_state(assigned)
+            .map(|index| (index.id, index.rev)),
+        Some((Some(id), revision(DOCUMENT.as_bytes())))
+    );
+    let offered = durable.hold(&id).unwrap();
+    assert_eq!(
+        offered.as_ref().and_then(|h| text(Some(&h.mine))),
+        (!before).then_some(draft)
+    );
+    drop(durable);
+    let mut h = reopen(&svc, cut, 2, now);
+    for _ in 0..3 {
+        h.observe();
+        h.advance(16001);
+    }
+    let holds = h.r.store().holds().unwrap();
+    if before {
+        assert_eq!(files(&h).get(assigned).map(String::as_str), Some(draft));
+        assert!(
+            holds
+                .iter()
+                .any(|hold| hold.id != id && text(Some(&hold.mine)) == Some(draft))
+        );
+    } else {
+        assert!(
+            holds
+                .iter()
+                .any(|hold| hold.id == id && text(Some(&hold.mine)) == Some(draft))
+        );
+    }
+    drop(h);
+    fs::remove_dir_all(peer_dir).unwrap();
+    fs::remove_dir_all(dir).unwrap();
 }

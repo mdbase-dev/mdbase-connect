@@ -491,6 +491,10 @@ impl<S: Store> Replica<S> {
             !tx.records_del.contains(&id) && self.store.record_at(&key)? == Some(id)
         };
         if !owner {
+            #[cfg(feature = "test-fixtures")]
+            if let Some(save) = BEFORE_CARRIED_HANDOFF.take() {
+                save(&row.path);
+            }
             self.handoff_room_source(tx, row, None, true, releases)?;
         }
         Ok(())
@@ -1849,5 +1853,15 @@ impl<S: Store> Replica<S> {
                 .exits
                 .get(&path_key(path))
                 .is_some_and(|e| e.deadline.is_some())
+    }
+}
+
+#[cfg(feature = "test-fixtures")]
+std::thread_local! { static BEFORE_CARRIED_HANDOFF: std::cell::RefCell<Option<Box<dyn FnOnce(&str)>>> = const {std::cell::RefCell::new(None)}; }
+#[cfg(feature = "test-fixtures")]
+impl<S: Store> Replica<S> {
+    /// Race a save with settlement of the next carried room file.
+    pub fn testing_before_carried_handoff(&self, save: Box<dyn FnOnce(&str)>) {
+        BEFORE_CARRIED_HANDOFF.replace(Some(save));
     }
 }

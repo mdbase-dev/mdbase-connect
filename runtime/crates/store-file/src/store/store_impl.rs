@@ -269,7 +269,6 @@ impl<P: FilePlatform + 'static, M: Store, D: DiskDb> Store for FileStore<P, M, D
         run_ready(&timers, self.editor_observation_task(path, true)).ok_or_else(suspended)?
     }
     fn credit_room_draft(&mut self, token: ObservationId, id: Uuid) -> StoreResult<()> {
-        self.end_deferral()?;
         let observation = self
             .outstanding
             .get_mut(&token.0)
@@ -278,19 +277,10 @@ impl<P: FilePlatform + 'static, M: Store, D: DiskDb> Store for FileStore<P, M, D
             .known_after
             .as_mut()
             .ok_or_else(|| StoreError::Corrupt("verified room observation has no file".into()))?;
+        // A handoff at a previously unindexed name must supply the original ID.
+        // The ordinary acknowledgement persists it after the inner commit.
         disk.id = Some(id);
-        // Keep the token outstanding for ordinary acknowledgement. If the inner commit
-        // is interrupted, either the room row or the ordinary choice owns these bytes.
-        if self.disk.get(&observation.path) == Some(disk) {
-            return Ok(());
-        }
-        self.db
-            .apply(vec![(
-                Kind::Disk,
-                observation.path.as_bytes().to_vec(),
-                Some(disk.to_bytes()),
-            )])
-            .map_err(db_err)
+        Ok(())
     }
     fn editor_file_base(&self, path: &str) -> StoreResult<mdbn_replica::store::FileBase> {
         use mdbn_replica::store::FileBase;

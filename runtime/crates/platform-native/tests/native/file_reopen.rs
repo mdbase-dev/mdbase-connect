@@ -3477,19 +3477,404 @@ mod review_r3 {
         fn r13_crash_between_inner_rename_and_file_index() {
             interrupted_handoff(false, true, false);
         }
+        fn recover_observed_draft(shape: &str) {
+            use mdbn_store_file::diskdb::{DiskDb, Kind};
+            const MINE: &str = "unconfirmed X only";
+            let (svc, mut p, mut h) = open_pair(&format!("mismatch-control-{shape}"), "base");
+            let y = B16([98; 16]);
+            let c = "notes/r13crash.md";
+            h.r.fence_report(h.s, vec![]).unwrap();
+            let dir = h.dir.clone();
+            let now = h.now.clone();
+            let original = dir.join("original-file");
+            fs::hard_link(h.file(), &original).unwrap();
+            let idx = || {
+                Rc::new(RefCell::new(
+                    SqliteIndex::open(dir.join("state.db"), IndexDurability::Durable).unwrap(),
+                ))
+            };
+            let mut initial = h.r.store().disk_state(PATH).unwrap().clone();
+            if shape == "same-owner" {
+                initial.id = Some(y);
+            }
+            p.change(Some("base"), "peer text");
+            p.drive();
+            h.drive();
+            p.op(Op::Rename(w::intent::Rename {
+                id: RID,
+                from: PATH.into(),
+                to: c.into(),
+                if_revision: None,
+                update_refs: false,
+            }));
+            p.drive();
+            h.drive();
+            p.op(Op::Create(Create {
+                id: y,
+                path: Some(PATH.into()),
+                type_name: None,
+                frontmatter: None,
+                body: None,
+                document: Some(Text::Inline("only Y".into())),
+            }));
+            p.drive();
+            h.drive();
+            // The retained predecessor also shares original-file's inode. Let it
+            // expire before constructing the torn state so it emits no second save.
+            h.advance(310000);
+            h.observe();
+            h.advance(310000);
+            h.observe();
+            drop(h);
+            let file = dir.join("vault").join(PATH);
+            if file.exists() {
+                fs::remove_file(&file).unwrap();
+            }
+            if shape != "different-inode" {
+                fs::hard_link(&original, &file).unwrap();
+            }
+            fs::write(&file, MINE).unwrap();
+            let mut store = open_store(&dir);
+            let mut tx = Tx::default();
+            if shape != "no-choice" {
+                tx.holds_put.push(w::client::Hold {
+                    id: if shape == "same-owner" { y } else { RID },
+                    path: if shape == "other-path" {
+                        c.into()
+                    } else {
+                        PATH.into()
+                    },
+                    reason: w::client::HoldReason::Conflict,
+                    since: 1700000003000,
+                    base: Some(w::snapshot::TextOrBlob::Text("base".into())),
+                    mine: w::snapshot::TextOrBlob::Text(if shape == "different-mine" {
+                        "different offered draft".into()
+                    } else {
+                        MINE.into()
+                    }),
+                    theirs: Some(w::snapshot::TextOrBlob::Text("peer text".into())),
+                    saves: 1,
+                });
+            }
+            tx.editor_writes_del.push((PATH.into(), false));
+            store.commit(tx).unwrap();
+            drop(store);
+            let mut db = SqlDiskDb::open(idx()).unwrap();
+            if shape == "paired-move" {
+                db.apply(vec![
+                    (
+                        Kind::Disk,
+                        b"notes/old.md".to_vec(),
+                        Some(initial.to_bytes()),
+                    ),
+                    (Kind::Disk, PATH.as_bytes().to_vec(), None),
+                ])
+                .unwrap();
+            } else {
+                db.apply(vec![(
+                    Kind::Disk,
+                    PATH.as_bytes().to_vec(),
+                    Some(initial.to_bytes()),
+                )])
+                .unwrap();
+            }
+            drop(db);
+            let start_lookups = p.r.testing_offer_credit_lookups();
+            let mut h = reopen(&svc, dir.clone(), 2, now.clone());
+            for _ in 0..3 {
+                h.observe();
+                h.advance(16001);
+                p.drive();
+                h.drive();
+            }
+
+            // Endpoints collected on pristine main for the six exclusions.
+            if shape == "same-owner" {
+                assert_eq!(h.r.testing_offer_credit_lookups(), start_lookups);
+            }
+            if shape == "positive" {
+                assert!(h.r.testing_offer_credit_lookups() > start_lookups);
+            }
+            for device in [&p, &h] {
+                let holder = device.n == 2;
+                let credit = if holder && shape != "same-owner" {
+                    RID
+                } else {
+                    y
+                };
+                for (path, id, document) in [
+                    (PATH, credit, if holder { MINE } else { "only Y" }),
+                    (c, RID, "peer text"),
+                ] {
+                    let indexed = device.r.store().disk_state(path).unwrap();
+                    assert_eq!(
+                        (indexed.id, indexed.rev),
+                        (Some(id), revision(document.as_bytes()))
+                    );
+                    assert_eq!(
+                        fs::read(device.dir.join("vault").join(path)).unwrap(),
+                        document.as_bytes()
+                    );
+                }
+                assert_eq!(device.r.store().disk_paths().len(), 2);
+                assert!(device.r.store().editor_writes().unwrap().is_empty());
+            }
+            assert!(p.r.store().holds().unwrap().is_empty());
+            let holds = h.r.store().holds().unwrap();
+            let x = h.r.store().hold(&RID).unwrap();
+            if matches!(shape, "no-choice" | "same-owner") {
+                assert!(x.is_none());
+            } else {
+                let x = x.unwrap();
+                assert_eq!(x.path, if shape == "other-path" { c } else { PATH });
+                assert_eq!(x.reason, w::client::HoldReason::Conflict);
+                assert_eq!(x.saves, 1);
+                assert_eq!(x.base, Some(w::snapshot::TextOrBlob::Text("base".into())));
+                assert_eq!(
+                    x.mine,
+                    w::snapshot::TextOrBlob::Text(
+                        if shape == "different-mine" {
+                            "different offered draft"
+                        } else {
+                            MINE
+                        }
+                        .into()
+                    )
+                );
+                assert_eq!(
+                    x.theirs,
+                    Some(w::snapshot::TextOrBlob::Text("peer text".into()))
+                );
+            }
+            if shape == "positive" {
+                assert_eq!(holds.len(), 1);
+                assert!(h.r.store().hold(&y).unwrap().is_none());
+            } else {
+                let offered = h.r.store().hold(&y).unwrap().unwrap();
+                let owner = shape == "same-owner";
+                assert_eq!(offered.path, PATH);
+                assert_eq!(offered.saves, if owner { 2 } else { 1 });
+                assert_eq!(
+                    offered.reason,
+                    if owner {
+                        w::client::HoldReason::Conflict
+                    } else {
+                        w::client::HoldReason::UnknownProvenance
+                    }
+                );
+                assert_eq!(
+                    offered.base,
+                    owner.then(|| w::snapshot::TextOrBlob::Text("base".into()))
+                );
+                assert_eq!(offered.mine, w::snapshot::TextOrBlob::Text(MINE.into()));
+                assert_eq!(
+                    offered.theirs,
+                    Some(w::snapshot::TextOrBlob::Text(
+                        if owner { "peer text" } else { "only Y" }.into()
+                    ))
+                );
+                assert_eq!(
+                    holds.len(),
+                    if owner || shape == "no-choice" { 1 } else { 2 }
+                );
+            }
+        }
+        #[test]
+        fn original11_shared_ordinary_operations() {
+            for renamed in [false, true] {
+                for custom in [false, true] {
+                    let (_, mut p, mut h) =
+                        open_pair(&format!("r11-doc-{renamed}-{custom}"), "pear");
+                    h.r.fence_report(h.s, vec![]).unwrap();
+                    h.log.faults.offline = true;
+                    save_file(&mut p, &mut h, "lemon");
+                    p.change(Some("pear"), "apple");
+                    p.drive();
+                    h.log.faults.offline = false;
+                    h.r.on_log_push(LogPush::Reconnected);
+                    observe_pair(&mut p, &mut h);
+                    if renamed {
+                        p.op(Op::Rename(w::intent::Rename {
+                            id: RID,
+                            from: PATH.into(),
+                            to: "notes/b.md".into(),
+                            update_refs: false,
+                            if_revision: None,
+                        }));
+                        for _ in 0..3 {
+                            observe_pair(&mut p, &mut h);
+                        }
+                    }
+                    let current = h.r.store().record(&RID).unwrap().unwrap();
+                    let text = if custom { "novel\nbytes" } else { "lemon" };
+                    let how = if custom {
+                        r::api::HoldResolution::Use(text.into())
+                    } else {
+                        r::api::HoldResolution::KeepMine
+                    };
+                    let receipt = h.r.resolve_hold(h.s, RID, how).unwrap();
+                    let q =
+                        h.r.store()
+                            .pending_get(&receipt.mutation)
+                            .unwrap()
+                            .unwrap()
+                            .mutation
+                            .ops;
+                    eprintln!("ORDINARY_OP {renamed} {custom} {q:?}");
+                    let d = q
+                        .iter()
+                        .find_map(|op| match op {
+                            w::attachment_runtime_v1::Op::Legacy(Op::Document(d)) => Some(d),
+                            _ => None,
+                        })
+                        .unwrap();
+                    assert_eq!(d.id, RID);
+                    assert_eq!(d.if_revision, None);
+                    assert_eq!(
+                        d.base,
+                        Some(DocVersion {
+                            path: current.path,
+                            doc: Text::Inline(current.doc)
+                        })
+                    );
+                    assert_eq!(
+                        d.new,
+                        Some(DocVersion {
+                            path: PATH.into(),
+                            doc: Text::Inline(text.into())
+                        })
+                    );
+                }
+            }
+        }
+        #[test]
+        fn original11_ordinary_op_without_surviving_record() {
+            for renamed in [false, true] {
+                for custom in [false, true] {
+                    let (_, mut p, mut h) =
+                        open_pair(&format!("r11-gone-{renamed}-{custom}"), "pear");
+                    h.r.fence_report(h.s, vec![]).unwrap();
+                    h.log.faults.offline = true;
+                    save_file(&mut p, &mut h, "lemon");
+                    p.change(Some("pear"), "apple");
+                    p.drive();
+                    h.log.faults.offline = false;
+                    h.r.on_log_push(LogPush::Reconnected);
+                    observe_pair(&mut p, &mut h);
+                    if renamed {
+                        p.op(Op::Rename(w::intent::Rename {
+                            id: RID,
+                            from: PATH.into(),
+                            to: "notes/b.md".into(),
+                            update_refs: false,
+                            if_revision: None,
+                        }));
+                        for _ in 0..3 {
+                            observe_pair(&mut p, &mut h);
+                        }
+                    }
+                    p.op(Op::Delete(w::intent::Delete {
+                        id: RID,
+                        base_revision: None,
+                        if_revision: None,
+                    }));
+                    p.drive();
+                    for _ in 0..3 {
+                        h.drive();
+                        p.drive();
+                    }
+                    assert!(h.r.store().record(&RID).unwrap().is_none());
+                    assert!(h.r.store().hold(&RID).unwrap().is_some());
+
+                    let text = if custom { "novel\nbytes" } else { "lemon" };
+                    let how = if custom {
+                        r::api::HoldResolution::Use(text.into())
+                    } else {
+                        r::api::HoldResolution::KeepMine
+                    };
+                    let receipt = h.r.resolve_hold(h.s, RID, how).unwrap();
+                    let q =
+                        h.r.store()
+                            .pending_get(&receipt.mutation)
+                            .unwrap()
+                            .unwrap()
+                            .mutation
+                            .ops;
+                    eprintln!("GONE_OP {renamed} {custom} {q:?}");
+                    let d = q
+                        .iter()
+                        .find_map(|op| match op {
+                            w::attachment_runtime_v1::Op::Legacy(Op::Document(d)) => Some(d),
+                            _ => None,
+                        })
+                        .unwrap();
+                    assert_eq!(d.id, RID);
+                    assert_eq!(d.if_revision, None);
+                    assert_eq!(d.base, None);
+                    assert_eq!(
+                        d.new,
+                        Some(DocVersion {
+                            path: PATH.into(),
+                            doc: Text::Inline(text.into())
+                        })
+                    );
+                }
+            }
+        }
+        #[test]
+        fn file_credit_different_inode() {
+            recover_observed_draft("different-inode");
+        }
+        #[test]
+        fn file_credit_paired_move() {
+            recover_observed_draft("paired-move");
+        }
+        #[test]
+        fn file_credit_different_mine() {
+            recover_observed_draft("different-mine");
+        }
+        #[test]
+        fn file_credit_no_choice() {
+            recover_observed_draft("no-choice");
+        }
+        #[test]
+        fn file_credit_other_path() {
+            recover_observed_draft("other-path");
+        }
+        #[test]
+        fn file_credit_same_owner() {
+            recover_observed_draft("same-owner");
+        }
+        #[test]
+        fn file_credit_positive() {
+            recover_observed_draft("positive");
+        }
+
+        #[test]
+        fn file_credit_lookup_skips_ordinary_report_save_and_scan() {
+            let (_svc, mut p, mut h) = open_pair("credit-ordinary-cost", "base");
+            let before = h.r.testing_offer_credit_lookups();
+            h.report(h.s, "base").unwrap();
+            save_file(&mut p, &mut h, "ordinary edit");
+            h.observe();
+            assert_eq!(h.r.testing_offer_credit_lookups(), before);
+        }
         #[test]
         fn r13_snapshot_cut_unclaimed() {
             interrupted_handoff(true, false, false);
         }
         #[test]
-        fn room_draft_indexed_before_the_handoff_recovers_from_the_old_room_row() {
+        fn a_cut_before_handoff_recovers_from_the_old_room_row() {
             interrupted_handoff(false, true, true);
             interrupted_handoff(true, false, true);
         }
 
         fn interrupted_handoff(snapshot: bool, claimed: bool, before: bool) {
             const MINE: &str = "unconfirmed X only";
-            let (svc, mut p, mut h) = open_pair(&format!("r13-crash-window-{snapshot}"), "base");
+            let (svc, mut p, mut h) = open_pair(
+                &format!("r13-crash-window-{snapshot}-{before}-{claimed}"),
+                "base",
+            );
             h.r.room_join(h.s, RID).unwrap();
             h.log.faults.offline = true;
             save_file(&mut p, &mut h, MINE);
@@ -3560,7 +3945,11 @@ mod review_r3 {
             let durable = open_store(&cut);
             let offered = durable.hold(&RID).unwrap();
             let index = durable.disk_state(PATH).map(|d| (d.id, d.rev));
-            let complete = index == Some((Some(RID), revision(MINE.as_bytes())));
+            assert_ne!(
+                index,
+                Some((Some(RID), revision(MINE.as_bytes()))),
+                "the index cannot durably precede the choice"
+            );
             if before {
                 assert!(
                     durable
@@ -3593,9 +3982,9 @@ mod review_r3 {
                     .is_some_and(|h| h.mine == mine)
             );
             assert!(h.r.store().hold(&y).unwrap().is_none_or(|h| h.mine != mine));
-            assert!(
-                complete,
-                "the durable choice and its watcher index did not commit together"
+            assert_eq!(
+                h.r.store().disk_state(PATH).map(|d| (d.id, d.rev)),
+                Some((Some(RID), revision(MINE.as_bytes())))
             );
         }
 

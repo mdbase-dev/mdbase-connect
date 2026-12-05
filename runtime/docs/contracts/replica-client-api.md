@@ -1996,9 +1996,13 @@ replica captures header edits separately and compares verified body bytes
 with confirmed room entries to establish agreement. Store format version 4
 keeps the agreement and confirmed-body history on the editor row. The
 existing pending mutation records a conditional capture until it settles.
-The room rule adds no reads, hashes, document copies or scans over editor
-rows for a note without a room row. A pending confirmation compares its
-mutation ID against the active room exits.
+Apart from the recovery lookup below, the room rule adds no reads, hashes,
+document copies or scans over editor rows for a note without a room row.
+A pending confirmation compares its mutation ID against the active room exits.
+Ordinary ingestion has one exception: when a normal unpaired text observation
+has the indexed native file identity and is credited to a different note from
+the current path owner, the replica acknowledges it with that credit if the
+credited note has an open choice at that path whose mine equals those bytes.
 
 Leaving the room or releasing the path starts exit. If the holder loses its
 local editor session, it can reclaim its path and rejoin within 15 seconds,
@@ -2083,7 +2087,8 @@ settlement elsewhere reconciles its bytes on the original note.
 A join is declined while another note owns the claimed path or has a carried
 room row there. A different note's open choice displaying that path also
 prevents binding, even if the joining note is confirmed there with its own
-independent file. Answering that choice removes the restriction. The editor can still report its ordinary claims. When retirement
+independent file. Answering that choice removes the restriction. The editor can still report its ordinary claims.
+When retirement
 ends a member's last binding for that note, the replica sends that member
 `room-end` with `file_released`.
 A claimed file that is absent at admission has no disk ancestor. The editor

@@ -56,25 +56,16 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
                     changes,
                     out,
                     &to,
-                    Some(m.known.rev),
+                    Some(&m.known),
                     Some(a.seen),
                     Some(path.clone()),
-                    m.known.id,
                 )?;
                 continue;
             }
             if now_ms >= m.first_seen + self.cfg.move_window_ms {
                 self.missing.remove(&path);
                 if !self.already_reported(&path, None) {
-                    self.emit(
-                        changes,
-                        out,
-                        &path,
-                        Some(m.known.rev),
-                        None,
-                        None,
-                        m.known.id,
-                    )?;
+                    self.emit(changes, out, &path, Some(&m.known), None, None)?;
                 }
             }
         }
@@ -87,7 +78,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
             .collect();
         for p in due {
             if let Some(a) = self.appeared.remove(&p) {
-                self.emit(changes, out, &p, None, Some(a.seen), None, None)?;
+                self.emit(changes, out, &p, None, Some(a.seen), None)?;
             }
         }
         Ok(())
@@ -179,6 +170,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
             self.put_outstanding(
                 id,
                 Outstanding {
+                    in_place_credit: None,
                     path: e.path.clone(),
                     base: e.base,
                     resource_requested: false,
@@ -190,6 +182,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
                 },
             );
             out.push(Observation {
+                in_place_credit: None,
                 from_replaced_file: true,
                 token: ObservationId(id),
                 path: e.path.clone(),

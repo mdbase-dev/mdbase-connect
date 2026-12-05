@@ -1386,6 +1386,21 @@ impl<S: Store> Replica<S> {
         };
         let fence = refused(None);
         let source_owner = self.read_holder_at(&from)?;
+        if let Some(credit) = o.in_place_credit.filter(|id| Some(*id) != source_owner)
+            && o.provenance == Provenance::Normal
+            && !o.from_replaced_file
+            && o.moved_from.is_none()
+            && let Some(file) = text.as_deref()
+        {
+            #[cfg(feature = "test-fixtures")]
+            OFFER_CREDIT_LOOKUPS.set(OFFER_CREDIT_LOOKUPS.get() + 1);
+            if self.store.hold(&credit)?.is_some_and(|hold| {
+                mdbn_core::paths::path_key(&hold.path) == mdbn_core::paths::path_key(&o.path)
+                    && matches!(&hold.mine, TextOrBlob::Text(mine) if mine == file)
+            }) {
+                return self.ack(o.token);
+            }
+        }
         let id = match source_owner {
             None if from != o.path => self.read_holder_at(&o.path)?,
             found => found,
@@ -2915,5 +2930,15 @@ mod conflict_label_tests {
             conflict_path("n/a.md", "Work PC", "2026-10-24"),
             "n/a (conflict Work PC 2026-10-24).md"
         );
+    }
+}
+
+#[cfg(feature = "test-fixtures")]
+std::thread_local! { static OFFER_CREDIT_LOOKUPS: std::cell::Cell<u64> = const {std::cell::Cell::new(0)}; }
+#[cfg(feature = "test-fixtures")]
+impl<S: Store> Replica<S> {
+    /// Count lookups for a file observed on a different note's indexed identity.
+    pub fn testing_offer_credit_lookups(&self) -> u64 {
+        OFFER_CREDIT_LOOKUPS.get()
     }
 }
