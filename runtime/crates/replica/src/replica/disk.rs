@@ -2025,10 +2025,8 @@ impl<S: Store> Replica<S> {
                     && held.path == path
                     && let (TextOrBlob::Text(shown), TextOrBlob::Text(saved)) = (&held.mine, &mine)
                     && row.pieces(shown).0 != row.pieces(saved).0
-                    && row
-                        .disk
-                        .as_deref()
-                        .is_some_and(|doc| row.pieces(doc).0 == row.pieces(saved).0)
+                    && let Some(known) = &row.disk
+                    && row.pieces(known).0 == row.pieces(saved).0
                     && let Some(staged) = Self::staged_room_row(tx, row, id)
                     && staged.matches_header_choice(&held, saved)
                 {
