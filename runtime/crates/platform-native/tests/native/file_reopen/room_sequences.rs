@@ -218,6 +218,7 @@ struct Pair {
     online: bool,
     claim: Option<String>,
     room: Option<B16>,
+    audit: Option<comparison::StepAudit>,
     fresh: u8,
     trace: Vec<String>,
     edit_index: Option<usize>,
@@ -249,6 +250,7 @@ impl Pair {
             online: true,
             claim: None,
             room: None,
+            audit: None,
             fresh: 32,
             trace: vec![],
             edit_index: None,
@@ -289,6 +291,10 @@ impl Pair {
         self.peer.drive();
         self.claim = None;
         self.room = None;
+        if let Some(audit) = &mut self.audit {
+            audit.joined.clear();
+            audit.binding = None;
+        }
         self.online = true;
         self.trace.push("Restart holder".into());
         self.check_room_owners();
@@ -318,7 +324,11 @@ impl Pair {
         None
     }
 
-    fn check_room_owners(&self) {
+    fn check_room_owners(&mut self) {
+        if let Some(mut audit) = self.audit.take() {
+            audit.check(self);
+            self.audit = Some(audit);
+        }
         for node in [&self.holder, &self.peer] {
             check_room_owners_after_move(
                 node,
@@ -348,10 +358,14 @@ impl Pair {
         step: Step,
         expected_path: Option<&str>,
     ) -> Result<(), String> {
-        let p = &mut self.peer;
-        let h = &mut self.holder;
         let index = self.edit_index.take().unwrap_or(self.trace.len());
         let tag = format!("token{index:02}z");
+        if let Some(mut audit) = self.audit.take() {
+            audit.record_input(self, &step, &tag);
+            self.audit = Some(audit);
+        }
+        let p = &mut self.peer;
+        let h = &mut self.holder;
         self.trace.push(step.to_string());
         match step {
             Step::Edit { peer, header, path } => {
@@ -505,11 +519,17 @@ impl Pair {
                     && h.r.room_join(h.s, *id).is_ok()
                 {
                     self.room = Some(*id);
+                    if let Some(audit) = &mut self.audit {
+                        audit.joined.insert(*id);
+                    }
                 }
             }
             Step::Leave => {
                 if let Some(id) = self.room.take() {
-                    let _ = h.r.room_leave(h.s, id);
+                    h.r.room_leave(h.s, id).map_err(|e| format!("{e:?}"))?;
+                    if let Some(audit) = &mut self.audit {
+                        audit.joined.remove(&id);
+                    }
                 }
             }
             Step::Advance(ms) => {

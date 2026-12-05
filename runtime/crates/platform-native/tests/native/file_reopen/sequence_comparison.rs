@@ -45,6 +45,126 @@ impl Evidence {
     }
 }
 
+// Input-derived ownership survives the loss of a row, claim or membership in the replica.
+#[derive(Default)]
+pub(super) struct StepAudit {
+    pub(super) joined: BTreeSet<B16>,
+    pub(super) binding: Option<(B16, String)>,
+    origins: BTreeMap<String, B16>,
+    carried: Option<(B16, String)>,
+    findings: BTreeSet<String>,
+}
+
+impl StepAudit {
+    pub(super) fn record_input(&mut self, pair: &Pair, step: &Step, token: &str) {
+        let owner = match step {
+            Step::Edit {
+                peer: true, path, ..
+            } => records(&pair.peer).get(path).map(|r| r.0),
+            Step::Edit {
+                peer: false, path, ..
+            }
+            | Step::SaveBuffer { path, .. } => {
+                let claimed = self.binding.as_ref().filter(|(_, p)| p == path);
+                claimed
+                    .map(|(id, _)| *id)
+                    .or_else(|| physical_owner(pair, path))
+            }
+            Step::Rename {
+                peer: false,
+                from,
+                to,
+            } => {
+                if let Some((id, path)) = &self.binding
+                    && from == path
+                    && physical_owner(pair, from) == Some(*id)
+                {
+                    self.carried = Some((*id, to.clone()));
+                }
+                None
+            }
+            _ => None,
+        };
+        if let Some(id) = owner {
+            self.origins.insert(token.to_owned(), id);
+        }
+    }
+
+    pub(super) fn check(&mut self, pair: &Pair) {
+        let step = pair.trace.len();
+        let action = pair.trace.last().map(String::as_str).unwrap_or("initial");
+        let holder = &pair.holder;
+        let confirmed = records(holder);
+        self.joined
+            .retain(|id| confirmed.values().any(|r| r.0 == *id));
+        if let Some((id, source)) = &self.binding {
+            let displaced = confirmed.get(source).is_some_and(|r| r.0 != *id);
+            let refused = self.carried.as_ref().is_some_and(|(m,dest)|
+                m == id && confirmed.get(dest).is_none_or(|r| r.0 != *id) &&
+                holder.r.store().pending(None,100).unwrap().iter().all(|p| !matches!(p.mutation.ops.as_slice(),
+                    [w::attachment_runtime_v1::Op::Legacy(Op::Document(d))] if d.id == *id && d.new.as_ref().is_some_and(|v|v.path == *dest))) &&
+                action == "reconnect with the pending move refused");
+            let moved_to = confirmed.iter().find(|(p, (n, _))| n == id && *p != source);
+            let handed_off = moved_to.is_some()
+                && holder.r.store().hold(id).unwrap().is_some_and(|h| {
+                    h.reason == w::client::HoldReason::Conflict
+                        && h.path == *source
+                        && files(holder)
+                            .get(source)
+                            .is_some_and(|file| text(Some(&h.mine)) == Some(file))
+                });
+            if pair.claim.as_ref() == Some(source) && (displaced || refused || handed_off) {
+                self.joined.remove(id);
+                self.binding = None;
+            } else if let Some((current, _)) = moved_to
+                && !holder.dir.join("vault").join(source).exists()
+                && physical_owner(pair, current) == Some(*id)
+            {
+                // The clean file followed X. Reusing the empty source later
+                // cannot end membership on X.
+                self.binding = None;
+            }
+        }
+        if let Some(path) = &pair.claim
+            && let Some((id, _)) = confirmed.get(path)
+            && self.joined.contains(id)
+        {
+            self.binding = Some((*id, path.clone()));
+        }
+        if self.binding.as_ref().is_some_and(|(id, path)| {
+            !self.joined.contains(id) || pair.claim.as_ref() != Some(path)
+        }) {
+            self.binding = None;
+        }
+        for node in [&pair.holder, &pair.peer] {
+            let actual = node.r.testing_session_rooms(node.s);
+            let expected = if node.n == pair.holder.n {
+                self.joined.clone()
+            } else {
+                BTreeSet::new()
+            };
+            if actual != expected {
+                self.findings.insert(format!("step {step} ({action}), membership on device {} expected {expected:?}, got {actual:?}",node.n));
+            }
+            for hold in node.r.store().holds().unwrap() {
+                for (side, doc) in [
+                    ("base", text(hold.base.as_ref())),
+                    ("mine", text(Some(&hold.mine))),
+                    ("theirs", text(hold.theirs.as_ref())),
+                ] {
+                    if let Some(doc) = doc {
+                        for (token, owner) in &self.origins {
+                            if *owner != hold.id && doc.contains(token) {
+                                self.findings.insert(format!("step {step} ({action}), {side} on {} offers {token} from {} on device {}",hold.id.to_hex(),owner.to_hex(),node.n));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 // The ordinary conflict has to exist before the physical rename. An orphan
 // discovered at the end of a run alone says nothing about how it arose.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1569,8 +1689,12 @@ fn final_checks(pair: &mut Pair, ev: &mut Evidence, preferred: usize) -> Result<
             new: Some(version(new)),
             if_revision: None,
         }));
+        if let Some(audit) = &mut pair.audit {
+            audit.origins.insert(word.clone(), id);
+        }
         pair.written.insert(word);
         settle(&mut pair.peer, &mut pair.holder);
+        pair.check_room_owners();
     }
     settle_files(pair)?;
     inspect(pair, ev, true);
@@ -1675,6 +1799,7 @@ fn comparison_with_end_state(
     check: impl FnOnce(&Pair),
 ) -> (Vec<String>, Evidence) {
     let mut pair = Pair::new(seed);
+    pair.audit = Some(StepAudit::default());
     let dirs = [pair.holder.dir.clone(), pair.peer.dir.clone()];
     let mut ev = Evidence::default();
     let debug = std::env::var_os("ROOM_SEQUENCE_TRACE").is_some();
@@ -1931,7 +2056,11 @@ fn comparison_with_end_state(
                 }
             }
         }
-        final_checks(&mut pair, &mut ev, preferred)?;
+        let final_result = final_checks(&mut pair, &mut ev, preferred);
+        if let Some(audit) = &pair.audit {
+            ev.problems.extend(audit.findings.iter().cloned());
+        }
+        final_result?;
         check(&pair);
         if debug {
             eprintln!("TRACE {seed} {preferred} room={room} {:?}", pair.trace);
@@ -5113,4 +5242,38 @@ fn the_file_manager_profile_can_refuse_a_verified_move() {
     for dir in dirs {
         fs::remove_dir_all(dir).unwrap();
     }
+}
+
+#[test]
+#[ignore = "run the review and neighbouring seeds for the room ownership checks"]
+fn room_ownership_review_seeds() {
+    let mut failed = 0;
+    for (label, profile) in [("room", Profile::Room), ("manager", Profile::FileManager)] {
+        for seed in 51_631..51_679 {
+            for answer in 0..3 {
+                let measured = std::panic::catch_unwind(|| {
+                    let (tape, room) = comparison(seed, answer, true, None, profile);
+                    let (_, ordinary) =
+                        comparison(seed, answer, false, Some(&tape), Profile::EditorControl);
+                    eprintln!(
+                        "OWNERSHIP {label} {seed} {answer} room={:?} ordinary_editor={:?}",
+                        room.problems, ordinary.problems
+                    );
+                    room.problems.iter().any(|problem| problem.starts_with("step "))
+                });
+                if matches!(measured, Ok(true)) {
+                    failed += 1;
+                } else if let Err(failure) = measured {
+                    let reason = failure
+                        .downcast_ref::<String>()
+                        .map(String::as_str)
+                        .or_else(|| failure.downcast_ref::<&str>().copied())
+                        .unwrap_or("panic");
+                    eprintln!("OWNERSHIP {label} {seed} {answer} invalid={reason}");
+                    failed += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(failed, 0, "membership, attribution or room-row invariants failed");
 }

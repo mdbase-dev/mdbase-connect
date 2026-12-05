@@ -975,3 +975,16 @@ impl<S: Store> Replica<S> {
         self.rooms.records.get(&record)?.channel.joined()
     }
 }
+
+#[cfg(feature = "test-fixtures")]
+impl<S: Store> Replica<S> {
+    /// Records this local session is currently joined to, including unclaimed rooms.
+    pub fn testing_session_rooms(&self, session: SessionId) -> std::collections::BTreeSet<B16> {
+        self.rooms
+            .records
+            .keys()
+            .filter(|id| self.room_member(**id, session))
+            .copied()
+            .collect()
+    }
+}
