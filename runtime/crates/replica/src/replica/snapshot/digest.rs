@@ -65,9 +65,10 @@ impl DigestIndex {
     }
 
     pub(in crate::replica) fn replacement_at(&self, path: &str) -> Option<mdbn_wire::common::Uuid> {
+        let key = mdbn_core::paths::path_key(path);
         self.records
             .iter()
-            .find(|(_, (name, _))| name == path)
+            .find(|(_, (name, _))| mdbn_core::paths::path_key(name) == key)
             .map(|(id, _)| *id)
     }
 

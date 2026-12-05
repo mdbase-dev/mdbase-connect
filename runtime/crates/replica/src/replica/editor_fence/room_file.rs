@@ -94,7 +94,7 @@ impl<S: Store> Replica<S> {
     pub(in crate::replica) fn awaiting_room_move(&self, path: &str) -> bool {
         self.editor_publications
             .missing_room_sources
-            .contains_key(path)
+            .contains_key(&path_key(path))
     }
 
     pub(in crate::replica) fn wait_for_room_move(
@@ -118,16 +118,16 @@ impl<S: Store> Replica<S> {
         {
             return Ok(false);
         }
-        let path = row.path.clone();
+        let key = path_key(&row.path);
         // The peer move already ended this binding. Waiting for the file's
         // new name does not start another room interval when it arrives.
-        self.start_room_exit(&path_key(&path));
+        self.start_room_exit(&key);
         let until = self
             .now()
             .saturating_add(i64::try_from(window).unwrap_or(i64::MAX));
         self.editor_publications
             .missing_room_sources
-            .insert(path, until);
+            .insert(key, until);
         Ok(true)
     }
 
@@ -155,9 +155,8 @@ impl<S: Store> Replica<S> {
             {
                 continue;
             }
-            if let Some(id) = self
-                .room_file_row(&path)
-                .map(|r| r.room_file.as_ref().unwrap().record)
+            if let Some((path, id)) = self.room_file_row(&path)
+                .map(|r| (r.path.clone(), r.room_file.as_ref().unwrap().record))
             {
                 self.finish_editor_file(&path, None, false, true)?;
                 self.before.insert(DiskKey::Record(id), None);
@@ -284,10 +283,11 @@ impl<S: Store> Replica<S> {
         previous: &EditorWrite,
         id: B16,
     ) -> Option<&'a mut EditorWrite> {
+        let key = path_key(&previous.path);
         if let Some(i) = tx
             .editor_writes_put
             .iter()
-            .rposition(|r| r.path == previous.path)
+            .rposition(|r| path_key(&r.path) == key)
         {
             return tx
                 .editor_writes_put
@@ -297,7 +297,7 @@ impl<S: Store> Replica<S> {
         if tx
             .editor_writes_del
             .iter()
-            .any(|(key, _)| key == &path_key(&previous.path))
+            .any(|(k, _)| k == &key)
         {
             return None;
         }

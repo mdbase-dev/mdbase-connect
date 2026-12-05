@@ -948,3 +948,121 @@ fn atomic_replacement(p: &mut Node, new: B16) {
     )
     .unwrap();
 }
+
+#[test]
+fn r8_snapshot_reuses_source_after_peer_moves_the_bound_id() {
+    let (svc, mut peer, mut holder) = bound("r8-move-then-reuse");
+    let draft = doc("never confirmed local draft");
+    save_file(&mut peer, &mut holder, &draft);
+    holder.log.faults.offline = true;
+    peer.op(Op::Rename(w::intent::Rename {
+        id: RID,
+        from: PATH.into(),
+        to: DEST.into(),
+        if_revision: None,
+        update_refs: false,
+    }));
+    peer.drive();
+    let replacement = B16([77; 16]);
+    peer.op(Op::Create(Create {
+        id: replacement,
+        path: Some(PATH.into()),
+        type_name: None,
+        frontmatter: None,
+        body: None,
+        document: Some(Text::Inline("different note at original path".into())),
+    }));
+    peer.drive();
+    peer.r.build_snapshot_now().unwrap();
+    peer.drive();
+    svc.compact(&COL, peer.r.head().seq);
+    holder.log.faults.offline = false;
+    let _ = holder.log.poll_pushes();
+    holder.r.on_log_push(LogPush::Reconnected);
+    settle(&mut peer, &mut holder);
+    let status = holder.r.status(holder.s);
+    assert_eq!(
+        holder.r.stats.snapshots_installed,
+        1,
+        "peer {:?}, holder {:?}, status {:?}, rows {:?}",
+        peer.r.head(),
+        holder.r.head(),
+        status,
+        peer.r.confirmed_records()
+    );
+    release(&mut peer, &mut holder);
+    holder.advance(ROOM_FILE_RECLAIM_MS + 3_001);
+    observe_pair(&mut peer, &mut holder);
+    let holds = holder.r.list_holds(holder.s).unwrap();
+    let original = holder.r.store().record(&RID).unwrap().unwrap();
+    let other = holder.r.store().record(&replacement).unwrap().unwrap();
+    assert_eq!(other.doc, "different note at original path");
+    assert!(
+        original.doc == draft
+            || holds
+                .iter()
+                .any(|h| h.id == RID && h.mine == w::snapshot::TextOrBlob::Text(draft.clone())),
+        "original {original:?}, holds {holds:?}, files {:?}",
+        sequences::files(&holder)
+    );
+}
+
+#[test]
+fn r8_snapshot_replacement_at_case_equivalent_path_retires_the_old_claim() {
+    let (svc, mut peer, mut holder) = bound("r8-case-replacement");
+    let draft = doc("local draft never transmitted");
+    save_file(&mut peer, &mut holder, &draft);
+    peer.op(Op::Delete(w::intent::Delete {
+        id: RID,
+        base_revision: None,
+        if_revision: None,
+    }));
+    peer.drive();
+    let new = B16([77; 16]);
+    peer.op(Op::Create(Create {
+        id: new,
+        path: Some("notes/A.md".into()),
+        type_name: None,
+        frontmatter: None,
+        body: None,
+        document: Some(Text::Inline("replacement".into())),
+    }));
+    peer.drive();
+    assert_eq!(
+        peer.r.store().record(&new).unwrap().unwrap().path,
+        "notes/A.md"
+    );
+    peer.r.build_snapshot_now().unwrap();
+    peer.drive();
+    svc.compact(&COL, peer.r.head().seq);
+    let _ = holder.log.poll_pushes();
+    holder.r.on_log_push(LogPush::Reconnected);
+    holder.drive();
+    assert_eq!(holder.r.stats.snapshots_installed, 1);
+    let other = session(&mut holder.r);
+    let result = holder
+        .r
+        .fence_report(other, vec![claim("notes/A.md", false, "replacement")]);
+    let holds = holder.r.list_holds(holder.s).unwrap();
+    assert!(
+        result.is_ok(),
+        "deleted original's claim still blocks its replacement: {result:?}; holds {holds:?}"
+    );
+    let offered_id = holds.iter().find_map(|hold| {
+        (hold.mine == w::snapshot::TextOrBlob::Text(draft.clone())).then_some(hold.id)
+    });
+    if let Some(id) = offered_id {
+        holder
+            .r
+            .resolve_hold(holder.s, id, r::api::HoldResolution::KeepMine)
+            .unwrap();
+        release(&mut peer, &mut holder);
+        holder.advance(ROOM_FILE_RECLAIM_MS + 3_001);
+        observe_pair(&mut peer, &mut holder);
+    }
+    let replacement = peer.r.store().record(&new).unwrap();
+    assert!(
+        offered_id == Some(RID) && replacement.as_ref().is_some_and(|r| r.doc == "replacement"),
+        "wrong draft attribution: offers {holds:?}, peer replacement after Keep mine {replacement:?}"
+    );
+}

@@ -144,7 +144,7 @@ impl<S: Store> Replica<S> {
             {
                 self.editor_publications
                     .missing_room_sources
-                    .remove(&row.path);
+                    .remove(&key);
             }
             self.editor_publications.exits.remove(&key);
             if end_claim {
@@ -164,7 +164,7 @@ impl<S: Store> Replica<S> {
                 if self.room_file_row(&row.path).is_some() {
                     self.editor_publications
                         .missing_room_sources
-                        .remove(&row.path);
+                        .remove(&key);
                 }
                 self.editor_publications.exits.remove(&key);
             }
