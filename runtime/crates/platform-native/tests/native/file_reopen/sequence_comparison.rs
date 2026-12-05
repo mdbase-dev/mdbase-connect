@@ -5456,39 +5456,67 @@ fn the_file_manager_profile_can_refuse_a_verified_move() {
 #[test]
 #[ignore = "run the review and neighbouring seeds for the room ownership checks"]
 fn room_ownership_review_seeds() {
-    let mut failed = 0;
-    for (label, profile) in [("room", Profile::Room), ("manager", Profile::FileManager)] {
-        for seed in (51_631..51_703).chain(89_240..89_256) {
-            for answer in 0..3 {
-                let measured = std::panic::catch_unwind(|| {
-                    let (tape, room) = comparison(seed, answer, true, None, profile);
-                    let (_, ordinary) =
-                        comparison(seed, answer, false, Some(&tape), Profile::EditorControl);
-                    eprintln!(
-                        "OWNERSHIP {label} {seed} {answer} room={:?} ordinary_editor={:?}",
-                        room.problems, ordinary.problems
-                    );
-                    room.problems
-                        .iter()
-                        .any(|problem| problem.starts_with("step "))
-                });
-                if matches!(measured, Ok(true)) {
-                    failed += 1;
-                } else if let Err(failure) = measured {
-                    let reason = failure
-                        .downcast_ref::<String>()
-                        .map(String::as_str)
-                        .or_else(|| failure.downcast_ref::<&str>().copied())
-                        .unwrap_or("panic");
-                    eprintln!("OWNERSHIP {label} {seed} {answer} invalid={reason}");
-                    failed += 1;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let inputs: Vec<_> = [("room", Profile::Room), ("manager", Profile::FileManager)]
+        .into_iter()
+        .flat_map(|(label, profile)| {
+            (51_631..51_703)
+                .chain(89_240..89_256)
+                .map(move |seed| (label, profile, seed))
+        })
+        .collect();
+    let next = AtomicUsize::new(0);
+    let failures = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                while let Some(&(label, profile, seed)) =
+                    inputs.get(next.fetch_add(1, Ordering::Relaxed))
+                {
+                    for answer in 0..3 {
+                        let outcome = std::panic::catch_unwind(|| {
+                            let (tape, room) = comparison(seed, answer, true, None, profile);
+                            eprintln!("REPLAY\t{label}\t{seed}\t{answer}\t{}", tape.join("\t"));
+                            let (_, ordinary) = comparison(
+                                seed,
+                                answer,
+                                false,
+                                Some(&tape),
+                                Profile::EditorControl,
+                            );
+                            eprintln!(
+                                "OWNERSHIP {label} {seed} {answer} room={:?} ordinary_editor={:?}",
+                                room.problems, ordinary.problems
+                            );
+                            room.problems
+                                .iter()
+                                .chain(&ordinary.problems)
+                                .any(|p| p.starts_with("step "))
+                        });
+                        match outcome {
+                            Ok(false) => (),
+                            Ok(true) => {
+                                failures.fetch_add(1, Ordering::Relaxed);
+                            }
+                            Err(failure) => {
+                                let reason = failure
+                                    .downcast_ref::<String>()
+                                    .map(String::as_str)
+                                    .or_else(|| failure.downcast_ref::<&str>().copied())
+                                    .unwrap_or("panic");
+                                eprintln!("OWNERSHIP {label} {seed} {answer} invalid={reason}");
+                                failures.fetch_add(1, Ordering::Relaxed);
+                            }
+                        }
+                    }
                 }
-            }
+            });
         }
-    }
+    });
     assert_eq!(
-        failed, 0,
-        "membership, attribution or room-row invariants failed"
+        failures.into_inner(),
+        0,
+        "programs failing the per-step checks (see OWNERSHIP lines)"
     );
 }
 
