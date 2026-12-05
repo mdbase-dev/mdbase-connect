@@ -2268,7 +2268,12 @@ impl<S: Store> Replica<S> {
         let missing_source = matches!(source, Some(crate::store::FileBase::Absent));
         let restore_absent = header.is_some()
             && missing_source
-            && matches!(how, HoldResolution::KeepMine | HoldResolution::Use(_));
+            && matches!(how, HoldResolution::KeepMine | HoldResolution::Use(_))
+            && self
+                .store
+                .disk_revision(&hold.path)
+                .map_err(store_err)?
+                .is_none();
         // A fingerprint identifies the displayed choice. Only the file can
         // account for a saved body that differs from both base and record.
         let header = header.filter(|(row, record)| {

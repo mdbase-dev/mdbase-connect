@@ -2422,6 +2422,7 @@ fn a_moved_room_header_answer_keeps_its_confirmed_ancestor_across_restart() {
         .unwrap();
         pair.step(Step::Link(false)).unwrap();
         pair.step(peer_edit()).unwrap();
+        assert!(pair.holder.r.store().disk_revision(PATH).is_some());
         pair.step(Step::Answer(false, RID, answer)).unwrap();
         pair = pair.restart();
         let mut evidence = Evidence::default();
@@ -2438,6 +2439,11 @@ fn a_moved_room_header_answer_keeps_its_confirmed_ancestor_across_restart() {
             assert!(record.contains(&format!("final{}z", RID.to_hex())));
             if answer == 0 {
                 assert!(record.contains("lemon"));
+                assert!(
+                    !docs
+                        .values()
+                        .any(|(id, doc)| *id != RID && doc.contains("lemon"))
+                );
             }
             if answer == 1 {
                 assert!(files(node).values().any(|text| text.contains("lemon")));
@@ -4325,6 +4331,7 @@ fn keep_mine_publishes_the_restored_room_note_at_its_verified_absent_source() {
     assert_eq!(shown.path, PATH);
     assert!(has_room_file(&p.holder, PATH));
     assert!(!files(&p.holder).contains_key(PATH));
+    assert!(p.holder.r.store().disk_revision(PATH).is_none());
     p.step(Step::Answer(false, RID, 0)).unwrap();
     let chosen = records(&p.peer)[PATH].clone();
     assert_eq!(chosen.0, RID);
