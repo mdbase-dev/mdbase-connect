@@ -673,3 +673,26 @@ fn retiring_a_marked_room_source_opens_a_whole_document_choice() {
         }
     }
 }
+
+#[test]
+fn agreeing_on_the_body_keeps_the_displayed_room_header_choice() {
+    let (_, mut peer, mut holder) = bound("room-header-body-agrees");
+    let mine = OLD.replace("old", "holder title");
+    header_conflict(&mut peer, &mut holder, &mine);
+    holder
+        .r
+        .fence_report(holder.s, vec![claim(PATH, false, &mine)])
+        .unwrap();
+    let later = HEADER.replace("base", "new peer body");
+    peer.change(Some(HEADER), &later);
+    settle(&mut peer, &mut holder);
+    holder
+        .r
+        .resolve_hold(holder.s, RID, r::api::HoldResolution::KeepMine)
+        .unwrap();
+    settle(&mut peer, &mut holder);
+    assert_eq!(
+        record_text(&peer),
+        Some(mine.replace("base", "new peer body"))
+    );
+}

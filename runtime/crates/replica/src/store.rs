@@ -972,7 +972,9 @@ impl EditorWrite {
         if let Some(history) = &mut self.room_file {
             history.saw_save |= changed;
             if agrees && (history.saw_save || clean) {
-                *history = RoomFileHistory::new(history.record);
+                history.bodies.clear();
+                history.removed = false;
+                history.saw_save = false;
             }
         }
         if agrees
