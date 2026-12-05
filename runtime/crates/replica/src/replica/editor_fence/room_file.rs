@@ -1419,53 +1419,69 @@ impl<S: Store> Replica<S> {
         let exit = self.start_room_exit(&path_key(path));
         let expired = exit.deadline.is_none();
         let verify = expired && exit.pending.is_none();
-        let mut file_error = false;
-        let mut failed_read = |_: &StoreError| file_error = true;
-        let result: Result<(), StoreError> = (|| {
-            if verify
-                && let Some(row) = self.room_file_row(path)
-                && row.disk.is_none()
-                && self
-                    .store
-                    .tombstone(&row.room_file.as_ref().expect("room source").record)?
-                    .is_some_and(|tomb| tomb.path_key == path_key(path))
-            {
-                // Process a due pair before treating the unverified source as a plain save.
-                self.observe(Some(&[path.to_owned()]))
-                    .inspect_err(&mut failed_read)?;
-            } else {
-                let observations = read(&mut self.store).inspect_err(&mut failed_read)?;
-                self.try_ingest(observations)?;
+        let observed = if verify
+            && let Some(row) = self.room_file_row(path)
+            && row.disk.is_none()
+            && self
+                .store
+                .tombstone(&row.room_file.as_ref().expect("room source").record)?
+                .is_some_and(|tomb| tomb.path_key == path_key(path))
+        {
+            // Process a due pair before treating the unverified source as a plain save.
+            self.observe(Some(&[path.to_owned()])).map(|()| None)
+        } else {
+            read(&mut self.store).map(Some)
+        };
+        let file = match observed {
+            Ok(observations) => {
+                if let Some(observations) = observations {
+                    self.try_ingest(observations)?;
+                }
+                if !verify || !self.unverified_editor_file(path) {
+                    return Ok(());
+                }
+                self.store.editor_file_base(path)
             }
-            if verify && self.unverified_editor_file(path) {
-                let base = self.store.editor_file_base(path).inspect_err(failed_read)?;
-                if let Some(row) = self.room_file_row(path).cloned()
-                    && self.store.record_at(&path_key(path))?
-                        != Some(row.room_file.as_ref().expect("room source").record)
+            Err(error) => Err(error),
+        };
+        let base = match file {
+            Ok(base) => Some(base),
+            Err(error) if expired => {
+                self.incident(
+                    IncidentKind::Integrity,
+                    Some(Value::Text(error.to_string())),
+                );
+                None
+            }
+            Err(error) => return Err(error),
+        };
+        let failed_read = base.is_none();
+        if verify && self.unverified_editor_file(path) {
+            if let Some(row) = self.room_file_row(path).cloned()
+                && self.store.record_at(&path_key(path))?
+                    != Some(row.room_file.as_ref().expect("room source").record)
+            {
+                // The one deadline ends the vacated binding, including on a
+                // file error. Keep the ordinary claimant and its owed deliveries.
+                let mut tx = Tx::default();
+                let mut releases = Vec::new();
+                self.end_room_draft(&mut tx, &row, None, false, &mut releases);
+                self.commit_editor(tx)?;
+                self.end_released_room_members(releases);
+                if self.unverified_editor_file(path)
+                    && let Some(base) = base
                 {
-                    // The final named observation ran through ordinary ingestion.
-                    // Release the vacated source even when a successor now owns it.
-                    let mut tx = Tx::default();
-                    let mut releases = Vec::new();
-                    self.end_room_draft(&mut tx, &row, None, false, &mut releases);
-                    self.commit_editor(tx)?;
-                    self.end_released_room_members(releases);
-                    self.verify_editor_base(path)?;
-                } else if base == FileBase::Absent {
                     self.accept_editor_file_base(path, base)?;
                 }
+            } else if base == Some(FileBase::Absent) {
+                self.accept_editor_file_base(path, FileBase::Absent)?;
             }
-            Ok(())
-        })();
-        match result {
-            Err(e) if expired && file_error => {
-                let deadline = self.now().saturating_add(ROOM_FILE_RECLAIM_MS as i64);
-                self.start_room_exit(&path_key(path)).deadline = Some(deadline);
-                self.incident(IncidentKind::Integrity, Some(Value::Text(e.to_string())));
-                Ok(())
-            }
-            result => result,
         }
+        if failed_read && self.room_file_row(path).is_some() {
+            let deadline = self.now().saturating_add(ROOM_FILE_RECLAIM_MS as i64);
+            self.start_room_exit(&path_key(path)).deadline = Some(deadline);
+        }
+        Ok(())
     }
 
     fn start_room_exit(&mut self, key: &str) -> &mut RoomExit {

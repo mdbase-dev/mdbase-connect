@@ -4130,6 +4130,99 @@ mod review_r3 {
                 "atomic reuse left deleted X bound to readable Y after expiry"
             );
         }
+        #[cfg(unix)]
+        #[test]
+        fn r15_permission_denied_at_expiry() {
+            let (_, mut p, mut h) = open_pair("r15-read-denied", "---\ntitle: initial\n---\nbody");
+            h.r.room_join(h.s, RID).unwrap();
+            let peer = "---\ntitle: peer\n---\nbody";
+            let shown = "---\ntitle: holder\n---\nbody";
+            p.change(Some("---\ntitle: initial\n---\nbody"), peer);
+            r12_sync(&mut p, &mut h);
+            let (cb, _) = h.callback();
+            h.r.fence_result(h.s, cb, FenceResult::BufferChanged(shown.into()))
+                .unwrap();
+            save_file(&mut p, &mut h, shown);
+            assert!(h.r.store().hold(&RID).unwrap().is_some());
+            fs::write(h.file(), [0xff, 0xfe]).unwrap();
+            let y = B16([91; 16]);
+            let del = Op::Delete(w::intent::Delete {
+                id: RID,
+                if_revision: None,
+                base_revision: None,
+            });
+            let create = Op::Create(Create {
+                id: y,
+                path: Some(PATH.into()),
+                type_name: None,
+                frontmatter: None,
+                body: None,
+                document: Some(Text::Inline("Y text".into())),
+            });
+
+            p.r.submit(
+                p.s,
+                SubmitParams {
+                    ops: vec![del, create],
+                    room: None,
+                    wait: None,
+                    mutation_id: None,
+                    mutation_ids: None,
+                    conflict_mode: None,
+                    timezone: None,
+                    allow_partial: None,
+                    dry_run: None,
+                    include: None,
+                    validation: None,
+                    source: None,
+                },
+            )
+            .unwrap();
+            p.drive();
+            r12_sync(&mut p, &mut h);
+            assert!(h.r.store().record(&y).unwrap().is_some());
+            assert!(
+                h.r.store()
+                    .editor_writes()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r.room_file.is_some() && r.disk.is_none())
+            );
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(h.file(), fs::Permissions::from_mode(0)).unwrap();
+            let err = fs::read(h.file()).unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+            assert!(h.r.store().editor_file_base(PATH).is_err());
+            let owed = h.r.store().editor_writes().unwrap()[0].steps.clone();
+            assert_eq!(owed.len(), 2);
+            for _ in 0..3 {
+                h.advance(16_001);
+                let rows = h.r.store().editor_writes().unwrap();
+                assert_eq!(rows.len(), 1);
+                assert!(rows[0].room_file.is_none());
+                assert_eq!(rows[0].steps, owed);
+                assert!(h.r.testing_file_claim(h.s, PATH));
+                assert!(!h.r.testing_room_deadline(PATH));
+            }
+            fs::set_permissions(h.file(), fs::Permissions::from_mode(0o600)).unwrap();
+            for _ in 0..2 {
+                h.observe();
+                h.advance(16001);
+                r12_sync(&mut p, &mut h);
+            }
+            fs::write(h.file(), "Y text").unwrap();
+            h.observe();
+            h.advance(16001);
+            h.observe();
+            let leaked =
+                h.r.store().editor_writes().unwrap().into_iter().any(|r| {
+                    r.path == PATH && r.room_file.as_ref().is_some_and(|f| f.record == RID)
+                });
+            assert!(
+                !leaked,
+                "atomic reuse left deleted X bound to readable Y after expiry"
+            );
+        }
         #[test]
         fn r14_unreadable_interval() {
             for oversized in [false, true] {
