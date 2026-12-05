@@ -7863,7 +7863,7 @@ fn an_unrelated_write_reads_the_same_records_with_a_reserved_room_or_ordinary_fi
 }
 
 #[test]
-fn r10_ordinary_batch_visits_no_preceding_staged_rows() {
+fn ordinary_batch_visits_no_preceding_staged_editor_rows() {
     use mdbn_wire::entry::{Effect as WireEffect, PutRecord};
     let run = |bind, count: u8| {
         let svc = FakeLogService::new();
@@ -7940,9 +7940,9 @@ fn r10_ordinary_batch_visits_no_preceding_staged_rows() {
             usize::from(count)
         );
         n.disk.borrow_mut().read_probe = Some((B16([1; 16]), 0));
-        n.r.r10_deliver_and_query(B16([1; 16]), "n-1.md");
+        n.r.deliver_entry_for_unbound_record(B16([1; 16]), "n-1.md");
         assert_eq!(n.disk.borrow().read_probe.unwrap().1, 0);
-        n.r.r10_staged_visits(&effects)
+        n.r.count_staged_editor_row_visits(&effects)
     };
     let pairs: Vec<_> = [4, 16]
         .into_iter()
@@ -7955,7 +7955,7 @@ fn r10_ordinary_batch_visits_no_preceding_staged_rows() {
 }
 
 #[test]
-fn r10_record_reads_for_unrelated_entry_leave_snapshot_and_receipt() {
+fn unrelated_entry_leave_snapshot_and_receipt_read_no_extra_records() {
     let run = |bind| {
         let svc = FakeLogService::new();
         let mut a = node(&svc, 1);

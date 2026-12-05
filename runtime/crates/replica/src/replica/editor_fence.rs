@@ -475,9 +475,9 @@ impl<S: Store> Replica<S> {
         // Earlier work in this transaction may already settle the room file.
         let mut staged_room_paths = BTreeSet::new();
         if !self.editor_publications.room_paths.is_empty() {
+            #[cfg(test)]
+            STAGED_EDITOR_ROW_VISITS.with(|n| n.set(n.get() + tx.editor_writes_put.len()));
             for row in &tx.editor_writes_put {
-                #[cfg(test)]
-                STAGED_ROW_VISITS.with(|n| n.set(n.get() + 1));
                 if row.room_file.is_some() {
                     staged_room_paths.insert(path_key(&row.path));
                 }
@@ -1756,20 +1756,20 @@ impl<S: Store> Replica<S> {
 }
 
 #[cfg(test)]
-thread_local! { static STAGED_ROW_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+thread_local! { static STAGED_EDITOR_ROW_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
 #[cfg(test)]
 impl<S: Store> Replica<S> {
-    pub(crate) fn r10_staged_visits(&self, effects: &[Effect]) -> usize {
+    pub(crate) fn count_staged_editor_row_visits(&self, effects: &[Effect]) -> usize {
         let mut tx = Tx::default();
-        STAGED_ROW_VISITS.with(|n| n.set(0));
+        STAGED_EDITOR_ROW_VISITS.with(|n| n.set(0));
         self.stage_editor_writes(&mut tx, effects, B16([220; 16]))
             .unwrap();
         assert_eq!(tx.editor_writes_put.len(), effects.len());
-        STAGED_ROW_VISITS.with(|n| n.get())
+        STAGED_EDITOR_ROW_VISITS.with(|n| n.get())
     }
 
-    pub(crate) fn r10_deliver_and_query(&mut self, id: B16, path: &str) {
+    pub(crate) fn deliver_entry_for_unbound_record(&mut self, id: B16, path: &str) {
         assert!(self.room_rows_for_record(id).next().is_none());
         assert!(!self.wait_for_room_move(id, path).unwrap());
         self.room_entry_delivered(id, None, true).unwrap();
