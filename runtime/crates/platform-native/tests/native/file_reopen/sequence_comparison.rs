@@ -202,6 +202,21 @@ fn discarded_mine_file(
     let (headers, bodies) = confirmed_parts(evidence, hold.id, &hold.path, mine);
     let holder_files = files(answered);
     let mut candidates = holder_files.iter().filter(|(path, doc)| {
+        if path.as_str() == hold.path {
+            let indexed = answered
+                .r
+                .store()
+                .disk_state(path)
+                .filter(|row| row.file_id.is_some() && row.file_id == physical_file(answered, path))
+                .and_then(|row| row.id);
+            return doc.as_str() == mine
+                && indexed.is_none_or(|owner| {
+                    owner == hold.id
+                        || [&pair.peer, &pair.holder]
+                            .iter()
+                            .all(|node| node.r.store().record(&owner).unwrap().is_none())
+                });
+        }
         let (header, body) = document_parts(path, doc);
         headers.contains(header)
             && bodies.contains(body)
@@ -237,7 +252,7 @@ fn protected_words(
     pair: &mut Pair,
     ev: &Evidence,
     id: Option<B16>,
-    device: u8,
+    (device, displayed): (u8, Option<&str>),
     overwritten: Option<&str>,
     selected: &[&str],
     discarded_file: Option<&str>,
@@ -264,6 +279,12 @@ fn protected_words(
         }
         let disk = files(node);
         for (p, doc) in &disk {
+            if node.n == device && displayed == Some(p.as_str()) {
+                if discarded_file != displayed {
+                    texts.push(doc.clone());
+                }
+                continue;
+            }
             if (Some(p.as_str()) != overwritten || node.n != device)
                 && !(node.n == device && discarded_file == Some(p.as_str()))
                 && !(id.is_some()
@@ -572,7 +593,7 @@ fn execute(pair: &mut Pair, evidence: &mut Evidence, action: Step) -> Result<(),
                     pair,
                     evidence,
                     delete,
-                    pair.holder.n,
+                    (pair.holder.n, None),
                     Some(path),
                     &[],
                     Some(path),
@@ -621,7 +642,7 @@ fn execute(pair: &mut Pair, evidence: &mut Evidence, action: Step) -> Result<(),
                 pair,
                 evidence,
                 Some(*id),
-                device,
+                (device, (*how == 2).then_some(h.path.as_str())),
                 None,
                 &selected,
                 discarded.as_deref(),
@@ -660,7 +681,7 @@ fn execute(pair: &mut Pair, evidence: &mut Evidence, action: Step) -> Result<(),
                     pair,
                     evidence,
                     owner,
-                    pair.holder.n,
+                    (pair.holder.n, None),
                     Some(to),
                     &[&disk[from]],
                     None,
@@ -4634,11 +4655,12 @@ fn r8_checker_keeps_the_words_of_a_different_file_at_the_displayed_path() {
     fs::write(&copy, format!("{mine} independent text")).unwrap();
     fs::rename(copy, pair.holder.file()).unwrap();
     // No watcher event yet. This is a different inode and its body differs from both offered sides.
+    assert_eq!(discarded_mine_file(&pair, &pair.holder, &ev, &h), None);
     let kept = protected_words(
         &mut pair,
         &ev,
         Some(RID),
-        2,
+        (2, Some(PATH)),
         None,
         &[text(h.theirs.as_ref()).unwrap()],
         None,
