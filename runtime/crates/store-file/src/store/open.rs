@@ -61,7 +61,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
             cfg,
             release,
             timers,
-            disk: BTreeMap::new(),
+            disk: Default::default(),
             disk_revs: BTreeMap::new(),
             disk_ids: BTreeMap::new(),
             seen: BTreeMap::new(),

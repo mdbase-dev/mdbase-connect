@@ -1996,13 +1996,9 @@ replica captures header edits separately and compares verified body bytes
 with confirmed room entries to establish agreement. Store format version 4
 keeps the agreement and confirmed-body history on the editor row. The
 existing pending mutation records a conditional capture until it settles.
-Apart from the recovery lookup below, the room rule adds no reads, hashes,
+The room rule adds no reads, hashes,
 document copies or scans over editor rows for a note without a room row.
 A pending confirmation compares its mutation ID against the active room exits.
-Ordinary ingestion has one exception: when a normal unpaired text observation
-has the indexed native file identity and is credited to a different note from
-the current path owner, the replica acknowledges it with that credit if the
-credited note has an open choice at that path whose mine equals those bytes.
 
 Leaving the room or releasing the path starts exit. If the holder loses its
 local editor session, it can reclaim its path and rejoin within 15 seconds,

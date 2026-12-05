@@ -288,7 +288,6 @@ fn unavailable_native_source_and_undecodable_text_are_held_not_uploaded() {
     let svc = FakeLogService::new();
     let (mut a, _) = ingest_node(&svc, 1);
     let obs = |token, path: &str, class| Observation {
-        in_place_credit: None,
         from_replaced_file: false,
         token: ObservationId(token),
         path: path.into(),
@@ -467,7 +466,6 @@ fn upload_failure_notices_are_not_evicted_after_256_files() {
     let (mut a, _) = ingest_node(&svc, 1);
     for i in 0..257 {
         a.r.ingest(vec![Observation {
-            in_place_credit: None,
             from_replaced_file: false,
             token: ObservationId(i + 1),
             path: format!("media/{i}.md"),

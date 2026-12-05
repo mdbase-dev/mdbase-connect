@@ -783,7 +783,6 @@ impl AttDisk {
             (path.to_owned(), after, moved_from.map(str::to_owned)),
         );
         self.queued.push(crate::store::Observation {
-            in_place_credit: None,
             from_replaced_file: false,
             token: crate::store::ObservationId(self.next_token),
             path: path.into(),

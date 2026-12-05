@@ -692,8 +692,6 @@ pub enum Provenance {
 /// Something observed on disk at a path, relative to what the store last knew.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Observation {
-    /// Prior indexed note when the observed native file identity is unchanged at this name.
-    pub in_place_credit: Option<Uuid>,
     /// These bytes came from a file the store replaced at this path.
     pub from_replaced_file: bool,
     /// Handle to acknowledge.

@@ -394,3 +394,44 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
         Ok(())
     }
 }
+
+#[cfg(feature = "testing")]
+#[derive(Default)]
+pub(super) struct CountedDiskIndex {
+    entries: BTreeMap<String, DiskState>,
+    probes: std::cell::RefCell<BTreeMap<String, u64>>,
+}
+#[cfg(feature = "testing")]
+impl std::ops::Deref for CountedDiskIndex {
+    type Target = BTreeMap<String, DiskState>;
+    fn deref(&self) -> &Self::Target {
+        &self.entries
+    }
+}
+#[cfg(feature = "testing")]
+impl std::ops::DerefMut for CountedDiskIndex {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.entries
+    }
+}
+#[cfg(feature = "testing")]
+impl CountedDiskIndex {
+    pub(super) fn get(&self, path: &str) -> Option<&DiskState> {
+        if let Some(count) = self.probes.borrow_mut().get_mut(path) {
+            *count += 1;
+        }
+        self.entries.get(path)
+    }
+}
+#[cfg(feature = "testing")]
+impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
+    /// Count index reads on one named file, starting with this call.
+    pub fn testing_disk_probes(&self, path: &str) -> u64 {
+        *self
+            .disk
+            .probes
+            .borrow_mut()
+            .entry(path.to_owned())
+            .or_default()
+    }
+}

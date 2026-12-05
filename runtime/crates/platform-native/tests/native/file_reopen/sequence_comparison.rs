@@ -6078,8 +6078,8 @@ fn carried_handoff_interruption(before: bool) {
         h.advance(16001);
     }
     let holds = h.r.store().holds().unwrap();
+    assert_eq!(files(&h).get(assigned).map(String::as_str), Some(draft));
     if before {
-        assert_eq!(files(&h).get(assigned).map(String::as_str), Some(draft));
         assert!(
             holds
                 .iter()
@@ -6090,6 +6090,20 @@ fn carried_handoff_interruption(before: bool) {
             holds
                 .iter()
                 .any(|hold| hold.id == id && text(Some(&hold.mine)) == Some(draft))
+        );
+        let duplicate = holds
+            .iter()
+            .find(|q| q.id != id && q.path == assigned)
+            .unwrap();
+        assert_eq!(text(Some(&duplicate.mine)), Some(draft));
+        assert!(h.r.store().record(&duplicate.id).unwrap().is_none());
+        h.r.resolve_hold(h.s, duplicate.id, r::api::HoldResolution::TakeTheirs)
+            .unwrap();
+        h.drive();
+        assert!(h.r.store().hold(&duplicate.id).unwrap().is_none());
+        assert_eq!(
+            text(Some(&h.r.store().hold(&id).unwrap().unwrap().mine)),
+            Some(draft)
         );
     }
     drop(h);

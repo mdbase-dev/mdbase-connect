@@ -3477,208 +3477,6 @@ mod review_r3 {
         fn r13_crash_between_inner_rename_and_file_index() {
             interrupted_handoff(false, true, false);
         }
-        fn recover_observed_draft(shape: &str) {
-            use mdbn_store_file::diskdb::{DiskDb, Kind};
-            const MINE: &str = "unconfirmed X only";
-            let (svc, mut p, mut h) = open_pair(&format!("mismatch-control-{shape}"), "base");
-            let y = B16([98; 16]);
-            let c = "notes/r13crash.md";
-            h.r.fence_report(h.s, vec![]).unwrap();
-            let dir = h.dir.clone();
-            let now = h.now.clone();
-            let original = dir.join("original-file");
-            fs::hard_link(h.file(), &original).unwrap();
-            let idx = || {
-                Rc::new(RefCell::new(
-                    SqliteIndex::open(dir.join("state.db"), IndexDurability::Durable).unwrap(),
-                ))
-            };
-            let mut initial = h.r.store().disk_state(PATH).unwrap().clone();
-            if shape == "same-owner" {
-                initial.id = Some(y);
-            }
-            p.change(Some("base"), "peer text");
-            p.drive();
-            h.drive();
-            p.op(Op::Rename(w::intent::Rename {
-                id: RID,
-                from: PATH.into(),
-                to: c.into(),
-                if_revision: None,
-                update_refs: false,
-            }));
-            p.drive();
-            h.drive();
-            p.op(Op::Create(Create {
-                id: y,
-                path: Some(PATH.into()),
-                type_name: None,
-                frontmatter: None,
-                body: None,
-                document: Some(Text::Inline("only Y".into())),
-            }));
-            p.drive();
-            h.drive();
-            // The retained predecessor also shares original-file's inode. Let it
-            // expire before constructing the torn state so it emits no second save.
-            h.advance(310000);
-            h.observe();
-            h.advance(310000);
-            h.observe();
-            drop(h);
-            let file = dir.join("vault").join(PATH);
-            if file.exists() {
-                fs::remove_file(&file).unwrap();
-            }
-            if shape != "different-inode" {
-                fs::hard_link(&original, &file).unwrap();
-            }
-            fs::write(&file, MINE).unwrap();
-            let mut store = open_store(&dir);
-            let mut tx = Tx::default();
-            if shape != "no-choice" {
-                tx.holds_put.push(w::client::Hold {
-                    id: if shape == "same-owner" { y } else { RID },
-                    path: if shape == "other-path" {
-                        c.into()
-                    } else {
-                        PATH.into()
-                    },
-                    reason: w::client::HoldReason::Conflict,
-                    since: 1700000003000,
-                    base: Some(w::snapshot::TextOrBlob::Text("base".into())),
-                    mine: w::snapshot::TextOrBlob::Text(if shape == "different-mine" {
-                        "different offered draft".into()
-                    } else {
-                        MINE.into()
-                    }),
-                    theirs: Some(w::snapshot::TextOrBlob::Text("peer text".into())),
-                    saves: 1,
-                });
-            }
-            tx.editor_writes_del.push((PATH.into(), false));
-            store.commit(tx).unwrap();
-            drop(store);
-            let mut db = SqlDiskDb::open(idx()).unwrap();
-            if shape == "paired-move" {
-                db.apply(vec![
-                    (
-                        Kind::Disk,
-                        b"notes/old.md".to_vec(),
-                        Some(initial.to_bytes()),
-                    ),
-                    (Kind::Disk, PATH.as_bytes().to_vec(), None),
-                ])
-                .unwrap();
-            } else {
-                db.apply(vec![(
-                    Kind::Disk,
-                    PATH.as_bytes().to_vec(),
-                    Some(initial.to_bytes()),
-                )])
-                .unwrap();
-            }
-            drop(db);
-            let start_lookups = p.r.testing_offer_credit_lookups();
-            let mut h = reopen(&svc, dir.clone(), 2, now.clone());
-            for _ in 0..3 {
-                h.observe();
-                h.advance(16001);
-                p.drive();
-                h.drive();
-            }
-
-            // Endpoints collected on pristine main for the six exclusions.
-            if shape == "same-owner" {
-                assert_eq!(h.r.testing_offer_credit_lookups(), start_lookups);
-            }
-            if shape == "positive" {
-                assert!(h.r.testing_offer_credit_lookups() > start_lookups);
-            }
-            for device in [&p, &h] {
-                let holder = device.n == 2;
-                let credit = if holder && shape != "same-owner" {
-                    RID
-                } else {
-                    y
-                };
-                for (path, id, document) in [
-                    (PATH, credit, if holder { MINE } else { "only Y" }),
-                    (c, RID, "peer text"),
-                ] {
-                    let indexed = device.r.store().disk_state(path).unwrap();
-                    assert_eq!(
-                        (indexed.id, indexed.rev),
-                        (Some(id), revision(document.as_bytes()))
-                    );
-                    assert_eq!(
-                        fs::read(device.dir.join("vault").join(path)).unwrap(),
-                        document.as_bytes()
-                    );
-                }
-                assert_eq!(device.r.store().disk_paths().len(), 2);
-                assert!(device.r.store().editor_writes().unwrap().is_empty());
-            }
-            assert!(p.r.store().holds().unwrap().is_empty());
-            let holds = h.r.store().holds().unwrap();
-            let x = h.r.store().hold(&RID).unwrap();
-            if matches!(shape, "no-choice" | "same-owner") {
-                assert!(x.is_none());
-            } else {
-                let x = x.unwrap();
-                assert_eq!(x.path, if shape == "other-path" { c } else { PATH });
-                assert_eq!(x.reason, w::client::HoldReason::Conflict);
-                assert_eq!(x.saves, 1);
-                assert_eq!(x.base, Some(w::snapshot::TextOrBlob::Text("base".into())));
-                assert_eq!(
-                    x.mine,
-                    w::snapshot::TextOrBlob::Text(
-                        if shape == "different-mine" {
-                            "different offered draft"
-                        } else {
-                            MINE
-                        }
-                        .into()
-                    )
-                );
-                assert_eq!(
-                    x.theirs,
-                    Some(w::snapshot::TextOrBlob::Text("peer text".into()))
-                );
-            }
-            if shape == "positive" {
-                assert_eq!(holds.len(), 1);
-                assert!(h.r.store().hold(&y).unwrap().is_none());
-            } else {
-                let offered = h.r.store().hold(&y).unwrap().unwrap();
-                let owner = shape == "same-owner";
-                assert_eq!(offered.path, PATH);
-                assert_eq!(offered.saves, if owner { 2 } else { 1 });
-                assert_eq!(
-                    offered.reason,
-                    if owner {
-                        w::client::HoldReason::Conflict
-                    } else {
-                        w::client::HoldReason::UnknownProvenance
-                    }
-                );
-                assert_eq!(
-                    offered.base,
-                    owner.then(|| w::snapshot::TextOrBlob::Text("base".into()))
-                );
-                assert_eq!(offered.mine, w::snapshot::TextOrBlob::Text(MINE.into()));
-                assert_eq!(
-                    offered.theirs,
-                    Some(w::snapshot::TextOrBlob::Text(
-                        if owner { "peer text" } else { "only Y" }.into()
-                    ))
-                );
-                assert_eq!(
-                    holds.len(),
-                    if owner || shape == "no-choice" { 1 } else { 2 }
-                );
-            }
-        }
         #[test]
         fn original11_shared_ordinary_operations() {
             for renamed in [false, true] {
@@ -3822,44 +3620,6 @@ mod review_r3 {
             }
         }
         #[test]
-        fn file_credit_different_inode() {
-            recover_observed_draft("different-inode");
-        }
-        #[test]
-        fn file_credit_paired_move() {
-            recover_observed_draft("paired-move");
-        }
-        #[test]
-        fn file_credit_different_mine() {
-            recover_observed_draft("different-mine");
-        }
-        #[test]
-        fn file_credit_no_choice() {
-            recover_observed_draft("no-choice");
-        }
-        #[test]
-        fn file_credit_other_path() {
-            recover_observed_draft("other-path");
-        }
-        #[test]
-        fn file_credit_same_owner() {
-            recover_observed_draft("same-owner");
-        }
-        #[test]
-        fn file_credit_positive() {
-            recover_observed_draft("positive");
-        }
-
-        #[test]
-        fn file_credit_lookup_skips_ordinary_report_save_and_scan() {
-            let (_svc, mut p, mut h) = open_pair("credit-ordinary-cost", "base");
-            let before = h.r.testing_offer_credit_lookups();
-            h.report(h.s, "base").unwrap();
-            save_file(&mut p, &mut h, "ordinary edit");
-            h.observe();
-            assert_eq!(h.r.testing_offer_credit_lookups(), before);
-        }
-        #[test]
         fn r13_snapshot_cut_unclaimed() {
             interrupted_handoff(true, false, false);
         }
@@ -3981,11 +3741,23 @@ mod review_r3 {
                     .unwrap()
                     .is_some_and(|h| h.mine == mine)
             );
-            assert!(h.r.store().hold(&y).unwrap().is_none_or(|h| h.mine != mine));
-            assert_eq!(
-                h.r.store().disk_state(PATH).map(|d| (d.id, d.rev)),
-                Some((Some(RID), revision(MINE.as_bytes())))
-            );
+            assert_eq!(fs::read_to_string(h.file()).unwrap(), MINE);
+            if let Some(duplicate) = h.r.store().hold(&y).unwrap() {
+                assert_eq!(duplicate.mine, mine);
+                h.r.resolve_hold(h.s, y, r::api::HoldResolution::TakeTheirs)
+                    .unwrap();
+                r12_sync(&mut p, &mut h);
+                assert_eq!(h.r.store().record(&y).unwrap().unwrap().doc, "only Y");
+                for _ in 0..2 {
+                    h.advance(16_001);
+                    h.observe();
+                    r12_sync(&mut p, &mut h);
+                }
+                assert_eq!(p.r.store().record(&y).unwrap().unwrap().doc, "only Y");
+                assert_eq!(fs::read_to_string(h.file()).unwrap(), MINE);
+                assert!(h.r.store().hold(&y).unwrap().is_none());
+                assert_eq!(h.r.store().hold(&RID).unwrap().unwrap().mine, mine);
+            }
         }
 
         #[test]
@@ -4641,6 +4413,147 @@ mod review_r3 {
 
         include!("file_reopen/r12_room_state.rs");
 
+        #[test]
+        fn r15_same_owner_redelivery_has_no_added_index_probe() {
+            let (_, _, mut h) = open_pair("r15-redelivery", "base");
+            assert_eq!(h.r.store().record_at(PATH).unwrap(), Some(RID));
+            assert_eq!(h.r.store().disk_state(PATH).unwrap().id, Some(RID));
+            assert!(
+                h.r.store()
+                    .editor_writes()
+                    .unwrap()
+                    .iter()
+                    .all(|r| r.room_file.is_none())
+            );
+            fs::write(h.file(), "ordinary changed").unwrap();
+            let s = h.r.store_mut();
+            let items = s.observe_editor_file(PATH).unwrap();
+            assert_eq!(items.len(), 1);
+            s.defer_disk_observations(&[items[0].token]).unwrap();
+            let before = s.testing_disk_probes(PATH);
+            let out = s.observe(Some(&[])).unwrap();
+            assert_eq!(out.len(), 1);
+            assert_eq!(out[0].token, items[0].token);
+            assert_eq!(
+                s.testing_disk_probes(PATH) - before,
+                0,
+                "same-owner ordinary redelivery added index probes"
+            );
+        }
+        #[cfg(unix)]
+        #[test]
+        fn r15_recycled_returned_file() {
+            const BASE: &str = "---\ntitle: initial\n---\nparagraph";
+            const PEER: &str = "---\ntitle: peer\n---\nparagraph";
+            const SHOWN: &str = "---\ntitle: holder\n---\nparagraph";
+            const LATE: &str = "---\ntitle: holder\n---\nnever displayed violet";
+            let (svc, mut p, mut h) = open_pair("recycled-return", BASE);
+            let y = B16([91; 16]);
+            h.r.fence_report(h.s, vec![r12_claim(PATH, BASE)]).unwrap();
+            assert_eq!(h.r.sync_status().pending, 0);
+            assert_eq!(fs::read_to_string(h.file()).unwrap(), BASE);
+            p.change(Some(BASE), PEER);
+            r12_sync(&mut p, &mut h);
+            let (cb, _) = h.callback();
+            h.r.fence_result(h.s, cb, FenceResult::BufferChanged(SHOWN.into()))
+                .unwrap();
+            save_file(&mut p, &mut h, SHOWN);
+            let shown = h.r.store().hold(&RID).unwrap().unwrap();
+            assert_eq!(shown.mine, w::snapshot::TextOrBlob::Text(SHOWN.into()));
+            let owed = h.r.store().editor_writes().unwrap().remove(0).steps;
+            assert_eq!(owed.len(), 1);
+            h.report(h.s, LATE).unwrap();
+            fs::write(h.file(), LATE).unwrap();
+            h.observe();
+            p.op(r12_mv(RID, PATH, "notes/new-x.md"));
+            p.drive();
+            p.op(Op::Create(Create {
+                id: y,
+                path: Some(PATH.into()),
+                type_name: None,
+                frontmatter: None,
+                body: None,
+                document: Some(Text::Inline("successor".into())),
+            }));
+            p.drive();
+            p.r.build_snapshot_now().unwrap();
+            p.drive();
+            svc.compact(&COL, p.r.head().seq);
+            let _ = h.log.poll_pushes();
+            h.r.on_log_push(LogPush::Reconnected);
+            r12_sync(&mut p, &mut h);
+            h.observe();
+            h.advance(16001);
+            h.observe();
+            r12_sync(&mut p, &mut h);
+            assert_eq!(
+                h.r.store().disk_state(PATH).map(|s| (s.id, s.rev)),
+                Some((Some(RID), revision(LATE.as_bytes())))
+            );
+            assert!(
+                h.r.store().hold(&RID).unwrap().unwrap().mine
+                    == w::snapshot::TextOrBlob::Text(LATE.into())
+            );
+            assert!(h.r.store().hold(&y).unwrap().is_none());
+            let initial = h.r.store().disk_state(PATH).unwrap().file_id;
+            use std::os::unix::fs::MetadataExt;
+            let old = fs::metadata(h.file()).unwrap();
+            fs::remove_file(h.file()).unwrap();
+            h.r.observe(Some(&[PATH.into()])).unwrap();
+            for attempt in 1..=1024 {
+                fs::write(h.file(), LATE).unwrap();
+                let new = fs::metadata(h.file()).unwrap();
+                if (new.dev(), new.ino()) == (old.dev(), old.ino()) {
+                    break;
+                }
+                assert!(attempt < 1024, "fixture requires native inode reuse");
+                fs::remove_file(h.file()).unwrap();
+            }
+            h.r.observe(Some(&[PATH.into()])).unwrap();
+            assert_eq!(h.r.store().disk_state(PATH).unwrap().file_id, initial);
+            assert_eq!(
+                h.r.store().hold(&y).unwrap().unwrap().mine,
+                w::snapshot::TextOrBlob::Text(LATE.into())
+            );
+            assert_eq!(
+                h.r.store().hold(&RID).unwrap().unwrap().mine,
+                w::snapshot::TextOrBlob::Text(LATE.into())
+            );
+        }
+        #[test]
+        fn r15_bulk_file_manager_cost() {
+            let (_, mut p, mut h) = open_pair("r15-bulk-cost", "base");
+            h.r.fence_report(h.s, vec![]).unwrap();
+            let id = B16([33; 16]);
+            let path = "0.md";
+            p.op(Op::Create(Create {
+                id,
+                path: Some(path.into()),
+                type_name: None,
+                frontmatter: None,
+                body: None,
+                document: Some(Text::Inline("original".into())),
+            }));
+            r12_sync(&mut p, &mut h);
+            let root = h.dir.join("vault");
+            assert_eq!(h.r.store().record_at(path).unwrap(), Some(id));
+            assert_eq!(h.r.store().disk_state(path).unwrap().id, Some(id));
+            fs::write(root.join(path), "ordinary changed").unwrap();
+            fs::create_dir_all(root.join("_types")).unwrap();
+            let mut names = vec![path.to_owned()];
+            for i in 0..65 {
+                let p = format!("_types/t{i}.md");
+                fs::write(root.join(&p),format!("---\nkind: mdbase.type\nname: t{i}\nschema:\n  dialect: json-schema-2020-12\n  value: {{type: object}}\n---\n")).unwrap();
+                names.push(p);
+            }
+            h.r.observe(Some(&names)).unwrap();
+            assert!(h.r.store().testing_outstanding_at(path).iter().any(|x| x.2));
+            let before = h.r.store().testing_disk_probes(path);
+            h.r.observe(Some(&[])).unwrap();
+            let delta = h.r.store().testing_disk_probes(path) - before;
+            eprintln!("BULK path={path} same-owner reoffer probes={delta}");
+            assert_eq!(delta, 0);
+        }
         fn open_pair(tag: &str, base: &str) -> (FakeLogService, Node, Node) {
             let svc = service();
             let mut a = start(&svc, &format!("r4-p-{tag}"), 1);

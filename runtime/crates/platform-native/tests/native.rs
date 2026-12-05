@@ -1252,7 +1252,6 @@ mod tentative {
         let dir = scratch("tentative-async-disk");
         let timers = Timers::default();
         let observation = Observation {
-            in_place_credit: None,
             from_replaced_file: false,
             token: ObservationId(41),
             path: "mdbase.yaml".into(),

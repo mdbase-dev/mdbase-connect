@@ -13,31 +13,18 @@ pub(super) enum Found {
     Other,
 }
 
-// An observation of a replacement may have inherited the name's old record
-// credit. Only the same native file can settle a draft displayed at this name.
-fn indexed_credit(previous: Option<&DiskState>, file_id: Option<FileId>) -> Option<Uuid> {
-    previous
-        .filter(|p| file_id.is_some() && p.file_id == file_id)?
-        .id
-}
-
 impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn emit(
         &mut self,
         changes: &mut Vec<Change>,
         out: &mut Vec<Observation>,
         path: &str,
-        previous: Option<&DiskState>,
+        base: Option<Hash>,
         now: Option<Seen>,
         moved_from: Option<String>,
+        id: Option<Uuid>,
     ) -> StoreResult<()> {
-        let base = previous.map(|k| k.rev);
-        let id = previous.and_then(|k| k.id);
-        let in_place_credit = if moved_from.is_none() {
-            indexed_credit(previous, now.as_ref().and_then(|seen| seen.meta.id))
-        } else {
-            None
-        };
         let token = self.take_obs(changes);
         let (now_obs, known_after) = match now {
             Some(seen) => {
@@ -71,7 +58,6 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
         self.put_outstanding(
             token,
             Outstanding {
-                in_place_credit,
                 path: path.to_string(),
                 base,
                 resource_requested,
@@ -83,7 +69,6 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
             },
         );
         out.push(Observation {
-            in_place_credit,
             from_replaced_file: false,
             token: ObservationId(token),
             path: path.to_string(),
@@ -120,7 +105,6 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
                     _ => continue,
                 }
             }
-            let mut in_place_credit = o.in_place_credit;
             let now = match &o.known_after {
                 Some(expected) => {
                     let path = Self::rel(&o.path)?;
@@ -128,11 +112,6 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
                         Ok(meta) if meta.kind == FileKind::File => meta,
                         _ => continue,
                     };
-                    in_place_credit = in_place_credit.filter(|id| {
-                        expected.id == Some(*id)
-                            && expected.file_id == meta.id
-                            && indexed_credit(self.disk.get(&o.path), meta.id) == Some(*id)
-                    });
                     if !o.resource_requested
                         && let Some((digest, size, class)) = o.attachment
                     {
@@ -140,7 +119,6 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
                             continue;
                         }
                         out.push(Observation {
-                            in_place_credit: None,
                             from_replaced_file: false,
                             token: ObservationId(*id),
                             path: o.path.clone(),
@@ -189,7 +167,6 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
                 }
             };
             out.push(Observation {
-                in_place_credit,
                 from_replaced_file: false,
                 token: ObservationId(*id),
                 path: o.path.clone(),
@@ -282,7 +259,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
             let was_seen = self.seen.contains_key(path);
             self.forget_seen(changes, path);
             if known.is_none() && was_seen && !self.already_reported(path, None) {
-                self.emit(changes, out, path, None, None, None)?;
+                self.emit(changes, out, path, None, None, None, None)?;
             }
             if let Some(k) = known
                 && !self.missing.contains_key(path)
@@ -351,13 +328,17 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
             if original.moved_from.is_some() {
                 // The move token also acknowledges the old source's absence.
                 // Only the destination has been read in this exchange.
-                self.emit(changes, out, path, known.as_ref(), Some(seen), None)?;
+                self.emit(
+                    changes,
+                    out,
+                    path,
+                    known.as_ref().map(|k| k.rev),
+                    Some(seen),
+                    None,
+                    known.and_then(|k| k.id),
+                )?;
             } else {
-                let in_place_credit = indexed_credit(known.as_ref(), seen.meta.id);
                 out.push(Observation {
-                    in_place_credit: original
-                        .in_place_credit
-                        .filter(|id| Some(*id) == in_place_credit),
                     from_replaced_file: false,
                     token: ObservationId(token),
                     path: path.into(),
@@ -377,7 +358,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
                 if (editor_read || returned || revalidate_resource)
                     && !self.already_reported(path, Some(rev))
                 {
-                    self.emit(changes, out, path, Some(&k), Some(seen), None)?;
+                    self.emit(changes, out, path, Some(k.rev), Some(seen), None, k.id)?;
                 }
             }
             Some(k) => {
@@ -389,7 +370,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
                     return Ok(found);
                 }
                 if !self.already_reported(path, Some(rev)) {
-                    self.emit(changes, out, path, Some(&k), Some(seen), None)?;
+                    self.emit(changes, out, path, Some(k.rev), Some(seen), None, k.id)?;
                 }
             }
             None => {
@@ -410,7 +391,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
                         since: now_ms,
                     });
                 } else {
-                    self.emit(changes, out, path, None, Some(seen), None)?;
+                    self.emit(changes, out, path, None, Some(seen), None, None)?;
                 }
             }
         }
