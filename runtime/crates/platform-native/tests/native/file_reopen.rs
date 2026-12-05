@@ -3435,6 +3435,8 @@ mod review_r3 {
             }
         }
 
+        include!("file_reopen/r12_room_state.rs");
+
         fn open_pair(tag: &str, base: &str) -> (FakeLogService, Node, Node) {
             let svc = service();
             let mut a = start(&svc, &format!("r4-p-{tag}"), 1);

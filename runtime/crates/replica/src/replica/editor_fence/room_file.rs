@@ -1532,6 +1532,21 @@ impl<S: Store> Replica<S> {
 
 #[cfg(feature = "test-fixtures")]
 impl<S: Store> Replica<S> {
+    /// Whether this session's accepted editor report still includes the file.
+    pub fn testing_file_claim(&self, session: SessionId, path: &str) -> bool {
+        self.owner(path) == Some(session)
+    }
+
+    /// Runtime-only reservations still retaining this canonical source name.
+    pub fn testing_room_reservation(&self, path: &str) -> bool {
+        let key = path_key(path);
+        self.editor_publications.exits.contains_key(&key)
+            || self
+                .editor_publications
+                .missing_room_sources
+                .contains_key(&key)
+    }
+
     /// Claims paired with an active membership on the confirmed record at that path.
     pub fn testing_claimed_rooms(&self) -> Vec<(String, B16)> {
         let mut claimed = Vec::new();
