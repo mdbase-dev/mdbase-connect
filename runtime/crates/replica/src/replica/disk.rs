@@ -2240,9 +2240,8 @@ impl<S: Store> Replica<S> {
             if let Some((_, record)) = &header
                 && let Some(known) = row.disk.as_deref()
             {
-                // An offline answer can race a pending file move. Only a
-                // confirmed header can become the agreement at a missing source.
-                let head = if matches!(how, HoldResolution::KeepMine) && missing_source {
+                // A selected header is still a draft until its mutation confirms.
+                let head = if matches!(how, HoldResolution::KeepMine | HoldResolution::Use(_)) {
                     &record.doc
                 } else {
                     &mine

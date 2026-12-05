@@ -3576,3 +3576,58 @@ fn a_delayed_room_move_updates_the_choice_already_at_its_destination() {
         assert!(ev.problems.is_empty(), "answer {answer}: {:?}", ev.problems);
     }
 }
+
+#[test]
+fn an_offline_room_header_answer_keeps_the_selected_title_after_peer_renames() {
+    let mut p = Pair::new(9868);
+    let dirs = [p.peer.dir.clone(), p.holder.dir.clone()];
+    let c = "new/folder/c.md";
+    let mine = edited_note(DOCUMENT, true, 1);
+    p.step(Step::Report(PATH.into())).unwrap();
+    p.step(Step::Join(PATH.into())).unwrap();
+    p = p.restart();
+    p.step(Step::SaveBuffer {
+        path: PATH.into(),
+        doc: mine.clone(),
+    })
+    .unwrap();
+    p.step(Step::Edit {
+        peer: true,
+        header: true,
+        path: PATH.into(),
+    })
+    .unwrap();
+    p.step(Step::Link(false)).unwrap();
+    p.step(Step::Advance(15_000)).unwrap();
+    assert_eq!(
+        text(Some(&p.holder.r.store().hold(&RID).unwrap().unwrap().mine)),
+        Some(mine.as_str())
+    );
+    p.step(Step::Answer(false, RID, 0)).unwrap();
+    let rename = |peer, from: &str, to: &str| Step::Rename {
+        peer,
+        from: from.into(),
+        to: to.into(),
+    };
+    p.step(rename(false, PATH, DEST)).unwrap();
+    p.step(rename(true, PATH, c)).unwrap();
+    p.step(Step::Edit {
+        peer: true,
+        header: true,
+        path: c.into(),
+    })
+    .unwrap();
+    p.step(rename(true, c, PATH)).unwrap();
+    settle_files(&mut p).unwrap();
+    let mut ev = Evidence::default();
+    p.written = BTreeSet::from(["token01z".into()]);
+    inspect(&mut p, &mut ev, false);
+    drop(p);
+    for dir in dirs {
+        fs::remove_dir_all(dir).unwrap();
+    }
+    assert!(
+        !ev.problems.contains("missing word token01z"),
+        "the offline-selected title must be confirmed or remain available"
+    );
+}
