@@ -434,6 +434,31 @@ impl<S: Store> Replica<S> {
         Ok(true)
     }
 
+    fn prepare_room_reads(
+        &mut self,
+        tx: Tx,
+        read_paths: impl IntoIterator<Item = String>,
+    ) -> Result<BTreeMap<String, Vec<crate::store::Observation>>, StoreError> {
+        let mut reads = BTreeMap::new();
+        let prepare = (|| {
+            for path in read_paths {
+                let observations = self.store.observe_editor_file(&path)?;
+                reads.insert(path, observations);
+            }
+            if !tx.editor_writes_put.is_empty() {
+                self.commit_editor(tx)?;
+            }
+            Ok(())
+        })();
+        if let Err(error) = prepare {
+            for o in reads.into_values().flatten() {
+                self.store.release_disk_observation(o.token)?;
+            }
+            return Err(error);
+        }
+        Ok(reads)
+    }
+
     /// Prepare every changed row and live read before accepting the claim map.
     /// After this commit ingestion and publication have their own outcomes.
     pub(in crate::replica) fn replace_room_editors(
@@ -486,23 +511,7 @@ impl<S: Store> Replica<S> {
                 }
             }
         }
-        let mut reads = BTreeMap::new();
-        let prepare = (|| {
-            for path in read_paths {
-                let observations = self.store.observe_editor_file(&path)?;
-                reads.insert(path, observations);
-            }
-            if !tx.editor_writes_put.is_empty() {
-                self.commit_editor(tx)?;
-            }
-            Ok(())
-        })();
-        if let Err(error) = prepare {
-            for o in reads.into_values().flatten() {
-                self.store.release_disk_observation(o.token)?;
-            }
-            return Err(error);
-        }
+        let mut reads = self.prepare_room_reads(tx, read_paths)?;
         // The session was validated before preparing its report.
         if let Some(state) = self.sessions.get_mut(&session) {
             state.editors = Some(paths);
@@ -984,16 +993,12 @@ impl<S: Store> Replica<S> {
         let Some(row) = self.prepare_room_binding(path, id)? else {
             return Ok(());
         };
-        let read = self.store.observe_editor_file(path)?;
-        if let Err(e) = self.commit_editor(Tx {
+        let tx = Tx {
             editor_writes_put: vec![row],
             ..Tx::default()
-        }) {
-            for o in read {
-                self.store.release_disk_observation(o.token)?;
-            }
-            return Err(e);
-        }
+        };
+        let mut reads = self.prepare_room_reads(tx, [path.to_owned()])?;
+        let read = reads.remove(path).expect("prepared room file");
         if let Err(e) = self.activate_room_file(path, id, read) {
             self.incident(
                 mdbn_wire::client::IncidentKind::Integrity,
