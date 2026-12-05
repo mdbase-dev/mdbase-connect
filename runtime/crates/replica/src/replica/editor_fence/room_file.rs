@@ -176,7 +176,7 @@ impl<S: Store> Replica<S> {
         );
     }
 
-    pub(super) fn retire_room_source(&self, tx: &mut Tx, path: &str) {
+    pub(in crate::replica) fn retire_room_source(&self, tx: &mut Tx, path: &str) {
         for mutation in self.waiting_on_path(path) {
             self.complete_key(tx, mutation, path, false);
         }

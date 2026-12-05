@@ -460,6 +460,11 @@ impl<S: Store> Replica<S> {
             if target.is_some()
                 && (!tx.ack_observations.is_empty()
                     || tx
+                        .editor_writes_del
+                        .iter()
+                        .any(|(k, _)| *k == path_key(&path))
+                        && self.room_file_row(&path).is_some()
+                    || tx
                         .editor_writes_put
                         .iter()
                         .any(|r| r.room_file.is_some() && r.path == path))

@@ -2287,6 +2287,13 @@ impl<S: Store> Replica<S> {
             }
             release.editor_writes_put.push(row);
         }
+        // Keep mine can restore a marked header at a source that is now absent.
+        // Commit its release with the answer so ordinary publication recreates the file.
+        let restore_absent =
+            header.is_some() && missing_source && matches!(how, HoldResolution::KeepMine);
+        if restore_absent {
+            self.retire_room_source(&mut release, &hold.path);
+        }
         let commit_room_row = room_release || marked.is_some();
         let doc_op = |new: Option<(String, String)>| -> ApiResult<Op> {
             let confirmed;
@@ -2352,6 +2359,8 @@ impl<S: Store> Replica<S> {
         // at the record’s surviving name from a verified absence.
         let (disk_shown, chosen_path) = if moved_room_choice && missing_source {
             (None, current.as_ref().map_or(&hold.path, |(path, _)| path))
+        } else if restore_absent {
+            (None, &hold.path)
         } else {
             (disk_shown, &hold.path)
         };
