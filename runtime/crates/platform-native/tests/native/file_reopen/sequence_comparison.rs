@@ -3657,6 +3657,20 @@ fn an_answered_room_move_keeps_the_newer_header_in_the_physical_file() {
             .fence_report(p.holder.s, vec![claim(PATH, false, doc)])
             .unwrap();
     }
+    let body_ahead = edited_note(&later, false, 3);
+    p.holder
+        .r
+        .fence_report(p.holder.s, vec![claim(PATH, true, &body_ahead)])
+        .unwrap();
+    p.step(Step::SaveBuffer {
+        path: PATH.into(),
+        doc: body_ahead.clone(),
+    })
+    .unwrap();
+    p.holder
+        .r
+        .fence_report(p.holder.s, vec![claim(PATH, false, &body_ahead)])
+        .unwrap();
     p.step(Step::Release).unwrap();
     p.step(Step::Rename {
         peer: false,
@@ -3678,7 +3692,7 @@ fn an_answered_room_move_keeps_the_newer_header_in_the_physical_file() {
     .unwrap();
     let h = p.holder.r.store().hold(&RID).unwrap().unwrap();
     assert_eq!(text(Some(&h.mine)), Some(later.as_str()));
-    assert_eq!(files(&p.holder)[c], later);
+    assert_eq!(files(&p.holder)[c], body_ahead);
     p.step(Step::Answer(false, RID, 0)).unwrap();
     settle_files(&mut p).unwrap();
     let mut ev = Evidence::default();
