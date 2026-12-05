@@ -2044,10 +2044,11 @@ Let K be the agreed body, F the verified file body and R the confirmed record bo
 The deadline reserves a lost holder's row and gives peers time to checkpoint
 before an uncertain decision. Expiry of the reservation adds no second wait.
 A restart starts the reservation again, so repeated restarts can postpone
-the decision. A restart during capture can recover F from the verified
-file index if its bytes still match. If those bytes are unavailable and
-the file changed, a provenance hold preserves that file and the confirmed
-result for resolution.
+the decision. After restart the replica reads the file and recovers F when its hash
+matches the indexed observation. A read error leaves the capture unsettled
+for retry. A successful read that cannot verify F ends the agreement.
+Ordinary ingest offers a changed file against the confirmed record when
+its provenance cannot be established.
 
 Each room row follows its record ID across a confirmed rename. If an editor
 rejoins at the new name while the old file still awaits settlement, both rows

@@ -1279,3 +1279,82 @@ fn both_room_files_for_the_moved_id_remember_its_next_confirmed_body() {
         );
     }
 }
+
+#[test]
+#[ignore = "#2590: rejecting an offline Keep mine after a peer rename loses the selected body"]
+fn rejecting_offline_keep_mine_preserves_the_selected_body_after_edit_or_delete() {
+    let mut losses = Vec::new();
+    for delete in [false, true] {
+        let (_, mut peer, mut holder) = conflicted_pair("r8-offline-answer");
+        move_peer(&mut peer);
+        holder.drive();
+        let offered = holder.r.store().hold(&RID).unwrap().unwrap();
+        assert_eq!(offered.mine, w::snapshot::TextOrBlob::Text("lemon".into()));
+        assert_eq!(
+            offered.theirs,
+            Some(w::snapshot::TextOrBlob::Text("apple".into()))
+        );
+        holder.log.faults.offline = true;
+        let answer = holder
+            .r
+            .resolve_hold(holder.s, RID, r::api::HoldResolution::KeepMine)
+            .unwrap();
+        let version = |text: &str| DocVersion {
+            path: DEST.into(),
+            doc: Text::Inline(text.into()),
+        };
+        peer.op(Op::Document(Document {
+            id: RID,
+            base: Some(version("apple")),
+            new: Some(version("apple later")),
+            if_revision: None,
+        }));
+        peer.drive();
+        if delete {
+            peer.op(Op::Delete(w::intent::Delete {
+                id: RID,
+                if_revision: None,
+                base_revision: None,
+            }));
+            peer.drive();
+        }
+        holder.log.faults.offline = false;
+        holder.r.on_log_push(LogPush::Reconnected);
+        for _ in 0..3 {
+            holder.advance(310_000);
+            observe_pair(&mut peer, &mut holder);
+        }
+        assert_eq!(
+            holder.r.receipt(holder.s, answer.mutation).unwrap().state,
+            w::client::ReceiptState::Rejected
+        );
+        let mut kept = false;
+        for node in [&mut peer, &mut holder] {
+            kept |= node
+                .r
+                .confirmed_records()
+                .unwrap()
+                .iter()
+                .any(|r| r.doc == "lemon")
+                || super::sequences::files(node)
+                    .values()
+                    .any(|doc| doc == "lemon")
+                || node.r.list_holds(node.s).unwrap().iter().any(|h| {
+                    std::iter::once(&h.mine).chain(h.theirs.iter()).any(
+                        |side| matches!(side, w::snapshot::TextOrBlob::Text(doc) if doc == "lemon"),
+                    )
+                });
+        }
+        if !kept {
+            losses.push(if delete {
+                "peer deleted"
+            } else {
+                "peer edited"
+            });
+        }
+    }
+    assert!(
+        losses.is_empty(),
+        "selected lemon is missing after {losses:?}"
+    );
+}

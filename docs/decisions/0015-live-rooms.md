@@ -977,13 +977,14 @@ pin (0.7.8), with experiments on the binding and the record session.
   whenever typing pauses for longer than a save.
 - **When it ends.** Settle the header first. Compare the saved body with the
   confirmed body, the last agreement and up to 32 confirmed bodies since
-  agreement. A matching file takes the confirmed body. If the record body
-  stayed at the agreement, capture the file. Otherwise merge lines from the
+  agreement. A matching file takes the confirmed body. If no body change was confirmed
+  since the agreement, capture the file. Otherwise merge lines from the
   agreement using the overlap rule in §14.1 of the replica client API.
   When the overlap cannot be resolved, offer both texts on the original
   note. A local rename to a free name carries the identity and agreement.
-- **Reclaim and confirmation.** A disconnected holder has 15 seconds to
-  report the path and rejoin. An uncertain exit waits 15 seconds from exit
+- **Reclaim and confirmation.** Losing the link to the log service leaves the
+  local binding active. When the holder’s local session disappears, it has
+  15 seconds to report the path and rejoin. An uncertain exit waits 15 seconds from exit
   before offering a choice or submitting against the compared revision.
   A log confirmation or a snapshot settles the submission. If the file
   changed again, compare it from the captured file body.
@@ -992,8 +993,9 @@ pin (0.7.8), with experiments on the binding and the record session.
   the binding sends the difference to the room, and it is saved as the
   person's typing. A program that writes an old copy of the file takes back
   what was typed since, in the room as it would in the file.
-- **How the plugin knows.** A replica with this rule admits the hello marker
-  `room-file-v1`. `fence` and `room-v1` without it are a replica that would
+- **How the plugin knows.** The hello marker `room-file-v1` advertises this
+  capability. The rule applies whenever one session both holds the file
+  and joins its room. `fence` and `room-v1` without it are a replica that would
   capture every save of a bound note, so the plugin binds nothing there.
 
 ### The plugin (8.4)
@@ -1105,7 +1107,7 @@ pin (0.7.8), with experiments on the binding and the record session.
       The native log gateway did not serve browser sockets, so the SDK's
       application host had never been run against it; it does now.
    2. Replica and daemon: serve the fence of §14.
-   3. Replica: the file rule (above), behind `room-file-v1`, with the crash
+   3. Replica: the file rule (above), advertised by `room-file-v1`, with the crash
       case and the restart as its tests.
    4. Notes of a vault attached to the daemon (above), as four changes:
       the plugin's embedded sync host in Base85; `joinRoom` in the SDK's
