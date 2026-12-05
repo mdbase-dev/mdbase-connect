@@ -696,3 +696,47 @@ fn agreeing_on_the_body_keeps_the_displayed_room_header_choice() {
         Some(mine.replace("base", "new peer body"))
     );
 }
+
+#[test]
+fn r8_keep_mine_with_absent_header_source_preserves_its_saved_body() {
+    let (_, mut peer, mut holder) = bound("r8-absent-header-source");
+    let mine = OLD
+        .replace("old", "my title")
+        .replace("base", "sole saved draft");
+    header_conflict(&mut peer, &mut holder, &mine);
+    let hold = holder.r.store().hold(&RID).unwrap().unwrap();
+    assert!(has_header_marker(&holder, RID));
+    assert_eq!(hold.mine, w::snapshot::TextOrBlob::Text(mine.clone()));
+    fs::remove_file(holder.file()).unwrap();
+    holder
+        .r
+        .resolve_hold(holder.s, RID, r::api::HoldResolution::KeepMine)
+        .unwrap();
+    settle(&mut peer, &mut holder);
+    release(&mut peer, &mut holder);
+    holder.advance(ROOM_FILE_RECLAIM_MS + 3_001);
+    observe_pair(&mut peer, &mut holder);
+    let mut surviving = Vec::new();
+    let mut states = Vec::new();
+    for node in [&mut holder, &mut peer] {
+        let records = node.r.confirmed_records().unwrap();
+        let files = super::sequences::files(node);
+        let holds = node.r.list_holds(node.s).unwrap();
+        surviving.extend(records.iter().map(|row| row.doc.clone()));
+        surviving.extend(files.values().cloned());
+        for hold in &holds {
+            for side in std::iter::once(&hold.mine).chain(hold.theirs.iter()) {
+                if let w::snapshot::TextOrBlob::Text(text) = side {
+                    surviving.push(text.clone());
+                }
+            }
+        }
+        states.push((node.n, records, files, holds));
+    }
+    assert!(
+        surviving
+            .iter()
+            .any(|text| text.contains("sole saved draft")),
+        "selected body absent on both devices: {states:?}"
+    );
+}

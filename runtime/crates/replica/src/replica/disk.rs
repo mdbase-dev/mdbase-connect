@@ -2256,11 +2256,21 @@ impl<S: Store> Replica<S> {
             && (!self.bound_room(&hold.path, id)
                 || current.as_ref().is_some_and(|(path, _)| *path != hold.path));
         let room_release = header.is_some() || moved_room_choice;
-        let missing_source = room_release
-            && matches!(
-                self.store.editor_file_base(&hold.path).map_err(store_err)?,
-                crate::store::FileBase::Absent
-            );
+        let source = room_release
+            .then(|| self.store.editor_file_base(&hold.path))
+            .transpose()
+            .map_err(store_err)?;
+        let missing_source = matches!(source, Some(crate::store::FileBase::Absent));
+        let restore_absent = header.is_some() && missing_source
+            && matches!(how, HoldResolution::KeepMine | HoldResolution::Use(_));
+        // A fingerprint identifies the displayed choice. Only the file can
+        // account for a saved body that differs from both base and record.
+        let header = header.filter(|(row, record)| {
+            let body = row.pieces(selected).1;
+            body == row.pieces(&record.doc).1
+                || matches!(&hold.base, Some(TextOrBlob::Text(base)) if body == row.pieces(base).1)
+                || matches!(&source, Some(crate::store::FileBase::Text(file)) if body == row.pieces(file).1)
+        });
         let mut release = Tx {
             holds_del: vec![id],
             ..Tx::default()
@@ -2287,10 +2297,6 @@ impl<S: Store> Replica<S> {
             }
             release.editor_writes_put.push(row);
         }
-        // Keep mine can restore a marked header at a source that is now absent.
-        // Commit its release with the answer so ordinary publication recreates the file.
-        let restore_absent =
-            header.is_some() && missing_source && matches!(how, HoldResolution::KeepMine);
         if restore_absent {
             self.retire_room_source(&mut release, &hold.path);
         }
