@@ -3693,3 +3693,42 @@ fn an_answered_room_move_keeps_the_newer_header_in_the_physical_file() {
         "the physical header was never shown or discarded"
     );
 }
+
+#[test]
+fn an_observation_of_the_current_room_file_settles_a_row_without_a_disk_ancestor() {
+    let mut p = Pair::new(2678);
+    let dirs = [p.peer.dir.clone(), p.holder.dir.clone()];
+    let c = "new/folder/c.md";
+    p.step(Step::Join(PATH.into())).unwrap();
+    for peer in [false, true] {
+        p.step(Step::Rename {
+            peer,
+            from: PATH.into(),
+            to: c.into(),
+        })
+        .unwrap();
+    }
+    p.step(Step::Report(c.into())).unwrap();
+    p = p.restart();
+    for _ in 0..2 {
+        p.step(Step::Advance(3001)).unwrap();
+    }
+    settle_files(&mut p).unwrap();
+    p.step(Step::Edit {
+        peer: true,
+        header: false,
+        path: c.into(),
+    })
+    .unwrap();
+    settle_files(&mut p).unwrap();
+    let confirmed = p.peer.r.store().record(&RID).unwrap().unwrap();
+    assert_eq!(confirmed.path, c);
+    for node in [&p.peer, &p.holder] {
+        assert_eq!(files(node)[c], confirmed.doc);
+        assert!(node.r.store().holds().unwrap().is_empty());
+    }
+    drop(p);
+    for dir in dirs {
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

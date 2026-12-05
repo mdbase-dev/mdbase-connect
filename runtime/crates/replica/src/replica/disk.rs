@@ -1449,6 +1449,18 @@ impl<S: Store> Replica<S> {
             self.push_holds();
             return Ok(());
         }
+        if let Some(row) = room_row.filter(|r| r.disk.is_none())
+            && let (Some(file), Some(base), None) = (text.as_deref(), o.base, &o.moved_from)
+            && o.provenance == Provenance::Normal
+            && !o.from_replaced_file
+            && let Some(i) = id.filter(|id| !self.bound_room(&from, *id))
+            && self.store.disk_revision(&from)? == Some(base)
+            && self.store.record_at(&mdbn_core::paths::path_key(&from))? == Some(i)
+        {
+            return self
+                .reconcile_room_save(i, row.clone(), file, Some(o.token))
+                .map(|_| ());
+        }
         // What did this replica show at the path before the edit?
         let shown = id
             .map(|i| self.read_view_doc(&DiskKey::Record(i)))
