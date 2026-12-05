@@ -170,6 +170,8 @@ struct Pair {
     // Local sources that the watcher has not finished correlating. A native
     // ID and a byte match can name different sources in this window on main.
     removed_sources: BTreeMap<String, RemovedSource>,
+    // Only physical renames made by this holder can move an indexed file here.
+    renamed_from_index: BTreeMap<String, (mdbn_store_file::platform::FileId, B16)>,
 }
 
 impl Pair {
@@ -197,6 +199,7 @@ impl Pair {
             edit_index: None,
             written: BTreeSet::new(),
             removed_sources: BTreeMap::new(),
+            renamed_from_index: BTreeMap::new(),
         };
         pair.create(NAMES[1]);
         settle(&mut pair.peer, &mut pair.holder);
@@ -314,7 +317,19 @@ impl Pair {
                     }));
                 } else {
                     let text = fs::read_to_string(h.dir.join("vault").join(&from)).unwrap();
-                    let id = h.r.store().disk_state(&from).and_then(|row| row.id);
+                    let indexed = h.r.store().disk_state(&from);
+                    let id = indexed.as_ref().and_then(|row| row.id);
+                    let physical = physical_file(h, &from);
+                    let prior = self.renamed_from_index.remove(&from);
+                    self.renamed_from_index.remove(&to);
+                    if let Some(file) = physical
+                        && let Some(owner) = prior
+                            .filter(|(previous, _)| *previous == file)
+                            .map(|(_, owner)| owner)
+                            .or_else(|| indexed.filter(|row| row.file_id == Some(file))?.id)
+                    {
+                        self.renamed_from_index.insert(to.clone(), (file, owner));
+                    }
                     let dst = h.dir.join("vault").join(&to);
                     let replaced = h.r.store().disk_state(&to).and_then(|row| {
                         (dst.is_file()
@@ -328,7 +343,7 @@ impl Pair {
                         RemovedSource {
                             replaced,
                             text,
-                            physical: physical_file(h, &from),
+                            physical,
                             rename: Some((to.clone(), id)),
                         },
                     );
@@ -371,6 +386,7 @@ impl Pair {
                             rename: None,
                         },
                     );
+                    self.renamed_from_index.remove(&path);
                     let removed = h.dir.join("vault").join(&path);
                     fs::remove_file(&removed).unwrap();
                     assert!(

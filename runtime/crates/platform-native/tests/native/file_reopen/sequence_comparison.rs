@@ -178,8 +178,31 @@ fn observed_move_owner(node: &Node, destination: &str) -> Option<B16> {
     live.disk_state(moved.moved_from.as_deref()?)?.id
 }
 
-// Take theirs can discard the same physical file at a new name. Check both the
-// native file ID and the complete document the person saw before answering.
+fn is_note_file(
+    node: &Node,
+    renamed: &BTreeMap<String, (mdbn_store_file::platform::FileId, B16)>,
+    path: &str,
+    id: B16,
+) -> bool {
+    let Some(file) = physical_file(node, path) else {
+        return false;
+    };
+    if node.n == 2
+        && let Some((moved, owner)) = renamed.get(path)
+        && *moved == file
+    {
+        // A later index assignment cannot transfer another note's physical file.
+        return *owner == id;
+    }
+    node.r
+        .store()
+        .disk_state(path)
+        .is_some_and(|r| r.file_id == Some(file) && r.id == Some(id))
+        || observed_move_owner(node, path) == Some(id)
+}
+
+// Take theirs can discard the exact displayed mine at the note's new name
+// when no independent file, record or offered side owns those bytes.
 fn discarded_mine_file(pair: &Pair, hold: &w::client::Hold) -> Option<String> {
     let mine = text(Some(&hold.mine))?;
     let mut holder_path = None;
@@ -199,14 +222,7 @@ fn discarded_mine_file(pair: &Pair, hold: &w::client::Hold) -> Option<String> {
             if doc != mine {
                 continue;
             }
-            let fid = physical_file(node, &path)?;
-            let owner = node
-                .r
-                .store()
-                .disk_state(&path)
-                .filter(|r| r.file_id == Some(fid))
-                .and_then(|r| r.id);
-            if owner.or_else(|| observed_move_owner(node, &path)) != Some(hold.id) {
+            if !is_note_file(node, &pair.renamed_from_index, &path, hold.id) {
                 return None;
             }
             if node.n == pair.holder.n && holder_path.replace(path).is_some() {
@@ -428,32 +444,9 @@ fn protected_after_peer_delete(
         }
         for (path, file) in files(node) {
             let (header, body) = document_parts(&path, &file);
-            let physical = physical_file(node, &path);
-            let indexed_owner = |name: &str| {
-                node.r
-                    .store()
-                    .disk_state(name)
-                    .filter(|row| physical.is_some() && row.file_id == physical)
-                    .and_then(|row| row.id)
-            };
-            // During an unsettled move, the index can still name this exact
-            // file at its previous path. A different current owner takes priority.
-            let owner = indexed_owner(&path).or_else(|| {
-                if node.n != 2 {
-                    return None;
-                }
-                pair.removed_sources.iter().find_map(|(from, source)| {
-                    let (to, reported) = source.rename.as_ref()?;
-                    (to == &path
-                        && *reported == Some(id)
-                        && source.physical == physical
-                        && indexed_owner(from) == Some(id)
-                        && fs::symlink_metadata(node.dir.join("vault").join(from))
-                            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound))
-                    .then_some(id)
-                })
-            });
-            let discarded = owner == Some(id) && headers.contains(header) && bodies.contains(body);
+            let discarded = headers.contains(header)
+                && bodies.contains(body)
+                && is_note_file(node, &pair.renamed_from_index, &path, id);
             if !discarded {
                 kept.push(file);
             }
@@ -1552,6 +1545,17 @@ fn comparison(
     tape: Option<&[String]>,
     profile: Profile,
 ) -> (Vec<String>, Evidence) {
+    comparison_with_end_state(seed, preferred, room, tape, profile, |_| {})
+}
+
+fn comparison_with_end_state(
+    seed: u64,
+    preferred: usize,
+    room: bool,
+    tape: Option<&[String]>,
+    profile: Profile,
+    check: impl FnOnce(&Pair),
+) -> (Vec<String>, Evidence) {
     let mut pair = Pair::new(seed);
     let dirs = [pair.holder.dir.clone(), pair.peer.dir.clone()];
     let mut ev = Evidence::default();
@@ -1783,6 +1787,7 @@ fn comparison(
             }
         }
         final_checks(&mut pair, &mut ev, preferred)?;
+        check(&pair);
         if debug {
             eprintln!("TRACE {seed} {preferred} room={room} {:?}", pair.trace);
         }
@@ -3297,5 +3302,24 @@ fn a_conflict_from_an_offline_edit_receives_the_next_peer_edit_after_each_answer
     }
     for (answer, (local, record)) in results.into_iter().enumerate() {
         assert_eq!(local, Some(record), "answer {answer}");
+    }
+}
+
+#[test]
+fn deleting_the_original_after_two_local_moves_keeps_the_second_note() {
+    let second = B16([32; 16]);
+    let expected = format!("{DOCUMENT}\nfinal{}z", second.to_hex());
+    for answer in 0..3 {
+        let (_, evidence) =
+            comparison_with_end_state(899, answer, true, None, Profile::FileManager, |pair| {
+                for node in [&pair.holder, &pair.peer] {
+                    let confirmed = records(node);
+                    let (path, (_, doc)) =
+                        confirmed.iter().find(|(_, (id, _))| *id == second).unwrap();
+                    assert_eq!(doc, &expected);
+                    assert_eq!(files(node).get(path), Some(doc));
+                }
+            });
+        assert!(evidence.problems.is_empty(), "{:?}", evidence.problems);
     }
 }
