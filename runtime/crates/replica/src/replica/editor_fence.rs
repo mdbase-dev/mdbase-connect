@@ -977,10 +977,12 @@ impl<S: Store> Replica<S> {
         if !self.unverified_editor_file(path) {
             return Ok(true);
         }
-        let file = self
-            .store
-            .editor_file_base(path)?
-            .verified(self.store.disk_revision(path)?);
+        let file = self.store.editor_file_base(path)?;
+        self.accept_editor_file_base(path, file)
+    }
+
+    fn accept_editor_file_base(&mut self, path: &str, file: FileBase) -> Result<bool, StoreError> {
+        let file = file.verified(self.store.disk_revision(path)?);
         let id = self.read_holder_at(path)?;
         match file {
             FileBase::Unverified => return Ok(false),

@@ -40,6 +40,7 @@ pub(super) struct Disk {
     pub(super) row_reads: Vec<&'static str>,
     read_probe: Option<(Uuid, usize)>,
     fail_confirmed_read: Option<(Uuid, String)>,
+    fail_file_base_read: bool,
     skip_confirmed_reads: usize,
     fail_editor_observation: bool,
     /// Fail the row read this many reads from now.
@@ -448,6 +449,9 @@ impl Store for DiskStore {
         self.observe(Some(&[path.into()]))
     }
     fn editor_file_base(&self, path: &str) -> StoreResult<FileBase> {
+        if std::mem::take(&mut self.disk.borrow_mut().fail_file_base_read) {
+            return Err(StoreError::Io("file base unavailable".into()));
+        }
         let disk = self.disk.borrow();
         if path == "a.md" && disk.editor_file_binary {
             return Ok(FileBase::Unverified);
@@ -8456,6 +8460,72 @@ fn r12_clean_report_after_two_optimistic_renames() {
             assert_eq!(Some(rows), ordinary);
         } else {
             ordinary = Some(rows);
+        }
+    }
+}
+
+#[test]
+fn r12_unverified_deadline_secondary_read() {
+    for room in [false, true] {
+        let svc = FakeLogService::new();
+        let mut n = node(&svc, 1);
+        n.r.planner = Box::new(crate::plan::CorePlanner);
+        create(&mut n, 1, "a.md", "initial");
+        settle(&mut [&mut n]);
+        let (s, _) = n.r.hello(SessionAuth::Host, editor_hello()).unwrap();
+        n.disk.borrow_mut().files.remove("a.md");
+        n.disk.borrow_mut().known.remove("a.md");
+        n.r.fence_report(
+            s,
+            vec![crate::api::FenceEditor {
+                path: "a.md".into(),
+                dirty: true,
+                buffer: h("initial"),
+            }],
+        )
+        .unwrap();
+        if room {
+            n.r.room_join(s, B16([1; 16])).unwrap();
+            n.r.room_leave(s, B16([1; 16])).unwrap();
+        }
+        eprintln!(
+            "SECONDARY room={room} rows={:?}",
+            n.r.store().editor_writes().unwrap()
+        );
+        n.disk.borrow_mut().fail_file_base_read = true;
+        n.clock.set(n.clock.get() + 15_001);
+        n.r.tick();
+        let used = !n.disk.borrow().fail_file_base_read;
+        eprintln!(
+            "SECONDARY room={room} read={} fenced={} incidents={:?}",
+            used,
+            n.r.requires_reopen(),
+            n.r.sync_status().incidents
+        );
+        assert_eq!(used, room);
+        assert!(
+            !n.r.requires_reopen(),
+            "a transient file-base read fenced the replica"
+        );
+        if room {
+            assert!(
+                n.r.store()
+                    .editor_writes()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r.room_file.is_some())
+            );
+            n.clock.set(n.clock.get() + 15_001);
+            n.r.tick();
+            assert!(
+                n.r.store()
+                    .editor_writes()
+                    .unwrap()
+                    .iter()
+                    .all(|r| r.room_file.is_none())
+            );
+            settle(&mut [&mut n]);
+            assert_eq!(n.file("a.md").as_deref(), Some("initial"));
         }
     }
 }

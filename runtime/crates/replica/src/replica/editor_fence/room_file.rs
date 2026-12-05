@@ -1121,28 +1121,33 @@ impl<S: Store> Replica<S> {
         let exit = self.start_room_exit(&path_key(path));
         let expired = exit.deadline.is_none();
         let verify = expired && exit.pending.is_none();
-        let observations = match read(&mut self.store) {
-            Err(e) if expired => {
+        let mut file_error = false;
+        let mut failed_read = |_: &StoreError| file_error = true;
+        let result: Result<(), StoreError> = (|| {
+            let observations = read(&mut self.store).inspect_err(&mut failed_read)?;
+            self.try_ingest(observations)?;
+            if verify && self.unverified_editor_file(path) {
+                match self.store.editor_file_base(path).inspect_err(failed_read)? {
+                    FileBase::Absent => {
+                        self.accept_editor_file_base(path, FileBase::Absent)?;
+                    }
+                    FileBase::Unverified if self.store.record_at(&path_key(path))?.is_none() => {
+                        self.finish_editor_file(path, None, false, true)?;
+                    }
+                    _ => {}
+                }
+            }
+            Ok(())
+        })();
+        match result {
+            Err(e) if expired && file_error => {
                 let deadline = self.now().saturating_add(ROOM_FILE_RECLAIM_MS as i64);
                 self.start_room_exit(&path_key(path)).deadline = Some(deadline);
                 self.incident(IncidentKind::Integrity, Some(Value::Text(e.to_string())));
-                return Ok(());
+                Ok(())
             }
-            result => result?,
-        };
-        self.try_ingest(observations)?;
-        if verify && self.unverified_editor_file(path) {
-            match self.store.editor_file_base(path)? {
-                FileBase::Absent => {
-                    self.verify_editor_base(path)?;
-                }
-                FileBase::Unverified if self.store.record_at(&path_key(path))?.is_none() => {
-                    self.finish_editor_file(path, None, false, true)?;
-                }
-                _ => {}
-            }
+            result => result,
         }
-        Ok(())
     }
 
     fn start_room_exit(&mut self, key: &str) -> &mut RoomExit {
