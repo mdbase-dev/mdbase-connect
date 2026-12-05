@@ -3258,6 +3258,183 @@ mod review_r3 {
             }
         }
 
+        const R12_ROOM: bool = true;
+        fn r12_sync(p: &mut Node, h: &mut Node) {
+            for _ in 0..3 {
+                p.drive();
+                h.drive();
+            }
+        }
+        fn r12_mv(id: B16, from: &str, to: &str) -> Op {
+            Op::Rename(w::intent::Rename {
+                id,
+                from: from.into(),
+                to: to.into(),
+                if_revision: None,
+                update_refs: false,
+            })
+        }
+        fn r12_claim(path: &str, text: &str) -> FenceEditor {
+            FenceEditor {
+                path: path.into(),
+                buffer: revision(text.as_bytes()),
+                dirty: false,
+            }
+        }
+        fn r12_ends(h: &mut Node, id: B16) -> Vec<&'static str> {
+            h.r.take_pushes()
+                .into_iter()
+                .filter_map(|(s, e)| match e {
+                    Push::RoomEnd { record, reason } if s == h.s && id == record => Some(reason),
+                    _ => None,
+                })
+                .collect()
+        }
+        fn r12_member(h: &mut Node, stage: &str) {
+            let ends = r12_ends(h, RID);
+            let send = h.r.room_send(h.s, RID, vec![8]);
+            eprintln!(
+                "MEMBER {stage}: ends={ends:?} send={send:?} rows={:?}",
+                h.r.store().editor_writes().unwrap()
+            );
+            assert!(
+                ends.is_empty() && send.is_ok(),
+                "{stage} lost its membership"
+            );
+        }
+        #[test]
+        fn r12_peer_rename_preserves_open_member() {
+            let (_, mut p, mut h) = open_pair("r12-peer-clean", "holder");
+            h.r.room_join(h.s, RID).unwrap();
+            p.op(r12_mv(RID, PATH, "notes/new.md"));
+            r12_sync(&mut p, &mut h);
+            eprintln!(
+                "peer rename record={:?}, old file={:?}, new file={:?}",
+                h.r.store().record(&RID).unwrap(),
+                fs::read_to_string(h.file()),
+                fs::read_to_string(h.dir.join("vault/notes/new.md"))
+            );
+            r12_member(&mut h, "before reporting renamed path");
+            h.r.fence_report(h.s, vec![r12_claim("notes/new.md", "holder")])
+                .unwrap();
+            r12_member(&mut h, "after reporting renamed path");
+        }
+        #[test]
+        fn r12_local_renames_preserve_open_member() {
+            for name in [
+                "notes/new.md",
+                "notes/A.md",
+                "notes/é.md",
+                "notes/e\u{301}.md",
+            ] {
+                let (_, mut p, mut h) = open_pair("r12-local-move", "holder");
+                h.r.room_join(h.s, RID).unwrap();
+                fs::rename(h.file(), h.dir.join("vault").join(name)).unwrap();
+                h.observe();
+                h.advance(3100);
+                h.observe();
+                r12_sync(&mut p, &mut h);
+                r12_member(&mut h, name);
+                let actual = p.r.store().record(&RID).unwrap().unwrap().path;
+                eprintln!("LOCAL {name:?} actual={actual:?}");
+                if actual != PATH {
+                    h.r.fence_report(h.s, vec![r12_claim(&actual, "holder")])
+                        .unwrap();
+                    r12_member(&mut h, "local destination claimed");
+                }
+            }
+        }
+        #[test]
+        fn r12_retiring_old_path_with_current_binding() {
+            let base = "---\nstatus: old\n---\nbase";
+            let changed = "---\nstatus: peer\n---\nbase";
+            let mine = "---\nstatus: old tab\n---\nprivate A";
+            let (_, mut p, mut h) = open_pair("r12-two-claims", base);
+            if R12_ROOM {
+                h.r.room_join(h.s, RID).unwrap();
+            }
+            p.change(Some(base), changed);
+            r12_sync(&mut p, &mut h);
+            let (cb, _) = h.callback();
+            h.r.fence_result(h.s, cb, FenceResult::BufferChanged(mine.into()))
+                .unwrap();
+            save_file(&mut p, &mut h, mine);
+            let dest = "notes/b.md";
+            p.op(r12_mv(RID, PATH, dest));
+            r12_sync(&mut p, &mut h);
+            let current = h.r.store().record(&RID).unwrap().unwrap();
+            fs::write(h.dir.join("vault").join(dest), &current.doc).unwrap();
+            h.r.fence_report(
+                h.s,
+                vec![r12_claim(PATH, mine), r12_claim(dest, &current.doc)],
+            )
+            .unwrap();
+            if R12_ROOM {
+                h.r.room_join(h.s, RID).unwrap();
+                h.r.room_send(h.s, RID, vec![1]).unwrap();
+            }
+            eprintln!(
+                "TWO before rows={:?}, holds={:?}",
+                h.r.store().editor_writes().unwrap(),
+                h.r.store().holds().unwrap()
+            );
+            let _ = r12_ends(&mut h, RID);
+            p.op(Op::Create(Create {
+                id: B16([87; 16]),
+                path: Some(PATH.into()),
+                type_name: None,
+                frontmatter: None,
+                body: None,
+                document: Some(Text::Inline("Y".into())),
+            }));
+            r12_sync(&mut p, &mut h);
+            let ends = r12_ends(&mut h, RID);
+            let send = if R12_ROOM {
+                Some(h.r.room_send(h.s, RID, vec![2]))
+            } else {
+                None
+            };
+            eprintln!(
+                "TWO after rows={:?} ends={ends:?} send={send:?} holds={:?}",
+                h.r.store().editor_writes().unwrap(),
+                h.r.store().holds().unwrap()
+            );
+            assert!(
+                ends.is_empty() && send.is_none_or(|r| r.is_ok()),
+                "Y taking a.md removed the session bound on X at b.md"
+            );
+        }
+        #[test]
+        fn r12_canonical_destination_trace() {
+            for (from, to) in [
+                ("notes/a.md", "notes/A.md"),
+                ("notes/Café.md", "notes/Cafe\u{301}.md"),
+            ] {
+                let (_, mut p, mut h) = open_pair("r12-normalization", "holder");
+                if from != PATH {
+                    p.op(r12_mv(RID, PATH, from));
+                    r12_sync(&mut p, &mut h);
+                }
+                h.r.fence_report(h.s, vec![r12_claim(from, "holder")])
+                    .unwrap();
+                h.r.room_join(h.s, RID).unwrap();
+                fs::rename(h.dir.join("vault").join(from), h.dir.join("vault").join(to)).unwrap();
+                h.observe();
+                h.advance(3100);
+                h.observe();
+                r12_sync(&mut p, &mut h);
+                let row = p.r.store().record(&RID).unwrap();
+                let ends = r12_ends(&mut h, RID);
+                let send = h.r.room_send(h.s, RID, vec![7]);
+                eprintln!(
+                    "CANON from={from:?} to={to:?} record={row:?} ends={ends:?} send={send:?} disk={:?}",
+                    fs::read_to_string(h.dir.join("vault").join(to))
+                );
+                assert!(ends.is_empty());
+                send.unwrap();
+            }
+        }
+
         fn open_pair(tag: &str, base: &str) -> (FakeLogService, Node, Node) {
             let svc = service();
             let mut a = start(&svc, &format!("r4-p-{tag}"), 1);

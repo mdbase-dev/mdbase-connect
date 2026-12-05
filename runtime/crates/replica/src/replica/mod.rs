@@ -1371,6 +1371,7 @@ impl<S: Store> Replica<S> {
         changed: &BTreeSet<String>,
         mut tx: Tx,
     ) -> Result<BTreeSet<B16>, StoreError> {
+        let mut releases = Vec::new();
         let mut changed = changed.clone();
         let mut layer = Layer::default();
         let mut touch = TouchIndex::default();
@@ -1390,7 +1391,7 @@ impl<S: Store> Replica<S> {
             last = Some(l.order);
             for row in rows {
                 if removed.contains(&row.mutation.id) {
-                    self.finish_room_move(&mut tx, &row.mutation)?;
+                    self.finish_room_move(&mut tx, &row.mutation, &mut releases)?;
                     continue;
                 }
                 max_order = max_order.max(row.order);
@@ -1520,6 +1521,7 @@ impl<S: Store> Replica<S> {
             let changes = self.editor_changes(&mut tx)?;
             self.store.commit(tx)?;
             self.remember_editor_writes(changes);
+            self.end_released_room_members(releases);
         }
         if holds_changed {
             self.status_dirty = true;

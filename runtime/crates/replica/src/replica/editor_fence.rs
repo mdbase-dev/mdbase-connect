@@ -143,15 +143,6 @@ impl<S: Store> Replica<S> {
             if let Some(row) = self.editor_publications.paths.remove(&key)
                 && let Some(room) = row.room_file
             {
-                // A verified move carries the room row in the same commit.
-                if !changes
-                    .paths
-                    .iter()
-                    .filter_map(|r| r.room_file.as_ref())
-                    .any(|h| h.record == room.record)
-                {
-                    self.room_file_released(room.record, &key);
-                }
                 self.editor_publications
                     .room_paths
                     .remove(&(room.record, key.clone()));
@@ -177,7 +168,6 @@ impl<S: Store> Replica<S> {
                 .paths
                 .get(&key)
                 .and_then(|r| r.room_file.as_ref());
-            let released = previous.map(|h| h.record).filter(|id| Some(*id) != room);
             if previous.map(|h| h.record) != room {
                 if let Some(h) = previous {
                     publications.room_paths.remove(&(h.record, key.clone()));
@@ -190,10 +180,7 @@ impl<S: Store> Replica<S> {
             if room.is_none() {
                 publications.exits.remove(&key);
             }
-            if let Some(id) = released {
-                self.room_file_released(id, &key);
-            }
-            self.editor_publications.paths.insert(key, row);
+            publications.paths.insert(key, row);
         }
         for m in changes.pruned {
             self.editor_publications.outcomes.remove(&m);

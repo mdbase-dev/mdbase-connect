@@ -2011,3 +2011,35 @@ fn a_confirmed_replacement_ends_only_the_room_member_still_claiming_the_source()
         super::sequences::check_room_owners(&h, 1, "join successor");
     }
 }
+
+#[test]
+fn r12_member_oracle_after_clean_rename() {
+    let (_, mut p, mut h) = bound("r12-member-oracle");
+    p.op(Op::Rename(w::intent::Rename {
+        id: RID,
+        from: PATH.into(),
+        to: DEST.into(),
+        if_revision: None,
+        update_refs: false,
+    }));
+    settle(&mut p, &mut h);
+    super::sequences::check_room_owners(&h, 1, "clean remote rename");
+    h.r.fence_report(h.s, vec![claim(DEST, false, OLD)])
+        .unwrap();
+    super::sequences::check_room_owners(&h, 2, "holder now reports new path");
+    let seq = h.r.head().seq;
+    fs::write(h.dir.join("vault").join(DEST), AHEAD).unwrap();
+    h.observe();
+    settle(&mut p, &mut h);
+    eprintln!(
+        "ORACLE passed twice; seq {seq}->{}; peer={:?}; member={:?}",
+        h.r.head().seq,
+        record_text(&p),
+        h.r.room_send(h.s, RID, vec![1])
+    );
+    assert_eq!(
+        h.r.head().seq,
+        seq,
+        "a save was captured after an ordinary rename"
+    );
+}

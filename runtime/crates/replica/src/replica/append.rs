@@ -1329,6 +1329,7 @@ impl<S: Store> Replica<S> {
         let now = self.now();
         let pending = self.store.pending_get(&id)?;
         let grant = pending.as_ref().and_then(|r| r.grant);
+        let mut releases = Vec::new();
         let mut tx = Tx {
             pending_del: vec![id],
             local_receipts_put: vec![LocalReceipt {
@@ -1348,7 +1349,7 @@ impl<S: Store> Replica<S> {
                 mdbn_wire::attachment_runtime_v1::Op::Legacy(mdbn_wire::intent::Op::Document(d)),
             ] = p.mutation.ops.as_slice()
         {
-            self.finish_room_move(&mut tx, &p.mutation)?;
+            self.finish_room_move(&mut tx, &p.mutation, &mut releases)?;
             for previous in self.room_rows_for_record(d.id) {
                 let mut row = previous.clone();
                 if let Some(record) = self.store.record(&d.id)?
@@ -1369,6 +1370,7 @@ impl<S: Store> Replica<S> {
         } else {
             self.commit_editor(tx)?;
         }
+        self.end_released_room_members(releases);
         let receipt = mdbn_wire::client::Receipt {
             relocated_from: None,
             mutation: id,

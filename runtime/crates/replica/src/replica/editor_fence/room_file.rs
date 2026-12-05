@@ -232,7 +232,12 @@ impl<S: Store> Replica<S> {
     }
 
     /// A confirmed replacement retires the source without changing its existing offer.
-    fn retire_replaced_room_file(&self, tx: &mut Tx, row: &EditorWrite) -> Result<(), StoreError> {
+    fn retire_replaced_room_file(
+        &self,
+        tx: &mut Tx,
+        row: &EditorWrite,
+        releases: &mut Vec<(SessionId, B16)>,
+    ) -> Result<(), StoreError> {
         let old = row.room_file.as_ref().expect("room row").record;
         let path = row.path.as_str();
         let held = tx.holds_put.iter().any(|h| h.id == old)
@@ -253,6 +258,9 @@ impl<S: Store> Replica<S> {
             });
         }
         self.retire_room_source(tx, path);
+        if let Some(session) = self.owner(path).filter(|s| self.room_member(old, *s)) {
+            releases.push((session, old));
+        }
         Ok(())
     }
 
@@ -262,6 +270,7 @@ impl<S: Store> Replica<S> {
         &self,
         tx: &mut Tx,
         m: &mdbn_wire::attachment_runtime_v1::Mutation,
+        releases: &mut Vec<(SessionId, B16)>,
     ) -> Result<(), StoreError> {
         use mdbn_wire::attachment_runtime_v1::Op::Legacy;
         if let [Legacy(Op::Document(d))] = &m.ops[..]
@@ -278,7 +287,7 @@ impl<S: Store> Replica<S> {
                 !tx.records_del.contains(&d.id) && self.store.record_at(&key)? == Some(d.id)
             };
             if !confirmed {
-                self.retire_replaced_room_file(tx, row)?;
+                self.retire_replaced_room_file(tx, row, releases)?;
             }
         }
         Ok(())
@@ -313,12 +322,13 @@ impl<S: Store> Replica<S> {
         &self,
         tx: &mut Tx,
         mutation: &mdbn_wire::attachment_runtime_v1::Mutation,
+        releases: &mut Vec<(SessionId, B16)>,
     ) -> Result<(), StoreError> {
         if self.editor_publications.room_paths.is_empty() {
             return Ok(());
         }
         if tx.pending_del.contains(&mutation.id) {
-            self.finish_room_move(tx, mutation)?;
+            self.finish_room_move(tx, mutation, releases)?;
         }
         for i in 0..tx.records_put.len() {
             let record = &tx.records_put[i];
@@ -326,7 +336,7 @@ impl<S: Store> Replica<S> {
             if let Some(row) = self.room_file_row(&record.path)
                 && row.room_file.as_ref().unwrap().record != id
             {
-                self.retire_replaced_room_file(tx, row)?;
+                self.retire_replaced_room_file(tx, row, releases)?;
             }
         }
         for i in 0..tx.records_put.len() {
@@ -606,12 +616,13 @@ impl<S: Store> Replica<S> {
         &self,
         tx: &mut Tx,
         index: &super::super::snapshot::DigestIndex,
+        releases: &mut Vec<(SessionId, B16)>,
     ) -> Result<(), StoreError> {
         for &(id, ref key) in &self.editor_publications.room_paths {
             let previous = &self.editor_publications.paths[key];
             let record = index.record_path(&id);
             if !record.is_some_and(|(p, _)| path_key(p) == *key) && index.has_record_at(key) {
-                self.retire_replaced_room_file(tx, previous)?;
+                self.retire_replaced_room_file(tx, previous, releases)?;
                 continue;
             }
             let Some((path, revision)) = record else {

@@ -498,10 +498,15 @@ impl<S: Store> Replica<S> {
         left
     }
 
-    pub(super) fn room_file_released(&mut self, record: Uuid, path: &str) {
-        if let Some(session) = self.owner(path)
-            && self.room_remove(record, session)
-        {
+    pub(super) fn end_released_room_members(&mut self, releases: Vec<(SessionId, Uuid)>) {
+        for (session, record) in releases {
+            if self
+                .room_rows_for_record(record)
+                .any(|row| self.owner(&row.path) == Some(session))
+                || !self.room_remove(record, session)
+            {
+                continue;
+            }
             self.pushes.push((
                 session,
                 Push::RoomEnd {
