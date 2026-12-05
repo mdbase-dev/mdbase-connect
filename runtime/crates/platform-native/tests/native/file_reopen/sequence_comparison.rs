@@ -2592,3 +2592,212 @@ fn keep_mine_after_an_offline_header_edit_publishes_at_the_chosen_name() {
         (Some(latest.1), None)
     );
 }
+
+#[test]
+fn a_verified_move_carries_the_original_room_choice_after_the_record_is_deleted() {
+    let b = "notes/b.md";
+    let c = "new/folder/c.md";
+    for answer in 0..3 {
+        let mut pair = Pair::new(3109);
+        let dirs = [pair.holder.dir.clone(), pair.peer.dir.clone()];
+        let mine = DOCUMENT.replace("paragraph", "token00z paragraph");
+        let mut evidence = Evidence::default();
+        evidence.remember_records(&pair);
+        execute(&mut pair, &mut evidence, Step::Report(PATH.into())).unwrap();
+        execute(&mut pair, &mut evidence, Step::Join(PATH.into())).unwrap();
+        let dirty = format!("editor dirty {} {PATH}", revision(mine.as_bytes()).to_hex());
+        replay_editor_call(&mut pair, &mut evidence, &dirty).unwrap();
+        pair.edit_index = Some(0);
+        execute(
+            &mut pair,
+            &mut evidence,
+            Step::SaveBuffer {
+                path: PATH.into(),
+                doc: mine.clone(),
+            },
+        )
+        .unwrap();
+        for (peer, from, to) in [
+            (true, PATH, c),
+            (false, PATH, b),
+            (true, c, PATH),
+            (true, PATH, b),
+        ] {
+            execute(
+                &mut pair,
+                &mut evidence,
+                Step::Rename {
+                    peer,
+                    from: from.into(),
+                    to: to.into(),
+                },
+            )
+            .unwrap();
+        }
+        execute(
+            &mut pair,
+            &mut evidence,
+            Step::Delete {
+                peer: true,
+                path: b.into(),
+            },
+        )
+        .unwrap();
+        settle_files(&mut pair).unwrap();
+        let holds = visible_choices(&mut pair);
+        let [(false, hold)] = holds.as_slice() else {
+            panic!("expected the original choice: {holds:?}")
+        };
+        assert_eq!((hold.id, hold.path.as_str()), (RID, b));
+        assert_eq!(text(Some(&hold.mine)), Some(mine.as_str()));
+        assert_eq!(text(hold.theirs.as_ref()), Some(DOCUMENT));
+        final_checks(&mut pair, &mut evidence, answer).unwrap();
+        assert!(evidence.problems.is_empty(), "{:?}", evidence.problems);
+        for node in [&pair.holder, &pair.peer] {
+            let docs = records(node);
+            assert_eq!(docs.values().any(|(id, _)| *id == RID), answer == 0);
+            assert_eq!(
+                files(node).values().any(|text| text.contains("token00z")),
+                answer != 2
+            );
+            if answer == 0 {
+                let (id, doc) = &docs[b];
+                assert_eq!(*id, RID);
+                assert!(doc.contains(&format!("final{}z", RID.to_hex())));
+                assert_eq!(&files(node)[b], doc);
+            }
+        }
+        drop(pair);
+        for dir in dirs {
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+}
+
+#[test]
+fn an_unverified_room_file_that_disappears_releases_its_path_at_the_exit_deadline() {
+    let c = "new/folder/c.md";
+    for answer in 0..3 {
+        let mut pair = Pair::new(4773);
+        let dirs = [pair.holder.dir.clone(), pair.peer.dir.clone()];
+        pair.step(Step::Rename {
+            peer: false,
+            from: PATH.into(),
+            to: c.into(),
+        })
+        .unwrap();
+        pair.step(Step::Edit {
+            peer: true,
+            header: true,
+            path: PATH.into(),
+        })
+        .unwrap();
+        pair.step(Step::Rename {
+            peer: true,
+            from: PATH.into(),
+            to: c.into(),
+        })
+        .unwrap();
+        let confirmed = records(&pair.peer)[c].1.clone();
+        let mut evidence = Evidence::default();
+        let call = format!(
+            "editor clean {} {c}",
+            revision(confirmed.as_bytes()).to_hex()
+        );
+        replay_editor_call(&mut pair, &mut evidence, &call).unwrap();
+        pair.step(Step::Join(c.into())).unwrap();
+        let before = pair.holder.r.store().editor_writes().unwrap();
+        assert!(has_room_file(&pair.holder, c));
+        assert!(before.iter().any(|r| r.path == c && r.disk.is_none()));
+        pair.step(Step::Delete {
+            peer: false,
+            path: c.into(),
+        })
+        .unwrap();
+        pair.step(Step::Leave).unwrap();
+        pair.step(Step::Release).unwrap();
+        pair.step(Step::Advance(14_999)).unwrap();
+        assert!(has_room_file(&pair.holder, c));
+        pair.step(Step::Advance(1)).unwrap();
+        assert!(!has_room_file(&pair.holder, c));
+        final_checks(&mut pair, &mut evidence, answer).unwrap();
+        assert!(evidence.problems.is_empty(), "{:?}", evidence.problems);
+        for node in [&pair.holder, &pair.peer] {
+            if let Some((id, doc)) = records(node).get(c) {
+                assert_eq!(*id, RID);
+                assert!(doc.contains(&format!("final{}z", RID.to_hex())));
+                assert_eq!(&files(node)[c], doc);
+            }
+        }
+        drop(pair);
+        for dir in dirs {
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+}
+
+#[test]
+#[ignore = "Keep mine on a moved ordinary choice can restore the original record without its file"]
+fn keep_mine_restores_the_original_file_after_a_held_file_moves_and_the_peer_deletes_it() {
+    let b = "notes/b.md";
+    let c = "new/folder/c.md";
+    let mut pair = Pair::new(3123);
+    let dirs = [pair.holder.dir.clone(), pair.peer.dir.clone()];
+    let earlier = DOCUMENT.replace("paragraph", "earlier");
+    let mine = DOCUMENT.replace("paragraph", "token00z paragraph");
+    pair.peer.change(Some(DOCUMENT), &earlier);
+    settle(&mut pair.peer, &mut pair.holder);
+    pair.step(Step::Link(false)).unwrap();
+    fs::write(pair.holder.file(), &mine).unwrap();
+    pair.holder.observe();
+    pair.peer.change(Some(&earlier), DOCUMENT);
+    pair.peer.drive();
+    pair.step(Step::Link(true)).unwrap();
+    observe_pair(&mut pair.peer, &mut pair.holder);
+    pair.step(Step::Rename {
+        peer: true,
+        from: PATH.into(),
+        to: c.into(),
+    })
+    .unwrap();
+    let shown = pair.holder.r.store().hold(&RID).unwrap().unwrap();
+    assert_eq!(shown.reason, w::client::HoldReason::Conflict);
+    assert_eq!(shown.path, PATH);
+    assert_eq!(text(Some(&shown.mine)), Some(mine.as_str()));
+    assert_eq!(text(shown.theirs.as_ref()), Some(DOCUMENT));
+    assert_eq!(files(&pair.holder).get(PATH), Some(&mine));
+    assert!(!files(&pair.holder).contains_key(c));
+    pair.step(Step::Rename {
+        peer: false,
+        from: PATH.into(),
+        to: b.into(),
+    })
+    .unwrap();
+    pair.step(Step::Delete {
+        peer: true,
+        path: c.into(),
+    })
+    .unwrap();
+    pair = pair.restart();
+    pair.step(Step::Advance(3_001)).unwrap();
+    pair.step(Step::Advance(15_000)).unwrap();
+    pair.step(Step::Link(false)).unwrap();
+    let current = pair.holder.r.store().hold(&RID).unwrap().unwrap();
+    assert_eq!((current.mine, current.theirs), (shown.mine, shown.theirs));
+    assert!(pair.holder.r.store().record(&RID).unwrap().is_none());
+    pair.step(Step::Answer(false, RID, 0)).unwrap();
+    pair.step(Step::Link(true)).unwrap();
+    let mut evidence = Evidence::default();
+    final_checks(&mut pair, &mut evidence, 0).unwrap();
+    let (id, doc) = records(&pair.peer).remove(PATH).unwrap();
+    assert_eq!(id, RID);
+    assert!(doc.contains("token00z"));
+    assert!(doc.contains(&format!("final{}z", RID.to_hex())));
+    assert_eq!(records(&pair.holder).get(PATH), Some(&(id, doc.clone())));
+    let actual = files(&pair.holder).remove(PATH);
+    drop(pair);
+    for dir in dirs {
+        fs::remove_dir_all(dir).unwrap();
+    }
+    assert_eq!(actual, Some(doc));
+}

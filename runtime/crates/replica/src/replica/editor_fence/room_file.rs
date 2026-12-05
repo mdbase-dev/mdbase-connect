@@ -117,6 +117,23 @@ impl<S: Store> Replica<S> {
         self.materialize()
     }
 
+    fn remember_room_file(&mut self, id: B16, path: &str, rev: Hash) {
+        self.before.insert(
+            DiskKey::Record(id),
+            Some(Shown {
+                path: path.into(),
+                rev,
+            }),
+        );
+    }
+
+    fn retire_room_source(&self, tx: &mut Tx, path: &str) {
+        for mutation in self.waiting_on_path(path) {
+            self.complete_key(tx, mutation, path, false);
+        }
+        Self::end_editor_file(tx, path_key(path), true);
+    }
+
     /// A confirmed move ends ownership of the source. Hand the verified
     /// draft and the confirmed document to the existing record-wide choice.
     pub(in crate::replica) fn handoff_room_move(
@@ -149,10 +166,7 @@ impl<S: Store> Replica<S> {
             FileBase::Unverified => source.disk = None,
             _ => return Ok(()),
         }
-        for m in self.waiting_on_path(&row.path) {
-            self.complete_key(tx, m, &row.path, false);
-        }
-        Self::end_editor_file(tx, path_key(&row.path), true);
+        self.retire_room_source(tx, &row.path);
         source.steps.clear();
         source.acknowledged = None;
         tx.editor_writes_put.push(source);
@@ -190,10 +204,7 @@ impl<S: Store> Replica<S> {
                 saves: 1,
             });
         }
-        for m in self.waiting_on_path(path) {
-            self.complete_key(tx, m, path, false);
-        }
-        Self::end_editor_file(tx, path_key(path), true);
+        self.retire_room_source(tx, path);
         Ok(true)
     }
 
@@ -756,13 +767,7 @@ impl<S: Store> Replica<S> {
             self.push_holds();
             return Ok(true);
         };
-        self.before.insert(
-            DiskKey::Record(id),
-            Some(Shown {
-                path: path.clone(),
-                rev: hash,
-            }),
-        );
+        self.remember_room_file(id, &path, hash);
         if chosen != record.doc {
             let captures_body = row.pieces(&chosen).1 != record_body;
             let v = |path: String, doc: String| DocVersion {
@@ -972,7 +977,15 @@ impl<S: Store> Replica<S> {
         observations: Vec<crate::store::Observation>,
     ) -> Result<(), StoreError> {
         let key = path_key(path);
-        self.start_room_exit(&key);
+        let exit = self.start_room_exit(&key);
+        if exit.deadline.is_none()
+            && exit.pending.is_none()
+            && observations.is_empty()
+            && self.unverified_editor_file(path)
+            && self.store.editor_file_base(path)? == FileBase::Absent
+        {
+            self.verify_editor_base(path)?;
+        }
         self.try_ingest(observations)
     }
 
@@ -1127,13 +1140,7 @@ impl<S: Store> Replica<S> {
         }
         if file == old {
             self.ack(o.token)?;
-            self.before.insert(
-                DiskKey::Record(id),
-                Some(Shown {
-                    path: o.path.clone(),
-                    rev: sha256(file.as_bytes()),
-                }),
-            );
+            self.remember_room_file(id, &o.path, sha256(file.as_bytes()));
         } else {
             self.hold_unknown(Some(id), o, file, HoldReason::DeletedElsewhere)?;
         }
@@ -1157,14 +1164,17 @@ impl<S: Store> Replica<S> {
             hold.mine = TextOrBlob::Text(file.into());
             tx.holds_put.push(hold);
         }
-        for m in self.waiting_on_path(&from) {
-            self.complete_key(&mut tx, m, &from, false);
-        }
-        Self::end_editor_file(&mut tx, old.clone(), true);
+        self.retire_room_source(&mut tx, &from);
         row.path = o.path.clone();
         row.steps.clear();
         row.acknowledged = None;
         let Some(record) = self.store.record(&id)? else {
+            if !tx.holds_put.is_empty() && self.read_holder_at(&o.path)?.is_none() {
+                tx.ack_observations.push(o.token);
+                self.commit_editor(tx)?;
+                self.push_holds();
+                return Ok(());
+            }
             return self.store.release_disk_observation(o.token);
         };
         if self.awaiting_room_move(&from) {
@@ -1212,13 +1222,7 @@ impl<S: Store> Replica<S> {
         let m = self.capture(vec![op], mdbn_wire::intent::Source::External);
         let mutation = m.id;
         let deadline = self.start_room_exit(&old).deadline;
-        self.before.insert(
-            DiskKey::Record(id),
-            Some(Shown {
-                path: o.path.clone(),
-                rev: sha256(file.as_bytes()),
-            }),
-        );
+        self.remember_room_file(id, &o.path, sha256(file.as_bytes()));
         self.queue_mutation_inner(m, vec![o.token], None, false, tx)?;
         if let Some(row) = self.room_row_for_record(id)
             && !self.bound_room(&row.path, id)
