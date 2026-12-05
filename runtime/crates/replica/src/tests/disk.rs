@@ -40,6 +40,7 @@ pub(super) struct Disk {
     pub(super) row_reads: Vec<&'static str>,
     read_probe: Option<(Uuid, usize)>,
     fail_confirmed_read: Option<(Uuid, String)>,
+    fail_editor_observation: bool,
     /// Fail the row read this many reads from now.
     pub(super) fail_row_read: Option<u64>,
     files: BTreeMap<String, String>,
@@ -417,6 +418,9 @@ impl Store for DiskStore {
     }
     fn observe_editor_file(&mut self, path: &str) -> StoreResult<Vec<Observation>> {
         let mut d = self.disk.borrow_mut();
+        if std::mem::take(&mut d.fail_editor_observation) {
+            return Err(StoreError::Io("transient editor read".into()));
+        }
         if d.editor_read_settling || d.editor_file_binary {
             return Ok(Vec::new());
         }
@@ -8138,6 +8142,49 @@ fn r10_file_delivery_error_does_not_skip_the_next_rooms_entry() {
         assert!(
             delivered.contains(&B16([1; 16])) && delivered.contains(&B16([2; 16])),
             "a second joined room missed a committed change (fault={fail}): {delivered:?}"
+        );
+    }
+}
+
+#[test]
+fn r10_retry_leave_after_transient_read_settles_an_already_observed_save() {
+    for fail in [false, true] {
+        let svc = FakeLogService::new();
+        let mut n = node(&svc, 1);
+        n.r.planner = Box::new(crate::plan::CorePlanner);
+        create(&mut n, 1, "a.md", "initial");
+        settle(&mut [&mut n]);
+        let (s, _) = n.r.hello(SessionAuth::Host, editor_hello()).unwrap();
+        let report = |txt: &str| {
+            vec![crate::api::FenceEditor {
+                path: "a.md".into(),
+                dirty: false,
+                buffer: h(txt),
+            }]
+        };
+        n.r.fence_report(s, report("initial")).unwrap();
+        n.r.room_join(s, B16([1; 16])).unwrap();
+        editor_save(&mut n, "saved while in the room");
+        n.r.fence_report(s, report("saved while in the room"))
+            .unwrap();
+        settle(&mut [&mut n]);
+        assert_eq!(
+            n.r.store().record(&B16([1; 16])).unwrap().unwrap().doc,
+            "initial"
+        );
+        n.disk.borrow_mut().fail_editor_observation = fail;
+        let first = n.r.room_leave(s, B16([1; 16]));
+        assert_eq!(first.is_err(), fail);
+        n.r.room_leave(s, B16([1; 16])).unwrap();
+        n.clock.set(n.clock.get() + 20_000);
+        settle(&mut [&mut n]);
+        let rec = n.r.store().record(&B16([1; 16])).unwrap().unwrap();
+        let rows = n.r.store().editor_writes().unwrap();
+        assert!(rows.is_empty(), "unsettled row after leave: {rows:?}");
+        assert!(n.r.store().holds().unwrap().is_empty());
+        assert_eq!(
+            rec.doc, "saved while in the room",
+            "retry and elapsed exit deadline (fail={fail})"
         );
     }
 }

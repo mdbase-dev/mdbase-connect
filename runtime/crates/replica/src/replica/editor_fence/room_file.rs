@@ -526,7 +526,7 @@ impl<S: Store> Replica<S> {
         let mut result = Ok(());
         for (key, path) in ended {
             if let Some(read) = reads.remove(&path) {
-                result = result.and(self.ingest_room_exit(&path, read));
+                result = result.and(self.ingest_room_exit(&path, |_| Ok(read)));
             } else {
                 self.editor_claim_ended(&key);
             }
@@ -1041,19 +1041,18 @@ impl<S: Store> Replica<S> {
     }
 
     pub(super) fn resume_room_file(&mut self, path: &str) -> Result<(), StoreError> {
-        let observations = self.store.observe_editor_file(path)?;
-        self.ingest_room_exit(path, observations)
+        self.ingest_room_exit(path, |store| store.observe_editor_file(path))
     }
 
-    pub(in crate::replica) fn ingest_room_exit(
+    fn ingest_room_exit(
         &mut self,
         path: &str,
-        observations: Vec<crate::store::Observation>,
+        read: impl FnOnce(&mut S) -> Result<Vec<crate::store::Observation>, StoreError>,
     ) -> Result<(), StoreError> {
-        let key = path_key(path);
-        let exit = self.start_room_exit(&key);
-        if exit.deadline.is_none()
-            && exit.pending.is_none()
+        let exit = self.start_room_exit(&path_key(path));
+        let verify = exit.deadline.is_none() && exit.pending.is_none();
+        let observations = read(&mut self.store)?;
+        if verify
             && observations.is_empty()
             && self.unverified_editor_file(path)
             && self.store.editor_file_base(path)? == FileBase::Absent

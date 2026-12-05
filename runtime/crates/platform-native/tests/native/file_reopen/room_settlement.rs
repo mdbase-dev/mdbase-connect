@@ -1544,3 +1544,184 @@ fn r8_check_both_offline_keep_mine_suffixes_against_the_pristine_main_log() {
         );
     }
 }
+
+#[test]
+fn r10_two_file_leave_order_and_owner() {
+    for destination in ["notes/b.md", "notes/0.md"] {
+        for split in [false, true] {
+            let (_, mut p, mut h) =
+                bound(&format!("r10-leave-{}-{split}", destination.as_bytes()[6]));
+            p.change(Some(OLD), HEADER);
+            settle(&mut p, &mut h);
+            let draft = doc("draft words").replace("old", "holder title");
+            save_file(&mut p, &mut h, &draft);
+            p.op(Op::Rename(w::intent::Rename {
+                id: RID,
+                from: PATH.into(),
+                to: destination.into(),
+                if_revision: None,
+                update_refs: false,
+            }));
+            p.drive();
+            settle(&mut p, &mut h);
+            let dest = h.dir.join("vault").join(destination);
+            fs::write(&dest, &draft).unwrap();
+            h.r.fence_report(h.s, vec![claim(PATH, false, &draft)])
+                .unwrap();
+            h.r.room_join(h.s, RID).unwrap();
+            let session = if split { session(&mut h.r) } else { h.s };
+            let mut claims = vec![claim(destination, false, &draft)];
+            if !split {
+                claims.push(claim(PATH, false, &draft));
+            }
+            h.r.fence_report(session, claims).unwrap();
+            h.r.room_join(session, RID).unwrap();
+            assert_eq!(
+                h.r.store()
+                    .editor_writes()
+                    .unwrap()
+                    .iter()
+                    .filter(|r| r.room_file.as_ref().is_some_and(|v| v.record == RID))
+                    .count(),
+                2
+            );
+            let latest = doc("save at current name").replace("old", "latest");
+            fs::write(&dest, &latest).unwrap();
+            if split {
+                assert!(
+                    h.r.fence_report(
+                        h.s,
+                        vec![
+                            claim(PATH, false, &draft),
+                            claim(destination, false, &draft)
+                        ]
+                    )
+                    .is_err()
+                );
+                h.r.room_leave(h.s, RID).unwrap();
+                assert_ne!(
+                    h.r.store().disk_revision(destination),
+                    Some(revision(latest.as_bytes()))
+                );
+                h.r.room_send(session, RID, vec![5]).unwrap();
+            }
+            h.r.room_leave(session, RID).unwrap();
+            h.advance(ROOM_FILE_RECLAIM_MS + 1);
+            settle(&mut p, &mut h);
+            assert!(
+                h.r.store().disk_revision(destination) == Some(revision(latest.as_bytes()))
+                    || h.r
+                        .store()
+                        .record(&RID)
+                        .unwrap()
+                        .is_some_and(|r| r.doc == latest)
+                    || h.r
+                        .store()
+                        .holds()
+                        .unwrap()
+                        .iter()
+                        .any(|h| h.mine == w::snapshot::TextOrBlob::Text(latest.clone())),
+                "{destination} split={split}: missed current save"
+            );
+        }
+    }
+}
+
+#[test]
+fn r10_leave_observes_both_files() {
+    for destination in ["notes/b.md", "notes/0.md"] {
+        for split in [false, true] {
+            let (_, mut p, mut h) =
+                bound(&format!("r10-both-{}-{split}", destination.as_bytes()[6]));
+            p.change(Some(OLD), HEADER);
+            settle(&mut p, &mut h);
+            let draft = doc("draft words").replace("old", "holder title");
+            save_file(&mut p, &mut h, &draft);
+            p.op(Op::Rename(w::intent::Rename {
+                id: RID,
+                from: PATH.into(),
+                to: destination.into(),
+                if_revision: None,
+                update_refs: false,
+            }));
+            p.drive();
+            settle(&mut p, &mut h);
+            let dest = h.dir.join("vault").join(destination);
+            fs::write(&dest, &draft).unwrap();
+            h.r.fence_report(h.s, vec![claim(PATH, false, &draft)])
+                .unwrap();
+            h.r.room_join(h.s, RID).unwrap();
+            let session = if split { session(&mut h.r) } else { h.s };
+            let mut claims = vec![claim(destination, false, &draft)];
+            if !split {
+                claims.push(claim(PATH, false, &draft));
+            }
+            h.r.fence_report(session, claims).unwrap();
+            h.r.room_join(session, RID).unwrap();
+            assert_eq!(
+                h.r.store()
+                    .editor_writes()
+                    .unwrap()
+                    .iter()
+                    .filter(|r| r.room_file.as_ref().is_some_and(|v| v.record == RID))
+                    .count(),
+                2
+            );
+            let latest = doc("save at current name").replace("old", "latest");
+            let old_latest = doc("save at old name").replace("old", "old changed");
+            fs::write(h.file(), &old_latest).unwrap();
+            fs::write(&dest, &latest).unwrap();
+            if split {
+                assert!(
+                    h.r.fence_report(
+                        h.s,
+                        vec![
+                            claim(PATH, false, &draft),
+                            claim(destination, false, &draft)
+                        ]
+                    )
+                    .is_err()
+                );
+                h.r.room_leave(h.s, RID).unwrap();
+                assert_ne!(
+                    h.r.store().disk_revision(destination),
+                    Some(revision(latest.as_bytes()))
+                );
+                h.r.room_send(session, RID, vec![5]).unwrap();
+            }
+            h.r.room_leave(session, RID).unwrap();
+            h.advance(ROOM_FILE_RECLAIM_MS + 1);
+            settle(&mut p, &mut h);
+            assert!(
+                h.r.store().disk_revision(PATH) == Some(revision(old_latest.as_bytes()))
+                    || h.r
+                        .store()
+                        .record(&RID)
+                        .unwrap()
+                        .is_some_and(|r| r.doc == old_latest)
+                    || h.r
+                        .store()
+                        .holds()
+                        .unwrap()
+                        .iter()
+                        .any(|h| h.mine == w::snapshot::TextOrBlob::Text(old_latest.clone())),
+                "{destination} split={split}: missed old save"
+            );
+            assert!(
+                h.r.store().disk_revision(destination) == Some(revision(latest.as_bytes()))
+                    || h.r
+                        .store()
+                        .record(&RID)
+                        .unwrap()
+                        .is_some_and(|r| r.doc == latest)
+                    || h.r
+                        .store()
+                        .holds()
+                        .unwrap()
+                        .iter()
+                        .any(|h| h.mine == w::snapshot::TextOrBlob::Text(latest.clone())),
+                "{destination} split={split}: missed current save"
+            );
+        }
+    }
+}
