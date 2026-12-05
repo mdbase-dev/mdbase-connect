@@ -2001,7 +2001,29 @@ impl<S: Store> Replica<S> {
             let Some(conflict) = conflicts.iter().find(|c| c.id == id) else {
                 continue;
             };
-            if self.store.hold(&id)?.is_some() || tx.holds_put.iter().any(|h| h.id == id) {
+            if let Some(mut held) = self
+                .store
+                .hold(&id)?
+                .or_else(|| tx.holds_put.iter().rev().find(|h| h.id == id).cloned())
+            {
+                // Two saved headers can conflict on reconnect. The later capture
+                // names the last verified file even while its move is unpaired.
+                if let Some(row) = self.room_file_row(&path)
+                    && row.room_file.as_ref().is_some_and(|r| r.record == id)
+                    && held.path == path
+                    && let (TextOrBlob::Text(shown), TextOrBlob::Text(saved)) = (&held.mine, &mine)
+                    && row.pieces(shown).0 != row.pieces(saved).0
+                    && row.disk.as_ref() == Some(saved)
+                    && self.store.disk_revision(&path)? == Some(rev(saved))
+                    && let Some(staged) = Self::staged_room_row(tx, row, id)
+                    && staged.matches_header_choice(&held, saved)
+                {
+                    held.mine = mine;
+                    held.saves += 1;
+                    staged.mark_header_choice(&held);
+                    tx.holds_put.retain(|h| h.id != id);
+                    tx.holds_put.push(held);
+                }
                 continue;
             }
             // Full document, not a field-level conflict side; full file content,

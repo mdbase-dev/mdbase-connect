@@ -3631,3 +3631,65 @@ fn an_offline_room_header_answer_keeps_the_selected_title_after_peer_renames() {
         "the offline-selected title must be confirmed or remain available"
     );
 }
+
+#[test]
+fn an_answered_room_move_keeps_the_newer_header_in_the_physical_file() {
+    let mut p = Pair::new(6313);
+    let dirs = [p.peer.dir.clone(), p.holder.dir.clone()];
+    let c = "new/folder/c.md";
+    let first = edited_note(DOCUMENT, true, 1);
+    let later = edited_note(&first, true, 2);
+    p.step(Step::Join(PATH.into())).unwrap();
+    p.step(Step::Link(false)).unwrap();
+    for doc in [&first, &later] {
+        p.holder
+            .r
+            .fence_report(p.holder.s, vec![claim(PATH, true, doc)])
+            .unwrap();
+        p.claim = Some(PATH.into());
+        p.step(Step::SaveBuffer {
+            path: PATH.into(),
+            doc: doc.clone(),
+        })
+        .unwrap();
+        p.holder
+            .r
+            .fence_report(p.holder.s, vec![claim(PATH, false, doc)])
+            .unwrap();
+    }
+    p.step(Step::Release).unwrap();
+    p.step(Step::Rename {
+        peer: false,
+        from: PATH.into(),
+        to: c.into(),
+    })
+    .unwrap();
+    p.step(Step::Edit {
+        peer: true,
+        header: true,
+        path: PATH.into(),
+    })
+    .unwrap();
+    p.step(Step::Link(true)).unwrap();
+    p.step(Step::Delete {
+        peer: true,
+        path: PATH.into(),
+    })
+    .unwrap();
+    let h = p.holder.r.store().hold(&RID).unwrap().unwrap();
+    assert_eq!(text(Some(&h.mine)), Some(later.as_str()));
+    assert_eq!(files(&p.holder)[c], later);
+    p.step(Step::Answer(false, RID, 0)).unwrap();
+    settle_files(&mut p).unwrap();
+    let mut ev = Evidence::default();
+    p.written = BTreeSet::from(["token02z".into()]);
+    inspect(&mut p, &mut ev, false);
+    drop(p);
+    for dir in dirs {
+        fs::remove_dir_all(dir).unwrap();
+    }
+    assert!(
+        !ev.problems.contains("missing word token02z"),
+        "the physical header was never shown or discarded"
+    );
+}
