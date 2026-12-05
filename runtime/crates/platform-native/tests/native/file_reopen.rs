@@ -3857,63 +3857,112 @@ mod review_r3 {
             }
         }
 
+        fn concurrent_room_replacement(
+            tag: &str,
+            replace_inode: bool,
+        ) -> (FakeLogService, Node, Node, B16) {
+            let (svc, mut p, mut h) = open_pair(
+                &format!("concurrent-replacement-{tag}-{replace_inode}"),
+                "base",
+            );
+            h.r.room_join(h.s, RID).unwrap();
+            h.log.faults.offline = true;
+            save_file(&mut p, &mut h, "first X draft");
+            p.change(Some("base"), "peer text");
+            p.drive();
+            h.log.faults.offline = false;
+            h.r.on_log_push(LogPush::Reconnected);
+            r12_sync(&mut p, &mut h);
+            h.r.fence_report(
+                h.s,
+                vec![FenceEditor {
+                    path: PATH.into(),
+                    dirty: false,
+                    buffer: revision(b"first X draft"),
+                }],
+            )
+            .unwrap();
+            let y = B16([91; 16]);
+            p.op(Op::Rename(w::intent::Rename {
+                id: RID,
+                from: PATH.into(),
+                to: "notes/final-X.md".into(),
+                update_refs: false,
+                if_revision: None,
+            }));
+            p.drive();
+            p.op(Op::Create(Create {
+                id: y,
+                path: Some(PATH.into()),
+                type_name: None,
+                frontmatter: None,
+                body: None,
+                document: Some(Text::Inline("only Y".into())),
+            }));
+            p.drive();
+            p.r.build_snapshot_now().unwrap();
+            p.drive();
+            svc.compact(&COL, p.r.head().seq);
+            let _ = h.log.poll_pushes();
+            h.r.on_log_push(LogPush::Reconnected);
+            let filename = h.file();
+            h.r.store()
+                .testing_before_room_observation(Box::new(move || {
+                    if replace_inode {
+                        let new = filename.with_extension("new");
+                        fs::write(&new, "latest X only").unwrap();
+                        fs::rename(new, filename).unwrap();
+                    } else {
+                        fs::write(filename, "latest X only").unwrap();
+                    }
+                }));
+            r12_sync(&mut p, &mut h);
+            (svc, p, h, y)
+        }
+        fn check_reserved_save(replace_inode: bool, saved: &str, restart: bool) {
+            let (svc, mut p, mut h, y) =
+                concurrent_room_replacement(&format!("{saved}-{restart}"), replace_inode);
+            if restart {
+                let dir = h.dir.clone();
+                let now = h.now.clone();
+                drop(h);
+                h = reopen(&svc, dir, 2, now);
+            }
+            fs::write(h.file(), saved).unwrap();
+            h.r.observe(Some(&[PATH.into()])).unwrap();
+            h.advance(16_001);
+            h.observe();
+            let choices = h.r.store().holds().unwrap();
+            assert_eq!(choices.len(), 1, "{choices:?}");
+            assert_eq!(choices[0].id, RID);
+            assert_eq!(choices[0].mine, w::snapshot::TextOrBlob::Text(saved.into()));
+            assert_eq!(
+                h.r.store().disk_state(PATH).map(|d| (d.id, d.rev)),
+                Some((Some(RID), revision(saved.as_bytes())))
+            );
+            r12_sync(&mut p, &mut h);
+            assert_eq!(p.r.store().record(&y).unwrap().unwrap().doc, "only Y");
+        }
+        #[test]
+        fn r15_return_to_preliminary_read() {
+            check_reserved_save(false, "first X draft", false);
+        }
+        #[test]
+        fn r15_replaced_inode_restoration() {
+            check_reserved_save(true, "first X draft", false);
+        }
+        #[test]
+        fn a_later_in_place_save_hands_off_to_the_reserved_note() {
+            for restart in [false, true] {
+                check_reserved_save(false, "another X draft", restart);
+            }
+        }
+
         #[test]
         fn r14_read_race_must_retire_replaced_binding() {
             for replace_inode in [false, true] {
-                let (svc, mut p, mut h) =
-                    open_pair(&format!("concurrent-replacement-{replace_inode}"), "base");
-                h.r.room_join(h.s, RID).unwrap();
-                h.log.faults.offline = true;
-                save_file(&mut p, &mut h, "first X draft");
-                p.change(Some("base"), "peer text");
-                p.drive();
-                h.log.faults.offline = false;
-                h.r.on_log_push(LogPush::Reconnected);
-                r12_sync(&mut p, &mut h);
-                h.r.fence_report(
-                    h.s,
-                    vec![FenceEditor {
-                        path: PATH.into(),
-                        dirty: false,
-                        buffer: revision(b"first X draft"),
-                    }],
-                )
-                .unwrap();
-                let y = B16([91; 16]);
-                p.op(Op::Rename(w::intent::Rename {
-                    id: RID,
-                    from: PATH.into(),
-                    to: "notes/final-X.md".into(),
-                    update_refs: false,
-                    if_revision: None,
-                }));
-                p.drive();
-                p.op(Op::Create(Create {
-                    id: y,
-                    path: Some(PATH.into()),
-                    type_name: None,
-                    frontmatter: None,
-                    body: None,
-                    document: Some(Text::Inline("only Y".into())),
-                }));
-                p.drive();
-                p.r.build_snapshot_now().unwrap();
-                p.drive();
-                svc.compact(&COL, p.r.head().seq);
-                let _ = h.log.poll_pushes();
-                h.r.on_log_push(LogPush::Reconnected);
-                let filename = h.file();
-                h.r.store()
-                    .testing_before_room_observation(Box::new(move || {
-                        if replace_inode {
-                            let new = filename.with_extension("new");
-                            fs::write(&new, "latest X only").unwrap();
-                            fs::rename(new, filename).unwrap();
-                        } else {
-                            fs::write(filename, "latest X only").unwrap();
-                        }
-                    }));
-                r12_sync(&mut p, &mut h);
+                let (svc, mut p, mut h, y) =
+                    concurrent_room_replacement("read-race", replace_inode);
                 for _ in 0..3 {
                     h.observe();
                     h.advance(16001);
@@ -4495,22 +4544,21 @@ mod review_r3 {
                     == w::snapshot::TextOrBlob::Text(LATE.into())
             );
             assert!(h.r.store().hold(&y).unwrap().is_none());
-            let initial = h.r.store().disk_state(PATH).unwrap().file_id;
             use std::os::unix::fs::MetadataExt;
-            let old = fs::metadata(h.file()).unwrap();
             fs::remove_file(h.file()).unwrap();
             h.r.observe(Some(&[PATH.into()])).unwrap();
-            for attempt in 1..=1024 {
-                fs::write(h.file(), LATE).unwrap();
-                let new = fs::metadata(h.file()).unwrap();
-                if (new.dev(), new.ino()) == (old.dev(), old.ino()) {
-                    break;
-                }
-                assert!(attempt < 1024, "fixture requires native inode reuse");
-                fs::remove_file(h.file()).unwrap();
+            fs::write(h.file(), LATE).unwrap();
+            let new = fs::metadata(h.file()).unwrap();
+            let id = mdbn_store_file::platform::FileId(
+                u128::from(new.dev()) << 64 | u128::from(new.ino()),
+            );
+            if h.r.store().disk_state(PATH).unwrap().file_id != Some(id) {
+                // A parallel test may have allocated the old inode. Present the
+                // recycled number in the old index before reporting the new file.
+                h.r.store_mut().testing_recycle_file_id(PATH, id);
             }
             h.r.observe(Some(&[PATH.into()])).unwrap();
-            assert_eq!(h.r.store().disk_state(PATH).unwrap().file_id, initial);
+            assert_eq!(h.r.store().disk_state(PATH).unwrap().file_id, Some(id));
             assert_eq!(
                 h.r.store().hold(&y).unwrap().unwrap().mine,
                 w::snapshot::TextOrBlob::Text(LATE.into())

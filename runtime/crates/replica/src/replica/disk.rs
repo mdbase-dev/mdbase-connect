@@ -1357,11 +1357,14 @@ impl<S: Store> Replica<S> {
             Some(Observed::Attachment { .. }) => return Ok(()),
             None => None,
         };
-        if text.is_some()
+        let in_place_save = text.is_some()
             && !o.from_replaced_file
             && o.moved_from.is_none()
-            && o.provenance == Provenance::Normal
-            && (self.reclaiming_room_file(&o.path) || self.awaiting_room_move(&o.path))
+            && o.provenance == Provenance::Normal;
+        let reserved_save = in_place_save && self.reserved_room_save(&o.path)?;
+        if in_place_save
+            && (self.awaiting_room_move(&o.path)
+                || (self.reclaiming_room_file(&o.path) && !reserved_save))
         {
             // An unpaired save can be a different file occupying the missing source.
             return self.store.release_disk_observation(o.token);
@@ -1406,16 +1409,21 @@ impl<S: Store> Replica<S> {
             .map(|h| h.record);
         let id = source_owner.or(reserved).or(id);
         let room_row = source_row.filter(|_| reserved == id);
-        if let (Some(i), Some(row), Some(file)) = (id, room_row, text.as_deref())
-            && o.moved_from.is_none()
-            && o.provenance == Provenance::Normal
-            && !o.from_replaced_file
-            && self.store.record_at(&mdbn_core::paths::path_key(&from))? != Some(i)
-            && source_owner != Some(i)
+        if let (Some(i), Some(row), Some(file)) = (reserved, source_row, text.as_deref())
+            && in_place_save
+            && (reserved_save
+                || (source_owner.is_none()
+                    && self.store.record_at(&mdbn_core::paths::path_key(&from))? != Some(i)))
         {
+            if reserved_save
+                && !matches!(self.store.editor_file_base(&from)?, crate::store::FileBase::Text(current) if current == file)
+            {
+                return self.store.defer_disk_observations(&[o.token]);
+            }
             let record = self.store.record(&i)?;
             let hold = self.store.hold(&i)?;
-            if hold.is_some()
+            if reserved_save
+                || hold.is_some()
                 || (row.disk.as_deref() != Some(file)
                     && record.as_ref().is_none_or(|r| r.doc != file))
             {
@@ -1427,10 +1435,11 @@ impl<S: Store> Replica<S> {
                     file.into(),
                     record.as_ref().map(|r| r.doc.as_str()),
                     hold,
-                    false,
+                    reserved_save && source_owner.is_some_and(|owner| owner != i),
                     &mut releases,
                 );
-                if let Some(record) = record
+                if source_owner.is_none()
+                    && let Some(record) = record
                     && row.disk.is_none()
                     && self.editor_row(&record.path).is_none()
                 {

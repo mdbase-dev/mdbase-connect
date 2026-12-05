@@ -331,6 +331,25 @@ impl<S: Store> Replica<S> {
         Ok(())
     }
 
+    pub(in crate::replica) fn reserved_room_save(&self, path: &str) -> Result<bool, StoreError> {
+        let Some(row) = self.room_file_row(path).filter(|row| row.disk.is_none()) else {
+            return Ok(false);
+        };
+        let key = path_key(path);
+        let until = self
+            .editor_publications
+            .exits
+            .get(&key)
+            .and_then(|exit| exit.deadline)
+            .or_else(|| match self.editor_publications.deliveries.get(&key) {
+                Some(Delivery::Grace(until)) => Some(*until),
+                _ => None,
+            });
+        Ok(until.is_some_and(|until| self.now() < until)
+            && self.store.record_at(&key)?
+                != Some(row.room_file.as_ref().expect("reserved source").record))
+    }
+
     fn reserve_unverified_room_source(&mut self, tx: &mut Tx, row: &EditorWrite) {
         let id = row.room_file.as_ref().expect("room source").record;
         let key = path_key(&row.path);
@@ -370,7 +389,13 @@ impl<S: Store> Replica<S> {
         let saved_since_offer = existing.as_ref().is_some_and(|hold| {
             matches!(&hold.mine, TextOrBlob::Text(old) if row.disk.as_ref() == Some(old) && *old != file)
         });
-        self.end_room_draft(tx, row, Some(&file), saved_since_offer, releases);
+        // A reservation kept only the successor's deliveries.
+        let keep_steps = saved_since_offer || (replaced && row.disk.is_none());
+        self.end_room_draft(tx, row, Some(&file), keep_steps, releases);
+        if existing.is_none() && confirmed == Some(&file) {
+            // The credited bytes are already confirmed on the original note.
+            return;
+        }
         tx.holds_del.push(id);
         tx.holds_put.retain(|h| h.id != id);
         let hold = if let Some(mut hold) = existing {
@@ -407,7 +432,7 @@ impl<S: Store> Replica<S> {
         tx: &mut Tx,
         row: &EditorWrite,
         draft: Option<&str>,
-        saved_since_offer: bool,
+        keep_steps: bool,
         releases: &mut Vec<(SessionId, B16)>,
     ) {
         let id = row.room_file.as_ref().expect("room source").record;
@@ -421,7 +446,7 @@ impl<S: Store> Replica<S> {
         }
         // An editor save collected into the existing choice leaves its header
         // delivery owed, just as an ordinary held-file save does.
-        if ((row.disk.as_deref() == draft || saved_since_offer) && !row.steps.is_empty())
+        if ((row.disk.as_deref() == draft || keep_steps) && !row.steps.is_empty())
             || (claimant.is_some() && tx.records_del.contains(&id))
         {
             // Include delivery to a successor which was staged in this transaction.

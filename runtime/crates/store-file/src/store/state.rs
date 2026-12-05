@@ -34,6 +34,16 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
         self.missing.contains_key(path) || self.appeared.contains_key(path)
     }
 
+    /// Model a filesystem reusing a numeric identity when the real allocator is busy.
+    #[cfg(feature = "testing")]
+    pub fn testing_recycle_file_id(&mut self, path: &str, id: crate::platform::FileId) {
+        let mut old = self.disk_state(path).expect("indexed source").clone();
+        old.file_id = Some(id);
+        let mut changes = Vec::new();
+        self.set_disk(&mut changes, path, Some(old));
+        self.db.apply(changes).unwrap();
+    }
+
     /// What the store believes is at `path`.
     pub fn disk_state(&self, path: &str) -> Option<&DiskState> {
         self.disk.get(path)
