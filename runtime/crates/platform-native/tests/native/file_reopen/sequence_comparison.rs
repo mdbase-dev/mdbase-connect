@@ -192,16 +192,20 @@ fn is_note_file(
 }
 
 // A moved file belongs to the answered note only with evidence of ownership.
-fn discarded_mine_file(pair: &Pair, evidence: &Evidence, hold: &w::client::Hold) -> Option<String> {
+fn discarded_mine_file(
+    pair: &Pair,
+    answered: &Node,
+    evidence: &Evidence,
+    hold: &w::client::Hold,
+) -> Option<String> {
     let mine = text(Some(&hold.mine))?;
     let (headers, bodies) = confirmed_parts(evidence, hold.id, &hold.path, mine);
-    let holder_files = files(&pair.holder);
+    let holder_files = files(answered);
     let mut candidates = holder_files.iter().filter(|(path, doc)| {
         let (header, body) = document_parts(path, doc);
-        path.as_str() != hold.path
-            && headers.contains(header)
+        headers.contains(header)
             && bodies.contains(body)
-            && is_note_file(&pair.holder, &pair.renamed_from_index, path, hold.id)
+            && is_note_file(answered, &pair.renamed_from_index, path, hold.id)
     });
     let (path, file) = candidates.next()?;
     if candidates.next().is_some() || holder_files.iter().any(|(p, doc)| p != path && doc == file) {
@@ -213,10 +217,10 @@ fn discarded_mine_file(pair: &Pair, evidence: &Evidence, hold: &w::client::Hold)
             .any(|(id, doc)| *id != hold.id && doc == file)
             || node.r.store().holds().unwrap().iter().any(|h| {
                 text(h.theirs.as_ref()) == Some(file)
-                    || (node.n != pair.holder.n || h.id != hold.id)
+                    || (node.n != answered.n || h.id != hold.id)
                         && text(Some(&h.mine)) == Some(file)
             })
-            || (node.n == pair.peer.n
+            || (node.n != answered.n
                 && files(node).iter().any(|(p, doc)| {
                     doc == file && !is_note_file(node, &pair.renamed_from_index, p, hold.id)
                 }))
@@ -234,20 +238,22 @@ fn protected_words(
     ev: &Evidence,
     id: Option<B16>,
     device: u8,
-    path: &str,
+    overwritten: Option<&str>,
     selected: &[&str],
-    discarded_on_holder: Option<&str>,
+    discarded_file: Option<&str>,
 ) -> BTreeSet<String> {
     let mut texts: Vec<String> = selected.iter().map(|s| s.to_string()).collect();
-    let displaced = discarded_on_holder.and_then(|path| {
-        let disk = files(&pair.holder);
-        pair.holder
-            .r
-            .list_holds(pair.holder.s)
-            .unwrap()
-            .iter()
-            .find_map(|h| (moved_choice_file(pair, ev, &disk, h) == Some(path)).then_some(h.id))
-    });
+    let displaced = discarded_file
+        .filter(|_| device == pair.holder.n)
+        .and_then(|path| {
+            let disk = files(&pair.holder);
+            pair.holder
+                .r
+                .list_holds(pair.holder.s)
+                .unwrap()
+                .iter()
+                .find_map(|h| (moved_choice_file(pair, ev, &disk, h) == Some(path)).then_some(h.id))
+        });
     let peer_device = pair.peer.n;
     for node in [&mut pair.holder, &mut pair.peer] {
         let rows = records(node);
@@ -258,17 +264,17 @@ fn protected_words(
         }
         let disk = files(node);
         for (p, doc) in &disk {
-            if (p != path || node.n != device)
-                && !(node.n != peer_device && discarded_on_holder == Some(p.as_str()))
+            if (Some(p.as_str()) != overwritten || node.n != device)
+                && !(node.n == device && discarded_file == Some(p.as_str()))
                 && !(id.is_some()
                     && rows
                         .get(p)
                         .is_some_and(|(owner, confirmed)| Some(*owner) == id && confirmed == doc)
-                    && node.r.store().disk_state(p).and_then(|row| row.id) == id)
+                    && id.is_some_and(|id| is_note_file(node, &pair.renamed_from_index, p, id)))
                 && !(node.n == peer_device
                     && rows.get(p).is_some_and(|(owner, confirmed)| {
                         confirmed == doc
-                            && node.r.store().disk_state(p).and_then(|row| row.id) == Some(*owner)
+                            && is_note_file(node, &pair.renamed_from_index, p, *owner)
                             && ev.retired_documents.contains(&(*owner, doc.clone()))
                     }))
             {
@@ -283,7 +289,7 @@ fn protected_words(
                 if let Some(mine) = text(Some(&h.mine)) {
                     let verified_unlink = node.n != peer_device
                         && node.n == device
-                        && discarded_on_holder == Some(h.path.as_str())
+                        && discarded_file == Some(h.path.as_str())
                         && disk.get(&h.path).is_some_and(|doc| doc == mine);
                     // A watcher's prompt may still display the exact file the
                     // person has just unlinked, or removed one step earlier.
@@ -553,7 +559,15 @@ fn execute(pair: &mut Pair, evidence: &mut Evidence, action: Step) -> Result<(),
             protected = if let Some((id, confirmed)) = peer_doc {
                 protected_after_peer_delete(pair, evidence, id, path, &confirmed)
             } else {
-                protected_words(pair, evidence, delete, pair.holder.n, path, &[], Some(path))
+                protected_words(
+                    pair,
+                    evidence,
+                    delete,
+                    pair.holder.n,
+                    Some(path),
+                    &[],
+                    Some(path),
+                )
             };
         }
         Step::Answer(dev, id, how) => {
@@ -584,8 +598,13 @@ fn execute(pair: &mut Pair, evidence: &mut Evidence, action: Step) -> Result<(),
                 delete = Some(*id);
             }
             let device = node.n;
-            let discarded = if !*dev && *how == 2 {
-                discarded_mine_file(pair, evidence, &h)
+            let discarded = if *how == 2 {
+                discarded_mine_file(
+                    pair,
+                    if *dev { &pair.peer } else { &pair.holder },
+                    evidence,
+                    &h,
+                )
             } else {
                 None
             };
@@ -594,7 +613,7 @@ fn execute(pair: &mut Pair, evidence: &mut Evidence, action: Step) -> Result<(),
                 evidence,
                 Some(*id),
                 device,
-                &h.path,
+                None,
                 &selected,
                 discarded.as_deref(),
             );
@@ -633,7 +652,7 @@ fn execute(pair: &mut Pair, evidence: &mut Evidence, action: Step) -> Result<(),
                     evidence,
                     owner,
                     pair.holder.n,
-                    to,
+                    Some(to),
                     &[&disk[from]],
                     None,
                 );
@@ -790,12 +809,12 @@ fn answer_seed_28_with_moved_file(late_word: bool) {
             std::slice::from_ref(&original)
         );
         assert_eq!(
-            discarded_mine_file(&pair, &Evidence::default(), &original),
+            discarded_mine_file(&pair, &pair.holder, &Evidence::default(), &original),
             None
         );
     } else {
         assert_eq!(
-            discarded_mine_file(&pair, &Evidence::default(), &original).as_deref(),
+            discarded_mine_file(&pair, &pair.holder, &Evidence::default(), &original).as_deref(),
             Some(b)
         );
     }
@@ -3079,7 +3098,7 @@ fn take_theirs_discards_the_renamed_physical_file_and_protects_a_separate_copy()
         let mine = files(&p.holder)[c].clone();
         assert_eq!(text(Some(&choice.mine)), Some(mine.as_str()));
         assert_eq!(
-            discarded_mine_file(&p, &Evidence::default(), &choice).as_deref(),
+            discarded_mine_file(&p, &p.holder, &Evidence::default(), &choice).as_deref(),
             (!keep_source).then_some(c)
         );
         let mut evidence = Evidence::default();
@@ -4161,7 +4180,7 @@ fn take_theirs_discards_a_displayed_header_with_a_confirmed_body_but_protects_fu
             pair.written.insert("unshownlime".into());
         }
         assert_eq!(
-            discarded_mine_file(&pair, &ev, &choice).as_deref(),
+            discarded_mine_file(&pair, &pair.holder, &ev, &choice).as_deref(),
             (!extra).then_some(b)
         );
         execute(&mut pair, &mut ev, Step::Answer(false, RID, 2)).unwrap();
@@ -4554,5 +4573,62 @@ fn two_answers_after_peer_moves_and_deletion_publish_the_next_edit() {
         },
         PATH,
         None,
+    );
+}
+
+#[test]
+fn r8_checker_keeps_the_words_of_a_different_file_at_the_displayed_path() {
+    let mut pair = Pair::new(283);
+    let mut ev = Evidence::default();
+    execute(&mut pair, &mut ev, Step::Link(false)).unwrap();
+    pair.edit_index = Some(0);
+    execute(
+        &mut pair,
+        &mut ev,
+        Step::Edit {
+            peer: false,
+            header: false,
+            path: PATH.into(),
+        },
+    )
+    .unwrap();
+    pair.edit_index = Some(1);
+    execute(
+        &mut pair,
+        &mut ev,
+        Step::Edit {
+            peer: true,
+            header: false,
+            path: PATH.into(),
+        },
+    )
+    .unwrap();
+    execute(&mut pair, &mut ev, Step::Link(true)).unwrap();
+    let h = pair
+        .holder
+        .r
+        .list_holds(pair.holder.s)
+        .unwrap()
+        .into_iter()
+        .find(|h| h.id == RID)
+        .unwrap();
+    let mine = text(Some(&h.mine)).unwrap();
+    assert!(mine.contains("token00z"));
+    let copy = pair.holder.dir.join("vault").join("independent-draft.md");
+    fs::write(&copy, format!("{mine} independent text")).unwrap();
+    fs::rename(copy, pair.holder.file()).unwrap();
+    // No watcher event yet. This is a different inode and its body differs from both offered sides.
+    let kept = protected_words(
+        &mut pair,
+        &ev,
+        Some(RID),
+        2,
+        None,
+        &[text(h.theirs.as_ref()).unwrap()],
+        None,
+    );
+    assert!(
+        kept.contains("token00z"),
+        "Take theirs exempted the independent file by its path"
     );
 }
