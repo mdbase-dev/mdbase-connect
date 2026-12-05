@@ -395,7 +395,40 @@ fn peer_moves_a_guarded_source(tag: &str, replacement: &[u8]) {
             w::snapshot::TextOrBlob::Text("recovered text".into())
         );
         assert_eq!(holder.r.store().record_at(PATH).unwrap(), None);
-        state_after_peer_edit(&mut peer, &mut holder, RID, answer);
+        if answer != 0 {
+            state_after_peer_edit(&mut peer, &mut holder, RID, answer);
+            continue;
+        }
+        // A reclaimed ordinary editor still owns the file after Keep mine.
+        // The next peer edit reaches the record before the editor saves it.
+        let (_, mut p, mut h) = open_pair(&format!("ordinary-{tag}"), OLD);
+        release(&mut p, &mut h);
+        h.log.faults.offline = true;
+        save_file(&mut p, &mut h, "recovered text");
+        p.change(Some(OLD), "later peer edit");
+        p.drive();
+        h.log.faults.offline = false;
+        h.r.on_log_push(LogPush::Reconnected);
+        settle(&mut p, &mut h);
+        h.report(h.s, "recovered text").unwrap();
+        move_peer(&mut p);
+        settle(&mut p, &mut h);
+        let mut outcomes = Vec::new();
+        for (p, h) in [(&mut p, &mut h), (&mut peer, &mut holder)] {
+            answer_then_peer_edit(p, h, RID, answer);
+            let current = h.r.store().record(&RID).unwrap().unwrap();
+            assert_eq!(current.path, PATH);
+            assert_eq!(current.doc, "recovered text later");
+            assert_eq!(record_text(p), Some(current.doc.clone()));
+            assert!(h.r.store().hold(&RID).unwrap().is_none());
+            assert_eq!(fs::read_to_string(h.file()).unwrap(), "recovered text");
+            outcomes.push((
+                super::sequences::files(p),
+                super::sequences::files(h),
+                h.r.store().editor_writes().unwrap(),
+            ));
+        }
+        assert_eq!(outcomes[0], outcomes[1]);
     }
 }
 
