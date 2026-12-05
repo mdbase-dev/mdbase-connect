@@ -1106,3 +1106,67 @@ fn r9_move_only_and_ordinary_controls() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+#[test]
+fn r10_rename_away_from_a_reused_source_stages_its_publication() {
+    let (_, mut p, mut h) = bound("r10-staging-reused-source");
+    let draft = doc("old note private words").replace("old", "holder title");
+    header_conflict(&mut p, &mut h, &draft);
+    p.op(Op::Rename(w::intent::Rename {
+        id: RID,
+        from: PATH.into(),
+        to: DEST.into(),
+        if_revision: None,
+        update_refs: false,
+    }));
+    p.drive();
+    settle(&mut p, &mut h);
+    let new = B16([72; 16]);
+    let second = doc("new note document");
+    p.op(Op::Create(Create {
+        id: new,
+        path: Some(PATH.into()),
+        type_name: None,
+        frontmatter: None,
+        body: None,
+        document: Some(Text::Inline(second.clone())),
+    }));
+    p.drive();
+    settle(&mut p, &mut h);
+    assert_eq!(h.r.store().record(&RID).unwrap().unwrap().path, DEST);
+    assert_eq!(h.r.store().record(&new).unwrap().unwrap().path, PATH);
+    h.r.fence_report(h.s, vec![]).unwrap();
+    let rows = h.r.store().editor_writes().unwrap();
+    assert!(!rows.is_empty() && rows.iter().all(|r| r.room_file.is_some()));
+    assert!(
+        rows.iter()
+            .any(|r| r.path == PATH && r.room_file.as_ref().unwrap().record == RID)
+    );
+    let receipt = p.op(Op::Rename(w::intent::Rename {
+        id: new,
+        from: PATH.into(),
+        to: "notes/c.md".into(),
+        if_revision: None,
+        update_refs: false,
+    }));
+    p.drive();
+    settle(&mut p, &mut h);
+    assert_eq!(
+        h.r.store().record(&new).unwrap().unwrap().path,
+        "notes/c.md"
+    );
+    let outcome =
+        h.r.store()
+            .editor_outcomes()
+            .unwrap()
+            .into_iter()
+            .find(|(id, _)| *id == receipt.mutation);
+    assert_eq!(
+        outcome,
+        Some((receipt.mutation, r::store::EditorOutcome::NotPublished))
+    );
+    assert_eq!(
+        h.r.receipt(h.s, receipt.mutation).unwrap().published,
+        Some(w::client::PublishState::NotPublished)
+    );
+}

@@ -7798,7 +7798,7 @@ fn repeating_a_clean_report_before_a_request_is_answered_commits_no_row() {
 }
 
 #[test]
-fn an_unrelated_write_reads_the_same_records_with_one_reserved_room_file() {
+fn an_unrelated_write_reads_the_same_records_with_a_reserved_room_or_ordinary_file() {
     let reads = |bind| {
         let svc = FakeLogService::new();
         let mut n = node(&svc, 1);
@@ -7825,11 +7825,17 @@ fn an_unrelated_write_reads_the_same_records_with_one_reserved_room_file() {
         if bind {
             n.r.room_join(editor, B16([2; 16])).unwrap();
         }
+        let mut peer = node(&svc, 2);
+        settle(&mut [&mut n, &mut peer]);
+        peer.disk
+            .borrow_mut()
+            .user_write("b.md", Some("peer update"));
+        settle(&mut [&mut n, &mut peer]);
         n.r.close(editor);
-        assert_eq!(
-            n.r.store().editor_writes().unwrap().len(),
-            usize::from(bind)
-        );
+        let rows = n.r.store().editor_writes().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].path, "b.md");
+        assert_eq!(rows[0].room_file.is_some(), bind);
         n.disk.borrow_mut().read_probe = Some((B16([1; 16]), 0));
         app_document(&mut n, "first", "second");
         settle(&mut [&mut n]);

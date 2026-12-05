@@ -430,23 +430,11 @@ impl<S: Store> Replica<S> {
         effects: &[Effect],
         m: B16,
     ) -> Result<(), StoreError> {
-        let reserved_only = self.editor_publications.paths.len()
-            == self.editor_publications.room_paths.len()
+        if self.editor_publications.paths.is_empty()
             && !self
                 .sessions
                 .values()
-                .any(|s| s.editors.as_ref().is_some_and(|e| !e.is_empty()));
-        if reserved_only
-            && (self.editor_publications.paths.is_empty()
-                || !effects.iter().any(|effect| {
-                    let (id, path) = match effect {
-                        Effect::PutRecord(r) => (r.id, &r.path),
-                        Effect::RemoveRecord(r) => (r.id, &r.path),
-                        _ => return false,
-                    };
-                    self.room_rows_for_record(id).next().is_some()
-                        || self.room_file_row(path).is_some()
-                }))
+                .any(|s| s.editors.as_ref().is_some_and(|e| !e.is_empty()))
         {
             return Ok(());
         }
