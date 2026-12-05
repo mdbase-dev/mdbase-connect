@@ -3176,3 +3176,126 @@ fn a_verified_move_followed_by_unlink_reaches_the_note_back_at_its_original_name
         assert!(generated.problems.is_empty(), "{:?}", generated.problems);
     }
 }
+
+#[test]
+fn a_restored_ordinary_draft_receives_the_next_peer_edit() {
+    let b = "notes/b.md";
+    let c = "new/folder/c.md";
+    let mut pair = Pair::new(392);
+    let dirs = [pair.holder.dir.clone(), pair.peer.dir.clone()];
+    for (peer, from, to) in [
+        (false, PATH, b),
+        (true, PATH, c),
+        (true, c, b),
+        (true, b, PATH),
+    ] {
+        pair.step(Step::Rename {
+            peer,
+            from: from.into(),
+            to: to.into(),
+        })
+        .unwrap();
+    }
+    pair.edit_index = Some(9);
+    pair.step(Step::Edit {
+        peer: true,
+        header: false,
+        path: PATH.into(),
+    })
+    .unwrap();
+    pair.step(Step::Delete {
+        peer: true,
+        path: PATH.into(),
+    })
+    .unwrap();
+    pair.step(Step::Link(false)).unwrap();
+    pair.step(Step::Release).unwrap();
+    pair.step(Step::Advance(3_001)).unwrap();
+    pair = pair.restart();
+    settle_files(&mut pair).unwrap();
+    fs::write(pair.holder.dir.join("vault").join(b), DOCUMENT).unwrap();
+    let holds = pair.holder.r.store().holds().unwrap();
+    let held = holds.iter().find(|h| h.path == b).unwrap();
+    assert_ne!(held.id, RID);
+    assert_eq!(held.reason, w::client::HoldReason::UnknownProvenance);
+    assert_eq!(text(Some(&held.mine)), Some(DOCUMENT));
+    assert!(held.base.is_none() && held.theirs.is_none());
+    assert!(!records(&pair.peer).contains_key(b));
+    let mut ev = Evidence::default();
+    execute(&mut pair, &mut ev, Step::Answer(false, held.id, 0)).unwrap();
+    settle_files(&mut pair).unwrap();
+    assert!(pair.holder.r.store().holds().unwrap().is_empty());
+    final_checks(&mut pair, &mut ev, 0).unwrap();
+    let (id, record) = records(&pair.peer).remove(b).unwrap();
+    assert_eq!(id, held.id);
+    let local = files(&pair.holder).remove(b);
+    drop(pair);
+    for dir in dirs {
+        fs::remove_dir_all(dir).unwrap();
+    }
+    assert_eq!(local, Some(record));
+}
+
+#[test]
+#[ignore = "an ordinary offline conflict can leave the holder's file behind its answered record"]
+fn a_conflict_from_an_offline_edit_receives_the_next_peer_edit_after_each_answer() {
+    let b = "notes/b.md";
+    let mut results = Vec::new();
+    for answer in 0..3 {
+        let mut pair = Pair::new(470);
+        let dirs = [pair.holder.dir.clone(), pair.peer.dir.clone()];
+        pair.step(Step::Rename {
+            peer: true,
+            from: PATH.into(),
+            to: b.into(),
+        })
+        .unwrap();
+        settle_files(&mut pair).unwrap();
+        pair.step(Step::Link(false)).unwrap();
+        pair.step(Step::Advance(15_000)).unwrap();
+        for (i, header) in [(4, true), (5, false)] {
+            pair.edit_index = Some(i);
+            pair.step(Step::Edit {
+                peer: true,
+                header,
+                path: b.into(),
+            })
+            .unwrap();
+        }
+        pair.step(Step::Delete {
+            peer: true,
+            path: b.into(),
+        })
+        .unwrap();
+        pair.edit_index = Some(8);
+        pair.step(Step::Edit {
+            peer: false,
+            header: false,
+            path: b.into(),
+        })
+        .unwrap();
+        pair.step(Step::Link(true)).unwrap();
+        settle_files(&mut pair).unwrap();
+        let h = pair.holder.r.store().hold(&RID).unwrap().unwrap();
+        let mine = edited_note(DOCUMENT, false, 8);
+        let theirs = edited_note(&edited_note(DOCUMENT, true, 4), false, 5);
+        assert_eq!(h.reason, w::client::HoldReason::Conflict);
+        assert_eq!(h.path, b);
+        assert_eq!(text(h.base.as_ref()), Some(DOCUMENT));
+        assert_eq!(text(Some(&h.mine)), Some(mine.as_str()));
+        assert_eq!(text(h.theirs.as_ref()), Some(theirs.as_str()));
+        assert_eq!(files(&pair.holder)[b], edited_note(&mine, true, 4));
+        assert_eq!(records(&pair.holder)[b], (RID, theirs));
+        let mut ev = Evidence::default();
+        final_checks(&mut pair, &mut ev, answer).unwrap();
+        let (_, record) = records(&pair.peer).remove(b).unwrap();
+        results.push((files(&pair.holder).remove(b), record));
+        drop(pair);
+        for dir in dirs {
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+    for (answer, (local, record)) in results.into_iter().enumerate() {
+        assert_eq!(local, Some(record), "answer {answer}");
+    }
+}
