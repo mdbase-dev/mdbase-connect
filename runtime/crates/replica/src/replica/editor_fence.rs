@@ -472,20 +472,32 @@ impl<S: Store> Replica<S> {
         }
         let mut tracked = false;
         let mut removed = Vec::new();
+        // Earlier work in this transaction may already settle the room file.
+        let mut staged_room_paths = BTreeSet::new();
+        if !self.editor_publications.room_paths.is_empty() {
+            for row in &tx.editor_writes_put {
+                #[cfg(test)]
+                STAGED_ROW_VISITS.with(|n| n.set(n.get() + 1));
+                if row.room_file.is_some() {
+                    staged_room_paths.insert(path_key(&row.path));
+                }
+            }
+            for (key, _) in &tx.editor_writes_del {
+                if self
+                    .editor_publications
+                    .paths
+                    .get(key)
+                    .is_some_and(|r| r.room_file.is_some())
+                {
+                    staged_room_paths.insert(key.clone());
+                }
+            }
+        }
         for (path, target) in targets {
             if target.is_some()
                 && (!tx.ack_observations.is_empty()
-                    || !self.editor_publications.room_paths.is_empty()
-                        && (!tx.editor_writes_put.is_empty() || !tx.editor_writes_del.is_empty())
-                        && {
-                            let key = path_key(&path);
-                            tx.editor_writes_del.iter().any(|(k, _)| *k == key)
-                                && self.room_file_row(&path).is_some()
-                                || tx
-                                    .editor_writes_put
-                                    .iter()
-                                    .any(|r| r.room_file.is_some() && path_key(&r.path) == key)
-                        })
+                    || !staged_room_paths.is_empty()
+                        && staged_room_paths.contains(&path_key(&path)))
             {
                 continue;
             }
@@ -1740,5 +1752,26 @@ impl<S: Store> Replica<S> {
         }
         self.push_published();
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+thread_local! { static STAGED_ROW_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
+#[cfg(test)]
+impl<S: Store> Replica<S> {
+    pub(crate) fn r10_staged_visits(&self, effects: &[Effect]) -> usize {
+        let mut tx = Tx::default();
+        STAGED_ROW_VISITS.with(|n| n.set(0));
+        self.stage_editor_writes(&mut tx, effects, B16([220; 16]))
+            .unwrap();
+        assert_eq!(tx.editor_writes_put.len(), effects.len());
+        STAGED_ROW_VISITS.with(|n| n.get())
+    }
+
+    pub(crate) fn r10_deliver_and_query(&mut self, id: B16, path: &str) {
+        assert!(self.room_rows_for_record(id).next().is_none());
+        assert!(!self.wait_for_room_move(id, path).unwrap());
+        self.room_entry_delivered(id, None, true).unwrap();
     }
 }

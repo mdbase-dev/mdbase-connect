@@ -7844,3 +7844,171 @@ fn an_unrelated_write_reads_the_same_records_with_a_reserved_room_or_ordinary_fi
     };
     assert_eq!(reads(true), reads(false));
 }
+
+#[test]
+fn r10_ordinary_batch_visits_no_preceding_staged_rows() {
+    use mdbn_wire::entry::{Effect as WireEffect, PutRecord};
+    let run = |bind, count: u8| {
+        let svc = FakeLogService::new();
+        let mut n = node(&svc, 1);
+        n.r.planner = Box::new(crate::plan::CorePlanner);
+        create(&mut n, 180, "bound.md", "room");
+        let mut claims = Vec::new();
+        let mut effects = Vec::new();
+        for id in 1..=count {
+            let path = format!("n-{id}.md");
+            create(&mut n, id, &path, "old");
+            claims.push(crate::api::FenceEditor {
+                path: path.clone(),
+                dirty: false,
+                buffer: h("old"),
+            });
+            effects.push(WireEffect::PutRecord(PutRecord {
+                id: B16([id; 16]),
+                path,
+                doc: Text::Inline("new".into()),
+            }));
+        }
+        settle(&mut [&mut n]);
+        let (editor, _) = n.r.hello(SessionAuth::Host, editor_hello()).unwrap();
+        claims.push(crate::api::FenceEditor {
+            path: "bound.md".into(),
+            dirty: false,
+            buffer: h("room"),
+        });
+        n.r.fence_report(editor, claims).unwrap();
+        if bind {
+            n.r.room_join(editor, B16([180; 16])).unwrap();
+        }
+        // Establish an ordinary obligation for every ordinary claim before the measured batch.
+        for id in 1..=count {
+            let path = format!("n-{id}.md");
+            let version = |s: &str| mdbn_wire::intent::DocVersion {
+                path: path.clone(),
+                doc: Text::Inline(s.into()),
+            };
+            let op = Op::Document(mdbn_wire::intent::Document {
+                id: B16([id; 16]),
+                base: Some(version("old")),
+                new: Some(version("between")),
+                if_revision: None,
+            });
+            n.r.submit(
+                n.s,
+                SubmitParams {
+                    ops: vec![op],
+                    mutation_id: None,
+                    conflict_mode: None,
+                    timezone: None,
+                    allow_partial: None,
+                    mutation_ids: None,
+                    dry_run: None,
+                    include: None,
+                    wait: None,
+                    validation: None,
+                    source: None,
+                    room: None,
+                },
+            )
+            .unwrap();
+        }
+        settle(&mut [&mut n]);
+        assert_eq!(
+            n.r.store()
+                .editor_writes()
+                .unwrap()
+                .iter()
+                .filter(|r| r.room_file.is_none())
+                .count(),
+            usize::from(count)
+        );
+        n.disk.borrow_mut().read_probe = Some((B16([1; 16]), 0));
+        n.r.r10_deliver_and_query(B16([1; 16]), "n-1.md");
+        assert_eq!(n.disk.borrow().read_probe.unwrap().1, 0);
+        n.r.r10_staged_visits(&effects)
+    };
+    let pairs: Vec<_> = [4, 16]
+        .into_iter()
+        .map(|n| (n, run(false, n), run(true, n)))
+        .collect();
+    assert!(
+        pairs == [(4, 0, 0), (16, 0, 0)],
+        "ordinary staged row visits (N, unbound, bound): {pairs:?}"
+    );
+}
+
+#[test]
+fn r10_record_reads_for_unrelated_entry_leave_snapshot_and_receipt() {
+    let run = |bind| {
+        let svc = FakeLogService::new();
+        let mut a = node(&svc, 1);
+        let mut b = node(&svc, 2);
+        a.r.planner = Box::new(crate::plan::CorePlanner);
+        b.r.planner = Box::new(crate::plan::CorePlanner);
+        create(&mut a, 1, "a.md", "target");
+        create(&mut a, 2, "bound.md", "room");
+        let mut claims = vec![crate::api::FenceEditor {
+            path: "bound.md".into(),
+            dirty: false,
+            buffer: h("room"),
+        }];
+        for id in 3..11 {
+            let path = format!("ordinary-{id}.md");
+            create(&mut a, id, &path, "old");
+            claims.push(crate::api::FenceEditor {
+                path,
+                dirty: false,
+                buffer: h("old"),
+            });
+        }
+        settle(&mut [&mut a, &mut b]);
+        let (s, _) = b.r.hello(SessionAuth::Host, editor_hello()).unwrap();
+        b.r.fence_report(s, claims).unwrap();
+        for id in 3..11 {
+            save(&mut a, &format!("ordinary-{id}.md"), Some("replacement"));
+        }
+        settle(&mut [&mut a, &mut b]);
+        assert_eq!(b.r.store().editor_writes().unwrap().len(), 8);
+        if bind {
+            b.r.room_join(s, B16([2; 16])).unwrap();
+        }
+        b.r.room_join(s, B16([1; 16])).unwrap(); // Room member without a file row.
+        settle(&mut [&mut a, &mut b]);
+        let count = |n: &Node| n.disk.borrow().read_probe.unwrap().1;
+        let reset = |n: &Node| n.disk.borrow_mut().read_probe = Some((B16([1; 16]), 0));
+        reset(&b);
+        app_document(&mut a, "target", "entry");
+        settle(&mut [&mut a, &mut b]);
+        let apply = count(&b);
+        assert_eq!(b.file("a.md").as_deref(), Some("entry"));
+        assert!(b.r.take_pushes().iter().any(|(_,p)|matches!(p,crate::api::Push::RoomEntry{record,body:Some(doc),..} if *record==B16([1;16]) && doc=="entry")));
+        reset(&b);
+        b.r.room_leave(s, B16([1; 16])).unwrap();
+        let leave = count(&b);
+        app_document(&mut a, "entry", "compacted");
+        settle(&mut [&mut a]);
+        let seq = a.r.head().seq;
+        a.r.build_snapshot_now().unwrap();
+        settle(&mut [&mut a]);
+        svc.compact(&COL, seq);
+        let _ = crate::log::LogClient::poll_pushes(&mut b.log);
+        crate::log::LogPort::on_log_push(&mut b.r, crate::log::LogPush::Reconnected);
+        reset(&b);
+        settle(&mut [&mut b]);
+        assert_eq!(b.r.stats.snapshots_installed, 1);
+        assert_eq!(b.file("a.md").as_deref(), Some("compacted"));
+        let snapshot = count(&b);
+        let m = app_document(&mut b, "compacted", "pending").mutation;
+        assert!(b.r.store().pending_get(&m).unwrap().is_some());
+        reset(&b);
+        b.r.resolve_confirmed_without_entry(m, seq + 1).unwrap();
+        let receipt = count(&b);
+        (apply, leave, snapshot, receipt)
+    };
+    let base = run(false);
+    let with = run(true);
+    eprintln!(
+        "record reads (apply+entry+materialization, leave, snapshot, included receipt) ordinary={base:?} mixed={with:?}"
+    );
+    assert_eq!(base, with);
+}
