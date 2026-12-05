@@ -3599,6 +3599,103 @@ mod review_r3 {
             );
         }
 
+        #[test]
+        fn r14_keep_both_copies_the_bytes_credited_to_x() {
+            replacement_with_a_later_save(r::api::HoldResolution::KeepBoth);
+        }
+
+        #[test]
+        fn r14_verified_handoff_offers_its_observation() {
+            replacement_with_a_later_save(r::api::HoldResolution::KeepMine);
+        }
+
+        #[test]
+        fn take_theirs_discards_the_newly_offered_body_on_x() {
+            replacement_with_a_later_save(r::api::HoldResolution::TakeTheirs);
+        }
+
+        fn replacement_with_a_later_save(answer: r::api::HoldResolution) {
+            const BASE: &str = "---\ntitle: initial\n---\nparagraph";
+            const PEER: &str = "---\ntitle: peer\n---\nparagraph";
+            const SHOWN: &str = "---\ntitle: holder\n---\nparagraph";
+            const LATE: &str = "---\ntitle: holder\n---\nnever displayed violet";
+            let (svc, mut p, mut h) =
+                open_pair(&format!("replacement-with-later-save-{answer:?}"), BASE);
+            let y = B16([91; 16]);
+            h.r.fence_report(h.s, vec![r12_claim(PATH, BASE)]).unwrap();
+            assert_eq!(h.r.sync_status().pending, 0);
+            assert_eq!(fs::read_to_string(h.file()).unwrap(), BASE);
+            h.r.room_join(h.s, RID).unwrap();
+            p.change(Some(BASE), PEER);
+            r12_sync(&mut p, &mut h);
+            let (cb, _) = h.callback();
+            h.r.fence_result(h.s, cb, FenceResult::BufferChanged(SHOWN.into()))
+                .unwrap();
+            save_file(&mut p, &mut h, SHOWN);
+            let shown = h.r.store().hold(&RID).unwrap().unwrap();
+            assert_eq!(shown.mine, w::snapshot::TextOrBlob::Text(SHOWN.into()));
+            let owed = h.r.store().editor_writes().unwrap().remove(0).steps;
+            assert_eq!(owed.len(), 1);
+            h.report(h.s, LATE).unwrap();
+            fs::write(h.file(), LATE).unwrap();
+            p.op(r12_mv(RID, PATH, "notes/new-x.md"));
+            p.drive();
+            p.op(Op::Create(Create {
+                id: y,
+                path: Some(PATH.into()),
+                type_name: None,
+                frontmatter: None,
+                body: None,
+                document: Some(Text::Inline("successor".into())),
+            }));
+            p.drive();
+            p.r.build_snapshot_now().unwrap();
+            p.drive();
+            svc.compact(&COL, p.r.head().seq);
+            let _ = h.log.poll_pushes();
+            h.r.on_log_push(LogPush::Reconnected);
+            r12_sync(&mut p, &mut h);
+            h.observe();
+            h.advance(16001);
+            h.observe();
+            r12_sync(&mut p, &mut h);
+            assert_eq!(
+                h.r.store().disk_state(PATH).map(|s| (s.id, s.rev)),
+                Some((Some(RID), revision(LATE.as_bytes())))
+            );
+            let offer = h.r.store().hold(&RID).unwrap().unwrap();
+            assert_eq!(offer.mine, w::snapshot::TextOrBlob::Text(LATE.into()));
+            assert_eq!(offer.base, shown.base);
+            assert_eq!(offer.theirs, shown.theirs);
+            assert_eq!(h.r.store().editor_writes().unwrap()[0].steps, owed);
+            let receipt = h.r.resolve_hold(h.s, RID, answer.clone()).unwrap();
+            if matches!(answer, r::api::HoldResolution::KeepMine) {
+                assert_eq!(
+                    receipt.problem.unwrap().reason.as_deref(),
+                    Some("path_conflict")
+                );
+                assert_eq!(h.r.store().hold(&RID).unwrap().unwrap().mine, offer.mine);
+                return;
+            }
+            r12_sync(&mut p, &mut h);
+            h.r.fence_report(h.s, vec![]).unwrap();
+            for _ in 0..3 {
+                h.advance(16001);
+                h.observe();
+                p.observe();
+                r12_sync(&mut p, &mut h);
+            }
+            for device in [&p, &h] {
+                let docs = device.r.confirmed_records().unwrap();
+                assert_eq!(docs.iter().find(|r| r.id == y).unwrap().doc, "successor");
+                assert_eq!(
+                    docs.iter()
+                        .any(|r| r.id != RID && r.id != y && r.doc == LATE),
+                    matches!(answer, r::api::HoldResolution::KeepBoth)
+                );
+            }
+        }
+
         fn r12_sync(p: &mut Node, h: &mut Node) {
             for _ in 0..3 {
                 p.drive();

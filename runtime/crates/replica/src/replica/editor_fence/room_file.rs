@@ -235,7 +235,7 @@ impl<S: Store> Replica<S> {
                 let draft = existing.is_some()
                     || (row.disk.as_deref() != Some(&file) && Some(file.as_str()) != confirmed);
                 if !draft && replaced {
-                    self.end_room_draft(tx, row, None, releases);
+                    self.end_room_draft(tx, row, None, false, releases);
                     return Ok(());
                 }
                 if !draft {
@@ -271,12 +271,13 @@ impl<S: Store> Replica<S> {
                     tx,
                     row,
                     draft.filter(|d| Some(sha256(d.as_bytes())) == indexed),
+                    false,
                     releases,
                 );
                 return Ok(());
             }
             FileBase::Unverified if replaced => {
-                self.end_room_draft(tx, row, None, releases);
+                self.end_room_draft(tx, row, None, false, releases);
                 return Ok(());
             }
             FileBase::Absent
@@ -345,18 +346,21 @@ impl<S: Store> Replica<S> {
         releases: &mut Vec<(SessionId, B16)>,
     ) {
         let id = row.room_file.as_ref().expect("room source").record;
-        self.end_room_draft(tx, row, Some(&file), releases);
-        if replaced && existing.is_some() {
-            // The successor's arrival does not change either side displayed for the old note.
-            return;
-        }
+        let saved_since_offer = existing.as_ref().is_some_and(|hold| {
+            matches!(&hold.mine, TextOrBlob::Text(old) if row.disk.as_ref() == Some(old) && *old != file)
+        });
+        self.end_room_draft(tx, row, Some(&file), saved_since_offer, releases);
         tx.holds_del.push(id);
         tx.holds_put.retain(|h| h.id != id);
-        let hold = if let Some(doc) = confirmed {
-            self.room_file_conflict(row, id, file, doc, existing.as_ref())
-        } else if let Some(mut hold) = existing {
-            hold.mine = TextOrBlob::Text(file);
+        let hold = if let Some(mut hold) = existing {
+            let mine = TextOrBlob::Text(file);
+            if hold.mine != mine {
+                hold.saves += 1;
+                hold.mine = mine;
+            }
             hold
+        } else if let Some(doc) = confirmed {
+            self.room_file_conflict(row, id, file, doc, None)
         } else {
             Hold {
                 id,
@@ -382,6 +386,7 @@ impl<S: Store> Replica<S> {
         tx: &mut Tx,
         row: &EditorWrite,
         draft: Option<&str>,
+        saved_since_offer: bool,
         releases: &mut Vec<(SessionId, B16)>,
     ) {
         let id = row.room_file.as_ref().expect("room source").record;
@@ -393,8 +398,9 @@ impl<S: Store> Replica<S> {
             self.retire_room_source(tx, &row.path);
             return;
         };
-        let already_observed = row.disk.as_deref() == Some(draft);
-        if (already_observed && !row.steps.is_empty())
+        // An editor save collected into the existing choice leaves its header
+        // delivery owed, just as an ordinary held-file save does.
+        if ((row.disk.as_deref() == Some(draft) || saved_since_offer) && !row.steps.is_empty())
             || (claimant.is_some() && tx.records_del.contains(&id))
         {
             // Include delivery to a successor which was staged in this transaction.
