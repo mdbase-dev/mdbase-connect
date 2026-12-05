@@ -4379,3 +4379,180 @@ fn releasing_a_room_with_a_pending_title_preserves_later_publication() {
         assert_eq!(holder, Some(record.1));
     }
 }
+
+// These physical-file checks keep each documented room limit reproducible.
+fn verify_room_file_after_moves(
+    seed: u64,
+    preference: usize,
+    steps: impl FnOnce(&mut Pair) -> Vec<Step>,
+    path: &str,
+    orphan: Option<&str>,
+) {
+    let mut pair = Pair::new(seed);
+    let dirs = [pair.peer.dir.clone(), pair.holder.dir.clone()];
+    for step in steps(&mut pair) {
+        if matches!(step, Step::Restart) {
+            pair = pair.restart();
+        } else {
+            pair.step(step).unwrap();
+        }
+    }
+    final_checks(&mut pair, &mut Evidence::default(), preference).unwrap();
+    let confirmed = records(&pair.peer)[path].clone();
+    assert_eq!(records(&pair.holder)[path], confirmed);
+    let disk = files(&pair.holder);
+    drop(pair);
+    for dir in dirs {
+        fs::remove_dir_all(dir).unwrap();
+    }
+    assert_eq!(disk.get(path), Some(&confirmed.1));
+    if let Some(extra) = orphan {
+        assert!(!disk.contains_key(extra), "{disk:?}");
+    }
+}
+
+fn move_note(peer: bool, from: &str, to: &str) -> Step {
+    Step::Rename {
+        peer,
+        from: from.into(),
+        to: to.into(),
+    }
+}
+
+fn save_room_draft(pair: &mut Pair, index: usize) {
+    pair.step(Step::Join(PATH.into())).unwrap();
+    let doc = edited_note(DOCUMENT, false, index);
+    pair.holder
+        .r
+        .fence_report(pair.holder.s, vec![claim(PATH, true, &doc)])
+        .unwrap();
+    pair.claim = Some(PATH.into());
+    pair.step(Step::SaveBuffer {
+        path: PATH.into(),
+        doc,
+    })
+    .unwrap();
+}
+
+#[test]
+#[ignore = "L1: answering a held file while both devices rename it can leave an intermediate file"]
+fn two_warm_renames_leave_only_the_current_room_file() {
+    let b = "notes/b.md";
+    let c = "new/folder/c.md";
+    verify_room_file_after_moves(
+        6168,
+        0,
+        |p| {
+            save_room_draft(p, 0);
+            vec![
+                move_note(true, PATH, c),
+                move_note(false, PATH, b),
+                Step::Answer(false, RID, 0),
+                move_note(true, c, b),
+            ]
+        },
+        b,
+        Some(c),
+    );
+}
+
+#[test]
+#[ignore = "L1: reopening before both devices finish a rename can leave the surviving file missing"]
+fn two_renames_before_restart_publish_the_surviving_room_file() {
+    let c = "new/folder/c.md";
+    verify_room_file_after_moves(
+        1714,
+        0,
+        |p| {
+            p.step(Step::Join(PATH.into())).unwrap();
+            p.step(move_note(true, PATH, c)).unwrap();
+            let reported = edited_note(DOCUMENT, false, 1);
+            p.holder
+                .r
+                .fence_report(p.holder.s, vec![claim(c, false, &reported)])
+                .unwrap();
+            p.claim = Some(c.into());
+            vec![
+                move_note(false, c, PATH),
+                move_note(true, c, PATH),
+                Step::Restart,
+                move_note(true, PATH, c),
+                Step::Delete {
+                    peer: true,
+                    path: c.into(),
+                },
+            ]
+        },
+        PATH,
+        None,
+    );
+}
+
+#[test]
+#[ignore = "L2: taking the peer's side after its rename and the holder's unlink can leave its current file missing"]
+fn taking_theirs_after_a_room_unlink_publishes_the_renamed_file() {
+    let b = "notes/b.md";
+    verify_room_file_after_moves(
+        4495,
+        2,
+        |p| {
+            p.step(Step::Report(PATH.into())).unwrap();
+            p.step(Step::Join(PATH.into())).unwrap();
+            vec![
+                Step::Link(false),
+                Step::SaveBuffer {
+                    path: PATH.into(),
+                    doc: edited_note(DOCUMENT, false, 2),
+                },
+                Step::Release,
+                move_note(true, PATH, b),
+                Step::Advance(15000),
+                Step::Delete {
+                    peer: false,
+                    path: PATH.into(),
+                },
+                Step::Advance(3001),
+                Step::Edit {
+                    peer: true,
+                    header: true,
+                    path: b.into(),
+                },
+            ]
+        },
+        b,
+        None,
+    );
+}
+
+#[test]
+#[ignore = "L3: two ordinary answers after a room restart and peer delete can leave the holder's file stale"]
+fn two_answers_after_peer_moves_and_deletion_publish_the_next_edit() {
+    let b = "notes/b.md";
+    let c = "new/folder/c.md";
+    verify_room_file_after_moves(
+        6872,
+        0,
+        |p| {
+            save_room_draft(p, 0);
+            vec![
+                Step::Release,
+                Step::Link(false),
+                Step::Advance(15000),
+                Step::Edit {
+                    peer: false,
+                    header: true,
+                    path: PATH.into(),
+                },
+                move_note(true, PATH, b),
+                Step::Restart,
+                move_note(true, b, c),
+                Step::Delete {
+                    peer: true,
+                    path: c.into(),
+                },
+            ]
+        },
+        PATH,
+        None,
+    );
+}
