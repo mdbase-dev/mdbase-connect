@@ -2529,3 +2529,66 @@ fn keep_mine_recreates_the_ordinary_file_after_both_deletes_and_a_restart() {
     }
     assert_eq!(saved, Some(latest.1));
 }
+
+#[test]
+#[ignore = "Keep mine on an offline save against a peer rename can leave the chosen file at the abandoned name"]
+fn keep_mine_after_an_offline_header_edit_publishes_at_the_chosen_name() {
+    let mut pair = Pair::new(3092);
+    let dirs = [pair.holder.dir.clone(), pair.peer.dir.clone()];
+    let moved = "new/folder/c.md";
+    let base = DOCUMENT.replace("paragraph", "token00z paragraph");
+    let mine = base.replace("initial", "token09z token06z initial");
+    let theirs = base.replace("initial", "token10z initial");
+    pair.peer.change(Some(DOCUMENT), &base);
+    settle(&mut pair.peer, &mut pair.holder);
+    pair.step(Step::Link(false)).unwrap();
+    pair.step(Step::Rename {
+        peer: true,
+        from: PATH.into(),
+        to: moved.into(),
+    })
+    .unwrap();
+    pair.edit_index = Some(9);
+    pair.step(Step::SaveBuffer {
+        path: PATH.into(),
+        doc: mine.clone(),
+    })
+    .unwrap();
+    let version = |doc| DocVersion {
+        path: moved.into(),
+        doc: Text::Inline(doc),
+    };
+    pair.peer.op(Op::Document(Document {
+        id: RID,
+        base: Some(version(base)),
+        new: Some(version(theirs.clone())),
+        if_revision: None,
+    }));
+    pair.peer.drive();
+    pair.step(Step::Link(true)).unwrap();
+    pair.step(Step::Release).unwrap();
+    settle_files(&mut pair).unwrap();
+    let shown = pair.holder.r.store().hold(&RID).unwrap().unwrap();
+    assert_eq!(shown.path, PATH);
+    assert_eq!(shown.reason, w::client::HoldReason::Conflict);
+    assert_eq!(text(Some(&shown.mine)), Some(mine.as_str()));
+    assert_eq!(text(shown.theirs.as_ref()), Some(theirs.as_str()));
+    assert_eq!(files(&pair.holder)[moved], mine);
+    assert!(!files(&pair.holder).contains_key(PATH));
+
+    let mut evidence = Evidence::default();
+    final_checks(&mut pair, &mut evidence, 0).unwrap();
+    let latest = records(&pair.peer)[PATH].clone();
+    assert_eq!(latest.0, RID);
+    assert!(latest.1.starts_with(&mine));
+    assert_eq!(records(&pair.holder)[PATH], latest);
+    let mut saved = files(&pair.holder);
+    drop(pair);
+    for dir in dirs {
+        fs::remove_dir_all(dir).unwrap();
+    }
+    assert_eq!(
+        (saved.remove(PATH), saved.remove(moved)),
+        (Some(latest.1), None)
+    );
+}
