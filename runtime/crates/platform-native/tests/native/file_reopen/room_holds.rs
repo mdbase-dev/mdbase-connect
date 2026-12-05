@@ -740,3 +740,213 @@ fn r8_keep_mine_with_absent_header_source_preserves_its_saved_body() {
         "selected body absent on both devices: {states:?}"
     );
 }
+
+#[test]
+fn r9_answers_around_a_filesystem_change() {
+    use r::api::HoldResolution::*;
+    let mut failures = vec![];
+    for offline in [false, true] {
+        for change in ["removed", "moved", "replaced"] {
+            for answer in ["mine", "both", "theirs", "use", "delete"] {
+                let tag = format!("r9-{offline}-{change}-{answer}");
+                let (_, mut p, mut h) = bound(&tag);
+                let mine = doc("first saved words").replace("old", "holder title");
+                header_conflict(&mut p, &mut h, &mine);
+                assert!(has_header_marker(&h, RID));
+                let other_words = "separate replacement words";
+                let replacement = h.dir.join("vault/replacement.tmp");
+                match change {
+                    "removed" => fs::remove_file(h.file()).unwrap(),
+                    "moved" => fs::rename(h.file(), h.dir.join("vault/notes/c.md")).unwrap(),
+                    _ => {
+                        fs::write(&replacement, doc(other_words)).unwrap();
+                        fs::rename(replacement, h.file()).unwrap();
+                    }
+                }
+                h.log.faults.offline = offline;
+                let use_doc = doc("hand selected words").replace("old", "custom title");
+                let choice = match answer {
+                    "mine" => KeepMine,
+                    "both" => KeepBoth,
+                    "theirs" => TakeTheirs,
+                    "use" => Use(use_doc),
+                    _ => Delete,
+                };
+                h.r.resolve_hold(h.s, RID, choice).unwrap();
+                if offline {
+                    h.drive();
+                    h.log.faults.offline = false;
+                    h.r.on_log_push(LogPush::Reconnected);
+                }
+                settle(&mut p, &mut h);
+                release(&mut p, &mut h);
+                h.advance(ROOM_FILE_RECLAIM_MS + 3_001);
+                observe_pair(&mut p, &mut h);
+                let mut all = vec![];
+                for n in [&mut p, &mut h] {
+                    let records = n.r.confirmed_records().unwrap();
+                    let holds = n.r.list_holds(n.s).unwrap();
+                    for row in records {
+                        all.push((Some(row.id), row.doc));
+                    }
+                    for hold in holds {
+                        for side in std::iter::once(&hold.mine).chain(hold.theirs.iter()) {
+                            if let w::snapshot::TextOrBlob::Text(txt) = side {
+                                all.push((Some(hold.id), txt.clone()));
+                            }
+                        }
+                    }
+                    for (path, file) in super::sequences::files(n) {
+                        let owner =
+                            n.r.store()
+                                .record_at(&mdbn_core::paths::path_key(&path))
+                                .unwrap();
+                        all.push((owner, file));
+                    }
+                }
+                let word = if answer == "use" {
+                    "hand selected words"
+                } else {
+                    "first saved words"
+                };
+                let selected_ok = match answer {
+                    "mine" | "use" => all
+                        .iter()
+                        .any(|(id, s)| *id == Some(RID) && s.contains(word)),
+                    "both" => all
+                        .iter()
+                        .any(|(id, s)| id.is_some() && *id != Some(RID) && s.contains(word)),
+                    _ => true,
+                };
+                let other_ok =
+                    change != "replaced" || all.iter().any(|(_, s)| s.contains(other_words));
+                if !selected_ok || !other_ok {
+                    failures.push(format!(
+                        "{tag} selected={selected_ok} replacement={other_ok} {all:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn r9_same_marked_offer_rereads_the_saved_body_for_use() {
+    use r::api::HoldResolution::Use;
+    for selected_matches_file in [true, false] {
+        let tag = format!("r9-marker-live-{selected_matches_file}");
+        let (_, mut p, mut h) = bound(&tag);
+        let offered = doc("shown body").replace("old", "shown header");
+        header_conflict(&mut p, &mut h, &offered);
+        assert!(has_header_marker(&h, RID));
+        let edited = doc("unobserved live body").replace("old", "file header");
+        fs::write(h.file(), &edited).unwrap();
+        let selected_body = if selected_matches_file {
+            "unobserved live body"
+        } else {
+            "custom body not in the file"
+        };
+        let selected = doc(selected_body).replace("old", "custom header");
+        let original_hold = h.r.store().hold(&RID).unwrap().unwrap();
+        assert_eq!(original_hold.mine, w::snapshot::TextOrBlob::Text(offered));
+        h.r.resolve_hold(h.s, RID, Use(selected)).unwrap();
+        let pending = h.r.store().pending(None, 100).unwrap();
+        let sent = pending
+            .iter()
+            .flat_map(|q| q.mutation.ops.iter())
+            .find_map(|op| {
+                if let w::attachment_runtime_v1::Op::Legacy(Op::Document(d)) = op {
+                    let Text::Inline(s) = &d.new.as_ref()?.doc else {
+                        return None;
+                    };
+                    s.contains("custom header").then_some(s.as_str())
+                } else {
+                    None
+                }
+            });
+        let want = doc(if selected_matches_file {
+            "base"
+        } else {
+            selected_body
+        })
+        .replace("old", "custom header");
+        assert_eq!(sent, Some(want.as_str()));
+        settle(&mut p, &mut h);
+        release(&mut p, &mut h);
+        h.advance(ROOM_FILE_RECLAIM_MS + 3_001);
+        observe_pair(&mut p, &mut h);
+        assert!([&p,&h].iter().any(|n| n.r.store().record(&RID).unwrap().is_some_and(|r| r.doc.contains(selected_body)) ||
+          n.r.store().hold(&RID).unwrap().is_some_and(|hold| [&hold.mine].into_iter().chain(hold.theirs.as_ref()).any(|side| matches!(side,w::snapshot::TextOrBlob::Text(s) if s.contains(selected_body))))),
+          "selected {selected_body:?} did not survive on the original ID");
+    }
+}
+
+#[test]
+fn r9_custom_use_on_marked_missing_source_after_peer_rename() {
+    let mut failures = Vec::new();
+    for move_file in [false, true] {
+        let (_, mut p, mut h) = bound(&format!("r9-peer-rename-custom-{move_file}"));
+        let mine = doc("local draft").replace("old", "my title");
+        header_conflict(&mut p, &mut h, &mine);
+        if move_file {
+            fs::rename(h.file(), h.dir.join("vault/notes/c.md")).unwrap();
+        } else {
+            fs::remove_file(h.file()).unwrap();
+        }
+        p.op(Op::Rename(w::intent::Rename {
+            id: RID,
+            from: PATH.into(),
+            to: DEST.into(),
+            if_revision: None,
+            update_refs: false,
+        }));
+        p.drive();
+        settle(&mut p, &mut h);
+        let record = h.r.store().record(&RID).unwrap().unwrap();
+        assert_eq!(record.path, DEST);
+        let hold = h.r.store().hold(&RID).unwrap().unwrap();
+        assert_eq!(hold.path, PATH);
+        assert!(has_header_marker(&h, RID));
+        let selected = doc("unique manually selected text").replace("old", "hand edited");
+        h.r.resolve_hold(h.s, RID, r::api::HoldResolution::Use(selected.clone()))
+            .unwrap();
+        let pending = h.r.store().pending(None, 100).unwrap();
+        let to = pending.iter().flat_map(|p| &p.mutation.ops).find_map(|op| {
+            if let w::attachment_runtime_v1::Op::Legacy(Op::Document(d)) = op
+                && let Some(new) = &d.new
+                && new.doc == Text::Inline(selected.clone())
+            {
+                return Some(new.path.clone());
+            }
+            None
+        });
+        settle(&mut p, &mut h);
+        let after_answer = p.r.store().record(&RID).unwrap();
+        release(&mut p, &mut h);
+        h.advance(ROOM_FILE_RECLAIM_MS + 3_001);
+        observe_pair(&mut p, &mut h);
+        let mut survivors = Vec::new();
+        let mut states = Vec::new();
+        for n in [&mut p, &mut h] {
+            let records = n.r.confirmed_records().unwrap();
+            let holds = n.r.list_holds(n.s).unwrap();
+            let files = super::sequences::files(n);
+            survivors.extend(records.iter().map(|row| row.doc.clone()));
+            survivors.extend(files.values().cloned());
+            for hold in &holds {
+                for side in std::iter::once(&hold.mine).chain(hold.theirs.as_ref()) {
+                    if let w::snapshot::TextOrBlob::Text(text) = side {
+                        survivors.push(text.clone());
+                    }
+                }
+            }
+            states.push((records, holds, files));
+        }
+        let survives = survivors.iter().any(|text| text.contains("unique manually selected text"));
+        if to.as_deref() != Some(DEST) || !survives {
+            failures.push(format!("moved={move_file} queued={to:?} selected survives={survives} after answer={after_answer:?} final={states:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

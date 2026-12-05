@@ -2256,24 +2256,14 @@ impl<S: Store> Replica<S> {
         } else {
             None
         };
-        let moved_room_choice = room_row.is_some()
-            && header.is_none()
+        let displaced = room_row.is_some()
             && (!self.bound_room(&hold.path, id)
                 || current.as_ref().is_some_and(|(path, _)| *path != hold.path));
-        let room_release = header.is_some() || moved_room_choice;
-        let source = room_release
+        let source = (header.is_some() || displaced)
             .then(|| self.store.editor_file_base(&hold.path))
             .transpose()
             .map_err(store_err)?;
         let missing_source = matches!(source, Some(crate::store::FileBase::Absent));
-        let restore_absent = header.is_some()
-            && missing_source
-            && matches!(how, HoldResolution::KeepMine | HoldResolution::Use(_))
-            && self
-                .store
-                .disk_revision(&hold.path)
-                .map_err(store_err)?
-                .is_none();
         // A fingerprint identifies the displayed choice. Only the file can
         // account for a saved body that differs from both base and record.
         let header = header.filter(|(row, record)| {
@@ -2282,6 +2272,15 @@ impl<S: Store> Replica<S> {
                 || matches!(&hold.base, Some(TextOrBlob::Text(base)) if body == row.pieces(base).1)
                 || matches!(&source, Some(crate::store::FileBase::Text(file)) if body == row.pieces(file).1)
         });
+        let moved_room_choice = displaced && header.is_none();
+        let restore_absent = missing_source
+            && !moved_room_choice
+            && matches!(how, HoldResolution::KeepMine | HoldResolution::Use(_))
+            && self
+                .store
+                .disk_revision(&hold.path)
+                .map_err(store_err)?
+                .is_none();
         let mut release = Tx {
             holds_del: vec![id],
             ..Tx::default()
@@ -2311,7 +2310,7 @@ impl<S: Store> Replica<S> {
         if restore_absent {
             self.retire_room_source(&mut release, &hold.path);
         }
-        let commit_room_row = room_release || marked.is_some();
+        let commit_room_row = moved_room_choice || marked.is_some();
         let doc_op = |new: Option<(String, String)>| -> ApiResult<Op> {
             let confirmed;
             let (base, new) = if let Some((row, record)) = &header {
