@@ -1398,7 +1398,7 @@ impl<S: Store> Replica<S> {
             for row in rows {
                 if removed.contains(&row.mutation.id) {
                     if let Some(carried) = self.carried_room_row(&row) {
-                        self.finish_room_move(&mut tx, carried, &mut releases)?;
+                        self.finish_room_move(&mut tx, &carried, &mut releases)?;
                     }
                     continue;
                 }
@@ -1468,7 +1468,7 @@ impl<S: Store> Replica<S> {
                                 if r.id == carried.room_file.as_ref().unwrap().record
                                     && mdbn_core::paths::path_key(&r.path) == mdbn_core::paths::path_key(&carried.path)))
                         {
-                            self.finish_room_move(&mut tx, carried, &mut releases)?;
+                            self.finish_room_move(&mut tx, &carried, &mut releases)?;
                         }
                         for k in crate::plan::effect_keys(&effects)
                             .into_iter()

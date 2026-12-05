@@ -2066,8 +2066,10 @@ its provenance cannot be established.
 When a confirmed move leaves a verified draft at the old name, the replica
 offers the whole document on the original note. In that transaction it
 acknowledges the file observation for the offered bytes and ends the binding.
-An editor still claiming the path keeps its ordinary editor row with those
-bytes as its disk base. A later genuine save follows ordinary file handling.
+At handoff an ordinary editor row remains if the file is still claimed or
+publication steps are still owed there. Its disk base is the indexed draft.
+Ordinary editor handling takes over from then on. A later release can leave
+an unclaimed row with no steps. A later genuine save follows ordinary file handling.
 
 A room row can remain at a name its note has left in three circumstances.
 A missing file waits for the watcher's existing move or unlink window.

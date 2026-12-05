@@ -65,10 +65,11 @@ fn confirmed_atomic_replacement_must_retire_old_bound_identity() {
         replacement.doc, "replacement body",
         "old file must not become the replacement's body"
     );
-    assert!(
-        claim_result.is_ok(),
-        "new identity's path still belongs to the deleted record's editor"
+    assert_eq!(
+        claim_result.unwrap_err().0.reason.as_deref(),
+        Some("editor_path_claimed")
     );
+    h.report(other, "replacement body").unwrap();
 }
 
 #[test]
@@ -1045,10 +1046,15 @@ fn r8_snapshot_replacement_at_case_equivalent_path_retires_the_old_claim() {
         .r
         .fence_report(other, vec![claim("notes/A.md", false, "replacement")]);
     let holds = holder.r.list_holds(holder.s).unwrap();
-    assert!(
-        result.is_ok(),
-        "deleted original's claim still blocks its replacement: {result:?}; holds {holds:?}"
+    assert_eq!(
+        result.unwrap_err().0.reason.as_deref(),
+        Some("editor_path_claimed")
     );
+    holder.r.fence_report(holder.s, vec![]).unwrap();
+    holder
+        .r
+        .fence_report(other, vec![claim("notes/A.md", false, "replacement")])
+        .unwrap();
     let offered_id = holds.iter().find_map(|hold| {
         (hold.mine == w::snapshot::TextOrBlob::Text(draft.clone())).then_some(hold.id)
     });
@@ -1140,10 +1146,15 @@ fn r9_snapshot_folded_directory_early_delete_false() {
         .r
         .fence_report(other, vec![claim("noteſ/A.md", false, "replacement")]);
     let holds = holder.r.list_holds(holder.s).unwrap();
-    assert!(
-        result.is_ok(),
-        "deleted original's claim still blocks its replacement: {result:?}; holds {holds:?}"
+    assert_eq!(
+        result.unwrap_err().0.reason.as_deref(),
+        Some("editor_path_claimed")
     );
+    holder.r.fence_report(holder.s, vec![]).unwrap();
+    holder
+        .r
+        .fence_report(other, vec![claim("noteſ/A.md", false, "replacement")])
+        .unwrap();
     let offered_id = holds.iter().find_map(|hold| {
         (hold.mine == w::snapshot::TextOrBlob::Text(draft.clone())).then_some(hold.id)
     });

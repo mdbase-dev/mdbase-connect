@@ -2044,10 +2044,12 @@ mod review_r3 {
                     assert_eq!(h.r.store().record(&new).unwrap().unwrap().doc, "unrelated");
                     let other = session(&mut h.r);
                     let result = h.report(other, "unrelated");
-                    assert!(
-                        result.is_ok(),
-                        "removed record's session still owns unrelated replacement path"
+                    assert_eq!(
+                        result.unwrap_err().0.reason.as_deref(),
+                        Some("editor_path_claimed")
                     );
+                    h.r.fence_report(h.s, vec![]).unwrap();
+                    h.report(other, "unrelated").unwrap();
                     assert_eq!(fs::read_to_string(h.file()).unwrap(), AHEAD);
                     let hold = h.r.store().hold(&RID).unwrap().unwrap();
                     assert_eq!(hold.mine, w::snapshot::TextOrBlob::Text(AHEAD.into()));
@@ -3328,6 +3330,149 @@ mod review_r3 {
             h.r.room_join(h.s, y).unwrap();
         }
 
+        #[test]
+        fn r13_snapshot_delete_and_reuse_keeps_draft_on_original() {
+            const BASE: &str = "---\ntitle: start\n---\nbase";
+            const MINE: &str = "---\ntitle: start\n---\nX private";
+            const PEER: &str = "---\ntitle: start\n---\npeer";
+            let (svc, mut p, mut h) = open_pair("snapshot-deleted-room-draft", BASE);
+            let y = B16([98; 16]);
+            h.r.room_join(h.s, RID).unwrap();
+            h.log.faults.offline = true;
+            save_file(&mut p, &mut h, MINE);
+            p.change(Some(BASE), PEER);
+            p.drive();
+            h.log.faults.offline = false;
+            h.r.on_log_push(LogPush::Reconnected);
+            r12_sync(&mut p, &mut h);
+            h.r.fence_report(
+                h.s,
+                vec![FenceEditor {
+                    path: PATH.into(),
+                    dirty: false,
+                    buffer: revision(MINE.as_bytes()),
+                }],
+            )
+            .unwrap();
+            h.r.testing_set_entropy(Box::new(r::crypto::TestEntropy::new(84)));
+            h.log.faults.offline = true;
+            p.op(Op::Delete(w::intent::Delete {
+                id: RID,
+                base_revision: None,
+                if_revision: None,
+            }));
+            p.drive();
+            p.op(Op::Create(Create {
+                id: y,
+                path: Some(PATH.into()),
+                type_name: None,
+                frontmatter: None,
+                body: None,
+                document: Some(Text::Inline("new Y".into())),
+            }));
+            p.drive();
+            p.r.build_snapshot_now().unwrap();
+            p.drive();
+            svc.compact(&COL, p.r.head().seq);
+            h.log.faults.offline = false;
+            let _ = h.log.poll_pushes();
+            h.r.on_log_push(LogPush::Reconnected);
+            r12_sync(&mut p, &mut h);
+            assert_eq!(h.r.stats.snapshots_installed, 1);
+            h.observe();
+            h.advance(16_001);
+            h.observe();
+            r12_sync(&mut p, &mut h);
+            let wrong =
+                h.r.store()
+                    .hold(&y)
+                    .unwrap()
+                    .is_some_and(|q| q.mine == w::snapshot::TextOrBlob::Text(MINE.into()));
+            if wrong {
+                h.r.resolve_hold(h.s, y, r::api::HoldResolution::KeepMine)
+                    .unwrap();
+                r12_sync(&mut p, &mut h);
+            }
+            assert_eq!(
+                p.r.store().record(&y).unwrap().unwrap().doc,
+                "new Y",
+                "without another write, X's draft reached the peer on Y"
+            );
+            assert!(!wrong);
+        }
+
+        #[test]
+        fn r13_empty_observed_draft_crosses_reuse() {
+            const BASE: &str = "source before clear";
+            let (svc, mut p, mut h) = open_pair("r13-empty-cross", BASE);
+            h.r.room_join(h.s, RID).unwrap();
+            h.log.faults.offline = true;
+            fs::write(h.file(), "").unwrap();
+            h.observe();
+            for _ in 0..3 {
+                h.advance(3100);
+                h.r.observe(None).unwrap();
+                h.drive();
+            }
+            p.change(Some(BASE), "other edit");
+            p.drive();
+            h.log.faults.offline = false;
+            h.r.on_log_push(LogPush::Reconnected);
+            r12_sync(&mut p, &mut h);
+            h.r.fence_report(
+                h.s,
+                vec![FenceEditor {
+                    path: PATH.into(),
+                    dirty: false,
+                    buffer: revision(b""),
+                }],
+            )
+            .unwrap();
+            p.op(Op::Rename(w::intent::Rename {
+                id: RID,
+                from: PATH.into(),
+                to: "notes/moved-x.md".into(),
+                update_refs: false,
+                if_revision: None,
+            }));
+            p.drive();
+            let y = B16([98; 16]);
+            p.op(Op::Create(Create {
+                id: y,
+                path: Some(PATH.into()),
+                type_name: None,
+                frontmatter: None,
+                body: None,
+                document: Some(Text::Inline("nonempty Y".into())),
+            }));
+            p.drive();
+            p.r.build_snapshot_now().unwrap();
+            p.drive();
+            svc.compact(&COL, p.r.head().seq);
+            let _ = h.log.poll_pushes();
+            h.r.on_log_push(LogPush::Reconnected);
+            r12_sync(&mut p, &mut h);
+            assert_eq!(h.r.stats.snapshots_installed, 1);
+            for _ in 0..3 {
+                h.advance(16_000);
+                h.r.observe(None).unwrap();
+                h.drive();
+                h.observe();
+                r12_sync(&mut p, &mut h);
+            }
+            let wrong =
+                h.r.store()
+                    .hold(&y)
+                    .unwrap()
+                    .is_some_and(|h| h.mine == w::snapshot::TextOrBlob::Text(String::new()));
+            if wrong {
+                h.r.resolve_hold(h.s, y, r::api::HoldResolution::KeepMine)
+                    .unwrap();
+                r12_sync(&mut p, &mut h);
+            }
+            let actual = p.r.store().record(&y).unwrap().unwrap().doc;
+            assert_eq!(actual, "nonempty Y");
+        }
         fn r12_sync(p: &mut Node, h: &mut Node) {
             for _ in 0..3 {
                 p.drive();

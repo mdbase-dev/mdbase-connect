@@ -1427,6 +1427,7 @@ impl<S: Store> Replica<S> {
                     file.into(),
                     record.as_ref().map(|r| r.doc.as_str()),
                     hold,
+                    false,
                     &mut releases,
                 );
                 if let Some(record) = record

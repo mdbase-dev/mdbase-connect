@@ -204,27 +204,40 @@ impl<S: Store> Replica<S> {
     /// An agreeing source follows ordinary publication when its settled exit can retire.
     /// An acknowledged absence ends the source row and leaves its displayed choice on the note.
     /// Unverified bytes keep a reservation. An unpaired or unobserved file waits for the watcher.
-    /// A verified draft becomes an ordinary choice, with an ordinary row if the editor still claims it.
+    /// A verified draft leaves an ordinary choice and any claim or outstanding delivery.
     /// A verified agreement with no choice releases the settled exit row.
-    fn handoff_room_move(
+    fn handoff_room_source(
         &mut self,
         tx: &mut Tx,
         row: &EditorWrite,
-        id: B16,
         confirmed: Option<&str>,
+        replaced: bool,
         releases: &mut Vec<(SessionId, B16)>,
     ) -> Result<(), StoreError> {
-        let existing = tx
-            .holds_put
+        let id = row.room_file.as_ref().expect("room source").record;
+        let key = path_key(&row.path);
+        if tx
+            .editor_writes_del
             .iter()
-            .rev()
-            .find(|h| h.id == id)
-            .cloned()
-            .or(self.store.hold(&id)?);
+            .any(|(deleted, _)| deleted == &key)
+        {
+            return Ok(());
+        }
+        let existing = tx.holds_put.iter().rev().find(|h| h.id == id).cloned().or(
+            if tx.holds_del.contains(&id) {
+                None
+            } else {
+                self.store.hold(&id)?
+            },
+        );
         let (file, needs_choice) = match self.store.editor_file_base(&row.path)? {
             FileBase::Text(file) => {
                 let draft = existing.is_some()
                     || (row.disk.as_deref() != Some(&file) && Some(file.as_str()) != confirmed);
+                if !draft && replaced {
+                    self.end_room_draft(tx, row, None, releases);
+                    return Ok(());
+                }
                 if !draft {
                     // An unclaimed file still at its agreement can follow ordinary
                     // publication once its last local exit write has settled.
@@ -244,6 +257,27 @@ impl<S: Store> Replica<S> {
                     }
                 }
                 (file, draft)
+            }
+            FileBase::Absent if replaced => {
+                // A move pair may still name this indexed draft as its source.
+                let draft = existing.as_ref().and_then(|h| match &h.mine {
+                    TextOrBlob::Text(text) if path_key(&h.path) == path_key(&row.path) => {
+                        Some(text.as_str())
+                    }
+                    _ => None,
+                });
+                let indexed = self.store.disk_revision(&row.path)?;
+                self.end_room_draft(
+                    tx,
+                    row,
+                    draft.filter(|d| Some(sha256(d.as_bytes())) == indexed),
+                    releases,
+                );
+                return Ok(());
+            }
+            FileBase::Unverified if replaced => {
+                self.end_room_draft(tx, row, None, releases);
+                return Ok(());
             }
             FileBase::Absent
                 if existing.is_some() && self.store.disk_revision(&row.path)?.is_none() =>
@@ -271,7 +305,7 @@ impl<S: Store> Replica<S> {
         };
         // The ordinary held file has already ingested mine. Commit that
         // observation with the offer so a rescan cannot offer it to a successor.
-        let observations = self.store.observe_editor_file(&row.path)?;
+        let observations = self.store.observe_room_draft(&row.path, &file, id)?;
         let mut verified = false;
         for o in observations {
             if o.moved_from.is_none()
@@ -290,7 +324,7 @@ impl<S: Store> Replica<S> {
             return Ok(());
         }
         if needs_choice {
-            self.handoff_verified_source(tx, row, file, confirmed, existing, releases);
+            self.handoff_verified_source(tx, row, file, confirmed, existing, replaced, releases);
         } else {
             self.retire_room_source(tx, &row.path);
         }
@@ -304,23 +338,14 @@ impl<S: Store> Replica<S> {
         file: String,
         confirmed: Option<&str>,
         existing: Option<Hold>,
+        replaced: bool,
         releases: &mut Vec<(SessionId, B16)>,
     ) {
         let id = row.room_file.as_ref().expect("room source").record;
-        let claimant = self.owner(&row.path);
-        let keep_claim = confirmed.is_some() && claimant.is_some();
-        self.end_room_source(tx, &row.path, !keep_claim);
-        if keep_claim {
-            tx.editor_writes_put.push(EditorWrite {
-                path: row.path.clone(),
-                disk: Some(file.clone()),
-                room_file: None,
-                acknowledged: None,
-                steps: Vec::new(),
-            });
-        }
-        if let Some(session) = claimant.filter(|s| self.room_member(id, *s)) {
-            releases.push((session, id));
+        self.end_room_draft(tx, row, Some(&file), releases);
+        if replaced && existing.is_some() {
+            // The successor's arrival does not change either side displayed for the old note.
+            return;
         }
         tx.holds_del.push(id);
         tx.holds_put.retain(|h| h.id != id);
@@ -333,7 +358,11 @@ impl<S: Store> Replica<S> {
             Hold {
                 id,
                 path: row.path.clone(),
-                reason: HoldReason::DeletedElsewhere,
+                reason: if replaced {
+                    HoldReason::UnknownProvenance
+                } else {
+                    HoldReason::DeletedElsewhere
+                },
                 since: self.now(),
                 base: None,
                 mine: TextOrBlob::Text(file),
@@ -344,37 +373,48 @@ impl<S: Store> Replica<S> {
         tx.holds_put.push(hold);
     }
 
-    /// A confirmed replacement retires the source without changing its existing offer.
-    fn retire_replaced_room_file(
+    /// Leave the indexed ancestor and any outstanding publication of that draft to ordinary ingest.
+    fn end_room_draft(
         &self,
         tx: &mut Tx,
         row: &EditorWrite,
+        draft: Option<&str>,
         releases: &mut Vec<(SessionId, B16)>,
-    ) -> Result<(), StoreError> {
-        let old = row.room_file.as_ref().expect("room row").record;
-        let path = row.path.as_str();
-        let held = tx.holds_put.iter().any(|h| h.id == old)
-            || (!tx.holds_del.contains(&old) && self.store.hold(&old)?.is_some());
-        if !held
-            && let FileBase::Text(live) = self.store.editor_file_base(path)?
-            && row.disk.as_deref() != Some(&live)
+    ) {
+        let id = row.room_file.as_ref().expect("room source").record;
+        let claimant = self.owner(&row.path);
+        if let Some(session) = claimant.filter(|s| self.room_member(id, *s)) {
+            releases.push((session, id));
+        }
+        let Some(draft) = draft else {
+            self.retire_room_source(tx, &row.path);
+            return;
+        };
+        let already_observed = row.disk.as_deref() == Some(draft);
+        if (already_observed && !row.steps.is_empty())
+            || (claimant.is_some() && tx.records_del.contains(&id))
         {
-            tx.holds_put.push(Hold {
-                id: old,
-                path: path.into(),
-                reason: HoldReason::UnknownProvenance,
-                since: self.now(),
-                base: None,
-                mine: TextOrBlob::Text(live),
-                theirs: None,
-                saves: 1,
-            });
+            // Include delivery to a successor which was staged in this transaction.
+            let mut ordinary = Self::staged_room_row(tx, row, id)
+                .expect("retiring room row")
+                .clone();
+            Self::end_editor_file(tx, path_key(&row.path), false);
+            ordinary.room_file = None;
+            ordinary.disk = Some(draft.into());
+            ordinary.acknowledged = None;
+            tx.editor_writes_put.push(ordinary);
+        } else {
+            self.end_room_source(tx, &row.path, claimant.is_none());
+            if claimant.is_some() {
+                tx.editor_writes_put.push(EditorWrite {
+                    path: row.path.clone(),
+                    disk: Some(draft.into()),
+                    room_file: None,
+                    acknowledged: None,
+                    steps: Vec::new(),
+                });
+            }
         }
-        self.retire_room_source(tx, path);
-        if let Some(session) = self.owner(path).filter(|s| self.room_member(old, *s)) {
-            releases.push((session, old));
-        }
-        Ok(())
     }
 
     /// A watcher's verified move can carry the row ahead of the log. When the
@@ -382,7 +422,7 @@ impl<S: Store> Replica<S> {
     pub(in crate::replica) fn carried_room_row(
         &self,
         pending: &crate::store::PendingRow,
-    ) -> Option<&EditorWrite> {
+    ) -> Option<EditorWrite> {
         use mdbn_wire::attachment_runtime_v1::Op::Legacy;
         let [Legacy(Op::Document(d))] = pending.mutation.ops.as_slice() else {
             return None;
@@ -404,11 +444,11 @@ impl<S: Store> Replica<S> {
             })
             .unwrap_or(&to.path);
         let key = path_key(target);
-        rows.find(|row| path_key(&row.path) == key)
+        rows.find(|row| path_key(&row.path) == key).cloned()
     }
 
     pub(in crate::replica) fn finish_room_move(
-        &self,
+        &mut self,
         tx: &mut Tx,
         row: &EditorWrite,
         releases: &mut Vec<(SessionId, B16)>,
@@ -421,7 +461,7 @@ impl<S: Store> Replica<S> {
             !tx.records_del.contains(&id) && self.store.record_at(&key)? == Some(id)
         };
         if !owner {
-            self.retire_replaced_room_file(tx, row, releases)?;
+            self.handoff_room_source(tx, row, None, true, releases)?;
         }
         Ok(())
     }
@@ -470,7 +510,7 @@ impl<S: Store> Replica<S> {
             if let Some(record) = self.store.record(&id)?
                 && path_key(&record.path) != path_key(&row.path)
             {
-                self.handoff_room_move(tx, &row, id, Some(&record.doc), releases)?;
+                self.handoff_room_source(tx, &row, Some(&record.doc), false, releases)?;
             }
         }
         Ok(())
@@ -490,7 +530,7 @@ impl<S: Store> Replica<S> {
             .last()
             .and_then(|(_, p)| self.carried_room_row(p))
         {
-            self.finish_room_move(tx, row, releases)?;
+            self.finish_room_move(tx, &row, releases)?;
         }
         for i in 0..tx.records_del.len() {
             let id = tx.records_del[i];
@@ -503,7 +543,7 @@ impl<S: Store> Replica<S> {
                     .filter(|r| r.room_file.as_ref().unwrap().record == id)
                     .cloned();
                 if let Some(row) = row {
-                    self.handoff_room_move(tx, &row, id, None, releases)?;
+                    self.handoff_room_source(tx, &row, None, false, releases)?;
                 }
             }
         }
@@ -528,7 +568,7 @@ impl<S: Store> Replica<S> {
                     .collect();
                 for source in sources {
                     let doc = tx.records_put[i].doc.clone();
-                    self.handoff_room_move(tx, &source, id, Some(&doc), releases)?;
+                    self.handoff_room_source(tx, &source, Some(&doc), false, releases)?;
                 }
             }
             for previous in self.room_rows_for_record(id) {
@@ -577,13 +617,7 @@ impl<S: Store> Replica<S> {
             if let Some(row) = self.room_file_row(&record.path)
                 && row.room_file.as_ref().unwrap().record != id
             {
-                if !tx
-                    .editor_writes_del
-                    .iter()
-                    .any(|(k, _)| k == &path_key(&row.path))
-                {
-                    self.retire_replaced_room_file(tx, row, releases)?;
-                }
+                self.handoff_room_source(tx, &row.clone(), None, true, releases)?;
             }
         }
         Ok(())
@@ -815,7 +849,7 @@ impl<S: Store> Replica<S> {
                 !record.is_some_and(|(p, _)| path_key(p) == key) && index.has_record_at(&key);
             let Some((path, revision)) = record else {
                 if replaced {
-                    self.retire_replaced_room_file(tx, previous, releases)?;
+                    self.handoff_room_source(tx, &previous.clone(), None, true, releases)?;
                 }
                 continue;
             };
@@ -833,19 +867,17 @@ impl<S: Store> Replica<S> {
                 .is_some_and(|r| r.modified_seq == record.modified_seq && r.revision == *revision);
             let previous = previous.clone();
             let body = sha256(previous.pieces(&record.doc).1.as_bytes());
-            if old
-                .as_ref()
-                .is_some_and(|r| path_key(&r.path) != path_key(path))
-                && key != path_key(path)
+            if replaced
+                || (key != path_key(path)
+                    && old
+                        .as_ref()
+                        .is_some_and(|r| path_key(&r.path) != path_key(path)))
             {
                 let doc = record.doc.clone();
-                self.handoff_room_move(tx, &previous, id, Some(&doc), releases)?;
-            }
-            if replaced {
-                if !tx.editor_writes_del.iter().any(|(k, _)| k == &key) {
-                    self.retire_replaced_room_file(tx, &previous, releases)?;
+                self.handoff_room_source(tx, &previous, Some(&doc), replaced, releases)?;
+                if replaced {
+                    continue;
                 }
-                continue;
             }
             if unchanged {
                 continue;

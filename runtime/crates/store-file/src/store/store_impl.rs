@@ -258,7 +258,31 @@ impl<P: FilePlatform + 'static, M: Store, D: DiskDb> Store for FileStore<P, M, D
     }
     fn observe_editor_file(&mut self, path: &str) -> StoreResult<Vec<Observation>> {
         let timers = self.timers.clone();
-        run_ready(&timers, self.editor_observation_task(path)).ok_or_else(suspended)?
+        run_ready(&timers, self.editor_observation_task(path, false)).ok_or_else(suspended)?
+    }
+    fn observe_room_draft(
+        &mut self,
+        path: &str,
+        draft: &str,
+        id: Uuid,
+    ) -> StoreResult<Vec<Observation>> {
+        let timers = self.timers.clone();
+        let observations = run_ready(&timers, self.editor_observation_task(path, true))
+            .ok_or_else(suspended)??;
+        for observation in &observations {
+            if observation.moved_from.is_none()
+                && !observation.from_replaced_file
+                && observation.provenance == Provenance::Normal
+                && matches!(&observation.now, Some(Observed::Text(file)) if file == draft)
+                && let Some(file) = self
+                    .outstanding
+                    .get_mut(&observation.token.0)
+                    .and_then(|o| o.known_after.as_mut())
+            {
+                file.id = Some(id);
+            }
+        }
+        Ok(observations)
     }
     fn editor_file_base(&self, path: &str) -> StoreResult<mdbn_replica::store::FileBase> {
         use mdbn_replica::store::FileBase;

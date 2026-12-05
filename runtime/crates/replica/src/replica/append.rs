@@ -1350,7 +1350,7 @@ impl<S: Store> Replica<S> {
             ] = p.mutation.ops.as_slice()
         {
             if let Some(carried) = self.carried_room_row(&p) {
-                self.finish_room_move(&mut tx, carried, &mut releases)?;
+                self.finish_room_move(&mut tx, &carried, &mut releases)?;
             }
             for previous in self.room_rows_for_record(d.id) {
                 let mut row = previous.clone();

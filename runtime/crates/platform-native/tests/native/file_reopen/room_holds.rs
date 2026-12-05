@@ -113,6 +113,21 @@ fn a_room_header_answer_settles_when_a_peer_deletes_the_record() {
                     .iter()
                     .map(|r| (r.path.clone(), format!("{mine} later")))
                     .collect();
+                // The ordinary row survives this restart and Keep mine (#2591).
+                let mut expected = expected;
+                if matches!(timing, BeforeReopen) && how == KeepMine && node.n == 2 {
+                    assert_eq!(
+                        node.r.store().record(&RID).unwrap().unwrap().doc,
+                        format!("{mine} later")
+                    );
+                    let retained = node.r.store().editor_writes().unwrap();
+                    let [row] = &retained[..] else {
+                        panic!("restored ordinary file {retained:?}")
+                    };
+                    assert!(row.steps.is_empty() && row.room_file.is_none());
+                    assert!(!node.r.testing_file_claim(node.s, PATH));
+                    expected.insert(PATH.into(), mine.clone());
+                }
                 assert_eq!(
                     super::sequences::files(node),
                     expected,

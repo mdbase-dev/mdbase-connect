@@ -56,6 +56,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
     pub(super) async fn editor_observation_task(
         &mut self,
         path: &str,
+        quiet_recheck: bool,
     ) -> StoreResult<Vec<Observation>> {
         self.ensure_commit_available()?;
         self.ensure_queue_drained()?;
@@ -65,8 +66,16 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
         let mut out = Vec::new();
         let mut changes = Vec::new();
         if !self.excluded(&Self::rel(path)?, &settings) {
-            self.check_path(path, &settings, &mut changes, &mut out, false, None, true)
-                .await?;
+            self.check_path(
+                path,
+                &settings,
+                &mut changes,
+                &mut out,
+                quiet_recheck,
+                None,
+                true,
+            )
+            .await?;
         }
         self.db.apply(changes).map_err(db_err)?;
         Ok(out)

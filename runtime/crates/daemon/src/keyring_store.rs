@@ -395,6 +395,14 @@ impl<S: Store> Store for KeychainKeyring<S> {
     fn observe_editor_file(&mut self, path: &str) -> StoreResult<Vec<Observation>> {
         self.inner.observe_editor_file(path)
     }
+    fn observe_room_draft(
+        &mut self,
+        path: &str,
+        draft: &str,
+        id: Uuid,
+    ) -> StoreResult<Vec<Observation>> {
+        self.inner.observe_room_draft(path, draft, id)
+    }
     fn editor_file_base(&self, path: &str) -> StoreResult<FileBase> {
         self.inner.editor_file_base(path)
     }

@@ -199,7 +199,29 @@ impl StepAudit {
             if actual != expected {
                 self.findings.insert(format!("step {step} ({action}), membership on device {} expected {expected:?}, got {actual:?}",node.n));
             }
+            let physical = files(node);
             for hold in node.r.store().holds().unwrap() {
+                if let Some(mine) = text(Some(&hold.mine))
+                    && physical.get(&hold.path).is_some_and(|file| file == mine)
+                {
+                    let indexed = node.r.store().disk_state(&hold.path);
+                    let credited = indexed.as_ref().and_then(|row| row.id);
+                    let accounted = credited.is_some_and(|id| {
+                        id == hold.id || node.r.store().record(&id).unwrap().is_none()
+                    });
+                    if !accounted
+                        || indexed.as_ref().map(|row| row.rev) != Some(revision(mine.as_bytes()))
+                    {
+                        self.findings.insert(format!(
+                            "step {step} ({action}), draft on {} at {} has index {:?} on device {}",
+                            hold.id.to_hex(),
+                            hold.path,
+                            indexed.map(|r| (r.id, r.rev)),
+                            node.n
+                        ));
+                    }
+                }
+
                 for (side, doc) in [
                     ("base", text(hold.base.as_ref())),
                     ("mine", text(Some(&hold.mine))),
@@ -5436,7 +5458,7 @@ fn the_file_manager_profile_can_refuse_a_verified_move() {
 fn room_ownership_review_seeds() {
     let mut failed = 0;
     for (label, profile) in [("room", Profile::Room), ("manager", Profile::FileManager)] {
-        for seed in 51_631..51_703 {
+        for seed in (51_631..51_703).chain(89_240..89_256) {
             for answer in 0..3 {
                 let measured = std::panic::catch_unwind(|| {
                     let (tape, room) = comparison(seed, answer, true, None, profile);
@@ -5609,6 +5631,162 @@ fn verified_unlink_ends_the_file_claim_while_membership_continues() {
         drop(pair.peer);
         for dir in dirs {
             fs::remove_dir_all(dir).unwrap();
+        }
+    }
+}
+
+#[test]
+fn r13_snapshot_index_while_all_four_checks_pass() {
+    let mut pair = Pair::new(80703);
+    pair.audit = Some(StepAudit::default());
+    for step in [
+        Step::Report(PATH.into()),
+        Step::Join(PATH.into()),
+        Step::Edit {
+            peer: false,
+            header: false,
+            path: PATH.into(),
+        },
+        Step::Link(false),
+        Step::Delete {
+            peer: true,
+            path: PATH.into(),
+        },
+        Step::Create(PATH.into()),
+        Step::Snapshot,
+        Step::Link(true),
+    ] {
+        pair.step(step).unwrap();
+    }
+    let h = &pair.holder;
+    assert_eq!(h.r.stats.snapshots_installed, 1);
+    let offer = h.r.store().hold(&RID).unwrap().unwrap();
+    let file = fs::read_to_string(h.file()).unwrap();
+    assert!(file.contains("token02z"));
+    assert_eq!(text(Some(&offer.mine)), Some(file.as_str()));
+    let index = h.r.store().disk_state(PATH).unwrap().rev;
+    let actual = revision(file.as_bytes());
+    let audit = pair.audit.as_ref().unwrap();
+    assert_eq!(audit.origins.get("token02z"), Some(&RID));
+    assert!(audit.findings.is_empty());
+    assert_eq!(
+        index, actual,
+        "the last four checks passed with an unindexed offered draft"
+    );
+}
+#[test]
+fn unclaimed_room_draft_leaves_the_same_owed_editor_steps_as_an_ordinary_draft() {
+    for transition in ["reuse", "live", "snapshot", "reopen"] {
+        for answer in 0..3 {
+            let mut reference = None;
+            for room in [false, true] {
+                let mut pair = Pair::new(51669);
+                let dirs = [pair.peer.dir.clone(), pair.holder.dir.clone()];
+                let x = records(&pair.holder)[PATH].0;
+
+                let c = NAMES[3];
+                let mine = DOCUMENT.replace("initial", "token05z token02z initial");
+                pair.step(Step::Report(PATH.into())).unwrap();
+                pair.step(Step::Edit {
+                    peer: true,
+                    header: true,
+                    path: PATH.into(),
+                })
+                .unwrap();
+                pair.step(Step::SaveBuffer {
+                    path: PATH.into(),
+                    doc: mine.clone(),
+                })
+                .unwrap();
+                let held = pair.holder.r.store().hold(&x).unwrap().unwrap();
+                assert_eq!(text(Some(&held.mine)), Some(mine.as_str()));
+                if room {
+                    pair.step(Step::Join(PATH.into())).unwrap();
+                }
+                let mut samples = Vec::new();
+                let mut state = |p: &Pair, step: &str| {
+                    let rows = p.holder.r.store().editor_writes().unwrap();
+                    for row in &rows {
+                        assert!(row.room_file.is_none(), "{transition} {answer} {step}");
+                    }
+                    samples.push((step.to_string(), rows));
+                };
+                if transition == "reuse" {
+                    pair.step(Step::Rename {
+                        peer: false,
+                        from: PATH.into(),
+                        to: c.into(),
+                    })
+                    .unwrap();
+                }
+                pair.step(Step::Release).unwrap();
+
+                if transition == "reuse" {
+                    pair.step(Step::Delete {
+                        peer: true,
+                        path: PATH.into(),
+                    })
+                    .unwrap();
+                    pair.step(Step::Rename {
+                        peer: true,
+                        from: NAMES[1].into(),
+                        to: PATH.into(),
+                    })
+                    .unwrap();
+                } else {
+                    if transition == "snapshot" {
+                        pair.step(Step::Link(false)).unwrap();
+                    }
+                    pair.step(Step::Rename {
+                        peer: true,
+                        from: PATH.into(),
+                        to: c.into(),
+                    })
+                    .unwrap();
+                    if transition == "snapshot" {
+                        pair.step(Step::Snapshot).unwrap();
+                        pair.step(Step::Link(true)).unwrap();
+                    }
+                }
+                state(&pair, "retired");
+                if transition == "reopen" {
+                    pair = pair.restart();
+                    state(&pair, "reopened");
+                }
+                pair.step(Step::Advance(310_000)).unwrap();
+                state(&pair, "scan");
+                if pair.holder.r.store().hold(&x).unwrap().is_some() {
+                    pair.step(Step::Answer(false, x, answer)).unwrap();
+                }
+                pair.step(Step::Advance(310_000)).unwrap();
+                state(&pair, "answer");
+                for path in [PATH, c] {
+                    if records(&pair.peer).contains_key(path) {
+                        pair.edit_index = Some(20);
+                        pair.step(Step::Edit {
+                            peer: true,
+                            header: false,
+                            path: path.into(),
+                        })
+                        .unwrap();
+                    }
+                }
+                pair.step(Step::Advance(310_000)).unwrap();
+                state(&pair, "later");
+                pair = pair.restart();
+                pair.step(Step::Advance(310_000)).unwrap();
+                state(&pair, "recovery");
+
+                if let Some(control) = reference.take() {
+                    assert_eq!(samples, control, "{transition} answer {answer}");
+                } else {
+                    reference = Some(samples);
+                }
+                drop(pair);
+                for d in dirs {
+                    fs::remove_dir_all(d).unwrap();
+                }
+            }
         }
     }
 }
