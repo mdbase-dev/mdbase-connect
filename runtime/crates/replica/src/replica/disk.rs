@@ -2013,10 +2013,10 @@ impl<S: Store> Replica<S> {
             let Some(conflict) = conflicts.iter().find(|c| c.id == id) else {
                 continue;
             };
-            if let Some(mut held) = self
-                .store
-                .hold(&id)?
-                .or_else(|| tx.holds_put.iter().rev().find(|h| h.id == id).cloned())
+            let held = self.store.hold(&id)?;
+            if let Some(held) = held
+                .as_ref()
+                .or_else(|| tx.holds_put.iter().rev().find(|h| h.id == id))
             {
                 // Two saved headers can conflict on reconnect. The later capture
                 // names the last verified file even while its move is unpaired.
@@ -2027,9 +2027,14 @@ impl<S: Store> Replica<S> {
                     && row.pieces(shown).0 != row.pieces(saved).0
                     && let Some(known) = &row.disk
                     && row.pieces(known).0 == row.pieces(saved).0
-                    && let Some(staged) = Self::staged_room_row(tx, row, id)
-                    && staged.matches_header_choice(&held, saved)
                 {
+                    let mut held = held.clone();
+                    let Some(staged) = Self::staged_room_row(tx, row, id) else {
+                        continue;
+                    };
+                    if !staged.matches_header_choice(&held, saved) {
+                        continue;
+                    }
                     held.mine = mine;
                     held.saves += 1;
                     staged.mark_header_choice(&held);
@@ -2261,7 +2266,8 @@ impl<S: Store> Replica<S> {
             .transpose()
             .map_err(store_err)?;
         let missing_source = matches!(source, Some(crate::store::FileBase::Absent));
-        let restore_absent = header.is_some() && missing_source
+        let restore_absent = header.is_some()
+            && missing_source
             && matches!(how, HoldResolution::KeepMine | HoldResolution::Use(_));
         // A fingerprint identifies the displayed choice. Only the file can
         // account for a saved body that differs from both base and record.
@@ -2433,12 +2439,9 @@ impl<S: Store> Replica<S> {
         // the user's bytes on disk) exactly as it was.
         self.before.insert(DiskKey::Record(id), disk_shown);
         let m = self.capture(ops, Source::Api);
-        let r = if commit_room_row {
-            self.queue_mutation_inner(m, Vec::new(), Some(session), false, release)
-        } else {
-            self.queue_hold_resolution(m, session, id)
-        }
-        .map_err(store_err)?;
+        let r = self
+            .queue_mutation_inner(m, Vec::new(), Some(session), false, release)
+            .map_err(store_err)?;
         if r.state == ReceiptState::Rejected {
             self.before.remove(&DiskKey::Record(id));
         } else {

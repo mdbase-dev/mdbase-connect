@@ -1621,6 +1621,7 @@ impl<S: Store> ClientApi for Replica<S> {
         let catalog = self.layer.catalog().unwrap_or_else(|| self.catalog.clone());
         let mut paths = std::collections::BTreeMap::new();
         let mut reported = Vec::new();
+        let mut room_report = false;
         let settings = self.store.settings().map_err(store_err)?;
         for editor in editors {
             mdbn_core::paths::check_path(&editor.path)
@@ -1645,8 +1646,9 @@ impl<S: Store> ClientApi for Replica<S> {
             }
             // Resolve the publication key before accepting any part of the report.
             let record = self.read_holder_at(&editor.path).map_err(store_err)?;
-            if let Some(id) = record
-                && self.room_member(id, session)
+            let member = record.filter(|id| self.room_member(*id, session));
+            room_report |= member.is_some() || self.room_file_row(&editor.path).is_some();
+            if let Some(id) = member
                 && self
                     .read_view_doc(&super::disk::DiskKey::Record(id))
                     .map_err(store_err)?
@@ -1665,13 +1667,12 @@ impl<S: Store> ClientApi for Replica<S> {
                 },
             );
         }
-        let room_report = reported.iter().any(|(p, id)| {
-            self.room_file_row(p).is_some() || id.is_some_and(|id| self.room_member(id, session))
-        }) || self
-            .sessions
-            .get(&session)
-            .and_then(|s| s.editors.as_ref())
-            .is_some_and(|old| old.values().any(|e| self.room_file_row(&e.path).is_some()));
+        room_report |= self.editor_publications.room_rows != 0
+            && self
+                .sessions
+                .get(&session)
+                .and_then(|s| s.editors.as_ref())
+                .is_some_and(|old| old.values().any(|e| self.room_file_row(&e.path).is_some()));
         if room_report {
             let ids = reported
                 .into_iter()

@@ -1066,3 +1066,38 @@ fn r8_snapshot_replacement_at_case_equivalent_path_retires_the_old_claim() {
         "wrong draft attribution: offers {holds:?}, peer replacement after Keep mine {replacement:?}"
     );
 }
+
+#[test]
+fn r8_leaving_an_unbound_room_never_reads_the_note_document() {
+    let (_, mut peer, mut holder) = open_pair("r8-unbound-leave", OLD);
+    peer.op(Op::Create(Create {
+        id: B16([55; 16]),
+        path: Some(DEST.into()),
+        type_name: None,
+        frontmatter: None,
+        body: None,
+        document: Some(Text::Inline("unrelated".into())),
+    }));
+    settle(&mut peer, &mut holder);
+    holder
+        .r
+        .fence_report(holder.s, vec![claim(DEST, false, "unrelated")])
+        .unwrap();
+    holder.r.room_join(holder.s, RID).unwrap();
+    assert!(
+        holder
+            .r
+            .store()
+            .editor_writes()
+            .unwrap()
+            .iter()
+            .all(|r| r.room_file.is_none())
+    );
+    fault_sql(
+        &holder,
+        "CREATE TEMP VIEW st_rec AS SELECT id,path_key,bucket,X'ff' AS row FROM main.st_rec",
+    );
+    let left = holder.r.room_leave(holder.s, RID);
+    fault_sql(&holder, "DROP VIEW temp.st_rec");
+    assert!(left.is_ok(), "unrelated record read broke leave: {left:?}");
+}

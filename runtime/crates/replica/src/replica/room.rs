@@ -283,7 +283,7 @@ impl<S: Store> Replica<S> {
     }
 
     /// The confirmed record a room is built from, or why it can hold none.
-    fn room_head(&self, record: &Uuid) -> ApiResult<(RoomHead, (u64, Hash))> {
+    fn room_head(&self, record: &Uuid) -> ApiResult<(RoomHead, String)> {
         let stored = self
             .store
             .record(record)
@@ -312,7 +312,7 @@ impl<S: Store> Replica<S> {
                 revision: row.revision,
                 body,
             },
-            (row.modified_seq, row.revision),
+            row.path,
         ))
     }
 
@@ -343,7 +343,7 @@ impl<S: Store> Replica<S> {
                 "re-syncing after a lost log tail; join the room again afterwards",
             ));
         }
-        let (head, told) = self.room_head(&record)?;
+        let (head, path) = self.room_head(&record)?;
         let existing = self.rooms.records.get(&record);
         let joined = existing.is_some_and(|r| r.local.contains_key(&session));
         if !joined {
@@ -358,7 +358,7 @@ impl<S: Store> Replica<S> {
             let room = self.rooms.records.entry(record).or_insert_with(|| Room {
                 local: BTreeMap::new(),
                 channel: Channel::default(),
-                told: Some(told),
+                told: Some((head.seq, head.revision)),
                 backlog: 0,
                 queue: VecDeque::new(),
             });
@@ -369,7 +369,7 @@ impl<S: Store> Replica<S> {
                     shown: None,
                 },
             );
-            if let Err(error) = self.editor_room_changed(record, session) {
+            if let Err(error) = self.join_room_file(record, session, path) {
                 self.room_remove(record, session);
                 return Err(super::submit::store_err(error));
             }
@@ -452,7 +452,7 @@ impl<S: Store> Replica<S> {
     pub(super) fn room_leave_now(&mut self, session: SessionId, record: Uuid) -> ApiResult<()> {
         self.session(session)?;
         if self.room_remove(record, session) {
-            self.editor_room_changed(record, session)
+            self.leave_room_file(record, session)
                 .map_err(super::submit::store_err)?;
         }
         self.room_step();

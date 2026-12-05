@@ -70,16 +70,17 @@ impl RoomFileHistory {
 impl<S: Store> Replica<S> {
     pub(in crate::replica) fn room_file_row(&self, path: &str) -> Option<&EditorWrite> {
         // An exit retains its durable room history until the decision settles.
-        if self.editor_publications.paths.is_empty() {
+        if self.editor_publications.room_rows == 0 {
             return None;
         }
         self.editor_row(path).filter(|row| row.room_file.is_some())
     }
 
-    fn room_files(&self) -> impl Iterator<Item = (&EditorWrite, B16)> {
-        self.editor_publications
-            .paths
-            .values()
+    pub(super) fn room_files(&self) -> impl Iterator<Item = (&EditorWrite, B16)> {
+        (self.editor_publications.room_rows != 0)
+            .then_some(&self.editor_publications.paths)
+            .into_iter()
+            .flat_map(|rows| rows.values())
             .filter_map(|row| Some((row, row.room_file.as_ref()?.record)))
     }
 
@@ -92,9 +93,11 @@ impl<S: Store> Replica<S> {
     }
 
     pub(in crate::replica) fn awaiting_room_move(&self, path: &str) -> bool {
-        self.editor_publications
-            .missing_room_sources
-            .contains_key(&path_key(path))
+        !self.editor_publications.missing_room_sources.is_empty()
+            && self
+                .editor_publications
+                .missing_room_sources
+                .contains_key(&path_key(path))
     }
 
     pub(in crate::replica) fn wait_for_room_move(
@@ -155,7 +158,8 @@ impl<S: Store> Replica<S> {
             {
                 continue;
             }
-            if let Some((path, id)) = self.room_file_row(&path)
+            if let Some((path, id)) = self
+                .room_file_row(&path)
                 .map(|r| (r.path.clone(), r.room_file.as_ref().unwrap().record))
             {
                 self.finish_editor_file(&path, None, false, true)?;
@@ -294,11 +298,7 @@ impl<S: Store> Replica<S> {
                 .get_mut(i)
                 .filter(|r| r.room_file.as_ref().is_some_and(|h| h.record == id));
         }
-        if tx
-            .editor_writes_del
-            .iter()
-            .any(|(k, _)| k == &key)
-        {
+        if tx.editor_writes_del.iter().any(|(k, _)| k == &key) {
             return None;
         }
         tx.editor_writes_put.push(previous.clone());
@@ -310,7 +310,7 @@ impl<S: Store> Replica<S> {
         tx: &mut Tx,
         mutation: &mdbn_wire::attachment_runtime_v1::Mutation,
     ) -> Result<(), StoreError> {
-        if self.room_files().next().is_none() {
+        if self.editor_publications.room_rows == 0 {
             return Ok(());
         }
         for i in 0..tx.records_put.len() {
@@ -935,37 +935,45 @@ impl<S: Store> Replica<S> {
         Ok(())
     }
 
-    pub(in crate::replica) fn editor_room_changed(
+    pub(in crate::replica) fn join_room_file(
         &mut self,
         id: B16,
         session: SessionId,
+        confirmed_path: String,
     ) -> Result<(), StoreError> {
-        let Some(paths) = self
+        let path = match self.layer.record_change(&crate::convert::uuid(&id)) {
+            Some(Some(row)) => &row.path,
+            Some(None) => return Ok(()),
+            None => &confirmed_path,
+        };
+        let Some(claim) = self
             .sessions
             .get(&session)
-            .and_then(|state| state.editors.as_ref())
-            .filter(|paths| !paths.is_empty())
+            .and_then(|s| s.editors.as_ref()?.get(&path_key(path)))
         else {
             return Ok(());
         };
-        let Some((path, _)) = self.read_view_doc(&DiskKey::Record(id))? else {
-            return Ok(());
-        };
-        let Some(claim) = paths.get(&path_key(&path)) else {
-            return Ok(());
-        };
-        if claim.path != path {
+        if claim.path != *path {
             return Err(StoreError::Io(
                 "editor path spelling differs from the room record".into(),
             ));
         }
-        if self.room_member(id, session) {
-            self.bind_room_file(&path, id)
-        } else if self.room_file_row(&path).is_some() {
-            self.resume_room_file(&path)
-        } else {
-            Ok(())
+        self.bind_room_file(&claim.path.clone(), id)
+    }
+
+    pub(in crate::replica) fn leave_room_file(
+        &mut self,
+        id: B16,
+        session: SessionId,
+    ) -> Result<(), StoreError> {
+        let path = self
+            .room_rows_for_record(id)
+            .find(|row| self.owner(&row.path) == Some(session))
+            .map(|row| row.path.clone());
+        if let Some(path) = path {
+            self.resume_room_file(&path)?;
         }
+        Ok(())
     }
 
     pub(super) fn prepare_room_binding(

@@ -28,6 +28,7 @@ pub const ROOM_FILE_RECLAIM_MS: u64 = 15_000;
 #[derive(Default)]
 pub(crate) struct EditorPublications {
     paths: BTreeMap<String, EditorWrite>,
+    pub(super) room_rows: usize,
     outcomes: BTreeMap<B16, EditorOutcome>,
     deliveries: BTreeMap<String, Delivery>,
     exits: BTreeMap<String, RoomExit>,
@@ -142,9 +143,8 @@ impl<S: Store> Replica<S> {
             if let Some(row) = self.editor_publications.paths.remove(&key)
                 && row.room_file.is_some()
             {
-                self.editor_publications
-                    .missing_room_sources
-                    .remove(&key);
+                self.editor_publications.room_rows -= 1;
+                self.editor_publications.missing_room_sources.remove(&key);
             }
             self.editor_publications.exits.remove(&key);
             if end_claim {
@@ -160,12 +160,19 @@ impl<S: Store> Replica<S> {
             {
                 self.abandon_delivery(&key);
             }
-            if row.room_file.is_none() {
-                if self.room_file_row(&row.path).is_some() {
-                    self.editor_publications
-                        .missing_room_sources
-                        .remove(&key);
-                }
+            let bound = row.room_file.is_some();
+            let was_bound = self
+                .editor_publications
+                .paths
+                .get(&key)
+                .is_some_and(|r| r.room_file.is_some());
+            if bound && !was_bound {
+                self.editor_publications.room_rows += 1;
+            } else if !bound && was_bound {
+                self.editor_publications.room_rows -= 1;
+                self.editor_publications.missing_room_sources.remove(&key);
+            }
+            if !bound {
                 self.editor_publications.exits.remove(&key);
             }
             self.editor_publications.paths.insert(key, row);
@@ -242,9 +249,10 @@ impl<S: Store> Replica<S> {
             self.complete_key(tx, mutation, &path, false);
         }
         for receipt in &tx.local_receipts_put {
-            if self.editor_publications.paths.values().any(|row| {
-                row.room_file.is_some() && row.steps.iter().any(|s| s.mutation == receipt.mutation)
-            }) && receipt.state == mdbn_wire::client::ReceiptState::Rejected
+            if receipt.state == mdbn_wire::client::ReceiptState::Rejected
+                && self
+                    .room_files()
+                    .any(|(row, _)| row.steps.iter().any(|s| s.mutation == receipt.mutation))
                 && matches!(
                     self.editor_publications.outcomes.get(&receipt.mutation),
                     Some(EditorOutcome::Pending { .. })
@@ -459,15 +467,15 @@ impl<S: Store> Replica<S> {
         for (path, target) in targets {
             if target.is_some()
                 && (!tx.ack_observations.is_empty()
-                    || tx
-                        .editor_writes_del
-                        .iter()
-                        .any(|(k, _)| *k == path_key(&path))
-                        && self.room_file_row(&path).is_some()
-                    || tx
-                        .editor_writes_put
-                        .iter()
-                        .any(|r| r.room_file.is_some() && r.path == path))
+                    || self.editor_publications.room_rows != 0 && {
+                        let key = path_key(&path);
+                        tx.editor_writes_del.iter().any(|(k, _)| *k == key)
+                            && self.room_file_row(&path).is_some()
+                            || tx
+                                .editor_writes_put
+                                .iter()
+                                .any(|r| r.room_file.is_some() && path_key(&r.path) == key)
+                    })
             {
                 continue;
             }
@@ -565,7 +573,14 @@ impl<S: Store> Replica<S> {
         let now = self.now();
         let rows = self.store.editor_writes()?;
         let paths: Vec<_> = rows.iter().map(|r| r.path.clone()).collect();
-        self.editor_publications.paths = rows.into_iter().map(|r| (path_key(&r.path), r)).collect();
+        self.editor_publications.room_rows = 0;
+        self.editor_publications.paths = rows
+            .into_iter()
+            .map(|r| {
+                self.editor_publications.room_rows += usize::from(r.room_file.is_some());
+                (path_key(&r.path), r)
+            })
+            .collect();
         let mut awaiting = Vec::new();
         for path in paths {
             let key = path_key(&path);
@@ -648,7 +663,9 @@ impl<S: Store> Replica<S> {
     pub(super) fn editor_claim_ended(&mut self, key: &str) {
         self.abandon_delivery(key);
         self.editor_publications.exits.remove(key);
-        self.reserve_editor_file(key, self.now());
+        if self.editor_publications.paths.contains_key(key) {
+            self.reserve_editor_file(key, self.now());
+        }
     }
 
     fn reserve_editor_file(&mut self, key: &str, now: i64) {
@@ -788,7 +805,7 @@ impl<S: Store> Replica<S> {
         target: String,
     ) -> Result<Option<mdbn_core::plan::admission::RecordWriteTooLarge>, StoreError> {
         let key = path_key(path);
-        if let Some(row) = self.editor_row(path)
+        if let Some(row) = self.editor_publications.paths.get(&key)
             && row.room_file.is_some()
             && row.pieces(&base).1 != row.pieces(&target).1
         {
@@ -1634,10 +1651,12 @@ impl<S: Store> Replica<S> {
             row.acknowledged = None;
         }
         let mut tx = Tx::default();
-        let through = if shown {
+        let through = if shown && !bound {
+            row.steps.len()
+        } else if shown {
             row.steps
                 .iter()
-                .position(|step| bound && step.changed[1])
+                .position(|step| step.changed[1])
                 .unwrap_or(row.steps.len())
         } else {
             prefix
@@ -1662,7 +1681,10 @@ impl<S: Store> Replica<S> {
             DiskKey::Record(id),
             Some(Shown {
                 path: path.to_owned(),
-                rev: sha256(known.as_bytes()),
+                rev: match known {
+                    Cow::Borrowed(_) => observed,
+                    Cow::Owned(_) => sha256(known.as_bytes()),
+                },
             }),
         );
         if let Some((base, new)) = edit {
