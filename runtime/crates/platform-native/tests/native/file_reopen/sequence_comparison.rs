@@ -145,22 +145,68 @@ fn moved_choice_file<'a>(
     pair.renamed_file(source, disk).map(|(path, _)| path)
 }
 
-// Take theirs discards the offered document even when the same record's
-// only physical draft is now at its new name. An unindexed or independent
-// copy, or a single byte of later typing, must keep its own evidence.
+// Let the native watcher settle against the exact index and physical files at
+// the answer. Its private clock and in-memory disk rows leave the live pair's
+// pending observations and timers alone.
+fn observed_move_owner(node: &Node, destination: &str) -> Option<B16> {
+    use mdbn_store_file::diskdb::{DiskDb, Kind, MemDiskDb};
+
+    let live = node.r.store();
+    let mut index = MemDiskDb::default();
+    let rows = live.disk_paths().into_iter().map(|(path, _)| {
+        let row = live.disk_state(&path).unwrap();
+        (Kind::Disk, path.into_bytes(), Some(row.to_bytes()))
+    });
+    index.apply(rows.collect()).unwrap();
+    let clock = Now(Rc::new(Cell::new(node.now.0.get())));
+    let config = mdbn_store_file::Config::default();
+    let window = config.move_window_ms;
+    let mut watcher = FileStore::open(
+        live.platform().clone(),
+        MemStore::new(),
+        index,
+        Box::new(clock.clone()),
+        config,
+    )
+    .unwrap();
+    let mut reports = watcher.observe(None).unwrap();
+    clock.0.set(clock.0.get() + window + 1);
+    reports.extend(watcher.observe(None).unwrap());
+    let moved = reports
+        .iter()
+        .find(|o| o.path == destination && o.moved_from.is_some())?;
+    live.disk_state(moved.moved_from.as_deref()?)?.id
+}
+
+// Take theirs can discard the same physical file at a new name. Check both the
+// native file ID and the complete document the person saw before answering.
 fn discarded_mine_file(pair: &Pair, hold: &w::client::Hold) -> Option<String> {
     let mine = text(Some(&hold.mine))?;
     let mut holder_path = None;
     for node in [&pair.holder, &pair.peer] {
+        if records(node)
+            .values()
+            .any(|(id, doc)| *id != hold.id && doc == mine)
+            || node.r.store().holds().unwrap().iter().any(|h| {
+                text(h.theirs.as_ref()) == Some(mine)
+                    || (node.n != pair.holder.n || h.id != hold.id)
+                        && text(Some(&h.mine)) == Some(mine)
+            })
+        {
+            return None;
+        }
         for (path, doc) in files(node) {
             if doc != mine {
                 continue;
             }
-            let indexed = node.r.store().disk_state(&path)?;
-            if indexed.id != Some(hold.id)
-                || indexed.file_id.is_none()
-                || indexed.file_id != physical_file(node, &path)
-            {
+            let fid = physical_file(node, &path)?;
+            let owner = node
+                .r
+                .store()
+                .disk_state(&path)
+                .filter(|r| r.file_id == Some(fid))
+                .and_then(|r| r.id);
+            if owner.or_else(|| observed_move_owner(node, &path)) != Some(hold.id) {
                 return None;
             }
             if node.n == pair.holder.n && holder_path.replace(path).is_some() {
@@ -2800,4 +2846,227 @@ fn keep_mine_restores_the_original_file_after_a_held_file_moves_and_the_peer_del
         fs::remove_dir_all(dir).unwrap();
     }
     assert_eq!(actual, Some(doc));
+}
+
+#[test]
+fn a_room_exit_preserves_the_later_peer_body_after_a_moved_header_choice() {
+    let b = "notes/b.md";
+    let c = "new/folder/c.md";
+    for answer in 0..3 {
+        let mut p = Pair::new(5773);
+        let dirs = [p.holder.dir.clone(), p.peer.dir.clone()];
+        for action in [
+            Step::Report(PATH.into()),
+            Step::Join(PATH.into()),
+            Step::Edit {
+                peer: true,
+                header: true,
+                path: PATH.into(),
+            },
+            Step::Edit {
+                peer: false,
+                header: true,
+                path: PATH.into(),
+            },
+            Step::Rename {
+                peer: false,
+                from: PATH.into(),
+                to: c.into(),
+            },
+            Step::Rename {
+                peer: true,
+                from: PATH.into(),
+                to: b.into(),
+            },
+            Step::Edit {
+                peer: true,
+                header: false,
+                path: b.into(),
+            },
+            Step::Rename {
+                peer: false,
+                from: c.into(),
+                to: b.into(),
+            },
+        ] {
+            p.step(action).unwrap();
+        }
+        let peer_word = "token06z";
+        let choice = p.holder.r.store().hold(&RID).unwrap().unwrap();
+        assert!(!text(choice.theirs.as_ref()).unwrap().contains(peer_word));
+        assert!(records(&p.peer)[b].1.contains(peer_word));
+        p.step(Step::Answer(false, RID, 1)).unwrap();
+        p = p.restart();
+        let latest = edited_note(&files(&p.holder)[b], false, 11);
+        p.edit_index = Some(11);
+        p.step(Step::SaveBuffer {
+            path: b.into(),
+            doc: latest,
+        })
+        .unwrap();
+        settle_files(&mut p).unwrap();
+        let record = &records(&p.peer)[b].1;
+        let choice = p.holder.r.store().hold(&RID).unwrap();
+        assert!(
+            record.contains(peer_word)
+                || choice
+                    .as_ref()
+                    .and_then(|h| text(h.theirs.as_ref()))
+                    .is_some_and(|doc| doc.contains(peer_word))
+        );
+        if !record.contains("token11z") || !record.contains(peer_word) {
+            let h = choice.expect("the room exit must offer the two body edits");
+            assert_eq!(h.id, RID);
+            assert!(text(Some(&h.mine)).unwrap().contains("token11z"));
+            assert!(text(h.theirs.as_ref()).unwrap().contains(peer_word));
+        }
+        let mut evidence = Evidence::default();
+        final_checks(&mut p, &mut evidence, answer).unwrap();
+        assert!(evidence.problems.is_empty(), "{:?}", evidence.problems);
+        drop(p);
+        for dir in dirs {
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+}
+
+#[test]
+fn take_theirs_discards_the_renamed_physical_file_and_protects_a_separate_copy() {
+    let c = "new/folder/c.md";
+    let b = "notes/b.md";
+    for (copy, keep_source) in [(false, false), (true, false), (true, true)] {
+        let mut p = Pair::new(5773);
+        let dirs = [p.peer.dir.clone(), p.holder.dir.clone()];
+        for (index, step) in [
+            (0, Step::Report(PATH.into())),
+            (0, Step::Join(PATH.into())),
+            (
+                1,
+                Step::Edit {
+                    peer: true,
+                    header: true,
+                    path: PATH.into(),
+                },
+            ),
+            (
+                3,
+                Step::Edit {
+                    peer: false,
+                    header: true,
+                    path: PATH.into(),
+                },
+            ),
+        ] {
+            p.edit_index = Some(index);
+            p.step(step).unwrap();
+        }
+        let room = has_room_file(&p.holder, PATH);
+        let source = p.holder.r.store().disk_state(PATH).unwrap();
+        assert_eq!(source.id, Some(RID));
+        let indexed_file = source.file_id;
+        assert_eq!(indexed_file, physical_file(&p.holder, PATH));
+        if copy {
+            let to = p.holder.dir.join("vault").join(c);
+            fs::create_dir_all(to.parent().unwrap()).unwrap();
+            fs::copy(p.holder.file(), &to).unwrap();
+            assert_ne!(indexed_file, physical_file(&p.holder, c));
+            if !keep_source {
+                fs::remove_file(p.holder.file()).unwrap();
+            }
+            p.holder.observe();
+        } else {
+            p.step(Step::Rename {
+                peer: false,
+                from: PATH.into(),
+                to: c.into(),
+            })
+            .unwrap();
+            assert_eq!(indexed_file, physical_file(&p.holder, c));
+        }
+        assert_eq!(
+            observed_move_owner(&p.holder, c),
+            (!keep_source).then_some(RID)
+        );
+        p.step(Step::Rename {
+            peer: true,
+            from: PATH.into(),
+            to: b.into(),
+        })
+        .unwrap();
+        p = p.restart();
+        let choice = p.holder.r.store().hold(&RID).unwrap().unwrap();
+        let mine = files(&p.holder)[c].clone();
+        assert_eq!(text(Some(&choice.mine)), Some(mine.as_str()));
+        assert_eq!(
+            discarded_mine_file(&p, &choice).as_deref(),
+            (!keep_source).then_some(c)
+        );
+        let mut evidence = Evidence::default();
+        execute(&mut p, &mut evidence, Step::Answer(false, RID, 2)).unwrap();
+        p.step(Step::Advance(3_001)).unwrap();
+        let copied = files(&p.holder).get(c) == Some(&mine);
+        let offers_copy = p
+            .holder
+            .r
+            .store()
+            .holds()
+            .unwrap()
+            .iter()
+            .any(|h| h.path == c && text(Some(&h.mine)) == Some(mine.as_str()));
+        assert_eq!(copied || offers_copy, keep_source || !room);
+        for node in [&p.peer, &p.holder] {
+            let (id, doc) = &records(node)[b];
+            assert_eq!(*id, RID);
+            assert!(doc.contains("token01z"));
+            if room || keep_source {
+                assert_eq!(files(node).get(b), Some(doc));
+            }
+            if keep_source {
+                assert!(
+                    records(node)
+                        .get(c)
+                        .is_some_and(|(owner, doc)| *owner != RID && doc == &mine)
+                        || node
+                            .r
+                            .store()
+                            .holds()
+                            .unwrap()
+                            .iter()
+                            .any(|h| h.path == c && text(Some(&h.mine)) == Some(mine.as_str()))
+                );
+            }
+        }
+        p.step(Step::Rename {
+            peer: true,
+            from: b.into(),
+            to: PATH.into(),
+        })
+        .unwrap();
+        // Resolve any further ordinary choice independently of the first one.
+        final_checks(&mut p, &mut evidence, if keep_source { 1 } else { 2 }).unwrap();
+        assert!(evidence.problems.is_empty(), "{:?}", evidence.problems);
+        for node in [&p.peer, &p.holder] {
+            assert_eq!(records(node)[PATH].0, RID);
+            assert_eq!(files(node)[PATH], records(node)[PATH].1);
+            if keep_source {
+                assert!(files(node).values().any(|s| s.contains("token03z")));
+            }
+        }
+        drop(p);
+        for dir in dirs {
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+}
+
+#[test]
+fn confirmed_body_survives_the_moved_file_program_for_each_answer() {
+    for answer in 0..3 {
+        let (_, evidence) = comparison(5773, answer, true, None, Profile::FileManager);
+        assert!(
+            evidence.problems.is_empty(),
+            "answer {answer}: {:?}",
+            evidence.problems
+        );
+    }
 }

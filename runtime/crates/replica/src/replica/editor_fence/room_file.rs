@@ -35,11 +35,18 @@ impl<S: Store> Replica<S> {
         self.editor_row(path).filter(|row| row.room_file.is_some())
     }
 
-    fn room_row_for_record(&self, id: B16) -> Option<&EditorWrite> {
+    pub(in crate::replica) fn room_rows_for_record(
+        &self,
+        id: B16,
+    ) -> impl Iterator<Item = &EditorWrite> {
         self.editor_publications
             .paths
             .values()
-            .find(|r| r.room_file.as_ref().is_some_and(|h| h.record == id))
+            .filter(move |r| r.room_file.as_ref().is_some_and(|h| h.record == id))
+    }
+
+    fn room_row_for_record(&self, id: B16) -> Option<&EditorWrite> {
+        self.room_rows_for_record(id).next()
     }
 
     pub(in crate::replica) fn awaiting_room_move(&self, path: &str) -> bool {
@@ -208,6 +215,34 @@ impl<S: Store> Replica<S> {
         Ok(true)
     }
 
+    // Handoff can retire the old path and stage a row for the same ID in one
+    // transaction. Advance that row, or the surviving source still waiting for a move.
+    fn staged_room_row<'a>(
+        tx: &'a mut Tx,
+        previous: &EditorWrite,
+        id: B16,
+    ) -> Option<&'a mut EditorWrite> {
+        if let Some(i) = tx
+            .editor_writes_put
+            .iter()
+            .rposition(|r| r.path == previous.path)
+        {
+            return tx
+                .editor_writes_put
+                .get_mut(i)
+                .filter(|r| r.room_file.as_ref().is_some_and(|h| h.record == id));
+        }
+        if tx
+            .editor_writes_del
+            .iter()
+            .any(|(key, _)| key == &path_key(&previous.path))
+        {
+            return None;
+        }
+        tx.editor_writes_put.push(previous.clone());
+        tx.editor_writes_put.last_mut()
+    }
+
     pub(in crate::replica) fn stage_room_history(
         &self,
         tx: &mut Tx,
@@ -243,62 +278,45 @@ impl<S: Store> Replica<S> {
             {
                 let doc = record.doc.clone();
                 self.handoff_room_move(tx, previous, id, &doc)?;
-                continue;
             }
-            if tx
-                .editor_writes_del
-                .iter()
-                .any(|(key, _)| key == &path_key(&previous.path))
-            {
-                continue;
-            }
-            let old_body = previous.pieces(&old.doc).1;
-            let new_body = previous.pieces(&record.doc).1;
-            if old_body == new_body {
-                continue;
-            }
-            let row = if let Some(i) = tx
-                .editor_writes_put
-                .iter()
-                .rposition(|r| r.path == previous.path)
-            {
-                &mut tx.editor_writes_put[i]
-            } else {
-                tx.editor_writes_put.push(previous.clone());
-                tx.editor_writes_put
-                    .last_mut()
-                    .expect("just pushed editor row")
-            };
-            // The file that produced a successful conditional capture is the
-            // common ancestor of further file saves and the confirmed merge.
-            // Replaying the same diff from the old agreement duplicates lines.
-            if tx.pending_del.contains(&mutation.id)
-                && self.settle_room_capture(row, mutation, record.id)?
-            {
-                continue;
-            }
-            if let Some(history) = &mut row.room_file {
-                let mut insertions = false;
-                let mut unknown_or_removed = false;
-                for op in &mutation.ops {
-                    use mdbn_wire::attachment_runtime_v1::Op::Legacy;
-                    match op {
-                        Legacy(Op::Update(u) | Op::UpdateLive(u)) if u.id == record.id => {
-                            if let Some(edits) = &u.body_edits {
-                                insertions |= !edits.is_empty();
-                                unknown_or_removed |= edits.iter().any(|e| e.start < e.end);
-                            }
-                            unknown_or_removed |= u.body.is_some();
-                        }
-                        Legacy(Op::Document(d)) if d.id == record.id => unknown_or_removed = true,
-                        Legacy(Op::Rename(r)) if r.update_refs => unknown_or_removed = true,
-                        _ => {}
-                    }
+            for previous in self.room_rows_for_record(id) {
+                let record = &tx.records_put[i];
+                let old_body = previous.pieces(&old.doc).1;
+                let new_body = previous.pieces(&record.doc).1;
+                if old_body == new_body {
+                    continue;
                 }
-                history.confirmed(
-                    sha256(new_body.as_bytes()),
-                    unknown_or_removed || !insertions,
-                );
+                let body = sha256(new_body.as_bytes());
+                let confirmed_capture = tx.pending_del.contains(&mutation.id);
+                let Some(row) = Self::staged_room_row(tx, previous, id) else {
+                    continue;
+                };
+                // The file that produced a successful conditional capture is the
+                // common ancestor of further file saves and the confirmed merge.
+                // Replaying the same diff from the old agreement duplicates lines.
+                if confirmed_capture && self.settle_room_capture(row, mutation, id)? {
+                    continue;
+                }
+                if let Some(history) = &mut row.room_file {
+                    let mut insertions = false;
+                    let mut unknown_or_removed = false;
+                    for op in &mutation.ops {
+                        use mdbn_wire::attachment_runtime_v1::Op::Legacy;
+                        match op {
+                            Legacy(Op::Update(u) | Op::UpdateLive(u)) if u.id == id => {
+                                if let Some(edits) = &u.body_edits {
+                                    insertions |= !edits.is_empty();
+                                    unknown_or_removed |= edits.iter().any(|e| e.start < e.end);
+                                }
+                                unknown_or_removed |= u.body.is_some();
+                            }
+                            Legacy(Op::Document(d)) if d.id == id => unknown_or_removed = true,
+                            Legacy(Op::Rename(r)) if r.update_refs => unknown_or_removed = true,
+                            _ => {}
+                        }
+                    }
+                    history.confirmed(body, unknown_or_removed || !insertions);
+                }
             }
         }
         Ok(())
@@ -333,6 +351,18 @@ impl<S: Store> Replica<S> {
         let new_body = row.pieces(after).1;
         if row.pieces(before).1 == new_body {
             return Ok(false);
+        }
+        if new.path != row.path
+            && self
+                .room_rows_for_record(id)
+                .any(|other| other.path != row.path)
+        {
+            // A second binding for this ID has its own file agreement.
+            row.room_file
+                .as_mut()
+                .expect("room row")
+                .confirmed(sha256(new_body.as_bytes()), true);
+            return Ok(true);
         }
         let file = match self.editor_publications.captured_files.get(&mutation.id) {
             Some(file) => Some(file.clone()),
@@ -522,25 +552,26 @@ impl<S: Store> Replica<S> {
                 tx.records_put.iter().find(|r| r.id == id)
             }
             .ok_or_else(|| StoreError::Corrupt("missing staged room record".into()))?;
+            if old
+                .as_ref()
+                .is_some_and(|r| r.modified_seq == record.modified_seq && r.revision == *revision)
+            {
+                continue;
+            }
+            let body = sha256(previous.pieces(&record.doc).1.as_bytes());
             if let Some(old) = &old
                 && old.path != *path
                 && previous.path != *path
             {
                 let doc = record.doc.clone();
                 self.handoff_room_move(tx, previous, id, &doc)?;
-                continue;
             }
-            if old.is_some_and(|r| r.modified_seq == record.modified_seq && r.revision == *revision)
-            {
-                continue;
+            if let Some(row) = Self::staged_room_row(tx, previous, id) {
+                row.room_file
+                    .as_mut()
+                    .expect("room row")
+                    .confirmed(body, true);
             }
-            let mut row = previous.clone();
-            let body = sha256(row.pieces(&record.doc).1.as_bytes());
-            row.room_file
-                .as_mut()
-                .expect("room row")
-                .confirmed(body, true);
-            tx.editor_writes_put.push(row);
         }
         Ok(())
     }

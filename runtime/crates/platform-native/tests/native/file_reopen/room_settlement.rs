@@ -1063,3 +1063,219 @@ fn peer_rename_after_body_handoff_matches_the_ordinary_conflict() {
         assert_eq!(outcomes[0], outcomes[1]);
     }
 }
+
+#[test]
+fn a_peer_body_confirmed_at_the_new_name_is_remembered_by_the_old_room_row() {
+    for snapshot in [false, true] {
+        let (svc, mut p, mut h) = bound("moved-confirmed-body");
+        p.change(Some(OLD), HEADER);
+        settle(&mut p, &mut h);
+        let ahead = doc("holder ahead").replace("old", "holder title");
+        save_file(&mut p, &mut h, &ahead);
+        assert!(h.r.store().hold(&RID).unwrap().is_some());
+        if snapshot {
+            h.log.faults.offline = true;
+        }
+        move_peer(&mut p);
+        if !snapshot {
+            settle(&mut p, &mut h);
+        }
+        let later = HEADER.replace("base", "peer word");
+        let version = |s: &str| DocVersion {
+            path: DEST.into(),
+            doc: Text::Inline(s.into()),
+        };
+        p.op(Op::Document(Document {
+            id: RID,
+            base: Some(version(HEADER)),
+            new: Some(version(&later)),
+            if_revision: None,
+        }));
+        p.drive();
+        if snapshot {
+            p.r.build_snapshot_now().unwrap();
+            p.drive();
+            svc.compact(&COL, p.r.head().seq);
+            h.log.faults.offline = false;
+            let _ = h.log.poll_pushes();
+            h.r.on_log_push(LogPush::Reconnected);
+        }
+        settle(&mut p, &mut h);
+        assert_eq!(h.r.stats.snapshots_installed, u64::from(snapshot));
+        assert_eq!(h.r.store().record(&RID).unwrap().unwrap().path, DEST);
+        let rows = h.r.store().editor_writes().unwrap();
+        let history = rows
+            .iter()
+            .find(|r| r.path == PATH)
+            .and_then(|r| r.room_file.as_ref())
+            .unwrap();
+        assert_eq!(history.record, RID);
+        assert!(
+            history.bodies.contains(&revision(b"peer word")),
+            "snapshot={snapshot}, history={history:?}"
+        );
+        release(&mut p, &mut h);
+        h.advance(ROOM_FILE_RECLAIM_MS);
+        observe_pair(&mut p, &mut h);
+        let record = record_text(&h).unwrap();
+        let hold = h.r.store().hold(&RID).unwrap();
+        assert!(
+            record.contains("peer word")
+                || hold
+                    .and_then(|h| h.theirs)
+                    .is_some_and(|s| s == w::snapshot::TextOrBlob::Text(later))
+        );
+    }
+}
+
+#[test]
+fn compacted_confirmation_remembers_the_peer_body_after_the_original_record_moves() {
+    let (svc, mut p, mut h) = open_pair("compacted-moved-room-body", "a\n");
+    p.r.room_join(p.s, RID).unwrap();
+    h.r.room_join(h.s, RID).unwrap();
+    confirm_body(&mut p, &mut h, "a\n", "b\na\n");
+    save_file(&mut p, &mut h, "a\na\n");
+    release(&mut p, &mut h);
+    h.now.0.set(h.now.0.get() + ROOM_FILE_RECLAIM_MS);
+    h.r.tick();
+    let mut accepted = None;
+    for _ in 0..20 {
+        for call in h.r.take_log_calls() {
+            let append = matches!(call.request, LogRequest::Append(_));
+            let response = h.log.call(call.request);
+            if append && response.is_ok() {
+                h.log.faults.offline = true;
+                h.r.on_log_reply(call.id, Err(r::log::LogError::NoResponse));
+                accepted = Some(h.r.store().pending(None, 1).unwrap()[0].mutation.id);
+                break;
+            }
+            h.r.on_log_reply(call.id, response);
+        }
+        if accepted.is_some() {
+            break;
+        }
+        h.r.tick();
+    }
+    let mutation =
+        accepted.expect("the log accepted the room capture without delivering its entry");
+    let ahead = "a\na\nlocally ahead";
+    fs::write(h.file(), ahead).unwrap();
+    h.report(h.s, ahead).unwrap();
+    p.drive();
+    let merged = record_text(&p).unwrap();
+    assert_eq!(merged, "b\na\na\n");
+    move_peer(&mut p);
+    let later = format!("{merged}\nlater peer word");
+    let version = |doc: String| DocVersion {
+        path: DEST.into(),
+        doc: Text::Inline(doc),
+    };
+    p.op(Op::Document(Document {
+        id: RID,
+        base: Some(version(merged.clone())),
+        new: Some(version(later.clone())),
+        if_revision: None,
+    }));
+    p.drive();
+    p.r.build_snapshot_now().unwrap();
+    p.drive();
+    svc.compact(&COL, p.r.head().seq);
+    h.log.faults.offline = false;
+    let _ = h.log.poll_pushes();
+    h.r.on_log_push(LogPush::Reconnected);
+    // Hold any duplicate append response until the snapshot has crossed the
+    // accepted entry. Its writer receipt must settle the capture by record ID.
+    let mut retries = Vec::new();
+    for _ in 0..60 {
+        for push in h.log.poll_pushes() {
+            h.r.on_log_push(push);
+        }
+        for call in h.r.take_log_calls() {
+            if matches!(call.request, LogRequest::Append(_)) && h.r.stats.snapshots_installed == 0 {
+                retries.push(call);
+                continue;
+            }
+            let reply = h.log.call(call.request);
+            h.r.on_log_reply(call.id, reply);
+        }
+        h.r.tick();
+        if h.r.stats.snapshots_installed != 0 {
+            break;
+        }
+        assert_eq!(h.r.store().pending_count().unwrap(), 1);
+    }
+    for call in retries {
+        let reply = h.log.call(call.request);
+        h.r.on_log_reply(call.id, reply);
+    }
+    settle(&mut p, &mut h);
+    assert_eq!(h.r.stats.snapshots_installed, 1);
+    assert_eq!(
+        h.r.receipt(h.s, mutation).unwrap().state,
+        w::client::ReceiptState::Confirmed
+    );
+    assert_eq!(h.r.store().record(&RID).unwrap().unwrap().path, DEST);
+    let rows = h.r.store().editor_writes().unwrap();
+    let merged = revision(merged.as_bytes());
+    let later = revision(later.as_bytes());
+    assert!(
+        rows.iter()
+            .filter_map(|r| r.room_file.as_ref())
+            .any(|history| history.record == RID
+                && history.bodies.contains(&merged)
+                && history.bodies.contains(&later)),
+        "{rows:?}"
+    );
+}
+
+#[test]
+fn both_room_files_for_the_moved_id_remember_its_next_confirmed_body() {
+    use std::collections::BTreeSet;
+
+    let (_, mut p, mut h) = bound("room-history-both-names");
+    p.change(Some(OLD), HEADER);
+    settle(&mut p, &mut h);
+    let draft = doc("holder words").replace("old", "holder title");
+    save_file(&mut p, &mut h, &draft);
+    move_peer(&mut p);
+    settle(&mut p, &mut h);
+    let dest = h.dir.join("vault").join(DEST);
+    fs::write(&dest, &draft).unwrap();
+    h.r.fence_report(h.s, vec![claim(DEST, false, &draft)])
+        .unwrap();
+    h.r.room_join(h.s, RID).unwrap();
+    let active = || {
+        h.r.store()
+            .editor_writes()
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.room_file.as_ref().is_some_and(|v| v.record == RID))
+            .map(|r| r.path)
+            .collect::<BTreeSet<_>>()
+    };
+    assert_eq!(active(), BTreeSet::from([PATH.to_owned(), DEST.to_owned()]));
+    let later = HEADER.replace("base", "additional peer word");
+    let version = |s: &str| DocVersion {
+        path: DEST.into(),
+        doc: Text::Inline(s.into()),
+    };
+    p.op(Op::Document(Document {
+        id: RID,
+        base: Some(version(HEADER)),
+        new: Some(version(&later)),
+        if_revision: None,
+    }));
+    settle(&mut p, &mut h);
+    let rows = h.r.store().editor_writes().unwrap();
+    for path in [PATH, DEST] {
+        let history = rows
+            .iter()
+            .find(|r| r.path == path)
+            .and_then(|r| r.room_file.as_ref())
+            .unwrap();
+        assert!(
+            history.bodies.contains(&revision(b"additional peer word")),
+            "{path}: {history:?}"
+        );
+    }
+}
