@@ -28,12 +28,10 @@ pub const ROOM_FILE_RECLAIM_MS: u64 = 15_000;
 #[derive(Default)]
 pub(crate) struct EditorPublications {
     paths: BTreeMap<String, EditorWrite>,
-    pub(super) room_paths: BTreeSet<(B16, String)>,
+    pub(super) room_paths: BTreeMap<B16, String>,
     outcomes: BTreeMap<B16, EditorOutcome>,
     deliveries: BTreeMap<String, Delivery>,
-    exits: BTreeMap<String, RoomExit>,
-    // Physical predecessors of this replica's unsettled conditional body captures.
-    captured_files: BTreeMap<B16, String>,
+    exits: BTreeMap<String, i64>,
     next: u64,
 }
 #[derive(Debug, Clone)]
@@ -42,12 +40,6 @@ pub(crate) struct EditorClaim {
     // Only the latest clean report can confirm a delivery. A dirty report
     // withdraws it and applying another delivery supersedes it.
     pub(super) clean_buffer: Option<Hash>,
-}
-#[derive(Default)]
-struct RoomExit {
-    pending: Option<B16>,
-    deadline: Option<i64>,
-    revision: Option<Hash>,
 }
 enum Delivery {
     Asked {
@@ -71,7 +63,6 @@ pub(super) struct EditorChanges {
     removed: Vec<(String, bool)>,
     outcomes: Vec<(B16, EditorOutcome)>,
     pruned: Vec<B16>,
-    settled_captures: Vec<B16>,
     released_members: Vec<(SessionId, B16)>,
     ordinary: super::disk::Before,
 }
@@ -135,16 +126,11 @@ impl<S: Store> Replica<S> {
 
     pub(super) fn remember_editor_writes(&mut self, changes: EditorChanges) {
         self.before.extend(changes.ordinary);
-        for mutation in changes.settled_captures {
-            self.editor_publications.captured_files.remove(&mutation);
-        }
         for (key, end_claim) in changes.removed {
             if let Some(row) = self.editor_publications.paths.remove(&key)
                 && let Some(room) = row.room_file
             {
-                self.editor_publications
-                    .room_paths
-                    .remove(&(room.record, key.clone()));
+                self.editor_publications.room_paths.remove(&room.record);
             }
             self.editor_publications.exits.remove(&key);
             if end_claim {
@@ -168,10 +154,10 @@ impl<S: Store> Replica<S> {
                 .and_then(|r| r.room_file.as_ref());
             if previous.map(|h| h.record) != room {
                 if let Some(h) = previous {
-                    publications.room_paths.remove(&(h.record, key.clone()));
+                    publications.room_paths.remove(&h.record);
                 }
                 if let Some(id) = room {
-                    publications.room_paths.insert((id, key.clone()));
+                    publications.room_paths.insert(id, key.clone());
                 }
             }
             if room.is_none() {
@@ -194,19 +180,6 @@ impl<S: Store> Replica<S> {
     /// different key of the same mutation fails. Its files still need delivery.
     pub(super) fn editor_changes(&mut self, tx: &mut Tx) -> Result<EditorChanges, StoreError> {
         let mut ordinary = super::disk::Before::new();
-        // A refused checkpoint can already have no optimistic effects. Its
-        // removal must still wake the file decision waiting on this capture.
-        if !tx.pending_del.is_empty() {
-            for (key, exit) in &self.editor_publications.exits {
-                if let Some(m) = &exit.pending
-                    && tx.pending_del.contains(m)
-                    && let Some(row) = self.editor_publications.paths.get(key)
-                    && let Some(id) = self.read_holder_at(&row.path)?
-                {
-                    ordinary.insert(DiskKey::Record(id), self.editor_shown(&row.path));
-                }
-            }
-        }
         let inclusion = match tx.stage {
             crate::store::Stage::Swap => Some(self.install_rows.inclusion()),
             _ if tx.settings.is_some() || tx.clear_confirmed => Some(&tx.settings),
@@ -307,12 +280,6 @@ impl<S: Store> Replica<S> {
             removed: tx.editor_writes_del.clone(),
             outcomes: tx.editor_outcomes_put.clone(),
             pruned: tx.editor_outcomes_del.clone(),
-            settled_captures: tx
-                .pending_del
-                .iter()
-                .filter(|m| self.editor_publications.captured_files.contains_key(*m))
-                .copied()
-                .collect(),
             ordinary,
         })
     }
@@ -321,7 +288,7 @@ impl<S: Store> Replica<S> {
             && !tx
                 .holds_put
                 .iter()
-                .any(|h| self.room_rows_for_record(h.id).next().is_some())
+                .any(|h| self.room_row_for_record(h.id).is_some())
         {
             self.store.commit(tx)?;
             Ok(())
@@ -623,7 +590,7 @@ impl<S: Store> Replica<S> {
                 if let Some(h) = &r.room_file {
                     self.editor_publications
                         .room_paths
-                        .insert((h.record, key.clone()));
+                        .insert(h.record, key.clone());
                 }
                 (key, r)
             })
@@ -682,8 +649,10 @@ impl<S: Store> Replica<S> {
     }
 
     pub(super) fn editor_claim_ended(&mut self, key: &str) {
+        if self.editor_publications.exits.contains_key(key) {
+            return;
+        }
         self.abandon_delivery(key);
-        self.editor_publications.exits.remove(key);
         if self.editor_publications.paths.contains_key(key) {
             self.reserve_editor_file(key, self.now());
         }
@@ -793,12 +762,7 @@ impl<S: Store> Replica<S> {
                         _ => None,
                     }),
             )
-            .chain(
-                self.editor_publications
-                    .exits
-                    .values()
-                    .filter_map(|e| e.deadline),
-            )
+            .chain(self.editor_publications.exits.values().copied())
             .min()
     }
     fn editor_merge(&self, path: &str, base: &str, target: &str, buffer: &str) -> Merged {
@@ -1284,9 +1248,7 @@ impl<S: Store> Replica<S> {
             let expired_room = release && self.room_file_row(&key).is_some();
             self.abandon_delivery(&key);
             if expired_room {
-                self.editor_publications
-                    .exits
-                    .insert(key.clone(), RoomExit::default());
+                self.editor_publications.exits.insert(key.clone(), now);
             }
             if let Some(row) = self.editor_publications.paths.get(&key) {
                 let path = row.path.clone();
@@ -1306,15 +1268,9 @@ impl<S: Store> Replica<S> {
         let due: Vec<_> = self
             .editor_publications
             .exits
-            .iter_mut()
-            .filter_map(|(key, exit)| {
-                if exit.deadline.is_some_and(|d| d <= now) {
-                    exit.deadline = None;
-                    Some(key.clone())
-                } else {
-                    None
-                }
-            })
+            .iter()
+            .filter(|(_, deadline)| **deadline <= now)
+            .map(|(key, _)| key.clone())
             .collect();
         for key in due {
             if let Some(row) = self.editor_row(&key) {
@@ -1727,7 +1683,7 @@ impl<S: Store> Replica<S> {
 #[cfg(test)]
 impl<S: Store> Replica<S> {
     pub(crate) fn deliver_entry_for_unbound_record(&mut self, id: B16, _path: &str) {
-        assert!(self.room_rows_for_record(id).next().is_none());
+        assert!(self.room_row_for_record(id).is_none());
         self.room_entry_delivered(id, None, true).unwrap();
     }
 }

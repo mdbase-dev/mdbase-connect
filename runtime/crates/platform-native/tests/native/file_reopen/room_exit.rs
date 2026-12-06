@@ -840,45 +840,6 @@ fn room_exit_confirms_the_file_ancestor_before_delivering_a_merge() {
     }
 }
 
-#[test]
-fn confirmed_room_exit_persists_the_new_ancestor_and_removal_evidence() {
-    let base = "left\nanchor\nright";
-    let file = "left+\nanchor\nright";
-    for (record, merged, removed) in [
-        ("left\nanchor\nright!", "left+\nanchor\nright!", false),
-        ("left\nanchor\nt", "left+\nanchor\nt", true),
-    ] {
-        let (svc, mut p, mut h) = open_pair("ancestor-on-confirmation", base);
-        p.r.room_join(p.s, RID).unwrap();
-        h.r.room_join(h.s, RID).unwrap();
-        confirm_body(&mut p, &mut h, base, record);
-        save_file(&mut p, &mut h, file);
-        h.r.room_leave(h.s, RID).unwrap();
-        clean(&mut h, file);
-        h.log.faults.offline = true;
-        h.advance(ROOM_FILE_RECLAIM_MS);
-        assert_eq!(h.r.store().pending_count().unwrap(), 1);
-        // While the owner is dirty again it cannot yet receive the result.
-        h.report(h.s, file).unwrap();
-        h.log.faults.offline = false;
-        h.r.on_log_push(LogPush::Reconnected);
-        settle(&mut p, &mut h);
-        assert_bodies(&p, &h, merged, merged, file);
-        let row = h.r.store().editor_writes().unwrap().remove(0);
-        assert_eq!(row.disk.as_deref(), Some(file));
-        let history = row.room_file.unwrap();
-        assert_eq!(history.bodies, vec![revision(merged.as_bytes())]);
-        assert_eq!(history.removed, removed);
-        let (dir, now) = (h.dir.clone(), h.now.clone());
-        drop(h);
-        h = reopen(&svc, dir, 2, now);
-        h.advance(ROOM_FILE_RECLAIM_MS);
-        settle(&mut p, &mut h);
-        assert_bodies(&p, &h, merged, merged, merged);
-        assert!(h.r.store().hold(&RID).unwrap().is_none());
-    }
-}
-
 mod held_files {
     include!("room_holds.rs");
 }

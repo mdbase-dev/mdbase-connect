@@ -191,11 +191,6 @@ impl<S: Store> Replica<S> {
                 settled.push((key, path.map(str::to_owned), PublishState::NotPublished));
                 continue;
             }
-            if let Some(path) = path
-                && self.resume_settled_room_exit(path, id)?
-            {
-                continue;
-            }
             let settled_path = path.map(str::to_owned);
             if id.is_some() {
                 if let Some(old) = was.as_ref().map(|s| s.path.clone())
@@ -1427,7 +1422,11 @@ impl<S: Store> Replica<S> {
         {
             return self.ack_releasing(o.token, id, &o.path);
         }
-        let editor_base = self.editor_observation_base(&o)?;
+        let editor_base = if id.is_some() {
+            self.editor_observation_base(&o)?
+        } else {
+            None
+        };
         let base = match (&shown, o.base) {
             // The new edit continues the refused one: plan it from what that
             // was based on, so anything confirmed since conflicts.

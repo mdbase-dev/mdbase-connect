@@ -2138,7 +2138,7 @@ impl<S: Store> Replica<S> {
                 self.stage_editor_writes(&mut tx, &legacy_effects, payload.mutation.id)?;
             }
             let mut releases = Vec::new();
-            self.stage_room_history(&mut tx, &payload.mutation, &mut releases)?;
+            self.stage_room_history(&mut tx, &mut releases)?;
             let editor_writes = self.editor_changes(&mut tx)?;
             let pruned = tx.prune.is_some();
             self.commit_retained(head, tx, Verdict::Applied)?;

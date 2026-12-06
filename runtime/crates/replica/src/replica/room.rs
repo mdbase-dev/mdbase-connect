@@ -501,8 +501,8 @@ impl<S: Store> Replica<S> {
     pub(super) fn end_released_room_members(&mut self, releases: Vec<(SessionId, Uuid)>) {
         for (session, record) in releases {
             if self
-                .room_rows_for_record(record)
-                .any(|row| self.owner(&row.path) == Some(session))
+                .room_row_for_record(record)
+                .is_some_and(|row| self.owner(&row.path) == Some(session))
                 || !self.room_remove(record, session)
             {
                 continue;

@@ -1621,7 +1621,9 @@ impl<S: Store> ClientApi for Replica<S> {
         let catalog = self.layer.catalog().unwrap_or_else(|| self.catalog.clone());
         let mut paths = std::collections::BTreeMap::new();
         let mut reported = Vec::new();
-        let mut room_report = false;
+        let mut bindings = std::collections::BTreeMap::new();
+        let mut prepared = std::collections::BTreeMap::new();
+        let mut tx = crate::store::Tx::default();
         let settings = self.store.settings().map_err(store_err)?;
         for editor in editors {
             mdbn_core::paths::check_path(&editor.path)
@@ -1647,8 +1649,6 @@ impl<S: Store> ClientApi for Replica<S> {
             // Resolve the publication key before accepting any part of the report.
             let record = self.read_holder_at(&editor.path).map_err(store_err)?;
             let member = record.filter(|id| self.room_member(*id, session));
-            let row = self.room_file_row(&editor.path);
-            room_report |= member.is_some() || row.is_some();
             if let Some(id) = member
                 && self
                     .read_view_doc(&super::disk::DiskKey::Record(id))
@@ -1659,14 +1659,31 @@ impl<S: Store> ClientApi for Replica<S> {
                     ErrorCode::InvalidRequest.err("editor path spelling differs from the record")
                 );
             }
+            let claim = super::editor_fence::EditorClaim {
+                path: editor.path.clone(),
+                clean_buffer: (!editor.dirty).then_some(editor.buffer),
+            };
+            let fresh = if let Some(id) = member
+                && self
+                    .room_claim_conflict(&editor.path, id)
+                    .map_err(store_err)?
+                    .is_none()
+            {
+                let row = self
+                    .prepare_room_binding(&editor.path, id)
+                    .map_err(store_err)?;
+                if row.is_some() {
+                    bindings.insert(key.clone(), id);
+                }
+                row
+            } else {
+                None
+            };
+            if let Some(row) = fresh {
+                prepared.insert(key.clone(), row);
+            }
             reported.push((editor.path.clone(), record));
-            paths.insert(
-                key,
-                super::editor_fence::EditorClaim {
-                    path: editor.path,
-                    clean_buffer: (!editor.dirty).then_some(editor.buffer),
-                },
-            );
+            paths.insert(key, claim);
         }
         let old = self.sessions[&session]
             .editors
@@ -1677,44 +1694,39 @@ impl<S: Store> ClientApi for Replica<S> {
             .filter(|key| !paths.contains_key(*key))
             .cloned()
             .collect();
-        if room_report
-            || ended
-                .iter()
-                .any(|key| self.room_file_row(&old[key].path).is_some())
-        {
-            let ids = reported
-                .into_iter()
-                .map(|(p, id)| (mdbn_core::paths::path_key(&p), (p, id)))
-                .collect();
-            self.replace_room_editors(session, paths, ids, ended)
-                .map_err(store_err)?;
-        } else {
-            let mut tx = crate::store::Tx::default();
-            for editor in paths.values() {
-                if let Some(stored) = self.editor_row(&editor.path) {
-                    let mut row = std::borrow::Cow::Borrowed(stored);
-                    if self
-                        .confirm_clean_file(&mut row, editor, None)
-                        .map_err(store_err)?
-                    {
-                        tx.editor_writes_put.push(row.into_owned());
-                    }
+        for (key, claim) in &paths {
+            if let Some(mut row) = prepared
+                .remove(key)
+                .map(std::borrow::Cow::Owned)
+                .or_else(|| self.editor_row(&claim.path).map(std::borrow::Cow::Borrowed))
+            {
+                self.confirm_clean_file(&mut row, claim, None)
+                    .map_err(store_err)?;
+                if let std::borrow::Cow::Owned(row) = row {
+                    tx.editor_writes_put.push(row);
                 }
             }
-            if !tx.editor_writes_put.is_empty() {
-                self.commit_editor(tx).map_err(store_err)?;
-            }
-            let claims = self
-                .sessions
-                .get_mut(&session)
-                .and_then(|s| s.editors.as_mut())
-                .expect("negotiated editor session");
-            *claims = paths;
-            for key in ended {
+        }
+        if !tx.editor_writes_put.is_empty() {
+            self.commit_editor(tx).map_err(store_err)?;
+        }
+        self.sessions
+            .get_mut(&session)
+            .expect("validated session")
+            .editors = Some(paths);
+        for key in ended {
+            if let Some(path) = self.room_file_row(&key).map(|r| r.path.clone()) {
+                self.resume_room_file(&path).map_err(store_err)?;
+            } else {
                 self.editor_claim_ended(&key);
             }
-            for (path, record) in reported {
-                self.editor_claim_reported(&path, record);
+        }
+        for (path, record) in reported {
+            self.editor_claim_reported(&path, record);
+            if let Some(id) = bindings.get(&mdbn_core::paths::path_key(&path)) {
+                self.activate_room_file(&path, *id).map_err(store_err)?;
+            } else if self.room_file_row(&path).is_some() {
+                self.observe_claimed_file(&path).map_err(store_err)?;
             }
         }
         // As with a committed mutation, subsequent file delivery has its own
