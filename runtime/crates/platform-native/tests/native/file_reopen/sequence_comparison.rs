@@ -4203,7 +4203,7 @@ fn a_restart_before_pairing_leaves_the_deleted_notes_draft_on_a_fresh_id() {
                 {
                     // The watcher has no observation to hand off at the new name.
                     assert!(!has_room_file(&pair.holder, c));
-                    assert!(pair.holder.r.store().testing_waits_for_move(c));
+                    assert!(pair.holder.r.store().waiting_for_file_move(c));
                     assert!(pair.holder.r.store().disk_revision(c).is_none());
                     assert!(pair.holder.r.store().hold(&RID).unwrap().is_none());
                 }

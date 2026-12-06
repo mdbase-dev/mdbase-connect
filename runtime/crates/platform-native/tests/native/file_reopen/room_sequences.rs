@@ -163,9 +163,9 @@ pub(super) fn check_room_owners_after_move(
         }
         let store = node.r.store();
         let waiting = node.r.testing_awaiting_room_move(&row.path)
-            || (store.testing_waits_for_move(&row.path) && store.next_wakeup().is_some());
+            || (store.waiting_for_file_move(&row.path) && store.next_wakeup().is_some());
         assert!(
-            owner.is_none() && waiting,
+            waiting || !row.steps.is_empty(),
             "step {step} ({action}): {:?} retains {} (owner {owner:?}, watcher {waiting})",
             room.record,
             row.path

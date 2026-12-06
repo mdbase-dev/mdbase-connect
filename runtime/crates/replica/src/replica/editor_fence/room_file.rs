@@ -1382,7 +1382,11 @@ impl<S: Store> Replica<S> {
                     IncidentKind::Integrity,
                     Some(Value::Text(error.to_string())),
                 );
-                if self.room_file_row(path).is_some() {
+                if let Some(room) = self
+                    .room_file_row(path)
+                    .and_then(|row| row.room_file.as_ref())
+                    && self.store.record_at(&path_key(path))? == Some(room.record)
+                {
                     let deadline = self.now().saturating_add(ROOM_FILE_RECLAIM_MS as i64);
                     self.start_room_exit(&path_key(path)).deadline = Some(deadline);
                 }

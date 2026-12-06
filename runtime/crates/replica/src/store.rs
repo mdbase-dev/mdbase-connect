@@ -1630,6 +1630,10 @@ pub trait Store {
     fn has_files(&self) -> bool {
         false
     }
+    /// Whether this name is already in the watcher’s bounded move-pairing window.
+    fn waiting_for_file_move(&self, _path: &str) -> bool {
+        false
+    }
     /// Configured period for correlating a missing file with its new name.
     fn file_move_window_ms(&self) -> u64 {
         0

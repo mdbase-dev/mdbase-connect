@@ -5089,6 +5089,105 @@ mod review_r3 {
         fn r16_cost_unrelated_room() {
             r16_cost(true)
         }
+        #[cfg(unix)]
+        fn held_destination(deny: bool, late: bool) {
+            use std::os::unix::fs::PermissionsExt;
+            let base = "---\ntitle: initial\n---\nbody";
+            let peer = "---\ntitle: peer\n---\nbody";
+            let mine = "---\ntitle: holder\n---\nbody";
+            let (_, mut p, mut h) = open_pair(&format!("r17-held-destination-{deny}-{late}"), base);
+            p.change(Some(base), peer);
+            r12_sync(&mut p, &mut h);
+            let (cb, _) = h.callback();
+            h.r.fence_result(h.s, cb, FenceResult::BufferChanged(mine.into()))
+                .unwrap();
+            save_file(&mut p, &mut h, mine);
+            p.op(r12_mv(RID, PATH, "notes/former.md"));
+            r12_sync(&mut p, &mut h);
+            let hold = h.r.store().hold(&RID).unwrap().unwrap();
+            assert_eq!(hold.path, PATH);
+            let x = B16([71; 16]);
+            let source = "notes/source.md";
+            p.op(Op::Create(Create {
+                id: x,
+                path: Some(source.into()),
+                type_name: None,
+                frontmatter: None,
+                body: None,
+                document: Some(Text::Inline("clean X".into())),
+            }));
+            r12_sync(&mut p, &mut h);
+            let source_file = h.dir.join("vault").join(source);
+            assert_eq!(fs::read_to_string(&source_file).unwrap(), "clean X");
+            h.r.fence_report(h.s, vec![r12_claim(source, "clean X")])
+                .unwrap();
+            assert_eq!(h.r.sync_status().pending, 0);
+            h.r.room_join(h.s, x).unwrap();
+            p.op(r12_mv(x, source, PATH));
+            r12_sync(&mut p, &mut h);
+            let at = h.r.store().record(&x).unwrap().unwrap().path;
+            assert_eq!(at, PATH);
+            if deny {
+                fs::set_permissions(&source_file, fs::Permissions::from_mode(0)).unwrap();
+            }
+            for _ in 0..4 {
+                h.advance(310001);
+                r12_sync(&mut p, &mut h);
+            }
+            if deny {
+                fs::set_permissions(&source_file, fs::Permissions::from_mode(0o600)).unwrap();
+            }
+            let rows = h.r.store().editor_writes().unwrap();
+            let ordinary = rows
+                .iter()
+                .find(|row| row.path == source)
+                .expect("claimed source");
+            assert!(ordinary.steps.is_empty());
+            assert_eq!(ordinary.disk.as_deref(), Some("clean X"));
+            assert!(
+                !rows
+                    .iter()
+                    .any(|r| r.path == source && r.room_file.is_some())
+            );
+            h.r.resolve_hold(h.s, RID, r::api::HoldResolution::TakeTheirs)
+                .unwrap();
+            for _ in 0..3 {
+                h.advance(16001);
+                h.observe();
+                r12_sync(&mut p, &mut h);
+            }
+            if late {
+                let later = "independent edit of the vacated source";
+                fs::write(&source_file, later).unwrap();
+                h.r.observe(Some(&[source.into()])).unwrap();
+                for _ in 0..3 {
+                    h.advance(16001);
+                    h.observe();
+                    r12_sync(&mut p, &mut h);
+                }
+                assert!(h.r.store().hold(&x).unwrap().is_none());
+                let offers = h.r.store().holds().unwrap();
+                assert!(offers.iter().any(|q| q.path == source
+                    && q.id != x
+                    && q.id != RID
+                    && q.mine == w::snapshot::TextOrBlob::Text(later.into())));
+            }
+        }
+        #[cfg(unix)]
+        #[test]
+        fn r17_held_destination_readable() {
+            held_destination(false, false);
+        }
+        #[cfg(unix)]
+        #[test]
+        fn r17_held_destination_unreadable() {
+            held_destination(true, false);
+        }
+        #[cfg(unix)]
+        #[test]
+        fn r17_late_save_at_vacated_source() {
+            held_destination(false, true);
+        }
         fn open_pair(tag: &str, base: &str) -> (FakeLogService, Node, Node) {
             let svc = service();
             let mut a = start(&svc, &format!("r4-p-{tag}"), 1);

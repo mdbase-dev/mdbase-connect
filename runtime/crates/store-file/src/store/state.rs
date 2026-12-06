@@ -29,8 +29,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
     }
 
     /// Whether the watcher is holding a possible move at this name until its deadline.
-    #[cfg(feature = "testing")]
-    pub fn testing_waits_for_move(&self, path: &str) -> bool {
+    pub fn waiting_for_file_move(&self, path: &str) -> bool {
         self.missing.contains_key(path) || self.appeared.contains_key(path)
     }
 

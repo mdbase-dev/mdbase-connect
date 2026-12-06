@@ -74,6 +74,7 @@ pub(super) struct EditorChanges {
     outcomes: Vec<(B16, EditorOutcome)>,
     pruned: Vec<B16>,
     settled_captures: Vec<B16>,
+    released_members: Vec<(SessionId, B16)>,
     ordinary: super::disk::Before,
 }
 impl<S: Store> Replica<S> {
@@ -190,6 +191,7 @@ impl<S: Store> Replica<S> {
             }
             publications.paths.insert(key, row);
         }
+        self.end_released_room_members(changes.released_members);
         for m in changes.pruned {
             self.editor_publications.outcomes.remove(&m);
         }
@@ -302,7 +304,44 @@ impl<S: Store> Replica<S> {
                 row.retire(&finished);
             }
         }
+        // A skipped move or deletion can finish its source delivery without
+        // carrying the row. Keep the ordinary fence at a still-claimed source.
+        let mut released_members = Vec::new();
+        let mut ended = Vec::new();
+        for row in &mut tx.editor_writes_put {
+            let Some(room) = &row.room_file else { continue };
+            if !row.steps.is_empty() || self.awaiting_room_move(&row.path) {
+                continue;
+            }
+            let key = path_key(&row.path);
+            if !self
+                .editor_publications
+                .paths
+                .get(&key)
+                .is_some_and(|previous| {
+                    previous
+                        .room_file
+                        .as_ref()
+                        .is_some_and(|h| h.record == room.record)
+                        && previous.steps.iter().any(|step| step.target.is_none())
+                })
+                || self.read_holder_at(&row.path)? == Some(room.record)
+                || self.store.waiting_for_file_move(&row.path)
+            {
+                continue;
+            }
+            if let Some(session) = self.owner(&row.path) {
+                released_members.push((session, room.record));
+                row.room_file = None;
+            } else {
+                ended.push(key);
+            }
+        }
+        for key in ended {
+            Self::end_editor_file(tx, key, false);
+        }
         Ok(EditorChanges {
+            released_members,
             paths: tx.editor_writes_put.clone(),
             removed: tx.editor_writes_del.clone(),
             outcomes: tx.editor_outcomes_put.clone(),
