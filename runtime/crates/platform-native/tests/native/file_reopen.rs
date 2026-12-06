@@ -4953,36 +4953,6 @@ mod review_r3 {
             r16_churn(true)
         }
         #[cfg(unix)]
-        #[test]
-        fn r16_missing_unreadable() {
-            use std::os::unix::fs::PermissionsExt;
-            let (_, mut p, mut h) = open_pair("r16-missing-denied", "base");
-            h.r.room_join(h.s, RID).unwrap();
-            fs::remove_file(h.file()).unwrap();
-            h.r.observe(Some(&[PATH.into()])).unwrap();
-            p.op(r12_mv(RID, PATH, "notes/new-x.md"));
-            r12_sync(&mut p, &mut h);
-            assert!(h.r.testing_awaiting_room_move(PATH));
-            assert_eq!(
-                h.r.store().record(&RID).unwrap().unwrap().path,
-                "notes/new-x.md"
-            );
-            fs::write(h.file(), "independent file").unwrap();
-            fs::set_permissions(h.file(), fs::Permissions::from_mode(0o000)).unwrap();
-            for _ in 0..3 {
-                h.r.store_mut().request_rescan();
-                h.advance(16001);
-            }
-            let waiting = h.r.testing_awaiting_room_move(PATH);
-            let rooms = h.r.store().editor_writes().unwrap();
-            eprintln!("MOVE WAIT {waiting} {rooms:?}");
-            fs::set_permissions(h.file(), fs::Permissions::from_mode(0o600)).unwrap();
-            assert!(
-                rooms.iter().all(|r| r.room_file.is_none()),
-                "vacated missing-source row remains past its move window"
-            );
-        }
-        #[cfg(unix)]
         fn expire_unreadable_move(tag: &str) -> (Node, B16) {
             use std::os::unix::fs::PermissionsExt;
             let (_, mut p, mut h) = open_pair(tag, "base");
@@ -5325,24 +5295,6 @@ mod review_r3 {
             assert!(api.is_ok());
             assert_eq!(h.publication(m), Some(PublishState::NotPublished));
             assert_eq!(h.r.head(), p.r.head());
-        }
-        #[test]
-        fn r17_expiry_should_propagate_non_file_error() {
-            let (_, mut p, mut h) = open_pair("r17-index-corrupt-expiry", "base");
-            h.r.room_join(h.s, RID).unwrap();
-            fs::remove_file(h.file()).unwrap();
-            h.r.observe(Some(&[PATH.into()])).unwrap();
-            p.op(r12_mv(RID, PATH, "notes/new-x.md"));
-            r12_sync(&mut p, &mut h);
-            assert!(h.r.testing_awaiting_room_move(PATH));
-            h.r.store()
-                .testing_fail_scan_index(r::store::StoreError::Corrupt("expiry index".into()));
-            h.advance(310001);
-            let api = h.r.list_holds(h.s);
-            assert!(
-                api.is_err(),
-                "the timer consumed a corrupt-index error as if it were an unreadable file"
-            );
         }
         #[test]
         fn r17_handoff_should_propagate_index_failure() {

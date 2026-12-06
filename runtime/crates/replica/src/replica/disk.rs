@@ -170,9 +170,6 @@ impl<S: Store> Replica<S> {
                 self.reserve_vacated_room_sources(i, now.as_ref().map(|(p, _)| p.as_str()));
             }
             if let (Some(i), Some((new_path, _))) = (id, &now) {
-                if self.wait_for_room_move(i, new_path)? {
-                    continue;
-                }
                 self.bind_current_room_file(new_path, i)?;
             }
             if path.is_some_and(|p| self.editor_row(p).is_some())
@@ -602,7 +599,6 @@ impl<S: Store> Replica<S> {
         let mut stray = Vec::new();
         for (path, rev) in &known {
             if wanted.contains_key(path)
-                || self.awaiting_room_move(path)
                 || held.contains(path)
                 || self.refused.fenced(None, &[Some(path)])
             {
@@ -1368,7 +1364,7 @@ impl<S: Store> Replica<S> {
         };
         if in_place_save
             && at_path.is_some()
-            && (self.awaiting_room_move(&o.path) || self.editor_file_in_grace(&o.path))
+            && self.editor_file_in_grace(&o.path)
         {
             // An unpaired save can be a different file occupying the missing source.
             return self.store.release_disk_observation(o.token);
@@ -1400,14 +1396,6 @@ impl<S: Store> Replica<S> {
         .or_else(|| fence.as_ref().and_then(|f| f.id));
         let fence = refused(id).or(fence);
         let source_row = if let Some(source) = &o.moved_from {
-            if let Some(file) = text.as_deref()
-                && let Some(room) = self
-                    .room_file_row(&o.path)
-                    .and_then(|row| row.room_file.as_ref())
-                && self.ingest_deleted_room_move(room.record, source, id, &o, file)?
-            {
-                return Ok(());
-            }
             self.room_file_row(source)
         } else {
             at_path
@@ -2346,17 +2334,13 @@ impl<S: Store> Replica<S> {
             }
             release.editor_writes_put.push(row);
         }
-        // During the watcher's move window the missing source may have been
-        // renamed locally. The record's surviving name owns a whole-file answer.
-        let pending_room_move =
-            moved_room_choice && missing_source && self.awaiting_room_move(&hold.path);
         let base = header
             .as_ref()
             .map(|(_, r)| (&r.path, &r.doc))
             .or_else(|| current.as_ref().map(|(path, doc)| (path, doc)));
         let doc_op = |text: String| -> ApiResult<Op> {
             let path = base
-                .filter(|_| header.is_some() || pending_room_move)
+                .filter(|_| header.is_some())
                 .map_or(&hold.path, |(path, _)| path);
             let text = match &header {
                 Some((row, r)) => row.with_body(&text, row.pieces(&r.doc).1).ok_or_else(|| {

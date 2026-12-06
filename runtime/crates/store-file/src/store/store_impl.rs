@@ -397,12 +397,6 @@ impl<P: FilePlatform + 'static, M: Store, D: DiskDb> Store for FileStore<P, M, D
     fn has_files(&self) -> bool {
         true
     }
-    fn waiting_for_file_move(&self, path: &str) -> bool {
-        FileStore::waiting_for_file_move(self, path)
-    }
-    fn file_move_window_ms(&self) -> u64 {
-        self.cfg.move_window_ms
-    }
     /// Whether a file publication completes before the next client request.
     fn publishes_immediately(&self) -> bool {
         !self.cfg.queued_publication

@@ -34,8 +34,6 @@ pub(crate) struct EditorPublications {
     outcomes: BTreeMap<B16, EditorOutcome>,
     deliveries: BTreeMap<String, Delivery>,
     exits: BTreeMap<String, RoomExit>,
-    // A peer moved an original whose physical source is inside the watcher's move window.
-    missing_room_sources: BTreeMap<String, i64>,
     // Physical predecessors of this replica's unsettled conditional body captures.
     captured_files: BTreeMap<B16, String>,
     next: u64,
@@ -149,7 +147,6 @@ impl<S: Store> Replica<S> {
                 self.editor_publications
                     .room_paths
                     .remove(&(room.record, key.clone()));
-                self.editor_publications.missing_room_sources.remove(&key);
             }
             self.editor_publications.exits.remove(&key);
             if end_claim {
@@ -174,7 +171,6 @@ impl<S: Store> Replica<S> {
             if previous.map(|h| h.record) != room {
                 if let Some(h) = previous {
                     publications.room_paths.remove(&(h.record, key.clone()));
-                    publications.missing_room_sources.remove(&key);
                 }
                 if let Some(id) = room {
                     publications.room_paths.insert((id, key.clone()));
@@ -304,7 +300,7 @@ impl<S: Store> Replica<S> {
         let mut ended = Vec::new();
         for row in &mut tx.editor_writes_put {
             let Some(room) = &row.room_file else { continue };
-            if !row.steps.is_empty() || self.awaiting_room_move(&row.path) {
+            if !row.steps.is_empty() {
                 continue;
             }
             let key = path_key(&row.path);
@@ -320,7 +316,6 @@ impl<S: Store> Replica<S> {
                         && previous.steps.iter().any(|step| step.target.is_none())
                 })
                 || self.read_holder_at(&row.path)? == Some(room.record)
-                || self.store.waiting_for_file_move(&row.path)
             {
                 continue;
             }
@@ -656,15 +651,6 @@ impl<S: Store> Replica<S> {
                 self.reserve_editor_file(&key, now);
                 self.before
                     .insert(DiskKey::Record(id), self.editor_shown(&path));
-            } else if let Some(id) = self
-                .room_file_row(&path)
-                .map(|r| r.room_file.as_ref().unwrap().record)
-                && let Some(record) = self.store.record(&id)?
-                && self.wait_for_room_move(id, &record.path)?
-            {
-                // Reopen lost the native watcher's timers. Inspect the two known
-                // names so its ordinary pairing window starts before the next tick.
-                self.observe(Some(&[path, record.path]))?;
             } else if !self.unverified_editor_file(&path)
                 && (self.store.disk_revision(&path)?.is_none()
                     || matches!(self.store.editor_file_base(&path)?, FileBase::Absent))
@@ -843,12 +829,6 @@ impl<S: Store> Replica<S> {
                     .exits
                     .values()
                     .filter_map(|e| e.deadline),
-            )
-            .chain(
-                self.editor_publications
-                    .missing_room_sources
-                    .values()
-                    .copied(),
             )
             .min()
     }
@@ -1305,7 +1285,6 @@ impl<S: Store> Replica<S> {
         Ok(())
     }
     pub(super) fn expire_editor_writes(&mut self, now: i64) -> Result<(), StoreError> {
-        self.expire_room_moves(now)?;
         let expired: BTreeSet<_> = self
             .editor_publications
             .outcomes
@@ -1800,9 +1779,8 @@ impl<S: Store> Replica<S> {
 
 #[cfg(test)]
 impl<S: Store> Replica<S> {
-    pub(crate) fn deliver_entry_for_unbound_record(&mut self, id: B16, path: &str) {
+    pub(crate) fn deliver_entry_for_unbound_record(&mut self, id: B16, _path: &str) {
         assert!(self.room_rows_for_record(id).next().is_none());
-        assert!(!self.wait_for_room_move(id, path).unwrap());
         self.room_entry_delivered(id, None, true).unwrap();
     }
 }

@@ -451,12 +451,6 @@ impl<S: Store> Store for KeychainKeyring<S> {
     fn has_files(&self) -> bool {
         self.inner.has_files()
     }
-    fn waiting_for_file_move(&self, path: &str) -> bool {
-        self.inner.waiting_for_file_move(path)
-    }
-    fn file_move_window_ms(&self) -> u64 {
-        self.inner.file_move_window_ms()
-    }
     /// Whether a file publication completes before the next client request.
     fn publishes_immediately(&self) -> bool {
         self.inner.publishes_immediately()

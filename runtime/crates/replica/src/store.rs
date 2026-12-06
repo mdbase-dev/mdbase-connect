@@ -1642,14 +1642,6 @@ pub trait Store {
     fn has_files(&self) -> bool {
         false
     }
-    /// Whether this name is already in the watcher’s bounded move-pairing window.
-    fn waiting_for_file_move(&self, _path: &str) -> bool {
-        false
-    }
-    /// Configured period for correlating a missing file with its new name.
-    fn file_move_window_ms(&self) -> u64 {
-        0
-    }
     /// Whether this store observes this collection path under the given inclusion settings.
     fn mirrors_path(&self, _path: &str, _settings: &Option<FileInclusion>) -> StoreResult<bool> {
         Ok(self.has_files())
