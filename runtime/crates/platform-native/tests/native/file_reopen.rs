@@ -5374,6 +5374,78 @@ mod review_r3 {
             assert_eq!(fs::read_to_string(h.file()).unwrap(), "X draft");
         }
 
+        #[test]
+        fn r17_clean_atomic_reuse_preserves_ordinary_claim() {
+            let mut claims = Vec::new();
+            for value in ["base", "Y text"] {
+                let (_, mut p, mut h) = open_pair(&format!("r17-clean-reuse-{value}"), "base");
+                h.r.fence_report(h.s, vec![r12_claim(PATH, "base")])
+                    .unwrap();
+                h.r.room_join(h.s, RID).unwrap();
+                assert!(h.r.testing_file_claim(h.s, PATH));
+                let y = B16([91; 16]);
+                let ops = vec![
+                    Op::Delete(w::intent::Delete {
+                        id: RID,
+                        if_revision: None,
+                        base_revision: None,
+                    }),
+                    Op::Create(Create {
+                        id: y,
+                        path: Some(PATH.into()),
+                        type_name: None,
+                        frontmatter: None,
+                        body: None,
+                        document: Some(Text::Inline(value.into())),
+                    }),
+                ];
+                p.r.submit(
+                    p.s,
+                    SubmitParams {
+                        ops,
+                        room: None,
+                        wait: None,
+                        mutation_id: None,
+                        mutation_ids: None,
+                        allow_partial: None,
+                        dry_run: None,
+                        include: None,
+                        validation: None,
+                        source: None,
+                        timezone: None,
+                        conflict_mode: None,
+                    },
+                )
+                .unwrap();
+                r12_sync(&mut p, &mut h);
+                assert_eq!(h.r.store().record_at(PATH).unwrap(), Some(y));
+                let held = h.r.testing_file_claim(h.s, PATH);
+                assert_eq!(fs::read_to_string(h.file()).unwrap(), "base");
+                let pushes = h.r.take_pushes();
+                let callbacks = pushes
+                    .iter()
+                    .filter(|(_, p)| matches!(p, Push::FenceApply { .. }))
+                    .count();
+                assert_eq!(callbacks, usize::from(value != "base"));
+                let rows = h.r.store().editor_writes().unwrap();
+                if value != "base" {
+                    let [row] = rows.as_slice() else {
+                        panic!("owed successor delivery {rows:?}")
+                    };
+                    assert!(row.room_file.is_none());
+                    assert_eq!(row.disk.as_deref(), Some("base"));
+                    let [step] = row.steps.as_slice() else {
+                        panic!("successor steps {:?}", row.steps)
+                    };
+                    assert_eq!(step.target.as_deref(), Some(value));
+                    assert_eq!(step.changed, [false, true]);
+                } else {
+                    assert!(rows.is_empty());
+                }
+                claims.push(held);
+            }
+            assert_eq!(claims, [true, true], "ordinary editor claim was revoked");
+        }
         fn open_pair(tag: &str, base: &str) -> (FakeLogService, Node, Node) {
             let svc = service();
             let mut a = start(&svc, &format!("r4-p-{tag}"), 1);

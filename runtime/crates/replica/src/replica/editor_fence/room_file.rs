@@ -253,21 +253,24 @@ impl<S: Store> Replica<S> {
         );
         let base = self.store.room_file_base(&row.path)?;
         if matches!(self.room_read(base), Some(FileBase::Absent)) {
-            if replaced {
+            if replaced || existing.is_some() {
                 let indexed = self.store.disk_revision(&row.path)?;
-                let draft = existing.as_ref().and_then(|h| match &h.mine {
-                    TextOrBlob::Text(text)
-                        if path_key(&h.path) == key && Some(sha256(text.as_bytes())) == indexed =>
-                    {
-                        Some(text.as_str())
+                if indexed.is_none() {
+                    self.retire_room_source(tx, &row.path);
+                    if let Some(s) = self.owner(&row.path).filter(|s| self.room_member(id, *s)) {
+                        releases.push((s, id));
                     }
-                    _ => None,
-                });
-                self.end_room_draft(tx, row, draft, false, releases);
-            } else if existing.is_some() && self.store.disk_revision(&row.path)?.is_none() {
-                self.retire_room_source(tx, &row.path);
-                if let Some(s) = self.owner(&row.path).filter(|s| self.room_member(id, *s)) {
-                    releases.push((s, id));
+                } else if replaced {
+                    let draft = existing.as_ref().and_then(|h| match &h.mine {
+                        TextOrBlob::Text(text)
+                            if path_key(&h.path) == key
+                                && Some(sha256(text.as_bytes())) == indexed =>
+                        {
+                            Some(text.as_str())
+                        }
+                        _ => None,
+                    });
+                    self.end_room_draft(tx, row, draft, releases);
                 }
             }
             return Ok(());
@@ -288,7 +291,7 @@ impl<S: Store> Replica<S> {
             }
         }
         let Some((token, file)) = saved else {
-            self.end_room_draft(tx, row, None, true, releases);
+            self.end_room_draft(tx, row, None, releases);
             return Ok(());
         };
         if existing.is_some()
@@ -299,7 +302,7 @@ impl<S: Store> Replica<S> {
             self.handoff_verified_source(tx, row, file, confirmed, existing, replaced, releases);
         } else if replaced {
             self.store.release_disk_observation(token)?;
-            self.end_room_draft(tx, row, None, false, releases);
+            self.end_room_draft(tx, row, Some(&file), releases);
         } else {
             // The agreeing file can follow publication after the last exit write settles.
             let pending = self
@@ -332,10 +335,23 @@ impl<S: Store> Replica<S> {
         releases: &mut Vec<(SessionId, B16)>,
     ) {
         let id = row.room_file.as_ref().expect("room source").record;
-        let saved_since_offer = existing.as_ref().is_some_and(|hold| {
-            matches!(&hold.mine, TextOrBlob::Text(old) if row.disk.as_ref() == Some(old) && *old != file)
-        });
-        self.end_room_draft(tx, row, Some(&file), saved_since_offer, releases);
+        // A divergent draft supersedes the outstanding room delivery. A save
+        // collected into the existing draft still owes its earlier header edit.
+        let mut discharged;
+        let source = if !row.steps.is_empty()
+            && row.disk.as_deref() != Some(&file)
+            && !existing.as_ref().is_some_and(
+                |h| matches!(&h.mine, TextOrBlob::Text(old) if row.disk.as_ref() == Some(old)),
+            )
+            && !tx.records_del.contains(&id)
+        {
+            discharged = row.clone();
+            self.detach_room_file(tx, &mut discharged, false);
+            &discharged
+        } else {
+            row
+        };
+        self.end_room_draft(tx, source, Some(&file), releases);
         if existing.is_none() && confirmed == Some(&file) {
             // The credited bytes are already confirmed on the original note.
             return;
@@ -376,7 +392,6 @@ impl<S: Store> Replica<S> {
         tx: &mut Tx,
         row: &EditorWrite,
         draft: Option<&str>,
-        keep_steps: bool,
         releases: &mut Vec<(SessionId, B16)>,
     ) {
         let id = row.room_file.as_ref().expect("room source").record;
@@ -384,35 +399,33 @@ impl<S: Store> Replica<S> {
         if let Some(session) = claimant.filter(|s| self.room_member(id, *s)) {
             releases.push((session, id));
         }
-        if draft.is_none() && row.disk.is_some() && !keep_steps {
-            self.retire_room_source(tx, &row.path);
-            return;
-        }
-        // An editor save collected into the existing choice leaves its header
-        // delivery owed, just as an ordinary held-file save does.
-        if ((row.disk.as_deref() == draft || keep_steps) && !row.steps.is_empty())
-            || (claimant.is_some() && tx.records_del.contains(&id))
+        let mut steps =
+            if !row.steps.is_empty() || (claimant.is_some() && tx.records_del.contains(&id)) {
+                let staged = Self::staged_room_row(tx, row, id).expect("retiring room row");
+                std::mem::take(&mut staged.steps)
+            } else {
+                self.end_room_source(tx, &row.path, false);
+                Vec::new()
+            };
+        // A successor staged against the binding may already be on disk.
+        // Its ordinary publication needs neither an edit nor a callback.
+        if row.steps.is_empty()
+            && let [step] = steps.as_slice()
+            && step.target.is_some()
+            && step.target.as_deref() == draft
         {
-            // Include delivery to a successor which was staged in this transaction.
-            let mut ordinary = Self::staged_room_row(tx, row, id)
-                .expect("retiring room row")
-                .clone();
-            Self::end_editor_file(tx, path_key(&row.path), false);
-            ordinary.room_file = None;
-            ordinary.disk = draft.map(str::to_owned);
-            ordinary.acknowledged = None;
-            tx.editor_writes_put.push(ordinary);
-        } else {
-            self.end_room_source(tx, &row.path, claimant.is_none());
-            if claimant.is_some() {
-                tx.editor_writes_put.push(EditorWrite {
-                    path: row.path.clone(),
-                    disk: draft.map(str::to_owned),
-                    room_file: None,
-                    acknowledged: None,
-                    steps: Vec::new(),
-                });
-            }
+            self.complete_key(tx, step.mutation, &row.path, true);
+            steps.clear();
+        }
+        Self::end_editor_file(tx, path_key(&row.path), false);
+        if claimant.is_some() || !steps.is_empty() {
+            tx.editor_writes_put.push(EditorWrite {
+                path: row.path.clone(),
+                disk: draft.map(str::to_owned),
+                acknowledged: None,
+                room_file: None,
+                steps,
+            });
         }
     }
 
