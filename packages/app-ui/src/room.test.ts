@@ -185,6 +185,24 @@ describe("an editor bound to a room's text", () => {
   });
 });
 
+describe("a text that holds something other than characters", () => {
+  it("shows its characters, through an embed and the changes after it", () => {
+    const [mine, theirs] = room("one\n");
+    const a = editor(mine);
+    theirs.insertEmbed(4, { image: "x" });
+    expect(shown(a)).toBe("one\n");
+    theirs.insert(5, "two\n");
+    expect(shown(a)).toBe(mine.toString());
+    expect(shown(a)).toBe("one\ntwo\n");
+    theirs.delete(4, 1);
+    theirs.insert(0, "zero\n");
+    expect(shown(a)).toBe("zero\none\ntwo\n");
+    // With the embed gone, changes are carried one by one again.
+    type(a, 0, "> ");
+    expect(theirs.toString()).toBe("> zero\none\ntwo\n");
+  });
+});
+
 describe("a room's text after the frontmatter of a whole file", () => {
   const file = "---\ntitle: A\n---\n";
 
