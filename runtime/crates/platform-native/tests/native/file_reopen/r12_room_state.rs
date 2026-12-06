@@ -184,7 +184,7 @@ fn ordinary_handoff_targets_cover_claim_and_delivery_orders() {
                 Some((Some(RID), revision(mine.as_bytes()), 38, false, true))
             );
             assert!(at.outstanding.is_empty());
-            assert_eq!(at.reserved, false);
+            assert!(!at.reserved);
             if claimed {
                 let row = at.row.as_ref().unwrap();
                 assert_eq!(row.disk.as_deref(), Some(mine.as_str()));

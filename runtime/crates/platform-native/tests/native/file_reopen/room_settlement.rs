@@ -368,7 +368,10 @@ fn peer_moves_a_guarded_source(tag: &str, replacement: &[u8]) {
             observe_pair(&mut peer, &mut holder);
             move_peer(&mut peer);
             settle(&mut peer, &mut holder);
-            let version = |text: &str| DocVersion { path: DEST.into(), doc: Text::Inline(text.into()) };
+            let version = |text: &str| DocVersion {
+                path: DEST.into(),
+                doc: Text::Inline(text.into()),
+            };
             peer.op(Op::Document(Document {
                 id: RID,
                 base: Some(version(OLD)),
@@ -376,30 +379,59 @@ fn peer_moves_a_guarded_source(tag: &str, replacement: &[u8]) {
                 if_revision: None,
             }));
             settle(&mut peer, &mut holder);
-            assert!(holder.r.store().editor_writes().unwrap().iter().all(|r| r.room_file.is_none()));
+            assert!(
+                holder
+                    .r
+                    .store()
+                    .editor_writes()
+                    .unwrap()
+                    .iter()
+                    .all(|r| r.room_file.is_none())
+            );
             assert_eq!(fs::read(holder.file()).unwrap(), replacement);
             assert!(holder.r.store().holds().unwrap().is_empty());
             fs::write(holder.file(), "recovered text").unwrap();
             observe_pair(&mut peer, &mut holder);
             let choices = holder.r.store().holds().unwrap();
-            let [choice] = choices.as_slice() else { panic!("{choices:?}") };
+            let [choice] = choices.as_slice() else {
+                panic!("{choices:?}")
+            };
             assert_ne!(choice.id, RID);
             assert_eq!(choice.path, PATH);
-            assert_eq!(choice.mine, w::snapshot::TextOrBlob::Text("recovered text".into()));
+            assert_eq!(
+                choice.mine,
+                w::snapshot::TextOrBlob::Text("recovered text".into())
+            );
             assert!(choice.theirs.is_none());
-            holder.r.resolve_hold(holder.s, choice.id, answer.clone()).unwrap();
+            holder
+                .r
+                .resolve_hold(holder.s, choice.id, answer.clone())
+                .unwrap();
             settle(&mut peer, &mut holder);
             peer.op(Op::Document(Document {
-                id: RID, base: Some(version("later peer edit")), new: Some(version("next peer edit")), if_revision: None
+                id: RID,
+                base: Some(version("later peer edit")),
+                new: Some(version("next peer edit")),
+                if_revision: None,
             }));
-            observe_pair(&mut peer,&mut holder);
-            let views = [&peer,&holder].map(|n| {
-                assert_eq!(n.r.store().record(&RID).unwrap().unwrap().doc,"next peer edit");
-                (super::sequences::files(n), n.r.confirmed_records().unwrap().into_iter().map(|r|(r.path,r.doc)).collect::<std::collections::BTreeMap<_,_>>())
+            observe_pair(&mut peer, &mut holder);
+            let views = [&peer, &holder].map(|n| {
+                assert_eq!(
+                    n.r.store().record(&RID).unwrap().unwrap().doc,
+                    "next peer edit"
+                );
+                (
+                    super::sequences::files(n),
+                    n.r.confirmed_records()
+                        .unwrap()
+                        .into_iter()
+                        .map(|r| (r.path, r.doc))
+                        .collect::<std::collections::BTreeMap<_, _>>(),
+                )
             });
             outcomes.push(views);
         }
-        assert_eq!(outcomes[0],outcomes[1],"{answer:?}");
+        assert_eq!(outcomes[0], outcomes[1], "{answer:?}");
     }
 }
 
@@ -1220,8 +1252,9 @@ fn compacted_confirmation_remembers_the_peer_body_after_the_original_record_move
     // before delivering the compacted receipt for the capture at the old name.
     let current = h.r.store().record(&RID).unwrap().unwrap();
     fs::write(h.dir.join("vault").join(DEST), &current.doc).unwrap();
-    h.r.fence_report(h.s, vec![claim(DEST, false, &current.doc)]).unwrap();
-    h.r.room_join(h.s,RID).unwrap();
+    h.r.fence_report(h.s, vec![claim(DEST, false, &current.doc)])
+        .unwrap();
+    h.r.room_join(h.s, RID).unwrap();
     for call in retries {
         let reply = h.log.call(call.request);
         h.r.on_log_reply(call.id, reply);
@@ -1722,9 +1755,18 @@ fn r10_leave_observes_both_files() {
             // file. Its content still has to survive ordinary ingestion.
             observe_pair(&mut p, &mut h);
             let old_visible = fs::read_to_string(h.file()).ok().as_ref() == Some(&old_latest)
-                || h.r.confirmed_records().unwrap().iter().any(|r|r.doc==old_latest)
-                || h.r.store().holds().unwrap().iter().any(|q|q.mine==w::snapshot::TextOrBlob::Text(old_latest.clone()));
-            assert!(old_visible,"{destination} split={split}: missed old save");
+                || h.r
+                    .confirmed_records()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r.doc == old_latest)
+                || h.r
+                    .store()
+                    .holds()
+                    .unwrap()
+                    .iter()
+                    .any(|q| q.mine == w::snapshot::TextOrBlob::Text(old_latest.clone()));
+            assert!(old_visible, "{destination} split={split}: missed old save");
             assert!(
                 h.r.store().disk_revision(destination) == Some(revision(latest.as_bytes()))
                     || h.r

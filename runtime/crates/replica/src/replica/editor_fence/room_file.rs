@@ -297,7 +297,12 @@ impl<S: Store> Replica<S> {
         {
             self.store.credit_room_draft(token, id)?;
             tx.ack_observations.push(token);
-            self.handoff_verified_source(tx, row, file, confirmed, existing, replaced, releases);
+            let peer = confirmed.ok_or(if replaced {
+                HoldReason::UnknownProvenance
+            } else {
+                HoldReason::DeletedElsewhere
+            });
+            self.handoff_verified_source(tx, row, file, peer, existing, releases);
         } else if replaced {
             self.store.release_disk_observation(token)?;
             self.end_room_draft(tx, row, Some(&file), releases);
@@ -327,9 +332,8 @@ impl<S: Store> Replica<S> {
         tx: &mut Tx,
         row: &EditorWrite,
         file: String,
-        confirmed: Option<&str>,
+        peer: Result<&str, HoldReason>,
         existing: Option<Hold>,
-        replaced: bool,
         releases: &mut Vec<(SessionId, B16)>,
     ) {
         let id = row.room_file.as_ref().expect("room source").record;
@@ -350,7 +354,7 @@ impl<S: Store> Replica<S> {
             row
         };
         self.end_room_draft(tx, source, Some(&file), releases);
-        if existing.is_none() && confirmed == Some(&file) {
+        if existing.is_none() && peer.as_ref().is_ok_and(|doc| *doc == file) {
             // The credited bytes are already confirmed on the original note.
             return;
         }
@@ -363,22 +367,19 @@ impl<S: Store> Replica<S> {
                 hold.mine = mine;
             }
             hold
-        } else if let Some(doc) = confirmed {
-            self.room_file_conflict(row, id, file, doc, None)
         } else {
-            Hold {
-                id,
-                path: row.path.clone(),
-                reason: if replaced {
-                    HoldReason::UnknownProvenance
-                } else {
-                    HoldReason::DeletedElsewhere
+            match peer {
+                Ok(doc) => self.room_file_conflict(row, id, file, doc, None),
+                Err(reason) => Hold {
+                    id,
+                    path: row.path.clone(),
+                    reason,
+                    since: self.now(),
+                    base: None,
+                    mine: TextOrBlob::Text(file),
+                    theirs: None,
+                    saves: 1,
                 },
-                since: self.now(),
-                base: None,
-                mine: TextOrBlob::Text(file),
-                theirs: None,
-                saves: 1,
             }
         };
         tx.holds_put.push(hold);
@@ -472,7 +473,7 @@ impl<S: Store> Replica<S> {
         };
         if !owner {
             #[cfg(feature = "test-fixtures")]
-            if let Some(save) = BEFORE_CARRIED_HANDOFF.take() {
+            if let Some(save) = self.editor_publications.before_carried_handoff.take() {
                 save(&row.path);
             }
             self.handoff_room_source(tx, row, None, true, releases)?;
@@ -860,7 +861,7 @@ impl<S: Store> Replica<S> {
             let index = &self.install_rows.index;
             let record = index.record_path(&id);
             let replaced =
-                !record.is_some_and(|(p, _)| path_key(p) == key) && index.has_record_at(&key);
+                record.is_none_or(|(p, _)| path_key(p) != key) && index.has_record_at(&key);
             let Some((path, revision)) = record else {
                 if replaced {
                     self.handoff_room_source(tx, &previous.clone(), None, true, releases)?;
@@ -1268,9 +1269,11 @@ impl<S: Store> Replica<S> {
             .filter(|row| claims.contains_key(&path_key(&row.path)))
             .map(|row| row.path.clone())
             .collect();
-        paths.into_iter().fold(Ok(()), |result, path| {
-            result.and(self.resume_room_file(&path))
-        })
+        let mut result = Ok(());
+        for path in paths {
+            result = result.and(self.resume_room_file(&path));
+        }
+        result
     }
 
     pub(super) fn prepare_room_binding(
@@ -1825,11 +1828,13 @@ impl<S: Store> Replica<S> {
 }
 
 #[cfg(feature = "test-fixtures")]
-std::thread_local! { static BEFORE_CARRIED_HANDOFF: std::cell::RefCell<Option<Box<dyn FnOnce(&str)>>> = const {std::cell::RefCell::new(None)}; }
+pub(super) type HandoffHook = Box<dyn FnOnce(&str)>;
 #[cfg(feature = "test-fixtures")]
 impl<S: Store> Replica<S> {
     /// Race a save with settlement of the next carried room file.
     pub fn testing_before_carried_handoff(&self, save: Box<dyn FnOnce(&str)>) {
-        BEFORE_CARRIED_HANDOFF.replace(Some(save));
+        self.editor_publications
+            .before_carried_handoff
+            .set(Some(save));
     }
 }

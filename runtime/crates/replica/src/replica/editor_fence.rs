@@ -27,6 +27,8 @@ const RECLAIM_MS: u64 = 5_000;
 pub const ROOM_FILE_RECLAIM_MS: u64 = 15_000;
 #[derive(Default)]
 pub(crate) struct EditorPublications {
+    #[cfg(feature = "test-fixtures")]
+    before_carried_handoff: std::cell::Cell<Option<room_file::HandoffHook>>,
     paths: BTreeMap<String, EditorWrite>,
     pub(super) room_paths: BTreeSet<(B16, String)>,
     outcomes: BTreeMap<B16, EditorOutcome>,

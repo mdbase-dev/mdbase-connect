@@ -270,12 +270,12 @@ impl<P: FilePlatform + 'static, M: Store, D: DiskDb> Store for FileStore<P, M, D
         let timers = self.timers.clone();
         let read = if let Some(path) = path {
             #[cfg(feature = "testing")]
-            if let Some(save) = BEFORE_ROOM_OBSERVATION.take() {
+            if let Some(save) = self.hooks.before_observation.take() {
                 save();
             }
             let result = run_ready(&timers, self.editor_observation_task(path, true));
             #[cfg(feature = "testing")]
-            if let Some(after) = AFTER_ROOM_OBSERVATION.take() {
+            if let Some(after) = self.hooks.after_observation.take() {
                 after();
             }
             result
@@ -289,7 +289,7 @@ impl<P: FilePlatform + 'static, M: Store, D: DiskDb> Store for FileStore<P, M, D
         path: &str,
     ) -> mdbn_replica::store::RoomRead<mdbn_replica::store::FileBase> {
         #[cfg(feature = "testing")]
-        if super::observe::ROOM_BASE_FAILURE.take() {
+        if self.hooks.fail_room_base.take() {
             return ReadError::room(Err(ReadError::File(FsError::new(
                 FsErrorKind::NoSpace,
                 "room source",
@@ -502,19 +502,14 @@ impl<P: FilePlatform + 'static, M: Store, D: DiskDb> Store for FileStore<P, M, D
 }
 
 #[cfg(feature = "testing")]
-std::thread_local! {
-    static AFTER_ROOM_OBSERVATION: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
-    static BEFORE_ROOM_OBSERVATION: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
-}
-#[cfg(feature = "testing")]
 impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
     /// Restore access immediately after the next named handoff read.
     pub fn testing_after_room_observation(&self, action: Box<dyn FnOnce()>) {
-        AFTER_ROOM_OBSERVATION.replace(Some(action));
+        self.hooks.after_observation.replace(Some(action));
     }
     /// Race a file save with the next room handoff's named observation.
     pub fn testing_before_room_observation(&self, save: Box<dyn FnOnce()>) {
-        BEFORE_ROOM_OBSERVATION.replace(Some(save));
+        self.hooks.before_observation.replace(Some(save));
     }
 }
 

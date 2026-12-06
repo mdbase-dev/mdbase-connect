@@ -1434,9 +1434,11 @@ impl<S: Store> Replica<S> {
                     &mut tx,
                     row,
                     file.into(),
-                    record.as_ref().map(|r| r.doc.as_str()),
+                    record
+                        .as_ref()
+                        .map(|r| r.doc.as_str())
+                        .ok_or(HoldReason::DeletedElsewhere),
                     hold,
-                    false,
                     &mut releases,
                 );
                 if source_owner.is_none()

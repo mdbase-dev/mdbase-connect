@@ -542,8 +542,8 @@ fn protected_words(
                 }
                 continue;
             }
-            if (Some(p.as_str()) != overwritten || node.n != device)
-                && !(node.n == device && discarded_file == Some(p.as_str()))
+            if (node.n != device
+                || (Some(p.as_str()) != overwritten && discarded_file != Some(p.as_str())))
                 && !(id.is_some()
                     && rows
                         .get(p)
@@ -6068,27 +6068,30 @@ fn carried_handoff_interruption(before: bool) {
     let state = dir.clone();
     let draft = "r14 assigned file save";
     let root = dir.join("vault");
-    pair.holder
-        .r
-        .testing_before_carried_handoff(Box::new(move |path| {
-            assert_eq!(path, assigned);
-            fs::write(root.join(path), draft).unwrap();
-        }));
+    now.0.set(now.0.get() + 1);
+    drop(pair.holder);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        reopen_with(&svc, dir.clone(), 2, now.clone(), |replica| {
+            replica.testing_before_carried_handoff(Box::new(move |path| {
+                assert_eq!(path, assigned);
+                fs::write(root.join(path), draft).unwrap();
+            }));
 
-    pair.holder.r.store().testing_interrupt_file_ack(
-        assigned,
-        before,
-        Box::new(move || {
-            fs::create_dir_all(&saved).unwrap();
-            for name in ["state.db", "state.db-wal"] {
-                if state.join(name).exists() {
-                    fs::copy(state.join(name), saved.join(name)).unwrap();
-                }
-            }
-            panic!("r14 persisted cut");
-        }),
-    );
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pair.restart()));
+            replica.store().testing_interrupt_file_ack(
+                assigned,
+                before,
+                Box::new(move || {
+                    fs::create_dir_all(&saved).unwrap();
+                    for name in ["state.db", "state.db-wal"] {
+                        if state.join(name).exists() {
+                            fs::copy(state.join(name), saved.join(name)).unwrap();
+                        }
+                    }
+                    panic!("r14 persisted cut");
+                }),
+            );
+        })
+    }));
     assert!(
         cut.join("state.db").exists(),
         "no credited handoff at the assigned name"

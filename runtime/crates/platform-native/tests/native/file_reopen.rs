@@ -239,6 +239,15 @@ mod review_r3 {
         reopen(svc, dir, n, Now(Rc::new(Cell::new(1700000000000))))
     }
     fn reopen(svc: &FakeLogService, dir: PathBuf, n: u8, now: Now) -> Node {
+        reopen_with(svc, dir, n, now, |_| {})
+    }
+    fn reopen_with(
+        svc: &FakeLogService,
+        dir: PathBuf,
+        n: u8,
+        now: Now,
+        before_drive: impl FnOnce(&Replica<DiskStore>),
+    ) -> Node {
         let dev = B16([100 + n; 16]);
         let idx = Rc::new(RefCell::new(
             SqliteIndex::open(dir.join("state.db"), IndexDurability::Durable).unwrap(),
@@ -283,6 +292,7 @@ mod review_r3 {
             },
         )
         .unwrap();
+        before_drive(&r);
         let s = session(&mut r);
         let mut node = Node {
             r,
@@ -2990,9 +3000,7 @@ mod review_r3 {
                     .as_ref()
                     .is_some_and(|hold| hold.mine == w::snapshot::TextOrBlob::Text(typing.into()));
                 eprintln!(
-                    "MOVED_MEMBER bind_x={bind_x} report_first={report_first} claimed={claimed} rejoin_ok={} frame_ok={} report={report:?} old_hold_received_new_typing={wrong} x={x:?} y={:?}",
-                    false,
-                    false,
+                    "MOVED_MEMBER bind_x={bind_x} report_first={report_first} claimed={claimed} rejoin_ok=false frame_ok=false report={report:?} old_hold_received_new_typing={wrong} x={x:?} y={:?}",
                     h.r.store().record(&y).unwrap()
                 );
                 if wrong {
@@ -4207,7 +4215,7 @@ mod review_r3 {
                     .all(|r| r.room_file.is_none())
             );
             use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(h.file(), fs::Permissions::from_mode(0)).unwrap();
+            fs::set_permissions(h.file(), fs::Permissions::from_mode(0o000)).unwrap();
             let err = fs::read(h.file()).unwrap_err();
             assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
             assert!(h.r.store().editor_file_base(PATH).is_err());
@@ -4960,7 +4968,7 @@ mod review_r3 {
                 "notes/new-x.md"
             );
             fs::write(h.file(), "independent file").unwrap();
-            fs::set_permissions(h.file(), fs::Permissions::from_mode(0)).unwrap();
+            fs::set_permissions(h.file(), fs::Permissions::from_mode(0o000)).unwrap();
             for _ in 0..3 {
                 h.r.store_mut().request_rescan();
                 h.advance(16001);
@@ -5029,7 +5037,7 @@ mod review_r3 {
                 "notes/new-x.md"
             );
             fs::write(h.file(), "replacement").unwrap();
-            fs::set_permissions(h.file(), fs::Permissions::from_mode(0)).unwrap();
+            fs::set_permissions(h.file(), fs::Permissions::from_mode(0o000)).unwrap();
             assert!(h.r.observe(Some(&[PATH.into()])).is_err());
             for _ in 0..3 {
                 h.advance(310001);
@@ -5058,7 +5066,7 @@ mod review_r3 {
             let (_, _, mut h) = open_pair("ordinary-scan-denied", "base");
             let file = h.file();
             fs::write(&file, "unobserved edit").unwrap();
-            fs::set_permissions(&file, fs::Permissions::from_mode(0)).unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
             let denied = fs::read(&file).unwrap_err();
             let observed = h.r.store_mut().observe(Some(&[PATH.into()]));
             fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
@@ -5107,7 +5115,7 @@ mod review_r3 {
             let at = h.r.store().record(&x).unwrap().unwrap().path;
             assert_eq!(at, PATH);
             if deny {
-                fs::set_permissions(&source_file, fs::Permissions::from_mode(0)).unwrap();
+                fs::set_permissions(&source_file, fs::Permissions::from_mode(0o000)).unwrap();
             }
             for _ in 0..4 {
                 h.advance(310001);
@@ -5178,7 +5186,7 @@ mod review_r3 {
             let restore = file.clone();
             h.r.store()
                 .testing_before_room_observation(Box::new(move || {
-                    fs::set_permissions(file, fs::Permissions::from_mode(0)).unwrap()
+                    fs::set_permissions(file, fs::Permissions::from_mode(0o000)).unwrap()
                 }));
             h.r.store()
                 .testing_after_room_observation(Box::new(move || {
@@ -5242,7 +5250,7 @@ mod review_r3 {
             let restore = file.clone();
             h.r.store()
                 .testing_before_room_observation(Box::new(move || {
-                    fs::set_permissions(file, fs::Permissions::from_mode(0)).unwrap()
+                    fs::set_permissions(file, fs::Permissions::from_mode(0o000)).unwrap()
                 }));
             h.r.store()
                 .testing_after_room_observation(Box::new(move || {
@@ -5305,7 +5313,7 @@ mod review_r3 {
             h.r.room_join(h.s, RID).unwrap();
             let file = h.file();
             fs::write(&file, "X late draft").unwrap();
-            fs::set_permissions(&file, fs::Permissions::from_mode(0)).unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
             p.op(r12_mv(RID, PATH, "notes/new-x.md"));
             r12_sync(&mut p, &mut h);
             fs::set_permissions(file, fs::Permissions::from_mode(0o600)).unwrap();

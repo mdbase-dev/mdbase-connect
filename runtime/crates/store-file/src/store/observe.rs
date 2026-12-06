@@ -71,7 +71,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
                 mdbn_replica::mirror_admission::ensure_open(&self.inner).map_err(ReadError::Store)
             });
         #[cfg(feature = "testing")]
-        if let Some(error) = SCAN_INDEX_FAILURE.take() {
+        if let Some(error) = self.hooks.scan_error.take() {
             return Err(error.into());
         }
         let persisted = self.db.apply(changes).map_err(db_err);
@@ -116,7 +116,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
             .await?;
         }
         #[cfg(feature = "testing")]
-        if let Some(error) = SCAN_INDEX_FAILURE.take() {
+        if let Some(error) = self.hooks.scan_error.take() {
             return Err(error.into());
         }
         self.db.apply(changes).map_err(db_err)?;
@@ -417,18 +417,13 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
 }
 
 #[cfg(feature = "testing")]
-std::thread_local! {
-    static SCAN_INDEX_FAILURE: std::cell::RefCell<Option<StoreError>> = const { std::cell::RefCell::new(None) };
-    pub(super) static ROOM_BASE_FAILURE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-#[cfg(feature = "testing")]
 impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
     /// Fail the index write of the next observation.
     pub fn testing_fail_scan_index(&self, error: StoreError) {
-        SCAN_INDEX_FAILURE.replace(Some(error));
+        self.hooks.scan_error.replace(Some(error));
     }
     /// Fail the next preliminary room file read independently of the index.
     pub fn testing_fail_room_base(&self) {
-        ROOM_BASE_FAILURE.set(true);
+        self.hooks.fail_room_base.set(true);
     }
 }
