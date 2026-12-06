@@ -977,8 +977,12 @@ pin (0.7.8), with experiments on the binding and the record session.
   whenever typing pauses for longer than a save.
 - **When it ends.** Renaming or deleting the file or note, losing the file, or
   opening a choice releases the binding. A verified draft at the source of a
-  peer rename or delete is offered on its own note. The holder can rejoin at
-  the current name after resolving any choice.
+  peer rename or delete is offered on its own note. A file the record only
+  typed on from is no draft. After a peer's rename with no draft, the holder
+  stays in the room without a bound file: Obsidian closes the pane whose file
+  moved, and the checkpoint sent on leaving carries the words not yet saved
+  to the file onto the renamed note. The holder can rejoin at the current
+  name after resolving any choice.
 - **Leaving and reclaim.** A saved body matching the confirmed body, the last
   agreement, or a remembered confirmed body takes the current record body.
   So does a saved body the record extends by one run of text, which is a
@@ -1118,8 +1122,9 @@ pin (0.7.8), with experiments on the binding and the record session.
       application host had never been run against it; it does now.
    2. Replica and daemon: serve the fence of §14. **Done.**
    3. Replica: the file rule (above), advertised by `room-file-v1`, with the crash
-      case and the restart as its tests. **Done.** Its accepted limits are in
-      #2596, and the mechanisms to review for removal in #2606.
+      case and the restart as its tests. **Done**, and reduced in #2626 to
+      the rule above after the plugin had run against it. Its accepted
+      limits are in #2596.
    4. Notes of a vault attached to the daemon (above), as four changes:
       the plugin's embedded sync host in Base85; `joinRoom` in the SDK's
       room entry point; the plugin on that SDK, reporting its paths on every
@@ -1131,6 +1136,25 @@ pin (0.7.8), with experiments on the binding and the record session.
       reads, and each side drew the other's cursor. Closing the note, an
       abrupt stop of Obsidian, an abrupt daemon restart, frontmatter edits,
       renames from either side, a peer's delete and an append by another
-      program behaved as described above. Not exercised: a network loss on
-      the daemon's own connection while a note is bound.
-   5. Plugin: the same for a vault whose sync the plugin owns.
+      program behaved as described above. Network cuts of 30 and 90 seconds
+      on the daemon's own connection while both typed also converged.
+      That first run converged through checkpoints alone, because LAB's log
+      service predated signed room messages. Repeated against a current log
+      service, keystrokes reached the other computer in 7–44 ms, before any
+      save, and cursors returned after a rejoin. The reduced rule of #2626
+      was then run the same way: closing the pane, stopping Obsidian and
+      restarting the daemon while the other person typed mid-sentence, and
+      a rename or delete by either side during typing, each left every word
+      once, with a choice only for the delete. One outcome remains: a
+      rename about a second after the other person stops typing can leave
+      a second note with the same text at the old name
+      (mdbase-dev/mdbase-obsidian#349).
+   5. Plugin: the same for a vault whose sync the plugin owns. **Done**
+      (mdbase-dev/mdbase-obsidian#351). The sync iframe keeps the
+      application client and serves each bound note's room over a message
+      port (`serveRoomPort`); the sync pass leaves a bound file's body to
+      the room. On two computers keystrokes arrived in 8–14 ms, and closing
+      or stopping Obsidian mid-sentence lost and doubled nothing. Losing
+      the connection ends the room, so edits on both sides of a cut can
+      leave a conflict copy beside a note that already holds both
+      (mdbase-dev/mdbase-obsidian#344).
