@@ -192,7 +192,7 @@ impl<S: Store> Replica<S> {
     }
     /// Retire the source-piece proofs when a receipt ends, including when a
     /// different key of the same mutation fails. Its files still need delivery.
-    pub(super) fn editor_changes(&self, tx: &mut Tx) -> Result<EditorChanges, StoreError> {
+    pub(super) fn editor_changes(&mut self, tx: &mut Tx) -> Result<EditorChanges, StoreError> {
         let mut ordinary = super::disk::Before::new();
         // A refused checkpoint can already have no optimistic effects. Its
         // removal must still wake the file decision waiting on this capture.
@@ -293,6 +293,7 @@ impl<S: Store> Replica<S> {
             }
         }
         let mut released_members = Vec::new();
+        self.release_held_room_files(tx, &mut released_members)?;
         for (key, _) in &tx.editor_writes_del {
             if let Some(row) = self.room_file_row(key)
                 && let Some(session) = self.owner(key)
@@ -315,6 +316,20 @@ impl<S: Store> Replica<S> {
             ordinary,
         })
     }
+    pub(super) fn commit_file_choices(&mut self, tx: Tx) -> Result<(), StoreError> {
+        if tx.editor_writes_put.is_empty()
+            && !tx
+                .holds_put
+                .iter()
+                .any(|h| self.room_rows_for_record(h.id).next().is_some())
+        {
+            self.store.commit(tx)?;
+            Ok(())
+        } else {
+            self.commit_editor(tx)
+        }
+    }
+
     pub(super) fn commit_editor(&mut self, mut tx: Tx) -> Result<(), StoreError> {
         let changes = self.editor_changes(&mut tx)?;
         self.store.commit(tx)?;
@@ -657,23 +672,6 @@ impl<S: Store> Replica<S> {
             }
         }
         self.abandon_delivery(&key);
-    }
-
-    pub(super) fn editor_hold_resolved(&mut self, path: &str, id: B16) -> Result<(), StoreError> {
-        let key = path_key(path);
-        if matches!(
-            self.editor_publications.deliveries.get(&key),
-            Some(Delivery::Overlap)
-        ) {
-            self.abandon_delivery(&key);
-        }
-        if self.room_file_row(path).is_some()
-            && !self.bound_room(path, id)
-            && !self.reclaiming_room_file(path)
-        {
-            self.resume_room_file(path)?;
-        }
-        Ok(())
     }
 
     fn abandon_delivery(&mut self, key: &str) {

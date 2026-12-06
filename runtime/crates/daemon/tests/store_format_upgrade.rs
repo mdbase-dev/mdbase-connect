@@ -213,7 +213,6 @@ fn editor_write() -> mdbn_replica::store::EditorWrite {
             bodies: vec![mdbn_wire::hash::sha256(b"prior confirmed")],
             removed: true,
             saw_save: true,
-            header_choice: None,
         }),
         path: "Notes/Alpha.md".into(),
         disk: Some("old".into()),
@@ -484,8 +483,6 @@ fn prior_format_gains_an_empty_editor_write_table() {
     assert_fixture_content(&store);
     assert!(store.editor_writes().unwrap().is_empty());
     let mut row = editor_write();
-    row.room_file.as_mut().unwrap().header_choice =
-        Some(mdbn_wire::hash::sha256(b"displayed choice"));
     row.steps.push(mdbn_replica::store::EditorTarget {
         mutation: B16([0x71; 16]),
         changed: [true, true],

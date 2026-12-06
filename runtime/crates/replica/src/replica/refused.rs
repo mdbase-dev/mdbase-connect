@@ -545,7 +545,7 @@ impl<S: Store> Replica<S> {
             theirs: confirmed.map(|r| TextOrBlob::Text(r.doc)),
             saves: 1,
         };
-        self.store.commit(Tx {
+        self.commit_file_choices(Tx {
             holds_put: vec![hold],
             ack_observations: vec![token],
             meta: vec![rest.meta()],

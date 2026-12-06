@@ -8,36 +8,6 @@ use mdbn_wire::{
     snapshot::TextOrBlob,
 };
 
-// A verified move changes the path and a repeated save changes the counter.
-fn choice_fingerprint(hold: &Hold) -> Hash {
-    use mdbn_wire::{
-        cbor::{self, Cbor},
-        schema::Wire,
-    };
-    let sides = Cbor::Array(vec![
-        hold.since.to_cbor(),
-        hold.reason.to_cbor(),
-        hold.base.as_ref().map_or(Cbor::Null, Wire::to_cbor),
-        hold.mine.to_cbor(),
-        hold.theirs.as_ref().map_or(Cbor::Null, Wire::to_cbor),
-    ]);
-    sha256(&cbor::encode(&sides).expect("stored choice encodes"))
-}
-
-impl EditorWrite {
-    pub(in crate::replica) fn mark_header_choice(&mut self, hold: &Hold) {
-        self.room_file.as_mut().expect("room choice").header_choice =
-            Some(choice_fingerprint(hold));
-    }
-
-    pub(in crate::replica) fn matches_header_choice(&self, hold: &Hold) -> bool {
-        self.room_file
-            .as_ref()
-            .and_then(|r| r.header_choice)
-            .is_some_and(|marked| marked == choice_fingerprint(hold))
-    }
-}
-
 impl RoomFileHistory {
     /// Merge the file against the confirmed body. None preserves both sides in a hold.
     fn exit_body<'a>(
@@ -190,6 +160,34 @@ impl<S: Store> Replica<S> {
             tx.ack_observations.push(o.token);
         }
         self.release_room_file(tx, row, releases);
+        Ok(())
+    }
+
+    pub(super) fn release_held_room_files(
+        &mut self,
+        tx: &mut Tx,
+        releases: &mut Vec<(SessionId, B16)>,
+    ) -> Result<(), StoreError> {
+        if self.editor_publications.room_paths.is_empty() {
+            return Ok(());
+        }
+        let rows: Vec<_> = tx
+            .holds_put
+            .iter()
+            .filter_map(|hold| {
+                let row = self.room_rows_for_record(hold.id).next()?;
+                Some((row.clone(), hold.theirs.clone()))
+            })
+            .collect();
+        for (row, theirs) in rows {
+            if Self::staged_room_row(tx, &row, row.room_file.as_ref().unwrap().record).is_some() {
+                let confirmed = match &theirs {
+                    Some(TextOrBlob::Text(text)) => Some(text.as_str()),
+                    _ => None,
+                };
+                self.handoff_room_file(tx, &row, confirmed, releases)?;
+            }
+        }
         Ok(())
     }
 
@@ -608,46 +606,6 @@ impl<S: Store> Replica<S> {
         Ok(None)
     }
 
-    pub(in crate::replica) fn observe_held_room_body(
-        &self,
-        tx: &mut Tx,
-        previous: &EditorWrite,
-        hold: &Hold,
-        o: &crate::store::Observation,
-    ) -> Result<(), StoreError> {
-        let Some(Observed::Text(file)) = &o.now else {
-            return Ok(());
-        };
-        if o.from_replaced_file
-            || o.moved_from.is_some()
-            || o.provenance != crate::store::Provenance::Normal
-        {
-            return Ok(());
-        }
-        if previous.room_file.as_ref().unwrap().record == hold.id
-            && self.record_write_admission().check_source(file).is_ok()
-            && let Some(record) = self.store.record(&hold.id)?
-        {
-            let mut row = previous.clone();
-            let changed = !matches!(&hold.mine, TextOrBlob::Text(old) if old == file);
-            if changed && row.matches_header_choice(hold) {
-                let mut updated = hold.clone();
-                updated.mine = TextOrBlob::Text(file.into());
-                row.mark_header_choice(&updated);
-            }
-            row.observe_room_body(
-                file,
-                row.pieces(&record.doc).1,
-                changed,
-                self.clean_room_file(&o.path, sha256(file.as_bytes())),
-            );
-            if &row != previous {
-                tx.editor_writes_put.push(row);
-            }
-        }
-        Ok(())
-    }
-
     /// End ownership and decide the file's header and body independently. The
     /// durable file agreement survives until a conditional capture settles.
     pub(in crate::replica) fn reconcile_room_save(
@@ -763,12 +721,7 @@ impl<S: Store> Replica<S> {
             for m in self.waiting_on_path(&path) {
                 self.complete_key(&mut tx, m, &path, false);
             }
-            if head.conflicts.is_empty() {
-                Self::end_editor_file(&mut tx, key, false);
-            } else {
-                row.mark_header_choice(tx.holds_put.last().expect("new header choice"));
-                tx.editor_writes_put.push(row);
-            }
+            tx.editor_writes_put.push(row);
             tx.ack_observations.extend(token);
             self.commit_editor(tx)?;
             self.status_dirty = true;
@@ -838,6 +791,9 @@ impl<S: Store> Replica<S> {
     }
 
     fn room_claim_conflict(&self, path: &str, id: B16) -> Result<Option<&'static str>, StoreError> {
+        if self.store.hold(&id)?.is_some() {
+            return Ok(Some("answer the open choice before joining the room"));
+        }
         if self
             .room_file_row(path)
             .is_some_and(|r| r.room_file.as_ref().unwrap().record != id)
