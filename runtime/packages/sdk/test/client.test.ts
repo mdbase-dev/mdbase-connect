@@ -500,6 +500,34 @@ describe("grant lease recovery", () => {
     }
   });
 
+  it("reconnects on relay token_expired instead of closing as forbidden", async () => {
+    const base = new MemoryReplica().connector();
+    let opens = 0;
+    let port: Awaited<ReturnType<typeof base.open>>["port"] | undefined;
+    const client = await connect({ app, reconnect: { minDelayMs: 1, maxDelayMs: 1 }, connector: {
+      ...base,
+      async open(hello, signal) {
+        opens++;
+        const opened = await base.open(hello, signal);
+        port = opened.port;
+        return opened;
+      },
+    } });
+    try {
+      const reopened = new Promise<void>((resolve) => {
+        const stop = client.onLink((link) => {
+          if (link === "open" && opens >= 2) { stop(); resolve(); }
+        });
+      });
+      port!.onclose?.(mdbaseError("unavailable", "relay access token expired", "token_expired"));
+      expect(client.link).toBe("reconnecting");
+      expect(client.linkProblem).toMatchObject({ code: "unavailable", recovery: "retry", reason: "token_expired" });
+      await reopened;
+      expect(client.link).toBe("open");
+      expect(opens).toBe(2);
+    } finally { client.close(); }
+  });
+
   it("does not retry actual grant revocation", async () => {
     const base = new MemoryReplica().connector();
     const open = vi.fn(base.open.bind(base));

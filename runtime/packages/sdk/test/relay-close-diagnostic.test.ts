@@ -57,6 +57,7 @@ describe("bounded relay close diagnostics", () => {
     [4403, "grant_pending_approval", "forbidden", "grant_pending_approval"],
     [4403, "unknown_grant", "forbidden", "unknown_grant"],
     [4000, "grant_lease_expired", "unavailable", "grant_lease_expired"],
+    [4000, "token_expired", "unavailable", "token_expired"],
     [4404, "connector_offline", "unavailable", "no_device_online"],
     [4429, "connector_busy", "rate_limited", "connector_busy"],
   ] as const)("preserves known protocol recovery for %i/%s", (code, reason, wantCode, wantReason) => {
@@ -67,9 +68,10 @@ describe("bounded relay close diagnostics", () => {
     expect(pipeCloseError(4000, "grant_lease_expired")).toMatchObject({ code: "unavailable", recovery: "retry", reason: "grant_lease_expired", retryAfterMs: 1000 });
   });
 
-  it("describes relay_closed and pipe_closed as retryable unavailable and accepts device_not_serving availability", () => {
+  it("describes relay_closed, pipe_closed and token_expired as retryable unavailable and accepts device_not_serving availability", () => {
     expect(describeError("relay_closed")).toMatchObject({ key: "unavailable", code: "relay_closed", action: "retry", severity: "warning" });
     expect(describeError("pipe_closed")).toMatchObject({ key: "unavailable", code: "pipe_closed", action: "retry", severity: "warning" });
+    expect(describeError("token_expired")).toMatchObject({ key: "unavailable", code: "token_expired", action: "retry", severity: "warning" });
     expect(parseCollectionAvailability({ state: "unavailable", reason: "device_not_serving" })).toEqual({ state: "unavailable", reason: "device_not_serving" });
   });
 });

@@ -468,7 +468,7 @@ describePostgres("Noise pipe revocation backstop", () => {
     }
   });
 
-  it.each(["grant", "token", "lookup"])("closes every pipe in a group at both ends on %s denial, leaving another grant open", async (revoked) => {
+  it.each(["grant", "token", "expired", "lookup"])("closes every pipe in a group at both ends on %s denial, leaving another grant open", async (revoked) => {
     async function activeGrant() {
       const id = await localGrantFixture(db);
       await db.query("UPDATE grants SET activated_at = now() WHERE id = $1", [id]);
@@ -504,6 +504,7 @@ describePostgres("Noise pipe revocation backstop", () => {
       const closed = clients.map(socket => once(socket, "close"));
       if (revoked === "grant") await db.query("UPDATE grants SET revoked_at = now() WHERE id = $1", [grant.id]);
       else if (revoked === "token") await db.query("UPDATE access_tokens SET revoked_at = now() WHERE grant_id = $1", [grant.id]);
+      else if (revoked === "expired") await db.query("UPDATE access_tokens SET expires_at = now() - interval '1 second' WHERE grant_id = $1", [grant.id]);
       else {
         // Fail only this group's admission; the other group must remain usable.
         const query = db.query.bind(db);
@@ -512,11 +513,30 @@ describePostgres("Noise pipe revocation backstop", () => {
           return query(sql, values);
         });
       }
+      const expectedClose = revoked === "lookup" ? ["4404", "connector_offline"]
+        : revoked === "expired" ? ["4000", "token_expired"] : ["4403", "grant_inactive"];
       for (const result of await Promise.all(closed)) {
-        expect(result.map(String)).toEqual(revoked === "lookup" ? ["4404", "connector_offline"] : ["4403", "grant_inactive"]);
+        expect(result.map(String)).toEqual(expectedClose);
       }
-      expect(toDevice).toEqual(Array(8).fill(revoked === "lookup" ? "2:authorization_unavailable" : "2:grant_revoked"));
+      const expectedDevice = revoked === "lookup" ? "2:authorization_unavailable"
+        : revoked === "expired" ? "2:token_expired" : "2:grant_revoked";
+      expect(toDevice).toEqual(Array(8).fill(expectedDevice));
       expect(other.readyState).toBe(WebSocket.OPEN);
+      if (revoked === "expired") {
+        // Opening with an expired token on an active grant reports 4000/token_expired;
+        // once the grant is revoked, the same expired token reports 4403/grant_inactive.
+        const expiredOpen = new WebSocket(`${base}/v1/next/relay/client`);
+        sockets.push(expiredOpen);
+        await once(expiredOpen, "open");
+        expiredOpen.send(JSON.stringify({ type: "pipe_auth", access_token: grant.token, collection: grant.id, grant: grant.id, device: grant.device, device_noise_pk: "11".repeat(32) }));
+        expect((await once(expiredOpen, "close")).map(String)).toEqual(["4000", "token_expired"]);
+        await db.query("UPDATE grants SET revoked_at = now() WHERE id = $1", [grant.id]);
+        const revokedOpen = new WebSocket(`${base}/v1/next/relay/client`);
+        sockets.push(revokedOpen);
+        await once(revokedOpen, "open");
+        revokedOpen.send(JSON.stringify({ type: "pipe_auth", access_token: grant.token, collection: grant.id, grant: grant.id, device: grant.device, device_noise_pk: "11".repeat(32) }));
+        expect((await once(revokedOpen, "close")).map(String)).toEqual(["4403", "grant_inactive"]);
+      }
       const otherClosed = once(other, "close"); other.close(); await otherClosed;
       const afterClose = vi.spyOn(db, "query");
       const callsAtClose = afterClose.mock.calls.length;
