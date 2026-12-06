@@ -143,7 +143,8 @@ test('every workflow workspace install prefetches Electron and no cosign install
       installs++;
     }
   }
-  assert.ok(installs >= 12);
+  // The SDK and workspace packages share one publisher install.
+  assert.ok(installs >= 11);
 });
 
 test('Forge packaging consumes the same verified cache through its actual @electron/get version', async t => {

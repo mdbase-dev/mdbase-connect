@@ -2,7 +2,7 @@ name: Publish npm packages
 
 on:
   workflow_run:
-    workflows: [Server CI]
+    workflows: [Server CI, Runtime CI]
     types: [completed]
     branches: [main]
   schedule:
@@ -10,9 +10,25 @@ on:
   pull_request:
     paths:
       - .github/workflows/publish-npm.yml
+      - scripts/publish-sdk-prerelease.mjs
       - scripts/continuous-sdk-release.mjs
       - scripts/lib/continuous-*-release*
       - scripts/lib/client-publication.test.mjs
+      - scripts/public-packages.mjs
+      - scripts/lib/npm-promotion*
+      - scripts/lib/npm-package-payload.py
+      - scripts/lib/staging-npm-qualification.mjs
+      - scripts/**sdk-publication*
+      - config/release-components.json
+      - config/next-trust/**
+      - runtime/packages/sdk/**
+      - runtime/crates/**
+      - runtime/Cargo.toml
+      - runtime/Cargo.lock
+      - runtime/rust-toolchain.toml
+      - runtime/.cargo/**
+      - runtime/xtask/**
+      - runtime/tools/wasm/**
   workflow_dispatch:
     inputs:
       dry_run:
@@ -24,7 +40,7 @@ permissions:
   contents: read
   actions: read
 
-# Tag runs publish one at a time, in reservation order. The main coordinator has
+# Tag runs publish one at a time. The main coordinator has
 # its own group, so it never displaces a pending tag run.
 concurrency:
   group: npm-publication-${{ github.event_name == 'pull_request' && github.ref || startsWith(github.ref, 'refs/tags/') && 'live' || 'coordinator' }}
@@ -32,6 +48,8 @@ concurrency:
 
 env:
   SDK_RELEASE_STOPPED: ${{ vars.SDK_RELEASE_STOPPED }}
+  LIVE_PUBLICATION: ${{ github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || !inputs.dry_run) }}
+  NPM_RELEASE_STATUS: ${{ github.workspace }}/npm-release-status.json
 
 jobs:
   validate:
@@ -41,7 +59,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: 24
-      - run: node --test scripts/lib/continuous-client-release.test.mjs scripts/lib/continuous-sdk-release.test.mjs
+      - run: npm run test:npm-release
 
   plan:
     needs: validate
@@ -56,8 +74,7 @@ jobs:
       (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/v')))
     runs-on: ubuntu-24.04
     outputs:
-      commit: ${{ steps.plan.outputs.commit }}
-      changed: ${{ steps.plan.outputs.changed }}
+      channel: ${{ steps.plan.outputs.channel }}
       reserve: ${{ steps.plan.outputs.reserve }}
       artifact_run_id: ${{ steps.plan.outputs.artifact_run_id }}
     steps:
@@ -65,25 +82,42 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: 24
           package-manager-cache: false
-      - name: Restore the pnpm store
-        uses: ./.github/actions/pnpm-store
-      - name: Prefetch pinned Electron through authenticated release assets
-        uses: ./.github/actions/prefetch-electron
+      - name: Read the tag's immutable staging artifact identity
+        if: startsWith(github.ref, 'refs/tags/v')
+        id: reservation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "artifact=$(node scripts/continuous-sdk-release.mjs reservation)" >> "$GITHUB_OUTPUT"
+      - name: Create a read-only Server CD artifact token
+        id: reader
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510
         with:
-          token: ${{ github.token }}
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm check:npm-bootstrap
+          client-id: ${{ vars.RELEASE_AUTOMATION_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_AUTOMATION_APP_PRIVATE_KEY }}
+          owner: mdbase-dev
+          repositories: mdbase-cloud-ops
+          permission-actions: read
+      - name: Verify retained staging evidence
+        env:
+          GH_TOKEN: ${{ steps.reader.outputs.token }}
+          ARTIFACT: ${{ steps.reservation.outputs.artifact }}
+        run: node scripts/lib/staging-npm-qualification.mjs "$RUNNER_TEMP/staging.json" "$ARTIFACT"
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
-          LIVE_PUBLICATION: ${{ github.event_name != 'workflow_dispatch' || !inputs.dry_run }}
           PUBLICATION_ACKNOWLEDGED_RUN: ${{ vars.NPM_RELEASE_ACKNOWLEDGED_RUN }}
-        run: node scripts/continuous-sdk-release.mjs plan workspace "$RUNNER_TEMP/npm-release-plan.json"
+        run: node scripts/continuous-sdk-release.mjs plan "$RUNNER_TEMP/staging.json" "$RUNNER_TEMP/npm-release-plan.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: ${{ env.LIVE_PUBLICATION == 'true' && contains(fromJSON('["production-moved","missing-qualified-rc","staging-proof-missing"]'), steps.plan.outputs.status_state) && 'npm-release-status' || format('npm-plan-status-{0}', github.run_attempt) }}
+          overwrite: true
+          path: npm-release-status.json
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: npm-release-plan
@@ -110,52 +144,97 @@ jobs:
         with:
           name: npm-release-plan
           path: ${{ runner.temp }}/npm-plan
-      - name: Reserve the release tag at the selected production commit and publish from it
+      - name: Reserve the qualified commit and dispatch its tag
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/continuous-sdk-release.mjs reserve "$RUNNER_TEMP/npm-plan/npm-release-plan.json"
 
   pack:
-    needs: plan
-    if: startsWith(github.ref, 'refs/tags/v') && needs.plan.outputs.changed == 'true'
+    needs: [validate, plan]
+    if: ${{ !cancelled() && needs.validate.result == 'success' && (github.event_name == 'pull_request' || needs.plan.outputs.channel == 'staging') }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: 24
           package-manager-cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: github.event_name != 'pull_request'
         with:
           name: npm-release-plan
           path: ${{ runner.temp }}/npm-plan
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: github.event_name != 'pull_request'
         with:
           name: qualified-npm-packages
           path: ${{ runner.temp }}/qualified-packages
           run-id: ${{ needs.plan.outputs.artifact_run_id }}
           github-token: ${{ github.token }}
-      - run: node scripts/continuous-sdk-release.mjs pack-workspace "$RUNNER_TEMP/npm-plan/npm-release-plan.json" "$RUNNER_TEMP/qualified-packages" "$RUNNER_TEMP/npm-packages"
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413
+        if: github.event_name == 'pull_request'
+      - name: Restore the pnpm store
+        if: github.event_name == 'pull_request'
+        uses: ./.github/actions/pnpm-store
+      - uses: ./.github/actions/prefetch-electron
+        if: github.event_name == 'pull_request'
+        with:
+          token: ${{ github.token }}
+      - run: pnpm install --frozen-lockfile
+        if: github.event_name == 'pull_request'
+      - name: Prepare candidate fixture for this pull request
+        if: github.event_name == 'pull_request'
+        run: |
+          pnpm build:packages
+          mkdir -p "$RUNNER_TEMP/qualified-packages" "$RUNNER_TEMP/npm-plan"
+          while IFS=$'\t' read -r package_name package_dir; do
+            pnpm --dir "$package_dir" pack --pack-destination "$RUNNER_TEMP/qualified-packages"
+          done < <(node scripts/public-packages.mjs)
+          node scripts/continuous-sdk-release.mjs fixture "$RUNNER_TEMP/npm-plan/npm-release-plan.json"
+      - name: Build SDK verifier and WASM
+        env:
+          RUSTFLAGS: --remap-path-prefix=${{ github.workspace }}=/source --remap-path-prefix=/home/runner/.cargo=/cargo
+        run: |
+          node scripts/sdk-publication.mjs ready
+          npm ci --prefix runtime/tools/wasm --ignore-scripts
+          npm ci --prefix runtime/packages/sdk --ignore-scripts
+          cd runtime
+          rustup toolchain install
+          cargo test --locked -p mdbn-trust
+          cargo build --locked --release -p mdbn-trust --bin mdbn-trust
+          cargo xtask wasm-app
+      - run: node scripts/continuous-sdk-release.mjs pack "$RUNNER_TEMP/npm-plan/npm-release-plan.json" "$RUNNER_TEMP/qualified-packages" "$RUNNER_TEMP/npm-packages"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: versioned-npm-packages
-          path: ${{ runner.temp }}/npm-packages/*.tgz
+          name: qualified-npm-rc
+          path: |
+            ${{ runner.temp }}/npm-packages/*.tgz
+            ${{ runner.temp }}/npm-packages/qualified-npm-rc.json
           if-no-files-found: error
 
   publish:
     name: Publish changed SDK packages
     needs: [plan, pack]
-    if: startsWith(github.ref, 'refs/tags/v') && needs.plan.outputs.changed == 'true' && (github.event_name != 'workflow_dispatch' || !inputs.dry_run)
+    if: >-
+      !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.plan.result == 'success' &&
+      ((needs.plan.outputs.channel == 'staging' && needs.pack.result == 'success') ||
+       (needs.plan.outputs.channel == 'latest' && needs.pack.result == 'skipped'))
     runs-on: ubuntu-24.04
     environment: npm
     permissions:
       actions: read
-      contents: read
+      contents: write
       id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: 24
@@ -168,13 +247,49 @@ jobs:
           name: npm-release-plan
           path: ${{ runner.temp }}/npm-plan
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: needs.plan.outputs.channel == 'staging'
         with:
-          name: versioned-npm-packages
+          name: qualified-npm-rc
           path: ${{ runner.temp }}/npm-packages
-      - name: Publish qualified package bytes with CI versions and OIDC provenance
+      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a
+        if: needs.plan.outputs.channel == 'staging' && !inputs.dry_run
+        with:
+          subject-path: ${{ runner.temp }}/npm-packages/qualified-npm-rc.json
+      - name: Prepare and verify every stable archive
+        if: needs.plan.outputs.channel == 'latest'
         env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/continuous-sdk-release.mjs stage-stable "$RUNNER_TEMP/npm-plan/npm-release-plan.json" "$RUNNER_TEMP/npm-packages"
+      - id: staging-original
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a
+        if: needs.plan.outputs.channel == 'latest' && !inputs.dry_run
+        with:
+          subject-path: ${{ runner.temp }}/npm-packages/sdk-staging.tgz
+      - id: lab-original
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a
+        if: needs.plan.outputs.channel == 'latest' && !inputs.dry_run
+        with:
+          subject-path: ${{ runner.temp }}/npm-packages/sdk-lab.tgz
+      - name: Retain signatures with the stable originals for archive consumers
+        if: needs.plan.outputs.channel == 'latest' && !inputs.dry_run
+        env:
+          STAGING_BUNDLE: ${{ steps.staging-original.outputs.bundle-path }}
+          LAB_BUNDLE: ${{ steps.lab-original.outputs.bundle-path }}
+        run: |
+          cp "$STAGING_BUNDLE" "$RUNNER_TEMP/npm-packages/sdk-staging.tgz.sigstore.json"
+          cp "$LAB_BUNDLE" "$RUNNER_TEMP/npm-packages/sdk-lab.tgz.sigstore.json"
+      - env:
           GH_TOKEN: ${{ github.token }}
         run: |
           scripts/ci/verify-qualified-commit "$GITHUB_SHA"
-          node scripts/continuous-sdk-release.mjs compatible
-          node scripts/continuous-sdk-release.mjs publish-workspace "$RUNNER_TEMP/npm-plan/npm-release-plan.json" "$RUNNER_TEMP/npm-packages"
+          node scripts/continuous-sdk-release.mjs publish "$RUNNER_TEMP/npm-plan/npm-release-plan.json" "$RUNNER_TEMP/npm-packages"
+      - name: Record an unsuccessful publication attempt
+        if: failure() && env.LIVE_PUBLICATION == 'true'
+        run: node scripts/continuous-sdk-release.mjs failed
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: ${{ env.LIVE_PUBLICATION == 'true' && 'npm-release-status' || format('npm-dry-run-status-{0}', github.run_attempt) }}
+          overwrite: true
+          path: npm-release-status.json
+          if-no-files-found: ignore

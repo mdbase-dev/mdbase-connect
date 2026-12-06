@@ -123,7 +123,7 @@ jobs:
         run: cargo xtask determinism
       - name: dedicated app runtime (feature tests, wasm32 clippy, size report, real SQLite ABI)
         if: needs.classify.outputs.reused_run_id == ''
-        # Same path remapping as publish-sdk-npm.yml, so this build is byte-identical
+        # Same path remapping as publish-npm.yml, so this build is byte-identical
         # to the WASM the SDK publisher packs and can be checked against the SDK pin.
         env:
           RUSTFLAGS: --remap-path-prefix=${{ github.workspace }}=/source --remap-path-prefix=/home/runner/.cargo=/cargo

@@ -5,7 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { buildAppTrust } from "../runtime/packages/sdk/scripts/build-app-trust.mjs";
 import { readPackagedSqlite } from "../runtime/packages/sdk/scripts/build-application-assets.mjs";
-import { checkedSdkAsset, exactSdkVersion, refreshSdkRuntimePin, requireSdkPublicationReady, sdkPackages, sdkTarball, sdkTarget, validateSdkPublication, verifySdkArchive } from "./lib/sdk-publication.mjs";
+import { checkedSdkAsset, exactSdkVersion, refreshSdkRuntimePin, requireSdkPublicationReady, sdkPackages, sdkTarget, validateSdkPublication, verifySdkArchive } from "./lib/sdk-publication.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const sdk = join(root, "runtime/packages/sdk");
@@ -21,14 +21,9 @@ export async function verifySdkDirectory(directory, environment, sourceCommit) {
   assert.equal(manifest.version, readJson(join(root, "package.json")).version);
   assert.equal(manifest.dependencies["@mdbase-dev/connect-protocol"],
     readJson(join(sdk, "package.json")).dependencies["@mdbase-dev/connect-protocol"]);
-  assert(manifest.bundleDependencies.includes("@mdbase-dev/connect-protocol"));
-  if (environment === "production") {
-    assert.notEqual(manifest.private, true);
-    assert.equal(manifest.publishConfig.registry, contract.productionRegistry);
-  } else {
-    assert.equal(manifest.private, true);
-    assert.equal(manifest.publishConfig, undefined);
-  }
+  assert(!manifest.bundleDependencies?.includes("@mdbase-dev/connect-protocol"));
+  assert.notEqual(manifest.private, true);
+  assert.equal(manifest.publishConfig.registry, contract.productionRegistry);
   const provenance = readJson(join(directory, "dist/native/provenance.json"));
   assert.equal(provenance.schema, "mdbase-sdk/npm-publication/1");
   assert.equal(provenance.commit, sourceCommit);
@@ -82,21 +77,19 @@ async function buildSdk(environment, { runtime, sqlite, commit, manifest }) {
     schema: "mdbase-sdk/npm-publication/1", commit, environment, trust: pin, runtime: pins.runtime,
   }, null, 2) + "\n");
   manifest.name = pin.package;
-  if (environment !== "production") {
-    manifest.private = true;
-    delete manifest.publishConfig;
-  }
   writeFileSync(join(sdk, "package.json"), JSON.stringify(manifest, null, 2) + "\n");
   execFileSync("npm", ["run", "build:browser"], { cwd: sdk, stdio: "inherit" });
   await verifySdkDirectory(sdk, environment, commit);
 }
 
-async function packAllSdks(output) {
+async function packAllSdks(output, protocolArchive) {
   const contract = publication();
   validateSdkPublication(contract, root);
   const original = readFileSync(join(sdk, "package.json"));
   const manifest = JSON.parse(original);
   const version = exactSdkVersion(manifest.version);
+  assert.equal(manifest.dependencies["@mdbase-dev/connect-protocol"], version);
+  assert.equal(readJson(join(sdk, "node_modules/@mdbase-dev/connect-protocol/package.json")).version, version);
   assert.equal(version, readJson(join(root, "package.json")).version,
     "SDK version must match the Connect release version");
   const commit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
@@ -104,16 +97,15 @@ async function packAllSdks(output) {
   const pins = readJson(join(sdk, "src/application/asset-pins.json"));
   const runtime = checkedSdkAsset(join(root, "runtime/target/wasm/app-runtime.wasm"), pins.runtime);
   const sqlite = readPackagedSqlite();
-  mkdirSync(output);
+  mkdirSync(output, { recursive: true });
   try {
     for (const environment of Object.keys(sdkPackages)) {
       writeFileSync(join(sdk, "package.json"), original);
       await buildSdk(environment, { runtime, sqlite, commit, manifest: structuredClone(manifest) });
-      execFileSync("npm", ["run", "check:npm-consumer"], { cwd: sdk, stdio: "inherit" });
+      execFileSync("npm", ["run", "check:npm-consumer", "--", protocolArchive], { cwd: sdk, stdio: "inherit" });
       const [{ filename }] = JSON.parse(execFileSync("npm",
         ["pack", "--ignore-scripts", "--json", "--pack-destination", output], { cwd: sdk, encoding: "utf8" }));
-      const archive = join(output, sdkTarball(contract, environment));
-      renameSync(join(output, filename), archive);
+      const archive = join(output, filename);
       verifySdkArchive(archive, environment, version, commit, contract);
       const unpacked = join(output, environment);
       mkdirSync(unpacked);
@@ -133,7 +125,7 @@ export function checkLegacyArchive(archive) {
   assert.match(archive, /^runtime\/npm\/[A-Za-z0-9._-]+\.tgz$/);
   const manifest = JSON.parse(execFileSync("tar", ["-xOf", join(root, archive), "package/package.json"], { encoding: "utf8" }));
   assert(["@mdbase-dev/obsidian-runtime", "@mdbase-dev/mdbase"].includes(manifest.name),
-    "SDK archives cannot use the legacy archive publisher; use publish-sdk-npm.yml");
+    "SDK archives cannot use the legacy archive publisher; use publish-npm.yml");
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
@@ -156,7 +148,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       throw error;
     }
   }
-  else if (command === "pack-all") await packAllSdks(resolve(environment));
+  else if (command === "pack-all") await packAllSdks(resolve(environment), resolve(directory));
   else if (command === "verify-npm") verifySdkArchive(resolve(environment), "production",
     readJson(join(root, "package.json")).version, process.env.GITHUB_SHA, publication());
   else if (command === "production-version") console.log(exactSdkVersion(environment));

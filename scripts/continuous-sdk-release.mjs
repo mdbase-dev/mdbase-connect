@@ -1,15 +1,22 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, linkSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { join, posix, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { allocateVersion, api, checkoutProductionCommit, compareVersions, gh, git, productionOnlyCompatibility, releaseTag, releaseVersion, repository, requireGreenMain, requireRunning, verifyCompatibility } from "./lib/continuous-client-release.mjs";
+import { allocateVersion, api, candidateVersion, compareVersions, gh, git, latestRelease, releaseVersion, repository, requireGreenMain, requireRunning } from "./lib/continuous-client-release.mjs";
+
+import { ensureSdkRelease } from "./publish-sdk-prerelease.mjs";
+import { readProductionRelease } from "./verify-client-publication.mjs";
+import { sdkPackages } from "./lib/sdk-publication.mjs";
+import { archiveName, candidateReceipt, preparePromotion, stampQualifiedWorkspace } from "./lib/npm-promotion.mjs";
 
 const registry = "https://registry.npmjs.org";
 const readJson = file => JSON.parse(readFileSync(file, "utf8"));
-const sdk = { name: "@mdbase-dev/sdk", directory: "runtime/packages/sdk" };
-const publisherWorkflow = env => env.GITHUB_WORKFLOW === "Publish source-built SDK" ? "publish-sdk-npm.yml" : "publish-npm.yml";
+const sdkDirectory = "runtime/packages/sdk";
+const workflow = "publish-npm.yml";
+const schema = "mdbase-npm-line/1";
 
 // Load the checked-out candidate's own package manifest list, never main's
 // cached module, so legitimately added or deleted packages on main never
@@ -17,7 +24,7 @@ const publisherWorkflow = env => env.GITHUB_WORKFLOW === "Publish source-built S
 export async function candidatePublicPackages(commit) {
   assert.match(commit ?? "", /^[a-f0-9]{40}$/);
   const { publicPackages } = await import(`${pathToFileURL(resolve("scripts/public-packages.mjs")).href}?commit=${commit}`);
-  return publicPackages();
+  return [...await publicPackages(), ...Object.values(sdkPackages).map(name => ({ name, directory: sdkDirectory }))];
 }
 
 async function registryJson(path) {
@@ -32,7 +39,8 @@ export function publicationBaseline(metadata, item, workflow) {
   const versions = Object.keys(metadata.versions ?? {});
   assert(versions.length > 0, `Bootstrap ${item.name} before enabling trusted publishing.`);
   // Ordering refuses unknown version forms; 0.0.x bootstrap versions are never a baseline.
-  const version = [...versions].sort(compareVersions).at(-1);
+  const version = [...versions].sort(compareVersions).findLast(value => !candidateVersion.test(value));
+  assert(version, "A stable publication baseline is required.");
   assert(!version.startsWith("0.0."), "A provenance-qualified baseline is required.");
   const entry = metadata.versions[version];
   assert.equal(entry.name, item.name);
@@ -52,14 +60,15 @@ export function provenanceSource(bundle, baseline, name) {
   const definition = statement.predicate.buildDefinition;
   const workflow = definition.externalParameters.workflow;
   assert.equal(workflow.repository, `https://github.com/${repository}`);
-  assert.equal(workflow.path, `.github/workflows/${baseline.workflow}`);
+  const allowed = Array.isArray(baseline.workflow) ? baseline.workflow : [baseline.workflow];
+  assert(allowed.some(file => workflow.path === `.github/workflows/${file}`));
   assert(["refs/heads/main", `refs/tags/v${baseline.version}`].includes(workflow.ref));
   assert.equal(definition.resolvedDependencies.length, 1);
   const source = definition.resolvedDependencies[0];
   assert.equal(source.uri, `git+https://github.com/${repository}@${workflow.ref}`);
   assert.match(source.digest.gitCommit, /^[a-f0-9]{40}$/);
   return { commit: source.digest.gitCommit,
-    identity: `https://github.com/${repository}/.github/workflows/${baseline.workflow}@${workflow.ref}` };
+    identity: `https://github.com/${repository}/${workflow.path}@${workflow.ref}` };
 }
 
 export async function provenSource(name, baseline, { readRegistry = registryJson, verifyBundle = verifyProvenanceBundle } = {}) {
@@ -82,11 +91,23 @@ export async function verifyProvenanceBundle(bundle, source, verifier) {
     retry: { retries: 0 } });
 }
 
-async function published(item, workflow) {
+async function published(item) {
   const metadata = await registryJson(encodeURIComponent(item.name));
-  const baseline = publicationBaseline(metadata, item, workflow);
+  assert.equal(metadata.name, item.name);
+  const versions = Object.keys(metadata.versions);
+  const newIdentity = [sdkPackages.lab, sdkPackages.staging].includes(item.name);
+  // The two new names start with Callum's explicit bootstrap under the bootstrap tag.
+  // Until their first stable release, derive their product baseline from the production SDK.
+  if (newIdentity && metadata["dist-tags"].bootstrap === "0.0.0-bootstrap.0"
+      && versions.includes("0.0.0-bootstrap.0") && versions.every(v => v === "0.0.0-bootstrap.0" || candidateVersion.test(v))) return { ...item, versions };
+  const allowed = item.name === sdkPackages.production ? [workflow, "publish-sdk-npm.yml"] : workflow;
+  const baseline = publicationBaseline(metadata, item, allowed);
   const source = await provenSource(item.name, baseline);
   git("fetch", "--no-tags", "origin", source.commit);
+  if (item.name === sdkPackages.production) {
+    const expected = JSON.parse(git("show", `${source.commit}:config/release-components.json`)).sdkPublication.workflow;
+    assert(source.identity.startsWith(`https://github.com/${repository}/.github/workflows/${expected}@`));
+  }
   return { ...item, ...baseline, commit: source.commit };
 }
 
@@ -102,12 +123,6 @@ export function baselineHistory(baseline, head, runGit = git) {
   if (ancestor(baseline, head)) return "contained";
   if (ancestor(head, baseline)) return "ahead";
   throw new Error("publication-baseline-diverged");
-}
-
-function summarizePackage(item, production, run, decision, env) {
-  const line = `${item.name}: selected production ${production}; run ${run}; published baseline ${item.baseline.version} at ${item.baseline.commit}; ${decision}.`;
-  console.log(line);
-  if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `- ${line}\n`);
 }
 
 export function contentChanged(path, before, after) {
@@ -136,7 +151,7 @@ export function contentChanged(path, before, after) {
 export function packageInputs(path, item, kind) {
   if (path.startsWith(`${item.directory}/`)) return true;
   if (["pnpm-lock.yaml", "pnpm-workspace.yaml", "package.json"].includes(path)) return true;
-  if (kind === "source") return /^(?:runtime\/(?:crates\/|Cargo\.|rust-toolchain|\.cargo\/|xtask\/|tools\/wasm\/)|config\/next-trust\/|config\/release-components|scripts\/(?:sdk-publication|publish-sdk-prerelease|lib\/sdk-publication))/.test(path);
+  if (kind === "source") return /^(?:runtime\/(?:crates\/|Cargo\.|rust-toolchain|\.cargo\/|xtask\/|tools\/wasm\/)|config\/next-trust\/|config\/release-components|scripts\/(?:sdk-publication|lib\/sdk-publication))/.test(path);
   return /^(?:tsconfig[^/]*\.json|scripts\/public-packages\.mjs)$/.test(path);
 }
 
@@ -274,98 +289,10 @@ function lockPair(line, indent) {
   return [lockScalar(match[1]), lockScalar(match[2])];
 }
 
-// npm provenance names the commit its workflow run checked out. So a publisher
-// never runs on main, whose tip outruns production: the main coordinator
-// reserves an immutable annotated tag v<version> at the selected production
-// commit and dispatches this workflow on it. The tag is the run's ref and commit,
-// so standard provenance and every consumer's refs/tags/v<version> rule hold.
-// A reservation names a version for a production commit, not a line: both lines
-// allocate from one namespace, so whichever coordinator reserves first creates
-// the tag and the other publishes from it. Each line's packages, provenance
-// identity (its own workflow file) and GitHub release (`sdk-v*`) stay disjoint.
-const reservationSchema = "mdbase-npm-release/1";
-const above = (version, reference) => compareVersions(version, reference) > 0;
-const publisherFile = kind => kind === "source" ? "publish-sdk-npm.yml" : "publish-npm.yml";
-
-// Null for the main coordinator; otherwise the reserved tag this publisher runs on.
-export function publicationTag(env) {
-  if (env.GITHUB_REF === "refs/heads/main") return null;
-  const tag = env.GITHUB_REF?.startsWith("refs/tags/") ? env.GITHUB_REF.slice("refs/tags/".length) : "";
-  assert(releaseTag.test(tag) && env.GITHUB_EVENT_NAME === "workflow_dispatch",
-    "Publication runs only as the main coordinator or on a dispatched release tag.");
-  return tag;
-}
-
-// The remote, protected tag is authoritative: annotated and at this exact commit.
-export function readReservation(tag, commit, readApi = api) {
-  assert.match(tag, releaseTag);
-  const reference = readApi(`git/ref/tags/${tag}`);
-  assert.equal(reference.object?.type, "tag", "Publication tags must be annotated reservations.");
-  const object = readApi(`git/tags/${reference.object.sha}`);
-  assert.equal(object.object?.type, "commit");
-  assert.equal(object.object.sha, commit, "The publication tag must identify this exact commit.");
-  const record = JSON.parse(object.message);
-  assert.equal(record.schema, reservationSchema);
-  assert(["source", "workspace"].includes(record.kind));
-  assert.equal(record.commit, commit);
-  return record;
-}
-
-// Every release tag (Desktop's and these reservations) shares the v<semver>
-// namespace, so allocation stays above all of them. Legacy v0.1.0-beta.N tags
-// order below every release and are never reused as reservations.
-export function listReservations(commit, kinds, runGit = git) {
-  runGit("fetch", "--no-tags", "origin", "refs/tags/v*:refs/tags/v*");
-  const tags = runGit("for-each-ref", "--format=%(refname:short)%00%(objecttype)%00%(contents:subject)%00%(*objectname)", "refs/tags/v*")
-    .split("\n").filter(Boolean).map(line => line.split("\0")).filter(([tag]) => releaseTag.test(tag));
-  const reserved = tags.flatMap(([tag, type, subject, peeled]) => {
-    if (type !== "tag" || !subject.startsWith(`{"schema":"${reservationSchema}"`)) return [];
-    const record = JSON.parse(subject);
-    return kinds.includes(record.kind) && record.commit === commit && peeled === commit ? [tag] : [];
-  });
-  return { versions: tags.map(([tag]) => tag.slice(1)),
-    reserved: reserved.sort((left, right) => above(left.slice(1), right.slice(1)) ? -1 : 1) };
-}
-
-// A tag run executes the publisher workflow committed at the tag. Transition
-// guard: until production contains semver tag publication, a v<semver>
-// reservation would only yield a run that skips every job. Remove once
-// production contains it.
-export function tagPublisher(kind, commit, runGit = git) {
-  return runGit("show", `${commit}:.github/workflows/${publisherFile(kind)}`)
-    .includes("github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/v')");
-}
-
-// A tag run executes the planner committed at its tag, which before shared
-// reservations required a tag of its own line. Transition guard: until
-// production contains shared reservations, never publish from the other line's
-// tag. Remove once production contains them.
-export function sharesReservations(commit, runGit = git) {
-  return runGit("show", `${commit}:scripts/continuous-sdk-release.mjs`).includes("export function readReservation(tag, commit, ");
-}
-
-// One read: the coordinator reserves only commits whose exact Runtime CI passed.
 export function runtimeQualified(commit, readApi = api) {
   return readApi(`actions/workflows/runtime-ci.yml/runs?head_sha=${commit}&branch=main&per_page=100`).workflow_runs
     .some(run => run.head_sha === commit && run.head_branch === "main" && ["push", "workflow_dispatch"].includes(run.event)
       && run.path === ".github/workflows/runtime-ci.yml" && run.status === "completed" && run.conclusion === "success");
-}
-
-export function dependentPackages(packages, changed) {
-  const selected = new Set(changed);
-  let expanded = true;
-  while (expanded) {
-    expanded = false;
-    for (const item of packages) {
-      if (selected.has(item.name)) continue;
-      if (Object.entries({ ...item.manifest.dependencies, ...item.manifest.optionalDependencies }).some(([name, specifier]) =>
-        specifier.startsWith("workspace:") && selected.has(name))) {
-        selected.add(item.name);
-        expanded = true;
-      }
-    }
-  }
-  return packages.filter(item => selected.has(item.name));
 }
 
 // Coordinator and tag runs are separate concurrency groups, so an unfinished
@@ -378,8 +305,7 @@ export function failedPublisherRuns(runs, current, acknowledged = "") {
     && run.status === "completed" && !["success", "skipped"].includes(run.conclusion));
 }
 
-function checkPriorAttempts(kind, env) {
-  const workflow = publisherFile(kind);
+function checkPriorAttempts(env) {
   // Main runs hold the pre-tag history; every tag run is a dispatch.
   const runs = new Map(["branch=main", "event=workflow_dispatch"].flatMap(filter =>
     JSON.parse(gh("api", "--paginate", "--slurp", `repos/${repository}/actions/workflows/${workflow}/runs?${filter}&per_page=100`))
@@ -387,195 +313,156 @@ function checkPriorAttempts(kind, env) {
   for (const run of failedPublisherRuns([...runs.values()], env.GITHUB_RUN_ID, env.PUBLICATION_ACKNOWLEDGED_RUN)) {
     const jobs = JSON.parse(gh("api", "--paginate", "--slurp", `repos/${repository}/actions/runs/${run.id}/jobs?filter=latest&per_page=100`))
       .flatMap(page => page.jobs);
-    const name = kind === "source" ? "Publish source-built SDK" : "Publish changed SDK packages";
+    const name = "Publish changed SDK packages";
     if (jobs.some(job => job.name === name && job.conclusion !== "skipped")) {
       throw new Error(`Publication run ${run.id} failed or has an unknown outcome; release-owner reconciliation and acknowledgement required.`);
     }
   }
 }
 
-// On main this coordinates: it selects the production commit, decides what
-// changed and, live, records the tag to reserve. On a reserved tag it plans the
-// publication of that tag's own commit at the tag's version.
-export async function plan(kind, output, env = process.env, {
-  selectProduction = checkoutProductionCommit, qualify = requireGreenMain, readPublished = published,
-  readPackages = candidatePublicPackages,
-  reservation = readReservation, reservations = listReservations, runtimeCi = runtimeQualified, publisherAt = tagPublisher,
-  compatibleAt = productionOnlyCompatibility,
-  sharedAt = sharesReservations,
-  checkAttempts = checkPriorAttempts, verify = verifyCompatibility
-} = {}) {
-  assert(["source", "workspace"].includes(kind));
+const versionOf = tag => tag.startsWith("v") ? tag.slice(1) : "";
+const lineVersion = v => releaseVersion.test(v) || candidateVersion.test(v);
+const nowProduction = async () => (await readProductionRelease(fetch, { settleMs: 5 * 60_000 })).sha;
+
+function boundReservation(tag, commit, data) {
+  const version = versionOf(tag);
+  assert(lineVersion(version));
+  assert.equal(data.schema, schema);
+  assert.equal(data.commit, commit);
+  assert.match(commit, /^[0-9a-f]{40}$/);
+  assert.equal(data.version, version);
+  assert.equal(data.proof.commit, commit);
+  assert(Number.isSafeInteger(data.proof.artifact) && data.proof.artifact > 0);
+  assert.equal(data.proof.attempt, 1);
+  assert.match(data.proof.digest, /^sha256:[a-f0-9]{64}$/);
+  assert.equal(candidateVersion.exec(data.candidate)?.[1], candidateVersion.exec(version)?.[1] ?? version);
+  if (candidateVersion.test(version)) assert.equal(data.candidate, version);
+  return data;
+}
+
+export function readReservation(tag, commit, readApi = api) {
+  assert(lineVersion(versionOf(tag)));
+  const ref = readApi(`git/ref/tags/${tag}`);
+  assert.equal(ref.object.type, "tag");
+  const object = readApi(`git/tags/${ref.object.sha}`);
+  assert.equal(object.tag, tag);
+  assert.equal(object.object.type, "commit");
+  assert.equal(object.object.sha, commit);
+  return boundReservation(tag, commit, JSON.parse(object.message));
+}
+
+function reservations() {
+  git("fetch", "--no-tags", "origin", "refs/tags/v*:refs/tags/v*");
+  const versions = [], records = [];
+  for (const line of git("for-each-ref", "--format=%(refname:short)%00%(objecttype)%00%(contents:subject)%00%(*objectname)", "refs/tags/v*").split("\n")) {
+    const [tag, type, subject, commit] = line.split("\0");
+    const version = versionOf(tag);
+    if (!lineVersion(version)) continue;
+    versions.push(version);
+    if (type === "tag" && subject.startsWith(`{"schema":"${schema}"`)) records.push(boundReservation(tag, commit, JSON.parse(subject)));
+  }
+  return { versions, records };
+}
+
+// An existing reservation of V at this commit is authoritative across a partial
+// promotion. Reservations at former production commits only raise the high-water mark.
+export function releaseDecision({ commit, proof, production, inventory, tags, changed, allocate = allocateVersion }) {
+  const own = tags.records.filter(item => item.commit === commit);
+  const allVersions = [...tags.versions, ...inventory.flatMap(item => item.versions)];
+  const stable = own.filter(item => releaseVersion.test(item.version)).sort((a, b) => compareVersions(b.version, a.version))[0];
+  const highestPublished = latestRelease(inventory.flatMap(item => item.versions));
+  if (stable && highestPublished && compareVersions(highestPublished, stable.version) > 0) return null;
+  const selected = (record, finding) => ({ ...record, ...(finding && { finding }) });
+  if (stable && commit === production) {
+    return inventory.every(item => item.commit === commit && item.version === stable.version) ? null : selected(stable);
+  }
+  if (!changed) return null;
+  const version = allocate(allVersions, commit);
+  const prefix = version + "-rc.";
+  const current = own.filter(item => item.version.startsWith(prefix)).sort((a, b) => compareVersions(b.version, a.version))[0];
+  const complete = current && inventory.every(item => item.versions.includes(current.version));
+  if (complete && commit !== production) return null;
+  const highestRc = allVersions.filter(v => v.startsWith(prefix)).sort(compareVersions).at(-1);
+  const reuse = current && (complete || current.version === highestRc);
+  const candidate = reuse ? current.version : prefix + (highestRc ? BigInt(candidateVersion.exec(highestRc)[2]) + 1n : 1n);
+  const record = { schema, commit, version: complete ? version : candidate, candidate, proof: reuse ? current.proof : proof };
+  return selected(record, !complete && commit === production && "missing-qualified-rc");
+}
+
+function due(inventory, commit) {
+  // Finish a new set if only some members advanced at a previous production commit.
+  // Even unchanged package inputs then require converging the six names at B.
+  let changed = new Set(inventory.map(item => item.version)).size !== 1;
+  for (const item of inventory) {
+    if (!item.commit) { changed = true; continue; }
+    if (baselineHistory(item.commit, commit) === "ahead") return false;
+    if (!changed) {
+      const paths = git("diff", "--no-renames", "--name-only", "-z", item.commit, commit).split("\0").filter(Boolean);
+      changed = paths.some(path => inputChanged(path, item, item.directory === sdkDirectory ? "source" : "workspace", item.commit, commit));
+    }
+  }
+  return changed;
+}
+
+function signal(env, state, details) {
+  const outcome = { schema: "mdbase-npm-status/1", run: env.GITHUB_RUN_ID, attempt: env.GITHUB_RUN_ATTEMPT, state, ...details };
+  if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `status_state=${state}\n`);
+  console.log(JSON.stringify(outcome));
+  if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `\n\`\`\`json\n${JSON.stringify(outcome, null, 2)}\n\`\`\`\n`);
+  if (env.NPM_RELEASE_STATUS) writeFileSync(env.NPM_RELEASE_STATUS, JSON.stringify(outcome) + "\n");
+}
+
+async function plan(proofFile, output, env = process.env) {
+  requireRunning(env.SDK_RELEASE_STOPPED);
   assert.equal(env.GITHUB_REPOSITORY, repository);
-  const tag = publicationTag(env);
   assert.equal(git("rev-parse", "HEAD"), env.GITHUB_SHA);
-  requireRunning(env.SDK_RELEASE_STOPPED);
-  const run = env.GITHUB_SHA;
-  const live = env.LIVE_PUBLICATION === "true";
-  let commit = run;
-  if (tag) {
-    reservation(tag, commit);
-    // Exact Server CI qualification; its step output names the artifacts packed.
-    qualify(commit, env);
-  } else {
-    const { GITHUB_OUTPUT: _, ...quiet } = env;
-    commit = await selectProduction(env, { qualify: sha => qualify(sha, quiet) });
-  }
-  env = { ...env, GITHUB_SHA: commit };
-  const packages = kind === "source" ? [sdk] : await readPackages(commit);
-  const inventory = [];
-  const changed = [];
-  for (const item of packages) {
-    const manifest = readJson(join(item.directory, "package.json"));
-    const baseline = await readPublished(item, publisherFile(kind));
-    let history;
-    try { history = baselineHistory(baseline.commit, commit); }
-    catch (error) { history = error.message; }
-    const paths = history === "contained" ? git("diff", "--no-renames", "--name-only", "-z", baseline.commit, commit).split("\0").filter(Boolean) : [];
-    if (paths.some(path => inputChanged(path, item, kind, baseline.commit, commit))) changed.push(item.name);
-    inventory.push({ name: item.name, directory: item.directory, manifest, baseline, history });
-  }
-  const summarize = decision => { for (const item of inventory) summarizePackage(item, commit, run, decision(item), env); };
-  const invalidHistory = inventory.find(item => !["contained", "ahead"].includes(item.history));
-  if (invalidHistory) {
-    summarize(() => `blocked: ${invalidHistory.history}`);
-    throw new Error(invalidHistory.history);
-  }
-  // Never repack older source through dependency expansion while any package's
-  // verified baseline is ahead of the selected source. Reconcile the line once
-  // production catches up, retaining the existing highest-version baselines.
-  const ahead = inventory.find(item => item.history === "ahead");
-  let chosen = ahead ? [] : dependentPackages(inventory, changed);
-  const predatesTags = !tag && chosen.length > 0 && !publisherAt(kind, commit);
-  const predatesProviderFree = !tag && !predatesTags && chosen.length > 0 && !compatibleAt(commit);
-  const waitingForRuntime = !tag && !predatesTags && !predatesProviderFree && kind === "source" && chosen.length > 0 && !runtimeCi(commit);
-  if (predatesTags || predatesProviderFree || waitingForRuntime) chosen = [];
-  // One version per tag: every package a tag publishes carries the tag's version,
-  // above every version any of these packages has published.
-  const lineVersions = inventory.flatMap(item => item.baseline.versions);
-  let reserving;
-  if (!tag && chosen.length) {
-    const shared = sharedAt(commit);
-    const { versions, reserved } = reservations(commit, shared ? ["source", "workspace"] : [kind]);
-    const reuse = reserved.find(item => !lineVersions.some(version => above(version, item.slice(1))));
-    reserving = { ...(reuse ? { tag: reuse, existing: true } : { tag: `v${allocateVersion([...lineVersions, ...versions], commit)}`, existing: false }), shared };
-  }
-  const version = (tag ?? reserving?.tag)?.slice(1);
-  const superseded = tag && chosen.find(item => item.baseline.versions.some(value => above(value, version)));
-  if (superseded) {
-    summarize(() => "blocked: publication-version-superseded");
-    throw new Error("publication-version-superseded");
-  }
-  const selected = chosen.map(item => ({ name: item.name, directory: item.directory, version }));
-  const result = { schema: 1, commit, kind, packages: selected, ...(tag ? { tag } : {}), ...(reserving ? { reservation: reserving } : {}),
-    dependencies: Object.fromEntries(inventory.map(item => [item.name, selected.some(value => value.name === item.name) ? version : item.baseline.version])) };
-  writeFileSync(output, `${JSON.stringify(result, null, 2)}\n`, { flag: "wx" });
-  let blocked;
-  let gate = "publication-prior-attempt-unreconciled";
-  try {
-    if (selected.length && live) checkAttempts(kind, env);
-    gate = "production-compatibility-unproven";
-    if (selected.length && kind === "workspace") result.compatibility = await qualifyWorkspace(output, env, verify);
-  } catch {
-    blocked = gate;
-  }
-  summarize(item => {
-    if (blocked || result.compatibility?.status === "blocked") return `blocked: ${blocked ?? "production-compatibility-unproven"}`;
-    if (ahead) return `nothing to publish; waiting for production to reach commit ${ahead.baseline.commit}`;
-    if (predatesTags) return `nothing to publish; waiting for production to contain tag publication (${commit} predates it)`;
-    if (predatesProviderFree) return `nothing to publish; waiting for production to contain provider-free compatibility (${commit} predates it)`;
-    if (waitingForRuntime) return `nothing to publish; waiting for successful Runtime CI of commit ${commit}`;
-    if (!selected.some(value => value.name === item.name)) return "nothing to publish";
-    if (tag) return `publishing ${version} from ${commit}${live ? "" : " (dry run)"}`;
-    return `${live ? (reserving.existing ? "dispatching reserved" : "reserving") : "would reserve"} ${reserving.tag} at ${commit} to publish ${version}`;
-  });
-  if (blocked) throw new Error(blocked);
-  if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `commit=${commit}\nchanged=${Boolean(tag) && selected.length > 0}\npublish=${Boolean(tag) && selected.length > 0 && live}\nreserve=${!tag && selected.length > 0 && live}\nversion=${version ?? ""}\n`);
-  console.log(JSON.stringify(result));
-}
-
-// The coordinator's only mutations: create the reserved annotated tag (protected
-// against update and deletion) and dispatch this workflow on it. Creating the ref
-// is the reservation's compare-and-set: when the other line's coordinator planned
-// concurrently and created the same tag first, a tag at this exact commit is this
-// reservation too; a tag anywhere else refuses. A reserved tag whose run of this
-// workflow is in flight is left alone; one whose run ended unpublished is
-// redispatched. A run that succeeded consumed the reservation: the coordinator
-// may have planned on a stale npm read (the registry serves cached version lists
-// for minutes after a publish), so it stands down once every planned package
-// reads as published from this commit, and otherwise needs review.
-export async function reserve(planFile, env = process.env, { readApi = api, writeApi = postApi,
-  dispatch = (workflow, tag) => gh("workflow", "run", workflow, "--repo", repository, "--ref", tag, "-f", "dry_run=false"),
-  publication = publicationState, wait = delay } = {}) {
-  requireRunning(env.SDK_RELEASE_STOPPED);
-  assert.equal(env.GITHUB_REPOSITORY, repository);
-  assert.equal(env.GITHUB_REF, "refs/heads/main");
-  assert.match(env.GITHUB_RUN_ID ?? "", /^[1-9][0-9]*$/);
-  const record = readJson(planFile);
-  assert(["source", "workspace"].includes(record.kind));
-  assert.match(record.commit, /^[a-f0-9]{40}$/);
-  assert(record.packages.length > 0);
-  const { tag } = record.reservation;
-  let { existing } = record.reservation;
-  assert.match(tag, releaseTag);
-  assert(record.packages.every(item => `v${item.version}` === tag));
-  const workflow = publisherFile(record.kind);
-  assert.equal(readApi(`actions/workflows/${workflow}`).state, "active", "Client publication workflow has been stopped.");
-  if (!existing) {
-    const object = writeApi("git/tags", { tag, object: record.commit, type: "commit",
-      message: JSON.stringify({ schema: reservationSchema, kind: record.kind, commit: record.commit,
-        reserved_at: new Date().toISOString(), run_id: env.GITHUB_RUN_ID }) });
-    try {
-      writeApi("git/refs", { ref: `refs/tags/${tag}`, sha: object.sha });
-    } catch (error) {
-      let found;
-      try { found = readReservation(tag, record.commit, readApi); }
-      catch (mismatch) { throw new Error(`${tag} was not created and is not a reservation of ${record.commit}: ${mismatch.message}`, { cause: error }); }
-      if (found.kind !== record.kind && record.reservation.shared !== true) {
-        throw new Error(`${tag} is the ${found.kind} line's reservation and ${record.commit} predates shared reservations.`, { cause: error });
+  const proofs = readJson(proofFile);
+  const production = await nowProduction();
+  const main = env.GITHUB_REF === "refs/heads/main";
+  const tags = reservations();
+  const commits = main ? [...new Set([production, proofs[0]?.commit].filter(Boolean))] : [env.GITHUB_SHA];
+  let action;
+  for (const commit of commits) {
+    assert.match(commit, /^[a-f0-9]{40}$/);
+    git("fetch", "--no-tags", "origin", commit);
+    git("merge-base", "--is-ancestor", commit, "origin/main");
+    git("checkout", "--detach", commit);
+    // A tag runs its own workflow. During cutover, leave old production on its
+    // verified baseline until production contains the unified publisher.
+    if (readJson("config/release-components.json").sdkPublication.workflow !== workflow) continue;
+    const packages = await candidatePublicPackages(commit);
+    const inventory = await Promise.all(packages.map(published));
+    const proof = proofs.find(item => item.commit === commit);
+    let record;
+    if (main) {
+      record = releaseDecision({ commit, proof, production, inventory, tags, changed: due(inventory, commit) });
+      if (!record) continue;
+      if (!proof) signal(env, "staging-proof-missing", { commit, version: record.version, finding: "missing-staging-evidence" });
+      assert(proof, `Missing authenticated staging evidence for ${commit}; release owner must recover the retained Server CD proof.`);
+    } else {
+      assert.equal(env.GITHUB_EVENT_NAME, "workflow_dispatch");
+      assert.equal(env.GITHUB_REF, `refs/tags/${env.GITHUB_REF_NAME}`);
+      record = readReservation(env.GITHUB_REF_NAME, commit);
+      if (releaseVersion.test(record.version) && production !== commit) {
+        signal(env, "production-moved", { commit, production, version: record.version,
+          published: inventory.filter(item => item.versions.includes(record.version)).map(item => item.name) });
+        break;
       }
-      existing = true;
+      assert.deepEqual(proof, record.proof, "The reservation must match its exact staging evidence");
+      const superseded = inventory.some(item => item.versions.some(v => candidateVersion.test(record.version)
+        ? candidateVersion.test(v) && compareVersions(v, record.version) > 0
+        : releaseVersion.test(v) && compareVersions(v, record.version) > 0));
+      assert(!superseded, "Publication version was superseded");
     }
+    requireGreenMain(commit, env);
+    assert(runtimeQualified(commit), `Runtime CI has not qualified ${commit}`);
+    if (env.LIVE_PUBLICATION === "true") checkPriorAttempts(env);
+    action = { ...record, packages };
+    signal(env, record.finding ?? (main ? "planned" : "qualified"), { commit, version: record.version, candidate: record.candidate, finding: record.finding });
+    break;
   }
-  if (existing) {
-    readReservation(tag, record.commit, readApi);
-    const runs = readApi(`actions/workflows/${workflow}/runs?branch=${tag}&event=workflow_dispatch&per_page=100`).workflow_runs
-      .filter(run => run.head_branch === tag && run.path === `.github/workflows/${workflow}`);
-    if (runs.some(run => run.status !== "completed")) return reported(env, `${tag}: publication in progress; nothing dispatched.`);
-    if (runs.some(run => run.conclusion === "success")) {
-      if (await consumed(record, workflow, env, publication, wait)) {
-        return reported(env, `${tag}: already published from ${record.commit}; nothing dispatched.`);
-      }
-      throw new Error("publication-reservation-unconsumed");
-    }
-  }
-  dispatch(workflow, tag);
-  return reported(env, `${tag}: ${!existing ? "reserved and dispatched" : record.reservation.existing ? "redispatched" : "joined the existing reservation and dispatched"} ${workflow} at ${record.commit}.`);
-}
-
-const delay = ms => new Promise(done => setTimeout(done, ms));
-const consumedChecks = 4;
-const consumedInterval = 60_000;
-
-// Only npm absence is retried; another commit's provenance or a refused read
-// still fails for owner review.
-async function consumed(record, workflow, env, publication, wait) {
-  // publicationState proves provenance against this run's own publisher workflow.
-  assert.equal(publisherWorkflow(env), workflow, "The coordinator must run in its line's publisher workflow.");
-  const proven = { ...env, GITHUB_SHA: record.commit };
-  for (let check = 1; ; check += 1) {
-    const states = [];
-    for (const item of record.packages) states.push(await publication(item.name, item.version, proven));
-    if (states.every(state => state === "published")) return true;
-    if (check === consumedChecks) return false;
-    await wait(consumedInterval);
-  }
-}
-
-function reported(env, line) {
-  console.log(line);
-  if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `- ${line}\n`);
-  return line;
+  writeFileSync(output, JSON.stringify(action ?? null, null, 2) + "\n", { flag: "wx" });
+  if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `reserve=${Boolean(main && action && env.LIVE_PUBLICATION === "true")}\nchannel=${!main && action ? (candidateVersion.test(action.version) ? "staging" : "latest") : ""}\n`);
 }
 
 function postApi(path, body) {
@@ -583,122 +470,228 @@ function postApi(path, body) {
     { input: JSON.stringify(body), encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] }));
 }
 
-export async function qualifyWorkspace(planFile, env = process.env, verify = verifyCompatibility) {
-  const record = readJson(planFile);
-  assert.equal(record.commit, env.GITHUB_SHA);
-  assert.equal(record.kind, "workspace");
-  assert(["true", "false"].includes(env.LIVE_PUBLICATION), "Expected an explicit live-publication mode.");
-  let compatibility;
-  try {
-    compatibility = { status: "passed", evidence: await verify(env) };
-  } catch {
-    compatibility = { status: "blocked", error: "production-compatibility-unproven" };
-  }
-  writeFileSync(planFile, `${JSON.stringify({ ...record, compatibility }, null, 2)}\n`);
-  console.log(JSON.stringify({ compatibility }));
-  if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY,
-    `## Workspace production compatibility: ${compatibility.status}\n\nAll workspace packages require the shared production proof; there are no exemptions.\n\n\`\`\`json\n${JSON.stringify(compatibility, null, 2)}\n\`\`\`\n`);
-  if (env.LIVE_PUBLICATION === "true" && compatibility.status === "blocked") throw new Error(compatibility.error);
-  return compatibility;
-}
-
-export function prepareSource(planFile, env = process.env) {
-  const record = readJson(planFile);
-  assert.equal(record.commit, env.GITHUB_SHA);
-  assert.equal(record.kind, "source");
-  assert.equal(record.packages.length, 1);
-  assert.equal(record.packages[0].name, sdk.name);
-  const version = record.packages[0].version;
-  assert.match(version, releaseVersion);
-  for (const path of ["package.json", `${sdk.directory}/package.json`]) {
-    const manifest = readJson(path);
-    manifest.version = version;
-    writeFileSync(path, `${JSON.stringify(manifest, null, 2)}\n`);
-  }
-}
-
-export function packWorkspace(planFile, input, output, env = process.env) {
-  const record = readJson(planFile);
-  assert.equal(record.commit, env.GITHUB_SHA);
-  assert.equal(record.kind, "workspace");
-  mkdirSync(output, { recursive: true });
-  for (const item of record.packages) {
-    const source = readJson(join(item.directory, "package.json"));
-    assert.equal(item.name, source.name);
-    const filename = `${item.name.replace(/^@/, "").replace("/", "-")}-${source.version}.tgz`;
-    const directory = join(output, item.name.replace(/^@/, "").replace("/", "-"));
-    mkdirSync(directory);
-    execFileSync("tar", ["-xzf", join(input, filename), "-C", directory]);
-    const path = join(directory, "package/package.json");
-    const manifest = readJson(path);
-    assert.equal(manifest.name, item.name);
-    assert.equal(manifest.version, source.version);
-    manifest.version = item.version;
-    manifest.mdbaseRelease = { commit: record.commit };
-    for (const section of ["dependencies", "optionalDependencies"]) {
-      for (const name of Object.keys(manifest[section] ?? {})) {
-        if (record.dependencies[name]) manifest[section][name] = record.dependencies[name];
-      }
-    }
-    writeFileSync(path, `${JSON.stringify(manifest, null, 2)}\n`);
-    execFileSync("npm", ["pack", "--ignore-scripts", "--pack-destination", resolve(output)], { cwd: join(directory, "package"), stdio: "inherit" });
-  }
-}
-
-export async function compatible(env = process.env) {
+function reserve(planFile, env = process.env) {
   requireRunning(env.SDK_RELEASE_STOPPED);
-  assert(["Publish source-built SDK", "Publish npm packages"].includes(env.GITHUB_WORKFLOW));
-  assert.equal(api(`actions/workflows/${publisherWorkflow(env)}`).state, "active", "Client publication workflow has been stopped.");
-  return verifyCompatibility(env);
+  assert.equal(env.GITHUB_REF, "refs/heads/main");
+  assert.equal(env.GITHUB_REPOSITORY, repository);
+  const { packages, finding, ...record } = readJson(planFile);
+  const tag = "v" + record.version;
+  boundReservation(tag, record.commit, record);
+  assert.equal(api(`actions/workflows/${workflow}`).state, "active");
+  const { records } = reservations();
+  if (!records.some(item => item.version === record.version)) {
+    const object = postApi("git/tags", { tag, object: record.commit, type: "commit", message: JSON.stringify(record) });
+    try { postApi("git/refs", { ref: `refs/tags/${tag}`, sha: object.sha }); }
+    catch (cause) {
+      try { assert.deepEqual(readReservation(tag, record.commit), record); }
+      catch { throw new Error(`Could not reserve ${tag} for this candidate; replan.`, { cause }); }
+    }
+  }
+  assert.deepEqual(readReservation(tag, record.commit), record);
+  const runs = api(`actions/workflows/${workflow}/runs?branch=${tag}&event=workflow_dispatch&per_page=100`).workflow_runs;
+  if (runs.some(run => run.status !== "completed")) return;
+  gh("workflow", "run", workflow, "--repo", repository, "--ref", tag, "-f", "dry_run=false");
 }
 
-export async function publishWorkspace(planFile, directory, env = process.env) {
-  const record = readJson(planFile);
-  assert.equal(record.commit, env.GITHUB_SHA);
-  assert.equal(record.kind, "workspace");
-  for (const item of record.packages) {
-    await compatible(env);
-    if (await publicationState(item.name, item.version, env) === "published") continue;
-    const filename = `${item.name.replace(/^@/, "").replace("/", "-")}-${item.version}.tgz`;
-    const archive = resolve(directory, filename);
-    const manifest = JSON.parse(execFileSync("tar", ["-xOf", archive, "package/package.json"], { encoding: "utf8" }));
-    assert.equal(manifest.name, item.name);
-    assert.equal(manifest.version, item.version);
-    assert.equal(manifest.mdbaseRelease.commit, env.GITHUB_SHA);
-    execFileSync("npm", ["publish", archive, "--ignore-scripts", "--access", "public", "--registry", `${registry}/`, "--tag", "latest", "--provenance"], { stdio: "inherit" });
+function packWorkspace(record, input, output) {
+  mkdirSync(output, { recursive: true });
+  for (const item of record.packages.filter(item => item.directory !== sdkDirectory)) {
+    const source = readJson(join(item.directory, "package.json"));
+    assert.equal(source.name, item.name);
+    stampQualifiedWorkspace(join(input, archiveName(item.name, source.version)),
+      join(output, archiveName(item.name, record.version)), item.name, source.version, record);
   }
 }
 
-// A run queued behind another for the same commit can plan while npm still
-// hides the version. Only 404 may publish, and only this commit's verified
-// provenance may stand down; anything else stays for owner review.
-export async function publicationState(name, version, env = process.env, prove = provenSource) {
-  assert.match(name, /^@mdbase-dev\/[a-z0-9-]+$/);
-  assert.match(version, releaseVersion);
-  assert.match(env.GITHUB_SHA ?? "", /^[a-f0-9]{40}$/);
-  const response = await fetch(`${registry}/${encodeURIComponent(name)}/${version}`, {
-    redirect: "error", cache: "no-store", signal: AbortSignal.timeout(30_000) });
-  if (response.status === 404) return "absent";
-  assert.equal(response.status, 200, `Expected npm version absence or proven publication; HTTP ${response.status} requires owner review.`);
+function packedCandidate(planFile, input, output, env = process.env) {
+  const record = readJson(planFile);
+  assert.equal(record.commit, env.GITHUB_SHA);
+  assert.match(record.version, candidateVersion);
+  packWorkspace(record, input, output);
+  const protocol = "@mdbase-dev/connect-protocol";
+  const resolved = resolve(output, archiveName(protocol, record.version));
+  execFileSync("npm", ["install", "--no-save", "--ignore-scripts", "--no-audit", "--no-fund",
+    "--package-lock=false", resolved], { cwd: sdkDirectory, stdio: "inherit" });
+  for (const file of ["package.json", join(sdkDirectory, "package.json")]) {
+    const manifest = readJson(file);
+    manifest.version = record.version;
+    if (file.startsWith(sdkDirectory)) {
+      manifest.dependencies[protocol] = record.version;
+      manifest.mdbaseRelease = { commit: record.commit, candidate: record.version };
+    }
+    writeFileSync(file, JSON.stringify(manifest, null, 2) + "\n");
+  }
+  execFileSync(process.execPath, ["scripts/sdk-publication.mjs", "pack-all", output, resolved], { stdio: "inherit" });
+  writeReceipt(candidateReceipt(record, output), output);
+}
+
+function writeReceipt(receipt, directory) {
+  const path = join(directory, "qualified-npm-rc.json");
+  writeFileSync(path, JSON.stringify(receipt, null, 2) + "\n", { flag: "wx" });
+  return path;
+}
+
+export async function npmArchive(name, version, commit, { request = fetch, prove = provenSource } = {}) {
+  const response = await request(`${registry}/${encodeURIComponent(name)}/${version}`, { redirect: "error",
+    cache: "no-store", signal: AbortSignal.timeout(30_000) });
+  if (response.status === 404) return null;
+  assert.equal(response.status, 200, `${name}@${version}: registry lookup refused (${response.status})`);
   const entry = await response.json();
   assert.equal(entry.name, name);
   assert.equal(entry.version, version);
-  const source = await prove(name, { version, entry, workflow: publisherWorkflow(env) });
-  assert.equal(source.commit, env.GITHUB_SHA, `${name}@${version} came from another commit; owner review required.`);
-  return "published";
+  assert.match(entry.dist.integrity, /^sha512-[A-Za-z0-9+/]+={0,2}$/);
+  const source = await prove(name, { entry, version, workflow });
+  assert.equal(source.commit, commit);
+  assert.equal(source.identity, `https://github.com/${repository}/.github/workflows/${workflow}@refs/tags/v${version}`);
+  const url = new URL(entry.dist.tarball);
+  assert.equal(url.origin, registry);
+  const tarball = await request(url, { redirect: "error", cache: "no-store", signal: AbortSignal.timeout(60_000) });
+  assert.equal(tarball.status, 200);
+  const bytes = Buffer.from(await tarball.arrayBuffer());
+  assert.equal("sha512-" + createHash("sha512").update(bytes).digest("base64"), entry.dist.integrity);
+  return bytes;
+}
+
+function verifyReceipt(file, record) {
+  gh("attestation", "verify", file, "--repo", repository, "--deny-self-hosted-runners",
+    "--signer-workflow", `${repository}/.github/workflows/${workflow}`, "--source-digest", record.commit,
+    "--source-ref", `refs/tags/v${record.candidate}`);
+}
+
+async function prepareStable(record, directory) {
+  const rc = join(directory, "rc");
+  mkdirSync(rc, { recursive: true });
+  for (const { name } of record.packages) {
+    const bytes = await npmArchive(name, record.candidate, record.commit);
+    assert(bytes, `${name}@${record.candidate}: qualified candidate missing`);
+    writeFileSync(join(rc, archiveName(name, record.candidate)), bytes, { flag: "wx" });
+  }
+  // Reconstruct the attested JSON from immutable npm bytes. GitHub's verified
+  // receipt remains usable after the RC build run's temporary artifacts expire.
+  const receipt = candidateReceipt({ ...record, version: record.candidate }, rc);
+  verifyReceipt(writeReceipt(receipt, rc), record);
+  return preparePromotion(record, receipt, directory, {
+    fetchQualified: (name, candidate) => readFileSync(join(rc, archiveName(name, candidate))),
+    stableArchive: (name, version) => npmArchive(name, version, record.commit),
+  });
+}
+
+async function stageStableFiles(planFile, directory) {
+  const record = readJson(planFile);
+  assert.equal(record.commit, process.env.GITHUB_SHA);
+  assert.equal(process.env.GITHUB_REF, "refs/tags/v" + record.version);
+  const missing = await prepareStable(record, directory);
+  writeFileSync(join(directory, "missing.json"), JSON.stringify(missing), { flag: "wx" });
+  for (const tier of ["staging", "lab"]) {
+    linkSync(join(directory, archiveName(sdkPackages[tier], record.version)), join(directory, `sdk-${tier}.tgz`));
+  }
+}
+
+export async function advancePackages(record, missing, { readProduction, recheck, publish, status }) {
+  const stable = releaseVersion.test(record.version);
+  const published = record.packages.map(item => item.name).filter(name => !missing.some(item => item.name === name));
+  for (const item of missing) {
+    await recheck();
+    if (stable) {
+      const production = await readProduction();
+      if (production !== record.commit) {
+        return status("production-moved", { commit: record.commit, production, version: record.version, published });
+      }
+    }
+    await publish(item, stable ? "latest" : "staging");
+    published.push(item.name);
+  }
+  return status(stable ? "promoted" : "candidate-published", {
+    commit: record.commit, version: record.version, candidate: record.candidate, published,
+  });
+}
+
+async function publishPackages(planFile, directory, env = process.env) {
+  const record = readJson(planFile);
+  assert.equal(env.GITHUB_REPOSITORY, repository);
+  assert.equal(env.GITHUB_EVENT_NAME, "workflow_dispatch");
+  assert.equal(record.commit, env.GITHUB_SHA);
+  assert.equal(git("rev-parse", "HEAD"), record.commit);
+  assert.equal(env.GITHUB_REF, `refs/tags/v${record.version}`);
+  const reservation = readReservation("v" + record.version, record.commit);
+  assert.equal(reservation.candidate, record.candidate);
+  assert.deepEqual(reservation.proof, record.proof);
+  assert.deepEqual(record.packages, await candidatePublicPackages(record.commit));
+  const status = async (state, details) => {
+    if (state === "candidate-published" || state === "promoted") {
+      for (const { name } of record.packages) {
+        let bytes = await npmArchive(name, record.version, record.commit);
+        for (let retry = 0; bytes === null && retry < 3; retry++) {
+          await new Promise(done => setTimeout(done, 60_000));
+          bytes = await npmArchive(name, record.version, record.commit);
+        }
+        assert(bytes, `${name}: publication not observable after registry reconciliation`);
+        if (missing.some(item => item.name === name)) {
+          assert(bytes.equals(readFileSync(join(directory, archiveName(name, record.version)))), `${name}: published archive differs`);
+        }
+      }
+    }
+    return signal(env, state, details);
+  };
+  const stable = releaseVersion.test(record.version);
+  let missing;
+  if (stable) {
+    missing = readJson(join(directory, "missing.json"));
+  } else {
+    const receipt = candidateReceipt(record, directory);
+    assert.deepEqual(readJson(join(directory, "qualified-npm-rc.json")), receipt);
+    if (env.LIVE_PUBLICATION === "true") verifyReceipt(join(directory, "qualified-npm-rc.json"), record);
+    missing = [];
+    for (const { name } of receipt.packages) {
+      const existing = await npmArchive(name, record.version, record.commit);
+      const filename = archiveName(name, record.version);
+      if (existing === null) missing.push({ name, filename });
+      else assert(existing.equals(readFileSync(join(directory, filename))), `${name}: existing candidate differs`);
+    }
+  }
+  if (env.LIVE_PUBLICATION !== "true") return status("dry-run", { version: record.version, missing });
+  if (stable) {
+    const publication = readJson("config/release-components.json").sdkPublication;
+    let production = await nowProduction();
+    if (production === record.commit) {
+      production = await ensureSdkRelease({ directory, version: record.version, commit: record.commit,
+        publication, token: env.GH_TOKEN, readProduction: nowProduction });
+    }
+    if (production !== record.commit) {
+      const published = record.packages.filter(item => !missing.some(other => item.name === other.name)).map(item => item.name);
+      return status("production-moved", { commit: record.commit, production, version: record.version, published });
+    }
+  }
+  await advancePackages(record, missing, {
+    readProduction: nowProduction, status,
+    recheck() {
+      requireRunning(env.SDK_RELEASE_STOPPED);
+      assert.equal(api(`actions/workflows/${workflow}`).state, "active");
+    },
+    async publish({ name, filename }, tag) {
+      execFileSync("npm", ["publish", resolve(directory, filename), "--ignore-scripts", "--access", "public",
+        "--registry", registry + "/", "--tag", tag, "--provenance"], { stdio: "inherit" });
+    },
+  });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const [command, ...args] = process.argv.slice(2);
-  if (command === "plan") await plan(...args);
-  else if (command === "reserve") await reserve(...args);
-  else if (command === "prepare-source") prepareSource(...args);
-  else if (command === "pack-workspace") packWorkspace(...args);
-  else if (command === "publish-workspace") await publishWorkspace(...args);
-  else if (command === "compatible") await compatible();
-  else if (command === "publication-state") {
-    const state = await publicationState(...args);
-    if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `state=${state}\n`);
-    console.log(`${args[0]}@${args[1]}: ${state}`);
-  } else throw new Error("Expected plan, reserve, prepare-source, pack-workspace, publish-workspace, compatible or publication-state.");
+  if (command === "fixture") {
+    assert.equal(process.env.GITHUB_EVENT_NAME, "pull_request");
+    const commit = git("rev-parse", "HEAD");
+    writeFileSync(args[0], JSON.stringify({ commit, version: "0.0.0-rc.1", packages: await candidatePublicPackages(commit) }));
+  }
+  else if (command === "plan") await plan(...args);
+  else if (command === "reserve") reserve(...args);
+  else if (command === "pack") packedCandidate(...args);
+  else if (command === "stage-stable") await stageStableFiles(...args);
+  else if (command === "publish") await publishPackages(...args);
+  else if (command === "failed") {
+    const version = versionOf(process.env.GITHUB_REF_NAME);
+    assert(lineVersion(version));
+    signal(process.env, "publication-failed", { commit: process.env.GITHUB_SHA, version });
+  }
+  else if (command === "reservation") console.log(readReservation(process.env.GITHUB_REF_NAME, process.env.GITHUB_SHA).proof.artifact);
+  else throw new Error("Expected plan, reserve, pack, publish or reservation.");
 }

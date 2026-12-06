@@ -128,7 +128,10 @@ test("client publishers retain qualified source guards and cannot publish on an 
       assert.match(text, /workflow_run:/);
       assert.match(text, /workflows: \[Server CI(?:, Runtime CI)?\]/);
       assert.doesNotMatch(text, /^  push:/m);
-      assert.match(text, /compatible/);
+      if (name === "publish-npm") {
+        assert.match(text, /staging-npm-qualification\.mjs/);
+        assert.match(text, /scripts\/ci\/verify-qualified-commit "\$GITHUB_SHA"\s+node scripts\/continuous-sdk-release\.mjs publish/);
+      } else assert.match(text, /compatible/);
       const source = await readFile(new URL("./continuous-client-release.mjs", import.meta.url), "utf8");
       assert.match(source, /scripts\/ci\/verify-qualified-commit/);
     }
