@@ -119,7 +119,16 @@ impl<S: Store> Replica<S> {
             self.store.credit_room_draft(o.token, id)?;
             tx.ack_observations.push(o.token);
         }
-        self.release_room_file(tx, row, releases);
+        if theirs.is_some() && !tx.holds_put.iter().any(|h| h.id == id) {
+            // Renamed with no draft to offer. The file moves away from its
+            // editor, whose unsaved text is in the room: the member stays and
+            // saves it as a checkpoint when the editor closes.
+            if let Some(staged) = Self::staged_room_row(tx, row, id) {
+                staged.room_file = None;
+            }
+        } else {
+            self.release_room_file(tx, row, releases);
+        }
         Ok(())
     }
 

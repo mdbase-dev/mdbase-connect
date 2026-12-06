@@ -537,16 +537,26 @@ fn a_peer_rename_moves_a_file_saved_part_way_through_a_sentence() {
     p.op(peer_move(true));
     settle(&mut p, &mut h);
     assert!(h.r.store().holds().unwrap().is_empty());
-    assert!(released(&mut h));
     assert!(!h.file().exists());
     let moved = h.dir.join("vault/notes/b.md");
-    assert_eq!(fs::read_to_string(moved).unwrap(), confirmed);
+    assert_eq!(fs::read_to_string(&moved).unwrap(), confirmed);
+    // The editor lost its file with words still unsaved. It is still in the
+    // room, so the checkpoint it sends on closing reaches the renamed note.
+    assert!(!released(&mut h));
+    let all = format!("{confirmed} three");
+    checkpoint(&mut h, confirmed, &all);
+    settle(&mut p, &mut h);
+    h.r.room_leave(h.s, RID).unwrap();
+    settle(&mut p, &mut h);
+    assert_eq!(record_text(&p).as_deref(), Some(all.as_str()));
+    assert_eq!(fs::read_to_string(&moved).unwrap(), all);
+    assert!(h.r.store().holds().unwrap().is_empty());
     h.r.fence_report(
         h.s,
         vec![FenceEditor {
             path: "notes/b.md".into(),
             dirty: false,
-            buffer: revision(confirmed.as_bytes()),
+            buffer: revision(all.as_bytes()),
         }],
     )
     .unwrap();
