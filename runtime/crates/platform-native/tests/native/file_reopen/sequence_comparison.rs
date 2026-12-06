@@ -6225,6 +6225,26 @@ fn verified_replacement_with_choice() -> Pair {
 }
 
 #[test]
+fn restarting_the_holder_ends_its_session_in_the_membership_model() {
+    let mut pair = Pair::new(51634);
+    pair.audit = Some(StepAudit::default());
+    pair.step(Step::Report(PATH.into())).unwrap();
+    pair.step(Step::Join(PATH.into())).unwrap();
+    assert!(pair.audit.as_ref().unwrap().joined.contains(&RID));
+
+    let pair = pair.restart();
+    let audit = pair.audit.as_ref().unwrap();
+    assert!(audit.joined.is_empty() && audit.binding.is_none());
+    assert!(
+        pair.holder
+            .r
+            .testing_session_rooms(pair.holder.s)
+            .is_empty()
+    );
+    assert!(audit.findings.is_empty(), "{:?}", audit.findings);
+}
+
+#[test]
 fn r14_seed_109724_membership_owner() {
     let mut pair = Pair::new(109724);
     pair.audit = Some(StepAudit::default());

@@ -313,6 +313,11 @@ impl Pair {
         self.peer.drive();
         self.claim = None;
         self.room = None;
+        if let Some(audit) = &mut self.audit {
+            audit.joined.clear();
+            audit.binding = None;
+            audit.unlinked_claim = None;
+        }
         self.online = true;
         self.trace.push("Restart holder".into());
         self.check_room_owners();
