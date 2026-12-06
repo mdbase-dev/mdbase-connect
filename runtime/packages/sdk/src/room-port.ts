@@ -46,7 +46,10 @@ export function serveRoomPort(client: MdbaseClient, record: Uuid, port: MessageP
         if (closed) return;
         for (const name of ["room_frame", "room_members", "room_entry", "room_end"]) {
           off.add(session.onPush(name, value => {
-            if (value instanceof Map && uuid.dec((value as Map<number, CborValue>).get(0)!) === record) port.postMessage({ type: "push", name, value });
+            // A push that names no record is not this room's.
+            let about: Uuid | undefined;
+            try { about = uuid.dec((value as Map<number, CborValue>).get(0)!); } catch { return; }
+            if (about === record) port.postMessage({ type: "push", name, value });
           }));
         }
         requested = true;
