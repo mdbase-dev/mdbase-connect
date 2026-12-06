@@ -33,24 +33,41 @@ export interface NativeDevice {
   update_required: boolean;
 }
 
-/** The active native grant this access token holds for `collection`, if any. */
-export async function nativeGrant(db: DatabaseQueryable, tokenHash: string, collection: string): Promise<NativeGrant | null> {
-  const result = await db.query<NativeGrant>(
+interface NativeGrantRow extends NativeGrant {
+  token_expired?: boolean;
+}
+
+async function queryNativeGrant(
+  db: DatabaseQueryable,
+  tokenHash: string,
+  collection: string,
+  allowExpired: boolean
+): Promise<NativeGrantRow | null> {
+  const result = await db.query<NativeGrantRow>(
     `SELECT COALESCE(binding.log_grant_id, g.id) AS grant_id, g.id AS authorization_grant, g.user_id,
             COALESCE(binding.active, false) AS policy_active, (k.grant_id IS NOT NULL) AS has_client_key,
-            g.next_collection_sync AS sync, app.family_identity AS application_family
+            g.next_collection_sync AS sync, app.family_identity AS application_family,
+            (tok.expires_at <= now()) AS token_expired
      FROM access_tokens tok
      JOIN grants g ON g.id = tok.grant_id
      JOIN users u ON u.id = g.user_id
      LEFT JOIN applications app ON app.id = g.application_id
      LEFT JOIN next_grant_client_keys k ON k.grant_id = g.id
      LEFT JOIN next_grant_bindings binding ON binding.grant_id = g.id
-     WHERE tok.token_hash = $1 AND tok.expires_at > now() AND tok.revoked_at IS NULL
+     WHERE tok.token_hash = $1 AND ${allowExpired ? "" : "tok.expires_at > now() AND "}tok.revoked_at IS NULL
        AND g.revoked_at IS NULL AND g.activated_at IS NOT NULL AND u.suspended_at IS NULL
        AND g.next_collection_id = $2`,
     [tokenHash, collection]
   );
   return result.rows[0] ?? null;
+}
+
+/** The active native grant this access token holds for `collection`, if any. */
+export async function nativeGrant(db: DatabaseQueryable, tokenHash: string, collection: string): Promise<NativeGrant | null> {
+  const row = await queryNativeGrant(db, tokenHash, collection, false);
+  if (!row) return null;
+  const { token_expired: _expired, ...grant } = row;
+  return grant;
 }
 
 /**
@@ -147,20 +164,28 @@ export async function nativeDevicesByCollection(db: DatabaseQueryable, collectio
   return current;
 }
 
+export type NativeAdmission =
+  | { status: "admitted"; connectorId: string; bundle: string }
+  | { status: "token_expired" }
+  | { status: "grant_inactive" };
+
 /**
  * Relay admission for a native grant: the connector of the requested device when
  * the grant still stands in the mode it was approved for and the device is a
- * current serving device of the grant's account. Returns that device's
- * connector and the granted application's bundle family; null refuses.
+ * current serving device of the grant's account. Returns `token_expired` only when
+ * the grant, standing and device are still active and the unrevoked access token
+ * has expired; otherwise `grant_inactive`.
  */
-export async function nativeAdmission(db: DatabaseQueryable, tokenHash: string, collection: string, grant: string, device: string): Promise<{ connectorId: string; bundle: string } | null> {
-  const row = await nativeGrant(db, tokenHash, collection);
-  if (!row || row.grant_id !== grant || !row.has_client_key || !row.policy_active) return null;
-  if (await nativeGrantStanding(db, collection, row.user_id, row.sync) !== "current") return null;
-  if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(device)) return null;
+export async function nativeAdmission(db: DatabaseQueryable, tokenHash: string, collection: string, grant: string, device: string): Promise<NativeAdmission> {
+  const row = await queryNativeGrant(db, tokenHash, collection, true);
+  if (!row || row.grant_id !== grant || !row.has_client_key || !row.policy_active) return { status: "grant_inactive" };
+  if (await nativeGrantStanding(db, collection, row.user_id, row.sync) !== "current") return { status: "grant_inactive" };
+  if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(device)) return { status: "grant_inactive" };
   // Only the pinned device is checked, at admission and on every revalidation.
   const target = (await nativeDevices(db, collection, row.user_id, device)).find((candidate) => candidate.device_id === device);
-  return target ? { connectorId: target.connector_id, bundle: row.application_family ?? "" } : null;
+  if (!target) return { status: "grant_inactive" };
+  if (row.token_expired) return { status: "token_expired" };
+  return { status: "admitted", connectorId: target.connector_id, bundle: row.application_family ?? "" };
 }
 
 /**
