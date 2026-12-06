@@ -408,6 +408,20 @@ describe("what others may ask of a room", () => {
     expect(a.sent - before).toBe(2);
   });
 
+  it("answers a member that left and joined again at once", async () => {
+    const hub = new Hub("one\n");
+    const a = hub.open("a");
+    const b = hub.open("b");
+    await hub.settle(0);
+    expect(b.room.status).toBe("live");
+    hub.close(b);
+    const again = hub.open("b");
+    expect(again.room.status).not.toBe("live");
+    await hub.settle(100);
+    expect(again.room.status).toBe("live");
+    expect(again.text).toBe(a.text);
+  });
+
   it("leaves out answers that would queue more than a bounded number of frames", async () => {
     const hub = new Hub("a line of the note\n".repeat(30_000));
     const a = hub.open("a");
