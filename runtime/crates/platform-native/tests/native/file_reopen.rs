@@ -5188,6 +5188,192 @@ mod review_r3 {
         fn r17_late_save_at_vacated_source() {
             held_destination(false, true);
         }
+        #[cfg(unix)]
+        #[test]
+        fn r17_live_transient_file_error() {
+            use std::os::unix::fs::PermissionsExt;
+            let (_, mut p, mut h) = open_pair("r17_live_transient_file_error", "base");
+            h.r.room_join(h.s, RID).unwrap();
+            let file = h.file();
+            fs::write(&file, "X late draft").unwrap();
+            let restore = file.clone();
+            h.r.store()
+                .testing_before_room_observation(Box::new(move || {
+                    fs::set_permissions(file, fs::Permissions::from_mode(0)).unwrap()
+                }));
+            h.r.store()
+                .testing_after_room_observation(Box::new(move || {
+                    fs::set_permissions(restore, fs::Permissions::from_mode(0o600)).unwrap()
+                }));
+            p.op(r12_mv(RID, PATH, "notes/new-x.md"));
+            r12_sync(&mut p, &mut h);
+            for _ in 0..3 {
+                h.advance(310001);
+                r12_sync(&mut p, &mut h);
+            }
+            let api = h.r.list_holds(h.s);
+            assert!(api.is_ok());
+            assert_eq!(h.r.head(), p.r.head());
+        }
+        #[cfg(unix)]
+        #[test]
+        fn r17_live_error_foreign_receipt() {
+            use std::os::unix::fs::PermissionsExt;
+            let (_, mut p, mut h) = open_pair("r17_live_error_foreign_receipt", "base");
+            let z = B16([76; 16]);
+            let zp = "notes/unrelated-z.md";
+            p.op(Op::Create(Create {
+                id: z,
+                path: Some(zp.into()),
+                type_name: None,
+                frontmatter: None,
+                body: None,
+                document: Some(Text::Inline("z".into())),
+            }));
+            r12_sync(&mut p, &mut h);
+            h.r.fence_report(
+                h.s,
+                vec![
+                    r12_claim(PATH, "base"),
+                    FenceEditor {
+                        path: zp.into(),
+                        dirty: true,
+                        buffer: revision(b"z"),
+                    },
+                ],
+            )
+            .unwrap();
+            let v = |t: &str| DocVersion {
+                path: zp.into(),
+                doc: Text::Inline(t.into()),
+            };
+            let m = h
+                .op(Op::Document(Document {
+                    id: z,
+                    base: Some(v("z")),
+                    new: Some(v("Z updated")),
+                    if_revision: None,
+                }))
+                .mutation;
+            r12_sync(&mut p, &mut h);
+            assert_eq!(h.publication(m), Some(PublishState::Publishing));
+            h.r.room_join(h.s, RID).unwrap();
+            let file = h.file();
+            fs::write(&file, "X late draft").unwrap();
+            let restore = file.clone();
+            h.r.store()
+                .testing_before_room_observation(Box::new(move || {
+                    fs::set_permissions(file, fs::Permissions::from_mode(0)).unwrap()
+                }));
+            h.r.store()
+                .testing_after_room_observation(Box::new(move || {
+                    fs::set_permissions(restore, fs::Permissions::from_mode(0o600)).unwrap()
+                }));
+            p.op(r12_mv(RID, PATH, "notes/new-x.md"));
+            r12_sync(&mut p, &mut h);
+            for _ in 0..3 {
+                h.advance(310001);
+                r12_sync(&mut p, &mut h);
+            }
+            let api = h.r.list_holds(h.s);
+            assert!(api.is_ok());
+            assert_eq!(h.publication(m), Some(PublishState::NotPublished));
+            assert_eq!(h.r.head(), p.r.head());
+        }
+        #[cfg(unix)]
+        #[test]
+        fn r17_permission_denied_steadily_during_live_rename() {
+            use std::os::unix::fs::PermissionsExt;
+            let (_, mut p, mut h) =
+                open_pair("r17_permission_denied_steadily_during_live_rename", "base");
+            let z = B16([76; 16]);
+            let zp = "notes/unrelated-z.md";
+            p.op(Op::Create(Create {
+                id: z,
+                path: Some(zp.into()),
+                type_name: None,
+                frontmatter: None,
+                body: None,
+                document: Some(Text::Inline("z".into())),
+            }));
+            r12_sync(&mut p, &mut h);
+            h.r.fence_report(
+                h.s,
+                vec![
+                    r12_claim(PATH, "base"),
+                    FenceEditor {
+                        path: zp.into(),
+                        dirty: true,
+                        buffer: revision(b"z"),
+                    },
+                ],
+            )
+            .unwrap();
+            let v = |t: &str| DocVersion {
+                path: zp.into(),
+                doc: Text::Inline(t.into()),
+            };
+            let m = h
+                .op(Op::Document(Document {
+                    id: z,
+                    base: Some(v("z")),
+                    new: Some(v("Z updated")),
+                    if_revision: None,
+                }))
+                .mutation;
+            r12_sync(&mut p, &mut h);
+            assert_eq!(h.publication(m), Some(PublishState::Publishing));
+            h.r.room_join(h.s, RID).unwrap();
+            let file = h.file();
+            fs::write(&file, "X late draft").unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(0)).unwrap();
+            p.op(r12_mv(RID, PATH, "notes/new-x.md"));
+            r12_sync(&mut p, &mut h);
+            fs::set_permissions(file, fs::Permissions::from_mode(0o600)).unwrap();
+            for _ in 0..3 {
+                h.advance(310001);
+                r12_sync(&mut p, &mut h);
+            }
+            let api = h.r.list_holds(h.s);
+            assert!(api.is_ok());
+            assert_eq!(h.publication(m), Some(PublishState::NotPublished));
+            assert_eq!(h.r.head(), p.r.head());
+        }
+        #[test]
+        fn r17_expiry_should_propagate_non_file_error() {
+            let (_, mut p, mut h) = open_pair("r17-index-corrupt-expiry", "base");
+            h.r.room_join(h.s, RID).unwrap();
+            fs::remove_file(h.file()).unwrap();
+            h.r.observe(Some(&[PATH.into()])).unwrap();
+            p.op(r12_mv(RID, PATH, "notes/new-x.md"));
+            r12_sync(&mut p, &mut h);
+            assert!(h.r.testing_awaiting_room_move(PATH));
+            h.r.store()
+                .testing_fail_scan_index(r::store::StoreError::Corrupt("expiry index".into()));
+            h.advance(310001);
+            let api = h.r.list_holds(h.s);
+            assert!(
+                api.is_err(),
+                "the timer consumed a corrupt-index error as if it were an unreadable file"
+            );
+        }
+        #[test]
+        fn r17_handoff_should_propagate_index_failure() {
+            let (_, mut p, mut h) = open_pair("r17-handoff-index-full", "base");
+            h.r.room_join(h.s, RID).unwrap();
+            fs::write(h.file(), "X draft").unwrap();
+            h.r.store().testing_fail_room_base();
+            h.r.store()
+                .testing_fail_scan_index(r::store::StoreError::Full);
+            p.op(r12_mv(RID, PATH, "notes/new-x.md"));
+            r12_sync(&mut p, &mut h);
+            assert!(
+                h.r.list_holds(h.s).is_err(),
+                "a file read failure masked an independent full index"
+            );
+            assert_eq!(fs::read_to_string(h.file()).unwrap(), "X draft");
+        }
+
         fn open_pair(tag: &str, base: &str) -> (FakeLogService, Node, Node) {
             let svc = service();
             let mut a = start(&svc, &format!("r4-p-{tag}"), 1);

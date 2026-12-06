@@ -1,5 +1,6 @@
 //! Checking changed paths and emitting their observations.
 
+use super::observe::{ReadError, ReadResult};
 use super::*;
 
 /// What a path named by the store or the watcher turned out to be.
@@ -212,7 +213,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
         quiet_recheck: bool,
         listed: Option<FileMeta>,
         editor_read: bool,
-    ) -> StoreResult<Found> {
+    ) -> ReadResult<Found> {
         let rp = Self::rel(path)?;
         let stat = match listed {
             Some(meta) => Ok(meta),
@@ -248,7 +249,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
                 self.stats.unsupported_paths.remove(path);
                 None
             }
-            Err(e) => return Err(fs_err(e)),
+            Err(e) => return Err(ReadError::File(e)),
         };
         // Start the evidence window at original stat completion: suspended
         // host IO can itself take longer than the missing/move window.
@@ -409,7 +410,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
         path: &str,
         rp: &RelPath,
         meta: &FileMeta,
-    ) -> StoreResult<Option<Seen>> {
+    ) -> ReadResult<Option<Seen>> {
         if let Some(class) = self.attachment_class(path, meta.size) {
             // Hashed before with the same size, times and file ID: the same
             // policy that lets a known file skip its read (`meta_unchanged`).
@@ -453,7 +454,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
                     .insert(path.to_string(), self.now() + self.cfg.missing_recheck_ms);
                 return Ok(None);
             }
-            Err(e) => return Err(fs_err(e)),
+            Err(e) => return Err(ReadError::File(e)),
         };
         self.stats.files_read += 1;
         // Changed while we read: wait for quiet again.

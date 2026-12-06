@@ -135,11 +135,13 @@ impl<S: Store> Replica<S> {
         // Drain the watcher's scheduled observations before retiring the row.
         // This consumes the opening walk if still pending. A completed walk
         // leaves only due paths and move timers to check here.
-        if let Err(error) = self.observe(None) {
-            self.incident(
-                IncidentKind::Integrity,
-                Some(Value::Text(error.to_string())),
-            );
+        self.check_apply_store_health()?;
+        if !self.adopt_gates() {
+            let read = self.store.observe_room_files(None)?;
+            if let Some(observations) = self.room_read(read) {
+                self.check_apply_store_health()?;
+                self.ingest(observations);
+            }
         }
         for path in due {
             if self
@@ -159,6 +161,16 @@ impl<S: Store> Replica<S> {
             }
         }
         self.materialize()
+    }
+
+    fn room_read<T>(&mut self, read: Result<T, String>) -> Option<T> {
+        match read {
+            Ok(value) => Some(value),
+            Err(error) => {
+                self.incident(IncidentKind::Integrity, Some(Value::Text(error)));
+                None
+            }
+        }
     }
 
     fn remember_room_file(&mut self, id: B16, path: &str, rev: Hash) {
@@ -239,8 +251,8 @@ impl<S: Store> Replica<S> {
                 self.store.hold(&id)?
             },
         );
-        let base = self.store.editor_file_base(&row.path);
-        if matches!(base, Ok(FileBase::Absent)) {
+        let base = self.store.room_file_base(&row.path)?;
+        if matches!(self.room_read(base), Some(FileBase::Absent)) {
             if replaced {
                 let indexed = self.store.disk_revision(&row.path)?;
                 let draft = existing.as_ref().and_then(|h| match &h.mine {
@@ -260,20 +272,8 @@ impl<S: Store> Replica<S> {
             }
             return Ok(());
         }
-        let observations = match self.store.observe_room_draft(&row.path) {
-            Ok(observations) => observations,
-            Err(error)
-                if base.as_ref().err() == Some(&error)
-                    || self.store.editor_file_base(&row.path).as_ref().err() == Some(&error) =>
-            {
-                self.incident(
-                    IncidentKind::Integrity,
-                    Some(Value::Text(error.to_string())),
-                );
-                Vec::new()
-            }
-            Err(error) => return Err(error),
-        };
+        let read = self.store.observe_room_files(Some(&row.path))?;
+        let observations = self.room_read(read).unwrap_or_default();
         let mut saved = None;
         for o in observations {
             if path_key(&o.path) == key

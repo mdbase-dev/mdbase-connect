@@ -1,5 +1,6 @@
 //! The replica `Store` trait implementation, mostly delegating to the inner store.
 
+use super::observe::{ReadError, ReadResult};
 use super::*;
 
 impl<P: FilePlatform + 'static, M: Store, D: DiskDb> Store for FileStore<P, M, D> {
@@ -258,15 +259,43 @@ impl<P: FilePlatform + 'static, M: Store, D: DiskDb> Store for FileStore<P, M, D
     }
     fn observe_editor_file(&mut self, path: &str) -> StoreResult<Vec<Observation>> {
         let timers = self.timers.clone();
-        run_ready(&timers, self.editor_observation_task(path, false)).ok_or_else(suspended)?
+        run_ready(&timers, self.editor_observation_task(path, false))
+            .ok_or_else(suspended)?
+            .map_err(ReadError::ordinary)
     }
-    fn observe_room_draft(&mut self, path: &str) -> StoreResult<Vec<Observation>> {
-        #[cfg(feature = "testing")]
-        if let Some(save) = BEFORE_ROOM_OBSERVATION.take() {
-            save();
-        }
+    fn observe_room_files(
+        &mut self,
+        path: Option<&str>,
+    ) -> mdbn_replica::store::RoomRead<Vec<Observation>> {
         let timers = self.timers.clone();
-        run_ready(&timers, self.editor_observation_task(path, true)).ok_or_else(suspended)?
+        let read = if let Some(path) = path {
+            #[cfg(feature = "testing")]
+            if let Some(save) = BEFORE_ROOM_OBSERVATION.take() {
+                save();
+            }
+            let result = run_ready(&timers, self.editor_observation_task(path, true));
+            #[cfg(feature = "testing")]
+            if let Some(after) = AFTER_ROOM_OBSERVATION.take() {
+                after();
+            }
+            result
+        } else {
+            run_ready(&timers, self.observe_task(None))
+        };
+        ReadError::room(read.ok_or_else(suspended)?)
+    }
+    fn room_file_base(
+        &self,
+        path: &str,
+    ) -> mdbn_replica::store::RoomRead<mdbn_replica::store::FileBase> {
+        #[cfg(feature = "testing")]
+        if super::observe::ROOM_BASE_FAILURE.take() {
+            return ReadError::room(Err(ReadError::File(FsError::new(
+                FsErrorKind::NoSpace,
+                "room source",
+            ))));
+        }
+        ReadError::room(self.read_editor_base(path))
     }
     fn credit_room_draft(&mut self, token: ObservationId, id: Uuid) -> StoreResult<()> {
         let observation = self
@@ -283,19 +312,7 @@ impl<P: FilePlatform + 'static, M: Store, D: DiskDb> Store for FileStore<P, M, D
         Ok(())
     }
     fn editor_file_base(&self, path: &str) -> StoreResult<mdbn_replica::store::FileBase> {
-        use mdbn_replica::store::FileBase;
-        let rel = Self::rel(path)?;
-        let limit = mdbn_core::plan::admission::SYNCED_RECORD_MAX_BYTES;
-        match run_ready(&self.timers, self.p.read_range(&rel, 0, limit as u32 + 1))
-            .ok_or_else(suspended)?
-        {
-            Ok(bytes) if bytes.len() <= limit => {
-                Ok(String::from_utf8(bytes).map_or(FileBase::Unverified, FileBase::Text))
-            }
-            Ok(_) => Ok(FileBase::Unverified),
-            Err(e) if e.is_not_found() => Ok(FileBase::Absent),
-            Err(e) => Err(fs_err(e)),
-        }
+        self.read_editor_base(path).map_err(ReadError::ordinary)
     }
     fn editor_outcomes(
         &self,
@@ -480,18 +497,41 @@ impl<P: FilePlatform + 'static, M: Store, D: DiskDb> Store for FileStore<P, M, D
         paths: Option<&'a [String]>,
     ) -> mdbn_replica::store::StoreFuture<'a, Vec<Observation>> {
         let paths = paths.map(<[String]>::to_vec);
-        Box::pin(self.observe_task(paths))
+        Box::pin(async move { self.observe_task(paths).await.map_err(ReadError::ordinary) })
     }
 }
 
 #[cfg(feature = "testing")]
 std::thread_local! {
+    static AFTER_ROOM_OBSERVATION: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     static BEFORE_ROOM_OBSERVATION: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 #[cfg(feature = "testing")]
 impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
+    /// Restore access immediately after the next named handoff read.
+    pub fn testing_after_room_observation(&self, action: Box<dyn FnOnce()>) {
+        AFTER_ROOM_OBSERVATION.replace(Some(action));
+    }
     /// Race a file save with the next room handoff's named observation.
     pub fn testing_before_room_observation(&self, save: Box<dyn FnOnce()>) {
         BEFORE_ROOM_OBSERVATION.replace(Some(save));
+    }
+}
+
+impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
+    fn read_editor_base(&self, path: &str) -> ReadResult<mdbn_replica::store::FileBase> {
+        use mdbn_replica::store::FileBase;
+        let rel = Self::rel(path)?;
+        let limit = mdbn_core::plan::admission::SYNCED_RECORD_MAX_BYTES;
+        match run_ready(&self.timers, self.p.read_range(&rel, 0, limit as u32 + 1))
+            .ok_or_else(suspended)?
+        {
+            Ok(bytes) if bytes.len() <= limit => {
+                Ok(String::from_utf8(bytes).map_or(FileBase::Unverified, FileBase::Text))
+            }
+            Ok(_) => Ok(FileBase::Unverified),
+            Err(e) if e.is_not_found() => Ok(FileBase::Absent),
+            Err(e) => Err(ReadError::File(e)),
+        }
     }
 }

@@ -1228,6 +1228,10 @@ impl std::error::Error for StoreError {}
 /// Store result.
 pub type StoreResult<T> = Result<T, StoreError>;
 
+/// A room file read can fail at the user's file while the durable store is healthy.
+/// The outer result carries index, database and other storage failures.
+pub type RoomRead<T> = StoreResult<Result<T, String>>;
+
 /// A retained single-threaded store operation, owned until completion.
 pub type StoreFuture<'a, T> = Pin<Box<dyn Future<Output = StoreResult<T>> + 'a>>;
 
@@ -1485,9 +1489,17 @@ pub trait Store {
     fn observe_editor_file(&mut self, path: &str) -> StoreResult<Vec<Observation>> {
         self.observe(Some(&[path.to_owned()]))
     }
-    /// Obtain a named observation, including a stable empty draft at handoff.
-    fn observe_room_draft(&mut self, path: &str) -> StoreResult<Vec<Observation>> {
-        self.observe_editor_file(path)
+    /// Read a handoff source by name, or drain the scheduled scan at move expiry.
+    fn observe_room_files(&mut self, path: Option<&str>) -> RoomRead<Vec<Observation>> {
+        match path {
+            Some(path) => self.observe_editor_file(path),
+            None => self.observe(None),
+        }
+        .map(Ok)
+    }
+    /// Inspect the source for verified absence before the named room observation.
+    fn room_file_base(&self, path: &str) -> RoomRead<FileBase> {
+        self.editor_file_base(path).map(Ok)
     }
     /// Set the token’s record credit for acknowledgement after the choice commits.
     fn credit_room_draft(&mut self, _token: ObservationId, _id: Uuid) -> StoreResult<()> {

@@ -1,5 +1,6 @@
 //! Walking the tree: inclusion rules, file classification and streamed hashing.
 
+use super::observe::{ReadError, ReadResult};
 use super::*;
 
 impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
@@ -71,13 +72,13 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
         settings: &Option<FileInclusion>,
         out: &mut BTreeMap<String, Option<FileMeta>>,
         unsupported: &mut BTreeMap<String, String>,
-    ) -> StoreResult<()> {
+    ) -> ReadResult<()> {
         let mut dirs = vec![dir.clone()];
         while let Some(dir) = dirs.pop() {
             let entries = match self.observe_io(|| self.p.list(&dir)).await? {
                 Ok(e) => e,
                 Err(e) if e.is_not_found() => continue,
-                Err(e) => return Err(fs_err(e)),
+                Err(e) => return Err(ReadError::File(e)),
             };
             for e in entries {
                 if e.name.starts_with('.') || e.name == "Icon\r" {
@@ -155,7 +156,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
     pub(super) async fn hash_streamed(
         &mut self,
         path: &RelPath,
-    ) -> StoreResult<Option<(Hash, FileMeta)>> {
+    ) -> ReadResult<Option<(Hash, FileMeta)>> {
         let (h, meta) = match self.observe_io(|| self.p.open_range_read(path)).await? {
             Ok(x) => x,
             Err(e)
@@ -167,15 +168,15 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
             {
                 return Ok(None);
             }
-            Err(e) => return Err(fs_err(e)),
+            Err(e) => return Err(ReadError::File(e)),
         };
         let r = self.hash_handle(h, &meta).await;
-        self.p.close_range_read(h).await.map_err(fs_err)?;
+        self.p.close_range_read(h).await.map_err(ReadError::File)?;
         self.stats.files_streamed += 1;
         Ok(r?.map(|rev| (rev, meta)))
     }
 
-    async fn hash_handle(&self, h: RangeHandle, meta: &FileMeta) -> StoreResult<Option<Hash>> {
+    async fn hash_handle(&self, h: RangeHandle, meta: &FileMeta) -> ReadResult<Option<Hash>> {
         let mut hasher = mdbn_replica::attachments::WholeFileHasher::default();
         let mut at = 0u64;
         while at < meta.size {
@@ -184,7 +185,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
             let b = match self.observe_io(|| self.p.read_at(h, at, want)).await? {
                 Ok(b) => b,
                 Err(e) if e.kind == FsErrorKind::Busy => return Ok(None),
-                Err(e) => return Err(fs_err(e)),
+                Err(e) => return Err(ReadError::File(e)),
             };
             if b.len() != want as usize {
                 return Ok(None);
@@ -197,7 +198,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
                 Ok(Some(hasher.finish()))
             }
             Ok(_) => Ok(None),
-            Err(e) => Err(fs_err(e)),
+            Err(e) => Err(ReadError::File(e)),
         }
     }
 

@@ -1,5 +1,6 @@
 //! Settling moves, retained files and preserved-version evidence.
 
+use super::observe::{ReadError, ReadResult};
 use super::*;
 
 impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
@@ -10,7 +11,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
         settings: &Option<FileInclusion>,
         changes: &mut Vec<Change>,
         out: &mut Vec<Observation>,
-    ) -> StoreResult<()> {
+    ) -> ReadResult<()> {
         let now_ms = self.now();
         let paths: Vec<String> = self.missing.keys().cloned().collect();
         for path in paths {
@@ -140,7 +141,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
         Ok(())
     }
 
-    pub(super) async fn deliver_evidence(&mut self, out: &mut Vec<Observation>) -> StoreResult<()> {
+    pub(super) async fn deliver_evidence(&mut self, out: &mut Vec<Observation>) -> ReadResult<()> {
         let ids: Vec<u64> = self
             .evidence
             .keys()
@@ -158,13 +159,13 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
                 Ok(m) if self.attachment_class(&e.path, m.size).is_none() => {}
                 Ok(_) => continue,
                 Err(err) if err.is_not_found() => continue,
-                Err(err) => return Err(fs_err(err)),
+                Err(err) => return Err(ReadError::File(err)),
             }
             let read = match self.observe_io(|| self.p.read(&e.evidence)).await? {
                 Ok(r) => r,
                 // Gone: nothing to deliver (an earlier ack removed it).
                 Err(err) if err.is_not_found() => continue,
-                Err(err) => return Err(fs_err(err)),
+                Err(err) => return Err(ReadError::File(err)),
             };
             let seen = Seen {
                 rev: revision(&read.bytes),
