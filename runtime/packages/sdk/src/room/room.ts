@@ -94,8 +94,8 @@ const ANSWER_MS = 250;
 const ASK_MS = 1_000;
 /** How many times a joiner asks before it starts the document itself. */
 const ASKS = 3;
-/** A member's `sync` is answered at most once in this long. Joiners and
- * resyncs ask once in {@link ASK_MS}. */
+/** A member's `sync` is answered at most once in this long while it stays
+ * in the room. Joiners and resyncs ask once in {@link ASK_MS}. */
 const ANSWER_INTERVAL_MS = ASK_MS / 2;
 /** Frames waiting to be sent before an answer to a `sync` is left out: about
  * three MiB, a dozen seconds of the pace. The asker asks again. */
@@ -325,6 +325,8 @@ export class Room {
     this.members = members;
     this.link = link;
     this.self = self;
+    // A member that left and joined again asks as a joiner, and is answered.
+    for (const peer of this.answered.keys()) if (!members.some((member) => member.id === peer)) this.answered.delete(peer);
     if (this.asking && !this.writers().length) this.seed();
     else if (back && this.docs) this.resync();
     if (writer) {
