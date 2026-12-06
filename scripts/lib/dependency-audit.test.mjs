@@ -42,14 +42,16 @@ test("bad upstream ranges are counted at refresh and cannot block an unrelated c
   assert.deepEqual(introducedAdvisories(malformed, fixed, affected, cutoff + 1), []);
 });
 
-test("a stale dataset warns while still comparing both revisions", () => {
-  const warnings = [];
+test("a dataset over three days old fails the check", () => {
   const threeDays = 3 * 24 * 60 * 60 * 1000;
-  const check = age => introducedAdvisories(snapshot, fixed, affected, cutoff + age, warning => warnings.push(warning));
-  assert.deepEqual(check(threeDays), [key]);
-  assert.deepEqual(warnings, []);
-  assert.deepEqual(check(threeDays + 1), [key]);
-  assert.match(warnings[0], /::warning::.*three days old/);
+  assert.deepEqual(introducedAdvisories(snapshot, fixed, affected, cutoff + threeDays), [key]);
+  assert.throws(() => introducedAdvisories(snapshot, fixed, fixed, cutoff + threeDays + 1), /over three days old/);
+});
+
+test("pull requests and the merge queue fail without a main advisory dataset", () => {
+  const workflow = readFileSync(new URL("../../.github/workflows/server-ci.yml", import.meta.url), "utf8");
+  const missing = workflow.slice(workflow.indexOf("snapshot=$(bash scripts/ci/npm-advisory-snapshot.sh)"));
+  assert.match(missing, /^\s*if \[\[ -z "\$snapshot" \]\]; then\n\s*echo "::error::[^\n]*\n\s*exit 1\n\s*fi$/m);
 });
 
 const finding = { github_advisory_id: id, module_name: "widget", title: "omit", paths: ["omit"] };
