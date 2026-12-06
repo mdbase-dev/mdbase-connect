@@ -87,7 +87,15 @@ impl<S: Store> Replica<S> {
     pub(super) fn owner(&self, path: &str) -> Option<SessionId> {
         self.editor_claim(path).map(|(id, _)| id)
     }
+    /// Index emptiness checks and editor-path probes on this thread.
+    #[cfg(feature = "test-fixtures")]
+    pub fn testing_editor_path_lookups(&self) -> (usize, usize) {
+        (ROOM_INDEX_CHECKS.get(), EDITOR_PATH_READS.get())
+    }
+
     pub(super) fn editor_row(&self, path: &str) -> Option<&EditorWrite> {
+        #[cfg(feature = "test-fixtures")]
+        EDITOR_PATH_READS.set(EDITOR_PATH_READS.get() + 1);
         self.editor_publications.paths.get(&path_key(path))
     }
     fn wanted(&self, path: &str) -> Result<Option<(B16, String)>, StoreError> {
@@ -1045,8 +1053,9 @@ impl<S: Store> Replica<S> {
         path: &str,
         wanted: &str,
     ) -> Result<bool, StoreError> {
-        if self.room_file_row(path).is_some() {
-            if !self.reclaiming_room_file(path)
+        let row = self.editor_row(path);
+        if row.is_some_and(|row| row.room_file.is_some()) {
+            if !self.editor_file_in_grace(path)
                 && let Some(id) = self.read_holder_at(path)?
             {
                 if self.bound_room(path, id) {
@@ -1057,11 +1066,13 @@ impl<S: Store> Replica<S> {
             }
             return Ok(true);
         }
-        if !self.fences_target(path, Some(wanted)) {
+        if (row.is_none() && self.owner(path).is_none())
+            || self.record_write_admission().check_source(wanted).is_err()
+        {
             return Ok(false);
         }
         let key = path_key(path);
-        if self.editor_row(path).is_none() {
+        if row.is_none() {
             let base = self.known_disk(path)?;
             let absent = base == FileBase::Absent;
             let Some(row) = base.obligation(path, Some(sha256(wanted.as_bytes()))) else {
@@ -1778,4 +1789,10 @@ impl<S: Store> Replica<S> {
         assert!(!self.wait_for_room_move(id, path).unwrap());
         self.room_entry_delivered(id, None, true).unwrap();
     }
+}
+
+#[cfg(feature = "test-fixtures")]
+std::thread_local! {
+    static ROOM_INDEX_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static EDITOR_PATH_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }

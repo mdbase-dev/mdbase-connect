@@ -1998,6 +1998,8 @@ keeps the agreement and confirmed-body history on the editor row. The
 existing pending mutation records a conditional capture until it settles.
 The room rule adds no reads, hashes,
 document copies or scans over editor rows for a note without a room row.
+For an in-place observation, it checks the room index once and looks up the
+observed path once if the index contains any room rows.
 A pending confirmation compares its mutation ID against the active room exits.
 
 Leaving the room or releasing the path starts exit. If the holder loses its

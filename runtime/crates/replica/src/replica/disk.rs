@@ -1192,31 +1192,10 @@ impl<S: Store> Replica<S> {
                 .get(&mdbn_core::paths::path_key(&o.path))
                 .filter(|h| matches!(&h.mine, TextOrBlob::Text(_)))
                 .cloned();
-            if existing_hold.is_none()
-                && !o.from_replaced_file
-                && o.moved_from.is_none()
-                && matches!(o.now, Some(Observed::Text(_)))
-                && self.reclaiming_room_file(&o.path)
-            {
-                self.store.release_disk_observation(o.token)?;
-                continue;
-            }
-            if existing_hold.is_none()
-                && o.moved_from.is_none()
-                && !o.from_replaced_file
-                && o.provenance == Provenance::Normal
-                && self.room_file_row(&o.path).is_some()
-                && self.editor_observation_base(o)?.is_some()
-                && let Some(Observed::Text(file)) = &o.now
-                && self.record_write_admission().check_source(file).is_ok()
-                && let Some(id) = self.read_holder_at(&o.path)?
-                && self.ingest_editor_save(id, &o.path, file, Some(o.token))?
-            {
-                continue;
-            }
+            let room_row = self.room_file_row(&o.path);
             if let Some(mut hold) = existing_hold {
-                if self.room_file_row(&o.path).is_some() {
-                    self.observe_held_room_body(&mut tx, &hold, o)?;
+                if let Some(row) = room_row {
+                    self.observe_held_room_body(&mut tx, row, &hold, o)?;
                 }
                 if let Some(Observed::Text(text)) = &o.now {
                     hold.mine = TextOrBlob::Text(text.clone());
@@ -1232,6 +1211,27 @@ impl<S: Store> Replica<S> {
                 holds.insert(mdbn_core::paths::path_key(&hold.path), hold.clone());
                 tx.holds_put.push(hold);
                 tx.ack_observations.push(o.token);
+                continue;
+            }
+            if !o.from_replaced_file
+                && o.moved_from.is_none()
+                && matches!(o.now, Some(Observed::Text(_)))
+                && room_row.is_some()
+                && self.editor_file_in_grace(&o.path)
+            {
+                self.store.release_disk_observation(o.token)?;
+                continue;
+            }
+            if o.moved_from.is_none()
+                && !o.from_replaced_file
+                && o.provenance == Provenance::Normal
+                && room_row.is_some()
+                && self.editor_observation_base(o)?.is_some()
+                && let Some(Observed::Text(file)) = &o.now
+                && self.record_write_admission().check_source(file).is_ok()
+                && let Some(id) = self.read_holder_at(&o.path)?
+                && self.ingest_editor_save(id, &o.path, file, Some(o.token))?
+            {
                 continue;
             }
             if !matches!(&o.now, Some(Observed::Attachment { .. })) {
@@ -1361,7 +1361,14 @@ impl<S: Store> Replica<S> {
             && !o.from_replaced_file
             && o.moved_from.is_none()
             && o.provenance == Provenance::Normal;
-        if in_place_save && (self.awaiting_room_move(&o.path) || self.reclaiming_room_file(&o.path))
+        let at_path = if o.moved_from.is_none() {
+            self.room_file_row(&o.path)
+        } else {
+            None
+        };
+        if in_place_save
+            && at_path.is_some()
+            && (self.awaiting_room_move(&o.path) || self.editor_file_in_grace(&o.path))
         {
             // An unpaired save can be a different file occupying the missing source.
             return self.store.release_disk_observation(o.token);
@@ -1392,15 +1399,19 @@ impl<S: Store> Replica<S> {
         }
         .or_else(|| fence.as_ref().and_then(|f| f.id));
         let fence = refused(id).or(fence);
-        if let (Some(source), Some(file)) = (&o.moved_from, text.as_deref())
-            && let Some(room) = self
-                .room_file_row(&o.path)
-                .and_then(|row| row.room_file.as_ref())
-            && self.ingest_deleted_room_move(room.record, source, id, &o, file)?
-        {
-            return Ok(());
-        }
-        let source_row = self.room_file_row(&from);
+        let source_row = if let Some(source) = &o.moved_from {
+            if let Some(file) = text.as_deref()
+                && let Some(room) = self
+                    .room_file_row(&o.path)
+                    .and_then(|row| row.room_file.as_ref())
+                && self.ingest_deleted_room_move(room.record, source, id, &o, file)?
+            {
+                return Ok(());
+            }
+            self.room_file_row(source)
+        } else {
+            at_path
+        };
         let reserved = source_row
             .and_then(|r| r.room_file.as_ref())
             .map(|h| h.record);
@@ -1462,8 +1473,8 @@ impl<S: Store> Replica<S> {
         {
             let room = room_row.is_some();
             let mut tx = Tx::default();
-            if room {
-                self.observe_held_room_body(&mut tx, &h, &o)?;
+            if let Some(row) = room_row {
+                self.observe_held_room_body(&mut tx, row, &h, &o)?;
             }
             h.mine = TextOrBlob::Text(text.clone().unwrap_or_default());
             h.saves += 1;

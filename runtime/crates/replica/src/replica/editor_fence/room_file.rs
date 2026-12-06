@@ -59,6 +59,8 @@ impl RoomFileHistory {
 
 impl<S: Store> Replica<S> {
     pub(in crate::replica) fn room_file_row(&self, path: &str) -> Option<&EditorWrite> {
+        #[cfg(feature = "test-fixtures")]
+        super::ROOM_INDEX_CHECKS.set(super::ROOM_INDEX_CHECKS.get() + 1);
         // An exit retains its durable room history until the decision settles.
         if self.editor_publications.room_paths.is_empty() {
             return None;
@@ -946,6 +948,7 @@ impl<S: Store> Replica<S> {
     pub(in crate::replica) fn observe_held_room_body(
         &self,
         tx: &mut Tx,
+        previous: &EditorWrite,
         hold: &Hold,
         o: &crate::store::Observation,
     ) -> Result<(), StoreError> {
@@ -958,8 +961,7 @@ impl<S: Store> Replica<S> {
         {
             return Ok(());
         }
-        if let Some(previous) = self.room_file_row(&o.path)
-            && previous.room_file.as_ref().unwrap().record == hold.id
+        if previous.room_file.as_ref().unwrap().record == hold.id
             && self.record_write_admission().check_source(file).is_ok()
             && let Some(record) = self.store.record(&hold.id)?
         {
@@ -1650,11 +1652,14 @@ impl<S: Store> Replica<S> {
     }
 
     pub(in crate::replica) fn reclaiming_room_file(&self, path: &str) -> bool {
-        self.room_file_row(path).is_some()
-            && matches!(
-                self.editor_publications.deliveries.get(&path_key(path)),
-                Some(Delivery::Grace(_))
-            )
+        self.room_file_row(path).is_some() && self.editor_file_in_grace(path)
+    }
+
+    pub(in crate::replica) fn editor_file_in_grace(&self, path: &str) -> bool {
+        matches!(
+            self.editor_publications.deliveries.get(&path_key(path)),
+            Some(Delivery::Grace(_))
+        )
     }
 
     pub(in crate::replica) fn room_entry_delivered(
