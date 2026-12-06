@@ -1,5 +1,7 @@
 //! File obligations are keyed by path. Receipt lifetimes and editor sessions
 //! are independent of how long the file takes to reach the local view.
+mod room_file;
+
 use super::disk::{DiskKey, PUBLISH_WAIT_MS, Shown};
 use super::{Replica, submit::store_err};
 use crate::api::{ApiResult, CallbackId, ErrorCode, FenceApply, FenceResult, Push, SessionId};
@@ -20,12 +22,22 @@ use mdbn_wire::{
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
-const RECLAIM_MS: i64 = 5_000;
+const RECLAIM_MS: u64 = 5_000;
+/// A room peer saves after five seconds. Allow time for that checkpoint's round trip.
+pub const ROOM_FILE_RECLAIM_MS: u64 = 15_000;
 #[derive(Default)]
 pub(crate) struct EditorPublications {
+    #[cfg(feature = "test-fixtures")]
+    before_carried_handoff: std::cell::Cell<Option<room_file::HandoffHook>>,
     paths: BTreeMap<String, EditorWrite>,
+    pub(super) room_paths: BTreeSet<(B16, String)>,
     outcomes: BTreeMap<B16, EditorOutcome>,
     deliveries: BTreeMap<String, Delivery>,
+    exits: BTreeMap<String, RoomExit>,
+    // A peer moved an original whose physical source is inside the watcher's move window.
+    missing_room_sources: BTreeMap<String, i64>,
+    // Physical predecessors of this replica's unsettled conditional body captures.
+    captured_files: BTreeMap<B16, String>,
     next: u64,
 }
 #[derive(Debug, Clone)]
@@ -34,6 +46,12 @@ pub(crate) struct EditorClaim {
     // Only the latest clean report can confirm a delivery. A dirty report
     // withdraws it and applying another delivery supersedes it.
     pub(super) clean_buffer: Option<Hash>,
+}
+#[derive(Default)]
+struct RoomExit {
+    pending: Option<B16>,
+    deadline: Option<i64>,
+    revision: Option<Hash>,
 }
 enum Delivery {
     Asked {
@@ -57,14 +75,20 @@ pub(super) struct EditorChanges {
     removed: Vec<(String, bool)>,
     outcomes: Vec<(B16, EditorOutcome)>,
     pruned: Vec<B16>,
+    settled_captures: Vec<B16>,
+    released_members: Vec<(SessionId, B16)>,
     ordinary: super::disk::Before,
 }
 impl<S: Store> Replica<S> {
-    fn owner(&self, path: &str) -> Option<SessionId> {
+    fn editor_claim(&self, path: &str) -> Option<(SessionId, &EditorClaim)> {
         let key = path_key(path);
         self.sessions
             .iter()
-            .find_map(|(s, state)| state.editors.as_ref()?.contains_key(&key).then_some(*s))
+            .find_map(|(id, state)| Some((*id, state.editors.as_ref()?.get(&key)?)))
+    }
+
+    pub(super) fn owner(&self, path: &str) -> Option<SessionId> {
+        self.editor_claim(path).map(|(id, _)| id)
     }
     pub(super) fn editor_row(&self, path: &str) -> Option<&EditorWrite> {
         self.editor_publications.paths.get(&path_key(path))
@@ -92,9 +116,22 @@ impl<S: Store> Replica<S> {
         }
         Ok(self.store.editor_file_base(path)?.verified(indexed))
     }
-    pub(super) fn editor_observation_base(&self, o: &crate::store::Observation) -> Option<&String> {
-        self.editor_row(o.moved_from.as_deref().unwrap_or(&o.path))?
-            .observation_base(o)
+    pub(super) fn editor_observation_base(
+        &self,
+        o: &crate::store::Observation,
+    ) -> Result<Option<&String>, StoreError> {
+        let path = o.moved_from.as_deref().unwrap_or(&o.path);
+        let Some(row) = self.editor_row(path) else {
+            return Ok(None);
+        };
+        // After a split save the known pieces can have a different hash from
+        // the indexed bytes. The observation must still continue the indexed file.
+        let indexed = if row.room_file.is_some() {
+            self.store.disk_revision(path)?
+        } else {
+            None
+        };
+        Ok(row.observation_base(o, indexed))
     }
     pub(super) fn relevant(&self, path: &str) -> bool {
         self.owner(path).is_some() || self.editor_row(path).is_some()
@@ -102,8 +139,19 @@ impl<S: Store> Replica<S> {
 
     pub(super) fn remember_editor_writes(&mut self, changes: EditorChanges) {
         self.before.extend(changes.ordinary);
+        for mutation in changes.settled_captures {
+            self.editor_publications.captured_files.remove(&mutation);
+        }
         for (key, end_claim) in changes.removed {
-            self.editor_publications.paths.remove(&key);
+            if let Some(row) = self.editor_publications.paths.remove(&key)
+                && let Some(room) = row.room_file
+            {
+                self.editor_publications
+                    .room_paths
+                    .remove(&(room.record, key.clone()));
+                self.editor_publications.missing_room_sources.remove(&key);
+            }
+            self.editor_publications.exits.remove(&key);
             if end_claim {
                 self.end_editor_claim(&key);
             } else {
@@ -117,8 +165,27 @@ impl<S: Store> Replica<S> {
             {
                 self.abandon_delivery(&key);
             }
-            self.editor_publications.paths.insert(key, row);
+            let publications = &mut self.editor_publications;
+            let room = row.room_file.as_ref().map(|h| h.record);
+            let previous = publications
+                .paths
+                .get(&key)
+                .and_then(|r| r.room_file.as_ref());
+            if previous.map(|h| h.record) != room {
+                if let Some(h) = previous {
+                    publications.room_paths.remove(&(h.record, key.clone()));
+                    publications.missing_room_sources.remove(&key);
+                }
+                if let Some(id) = room {
+                    publications.room_paths.insert((id, key.clone()));
+                }
+            }
+            if room.is_none() {
+                publications.exits.remove(&key);
+            }
+            publications.paths.insert(key, row);
         }
+        self.end_released_room_members(changes.released_members);
         for m in changes.pruned {
             self.editor_publications.outcomes.remove(&m);
         }
@@ -133,6 +200,19 @@ impl<S: Store> Replica<S> {
     /// different key of the same mutation fails. Its files still need delivery.
     pub(super) fn editor_changes(&self, tx: &mut Tx) -> Result<EditorChanges, StoreError> {
         let mut ordinary = super::disk::Before::new();
+        // A refused checkpoint can already have no optimistic effects. Its
+        // removal must still wake the file decision waiting on this capture.
+        if !tx.pending_del.is_empty() {
+            for (key, exit) in &self.editor_publications.exits {
+                if let Some(m) = &exit.pending
+                    && tx.pending_del.contains(m)
+                    && let Some(row) = self.editor_publications.paths.get(key)
+                    && let Some(id) = self.read_holder_at(&row.path)?
+                {
+                    ordinary.insert(DiskKey::Record(id), self.editor_shown(&row.path));
+                }
+            }
+        }
         let inclusion = match tx.stage {
             crate::store::Stage::Swap => Some(self.install_rows.inclusion()),
             _ if tx.settings.is_some() || tx.clear_confirmed => Some(&tx.settings),
@@ -177,6 +257,23 @@ impl<S: Store> Replica<S> {
         for (mutation, path) in overflow {
             self.complete_key(tx, mutation, &path, false);
         }
+        if !self.editor_publications.room_paths.is_empty() {
+            for receipt in &tx.local_receipts_put {
+                if receipt.state == mdbn_wire::client::ReceiptState::Rejected
+                    && let Some(EditorOutcome::Pending { paths, .. }) =
+                        self.editor_publications.outcomes.get(&receipt.mutation)
+                    && paths.iter().any(|key| {
+                        self.editor_publications.paths.get(key).is_some_and(|row| {
+                            row.room_file.is_some()
+                                && row.steps.iter().any(|s| s.mutation == receipt.mutation)
+                        })
+                    })
+                {
+                    tx.editor_outcomes_put
+                        .push((receipt.mutation, EditorOutcome::NotPublished));
+                }
+            }
+        }
         let finished: BTreeSet<_> =
             tx.editor_outcomes_del
                 .iter()
@@ -201,11 +298,54 @@ impl<S: Store> Replica<S> {
                 row.retire(&finished);
             }
         }
+        // A skipped move or deletion can finish its source delivery without
+        // carrying the row. Keep the ordinary fence at a still-claimed source.
+        let mut released_members = Vec::new();
+        let mut ended = Vec::new();
+        for row in &mut tx.editor_writes_put {
+            let Some(room) = &row.room_file else { continue };
+            if !row.steps.is_empty() || self.awaiting_room_move(&row.path) {
+                continue;
+            }
+            let key = path_key(&row.path);
+            if !self
+                .editor_publications
+                .paths
+                .get(&key)
+                .is_some_and(|previous| {
+                    previous
+                        .room_file
+                        .as_ref()
+                        .is_some_and(|h| h.record == room.record)
+                        && previous.steps.iter().any(|step| step.target.is_none())
+                })
+                || self.read_holder_at(&row.path)? == Some(room.record)
+                || self.store.waiting_for_file_move(&row.path)
+            {
+                continue;
+            }
+            if let Some(session) = self.owner(&row.path) {
+                released_members.push((session, room.record));
+                row.room_file = None;
+            } else {
+                ended.push(key);
+            }
+        }
+        for key in ended {
+            Self::end_editor_file(tx, key, false);
+        }
         Ok(EditorChanges {
+            released_members,
             paths: tx.editor_writes_put.clone(),
             removed: tx.editor_writes_del.clone(),
             outcomes: tx.editor_outcomes_put.clone(),
             pruned: tx.editor_outcomes_del.clone(),
+            settled_captures: tx
+                .pending_del
+                .iter()
+                .filter(|m| self.editor_publications.captured_files.contains_key(*m))
+                .copied()
+                .collect(),
             ordinary,
         })
     }
@@ -310,7 +450,7 @@ impl<S: Store> Replica<S> {
             // Include the unshown pieces of a path whose last receipt already ended.
             let view = self.wanted(path)?;
             let mut changed = row.changed(view.as_ref().map(|(_, text)| text.as_str()), target);
-            if prior.is_some() && row.steps.is_empty() {
+            if prior.is_some() && row.steps.is_empty() && row.room_file.is_none() {
                 let owed = row.changed(row.disk.as_deref(), target);
                 changed = [changed[0] || owed[0], changed[1] || owed[1]];
             }
@@ -373,8 +513,31 @@ impl<S: Store> Replica<S> {
         }
         let mut tracked = false;
         let mut removed = Vec::new();
+        // Earlier work in this transaction may already settle the room file.
+        let mut staged_room_paths = BTreeSet::new();
+        if !self.editor_publications.room_paths.is_empty() {
+            for row in &tx.editor_writes_put {
+                if row.room_file.is_some() {
+                    staged_room_paths.insert(path_key(&row.path));
+                }
+            }
+            for (key, _) in &tx.editor_writes_del {
+                if self
+                    .editor_publications
+                    .paths
+                    .get(key)
+                    .is_some_and(|r| r.room_file.is_some())
+                {
+                    staged_room_paths.insert(key.clone());
+                }
+            }
+        }
         for (path, target) in targets {
-            if !tx.ack_observations.is_empty() && target.is_some() {
+            if target.is_some()
+                && (!tx.ack_observations.is_empty()
+                    || !staged_room_paths.is_empty()
+                        && staged_room_paths.contains(&path_key(&path)))
+            {
                 continue;
             }
             tracked |= self.stage_target(tx, &path, target, Some(m))?;
@@ -468,21 +631,40 @@ impl<S: Store> Replica<S> {
             return Ok(());
         }
         self.editor_publications.outcomes = self.store.editor_outcomes()?.into_iter().collect();
-        let until = self.now().saturating_add(RECLAIM_MS);
+        let now = self.now();
         let rows = self.store.editor_writes()?;
         let paths: Vec<_> = rows.iter().map(|r| r.path.clone()).collect();
-        self.editor_publications.paths = rows.into_iter().map(|r| (path_key(&r.path), r)).collect();
+        self.editor_publications.room_paths.clear();
+        self.editor_publications.paths = rows
+            .into_iter()
+            .map(|r| {
+                let key = path_key(&r.path);
+                if let Some(h) = &r.room_file {
+                    self.editor_publications
+                        .room_paths
+                        .insert((h.record, key.clone()));
+                }
+                (key, r)
+            })
+            .collect();
         let mut awaiting = Vec::new();
         for path in paths {
             let key = path_key(&path);
             let wanted = self.wanted(&path)?;
             if let Some((id, _)) = wanted {
                 awaiting.push(path.clone());
-                self.editor_publications
-                    .deliveries
-                    .insert(key, Delivery::Grace(until));
+                self.reserve_editor_file(&key, now);
                 self.before
                     .insert(DiskKey::Record(id), self.editor_shown(&path));
+            } else if let Some(id) = self
+                .room_file_row(&path)
+                .map(|r| r.room_file.as_ref().unwrap().record)
+                && let Some(record) = self.store.record(&id)?
+                && self.wait_for_room_move(id, &record.path)?
+            {
+                // Reopen lost the native watcher's timers. Inspect the two known
+                // names so its ordinary pairing window starts before the next tick.
+                self.observe(Some(&[path, record.path]))?;
             } else if !self.unverified_editor_file(&path)
                 && (self.store.disk_revision(&path)?.is_none()
                     || matches!(self.store.editor_file_base(&path)?, FileBase::Absent))
@@ -491,6 +673,9 @@ impl<S: Store> Replica<S> {
             }
         }
         for path in awaiting {
+            if self.reclaiming_room_file(&path) {
+                continue;
+            }
             let observations = self.store.observe_editor_file(&path)?;
             if observations.is_empty() {
                 self.editor_file_lost_text(&path)?;
@@ -517,6 +702,23 @@ impl<S: Store> Replica<S> {
         self.abandon_delivery(&key);
     }
 
+    pub(super) fn editor_hold_resolved(&mut self, path: &str, id: B16) -> Result<(), StoreError> {
+        let key = path_key(path);
+        if matches!(
+            self.editor_publications.deliveries.get(&key),
+            Some(Delivery::Overlap)
+        ) {
+            self.abandon_delivery(&key);
+        }
+        if self.room_file_row(path).is_some()
+            && !self.bound_room(path, id)
+            && !self.reclaiming_room_file(path)
+        {
+            self.resume_room_file(path)?;
+        }
+        Ok(())
+    }
+
     fn abandon_delivery(&mut self, key: &str) {
         if let Some(Delivery::Asked { id, .. }) = self.editor_publications.deliveries.remove(key) {
             self.pushes
@@ -526,8 +728,20 @@ impl<S: Store> Replica<S> {
 
     pub(super) fn editor_claim_ended(&mut self, key: &str) {
         self.abandon_delivery(key);
+        self.editor_publications.exits.remove(key);
         if self.editor_publications.paths.contains_key(key) {
-            let until = self.now().saturating_add(RECLAIM_MS);
+            self.reserve_editor_file(key, self.now());
+        }
+    }
+
+    fn reserve_editor_file(&mut self, key: &str, now: i64) {
+        if let Some(row) = self.editor_publications.paths.get(key) {
+            let delay = if row.room_file.is_some() {
+                ROOM_FILE_RECLAIM_MS
+            } else {
+                RECLAIM_MS
+            };
+            let until = now.saturating_add(delay as i64);
             self.editor_publications
                 .deliveries
                 .insert(key.to_owned(), Delivery::Grace(until));
@@ -579,13 +793,8 @@ impl<S: Store> Replica<S> {
         if row.disk.as_deref() != Some(text) {
             row.disk = Some(text.to_owned());
         }
-        let key = path_key(&row.path);
-        let mut row = Cow::Owned(row);
-        if let Some(editor) = self
-            .sessions
-            .values()
-            .find_map(|s| s.editors.as_ref()?.get(&key))
-        {
+        let mut row: Cow<'_, EditorWrite> = Cow::Owned(row);
+        if let Some((_, editor)) = self.editor_claim(&row.path) {
             self.confirm_clean_file(&mut row, editor, Some(observed))?;
         }
         Ok(row.into_owned())
@@ -593,10 +802,12 @@ impl<S: Store> Replica<S> {
 
     pub(super) fn editor_claim_reported(&mut self, path: &str, record: Option<B16>) {
         let key = path_key(path);
-        if matches!(
-            self.editor_publications.deliveries.get(&key),
-            Some(Delivery::Asked { .. } | Delivery::Overlap)
-        ) {
+        if self.reclaiming_room_file(path)
+            || matches!(
+                self.editor_publications.deliveries.get(&key),
+                Some(Delivery::Asked { .. } | Delivery::Overlap)
+            )
+        {
             return;
         }
         self.abandon_delivery(&key);
@@ -627,6 +838,18 @@ impl<S: Store> Replica<S> {
                         _ => None,
                     }),
             )
+            .chain(
+                self.editor_publications
+                    .exits
+                    .values()
+                    .filter_map(|e| e.deadline),
+            )
+            .chain(
+                self.editor_publications
+                    .missing_room_sources
+                    .values()
+                    .copied(),
+            )
             .min()
     }
     fn editor_merge(&self, path: &str, base: &str, target: &str, buffer: &str) -> Merged {
@@ -648,6 +871,15 @@ impl<S: Store> Replica<S> {
         target: String,
     ) -> Result<Option<mdbn_core::plan::admission::RecordWriteTooLarge>, StoreError> {
         let key = path_key(path);
+        if let Some(row) = self.editor_publications.paths.get(&key)
+            && row.room_file.is_some()
+            && row.pieces(&base).1 != row.pieces(&target).1
+        {
+            self.editor_publications
+                .deliveries
+                .insert(key, Delivery::Overlap);
+            return Ok(None);
+        }
         let admission = self.record_write_admission();
         if let Err(error) = admission
             .check_source(&logical)
@@ -725,6 +957,17 @@ impl<S: Store> Replica<S> {
         if row.acknowledged.is_some() || delivery.is_some() {
             return Ok(());
         }
+        let wanted = if row.room_file.is_some() {
+            let Some(target) = row.with_body(&wanted, row.pieces(disk).1) else {
+                return Ok(());
+            };
+            if target == *disk {
+                return Ok(());
+            }
+            target
+        } else {
+            wanted
+        };
         if let Some(e) = self.ask(
             path,
             session,
@@ -746,6 +989,7 @@ impl<S: Store> Replica<S> {
             .cloned()
             .unwrap_or_else(|| EditorWrite {
                 path: path.into(),
+                room_file: None,
                 disk: None,
                 acknowledged: None,
                 steps: Vec::new(),
@@ -766,13 +1010,18 @@ impl<S: Store> Replica<S> {
     /// The only transition out of an unverified base. The file index also
     /// advances on acknowledgement of ordinary ingest, including a hold.
     pub(super) fn verify_editor_base(&mut self, path: &str) -> Result<bool, StoreError> {
+        if self.reclaiming_room_file(path) {
+            return Ok(false);
+        }
         if !self.unverified_editor_file(path) {
             return Ok(true);
         }
-        let file = self
-            .store
-            .editor_file_base(path)?
-            .verified(self.store.disk_revision(path)?);
+        let file = self.store.editor_file_base(path)?;
+        self.accept_editor_file_base(path, file)
+    }
+
+    fn accept_editor_file_base(&mut self, path: &str, file: FileBase) -> Result<bool, StoreError> {
+        let file = file.verified(self.store.disk_revision(path)?);
         let id = self.read_holder_at(path)?;
         match file {
             FileBase::Unverified => return Ok(false),
@@ -835,6 +1084,18 @@ impl<S: Store> Replica<S> {
         path: &str,
         wanted: &str,
     ) -> Result<bool, StoreError> {
+        if self.room_file_row(path).is_some() {
+            if !self.editor_file_in_grace(path)
+                && let Some(id) = self.read_holder_at(path)?
+            {
+                if self.bound_room(path, id) {
+                    self.deliver(path)?;
+                } else if !self.editor_publications.exits.contains_key(&path_key(path)) {
+                    self.resume_room_file(path)?;
+                }
+            }
+            return Ok(true);
+        }
         if !self.fences_target(path, Some(wanted)) {
             return Ok(false);
         }
@@ -940,10 +1201,24 @@ impl<S: Store> Replica<S> {
                 }
             }
             FenceResult::NotOpen => {
-                let Some((_, wanted)) = self.wanted(&path).map_err(store_err)? else {
+                let Some((record, wanted)) = self.wanted(&path).map_err(store_err)? else {
                     return Err(ErrorCode::InvalidRequest.err("removed editor path"));
                 };
-                if logical == wanted {
+                if row.room_file.is_some() {
+                    let Some(disk) = row.disk.clone() else {
+                        return Ok(());
+                    };
+                    if row.with_body(&wanted, row.pieces(&disk).1).as_ref() != Some(&logical) {
+                        return self.deliver(&path).map_err(store_err);
+                    }
+                    // The permission releases this header once, against the known
+                    // bytes. A failed condition leaves the ordinary save proof due.
+                    self.editor_publications
+                        .deliveries
+                        .insert(key, Delivery::Failed);
+                    self.conditional_header(record, &path, &disk, logical)
+                        .map_err(store_err)?;
+                } else if logical == wanted {
                     self.release_to_file(&path).map_err(store_err)?;
                 } else {
                     self.deliver(&path).map_err(store_err)?;
@@ -967,6 +1242,37 @@ impl<S: Store> Replica<S> {
                 } else {
                     self.wait_for_file(&path).map_err(store_err)?;
                 }
+            }
+        }
+        Ok(())
+    }
+    /// Compare the entire verified predecessor before writing a header target.
+    /// Only a different live read can advance a failed conditional delivery.
+    fn conditional_header(
+        &mut self,
+        id: B16,
+        path: &str,
+        base: &str,
+        target: String,
+    ) -> Result<(), StoreError> {
+        self.store.commit(Tx {
+            publish: vec![crate::store::Publish::Write {
+                id: Some(id),
+                path: path.into(),
+                expect: crate::store::Expect::Revision(sha256(base.as_bytes())),
+                content: crate::store::Content::Text(target),
+            }],
+            ..Tx::default()
+        })?;
+        let read = self.store.observe_editor_file(path)?;
+        if read
+            .iter()
+            .any(|o| !matches!(&o.now,Some(Observed::Text(s)) if s==base))
+        {
+            self.try_ingest(read)?;
+        } else {
+            for o in read {
+                self.store.release_disk_observation(o.token)?;
             }
         }
         Ok(())
@@ -999,6 +1305,7 @@ impl<S: Store> Replica<S> {
         Ok(())
     }
     pub(super) fn expire_editor_writes(&mut self, now: i64) -> Result<(), StoreError> {
+        self.expire_room_moves(now)?;
         let expired: BTreeSet<_> = self
             .editor_publications
             .outcomes
@@ -1026,10 +1333,18 @@ impl<S: Store> Replica<S> {
             self.commit_editor(tx)?;
         }
         for (key, release) in wake {
+            let expired_room = release && self.room_file_row(&key).is_some();
             self.abandon_delivery(&key);
+            if expired_room {
+                self.editor_publications
+                    .exits
+                    .insert(key.clone(), RoomExit::default());
+            }
             if let Some(row) = self.editor_publications.paths.get(&key) {
                 let path = row.path.clone();
-                if release {
+                if expired_room {
+                    self.resume_room_file(&path)?;
+                } else if release {
                     self.release_to_file(&path)?;
                 } else if row.steps.is_empty() {
                     self.editor_publications
@@ -1038,6 +1353,24 @@ impl<S: Store> Replica<S> {
                 } else {
                     self.deliver(&path)?;
                 }
+            }
+        }
+        let due: Vec<_> = self
+            .editor_publications
+            .exits
+            .iter_mut()
+            .filter_map(|(key, exit)| {
+                if exit.deadline.is_some_and(|d| d <= now) {
+                    exit.deadline = None;
+                    Some(key.clone())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for key in due {
+            if let Some(row) = self.editor_row(&key) {
+                self.resume_room_file(&row.path.clone())?;
             }
         }
         Ok(())
@@ -1082,24 +1415,26 @@ impl<S: Store> Replica<S> {
 
     pub(super) fn finish_editor_publication(
         &mut self,
+        key: &DiskKey,
         targets: &[(String, Option<mdbn_wire::common::Hash>)],
         state: PublishState,
     ) -> Result<(), StoreError> {
         use crate::store::Provenance;
         for (path, expected) in targets {
             let known = self.store.disk_revision(path)?;
-            if state == PublishState::Published && known == *expected {
-                self.finish_editor_file(path, None, true, expected.is_none())?;
-                continue;
-            }
-            let observations = self.store.observe_editor_file(path)?;
+            let indexed = state == PublishState::Published && known == *expected;
+            let mut observations = if indexed {
+                Vec::new()
+            } else {
+                self.store.observe_editor_file(path)?
+            };
             let proof = observations.iter().find(|o| {
                 o.path == *path
                     && !o.from_replaced_file
                     && o.provenance == Provenance::Normal
                     && o.moved_from.is_none()
-                    && if self.editor_row(path).is_some() {
-                        self.editor_observation_base(o).is_some()
+                    && if let Some(row) = self.editor_row(path) {
+                        row.observation_base(o, known).is_some()
                     } else {
                         o.base == known
                     }
@@ -1108,12 +1443,39 @@ impl<S: Store> Replica<S> {
                 Some(Observed::Text(s)) => Some(s.as_str()),
                 _ => None,
             });
-            let shown = proof.is_some_and(|o| match &o.now {
-                Some(Observed::Text(s)) => Some(sha256(s.as_bytes())) == *expected,
-                None => expected.is_none(),
-                _ => false,
-            });
+            let shown = indexed
+                || proof.is_some_and(|o| match &o.now {
+                    Some(Observed::Text(s)) => Some(sha256(s.as_bytes())) == *expected,
+                    None => expected.is_none(),
+                    _ => false,
+                });
+            // A rejected unlink can expose the saved room body after a header
+            // answer. Offer it against deletion while its original ID is known.
+            let held = if expected.is_none()
+                && let (DiskKey::Record(id), Some(o), Some(file)) = (key, proof, text)
+                && self.room_file_row(path).is_some()
+                && self.store.record(id)?.is_none()
+            {
+                self.hold_unknown(
+                    Some(*id),
+                    o,
+                    file,
+                    mdbn_wire::client::HoldReason::DeletedElsewhere,
+                )?;
+                Some(o.token)
+            } else {
+                None
+            };
             self.finish_editor_file(path, text, shown, expected.is_none())?;
+            if let Some(token) = held {
+                observations.retain(|o| o.token != token);
+            }
+            if shown
+                && expected.is_some()
+                && let DiskKey::Record(id) = key
+            {
+                self.bind_current_room_file(path, *id)?;
+            }
             if !observations.is_empty() {
                 self.ingest(observations);
             }
@@ -1126,14 +1488,30 @@ impl<S: Store> Replica<S> {
         }
         // An outside unlink has already changed the file. When its document
         // operation conflicts, the pending result will establish the hold.
-        if let Some(id) = self.read_holder_at(path)? {
-            self.before.remove(&DiskKey::Record(id));
-        }
+        // After a peer rename the room row still identifies the unlinked
+        // file. Its new name must wait for that same operation's result.
         let mut tx = Tx::default();
+        let room = self
+            .room_file_row(path)
+            .map(|r| r.room_file.as_ref().unwrap().record);
+        if let Some(id) = self.read_holder_at(path)?.or(room) {
+            self.before.remove(&DiskKey::Record(id));
+            if room == Some(id) {
+                // The same unlink also settles an unverified room destination that is still absent.
+                for row in self
+                    .room_rows_for_record(id)
+                    .filter(|r| r.path != path && r.disk.is_none())
+                {
+                    if self.store.editor_file_base(&row.path)? == FileBase::Absent {
+                        self.retire_room_source(&mut tx, &row.path);
+                    }
+                }
+            }
+        }
         Self::end_editor_file(&mut tx, path_key(path), true);
         self.commit_editor(tx)
     }
-    fn end_editor_file(tx: &mut Tx, key: String, end_claim: bool) {
+    pub(super) fn end_editor_file(tx: &mut Tx, key: String, end_claim: bool) {
         tx.editor_writes_put.retain(|r| path_key(&r.path) != key);
         tx.editor_writes_del.push((key, end_claim));
     }
@@ -1174,7 +1552,7 @@ impl<S: Store> Replica<S> {
                 self.complete_key(&mut tx, m, path, shown);
             }
         }
-        if shown {
+        if shown || (absent && self.room_file_row(path).is_some()) {
             Self::end_editor_file(&mut tx, path_key(path), absent);
         }
         self.commit_editor(tx)
@@ -1188,11 +1566,12 @@ impl<S: Store> Replica<S> {
         hash: Hash,
         prefix: usize,
     ) -> &'a str {
-        let disk = row.disk.as_deref().unwrap_or(saved);
+        let disk = row.file_part(row.disk.as_deref().unwrap_or(saved));
+        let saved = row.file_part(saved);
         if let Some(ack) = &row.acknowledged
             && ack.buffer == hash
         {
-            return &ack.logical;
+            return row.file_part(&ack.logical);
         }
         if saved == disk {
             return disk;
@@ -1201,9 +1580,10 @@ impl<S: Store> Replica<S> {
             return row.steps[..prefix]
                 .last()
                 .and_then(|s| s.target.as_deref())
+                .map(|s| row.file_part(s))
                 .unwrap_or(disk);
         };
-        let delivered = &ack.logical;
+        let delivered = row.file_part(&ack.logical);
         let merge = self.editor_merge(path, disk, delivered, saved);
         if merge.conflicts.is_empty() && merge.document == saved {
             return delivered;
@@ -1237,31 +1617,69 @@ impl<S: Store> Replica<S> {
         text: &str,
         token: Option<crate::store::ObservationId>,
     ) -> Result<bool, StoreError> {
-        let Some(mut row) = self.editor_row(path).cloned() else {
+        let Some(row) = self.editor_row(path) else {
             return Ok(false);
         };
         let Some((owner, target)) = self.wanted(path)? else {
             return Ok(false);
         };
-        if owner != id {
+        if owner != id || row.room_file.as_ref().is_some_and(|room| room.record != id) {
             return Ok(false);
         }
-        let disk = row.disk.as_deref().unwrap_or(text);
-        let key = path_key(path);
+        let mut row = row.clone();
+        let bound = row.room_file.is_some() && self.bound_room(path, id);
+        if !bound && row.room_file.is_some() {
+            return self.reconcile_room_save(id, row, text, token);
+        }
         let observed = sha256(text.as_bytes());
-        let prefix = row.published_prefix(Some(text));
+        let mut token = token;
+        let mut edit_body = None;
+        let file = text;
+        // An optimistic local update can still be rejected. Only an actual save
+        // of the confirmed body advances that piece of the durable file base.
+        let known = if bound {
+            let Some(confirmed) = self.store.record(&id)? else {
+                return Ok(false);
+            };
+            let body = row.pieces(&confirmed.doc).1;
+            edit_body = Some(body.to_owned());
+            let known_changed = row.disk.as_deref() != Some(file);
+            if row.observe_room_body(
+                file,
+                body,
+                known_changed,
+                self.clean_room_file(path, observed),
+            ) {
+                Cow::Borrowed(file)
+            } else {
+                let known_body = row.disk.as_deref().map(|d| row.pieces(d).1).unwrap_or(body);
+                let Some(projected) = row.with_body(file, known_body) else {
+                    if let Some(t) = token {
+                        self.store.release_disk_observation(t)?;
+                    }
+                    return Ok(true);
+                };
+                Cow::Owned(projected)
+            }
+        } else {
+            Cow::Borrowed(file)
+        };
+        let disk = row.file_part(row.disk.as_deref().unwrap_or(file));
+        let key = path_key(path);
+        let prefix = row.published_prefix(Some(file));
         let delivered = row.acknowledged.as_ref();
-        let base = self.editor_save_base(path, &row, text, observed, prefix);
-
+        let base = self.editor_save_base(path, &row, file, observed, prefix);
+        let text = row.file_part(file);
+        let target = row.file_part(&target);
         // Core accounts for a concurrent edit which takes the file past the
         // target. Capture only that edit, based on the target it actually shows.
         let (shown, edit, clean) = if base == text {
             (text == target, None, true)
         } else {
-            let merge = self.editor_merge(path, base, &target, text);
+            let merge = self.editor_merge(path, base, target, text);
             let clean = merge.conflicts.is_empty();
             if clean && merge.document == text {
-                (true, (text != target).then(|| target.clone()), true)
+                (true, (text != target).then(|| target.to_owned()), true)
             } else {
                 (
                     false,
@@ -1270,19 +1688,55 @@ impl<S: Store> Replica<S> {
                 )
             }
         };
-        let new_observation = disk != text || prefix > 0;
-        if delivered
-            .is_some_and(|ack| ack.buffer == observed || (text != disk && base == ack.logical))
+        let edit = if let Some(base) = edit {
+            if bound && self.host_is_viewer() {
+                return Ok(false);
+            }
+            if let Some(body) = edit_body {
+                let (Some(base), Some(new)) =
+                    (row.with_body(&base, &body), row.with_body(text, &body))
+                else {
+                    if let Some(t) = token {
+                        self.store.release_disk_observation(t)?;
+                    }
+                    return Ok(true);
+                };
+                Some((base, new))
+            } else {
+                Some((base, text.to_owned()))
+            }
+        } else {
+            None
+        };
+        if matches!(known, Cow::Owned(_))
+            && row.disk.is_some()
+            && let Some(t) = token.take()
         {
+            self.store.release_disk_observation(t)?;
+        }
+        let new_observation = disk != text || prefix > 0;
+        if delivered.is_some_and(|ack| {
+            ack.buffer == observed || (text != disk && base == row.file_part(&ack.logical))
+        }) {
             row.acknowledged = None;
         }
         let mut tx = Tx::default();
-        let through = if shown { row.steps.len() } else { prefix };
+        let through = if shown && !bound {
+            row.steps.len()
+        } else if shown {
+            row.steps
+                .iter()
+                .position(|step| step.changed[1])
+                .unwrap_or(row.steps.len())
+        } else {
+            prefix
+        };
         for step in row.steps.drain(..through) {
             self.complete_key(&mut tx, step.mutation, path, true);
         }
-        let row = self.observe_editor_text(row, text, observed)?;
-        let end = shown
+        let row = self.observe_editor_text(row, &known, observed)?;
+        let end = !bound
+            && shown
             && (row.acknowledged.is_none()
                 || matches!(
                     self.editor_publications.deliveries.get(&key),
@@ -1290,17 +1744,20 @@ impl<S: Store> Replica<S> {
                 ));
         if end {
             Self::end_editor_file(&mut tx, key.clone(), false);
-        } else {
+        } else if !bound || self.editor_row(path) != Some(&row) {
             tx.editor_writes_put.push(row);
         }
         self.before.insert(
             DiskKey::Record(id),
             Some(Shown {
                 path: path.to_owned(),
-                rev: observed,
+                rev: match known {
+                    Cow::Borrowed(_) => observed,
+                    Cow::Owned(_) => sha256(known.as_bytes()),
+                },
             }),
         );
-        if let Some(base) = edit {
+        if let Some((base, new)) = edit {
             let version = |doc: String| DocVersion {
                 path: path.to_owned(),
                 doc: Text::Inline(doc),
@@ -1308,12 +1765,16 @@ impl<S: Store> Replica<S> {
             let op = Op::Document(Document {
                 id,
                 base: Some(version(base)),
-                new: Some(version(text.to_owned())),
+                new: Some(version(new)),
                 if_revision: None,
             });
             let m = self.capture(vec![op], mdbn_wire::intent::Source::External);
             self.queue_mutation_inner(m, token.into_iter().collect(), None, false, tx)?;
-        } else {
+        } else if token.is_some()
+            || !tx.editor_writes_put.is_empty()
+            || !tx.editor_writes_del.is_empty()
+            || !tx.editor_outcomes_put.is_empty()
+        {
             tx.ack_observations.extend(token);
             self.commit_editor(tx)?;
         }
@@ -1321,11 +1782,12 @@ impl<S: Store> Replica<S> {
             if matches!(
                 self.editor_publications.deliveries.get(&key),
                 Some(Delivery::Failed)
-            ) || (new_observation
-                && matches!(
-                    self.editor_publications.deliveries.get(&key),
-                    Some(Delivery::Overlap)
-                ))
+            ) && (!bound || new_observation)
+                || (new_observation
+                    && matches!(
+                        self.editor_publications.deliveries.get(&key),
+                        Some(Delivery::Overlap)
+                    ))
             {
                 self.abandon_delivery(&key);
             }
@@ -1333,5 +1795,14 @@ impl<S: Store> Replica<S> {
         }
         self.push_published();
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+impl<S: Store> Replica<S> {
+    pub(crate) fn deliver_entry_for_unbound_record(&mut self, id: B16, path: &str) {
+        assert!(self.room_rows_for_record(id).next().is_none());
+        assert!(!self.wait_for_room_move(id, path).unwrap());
+        self.room_entry_delivered(id, None, true).unwrap();
     }
 }

@@ -3,6 +3,36 @@
 use super::check::Found;
 use super::*;
 
+/// Keep failures from the user's filesystem distinct until the caller decides
+/// whether it can continue without the file. Index failures always propagate.
+pub(super) enum ReadError {
+    File(FsError),
+    Store(StoreError),
+}
+
+pub(super) type ReadResult<T> = Result<T, ReadError>;
+
+impl From<StoreError> for ReadError {
+    fn from(error: StoreError) -> Self {
+        Self::Store(error)
+    }
+}
+impl ReadError {
+    pub(super) fn ordinary(self) -> StoreError {
+        match self {
+            Self::File(e) => fs_err(e),
+            Self::Store(e) => e,
+        }
+    }
+    pub(super) fn room<T>(read: ReadResult<T>) -> mdbn_replica::store::RoomRead<T> {
+        match read {
+            Ok(value) => Ok(Ok(value)),
+            Err(Self::File(e)) => Ok(Err(e.to_string())),
+            Err(Self::Store(e)) => Err(e),
+        }
+    }
+}
+
 /// How a path came to be checked in one pass.
 enum Source {
     /// The store's own state or the watcher named it: inclusion is tested first.
@@ -18,13 +48,15 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
     pub fn start_observe(&mut self, paths: Option<&[String]>) -> crate::observing::Observing<'_> {
         let paths = paths.map(<[String]>::to_vec);
         let timers = self.timers.clone();
-        crate::observing::Observing::new(timers, self.observe_task(paths))
+        crate::observing::Observing::new(timers, async move {
+            self.observe_task(paths).await.map_err(ReadError::ordinary)
+        })
     }
 
     pub(super) async fn observe_task(
         &mut self,
         paths: Option<Vec<String>>,
-    ) -> StoreResult<Vec<Observation>> {
+    ) -> ReadResult<Vec<Observation>> {
         self.ensure_commit_available()?;
         self.ensure_queue_drained()?;
         mdbn_replica::mirror_admission::ensure_open(&self.inner)?;
@@ -35,7 +67,13 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
         let scanned = self
             .observe_batch(paths.as_deref(), &mut changes, &mut out)
             .await
-            .and_then(|()| mdbn_replica::mirror_admission::ensure_open(&self.inner));
+            .and_then(|()| {
+                mdbn_replica::mirror_admission::ensure_open(&self.inner).map_err(ReadError::Store)
+            });
+        #[cfg(feature = "testing")]
+        if let Some(error) = self.hooks.scan_error.take() {
+            return Err(error.into());
+        }
         let persisted = self.db.apply(changes).map_err(db_err);
         if scanned.is_err() || persisted.is_err() {
             self.rescan = true;
@@ -56,7 +94,8 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
     pub(super) async fn editor_observation_task(
         &mut self,
         path: &str,
-    ) -> StoreResult<Vec<Observation>> {
+        quiet_recheck: bool,
+    ) -> ReadResult<Vec<Observation>> {
         self.ensure_commit_available()?;
         self.ensure_queue_drained()?;
         mdbn_replica::mirror_admission::ensure_open(&self.inner)?;
@@ -65,8 +104,20 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
         let mut out = Vec::new();
         let mut changes = Vec::new();
         if !self.excluded(&Self::rel(path)?, &settings) {
-            self.check_path(path, &settings, &mut changes, &mut out, false, None, true)
-                .await?;
+            self.check_path(
+                path,
+                &settings,
+                &mut changes,
+                &mut out,
+                quiet_recheck,
+                None,
+                true,
+            )
+            .await?;
+        }
+        #[cfg(feature = "testing")]
+        if let Some(error) = self.hooks.scan_error.take() {
+            return Err(error.into());
         }
         self.db.apply(changes).map_err(db_err)?;
         Ok(out)
@@ -77,7 +128,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
         paths: Option<&[String]>,
         changes: &mut Vec<Change>,
         out: &mut Vec<Observation>,
-    ) -> StoreResult<()> {
+    ) -> ReadResult<()> {
         let now_ms = self.now();
         self.settle_retained(changes).await?;
         self.deliver_evidence(out).await?;
@@ -158,7 +209,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
         now_ms: u64,
         changes: &mut Vec<Change>,
         out: &mut Vec<Observation>,
-    ) -> StoreResult<Option<Found>> {
+    ) -> ReadResult<Option<Found>> {
         // Preserve the completed quiet window before retiring its marker.
         let quiet_recheck = self.dirty.get(p).is_some_and(|due| *due <= now_ms);
         if quiet_recheck {
@@ -199,7 +250,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
         checked: &mut BTreeSet<String>,
         changes: &mut Vec<Change>,
         out: &mut Vec<Observation>,
-    ) -> StoreResult<()> {
+    ) -> ReadResult<()> {
         let prefix = format!("{dir}/");
         let beneath = |m: &BTreeMap<String, DiskState>| {
             m.range(prefix.clone()..)
@@ -362,5 +413,17 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
         }
         mdbn_replica::mirror_admission::ensure_open(&self.inner)?;
         Ok(String::from_utf8(read.bytes).ok())
+    }
+}
+
+#[cfg(feature = "testing")]
+impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
+    /// Fail the index write of the next observation.
+    pub fn testing_fail_scan_index(&self, error: StoreError) {
+        self.hooks.scan_error.replace(Some(error));
+    }
+    /// Fail the next preliminary room file read independently of the index.
+    pub fn testing_fail_room_base(&self) {
+        self.hooks.fail_room_base.set(true);
     }
 }

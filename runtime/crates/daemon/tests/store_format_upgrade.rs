@@ -5,7 +5,7 @@
 //! (`store-file/src/sql_schema.rs`); rows are canonical CBOR blobs. The dumps
 //! here hold the schema and rows, not that number.
 //!
-//! - `fixtures/store-format-v6.sql` is a dump of the current on-disk format
+//! - `fixtures/store-format-v7.sql` is a dump of the current on-disk format
 //!   (schema and rows), pinned. [`current_writer_still_produces_the_pinned_format`]
 //!   fails as soon as the schema or any row encoding changes. Whoever changes
 //!   it must keep this file as the N-1 fixture (with an open test like the one
@@ -47,8 +47,9 @@ use mdbn_wire::intent::{Delete, Mutation, Op, OpClock, Source};
 use mdbn_wire::snapshot::EntityKind;
 
 /// The format the current code writes.
-const PINNED: &str = include_str!("fixtures/store-format-v6.sql");
+const PINNED: &str = include_str!("fixtures/store-format-v7.sql");
 /// The format before it (N-1).
+const V6: &str = include_str!("fixtures/store-format-v6.sql");
 const V5: &str = include_str!("fixtures/store-format-v5.sql");
 const V4: &str = include_str!("fixtures/store-format-v4.sql");
 const V3: &str = include_str!("fixtures/store-format-v3.sql");
@@ -207,6 +208,13 @@ fn tail() -> TailRow {
 
 fn editor_write() -> mdbn_replica::store::EditorWrite {
     mdbn_replica::store::EditorWrite {
+        room_file: Some(mdbn_replica::store::RoomFileHistory {
+            record: B16([42; 16]),
+            bodies: vec![mdbn_wire::hash::sha256(b"prior confirmed")],
+            removed: true,
+            saw_save: true,
+            header_choice: None,
+        }),
         path: "Notes/Alpha.md".into(),
         disk: Some("old".into()),
         acknowledged: Some(mdbn_replica::store::AcknowledgedBuffer {
@@ -398,9 +406,9 @@ fn current_writer_still_produces_the_pinned_format() {
         );
         panic!(
             "the on-disk store format changed (schema or row encoding). Do not just \
-             re-pin: keep tests/fixtures/store-format-v6.sql as the N-1 fixture with \
+             re-pin: keep tests/fixtures/store-format-v7.sql as the N-1 fixture with \
              a test proving the current code opens it and keeps its data and head \
-             (an upgrade path), then pin the new format as store-format-v7.sql. The \
+             (an upgrade path), then pin the new format as store-format-v8.sql. The \
              current dump is printed above."
         );
     }
@@ -447,6 +455,23 @@ fn pinned_earlier_states_open_with_data_and_sync_position() {
 }
 
 #[test]
+fn v6_editor_path_reopens_as_an_ordinary_fence() {
+    let path = scratch("v6").join("index.sqlite");
+    load(&path, statements(V6));
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .pragma_update(None, "user_version", 3)
+        .unwrap();
+    let store = open(&path);
+    assert_fixture_content(&store);
+    let mut expected = editor_write();
+    expected.room_file = None;
+    assert_eq!(store.editor_writes().unwrap(), vec![expected]);
+    drop(store);
+    assert_writable(&path);
+}
+
+#[test]
 fn prior_format_gains_an_empty_editor_write_table() {
     let dir = scratch("v5");
     let path = dir.join("index.sqlite");
@@ -459,6 +484,8 @@ fn prior_format_gains_an_empty_editor_write_table() {
     assert_fixture_content(&store);
     assert!(store.editor_writes().unwrap().is_empty());
     let mut row = editor_write();
+    row.room_file.as_mut().unwrap().header_choice =
+        Some(mdbn_wire::hash::sha256(b"displayed choice"));
     row.steps.push(mdbn_replica::store::EditorTarget {
         mutation: B16([0x71; 16]),
         changed: [true, true],

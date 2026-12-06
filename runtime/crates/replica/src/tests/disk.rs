@@ -38,6 +38,11 @@ pub(super) struct Disk {
     pub(super) published_in_window: u64,
     /// The row reads so far, by store method (the reads `fail_row_read` counts).
     pub(super) row_reads: Vec<&'static str>,
+    read_probe: Option<(Uuid, usize)>,
+    fail_confirmed_read: Option<(Uuid, String)>,
+    fail_file_base_read: bool,
+    skip_confirmed_reads: usize,
+    fail_editor_observation: bool,
     /// Fail the row read this many reads from now.
     pub(super) fail_row_read: Option<u64>,
     files: BTreeMap<String, String>,
@@ -214,8 +219,29 @@ impl Store for DiskStore {
         self.inner.head()
     }
     fn record(&self, id: &Uuid) -> StoreResult<Option<RecordRow>> {
+        if let Some((wanted, count)) = &mut self.disk.borrow_mut().read_probe
+            && wanted == id
+        {
+            *count += 1;
+        }
         self.row_read("record")?;
-        self.inner.record(id)
+        let row = self.inner.record(id)?;
+        let mut disk = self.disk.borrow_mut();
+        if disk
+            .fail_confirmed_read
+            .as_ref()
+            .is_some_and(|(target, doc)| {
+                target == id && row.as_ref().is_some_and(|r| r.doc == *doc)
+            })
+        {
+            if disk.skip_confirmed_reads != 0 {
+                disk.skip_confirmed_reads -= 1;
+                return Ok(row);
+            }
+            disk.fail_confirmed_read = None;
+            return Err(StoreError::Io("transient read after confirmation".into()));
+        }
+        Ok(row)
     }
     fn record_at(&self, k: &str) -> StoreResult<Option<Uuid>> {
         self.row_read("record_at")?;
@@ -398,6 +424,9 @@ impl Store for DiskStore {
     }
     fn observe_editor_file(&mut self, path: &str) -> StoreResult<Vec<Observation>> {
         let mut d = self.disk.borrow_mut();
+        if std::mem::take(&mut d.fail_editor_observation) {
+            return Err(StoreError::Io("transient editor read".into()));
+        }
         if d.editor_read_settling || d.editor_file_binary {
             return Ok(Vec::new());
         }
@@ -420,6 +449,9 @@ impl Store for DiskStore {
         self.observe(Some(&[path.into()]))
     }
     fn editor_file_base(&self, path: &str) -> StoreResult<FileBase> {
+        if std::mem::take(&mut self.disk.borrow_mut().fail_file_base_read) {
+            return Err(StoreError::Io("file base unavailable".into()));
+        }
         let disk = self.disk.borrow();
         if path == "a.md" && disk.editor_file_binary {
             return Ok(FileBase::Unverified);
@@ -4229,6 +4261,70 @@ fn save(n: &mut Node, path: &str, text: Option<&str>) -> Uuid {
     rows.last().unwrap().mutation.id
 }
 
+// A conditional exit capture can settle after ownership passed to an ordinary choice.
+fn refused_document_targets(conditional: bool, offered: Option<(B16, &str)>) -> Vec<String> {
+    let mut holder = node(&FakeLogService::new(), 1);
+    create(&mut holder, 1, "a.md", "pear");
+    settle(&mut [&mut holder]);
+    let mutation = save(&mut holder, "a.md", Some("lemon"));
+    let mut row = holder.r.store().pending_get(&mutation).unwrap().unwrap();
+    let [mdbn_wire::attachment_runtime_v1::Op::Legacy(Op::Document(doc))] =
+        row.mutation.ops.as_mut_slice()
+    else {
+        panic!("expected the disk capture")
+    };
+    if conditional {
+        doc.if_revision = Some(h("pear"));
+    }
+    if let Some((id, mine)) = offered {
+        holder
+            .r
+            .store_mut()
+            .commit(Tx {
+                holds_put: vec![Hold {
+                    id,
+                    path: "a.md".into(),
+                    reason: mdbn_wire::client::HoldReason::Conflict,
+                    since: 0,
+                    base: Some(mdbn_wire::snapshot::TextOrBlob::Text("pear".into())),
+                    mine: mdbn_wire::snapshot::TextOrBlob::Text(mine.into()),
+                    theirs: Some(mdbn_wire::snapshot::TextOrBlob::Text("apple".into())),
+                    saves: 1,
+                }],
+                ..Tx::default()
+            })
+            .unwrap();
+    }
+    let problem = crate::api::ErrorCode::Conflict.problem_with_reason("revision", "stale");
+    holder
+        .r
+        .refused_targets(&row.mutation, row.submitted, &row.effects, &problem)
+        .unwrap()
+        .into_iter()
+        .map(|file| file.path)
+        .collect()
+}
+
+#[test]
+fn an_ordinary_refused_write_keeps_its_fence_with_an_identical_offer() {
+    assert_eq!(
+        refused_document_targets(false, Some((B16([1; 16]), "lemon"))),
+        ["a.md"]
+    );
+}
+
+#[test]
+fn a_refused_exit_capture_needs_its_exact_document_on_its_own_choice() {
+    for offer in [
+        None,
+        Some((B16([1; 16]), "lemon!")),
+        Some((B16([2; 16]), "lemon")),
+    ] {
+        assert_eq!(refused_document_targets(true, offer), ["a.md"]);
+    }
+    assert!(refused_document_targets(true, Some((B16([1; 16]), "lemon"))).is_empty());
+}
+
 fn refused(n: &Node) -> Vec<(String, Option<String>)> {
     n.r.refused_files()
         .map(|(p, problem, _)| (p.to_string(), problem.reason.clone()))
@@ -5289,6 +5385,7 @@ fn a_save_with_the_expected_body_and_old_field_is_still_unpublished() {
     let old = "---\nstatus: draft\n---\nFirst\n";
     let target = "---\nstatus: done\n---\nSecond\n";
     let write = EditorWrite {
+        room_file: None,
         path: "a.md".into(),
         disk: Some(old.into()),
         acknowledged: None,
@@ -6326,6 +6423,26 @@ fn editor_fence_an_observed_removal_ends_the_claim() {
         !n.r.take_pushes()
             .iter()
             .any(|(_, p)| matches!(p, crate::api::Push::FenceApply { .. }))
+    );
+}
+
+#[test]
+fn a_queued_file_store_grants_rooms_without_the_room_file_rule() {
+    let mut n = node(&FakeLogService::new(), 1);
+    n.disk.borrow_mut().defer = true;
+    let mut request = editor_hello();
+    request.features = Some(vec![
+        "fence".into(),
+        "room-v1".into(),
+        "room-file-v1".into(),
+    ]);
+    let (_, hello) = n.r.hello(SessionAuth::Host, request).unwrap();
+    assert!(hello.features.iter().any(|f| f == "room-v1"));
+    assert!(
+        !hello
+            .features
+            .iter()
+            .any(|f| f == "fence" || f == "room-file-v1")
     );
 }
 
@@ -7768,4 +7885,698 @@ fn repeating_a_clean_report_before_a_request_is_answered_commits_no_row() {
             .acknowledged
             .is_some()
     );
+}
+
+#[test]
+fn an_unrelated_write_reads_the_same_records_with_a_reserved_room_or_ordinary_file() {
+    let reads = |bind| {
+        let svc = FakeLogService::new();
+        let mut n = node(&svc, 1);
+        n.r.planner = Box::new(crate::plan::CorePlanner);
+        create(&mut n, 1, "a.md", "first");
+        create(&mut n, 2, "b.md", "reserved");
+        settle(&mut [&mut n]);
+        let mut hello = editor_hello();
+        hello.features = Some(vec![
+            "fence".into(),
+            "room-v1".into(),
+            "room-file-v1".into(),
+        ]);
+        let (editor, _) = n.r.hello(SessionAuth::Host, hello).unwrap();
+        n.r.fence_report(
+            editor,
+            vec![crate::api::FenceEditor {
+                path: "b.md".into(),
+                dirty: false,
+                buffer: h("reserved"),
+            }],
+        )
+        .unwrap();
+        if bind {
+            n.r.room_join(editor, B16([2; 16])).unwrap();
+        }
+        let mut peer = node(&svc, 2);
+        settle(&mut [&mut n, &mut peer]);
+        peer.disk
+            .borrow_mut()
+            .user_write("b.md", Some("peer update"));
+        settle(&mut [&mut n, &mut peer]);
+        n.r.close(editor);
+        let rows = n.r.store().editor_writes().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].path, "b.md");
+        assert_eq!(rows[0].room_file.is_some(), bind);
+        n.disk.borrow_mut().read_probe = Some((B16([1; 16]), 0));
+        app_document(&mut n, "first", "second");
+        settle(&mut [&mut n]);
+        assert_eq!(n.file("a.md").as_deref(), Some("second"));
+        n.disk.borrow().read_probe.unwrap().1
+    };
+    assert_eq!(reads(true), reads(false));
+}
+
+#[test]
+fn unbound_entry_skips_document_reads_with_other_editor_obligations() {
+    let run = |bind, count: u8| {
+        let svc = FakeLogService::new();
+        let mut n = node(&svc, 1);
+        n.r.planner = Box::new(crate::plan::CorePlanner);
+        create(&mut n, 180, "bound.md", "room");
+        let mut claims = Vec::new();
+        for id in 1..=count {
+            let path = format!("n-{id}.md");
+            create(&mut n, id, &path, "old");
+            claims.push(crate::api::FenceEditor {
+                path,
+                dirty: false,
+                buffer: h("old"),
+            });
+        }
+        settle(&mut [&mut n]);
+        let (editor, _) = n.r.hello(SessionAuth::Host, editor_hello()).unwrap();
+        claims.push(crate::api::FenceEditor {
+            path: "bound.md".into(),
+            dirty: false,
+            buffer: h("room"),
+        });
+        n.r.fence_report(editor, claims).unwrap();
+        if bind {
+            n.r.room_join(editor, B16([180; 16])).unwrap();
+        }
+        // Establish an ordinary obligation for every ordinary claim before the measured batch.
+        for id in 1..=count {
+            let path = format!("n-{id}.md");
+            let version = |s: &str| mdbn_wire::intent::DocVersion {
+                path: path.clone(),
+                doc: Text::Inline(s.into()),
+            };
+            let op = Op::Document(mdbn_wire::intent::Document {
+                id: B16([id; 16]),
+                base: Some(version("old")),
+                new: Some(version("between")),
+                if_revision: None,
+            });
+            n.r.submit(
+                n.s,
+                SubmitParams {
+                    ops: vec![op],
+                    mutation_id: None,
+                    conflict_mode: None,
+                    timezone: None,
+                    allow_partial: None,
+                    mutation_ids: None,
+                    dry_run: None,
+                    include: None,
+                    wait: None,
+                    validation: None,
+                    source: None,
+                    room: None,
+                },
+            )
+            .unwrap();
+        }
+        settle(&mut [&mut n]);
+        assert_eq!(
+            n.r.store()
+                .editor_writes()
+                .unwrap()
+                .iter()
+                .filter(|r| r.room_file.is_none())
+                .count(),
+            usize::from(count)
+        );
+        n.disk.borrow_mut().read_probe = Some((B16([1; 16]), 0));
+        n.r.deliver_entry_for_unbound_record(B16([1; 16]), "n-1.md");
+        assert_eq!(n.disk.borrow().read_probe.unwrap().1, 0);
+    };
+    for bind in [false, true] {
+        run(bind, 8);
+    }
+}
+
+#[test]
+fn unrelated_entry_leave_snapshot_and_receipt_read_no_extra_records() {
+    let run = |bind| {
+        let svc = FakeLogService::new();
+        let mut a = node(&svc, 1);
+        let mut b = node(&svc, 2);
+        a.r.planner = Box::new(crate::plan::CorePlanner);
+        b.r.planner = Box::new(crate::plan::CorePlanner);
+        create(&mut a, 1, "a.md", "target");
+        create(&mut a, 2, "bound.md", "room");
+        let mut claims = vec![crate::api::FenceEditor {
+            path: "bound.md".into(),
+            dirty: false,
+            buffer: h("room"),
+        }];
+        for id in 3..11 {
+            let path = format!("ordinary-{id}.md");
+            create(&mut a, id, &path, "old");
+            claims.push(crate::api::FenceEditor {
+                path,
+                dirty: false,
+                buffer: h("old"),
+            });
+        }
+        settle(&mut [&mut a, &mut b]);
+        let (s, _) = b.r.hello(SessionAuth::Host, editor_hello()).unwrap();
+        b.r.fence_report(s, claims).unwrap();
+        for id in 3..11 {
+            save(&mut a, &format!("ordinary-{id}.md"), Some("replacement"));
+        }
+        settle(&mut [&mut a, &mut b]);
+        assert_eq!(b.r.store().editor_writes().unwrap().len(), 8);
+        if bind {
+            b.r.room_join(s, B16([2; 16])).unwrap();
+        }
+        b.r.room_join(s, B16([1; 16])).unwrap(); // Room member without a file row.
+        settle(&mut [&mut a, &mut b]);
+        let count = |n: &Node| n.disk.borrow().read_probe.unwrap().1;
+        let reset = |n: &Node| n.disk.borrow_mut().read_probe = Some((B16([1; 16]), 0));
+        reset(&b);
+        app_document(&mut a, "target", "entry");
+        settle(&mut [&mut a, &mut b]);
+        let apply = count(&b);
+        assert_eq!(b.file("a.md").as_deref(), Some("entry"));
+        assert!(b.r.take_pushes().iter().any(|(_,p)|matches!(p,crate::api::Push::RoomEntry{record,body:Some(doc),..} if *record==B16([1;16]) && doc=="entry")));
+        reset(&b);
+        b.r.room_leave(s, B16([1; 16])).unwrap();
+        let leave = count(&b);
+        app_document(&mut a, "entry", "compacted");
+        settle(&mut [&mut a]);
+        let seq = a.r.head().seq;
+        a.r.build_snapshot_now().unwrap();
+        settle(&mut [&mut a]);
+        svc.compact(&COL, seq);
+        let _ = crate::log::LogClient::poll_pushes(&mut b.log);
+        crate::log::LogPort::on_log_push(&mut b.r, crate::log::LogPush::Reconnected);
+        reset(&b);
+        settle(&mut [&mut b]);
+        assert_eq!(b.r.stats.snapshots_installed, 1);
+        assert_eq!(b.file("a.md").as_deref(), Some("compacted"));
+        let snapshot = count(&b);
+        let m = app_document(&mut b, "compacted", "pending").mutation;
+        assert!(b.r.store().pending_get(&m).unwrap().is_some());
+        reset(&b);
+        b.r.resolve_confirmed_without_entry(m, seq + 1).unwrap();
+        let receipt = count(&b);
+        (apply, leave, snapshot, receipt)
+    };
+    let base = run(false);
+    let with = run(true);
+    eprintln!(
+        "record reads (apply+entry+materialization, leave, snapshot, included receipt) ordinary={base:?} mixed={with:?}"
+    );
+    assert_eq!(base, with);
+}
+
+#[test]
+fn r10_file_delivery_error_does_not_skip_the_next_rooms_entry() {
+    use mdbn_wire::intent::{DocVersion, Document};
+    for (remove_second, fail) in [(false, false), (false, true), (true, false), (true, true)] {
+        let svc = FakeLogService::new();
+        let mut p = node(&svc, 1);
+        let mut h = node(&svc, 2);
+        p.r.planner = Box::new(crate::plan::CorePlanner);
+        h.r.planner = Box::new(crate::plan::CorePlanner);
+        create(&mut p, 1, "a.md", "old");
+        create(&mut p, 2, "b.md", "old");
+        settle(&mut [&mut p, &mut h]);
+        let (editor, _) = h.r.hello(SessionAuth::Host, editor_hello()).unwrap();
+        h.r.fence_report(
+            editor,
+            vec![crate::api::FenceEditor {
+                path: "a.md".into(),
+                dirty: false,
+                buffer: self::h("old"),
+            }],
+        )
+        .unwrap();
+        for id in [1, 2] {
+            h.r.room_join(editor, B16([id; 16])).unwrap();
+        }
+        settle(&mut [&mut p, &mut h]);
+        h.r.take_pushes();
+        let ops = ["a.md", "b.md"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, path)| {
+                if i == 1 && remove_second {
+                    return Op::Delete(mdbn_wire::intent::Delete {
+                        id: B16([2; 16]),
+                        base_revision: None,
+                        if_revision: None,
+                    });
+                }
+                let v = |doc: &str| DocVersion {
+                    path: path.into(),
+                    doc: Text::Inline(doc.into()),
+                };
+                Op::Document(Document {
+                    id: B16([(i + 1) as u8; 16]),
+                    base: Some(v("old")),
+                    new: Some(v("new")),
+                    if_revision: None,
+                })
+            })
+            .collect();
+        let m =
+            p.r.submit(
+                p.s,
+                SubmitParams {
+                    ops,
+                    mutation_id: None,
+                    conflict_mode: None,
+                    timezone: None,
+                    allow_partial: None,
+                    mutation_ids: None,
+                    dry_run: None,
+                    include: None,
+                    wait: None,
+                    validation: None,
+                    source: None,
+                    room: None,
+                },
+            )
+            .unwrap()
+            .remove(0);
+        if fail {
+            h.disk.borrow_mut().fail_confirmed_read = Some((B16([1; 16]), "new".into()));
+        }
+        settle(&mut [&mut p, &mut h]);
+        assert!(h.disk.borrow().fail_confirmed_read.is_none());
+        let seq = p.r.receipt(p.s, m.mutation).unwrap().seq.unwrap();
+        let mut delivered = Vec::new();
+        for _ in 0..3 {
+            delivered.extend(
+                h.r.take_pushes()
+                    .into_iter()
+                    .filter_map(|(_, push)| match push {
+                        crate::api::Push::RoomEntry {
+                            record,
+                            body: Some(body),
+                            ..
+                        } if body == "new" => Some(record),
+                        crate::api::Push::RoomEnd {
+                            record,
+                            reason: "removed",
+                        } if remove_second => Some(record),
+                        _ => None,
+                    }),
+            );
+            settle(&mut [&mut p, &mut h]);
+        }
+        for id in [1, 2] {
+            let row = h.r.store().record(&B16([id; 16])).unwrap();
+            if id == 2 && remove_second {
+                assert!(row.is_none());
+            } else {
+                let row = row.unwrap();
+                assert_eq!((row.modified_seq, row.doc.as_str()), (seq, "new"));
+            }
+        }
+        eprintln!(
+            "fault={fail} head={} committed seq={seq} rooms notified={delivered:?}",
+            h.r.head().seq
+        );
+        assert!(
+            delivered.contains(&B16([1; 16])) && delivered.contains(&B16([2; 16])),
+            "a second joined room missed a committed change (fault={fail}): {delivered:?}"
+        );
+    }
+}
+
+#[test]
+fn r10_retry_leave_after_transient_read_settles_an_already_observed_save() {
+    for fail in [false, true] {
+        let svc = FakeLogService::new();
+        let mut n = node(&svc, 1);
+        n.r.planner = Box::new(crate::plan::CorePlanner);
+        create(&mut n, 1, "a.md", "initial");
+        settle(&mut [&mut n]);
+        let (s, _) = n.r.hello(SessionAuth::Host, editor_hello()).unwrap();
+        let report = |txt: &str| {
+            vec![crate::api::FenceEditor {
+                path: "a.md".into(),
+                dirty: false,
+                buffer: h(txt),
+            }]
+        };
+        n.r.fence_report(s, report("initial")).unwrap();
+        n.r.room_join(s, B16([1; 16])).unwrap();
+        editor_save(&mut n, "saved while in the room");
+        n.r.fence_report(s, report("saved while in the room"))
+            .unwrap();
+        settle(&mut [&mut n]);
+        assert_eq!(
+            n.r.store().record(&B16([1; 16])).unwrap().unwrap().doc,
+            "initial"
+        );
+        n.disk.borrow_mut().fail_editor_observation = fail;
+        let first = n.r.room_leave(s, B16([1; 16]));
+        assert_eq!(first.is_err(), fail);
+        n.r.room_leave(s, B16([1; 16])).unwrap();
+        n.clock.set(n.clock.get() + 20_000);
+        settle(&mut [&mut n]);
+        let rec = n.r.store().record(&B16([1; 16])).unwrap().unwrap();
+        let rows = n.r.store().editor_writes().unwrap();
+        assert!(rows.is_empty(), "unsettled row after leave: {rows:?}");
+        assert!(n.r.store().holds().unwrap().is_empty());
+        assert_eq!(
+            rec.doc, "saved while in the room",
+            "retry and elapsed exit deadline (fail={fail})"
+        );
+    }
+}
+
+#[test]
+fn a_failed_file_read_does_not_suppress_another_rooms_snapshot_reset() {
+    use mdbn_wire::intent::{DocVersion, Document};
+    let mut missed = Vec::new();
+    for (remove_second, fail) in [(false, false), (true, false), (false, true), (true, true)] {
+        let svc = FakeLogService::new();
+        let mut p = node(&svc, 1);
+        let mut h = node(&svc, 2);
+        p.r.planner = Box::new(crate::plan::CorePlanner);
+        h.r.planner = Box::new(crate::plan::CorePlanner);
+        create(&mut p, 1, "a.md", "old");
+        create(&mut p, 2, "b.md", "old");
+        settle(&mut [&mut p, &mut h]);
+        let (editor, _) = h.r.hello(SessionAuth::Host, editor_hello()).unwrap();
+        h.r.fence_report(
+            editor,
+            vec![crate::api::FenceEditor {
+                path: "a.md".into(),
+                dirty: false,
+                buffer: self::h("old"),
+            }],
+        )
+        .unwrap();
+        for id in [1, 2] {
+            h.r.room_join(editor, B16([id; 16])).unwrap();
+        }
+        settle(&mut [&mut p, &mut h]);
+        h.r.take_pushes();
+        let ops = ["a.md", "b.md"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, path)| {
+                if i == 1 && remove_second {
+                    return Op::Delete(mdbn_wire::intent::Delete {
+                        id: B16([2; 16]),
+                        base_revision: None,
+                        if_revision: None,
+                    });
+                }
+                let v = |doc: &str| DocVersion {
+                    path: path.into(),
+                    doc: Text::Inline(doc.into()),
+                };
+                Op::Document(Document {
+                    id: B16([(i + 1) as u8; 16]),
+                    base: Some(v("old")),
+                    new: Some(v("new")),
+                    if_revision: None,
+                })
+            })
+            .collect();
+        let m =
+            p.r.submit(
+                p.s,
+                SubmitParams {
+                    ops,
+                    mutation_id: None,
+                    conflict_mode: None,
+                    timezone: None,
+                    allow_partial: None,
+                    mutation_ids: None,
+                    dry_run: None,
+                    include: None,
+                    wait: None,
+                    validation: None,
+                    source: None,
+                    room: None,
+                },
+            )
+            .unwrap()
+            .remove(0);
+        settle(&mut [&mut p]);
+        p.r.build_snapshot_now().unwrap();
+        settle(&mut [&mut p]);
+        svc.compact(&COL, p.r.head().seq);
+        let _ = crate::log::LogClient::poll_pushes(&mut h.log);
+        crate::log::LogPort::on_log_push(&mut h.r, crate::log::LogPush::Reconnected);
+        if fail {
+            h.disk.borrow_mut().fail_confirmed_read = Some((B16([1; 16]), "new".into()));
+            h.disk.borrow_mut().skip_confirmed_reads = 1;
+        }
+        settle(&mut [&mut h]);
+        assert_eq!(h.r.stats.snapshots_installed, 1);
+        assert!(h.disk.borrow().fail_confirmed_read.is_none());
+        let seq = p.r.receipt(p.s, m.mutation).unwrap().seq.unwrap();
+        let mut delivered = Vec::new();
+        for _ in 0..3 {
+            delivered.extend(
+                h.r.take_pushes()
+                    .into_iter()
+                    .filter_map(|(_, push)| match push {
+                        crate::api::Push::RoomEntry {
+                            record,
+                            body: Some(body),
+                            reset: true,
+                            ..
+                        } if body == "new" => Some(record),
+                        crate::api::Push::RoomEnd {
+                            record,
+                            reason: "removed",
+                        } if remove_second => Some(record),
+                        _ => None,
+                    }),
+            );
+            settle(&mut [&mut p, &mut h]);
+        }
+        for id in [1, 2] {
+            let row = h.r.store().record(&B16([id; 16])).unwrap();
+            if id == 2 && remove_second {
+                assert!(row.is_none());
+            } else {
+                let row = row.unwrap();
+                assert_eq!((row.modified_seq, row.doc.as_str()), (seq, "new"));
+            }
+        }
+        eprintln!(
+            "fault={fail} head={} committed seq={seq} rooms notified={delivered:?}",
+            h.r.head().seq
+        );
+        if !delivered.contains(&B16([2; 16])) {
+            missed.push((remove_second, fail));
+        }
+        assert!(delivered.contains(&B16([1; 16])));
+    }
+    assert!(
+        missed.is_empty(),
+        "snapshot failed to deliver second room (removal, fault): {missed:?}"
+    );
+}
+
+#[test]
+fn a_failed_file_read_at_room_exit_expiry_is_retried() {
+    for fail in [false, true] {
+        let svc = FakeLogService::new();
+        let mut n = node(&svc, 1);
+        n.r.planner = Box::new(crate::plan::CorePlanner);
+        create(&mut n, 1, "a.md", "initial");
+        settle(&mut [&mut n]);
+        let (s, _) = n.r.hello(SessionAuth::Host, editor_hello()).unwrap();
+        let report = |txt: &str| {
+            vec![crate::api::FenceEditor {
+                path: "a.md".into(),
+                dirty: false,
+                buffer: h(txt),
+            }]
+        };
+        n.r.fence_report(s, report("initial")).unwrap();
+        n.r.room_join(s, B16([1; 16])).unwrap();
+        editor_save(&mut n, "saved while in the room");
+        n.r.fence_report(s, report("saved while in the room"))
+            .unwrap();
+        settle(&mut [&mut n]);
+        assert_eq!(
+            n.r.store().record(&B16([1; 16])).unwrap().unwrap().doc,
+            "initial"
+        );
+
+        let first = n.r.room_leave(s, B16([1; 16]));
+        assert!(first.is_ok());
+        n.disk.borrow_mut().fail_editor_observation = fail;
+        n.r.room_leave(s, B16([1; 16])).unwrap();
+        n.clock.set(n.clock.get() + 20_000);
+        n.r.tick();
+        assert!(
+            !n.r.requires_reopen(),
+            "a transient file read fenced the replica"
+        );
+        if fail {
+            assert!(n.file("a.md").is_some());
+            assert!(!n.r.store().editor_writes().unwrap().is_empty());
+            n.clock.set(n.clock.get() + 20_000);
+            n.r.tick();
+        }
+        settle(&mut [&mut n]);
+        let rec = n.r.store().record(&B16([1; 16])).unwrap().unwrap();
+        let rows = n.r.store().editor_writes().unwrap();
+        assert!(rows.is_empty(), "unsettled row after leave: {rows:?}");
+        assert!(n.r.store().holds().unwrap().is_empty());
+        assert_eq!(
+            rec.doc, "saved while in the room",
+            "retry and elapsed exit deadline (fail={fail})"
+        );
+    }
+}
+
+#[test]
+fn r12_clean_report_after_two_optimistic_renames() {
+    let mut ordinary = None;
+    for joined in [false, true] {
+        let old = "---\nx: old\n---\nbody";
+        let wanted = "---\nx: new\n---\nbody";
+        let svc = FakeLogService::new();
+        let (mut n, s) = fenced_note(&svc, old);
+        create(&mut n, 2, "y.md", "Y");
+        settle(&mut [&mut n]);
+        app_document(&mut n, old, wanted);
+        if joined {
+            n.r.room_join(s, B16([2; 16])).unwrap();
+        }
+        let (cb, _) = editor_apply(&mut n, s);
+        n.r.fence_result(s, cb, crate::api::FenceResult::Applied)
+            .unwrap();
+        let before_renames = n.r.store().editor_writes().unwrap();
+        eprintln!("OPT-ACK before renames: {before_renames:?}");
+        n.disk.borrow_mut().defer = true;
+        for (id, from, to) in [(1, "a.md", "b.md"), (2, "y.md", "a.md")] {
+            n.r.submit(
+                n.s,
+                SubmitParams {
+                    ops: vec![Op::Rename(mdbn_wire::intent::Rename {
+                        id: B16([id; 16]),
+                        from: from.into(),
+                        to: to.into(),
+                        if_revision: None,
+                        update_refs: false,
+                    })],
+                    mutation_id: Some(B16([id + 30; 16])),
+                    conflict_mode: None,
+                    timezone: None,
+                    allow_partial: None,
+                    mutation_ids: None,
+                    dry_run: None,
+                    include: None,
+                    wait: None,
+                    validation: None,
+                    source: None,
+                    room: None,
+                },
+            )
+            .unwrap();
+        }
+        let before = n.r.store().editor_writes().unwrap();
+        let disk = n.file("a.md");
+        eprintln!("OPT-ACK joined={joined} before={before:?} live={disk:?}");
+        assert_eq!(disk.as_deref(), Some(old));
+        assert!(
+            before
+                .iter()
+                .any(|r| r.path == "a.md" && r.acknowledged.is_some()),
+            "setup must have an outstanding acknowledgement"
+        );
+        let result = n.r.fence_report(
+            s,
+            vec![crate::api::FenceEditor {
+                path: "a.md".into(),
+                dirty: false,
+                buffer: h(old),
+            }],
+        );
+        let rows = n.r.store().editor_writes().unwrap();
+        eprintln!("OPT-ACK joined={joined} result={result:?} after={rows:?}");
+        result.unwrap();
+        assert!(
+            !rows
+                .iter()
+                .any(|r| r.path == "a.md" && r.acknowledged.is_some()),
+            "the acknowledged clean save still blocks publication"
+        );
+        if joined {
+            assert_eq!(Some(rows), ordinary);
+        } else {
+            ordinary = Some(rows);
+        }
+    }
+}
+
+#[test]
+fn r12_unverified_deadline_secondary_read() {
+    for room in [false, true] {
+        let svc = FakeLogService::new();
+        let mut n = node(&svc, 1);
+        n.r.planner = Box::new(crate::plan::CorePlanner);
+        create(&mut n, 1, "a.md", "initial");
+        settle(&mut [&mut n]);
+        let (s, _) = n.r.hello(SessionAuth::Host, editor_hello()).unwrap();
+        n.disk.borrow_mut().files.remove("a.md");
+        n.disk.borrow_mut().known.remove("a.md");
+        n.r.fence_report(
+            s,
+            vec![crate::api::FenceEditor {
+                path: "a.md".into(),
+                dirty: true,
+                buffer: h("initial"),
+            }],
+        )
+        .unwrap();
+        if room {
+            n.r.room_join(s, B16([1; 16])).unwrap();
+            n.r.room_leave(s, B16([1; 16])).unwrap();
+        }
+        eprintln!(
+            "SECONDARY room={room} rows={:?}",
+            n.r.store().editor_writes().unwrap()
+        );
+        n.disk.borrow_mut().fail_file_base_read = true;
+        n.clock.set(n.clock.get() + 15_001);
+        n.r.tick();
+        let used = !n.disk.borrow().fail_file_base_read;
+        eprintln!(
+            "SECONDARY room={room} read={} fenced={} incidents={:?}",
+            used,
+            n.r.requires_reopen(),
+            n.r.sync_status().incidents
+        );
+        assert_eq!(used, room);
+        assert!(
+            !n.r.requires_reopen(),
+            "a transient file-base read fenced the replica"
+        );
+        if room {
+            assert!(
+                n.r.store()
+                    .editor_writes()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r.room_file.is_some())
+            );
+            n.clock.set(n.clock.get() + 15_001);
+            n.r.tick();
+            assert!(
+                n.r.store()
+                    .editor_writes()
+                    .unwrap()
+                    .iter()
+                    .all(|r| r.room_file.is_none())
+            );
+            settle(&mut [&mut n]);
+            assert_eq!(n.file("a.md").as_deref(), Some("initial"));
+        }
+    }
 }

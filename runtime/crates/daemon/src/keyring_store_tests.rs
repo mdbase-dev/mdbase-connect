@@ -69,6 +69,38 @@ fn open(
     KeychainKeyring::new(MemStore::shared(data.clone()), Some(secrets), &C).unwrap()
 }
 
+#[test]
+fn room_snapshot_lookup_reads_the_staged_record_through_the_daemon_store() {
+    let dir = crate::testutil::TestDir::new("keyring-room");
+    let inner = mdbn_local_host::open_store(
+        dir.path(),
+        &Default::default(),
+        Box::new(mdbn_local_host::SystemClock),
+    )
+    .unwrap();
+    let mut store = KeychainKeyring::new(inner, None, &C).unwrap();
+    let row = RecordRow {
+        id: C,
+        path: "room.md".into(),
+        path_key: "room.md".into(),
+        doc: "checkpoint".into(),
+        revision: mdbn_wire::hash::sha256(b"checkpoint"),
+        modified_seq: 2,
+        mtime: None,
+        bucket: bucket16(&C),
+        meta: Default::default(),
+    };
+    store
+        .commit(Tx {
+            stage: Stage::Put,
+            records_put: vec![row.clone()],
+            ..Tx::default()
+        })
+        .unwrap();
+    assert_eq!(store.record(&C).unwrap(), None);
+    assert_eq!(store.staged_record(&C).unwrap(), Some(row));
+}
+
 fn generation(s: &KeychainKeyring<MemStore>) -> Option<Generation> {
     s.inner()
         .meta(GENERATION_META)

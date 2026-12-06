@@ -395,6 +395,15 @@ impl<S: Store> Store for KeychainKeyring<S> {
     fn observe_editor_file(&mut self, path: &str) -> StoreResult<Vec<Observation>> {
         self.inner.observe_editor_file(path)
     }
+    fn observe_room_files(&mut self, path: Option<&str>) -> RoomRead<Vec<Observation>> {
+        self.inner.observe_room_files(path)
+    }
+    fn room_file_base(&self, path: &str) -> RoomRead<FileBase> {
+        self.inner.room_file_base(path)
+    }
+    fn credit_room_draft(&mut self, token: ObservationId, id: Uuid) -> StoreResult<()> {
+        self.inner.credit_room_draft(token, id)
+    }
     fn editor_file_base(&self, path: &str) -> StoreResult<FileBase> {
         self.inner.editor_file_base(path)
     }
@@ -442,6 +451,12 @@ impl<S: Store> Store for KeychainKeyring<S> {
     fn has_files(&self) -> bool {
         self.inner.has_files()
     }
+    fn waiting_for_file_move(&self, path: &str) -> bool {
+        self.inner.waiting_for_file_move(path)
+    }
+    fn file_move_window_ms(&self) -> u64 {
+        self.inner.file_move_window_ms()
+    }
     /// Whether a file publication completes before the next client request.
     fn publishes_immediately(&self) -> bool {
         self.inner.publishes_immediately()
@@ -453,6 +468,9 @@ impl<S: Store> Store for KeychainKeyring<S> {
 
     fn stages(&self) -> bool {
         self.inner.stages()
+    }
+    fn staged_record(&self, id: &Uuid) -> StoreResult<Option<RecordRow>> {
+        self.inner.staged_record(id)
     }
     fn disk_revision(&self, path: &str) -> StoreResult<Option<Hash>> {
         self.inner.disk_revision(path)

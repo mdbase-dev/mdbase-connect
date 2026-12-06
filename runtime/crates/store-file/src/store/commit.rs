@@ -2,6 +2,20 @@
 
 use super::*;
 
+#[cfg(feature = "testing")]
+impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
+    /// Copy the durable image on either side of the commit that retires the named file and acknowledges its observation.
+    pub fn testing_interrupt_file_ack(&self, path: &str, before: bool, cut: Box<dyn FnOnce()>) {
+        self.hooks
+            .file_ack
+            .replace(Some((path.into(), before, cut)));
+    }
+    /// Interrupt the matching record move or snapshot swap at its inner store commit.
+    pub fn testing_stop_at_inner_commit(&self, path: &str, before: bool) {
+        self.hooks.inner_commit.replace(Some((path.into(), before)));
+    }
+}
+
 impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
     /// Retain one original transaction, including evidence ACK and publication.
     /// This explicit owner is not yet Replica deferred/progress integration.
@@ -237,7 +251,50 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
         {
             self.end_deferral()?;
         }
+        #[cfg(feature = "testing")]
+        let stop = self
+            .hooks
+            .inner_commit
+            .borrow()
+            .as_ref()
+            .and_then(|(path, before)| {
+                (matches!(tx.stage, mdbn_replica::store::Stage::Swap)
+                    || (matches!(tx.stage, mdbn_replica::store::Stage::None)
+                        && tx.records_put.iter().any(|r| &r.path == path)))
+                .then_some(*before)
+            });
+        #[cfg(feature = "testing")]
+        if stop == Some(true) {
+            self.hooks.inner_commit.replace(None);
+            panic!("test interruption before the inner commit");
+        }
+        #[cfg(feature = "testing")]
+        let cut = self
+            .hooks
+            .file_ack
+            .borrow()
+            .as_ref()
+            .and_then(|(path, before, _)| {
+                (tx.editor_writes_del.iter().any(|(k, _)| k == path)
+                    && acks
+                        .iter()
+                        .any(|a| self.outstanding.get(&a.0).is_some_and(|o| &o.path == path)))
+                .then_some(*before)
+            });
+        #[cfg(feature = "testing")]
+        if cut == Some(true) {
+            (self.hooks.file_ack.take().unwrap().2)();
+        }
         self.inner.commit(tx).map_err(inner_commit_error)?;
+        #[cfg(feature = "testing")]
+        if cut == Some(false) {
+            (self.hooks.file_ack.take().unwrap().2)();
+        }
+        #[cfg(feature = "testing")]
+        if stop == Some(false) {
+            self.hooks.inner_commit.replace(None);
+            panic!("test interruption after the inner commit");
+        }
         Ok((publishes, acks))
     }
 

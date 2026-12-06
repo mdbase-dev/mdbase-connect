@@ -27,6 +27,7 @@ use crate::store::{RecordRow, Store, StoreError, Tx};
 
 /// The hello marker of this implementation.
 pub(super) const FEATURE: &str = "room-v1";
+pub(super) const FILE_FEATURE: &str = "room-file-v1";
 /// Records with rooms on one replica. With presence, the log service's
 /// streams per connection.
 const MAX_RECORDS: usize = 16;
@@ -282,7 +283,7 @@ impl<S: Store> Replica<S> {
     }
 
     /// The confirmed record a room is built from, or why it can hold none.
-    fn room_head(&self, record: &Uuid) -> ApiResult<(RoomHead, (u64, Hash))> {
+    fn room_head(&self, record: &Uuid) -> ApiResult<(RoomHead, String)> {
         let stored = self
             .store
             .record(record)
@@ -311,8 +312,28 @@ impl<S: Store> Replica<S> {
                 revision: row.revision,
                 body,
             },
-            (row.modified_seq, row.revision),
+            row.path,
         ))
+    }
+
+    pub(super) fn bound_room(&self, path: &str, id: B16) -> bool {
+        let Some(room) = self.rooms.records.get(&id) else {
+            return false;
+        };
+        let key = mdbn_core::paths::path_key(path);
+        room.local.keys().any(|s| {
+            self.sessions
+                .get(s)
+                .and_then(|state| state.editors.as_ref())
+                .is_some_and(|claims| claims.contains_key(&key))
+        })
+    }
+
+    pub(super) fn room_member(&self, record: B16, session: SessionId) -> bool {
+        self.rooms
+            .records
+            .get(&record)
+            .is_some_and(|room| room.local.contains_key(&session))
     }
 
     pub(super) fn room_join_now(
@@ -331,7 +352,7 @@ impl<S: Store> Replica<S> {
                 "re-syncing after a lost log tail; join the room again afterwards",
             ));
         }
-        let (head, told) = self.room_head(&record)?;
+        let (head, path) = self.room_head(&record)?;
         let existing = self.rooms.records.get(&record);
         let joined = existing.is_some_and(|r| r.local.contains_key(&session));
         if !joined {
@@ -346,7 +367,7 @@ impl<S: Store> Replica<S> {
             let room = self.rooms.records.entry(record).or_insert_with(|| Room {
                 local: BTreeMap::new(),
                 channel: Channel::default(),
-                told: Some(told),
+                told: Some((head.seq, head.revision)),
                 backlog: 0,
                 queue: VecDeque::new(),
             });
@@ -357,6 +378,10 @@ impl<S: Store> Replica<S> {
                     shown: None,
                 },
             );
+            if let Err(error) = self.join_room_file(record, session, path) {
+                self.room_remove(record, session);
+                return Err(error);
+            }
         }
         // The stream is asked for before the answer is built, so the answer's
         // `link` is the one later pushes change.
@@ -435,7 +460,10 @@ impl<S: Store> Replica<S> {
 
     pub(super) fn room_leave_now(&mut self, session: SessionId, record: Uuid) -> ApiResult<()> {
         self.session(session)?;
-        self.room_remove(record, session);
+        if self.room_remove(record, session) {
+            self.leave_room_file(record, session)
+                .map_err(super::submit::store_err)?;
+        }
         self.room_step();
         Ok(())
     }
@@ -458,7 +486,7 @@ impl<S: Store> Replica<S> {
         self.room_step();
     }
 
-    fn room_remove(&mut self, record: Uuid, session: SessionId) {
+    fn room_remove(&mut self, record: Uuid, session: SessionId) -> bool {
         let left = self
             .rooms
             .records
@@ -466,6 +494,26 @@ impl<S: Store> Replica<S> {
             .is_some_and(|r| r.local.remove(&session).is_some());
         if left {
             self.room_notify(record);
+        }
+        left
+    }
+
+    pub(super) fn end_released_room_members(&mut self, releases: Vec<(SessionId, Uuid)>) {
+        for (session, record) in releases {
+            if self
+                .room_rows_for_record(record)
+                .any(|row| self.owner(&row.path) == Some(session))
+                || !self.room_remove(record, session)
+            {
+                continue;
+            }
+            self.pushes.push((
+                session,
+                Push::RoomEnd {
+                    record,
+                    reason: "file_released",
+                },
+            ));
         }
     }
 
@@ -802,10 +850,16 @@ impl<S: Store> Replica<S> {
     }
 
     /// The entry at `seq` is committed: tell the rooms what it did.
-    pub(super) fn room_applied(&mut self, seq: u64, changes: Vec<(Uuid, RoomChange)>) {
+    pub(super) fn room_applied(
+        &mut self,
+        seq: u64,
+        mutation: B16,
+        changes: Vec<(Uuid, RoomChange)>,
+    ) -> Result<(), StoreError> {
         if changes.is_empty() || !self.room_open() {
-            return;
+            return Ok(());
         }
+        let mut result = Ok(());
         for (record, change) in changes {
             let RoomChange::Entry {
                 revision,
@@ -853,7 +907,9 @@ impl<S: Store> Replica<S> {
                     },
                 ));
             }
+            result = result.and(self.room_entry_delivered(record, Some(mutation), body.is_some()));
         }
+        result
     }
 
     /// Confirmed state changed without the entries between (a snapshot or a
@@ -876,8 +932,15 @@ impl<S: Store> Replica<S> {
 
     fn room_reconcile_now(&mut self) -> Result<(), StoreError> {
         let records: Vec<Uuid> = self.rooms.records.keys().copied().collect();
+        let mut result = Ok(());
         for record in records {
-            let row = self.store.record(&record)?;
+            let row = match self.store.record(&record) {
+                Ok(row) => row,
+                Err(e) => {
+                    result = result.and(Err(e));
+                    continue;
+                }
+            };
             let Some(row) = row else {
                 self.room_end(record);
                 continue;
@@ -908,14 +971,28 @@ impl<S: Store> Replica<S> {
                     },
                 ));
             }
+            result = result.and(self.room_entry_delivered(record, None, true));
         }
         self.room_step();
-        Ok(())
+        result
     }
 
     /// The stream `record`'s room is joined on.
     #[cfg(test)]
     pub(crate) fn room_stream_for_test(&self, record: Uuid) -> Option<B16> {
         self.rooms.records.get(&record)?.channel.joined()
+    }
+}
+
+#[cfg(feature = "test-fixtures")]
+impl<S: Store> Replica<S> {
+    /// Records this local session is currently joined to, including unclaimed rooms.
+    pub fn testing_session_rooms(&self, session: SessionId) -> std::collections::BTreeSet<B16> {
+        self.rooms
+            .records
+            .keys()
+            .filter(|id| self.room_member(**id, session))
+            .copied()
+            .collect()
     }
 }

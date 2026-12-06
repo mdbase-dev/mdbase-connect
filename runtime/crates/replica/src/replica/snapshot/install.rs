@@ -895,8 +895,10 @@ impl<S: Store> Replica<S> {
         staged
             .meta
             .push((LAST_MANIFEST.into(), manifest.to_bytes().ok()));
+        let mut releases = Vec::new();
         let changes = self
             .stage_snapshot_editor_writes(&mut staged, self.install_rows.index.record_files())
+            .and_then(|()| self.stage_snapshot_room_files(&mut staged, &mut releases))
             .and_then(|()| self.editor_changes(&mut staged));
         let editor_writes = match changes {
             Ok(changes) => changes,
@@ -917,6 +919,7 @@ impl<S: Store> Replica<S> {
             return self.install_abort(IncidentKind::Integrity, &format!("store: {e}"));
         }
         self.remember_editor_writes(editor_writes);
+        self.end_released_room_members(releases);
         // Swapped in: nothing after this is a reason to try another snapshot.
         self.install_bootstrap = None;
         self.install_offer = None;

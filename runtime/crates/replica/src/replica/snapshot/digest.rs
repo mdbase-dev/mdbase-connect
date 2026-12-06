@@ -57,6 +57,21 @@ impl DigestIndex {
             .map(|(path, revision)| (path.as_str(), *revision))
     }
 
+    pub(in crate::replica) fn record_path(
+        &self,
+        id: &mdbn_wire::common::Uuid,
+    ) -> Option<&(String, Hash)> {
+        self.records.get(id)
+    }
+
+    pub(in crate::replica) fn has_record_at(&self, key: &str) -> bool {
+        self.live.contains(key)
+            && self
+                .records
+                .values()
+                .any(|(name, _)| mdbn_core::paths::path_key(name) == key)
+    }
+
     /// Index a store's records, a page at a time, so their documents are never
     /// all in memory. `false` as soon as their text passes `limit`.
     fn store_records(&mut self, s: &dyn Store, limit: u64) -> Result<bool, StoreError> {

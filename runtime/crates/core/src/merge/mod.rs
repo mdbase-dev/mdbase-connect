@@ -27,7 +27,9 @@ use std::cmp::Ordering;
 use crate::doc::{Document, RecordFormat};
 use crate::value::Value;
 use crate::writer::{self, Change, entry_copy};
-pub use body::{BodyBase, BodyEdit, BodyEditError, apply_body_edits, apply_edits, merge_body};
+pub use body::{
+    BodyBase, BodyEdit, BodyEditError, apply_body_edits, apply_edits, merge_body, merge_room_body,
+};
 pub use strategy::{MergeFacts, MergeStrategy, MergeTypes, StrategyConflict};
 
 /// Kind of a merge conflict (spec 12A; `ConflictKind` in `log-entry.md`).

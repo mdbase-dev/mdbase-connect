@@ -2137,10 +2137,13 @@ impl<S: Store> Replica<S> {
             {
                 self.stage_editor_writes(&mut tx, &legacy_effects, payload.mutation.id)?;
             }
+            let mut releases = Vec::new();
+            self.stage_room_history(&mut tx, &payload.mutation, &mut releases)?;
             let editor_writes = self.editor_changes(&mut tx)?;
             let pruned = tx.prune.is_some();
             self.commit_retained(head, tx, Verdict::Applied)?;
             self.remember_editor_writes(editor_writes);
+            self.end_released_room_members(releases);
             if pruned {
                 self.prune_editor_receipts()?;
             }
@@ -2150,20 +2153,20 @@ impl<S: Store> Replica<S> {
             // failed. No follow-up indexing/hold writes or queued output now.
             return Ok(Outcome::Applied);
         }
-        // Queued like every push of this window: delivered after its barrier.
-        self.room_applied(p, room_changes);
-        self.query_context = query_context;
-        if let Some(rest) = refused {
-            self.refused_applied(rest);
-        }
-        self.log_time = log_time;
-        self.sem_ratchet_set(ratchet);
         // The entry is committed: a later typed abort cannot certify that the
         // apply changed nothing.
         let committed = |error| match error {
             StoreError::CommitAborted(reason) => StoreError::Io(reason),
             other => other,
         };
+        // Queued like every push of this window: delivered after its barrier.
+        let room_delivery = self.room_applied(p, payload.mutation.id, room_changes);
+        self.query_context = query_context;
+        if let Some(rest) = refused {
+            self.refused_applied(rest);
+        }
+        self.log_time = log_time;
+        self.sem_ratchet_set(ratchet);
         if catalog_changed {
             self.catalog = catalog;
             if let Some(hosted) = self.hosted.as_mut() {
@@ -2223,6 +2226,7 @@ impl<S: Store> Replica<S> {
             }
             self.hosted_resolve(&receipt);
         }
+        room_delivery.map_err(committed)?;
         Ok(Outcome::Applied)
     }
 

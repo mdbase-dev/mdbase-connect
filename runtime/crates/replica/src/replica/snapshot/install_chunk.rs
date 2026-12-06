@@ -22,7 +22,7 @@ pub(crate) struct ChunkRows {
     /// Record capture times from the index section, keyed like `mseq`.
     pub(super) mtime: BTreeMap<mdbn_wire::common::Uuid, i64>,
     pub(super) resources: Vec<(String, String)>,
-    pub(super) index: DigestIndex,
+    pub(in crate::replica) index: DigestIndex,
 }
 
 /// One chunk's rows as an install writes them, and what an install must fetch

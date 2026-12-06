@@ -1,5 +1,6 @@
 //! The replica `Store` trait implementation, mostly delegating to the inner store.
 
+use super::observe::{ReadError, ReadResult};
 use super::*;
 
 impl<P: FilePlatform + 'static, M: Store, D: DiskDb> Store for FileStore<P, M, D> {
@@ -258,22 +259,60 @@ impl<P: FilePlatform + 'static, M: Store, D: DiskDb> Store for FileStore<P, M, D
     }
     fn observe_editor_file(&mut self, path: &str) -> StoreResult<Vec<Observation>> {
         let timers = self.timers.clone();
-        run_ready(&timers, self.editor_observation_task(path)).ok_or_else(suspended)?
+        run_ready(&timers, self.editor_observation_task(path, false))
+            .ok_or_else(suspended)?
+            .map_err(ReadError::ordinary)
+    }
+    fn observe_room_files(
+        &mut self,
+        path: Option<&str>,
+    ) -> mdbn_replica::store::RoomRead<Vec<Observation>> {
+        let timers = self.timers.clone();
+        let read = if let Some(path) = path {
+            #[cfg(feature = "testing")]
+            if let Some(save) = self.hooks.before_observation.take() {
+                save();
+            }
+            let result = run_ready(&timers, self.editor_observation_task(path, true));
+            #[cfg(feature = "testing")]
+            if let Some(after) = self.hooks.after_observation.take() {
+                after();
+            }
+            result
+        } else {
+            run_ready(&timers, self.observe_task(None))
+        };
+        ReadError::room(read.ok_or_else(suspended)?)
+    }
+    fn room_file_base(
+        &self,
+        path: &str,
+    ) -> mdbn_replica::store::RoomRead<mdbn_replica::store::FileBase> {
+        #[cfg(feature = "testing")]
+        if self.hooks.fail_room_base.take() {
+            return ReadError::room(Err(ReadError::File(FsError::new(
+                FsErrorKind::NoSpace,
+                "room source",
+            ))));
+        }
+        ReadError::room(self.read_editor_base(path))
+    }
+    fn credit_room_draft(&mut self, token: ObservationId, id: Uuid) -> StoreResult<()> {
+        let observation = self
+            .outstanding
+            .get_mut(&token.0)
+            .ok_or_else(|| StoreError::Corrupt("missing verified room observation".into()))?;
+        let disk = observation
+            .known_after
+            .as_mut()
+            .ok_or_else(|| StoreError::Corrupt("verified room observation has no file".into()))?;
+        // A handoff at a previously unindexed name must supply the original ID.
+        // The ordinary acknowledgement persists it after the inner commit.
+        disk.id = Some(id);
+        Ok(())
     }
     fn editor_file_base(&self, path: &str) -> StoreResult<mdbn_replica::store::FileBase> {
-        use mdbn_replica::store::FileBase;
-        let rel = Self::rel(path)?;
-        let limit = mdbn_core::plan::admission::SYNCED_RECORD_MAX_BYTES;
-        match run_ready(&self.timers, self.p.read_range(&rel, 0, limit as u32 + 1))
-            .ok_or_else(suspended)?
-        {
-            Ok(bytes) if bytes.len() <= limit => {
-                Ok(String::from_utf8(bytes).map_or(FileBase::Unverified, FileBase::Text))
-            }
-            Ok(_) => Ok(FileBase::Unverified),
-            Err(e) if e.is_not_found() => Ok(FileBase::Absent),
-            Err(e) => Err(fs_err(e)),
-        }
+        self.read_editor_base(path).map_err(ReadError::ordinary)
     }
     fn editor_outcomes(
         &self,
@@ -358,6 +397,12 @@ impl<P: FilePlatform + 'static, M: Store, D: DiskDb> Store for FileStore<P, M, D
     fn has_files(&self) -> bool {
         true
     }
+    fn waiting_for_file_move(&self, path: &str) -> bool {
+        FileStore::waiting_for_file_move(self, path)
+    }
+    fn file_move_window_ms(&self) -> u64 {
+        self.cfg.move_window_ms
+    }
     /// Whether a file publication completes before the next client request.
     fn publishes_immediately(&self) -> bool {
         !self.cfg.queued_publication
@@ -369,6 +414,10 @@ impl<P: FilePlatform + 'static, M: Store, D: DiskDb> Store for FileStore<P, M, D
 
     fn stages(&self) -> bool {
         self.inner.stages()
+    }
+    /// Read one document from the staged snapshot for a room file at swap.
+    fn staged_record(&self, id: &Uuid) -> StoreResult<Option<RecordRow>> {
+        self.inner.staged_record(id)
     }
 
     fn materializes_attachments(&self) -> bool {
@@ -448,6 +497,36 @@ impl<P: FilePlatform + 'static, M: Store, D: DiskDb> Store for FileStore<P, M, D
         paths: Option<&'a [String]>,
     ) -> mdbn_replica::store::StoreFuture<'a, Vec<Observation>> {
         let paths = paths.map(<[String]>::to_vec);
-        Box::pin(self.observe_task(paths))
+        Box::pin(async move { self.observe_task(paths).await.map_err(ReadError::ordinary) })
+    }
+}
+
+#[cfg(feature = "testing")]
+impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
+    /// Restore access immediately after the next named handoff read.
+    pub fn testing_after_room_observation(&self, action: Box<dyn FnOnce()>) {
+        self.hooks.after_observation.replace(Some(action));
+    }
+    /// Race a file save with the next room handoff's named observation.
+    pub fn testing_before_room_observation(&self, save: Box<dyn FnOnce()>) {
+        self.hooks.before_observation.replace(Some(save));
+    }
+}
+
+impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
+    fn read_editor_base(&self, path: &str) -> ReadResult<mdbn_replica::store::FileBase> {
+        use mdbn_replica::store::FileBase;
+        let rel = Self::rel(path)?;
+        let limit = mdbn_core::plan::admission::SYNCED_RECORD_MAX_BYTES;
+        match run_ready(&self.timers, self.p.read_range(&rel, 0, limit as u32 + 1))
+            .ok_or_else(suspended)?
+        {
+            Ok(bytes) if bytes.len() <= limit => {
+                Ok(String::from_utf8(bytes).map_or(FileBase::Unverified, FileBase::Text))
+            }
+            Ok(_) => Ok(FileBase::Unverified),
+            Err(e) if e.is_not_found() => Ok(FileBase::Absent),
+            Err(e) => Err(ReadError::File(e)),
+        }
     }
 }

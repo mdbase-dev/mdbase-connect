@@ -18,6 +18,21 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
         &self.p
     }
 
+    /// Outstanding watcher evidence for a named path, for native parity tests.
+    #[cfg(feature = "testing")]
+    pub fn testing_outstanding_at(&self, path: &str) -> Vec<(Option<Hash>, Option<Hash>, bool)> {
+        self.outstanding
+            .values()
+            .filter(|o| o.path == path)
+            .map(|o| (o.base, o.known_after.as_ref().map(|d| d.rev), o.deferred))
+            .collect()
+    }
+
+    /// Whether the watcher is holding a possible move at this name until its deadline.
+    pub fn waiting_for_file_move(&self, path: &str) -> bool {
+        self.missing.contains_key(path) || self.appeared.contains_key(path)
+    }
+
     /// What the store believes is at `path`.
     pub fn disk_state(&self, path: &str) -> Option<&DiskState> {
         self.disk.get(path)
