@@ -9,6 +9,7 @@ import { build } from "esbuild";
 // Yjs is an optional peer that only `@mdbase-dev/sdk/room` imports: an app that
 // asks for no live room must not need it installed.
 const entries = [
+  { name: "room-port", entry: "src/room-port.ts", forbidden: ["ajv", "ajv-formats", "yaml", "yjs"] },
   { name: "thin-client", entry: "src/thin-client.ts", forbidden: ["ajv", "ajv-formats", "yaml", "yjs"] },
   { name: "direct", entry: "src/direct.ts", forbidden: ["ajv", "ajv-formats", "yaml", "yjs"] },
   { name: "sdk", entry: "src/index.ts", forbidden: ["ajv", "ajv-formats", "yjs"] },
