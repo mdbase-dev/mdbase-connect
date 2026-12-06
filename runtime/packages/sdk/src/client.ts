@@ -25,7 +25,7 @@ import { FilesApi } from "./files.js";
 import { recordHistory, recordHistoryParams, recordVersion, recordVersionParams, type HistoryOptions, type RecordHistory, type RecordVersion } from "./history.js";
 import { settleWrite, type Settlement, type SettleOptions } from "./settle.js";
 import { readMany as readManyRecords, queryPages as readQueryPages, type ReadManyOptions } from "./read-helpers.js";
-import {RecordsApi, type Records, type RecordOpenOptions, type RecordLease} from "./records.js";
+import {RecordsApi, type Records, type RecordOpenOptions, type RecordLease, type RecordCheckpointStore} from "./records.js";
 import {executeSavedView, listSavedViews, readSavedViewSource, type ExecuteViewOptions, type ListViewsResult} from "./saved-views.js";
 import {createViewSource, updateViewSource, readViewSourceRecord, type ViewSourceCreateInput, type ViewSourceWriteOptions, type ViewSourceReadOptions} from "./view-sources.js";
 import { contractRecordWire, contractWritePlan, type ContractRecordView, type ContractSelector, type ContractWritePlan } from "./contract-records.js";
@@ -123,6 +123,10 @@ export interface ClientOptions {
   onWaiting?: (why: MdbaseError) => void;
   /** Where the write ledger persists (default: memory). Web apps get the replica's store. */
   ledger?: WriteLedgerStore;
+  /** Where record drafts persist when `checkpoint.store` names none (default: this browser's
+   * shared IndexedDB store). Web apps get a store of their installation and collection,
+   * erased with it. */
+  drafts?: RecordCheckpointStore;
   signal?: AbortSignal;
 }
 
@@ -640,6 +644,7 @@ export class MdbaseClient {
     private opts: ClientOptions,
     session: Session,
   ) {
+    this.recordSessions = new RecordsApi(this, opts.drafts);
     this.session = session;
     this.collectionId = session.hello.collection;
     this.lastStatus = session.hello.status;
@@ -1601,7 +1606,7 @@ export class MdbaseClient {
   });
 
   /** Shared native record editor leases; no app-specific record index. */
-  private readonly recordSessions = new RecordsApi(this);
+  private readonly recordSessions: RecordsApi;
   readonly records: Records = Object.freeze({open: (ref:RecordRef, options?:RecordOpenOptions):Promise<RecordLease> => this.recordSessions.open(ref,options)});
 
   /** Saved views (§4.3). Source helpers use ordinary record ops/full CAS reads;

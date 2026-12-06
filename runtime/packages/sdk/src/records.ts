@@ -13,6 +13,7 @@ import type {
     RecordOpenOptions,
     Records,
     RecordSession,
+    RecordCheckpointStore,
 } from "./records/types.js";
 export type {
     RecordLease,
@@ -47,7 +48,7 @@ export class RecordsApi implements Records {
     private watch: ChangesWatch | null = null;
     private offWatch: (() => void) | null = null;
     private offStatus: (() => void) | null = null;
-    constructor(private readonly client: MdbaseClient) {
+    constructor(private readonly client: MdbaseClient, private readonly drafts?: RecordCheckpointStore) {
         client.onSession(() => {
             for (const slot of this.slots.values()) if (slot.leases > 0) slot.session.reconnected();
         });
@@ -56,9 +57,10 @@ export class RecordsApi implements Records {
         ref: RecordRef,
         options: RecordOpenOptions = {},
     ): Promise<RecordLease> {
+        const store = options.checkpoint?.store ?? this.drafts;
         const captured = {
             ...options,
-            ...(options.checkpoint ? { checkpoint: { ...options.checkpoint, importDraft: structuredClone(options.checkpoint.importDraft) } } : {}),
+            ...(options.checkpoint ? { checkpoint: { ...options.checkpoint, importDraft: structuredClone(options.checkpoint.importDraft), ...(store ? { store } : {}) } } : {}),
             autosave: options.autosave
                 ? { ...options.autosave }
                 : options.autosave,

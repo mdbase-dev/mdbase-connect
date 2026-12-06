@@ -100,59 +100,71 @@ export function readDraft(entry: RecordCheckpointEntry | null, imported: RecordC
 function stale() {
     return mdbaseError("conflict", "The stored draft changed in another editor.");
 }
-let database: Promise<IDBDatabase> | undefined;
-function openDatabase(): Promise<IDBDatabase> {
-    return database ??= new Promise<IDBDatabase>((resolve, reject) => {
-        const request = indexedDB.open("mdbase.record-drafts.v1", 1);
+/** The browser's shared draft store, for clients no app host scopes. */
+export const RECORD_DRAFTS_DATABASE = "mdbase.record-drafts.v1";
+const databases = new Map<string, Promise<IDBDatabase>>();
+function openDatabase(name: string): Promise<IDBDatabase> {
+    const opened = databases.get(name);
+    if (opened) return opened;
+    const forget = () => { if (databases.get(name) === opening) databases.delete(name); };
+    const opening = new Promise<IDBDatabase>((resolve, reject) => {
+        const request = indexedDB.open(name, 1);
         request.onupgradeneeded = () => {
             const store = request.result.createObjectStore("drafts", { keyPath: ["key", "revision"] });
             store.createIndex("record", "key", { unique: true });
         };
         request.onsuccess = () => {
             const db = request.result;
-            const invalidate = () => { database = undefined; db.close(); };
+            // Erasure deletes the database: let it, and reopen it empty if this page writes again.
+            const invalidate = () => { forget(); db.close(); };
             db.onversionchange = invalidate;
             db.onclose = invalidate;
             resolve(db);
         };
         request.onerror = () => reject(request.error);
-    }).catch(error => { database = undefined; throw error; });
+    }).catch(error => { forget(); throw error; });
+    databases.set(name, opening);
+    return opening;
 }
 
-export const browserDraftStore: RecordCheckpointStore = {
-    async read(key) {
-        const db = await openDatabase();
-        return new Promise((resolve, reject) => {
-            const request = db.transaction("drafts").objectStore("drafts").index("record").get(key);
-            request.onerror = () => reject(request.error);
-            request.onsuccess = () => {
-                const row = request.result;
-                resolve(row?.revision ? { revision: row.revision, value: row.value } : null);
-            };
-        });
-    },
-    async replace(key, expected, next) {
-        const db = await openDatabase();
-        return new Promise<void>((resolve, reject) => {
-            const tx = db.transaction("drafts", "readwrite");
-            const store = tx.objectStore("drafts");
-            tx.oncomplete = () => resolve();
-            tx.onabort = () => reject(tx.error?.name === "ConstraintError" ? stale() : tx.error ?? stale());
-            // A mismatched generation leaves the unique record key occupied and the add aborts.
-            // Clearing leaves an empty marker so a stale writer cannot resurrect discarded text.
-            try {
-                store.delete([key, expected ?? ""]);
-                store.add(next ? { key, ...next } : { key, revision: "" });
-                // Queue the complete CAS while the document still exists. An onsuccess read-modify-write
-                // would need a later event in a document that pagehide may already have destroyed.
-                tx.commit();
-            } catch (error) {
-                tx.abort();
-                reject(error);
-            }
-        });
-    },
-};
+/** Drafts kept in the IndexedDB database `name` on this device. */
+export function browserDraftDatabase(name: string): RecordCheckpointStore {
+    return {
+        async read(key) {
+            const db = await openDatabase(name);
+            return new Promise((resolve, reject) => {
+                const request = db.transaction("drafts").objectStore("drafts").index("record").get(key);
+                request.onerror = () => reject(request.error);
+                request.onsuccess = () => {
+                    const row = request.result;
+                    resolve(row?.revision ? { revision: row.revision, value: row.value } : null);
+                };
+            });
+        },
+        async replace(key, expected, next) {
+            const db = await openDatabase(name);
+            return new Promise<void>((resolve, reject) => {
+                const tx = db.transaction("drafts", "readwrite");
+                const store = tx.objectStore("drafts");
+                tx.oncomplete = () => resolve();
+                tx.onabort = () => reject(tx.error?.name === "ConstraintError" ? stale() : tx.error ?? stale());
+                // A mismatched generation leaves the unique record key occupied and the add aborts.
+                // Clearing leaves an empty marker (no draft text) so a stale writer cannot resurrect discarded text.
+                try {
+                    store.delete([key, expected ?? ""]);
+                    store.add(next ? { key, ...next } : { key, revision: "" });
+                    // Queue the complete CAS while the document still exists. An onsuccess read-modify-write
+                    // would need a later event in a document that pagehide may already have destroyed.
+                    tx.commit();
+                } catch (error) {
+                    tx.abort();
+                    reject(error);
+                }
+            });
+        },
+    };
+}
+export const browserDraftStore: RecordCheckpointStore = browserDraftDatabase(RECORD_DRAFTS_DATABASE);
 
 /** Serializes writes from one session. The storage CAS protects independent clients. */
 export class DraftCheckpoint {
