@@ -682,3 +682,127 @@ fn a_peer_that_spoke_and_left_before_the_join_was_answered_is_not_shown() {
     step(&mut a, &mut b);
     assert_eq!(svc.stream_joins(), before, "and A stays joined");
 }
+
+/// A presence message is attributed by the receiver's confirmed policy: to an
+/// active sending device's own account, or to a grant of that account. Only a
+/// hosted device speaks for the grants of other members.
+#[test]
+fn presence_is_attributed_only_to_what_the_sending_device_may_speak_for() {
+    use crate::log::{LogClient, LogRequest};
+    use crate::policy::{GrantState, SERVICE_ACCOUNT};
+    use mdbn_wire::client::{PresenceEntry, PresenceMsg};
+    use mdbn_wire::envelope::{Item, ItemKind};
+    use mdbn_wire::policy::DeviceKind;
+    use mdbn_wire::schema::Wire;
+
+    let (svc, mut a, mut b) = pair();
+    b.r.subscribe_presence(b.s, NOTE).unwrap();
+    a.r.presence_join(a.s, NOTE, state("viewing")).unwrap();
+    step(&mut a, &mut b);
+    assert_eq!(last_peers(&mut b).map(|p| p.len()), Some(1));
+    let stream = b.r.presence_stream_for_test(NOTE).expect("joined");
+
+    let other = B16([0xb0; 16]);
+    let grant = B16([0x61; 16]);
+    let (member, hosted, revoked, unknown) = (
+        B16([103; 16]),
+        B16([104; 16]),
+        B16([105; 16]),
+        B16([0xc0; 16]),
+    );
+    let template = b.r.policy.devices.values().next().unwrap().clone();
+    for (device, account, kind, active) in [
+        (member, other, DeviceKind::Desktop, true),
+        (hosted, SERVICE_ACCOUNT, DeviceKind::Hosted, true),
+        (revoked, other, DeviceKind::Desktop, false),
+    ] {
+        let mut d = template.clone();
+        d.account = account;
+        d.kind = kind;
+        d.active = active;
+        b.r.policy.devices.insert(device, d);
+    }
+    b.r.policy.grants.insert(
+        grant,
+        GrantState {
+            installation: B16([0x62; 16]),
+            app_id: "owner-app".into(),
+            account: crate::testkit::TEST_OWNER,
+            capabilities: Default::default(),
+            client_pk: mdbn_wire::common::B32([0; 32]),
+            file_folders: None,
+            folder_scoped: false,
+            active: true,
+            approved: None,
+            approved_folders: None,
+            approved_seq: None,
+            approved_by: None,
+        },
+    );
+
+    let epoch = b.r.policy.epoch;
+    let say = |device: B16, session: u8, text: &str| {
+        let mut c = svc.client(device);
+        c.call(LogRequest::StreamJoin {
+            collection: COL,
+            stream,
+        })
+        .unwrap();
+        let msg = PresenceMsg {
+            roster: vec![B16([session; 16])],
+            entries: vec![PresenceEntry {
+                session: B16([session; 16]),
+                grant: Some(grant),
+                app: Some("claimed".into()),
+                state: state(text),
+            }],
+        };
+        let item = Item {
+            kind: ItemKind::Ephemeral,
+            collection: COL,
+            seq: None,
+            prev: None,
+            epoch: Some(epoch),
+            signer: Some(device),
+            salt: Some(B16([9; 16])),
+            idem: None,
+            refs: None,
+            stream: Some(stream),
+            body: mdbn_wire::common::Bytes(msg.to_bytes().unwrap()),
+            sig: None,
+        };
+        c.call(LogRequest::StreamSend {
+            collection: COL,
+            stream,
+            message: item.to_bytes().unwrap(),
+        })
+        .unwrap();
+    };
+    say(member, 1, "member");
+    say(hosted, 2, "hosted");
+    say(revoked, 3, "revoked");
+    say(unknown, 4, "unknown");
+    b.pump();
+    let peers = last_peers(&mut b).expect("pushed");
+    let shown = |text: &str| peers.iter().find(|p| p.state == state(text));
+    let member = shown("member").expect("an active member is shown");
+    assert_eq!(
+        (member.account, member.app.as_deref()),
+        (Some(other), Some("claimed")),
+        "as itself, not as the other member's grant it named"
+    );
+    let hosted = shown("hosted").expect("the hosted device is shown");
+    assert_eq!(
+        (hosted.account, hosted.app.as_deref()),
+        (Some(crate::testkit::TEST_OWNER), Some("owner-app")),
+        "a hosted device speaks for the grants it serves"
+    );
+    assert!(
+        shown("revoked").is_none(),
+        "an inactive device is not shown"
+    );
+    assert!(
+        shown("unknown").is_none(),
+        "an unenrolled device is not shown"
+    );
+}

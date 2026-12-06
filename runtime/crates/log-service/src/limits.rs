@@ -56,6 +56,9 @@ pub const EPH_MAX_MESSAGE: usize = 16 * 1024;
 pub const EPH_RATE_MSGS: u64 = 30;
 /// Bytes per second per session per stream.
 pub const EPH_RATE_BYTES: u64 = 256 * 1024;
+/// Stream joins per second per session, after a burst of
+/// [`EPH_MAX_STREAMS_PER_CONN`]: a rekey moves every stream at once.
+pub const EPH_JOIN_RATE: u64 = 4;
 /// Sessions per stream.
 pub const EPH_MAX_SESSIONS: usize = 64;
 /// Streams joined per connection. Small enough that a hibernating host keeps a
@@ -65,6 +68,8 @@ pub const EPH_MAX_STREAMS_PER_CONN: usize = 32;
 pub const EPH_MAX_STREAMS: usize = 4096;
 /// Server buffer per receiving session.
 pub const EPH_BUFFER_BYTES: usize = 256 * 1024;
+/// Stream membership events queued for one connection before it is closed.
+pub const MEMBERSHIP_QUEUE_BYTES: usize = 256 * 1024;
 
 /// Default quotas (§11). The storage quota caps log bytes, everything but
 /// files: an abuse limit set well above any real collection's notes.

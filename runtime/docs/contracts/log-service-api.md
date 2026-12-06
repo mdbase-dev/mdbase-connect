@@ -520,11 +520,13 @@ stream-event = { 0: uuid, 1: bstr .size 16, 2: uuid, 3: &( joined: 0, left: 1 ) 
 | Limit | Value |
 |---|---|
 | Message size | 16 KiB (a future room profile may negotiate 64 KiB) |
-| Send rate per session per stream | 30 messages/s and 256 KiB/s |
+| Send rate per session per stream | 30 messages/s and 256 KiB/s; leaving and joining again does not reset it |
+| Joins per session | 4/s after a burst of 32 |
 | Sessions per stream | 64 |
 | Streams joined per connection | 32 |
 | Active streams per collection | 4,096 |
 | Server buffer per receiving session | 256 KiB; beyond it, the oldest queued messages are dropped |
+| Membership events queued per session | 256 KiB; beyond it, the service may close the connection rather than drop one |
 
 ## 9. Subscribe and push
 

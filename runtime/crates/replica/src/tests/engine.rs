@@ -114,7 +114,7 @@ pub(super) const COL: B16 = B16([7; 16]);
 const BOOT: u64 = 2;
 
 /// Every device a test node can be (`n + 100` for nodes 1..=9).
-fn test_devices() -> Vec<B16> {
+pub(super) fn test_devices() -> Vec<B16> {
     (101..=109u8).map(|d| B16([d; 16])).collect()
 }
 
@@ -4236,6 +4236,7 @@ fn opaque_checkpoint_failures_fault_until_reopen_without_serving_or_sealing() {
             inner: Box::new(PlainSealer::for_device(B16([101; 16]))),
             no_export: no_export.clone(),
             fail_import: fail_import.clone(),
+            rewrite: None,
         };
         let mut a = node_with(
             &svc,

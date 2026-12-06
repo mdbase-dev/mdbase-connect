@@ -103,11 +103,17 @@ struct ConnOut {
     closed: AtomicBool,
     /// The hello token expired: the writer closes with [`CLOSE_EXPIRED`].
     expired: AtomicBool,
+    /// The outbox overflowed: the reader stops, and the writer closes with
+    /// [`CLOSE_OVERFLOW`].
+    overflow: tokio::sync::Notify,
 }
 
 /// The socket's hello token expired (the Durable Object's close code). The client
 /// reconnects with a fresh token.
 const CLOSE_EXPIRED: u16 = 4401;
+/// The connection fell too far behind on pushes it may not drop (Try Again
+/// Later). The client reconnects and joins its streams again.
+const CLOSE_OVERFLOW: u16 = 1013;
 
 /// A gateway: the service plus connection state.
 pub struct Gateway {
@@ -138,7 +144,11 @@ impl HubHost for Gateway {
         for p in pushes {
             if let Some(c) = conns.get(&p.to) {
                 self.metrics.pushes.fetch_add(1, Ordering::Relaxed);
-                c.outbox.lock().unwrap().push(&p);
+                let mut outbox = c.outbox.lock().unwrap();
+                outbox.push(&p);
+                if outbox.overflowed() {
+                    c.overflow.notify_one();
+                }
                 c.wake.notify_one();
             }
         }
@@ -331,6 +341,7 @@ where
         wake: tokio::sync::Notify::new(),
         closed: AtomicBool::new(false),
         expired: AtomicBool::new(false),
+        overflow: tokio::sync::Notify::new(),
     });
     gw.conns.lock().unwrap().insert(id, out.clone());
     gw.metrics.connections.fetch_add(1, Ordering::Relaxed);
@@ -338,7 +349,13 @@ where
     let (pong, mut pongs) = tokio::sync::mpsc::channel(1);
     let writer = tokio::spawn(async move {
         loop {
-            let next = w.outbox.lock().unwrap().pop();
+            let next = {
+                let mut outbox = w.outbox.lock().unwrap();
+                if outbox.overflowed() {
+                    break;
+                }
+                outbox.pop()
+            };
             let msg = match next {
                 Some(f) => Message::Binary(f.into()),
                 None if w.closed.load(Ordering::Acquire) => break,
@@ -351,10 +368,17 @@ where
                 break;
             }
         }
-        if w.expired.load(Ordering::Acquire) {
+        let close = if w.expired.load(Ordering::Acquire) {
+            Some((CLOSE_EXPIRED, "expired"))
+        } else if w.outbox.lock().unwrap().overflowed() {
+            Some((CLOSE_OVERFLOW, "overflow"))
+        } else {
+            None
+        };
+        if let Some((code, reason)) = close {
             let frame = axum::extract::ws::CloseFrame {
-                code: CLOSE_EXPIRED,
-                reason: "expired".into(),
+                code,
+                reason: reason.into(),
             };
             let _ = sink.send(Message::Close(Some(frame))).await;
         }
@@ -370,6 +394,7 @@ where
                 out.expired.store(true, Ordering::Release);
                 break;
             }
+            _ = out.overflow.notified() => break,
             m = stream.next() => m,
         };
         match msg {

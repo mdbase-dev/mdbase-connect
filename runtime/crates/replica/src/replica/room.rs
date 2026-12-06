@@ -776,11 +776,18 @@ impl<S: Store> Replica<S> {
                 mutation.ops.as_slice(),
                 [rt::Op::Legacy(Op::Update(u))] if u.id == *record
             );
+            // Carried only as written: within the size a checkpoint may have,
+            // and what its `state` names.
             let data = mutation
                 .room
                 .as_ref()
                 .filter(|_| checkpoint)
-                .and_then(|room| room.data.as_ref())
+                .and_then(|room| {
+                    room.data.as_ref().filter(|data| {
+                        data.0.len() <= MAX_DATA_BYTES
+                            && mdbn_wire::hash::sha256(&data.0) == room.state
+                    })
+                })
                 .map(|data| data.0.clone());
             out.push((
                 *record,
@@ -819,10 +826,11 @@ impl<S: Store> Replica<S> {
             }
             let bytes = body.as_ref().map_or(0, String::len) + data.as_ref().map_or(0, Vec::len);
             let cost = bytes.saturating_mul(room.local.len());
-            if room.backlog > 0 && room.backlog.saturating_add(cost) > MAX_BACKLOG_BYTES {
+            if room.backlog.saturating_add(cost) > MAX_BACKLOG_BYTES {
                 // Catching up on more than a session should be handed entry
-                // by entry: what is queued for it goes, and the record is
-                // given once when the queue is next drained.
+                // by entry, or one entry too large to copy to every session:
+                // what is queued for it goes, and the record is given once
+                // when the queue is next drained.
                 room.told = None;
                 self.rooms.stale = true;
                 self.pushes.retain(
