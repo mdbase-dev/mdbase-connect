@@ -111,6 +111,9 @@ class Binding {
   /** Whether the text may hold a carriage return. The editor counts every
    * line break as one character, so positions then differ. */
   private returns: boolean;
+  /** Whether the text may hold something other than characters, an embed:
+   * it counts in the text's positions and is not in its string. */
+  private embeds: boolean;
   private peers: readonly RoomPeer[] = [];
   private published: string | null = null;
   private stopped = false;
@@ -124,6 +127,7 @@ class Binding {
     this.editorFrom = options.editorFrom?.(view.state.doc) ?? 0;
     this.textFrom = options.textFrom?.(content) ?? 0;
     this.returns = content.includes("\r");
+    this.embeds = text.length !== content.length;
     if (view.state.doc.sliceString(this.editorFrom) !== plain(content.slice(this.textFrom))) {
       throw new Error("the editor does not show the room's text");
     }
@@ -150,7 +154,7 @@ class Binding {
   private changed = (event: Y.YTextEvent, transaction: Y.Transaction): void => {
     if (transaction.origin === this || !this.carries()) return;
     const changes: ChangeSpec[] = [];
-    let exact = !this.returns;
+    let exact = !this.returns && !this.embeds;
     let first: number | null = null;
     let at = 0;
     for (const op of event.delta) {
@@ -159,7 +163,8 @@ class Binding {
         continue;
       }
       first ??= at;
-      if (first < this.textFrom || (typeof op.insert === "string" && op.insert.includes("\r"))) exact = false;
+      if (op.insert !== undefined && typeof op.insert !== "string") this.embeds = true;
+      if (first < this.textFrom || this.embeds || (typeof op.insert === "string" && op.insert.includes("\r"))) exact = false;
       if (!exact) break;
       const from = this.editorFrom + at - this.textFrom;
       if (op.delete !== undefined) {
@@ -169,10 +174,12 @@ class Binding {
     }
     if (first === null) return;
     if (!exact) {
-      // Before the editor's part, or in a text with carriage returns: read the part again.
+      // Before the editor's part, or in a text with carriage returns or
+      // embeds: read the part again.
       const content = this.text.toString();
       if (first < this.textFrom) this.textFrom = this.options.textFrom?.(content) ?? 0;
       this.returns = content.includes("\r");
+      this.embeds = this.text.length !== content.length;
       const edit = replacement(this.view.state.doc.sliceString(this.editorFrom), plain(content.slice(this.textFrom)));
       changes.length = 0;
       if (edit) changes.push({ from: this.editorFrom + edit.from, to: this.editorFrom + edit.to, insert: lines(edit.insert) });
