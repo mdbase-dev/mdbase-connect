@@ -195,8 +195,8 @@ jobs:
         run: |
           snapshot=$(bash scripts/ci/npm-advisory-snapshot.sh)
           if [[ -z "$snapshot" ]]; then
-            echo "::warning::No main advisory dataset yet. The main audit workflow seeds it."
-            exit 0
+            echo "::error::No main advisory dataset. Run the Dependency audit workflow on main to seed it."
+            exit 1
           fi
           gh run download "$snapshot" --name npm-advisories-v1 --dir "$RUNNER_TEMP/dependency-audit"
           node scripts/ci/dependency-age-gate.mjs check "$RUNNER_TEMP/dependency-audit/advisories.json" "$BASE_SHA"

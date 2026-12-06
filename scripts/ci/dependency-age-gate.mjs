@@ -48,10 +48,9 @@ function overdueAdvisories(advisories, { lockfile, workspace }, now) {
   return overdue;
 }
 
-export function introducedAdvisories(snapshot, base, candidate, now = Date.now(), warn = console.warn) {
-  if (now - snapshot.refreshedAt > 3 * day) {
-    warn("::warning::The dependency advisory snapshot is over three days old. Check the Dependency audit refresh.");
-  }
+export function introducedAdvisories(snapshot, base, candidate, now = Date.now()) {
+  assert.ok(now - snapshot.refreshedAt <= 3 * day,
+    "The dependency advisory snapshot is over three days old. Check the Dependency audit refresh.");
   const before = overdueAdvisories(snapshot.advisories, base, now);
   const after = overdueAdvisories(snapshot.advisories, candidate, now);
   return [...after.difference(before)].sort();
