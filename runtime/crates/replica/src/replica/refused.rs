@@ -377,28 +377,6 @@ impl<S: Store> Replica<S> {
     ) -> Result<Vec<RefusedFile>, StoreError> {
         // `submitted` marks a client `submit` row, distinct from disk captures
         // (including resource disk edits, which are `api`) and hold resolutions.
-        // The room exit owns these bytes until its conditional capture settles.
-        // A stale decision is retried against the newly confirmed record.
-        if !submitted
-            && m.source == Source::External
-            && problem.reason.as_deref() == Some("revision")
-            && let [rt::Op::Legacy(Op::Document(d))] = &m.ops[..]
-            && d.if_revision.is_some()
-            && let (Some(base), Some(proposed)) = (&d.base, &d.new)
-        {
-            // A live exit retries the decision. After handoff the ordinary choice
-            // owns the rejected capture only while it offers those exact bytes.
-            if self.room_file_row(&base.path).is_some_and(|row| {
-                row.room_file
-                    .as_ref()
-                    .is_some_and(|room| room.record == d.id)
-            }) || matches!(
-                (&proposed.doc, self.store.hold(&d.id)?.as_ref().map(|hold| &hold.mine)),
-                (Text::Inline(doc), Some(TextOrBlob::Text(mine))) if doc == mine
-            ) {
-                return Ok(Vec::new());
-            }
-        }
         let from_app = submitted;
         Ok(self
             .targets(m, effects)?
@@ -545,7 +523,7 @@ impl<S: Store> Replica<S> {
             theirs: confirmed.map(|r| TextOrBlob::Text(r.doc)),
             saves: 1,
         };
-        self.store.commit(Tx {
+        self.commit_file_choices(Tx {
             holds_put: vec![hold],
             ack_observations: vec![token],
             meta: vec![rest.meta()],

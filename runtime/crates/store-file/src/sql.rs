@@ -1559,9 +1559,7 @@ impl<I: IndexStorage> Store for SqlStore<I> {
                     room_file: match tail {
                         [] => None, // Ordinary fence row (including stores upgraded from v3).
                         [Cbor::Array(fields)] => {
-                            let [record, Cbor::Array(bodies), removed, saved, marker @ ..] =
-                                fields.as_slice()
-                            else {
+                            let [record, Cbor::Array(bodies), saved] = fields.as_slice() else {
                                 return Err(corrupt("room file history"));
                             };
                             if bodies.len() > 32 {
@@ -1573,13 +1571,7 @@ impl<I: IndexStorage> Store for SqlStore<I> {
                                     .iter()
                                     .map(|b| w(b, "confirmed body"))
                                     .collect::<StoreResult<_>>()?,
-                                removed: w(removed, "removed text")?,
                                 saw_save: w(saved, "observed save")?,
-                                header_choice: match marker {
-                                    [] => None,
-                                    [choice] => Some(w(choice, "header choice")?),
-                                    _ => return Err(corrupt("header choice columns")),
-                                },
                             })
                         }
                         _ => return Err(corrupt("editor path columns")),
@@ -1977,15 +1969,11 @@ impl<I: IndexStorage> SqlStore<I> {
                 Cbor::Array(steps),
             ];
             if let Some(h) = &row.room_file {
-                let mut history = vec![
+                let history = vec![
                     h.record.to_cbor(),
                     Cbor::Array(h.bodies.iter().map(|b| b.to_cbor()).collect()),
-                    h.removed.to_cbor(),
                     h.saw_save.to_cbor(),
                 ];
-                if let Some(choice) = &h.header_choice {
-                    history.push(choice.to_cbor());
-                }
                 fields.push(Cbor::Array(history));
             }
             let value = Cbor::Array(fields);

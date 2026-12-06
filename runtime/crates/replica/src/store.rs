@@ -835,16 +835,12 @@ pub struct EditorWrite {
 /// Body evidence since the editor file last agreed with the confirmed record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoomFileHistory {
-    /// The bound record keeps its identity when its path changes before the file settles.
+    /// The record whose confirmed path this file occupies.
     pub record: Uuid,
     /// Up to 32 newest confirmed body hashes, oldest first.
     pub bodies: Vec<Hash>,
-    /// A confirmed change removed text, or a gap prevents proving insertions only.
-    pub removed: bool,
     /// A changed file was observed since agreement, even if its body later reverted.
     pub saw_save: bool,
-    /// Fingerprint of the header choice owned by this row.
-    pub header_choice: Option<Hash>,
 }
 
 impl RoomFileHistory {
@@ -852,14 +848,11 @@ impl RoomFileHistory {
         Self {
             record,
             bodies: Vec::new(),
-            removed: false,
             saw_save: false,
-            header_choice: None,
         }
     }
 
-    pub(crate) fn confirmed(&mut self, body: Hash, removed: bool) {
-        self.removed |= removed;
+    pub(crate) fn confirmed(&mut self, body: Hash) {
         self.bodies.push(body);
         if self.bodies.len() > 32 {
             self.bodies.remove(0);
@@ -973,7 +966,6 @@ impl EditorWrite {
             history.saw_save |= changed;
             if agrees && (history.saw_save || clean) {
                 history.bodies.clear();
-                history.removed = false;
                 history.saw_save = false;
             }
         }
@@ -1489,17 +1481,9 @@ pub trait Store {
     fn observe_editor_file(&mut self, path: &str) -> StoreResult<Vec<Observation>> {
         self.observe(Some(&[path.to_owned()]))
     }
-    /// Read a handoff source by name, or drain the scheduled scan at move expiry.
-    fn observe_room_files(&mut self, path: Option<&str>) -> RoomRead<Vec<Observation>> {
-        match path {
-            Some(path) => self.observe_editor_file(path),
-            None => self.observe(None),
-        }
-        .map(Ok)
-    }
-    /// Inspect the source for verified absence before the named room observation.
-    fn room_file_base(&self, path: &str) -> RoomRead<FileBase> {
-        self.editor_file_base(path).map(Ok)
+    /// Observe this room file, distinguishing an unreadable file from a store fault.
+    fn observe_room_file(&mut self, path: &str) -> RoomRead<Vec<Observation>> {
+        self.observe_editor_file(path).map(Ok)
     }
     /// Set the token’s record credit for acknowledgement after the choice commits.
     fn credit_room_draft(&mut self, _token: ObservationId, _id: Uuid) -> StoreResult<()> {
@@ -1641,14 +1625,6 @@ pub trait Store {
     /// Whether records are user-visible files that the store publishes and observes.
     fn has_files(&self) -> bool {
         false
-    }
-    /// Whether this name is already in the watcher’s bounded move-pairing window.
-    fn waiting_for_file_move(&self, _path: &str) -> bool {
-        false
-    }
-    /// Configured period for correlating a missing file with its new name.
-    fn file_move_window_ms(&self) -> u64 {
-        0
     }
     /// Whether this store observes this collection path under the given inclusion settings.
     fn mirrors_path(&self, _path: &str, _settings: &Option<FileInclusion>) -> StoreResult<bool> {

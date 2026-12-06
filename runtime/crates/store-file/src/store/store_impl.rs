@@ -263,39 +263,10 @@ impl<P: FilePlatform + 'static, M: Store, D: DiskDb> Store for FileStore<P, M, D
             .ok_or_else(suspended)?
             .map_err(ReadError::ordinary)
     }
-    fn observe_room_files(
-        &mut self,
-        path: Option<&str>,
-    ) -> mdbn_replica::store::RoomRead<Vec<Observation>> {
+    fn observe_room_file(&mut self, path: &str) -> mdbn_replica::store::RoomRead<Vec<Observation>> {
         let timers = self.timers.clone();
-        let read = if let Some(path) = path {
-            #[cfg(feature = "testing")]
-            if let Some(save) = self.hooks.before_observation.take() {
-                save();
-            }
-            let result = run_ready(&timers, self.editor_observation_task(path, true));
-            #[cfg(feature = "testing")]
-            if let Some(after) = self.hooks.after_observation.take() {
-                after();
-            }
-            result
-        } else {
-            run_ready(&timers, self.observe_task(None))
-        };
+        let read = run_ready(&timers, self.editor_observation_task(path, true));
         ReadError::room(read.ok_or_else(suspended)?)
-    }
-    fn room_file_base(
-        &self,
-        path: &str,
-    ) -> mdbn_replica::store::RoomRead<mdbn_replica::store::FileBase> {
-        #[cfg(feature = "testing")]
-        if self.hooks.fail_room_base.take() {
-            return ReadError::room(Err(ReadError::File(FsError::new(
-                FsErrorKind::NoSpace,
-                "room source",
-            ))));
-        }
-        ReadError::room(self.read_editor_base(path))
     }
     fn credit_room_draft(&mut self, token: ObservationId, id: Uuid) -> StoreResult<()> {
         let observation = self
@@ -397,12 +368,6 @@ impl<P: FilePlatform + 'static, M: Store, D: DiskDb> Store for FileStore<P, M, D
     fn has_files(&self) -> bool {
         true
     }
-    fn waiting_for_file_move(&self, path: &str) -> bool {
-        FileStore::waiting_for_file_move(self, path)
-    }
-    fn file_move_window_ms(&self) -> u64 {
-        self.cfg.move_window_ms
-    }
     /// Whether a file publication completes before the next client request.
     fn publishes_immediately(&self) -> bool {
         !self.cfg.queued_publication
@@ -498,18 +463,6 @@ impl<P: FilePlatform + 'static, M: Store, D: DiskDb> Store for FileStore<P, M, D
     ) -> mdbn_replica::store::StoreFuture<'a, Vec<Observation>> {
         let paths = paths.map(<[String]>::to_vec);
         Box::pin(async move { self.observe_task(paths).await.map_err(ReadError::ordinary) })
-    }
-}
-
-#[cfg(feature = "testing")]
-impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
-    /// Restore access immediately after the next named handoff read.
-    pub fn testing_after_room_observation(&self, action: Box<dyn FnOnce()>) {
-        self.hooks.after_observation.replace(Some(action));
-    }
-    /// Race a file save with the next room handoff's named observation.
-    pub fn testing_before_room_observation(&self, save: Box<dyn FnOnce()>) {
-        self.hooks.before_observation.replace(Some(save));
     }
 }
 

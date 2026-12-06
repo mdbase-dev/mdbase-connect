@@ -1088,26 +1088,6 @@ so no replica lists a conflict the hold decision settled. `<device>` in a `keep_
 path is the host's computer name when it sets one, else the device ID's first eight
 hex digits.
 
-The room editor row remembers the displayed sides of its header choice.
-When those sides still match, Keep mine and Use apply the chosen header to
-the current confirmed body when the chosen body equals the base or the
-confirmed body, or a live read of the room file still contains it. Otherwise
-the answer submits the entire chosen document.
-
-A header-only answer preserves the current confirmed path and never reverses a rename.
-A whole-document answer at a note’s earlier displayed name returns the note to that
-name, as it does without a room. One exception applies while the room row at
-the missing source is waiting for the watcher to report its move or unlink.
-A whole-document answer to that displaced choice uses the note’s surviving
-name during this window.
-
-Keep both also preserves the saved file as a conflict copy. If the peer
-deletes the record before the answer, the marker clears and the ordinary
-choice applies to the complete document. If deletion races a queued header
-answer, a surviving independent saved body can still be offered against
-deletion on the original ID. The replica settles the header before comparing the body. A body conflict offers the
-file and confirmed text on the original record ID through the choices above.
-
 **`suspect_write`** covers files whose provenance could not be verified: torn writes,
 the first scan after an OS crash, and the rule that one "missing" observation is not
 a delete. The exact rules are a `FilePlatform` concern, pending platform-specific implementation. The reasons
@@ -1993,106 +1973,35 @@ the editor or publishing to the path.
 
 ### 14.1 File held by a room member
 
-When the session holding a file also joins its record's room, it owns the
-body in the file. The fence continues to deliver confirmed headers. The
-replica captures header edits separately and compares verified body bytes
-with confirmed room entries to establish agreement. Notes outside a room keep their ordinary editor, file and conflict behaviour.
+When the same session holds a note's file and joins its room, the editor owns
+the body in that file. Headers still use the ordinary editor fence. Each note
+can bind one file at its current confirmed name. A join that would bind a
+missing file, a different note's file, or a file or note with an open choice
+is refused. The editor can join again when the file and note are available.
 
-Leaving the room or releasing the path starts exit. If the holder loses its
-local editor session, it can reclaim its path and rejoin within 15 seconds,
-including after restart.
-The body decision waits for queued writes and header resolution. An editor
-still holding the path supplies a clean report matching the verified file
-or releases the path. A local rename of the bound or exit-pending file to
-a free name carries its identity and agreement through the correlated move.
-If the indexed source is missing when the peer also renames the note, the replica waits through the watcher's
-move window for a local move or unlink. A correlated move keeps the saved file
-on the original note. A verified unlink ends the editor's file claim and
-membership in the room continues. If neither is reported before the window
-ends, ordinary publication resumes.
+A rename, deletion, missing file, or open choice (including a header choice)
+ends the binding. Except as below, the holder receives `room-end` with
+reason `file_released`.
+When a peer renames or deletes a bound note whose file holds text the record
+does not, its verified draft is offered as an ordinary choice on the same
+note. A file the confirmed text only typed on from holds no draft. After a
+peer's rename with no draft to offer, the holder stays in the room without a
+bound file, so the checkpoint its editor sends on closing reaches the renamed
+note. A choice opened while bound also takes the verified draft as mine.
 
-Let K be the agreed body, F the verified file body and R the confirmed record body.
+When the holder leaves or releases the file, a saved body equal to the
+confirmed body, the last agreed body, or one of the last 32 remembered
+confirmed bodies takes the confirmed body immediately. So does a saved body
+that the confirmed body extends by one run of text, when the file removed
+nothing from the agreement: someone went on typing after the save. Otherwise
+the replica decides once, 15 seconds after exit. If no body change was confirmed since
+agreement, it submits the file body. Concurrent changes use the ordinary
+three-way merge from the agreement, with both sides offered on conflict.
+The ordinary external-edit path handles a refused submission.
 
-1. If F equals R, K or one of the remembered record bodies since agreement,
-   the result is R.
-2. If no body change was confirmed since agreement, the result is F.
-3. Otherwise, align K with F and R by the same longest common subsequences
-   of lines as the ordinary three-way body merge. Skip its append-append
-   shortcut. Between successive base lines unchanged on both sides, keep a
-   one-sided change or an identical change once. For different changes to the
-   same chunk, let S be the shorter side and L the longer. Take L only when
-   all three conditions hold, in this order.
-
-   - Every Unicode scalar of the base chunk occurs in S in order.
-   - L is S with one contiguous insertion. Trim the common prefix, then the
-     common suffix of the remaining scalars of S and L. S must have nothing
-     left. The insertion offset in S is the end of the common prefix.
-   - Trim the base chunk and S the same way. The insertion falls before,
-     at either boundary of, or after the region left in S. An insertion
-     strictly inside that region gives a choice.
-
-   Taking a longer file chunk also requires that no removal was confirmed
-   since agreement. An unresolved chunk, an exhausted alignment budget, or a
-   merged document above the synced-record size limit gives a body conflict.
-   Inputs are bounded to one MiB.
-4. If the result equals R, the file can take R immediately after the gates
-   above. A conflict or any other result waits until 15 seconds from exit.
-   Recompute on each intervening record revision. Submit the merged body
-   conditional on the revision compared. A stale-revision refusal requires a
-   fresh decision from K. On confirmation by entry or snapshot receipt, F
-   becomes the agreement and the new history starts with the confirmed result. If the file has changed
-   again, merge the later save from F using the same elapsed deadline.
-   Otherwise the fence delivers the result while the path is held and
-   ordinary conditional publication delivers it after release. A merge
-   credits a file publication proof only when its body equals the observed
-   file body byte for byte.
-
-The deadline reserves a lost holder's row and gives peers time to checkpoint
-before an uncertain decision. Expiry of the reservation adds no second wait.
-A restart starts the reservation again, so repeated restarts can postpone
-the decision. After restart the replica reads the file and recovers F when its hash
-matches the indexed observation. A read error leaves the capture unsettled
-for retry. A successful read that cannot verify F ends the agreement.
-Ordinary ingest offers a changed file against the confirmed record when
-its provenance cannot be established.
-
-When a note leaves a name, an unagreed, verified draft at that name goes to
-the ordinary whole-document choice on its own note. An existing choice keeps
-its base and its peer side, and shows the newer saved text as mine. If the
-replica cannot verify the file as text, an existing choice keeps its displayed
-sides. The ordinary editor fence keeps a claim and any delivery still owed.
-Later saves at the old name follow ordinary file handling.
-
-A join that would bind a file is declined while a different note owns the
-name or has a pending move carrying its binding there. Settlement or rejection
-of the move resolves the ownership. An open choice on another note displaying
-that name also prevents binding, even when the joining note already has its
-own confirmed file there. Answering the choice removes that restriction.
-The editor can still report its ordinary claims.
-
-When the replica releases a member's last bound file for the note, that
-session receives `room-end` with reason `file_released`. Other members
-continue in the room. If the file is absent at admission, the editor can create
-it with its first save. Leaving it absent until release lets ordinary
-publication create the confirmed document.
-
-A stop between committing the choice and acknowledging its file can leave an
-additional answerable choice on the successor offering the same draft.
-A stop before the first replica commit of a carried move can leave the draft
-offered on a fresh note at the assigned name.
-Restarting during the watcher's pairing window can leave the draft of a
-subsequently deleted note offered on a fresh ID.
-If a peer deletion alone becomes durable before the draft's choice, reopening
-can recover the draft as an offer on a fresh ID.
-
-When the editor rejoins at a new name while the old file still awaits
-settlement, both bindings continue to remember confirmed body changes on the
-same note. Each remembers the latest 32 confirmed body revisions since its
-agreement. A snapshot gap or a change without inspectable edits counts as a
-possible removal when resolving an overlap. A header conflict leaves the
-body agreement active. A verified save or a fresh clean report can establish
-a new agreement when its body matches the confirmed record. A timestamp
-change alone does not establish agreement.
+A lost local session has 15 seconds to reclaim the file and rejoin, including
+after a replica restart. Losing the link to the log service leaves an active
+local binding intact. Files outside a room retain ordinary editor behavior.
 
 ## 15. Rooms
 

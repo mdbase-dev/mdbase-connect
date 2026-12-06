@@ -501,8 +501,8 @@ impl<S: Store> Replica<S> {
     pub(super) fn end_released_room_members(&mut self, releases: Vec<(SessionId, Uuid)>) {
         for (session, record) in releases {
             if self
-                .room_rows_for_record(record)
-                .any(|row| self.owner(&row.path) == Some(session))
+                .room_row_for_record(record)
+                .is_some_and(|row| self.owner(&row.path) == Some(session))
                 || !self.room_remove(record, session)
             {
                 continue;
@@ -981,18 +981,5 @@ impl<S: Store> Replica<S> {
     #[cfg(test)]
     pub(crate) fn room_stream_for_test(&self, record: Uuid) -> Option<B16> {
         self.rooms.records.get(&record)?.channel.joined()
-    }
-}
-
-#[cfg(feature = "test-fixtures")]
-impl<S: Store> Replica<S> {
-    /// Records this local session is currently joined to, including unclaimed rooms.
-    pub fn testing_session_rooms(&self, session: SessionId) -> std::collections::BTreeSet<B16> {
-        self.rooms
-            .records
-            .keys()
-            .filter(|id| self.room_member(**id, session))
-            .copied()
-            .collect()
     }
 }

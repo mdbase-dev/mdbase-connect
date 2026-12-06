@@ -53,87 +53,7 @@ pub fn merge_body(base: &str, first: &str, second: &str) -> Option<String> {
         out.push_str(st);
         return Some(out);
     }
-    diff3::<false>(
-        &lines(base),
-        &lines(first),
-        &lines(second),
-        &mut 0,
-        |_, _, _| None,
-    )
-}
-
-/// Merge a verified editor file with its confirmed room record after handoff.
-/// Peers may have received the same insertion, including an append. Align both
-/// texts to the agreement before resolving such an overlap.
-pub fn merge_room_body(base: &str, file: &str, record: &str, removed: bool) -> Option<String> {
-    let mut work = ROOM_ALIGNMENT_WORK;
-    merge_room_body_with_budget(base, file, record, removed, &mut work)
-}
-
-// Frontier advances and matched lines across both alignments.
-const ROOM_ALIGNMENT_WORK: u64 = 1_000_000;
-
-fn merge_room_body_with_budget(
-    base: &str,
-    file: &str,
-    record: &str,
-    removed: bool,
-    work: &mut u64,
-) -> Option<String> {
-    if [base, file, record].iter().any(|s| s.len() > 1_048_576) {
-        return None;
-    }
-    if file == record || file == base {
-        return Some(record.into());
-    }
-    if record == base {
-        return Some(file.into());
-    }
-    diff3::<true>(
-        &lines(base),
-        &lines(file),
-        &lines(record),
-        work,
-        |base, file, record| {
-            let f = file.concat();
-            let r = record.concat();
-            let (short, long, take) = if f.len() < r.len() {
-                (&f, &r, record)
-            } else if !removed && r.len() < f.len() {
-                (&r, &f, file)
-            } else {
-                return None;
-            };
-            let base = base.concat();
-            let mut scalars = short.chars();
-            if !base.chars().all(|c| scalars.any(|s| s == c)) {
-                return None;
-            }
-            let insertion = changed_region(short, long);
-            let change = changed_region(short, &base);
-            (insertion.is_empty()
-                && (insertion.start <= change.start || insertion.start >= change.end))
-                .then_some(take)
-        },
-    )
-}
-
-/// Byte range in `text` after trimming equal scalars, prefix first.
-fn changed_region(text: &str, other: &str) -> std::ops::Range<usize> {
-    let prefix: usize = text
-        .chars()
-        .zip(other.chars())
-        .take_while(|(a, b)| a == b)
-        .map(|(c, _)| c.len_utf8())
-        .sum();
-    let suffix: usize = text[prefix..]
-        .chars()
-        .rev()
-        .zip(other[prefix..].chars().rev())
-        .take_while(|(a, b)| a == b)
-        .map(|(c, _)| c.len_utf8())
-        .sum();
-    prefix..text.len() - suffix
+    diff3(&lines(base), &lines(first), &lines(second))
 }
 
 /// The style of the first line terminator in `texts`, in order (`\n` when
@@ -161,17 +81,7 @@ fn intern<'a>(table: &mut BTreeMap<&'a str, u32>, ls: &[&'a str]) -> Vec<u32> {
         .collect()
 }
 
-fn diff3<'a, const BOUNDED: bool>(
-    base: &'a [&'a str],
-    first: &'a [&'a str],
-    second: &'a [&'a str],
-    work: &mut u64,
-    resolve_overlap: impl Fn(&'a [&'a str], &'a [&'a str], &'a [&'a str]) -> Option<&'a [&'a str]>,
-) -> Option<String> {
-    // Bound the linear setup as well as the Myers search.
-    if BOUNDED {
-        *work = work.checked_sub((base.len() + first.len() + second.len()) as u64)?;
-    }
+fn diff3(base: &[&str], first: &[&str], second: &[&str]) -> Option<String> {
     let mut table = BTreeMap::new();
     let (b, f, s) = (
         intern(&mut table, base),
@@ -180,11 +90,11 @@ fn diff3<'a, const BOUNDED: bool>(
     );
     // For each base line, its aligned line in each side (if any).
     let mut in_first = vec![None; b.len()];
-    for (i, j) in lcs_pairs::<_, BOUNDED>(&b, &f, work)? {
+    for (i, j) in lcs_pairs(&b, &f) {
         in_first[i] = Some(j);
     }
     let mut in_second = vec![None; b.len()];
-    for (i, j) in lcs_pairs::<_, BOUNDED>(&b, &s, work)? {
+    for (i, j) in lcs_pairs(&b, &s) {
         in_second[i] = Some(j);
     }
     let mut out = String::new();
@@ -202,7 +112,7 @@ fn diff3<'a, const BOUNDED: bool>(
         } else if fc == bc {
             &second[si..send]
         } else {
-            resolve_overlap(&base[bi..bend], &first[fi..fend], &second[si..send])?
+            return None;
         };
         for l in take {
             out.push_str(l);
@@ -322,55 +232,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn changing_checklist_line_endings_exhausts_the_room_alignment_budget() {
-        let base = "- [ ] a checklist item\n".repeat(32_768);
-        let file = base.replace('\n', "\r\n");
-        let record = base.replacen("[ ]", "[x]", 1);
-        let mut remaining = ROOM_ALIGNMENT_WORK;
-        assert_eq!(
-            merge_room_body_with_budget(&base, &file, &record, true, &mut remaining),
-            None
-        );
-        assert_eq!(remaining, 0);
-    }
-
-    #[test]
-    fn a_room_merge_accepts_exactly_one_mibibyte() {
-        let doc = "a".repeat(1_048_576);
-        assert_eq!(
-            merge_room_body("", &doc, "", false).as_deref(),
-            Some(doc.as_str())
-        );
-    }
-
-    #[test]
-    fn room_merge_preserves_one_sided_and_identical_edits() {
-        let mut texts = vec![String::new()];
-        // All strings of length zero through four over a letter and a newline.
-        for _ in 0..4 {
-            texts = std::iter::once(String::new())
-                .chain(
-                    texts
-                        .iter()
-                        .flat_map(|prefix| ['a', '\n'].map(|c| format!("{prefix}{c}"))),
-                )
-                .collect();
-        }
-        for base in &texts {
-            for edit in &texts {
-                for removed in [true, false] {
-                    for (file, record) in [(edit, base), (base, edit), (edit, edit)] {
-                        assert_eq!(
-                            merge_room_body(base, file, record, removed).as_ref(),
-                            Some(edit)
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
     fn identity_rules() {
         assert_eq!(merge_body("a\n", "a\n", "b\n").as_deref(), Some("b\n"));
         assert_eq!(merge_body("a\n", "b\n", "a\n").as_deref(), Some("b\n"));
@@ -471,38 +332,5 @@ mod tests {
                 .reason,
             "edits_overlap_or_unordered"
         );
-    }
-    #[test]
-    fn room_overlap_preserves_the_shorter_change_in_one_piece() {
-        for (base, short, long, merges) in [
-            ("A note.", "A note", "A note. remote", false),
-            ("A note.", "A note!", "A note!. remote", false),
-            (
-                "paragraph",
-                "token00z paragraph",
-                "token03z token06z paragraph",
-                false,
-            ),
-            ("", "hel", "hello wor", true),
-            ("a b", "a typed b", "a peer typed b", true),
-            ("ab cd", "ab new cd", "ab new c:d", true),
-            ("", "hello", "heLllo", false),
-            ("ab", "aβb", "XaβbY", false),
-            ("Ω🙂", "Ω猫🐾🙂", "Ω猫🐠🐾🙂", false),
-            ("Ω🙂", "Ω猫🐾🙂", "Ω猫🐾🐠🙂", true),
-        ] {
-            for (file, record) in [(short, long), (long, short)] {
-                assert_eq!(
-                    merge_room_body(base, file, record, false).as_deref(),
-                    merges.then_some(long),
-                    "{base:?} {file:?} {record:?}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn a_scalar_cannot_be_assembled_from_bytes_of_two_emoji() {
-        assert_eq!(merge_room_body("", "😃", "😀🍃", false), None);
     }
 }
