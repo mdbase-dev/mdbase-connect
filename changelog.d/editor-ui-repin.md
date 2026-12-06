@@ -1,3 +1,3 @@
 ## Changed
 
-- Pin the Editor to the published shared UI: @mdbase-dev/ui 0.9.9.
+- Pin the Editor to the published shared UI: @mdbase-dev/ui 0.9.12.
