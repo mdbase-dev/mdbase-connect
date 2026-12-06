@@ -981,6 +981,8 @@ pin (0.7.8), with experiments on the binding and the record session.
   the current name after resolving any choice.
 - **Leaving and reclaim.** A saved body matching the confirmed body, the last
   agreement, or a remembered confirmed body takes the current record body.
+  So does a saved body the record extends by one run of text, which is a
+  peer's sentence saved part-way.
   Otherwise the replica gives the holder 15 seconds for a final checkpoint.
   It submits the file body if no body change was confirmed since agreement.
   Concurrent changes use the ordinary three-way merge and conflict choices.

@@ -1987,8 +1987,10 @@ note. A choice opened while bound also takes the verified draft as mine.
 
 When the holder leaves or releases the file, a saved body equal to the
 confirmed body, the last agreed body, or one of the last 32 remembered
-confirmed bodies takes the confirmed body immediately. Otherwise the replica
-decides once, 15 seconds after exit. If no body change was confirmed since
+confirmed bodies takes the confirmed body immediately. So does a saved body
+that the confirmed body extends by one run of text, when the file removed
+nothing from the agreement: someone went on typing after the save. Otherwise
+the replica decides once, 15 seconds after exit. If no body change was confirmed since
 agreement, it submits the file body. Concurrent changes use the ordinary
 three-way merge from the agreement, with both sides offered on conflict.
 The ordinary external-edit path handles a refused submission.

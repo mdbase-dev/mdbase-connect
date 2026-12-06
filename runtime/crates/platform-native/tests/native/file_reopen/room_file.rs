@@ -475,3 +475,47 @@ fn overlapping_continuations_offer_both_saved_documents() {
         Some(w::snapshot::TextOrBlob::Text(remote.into()))
     );
 }
+
+#[test]
+fn a_peer_typing_on_after_the_holder_vanishes_leaves_one_copy() {
+    // The file was saved while the peer was mid-sentence, at the end of a note
+    // with and without a final newline and inside one.
+    for (base, saved, later) in [
+        ("para", "para hel", "para hello wor"),
+        ("para\n", "para hel\n", "para hello wor\n"),
+        ("one\n\npara\n", "one\n\npara hel\n", "one\n\npara hello wor\n"),
+    ] {
+        for restart in [false, true] {
+            let (svc, mut p, mut h) = open_pair("typed-on", base);
+            p.r.room_join(p.s, RID).unwrap();
+            h.r.room_join(h.s, RID).unwrap();
+            save_file(&mut p, &mut h, saved);
+            confirm_body(&mut p, &mut h, base, later);
+            if restart {
+                let (dir, now) = (h.dir.clone(), h.now.clone());
+                drop(h);
+                h = reopen(&svc, dir, 2, now);
+            } else {
+                h.r.close(h.s);
+            }
+            h.advance(ROOM_FILE_RECLAIM_MS + 1);
+            settle(&mut p, &mut h);
+            assert!(h.r.store().hold(&RID).unwrap().is_none());
+            assert_bodies(&p, &h, later, later, later);
+        }
+    }
+}
+
+#[test]
+fn a_deletion_the_peer_never_saw_is_offered_when_the_peer_typed_on() {
+    let (_, mut p, mut h) = open_pair("typed-on-deletion", "hello world");
+    p.r.room_join(p.s, RID).unwrap();
+    h.r.room_join(h.s, RID).unwrap();
+    save_file(&mut p, &mut h, "hello");
+    confirm_body(&mut p, &mut h, "hello world", "hello world!");
+    h.r.close(h.s);
+    h.advance(ROOM_FILE_RECLAIM_MS + 1);
+    settle(&mut p, &mut h);
+    let choice = h.r.store().hold(&RID).unwrap().expect("both sides");
+    assert_eq!(choice.mine, w::snapshot::TextOrBlob::Text("hello".into()));
+}

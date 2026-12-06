@@ -7,6 +7,20 @@ use mdbn_wire::{
     snapshot::TextOrBlob,
 };
 
+/// Someone went on typing at one place after this file was saved: the record
+/// is the file with one run of text added, and the file removed nothing from
+/// the agreement. The file then holds no text the record lacks.
+fn typed_on(agreed: &str, file: &str, record: &str) -> bool {
+    let prefix: usize = file
+        .chars()
+        .zip(record.chars())
+        .take_while(|(a, b)| a == b)
+        .map(|(c, _)| c.len_utf8())
+        .sum();
+    let mut kept = file.chars();
+    record[prefix..].ends_with(&file[prefix..]) && agreed.chars().all(|c| kept.any(|k| k == c))
+}
+
 impl<S: Store> Replica<S> {
     pub(in crate::replica) fn room_file_row(&self, path: &str) -> Option<&EditorWrite> {
         if self.editor_publications.room_paths.is_empty() {
@@ -301,7 +315,8 @@ impl<S: Store> Replica<S> {
         let record_body = row.pieces(&record.doc).1;
         let known = file_body == record_body
             || Some(file_body) == ancestor
-            || history.bodies.contains(&sha256(file_body.as_bytes()));
+            || history.bodies.contains(&sha256(file_body.as_bytes()))
+            || ancestor.is_some_and(|agreed| typed_on(agreed, file_body, record_body));
         let deadline = self.start_room_exit(&path_key(&path));
         if !known && self.now() < deadline {
             if let Some(t) = token {
