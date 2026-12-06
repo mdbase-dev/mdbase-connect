@@ -76,7 +76,8 @@ export interface UpdateBackend {
     onProgress: (progress: number) => void,
     signal: AbortSignal
   ): Promise<void>;
-  installAutomatic(): Promise<void>;
+  /** `hidden`: nobody is using the window, so a relaunched app starts hidden again. */
+  installAutomatic(hidden: boolean): Promise<void>;
   openExternal(url: string): Promise<void>;
 }
 
@@ -180,7 +181,8 @@ export class UpdateCoordinator {
     return this.operation;
   }
 
-  async install(): Promise<DesktopUpdateStatus> {
+  /** `hidden`: a scheduled install while nobody is using the window. */
+  async install(hidden = false): Promise<DesktopUpdateStatus> {
     if (!this.candidate) throw new Error(t(i18n)({ message: "No update is ready to install.", context: "Desktop application" }));
     if (!this.backend.installsAutomatically(this.candidate.target)) {
       if (this.statusValue.phase !== "external" || !this.statusValue.can_install) {
@@ -199,7 +201,7 @@ export class UpdateCoordinator {
       can_install: false
     });
     try {
-      await this.backend.installAutomatic();
+      await this.backend.installAutomatic(hidden);
     } catch (error) {
       this.candidate = null;
       this.setStatus({
