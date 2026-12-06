@@ -55,7 +55,6 @@ pub(super) struct StepAudit {
     carried: Option<(B16, String)>,
     offline_deletions: BTreeMap<B16, u64>,
     snapshots_seen: u64,
-    reservations: BTreeMap<(u8, B16, String), i64>,
     findings: BTreeSet<String>,
 }
 
@@ -100,11 +99,6 @@ impl StepAudit {
         if let Some(id) = owner {
             self.origins.insert(token.to_owned(), id);
         }
-    }
-
-    pub(super) fn restarted(&mut self, device: u8) {
-        self.reservations
-            .retain(|(owner, _, _), _| *owner != device);
     }
 
     pub(super) fn check(&mut self, pair: &Pair) {
@@ -217,7 +211,6 @@ impl StepAudit {
         }) {
             self.binding = None;
         }
-        let previous = std::mem::take(&mut self.reservations);
         for node in [&pair.holder, &pair.peer] {
             let actual = node.r.testing_session_rooms(node.s);
             let expected = if node.n == pair.holder.n {
@@ -227,25 +220,6 @@ impl StepAudit {
             };
             if actual != expected {
                 self.findings.insert(format!("step {step} ({action}), membership on device {} expected {expected:?}, got {actual:?}",node.n));
-            }
-            for row in node.r.store().editor_writes().unwrap() {
-                let Some(history) = row.room_file else {
-                    continue;
-                };
-                let key = mdbn_core::paths::path_key(&row.path);
-                if row.disk.is_none()
-                    && node.r.store().record_at(&key).unwrap() != Some(history.record)
-                    && let Some(until) = node.r.testing_room_expiry(&row.path)
-                {
-                    let reservation = (node.n, history.record, key);
-                    if let Some(first) = previous.get(&reservation) {
-                        assert!(
-                            until <= *first,
-                            "step {step} ({action}), reservation for {reservation:?} advanced from {first} to {until} without a restart"
-                        );
-                    }
-                    self.reservations.insert(reservation, until);
-                }
             }
             let physical = files(node);
             // Start from the index so an entirely missing choice is visible.
@@ -4164,7 +4138,7 @@ fn a_peer_delete_follows_the_verified_room_file_to_its_reported_name() {
 }
 
 #[test]
-fn a_delayed_room_move_updates_the_choice_already_at_its_destination() {
+fn a_restart_before_pairing_leaves_the_deleted_notes_draft_on_a_fresh_id() {
     for answer in 0..3 {
         let mut pair = Pair::new(1379);
         let dirs = [pair.peer.dir.clone(), pair.holder.dir.clone()];
@@ -4227,9 +4201,8 @@ fn a_delayed_room_move_updates_the_choice_already_at_its_destination() {
                     .unwrap()
                     .is_some_and(|r| r.path == PATH)
                 {
-                    // Reopen can read c but the watcher has not paired it. An
-                    // ordinary_absent_base_handoff is only valid after verification.
-                    assert!(has_room_file(&pair.holder, c));
+                    // The watcher has no observation to hand off at the new name.
+                    assert!(!has_room_file(&pair.holder, c));
                     assert!(pair.holder.r.store().testing_waits_for_move(c));
                     assert!(pair.holder.r.store().disk_revision(c).is_none());
                     assert!(pair.holder.r.store().hold(&RID).unwrap().is_none());
@@ -4238,21 +4211,9 @@ fn a_delayed_room_move_updates_the_choice_already_at_its_destination() {
                 execute(&mut pair, &mut ev, step).unwrap();
             }
         }
-        let offered = pair
-            .holder
-            .r
-            .store()
-            .hold(&RID)
-            .unwrap()
-            .expect("verified draft");
-        assert_eq!(offered.path, c);
-        assert_eq!(
-            pair.holder.r.store().disk_state(c).map(|d| (d.id, d.rev)),
-            Some((
-                Some(RID),
-                revision(text(Some(&offered.mine)).unwrap().as_bytes())
-            ))
-        );
+        assert!(pair.holder.r.store().hold(&RID).unwrap().is_none());
+        let saved = files(&pair.holder)[c].clone();
+        assert!(saved.contains("token02z") && saved.contains("token15z"));
         final_checks(&mut pair, &mut ev, answer).unwrap();
         let answers: Vec<_> = pair
             .trace
@@ -4261,11 +4222,19 @@ fn a_delayed_room_move_updates_the_choice_already_at_its_destination() {
             .collect();
         assert!(!answers.is_empty());
         assert!(
-            answers.iter().all(|s| s.ends_with(&RID.to_hex())),
+            answers.iter().all(|s| !s.ends_with(&RID.to_hex())),
             "{answers:?}"
         );
         for node in [&pair.holder, &pair.peer] {
-            for (path, (_, document)) in records(node) {
+            let current = records(node);
+            assert!(current.values().all(|(id, _)| *id != RID));
+            assert_eq!(
+                current
+                    .values()
+                    .any(|(_, doc)| doc.contains("token02z") && doc.contains("token15z")),
+                answer != 2
+            );
+            for (path, (_, document)) in current {
                 assert_eq!(files(node).get(&path), Some(&document));
             }
         }

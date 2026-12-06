@@ -1588,7 +1588,7 @@ fn r11_reused_path_without_existing_header_choice() {
         settle(&mut p, &mut h);
         super::sequences::check_room_owners(&h, 1, "peer moves X");
         if shape == "binary" {
-            assert!(h.r.testing_room_deadline(PATH));
+            assert!(!h.r.testing_room_deadline(PATH));
             h.advance(ROOM_FILE_RECLAIM_MS + 1);
             settle(&mut p, &mut h);
             assert!(

@@ -201,11 +201,9 @@ impl<S: Store> Replica<S> {
         }
     }
 
-    /// An agreeing source follows ordinary publication when its settled exit can retire.
-    /// An acknowledged absence ends the source row and leaves its displayed choice on the note.
-    /// Unverified bytes keep a reservation. An unpaired or unobserved file waits for the watcher.
-    /// A verified draft leaves an ordinary choice and any claim or outstanding delivery.
-    /// A verified agreement with no choice releases the settled exit row.
+    /// A missing indexed source can still be paired by the watcher. A saved
+    /// draft follows the named observation. Anything left at the name after
+    /// this handoff belongs to ordinary ingestion.
     fn handoff_room_source(
         &mut self,
         tx: &mut Tx,
@@ -216,8 +214,7 @@ impl<S: Store> Replica<S> {
     ) -> Result<(), StoreError> {
         let id = row.room_file.as_ref().expect("room source").record;
         let key = path_key(&row.path);
-        // Puts follow deletes in the store transaction. An earlier effect may
-        // have reinserted this source as an unverified reservation.
+        // An earlier effect in this transaction may have already ended the source.
         let staged;
         let row = if tx.editor_writes_del.iter().any(|(k, _)| k == &key) {
             let Some(source) = Self::staged_room_row(tx, row, id) else {
@@ -235,144 +232,86 @@ impl<S: Store> Replica<S> {
                 self.store.hold(&id)?
             },
         );
-        let (file, needs_choice) = match self.store.editor_file_base(&row.path)? {
-            FileBase::Text(file) => {
-                let draft = existing.is_some()
-                    || (row.disk.as_deref() != Some(&file) && Some(file.as_str()) != confirmed);
-                if !draft && replaced {
-                    self.end_room_draft(tx, row, None, false, releases);
-                    return Ok(());
-                }
-                if !draft {
-                    // An unclaimed file still at its agreement can follow ordinary
-                    // publication once its last local exit write has settled.
-                    if self.owner(&row.path).is_some() || row.disk.as_deref() != Some(&file) {
-                        return Ok(());
-                    }
-                    let Some(m) = self
-                        .editor_publications
-                        .exits
-                        .get(&path_key(&row.path))
-                        .and_then(|e| e.pending)
-                    else {
-                        return Ok(());
-                    };
-                    if self.store.pending_get(&m)?.is_some() && !tx.pending_del.contains(&m) {
-                        return Ok(());
-                    }
-                }
-                (file, draft)
-            }
-            FileBase::Absent if replaced => {
-                // A move pair may still name this indexed draft as its source.
+        let base = self.store.editor_file_base(&row.path);
+        if matches!(base, Ok(FileBase::Absent)) {
+            if replaced {
+                let indexed = self.store.disk_revision(&row.path)?;
                 let draft = existing.as_ref().and_then(|h| match &h.mine {
-                    TextOrBlob::Text(text) if path_key(&h.path) == path_key(&row.path) => {
+                    TextOrBlob::Text(text)
+                        if path_key(&h.path) == key && Some(sha256(text.as_bytes())) == indexed =>
+                    {
                         Some(text.as_str())
                     }
                     _ => None,
                 });
-                let indexed = self.store.disk_revision(&row.path)?;
-                self.end_room_draft(
-                    tx,
-                    row,
-                    draft.filter(|d| Some(sha256(d.as_bytes())) == indexed),
-                    false,
-                    releases,
-                );
-                return Ok(());
-            }
-            FileBase::Absent
-                if existing.is_some() && self.store.disk_revision(&row.path)?.is_none() =>
-            {
-                // The watcher already acknowledged that the displayed source no longer exists.
+                self.end_room_draft(tx, row, draft, false, releases);
+            } else if existing.is_some() && self.store.disk_revision(&row.path)?.is_none() {
                 self.retire_room_source(tx, &row.path);
                 if let Some(s) = self.owner(&row.path).filter(|s| self.room_member(id, *s)) {
                     releases.push((s, id));
                 }
-                return Ok(());
             }
-            FileBase::Unverified => {
-                self.reserve_unverified_room_source(tx, row);
-                return Ok(());
-            }
-            _ => return Ok(()),
-        };
-        // The ordinary held file has already ingested mine. Commit that
-        // observation with the offer so a rescan cannot offer it to a successor.
-        let observations = self.store.observe_room_draft(&row.path)?;
-        let mut verified = false;
-        let observed = !observations.is_empty();
-        for o in observations {
-            if o.moved_from.is_none()
-                && o.provenance == crate::store::Provenance::Normal
-                && !o.from_replaced_file
-                && matches!(o.now, Some(crate::store::Observed::Text(ref text)) if text == &file)
+            return Ok(());
+        }
+        let observations = match self.store.observe_room_draft(&row.path) {
+            Ok(observations) => observations,
+            Err(error)
+                if base.as_ref().err() == Some(&error)
+                    || self.store.editor_file_base(&row.path).as_ref().err() == Some(&error) =>
             {
-                if needs_choice {
-                    self.store.credit_room_draft(o.token, id)?;
-                }
-                tx.ack_observations.push(o.token);
-                verified = true;
+                self.incident(
+                    IncidentKind::Integrity,
+                    Some(Value::Text(error.to_string())),
+                );
+                Vec::new()
+            }
+            Err(error) => return Err(error),
+        };
+        let mut saved = None;
+        for o in observations {
+            if path_key(&o.path) == key
+                && o.moved_from.is_none()
+                && !o.from_replaced_file
+                && o.provenance == crate::store::Provenance::Normal
+                && let Some(crate::store::Observed::Text(text)) = o.now
+            {
+                saved = Some((o.token, text));
             } else {
                 self.store.defer_disk_observations(&[o.token])?;
             }
         }
-        if !verified {
-            if observed || replaced {
-                self.reserve_unverified_room_source(tx, row);
-            }
+        let Some((token, file)) = saved else {
+            self.end_room_draft(tx, row, None, true, releases);
             return Ok(());
-        }
-        if needs_choice {
+        };
+        if existing.is_some()
+            || (Some(file.as_str()) != row.disk.as_deref() && Some(file.as_str()) != confirmed)
+        {
+            self.store.credit_room_draft(token, id)?;
+            tx.ack_observations.push(token);
             self.handoff_verified_source(tx, row, file, confirmed, existing, replaced, releases);
+        } else if replaced {
+            self.store.release_disk_observation(token)?;
+            self.end_room_draft(tx, row, None, false, releases);
         } else {
-            self.retire_room_source(tx, &row.path);
+            // The agreeing file can follow publication after the last exit write settles.
+            let pending = self
+                .editor_publications
+                .exits
+                .get(&key)
+                .and_then(|e| e.pending);
+            if let Some(m) = pending
+                && self.owner(&row.path).is_none()
+                && Some(file.as_str()) == row.disk.as_deref()
+                && (tx.pending_del.contains(&m) || self.store.pending_get(&m)?.is_none())
+            {
+                tx.ack_observations.push(token);
+                self.retire_room_source(tx, &row.path);
+            } else {
+                self.store.release_disk_observation(token)?;
+            }
         }
         Ok(())
-    }
-
-    pub(in crate::replica) fn reserved_room_save(&self, path: &str) -> Result<bool, StoreError> {
-        let Some(row) = self.room_file_row(path).filter(|row| row.disk.is_none()) else {
-            return Ok(false);
-        };
-        let key = path_key(path);
-        let until = self
-            .editor_publications
-            .exits
-            .get(&key)
-            .and_then(|exit| exit.deadline)
-            .or_else(|| match self.editor_publications.deliveries.get(&key) {
-                Some(Delivery::Grace(until)) => Some(*until),
-                _ => None,
-            });
-        Ok(until.is_some_and(|until| self.now() < until)
-            && self.store.record_at(&key)?
-                != Some(row.room_file.as_ref().expect("reserved source").record))
-    }
-
-    fn reserve_unverified_room_source(&mut self, tx: &mut Tx, row: &EditorWrite) {
-        let id = row.room_file.as_ref().expect("room source").record;
-        let key = path_key(&row.path);
-        let source = Self::staged_room_row(tx, row, id).expect("reserved room source");
-        // Removing X at this path cannot be delivered against an unknown
-        // file. A simultaneous target for the successor is still owed.
-        let removed: Vec<_> = source
-            .steps
-            .iter()
-            .filter(|s| s.target.is_none())
-            .map(|s| s.mutation)
-            .collect();
-        source.steps.retain(|s| s.target.is_some());
-        source.disk = None;
-        source
-            .room_file
-            .as_mut()
-            .expect("room source")
-            .header_choice = None;
-        for mutation in removed {
-            self.complete_key(tx, mutation, &row.path, false);
-        }
-        self.start_room_exit(&key);
     }
 
     pub(in crate::replica) fn handoff_verified_source(
@@ -389,9 +328,7 @@ impl<S: Store> Replica<S> {
         let saved_since_offer = existing.as_ref().is_some_and(|hold| {
             matches!(&hold.mine, TextOrBlob::Text(old) if row.disk.as_ref() == Some(old) && *old != file)
         });
-        // A reservation kept only the successor's deliveries.
-        let keep_steps = saved_since_offer || (replaced && row.disk.is_none());
-        self.end_room_draft(tx, row, Some(&file), keep_steps, releases);
+        self.end_room_draft(tx, row, Some(&file), saved_since_offer, releases);
         if existing.is_none() && confirmed == Some(&file) {
             // The credited bytes are already confirmed on the original note.
             return;
@@ -440,7 +377,7 @@ impl<S: Store> Replica<S> {
         if let Some(session) = claimant.filter(|s| self.room_member(id, *s)) {
             releases.push((session, id));
         }
-        if draft.is_none() && row.disk.is_some() {
+        if draft.is_none() && row.disk.is_some() && !keep_steps {
             self.retire_room_source(tx, &row.path);
             return;
         }
@@ -1419,24 +1356,9 @@ impl<S: Store> Replica<S> {
         let exit = self.start_room_exit(&path_key(path));
         let expired = exit.deadline.is_none();
         let verify = expired && exit.pending.is_none();
-        let observed = if verify
-            && let Some(row) = self.room_file_row(path)
-            && row.disk.is_none()
-            && self
-                .store
-                .tombstone(&row.room_file.as_ref().expect("room source").record)?
-                .is_some_and(|tomb| tomb.path_key == path_key(path))
-        {
-            // Process a due pair before treating the unverified source as a plain save.
-            self.observe(Some(&[path.to_owned()])).map(|()| None)
-        } else {
-            read(&mut self.store).map(Some)
-        };
-        let file = match observed {
+        let file = match read(&mut self.store) {
             Ok(observations) => {
-                if let Some(observations) = observations {
-                    self.try_ingest(observations)?;
-                }
+                self.try_ingest(observations)?;
                 if !verify || !self.unverified_editor_file(path) {
                     return Ok(());
                 }
@@ -1444,42 +1366,22 @@ impl<S: Store> Replica<S> {
             }
             Err(error) => Err(error),
         };
-        let base = match file {
-            Ok(base) => Some(base),
+        match file {
+            Ok(FileBase::Absent) if verify && self.unverified_editor_file(path) => {
+                self.accept_editor_file_base(path, FileBase::Absent)?;
+            }
             Err(error) if expired => {
                 self.incident(
                     IncidentKind::Integrity,
                     Some(Value::Text(error.to_string())),
                 );
-                None
+                if self.room_file_row(path).is_some() {
+                    let deadline = self.now().saturating_add(ROOM_FILE_RECLAIM_MS as i64);
+                    self.start_room_exit(&path_key(path)).deadline = Some(deadline);
+                }
             }
             Err(error) => return Err(error),
-        };
-        let failed_read = base.is_none();
-        if verify && self.unverified_editor_file(path) {
-            if let Some(row) = self.room_file_row(path).cloned()
-                && self.store.record_at(&path_key(path))?
-                    != Some(row.room_file.as_ref().expect("room source").record)
-            {
-                // The one deadline ends the vacated binding, including on a
-                // file error. Keep the ordinary claimant and its owed deliveries.
-                let mut tx = Tx::default();
-                let mut releases = Vec::new();
-                self.end_room_draft(&mut tx, &row, None, false, &mut releases);
-                self.commit_editor(tx)?;
-                self.end_released_room_members(releases);
-                if self.unverified_editor_file(path)
-                    && let Some(base) = base
-                {
-                    self.accept_editor_file_base(path, base)?;
-                }
-            } else if base == Some(FileBase::Absent) {
-                self.accept_editor_file_base(path, FileBase::Absent)?;
-            }
-        }
-        if failed_read && self.room_file_row(path).is_some() {
-            let deadline = self.now().saturating_add(ROOM_FILE_RECLAIM_MS as i64);
-            self.start_room_exit(&path_key(path)).deadline = Some(deadline);
+            _ => {}
         }
         Ok(())
     }
@@ -1883,19 +1785,6 @@ impl<S: Store> Replica<S> {
     /// The replica is waiting out the existing pair window at this source.
     pub fn testing_awaiting_room_move(&self, path: &str) -> bool {
         self.awaiting_room_move(path)
-    }
-
-    /// Absolute deadline for the current reservation, including grace after reopen.
-    pub fn testing_room_expiry(&self, path: &str) -> Option<i64> {
-        let key = path_key(path);
-        self.editor_publications
-            .exits
-            .get(&key)
-            .and_then(|e| e.deadline)
-            .or_else(|| match self.editor_publications.deliveries.get(&key) {
-                Some(Delivery::Grace(until)) => Some(*until),
-                _ => None,
-            })
     }
 
     /// Whether this room source has a scheduled exit or file-move expiry.

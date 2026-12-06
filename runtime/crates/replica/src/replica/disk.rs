@@ -1361,10 +1361,7 @@ impl<S: Store> Replica<S> {
             && !o.from_replaced_file
             && o.moved_from.is_none()
             && o.provenance == Provenance::Normal;
-        let reserved_save = in_place_save && self.reserved_room_save(&o.path)?;
-        if in_place_save
-            && (self.awaiting_room_move(&o.path)
-                || (self.reclaiming_room_file(&o.path) && !reserved_save))
+        if in_place_save && (self.awaiting_room_move(&o.path) || self.reclaiming_room_file(&o.path))
         {
             // An unpaired save can be a different file occupying the missing source.
             return self.store.release_disk_observation(o.token);
@@ -1411,19 +1408,12 @@ impl<S: Store> Replica<S> {
         let room_row = source_row.filter(|_| reserved == id);
         if let (Some(i), Some(row), Some(file)) = (reserved, source_row, text.as_deref())
             && in_place_save
-            && (reserved_save
-                || (source_owner.is_none()
-                    && self.store.record_at(&mdbn_core::paths::path_key(&from))? != Some(i)))
+            && source_owner.is_none()
+            && self.store.record_at(&mdbn_core::paths::path_key(&from))? != Some(i)
         {
-            if reserved_save
-                && !matches!(self.store.editor_file_base(&from)?, crate::store::FileBase::Text(current) if current == file)
-            {
-                return self.store.defer_disk_observations(&[o.token]);
-            }
             let record = self.store.record(&i)?;
             let hold = self.store.hold(&i)?;
-            if reserved_save
-                || hold.is_some()
+            if hold.is_some()
                 || (row.disk.as_deref() != Some(file)
                     && record.as_ref().is_none_or(|r| r.doc != file))
             {
@@ -1435,7 +1425,7 @@ impl<S: Store> Replica<S> {
                     file.into(),
                     record.as_ref().map(|r| r.doc.as_str()),
                     hold,
-                    reserved_save && source_owner.is_some_and(|owner| owner != i),
+                    false,
                     &mut releases,
                 );
                 if source_owner.is_none()

@@ -353,82 +353,53 @@ fn changed_file_after_a_compacted_confirmation_and_restart_is_kept() {
 }
 
 fn peer_moves_a_guarded_source(tag: &str, replacement: &[u8]) {
-    for answer in 0..3 {
-        let (_, mut peer, mut holder) = bound(tag);
-        fs::write(holder.file(), replacement).unwrap();
-        observe_pair(&mut peer, &mut holder);
-        move_peer(&mut peer);
-        settle(&mut peer, &mut holder);
-        let version = |text: &str| DocVersion {
-            path: DEST.into(),
-            doc: Text::Inline(text.into()),
-        };
-        peer.op(Op::Document(Document {
-            id: RID,
-            base: Some(version(OLD)),
-            new: Some(version("later peer edit")),
-            if_revision: None,
-        }));
-        settle(&mut peer, &mut holder);
-        for node in [&holder, &peer] {
-            assert_eq!(node.r.store().record_at(DEST).unwrap(), Some(RID));
-            assert_eq!(record_text(node).as_deref(), Some("later peer edit"));
-            assert_eq!(
-                fs::read_to_string(node.dir.join("vault").join(DEST)).unwrap(),
-                "later peer edit"
-            );
-        }
-        assert!(fs::read(holder.file()).unwrap() == replacement);
-        assert!(holder.r.list_holds(holder.s).unwrap().is_empty());
-        fs::write(holder.file(), "recovered text").unwrap();
-        observe_pair(&mut peer, &mut holder);
-        let holds = holder.r.list_holds(holder.s).unwrap();
-        assert_eq!(holds.len(), 1);
-        assert_eq!(holds[0].path, PATH);
-        assert_eq!(holds[0].id, RID);
-        assert_eq!(
-            holds[0].theirs,
-            Some(w::snapshot::TextOrBlob::Text("later peer edit".into()))
-        );
-        assert_eq!(
-            holds[0].mine,
-            w::snapshot::TextOrBlob::Text("recovered text".into())
-        );
-        assert_eq!(holder.r.store().record_at(PATH).unwrap(), None);
-        if answer != 0 {
-            state_after_peer_edit(&mut peer, &mut holder, RID, answer);
-            continue;
-        }
-        // A reclaimed ordinary editor still owns the file after Keep mine.
-        // The next peer edit reaches the record before the editor saves it.
-        let (_, mut p, mut h) = open_pair(&format!("ordinary-{tag}"), OLD);
-        release(&mut p, &mut h);
-        h.log.faults.offline = true;
-        save_file(&mut p, &mut h, "recovered text");
-        p.change(Some(OLD), "later peer edit");
-        p.drive();
-        h.log.faults.offline = false;
-        h.r.on_log_push(LogPush::Reconnected);
-        settle(&mut p, &mut h);
-        h.report(h.s, "recovered text").unwrap();
-        move_peer(&mut p);
-        settle(&mut p, &mut h);
+    for answer in [
+        r::api::HoldResolution::KeepMine,
+        r::api::HoldResolution::KeepBoth,
+        r::api::HoldResolution::TakeTheirs,
+    ] {
         let mut outcomes = Vec::new();
-        for (p, h) in [(&mut p, &mut h), (&mut peer, &mut holder)] {
-            answer_then_peer_edit(p, h, RID, answer);
-            let current = h.r.store().record(&RID).unwrap().unwrap();
-            assert_eq!(current.path, PATH);
-            assert_eq!(current.doc, "recovered text later");
-            assert_eq!(record_text(p), Some(current.doc.clone()));
-            assert!(h.r.store().hold(&RID).unwrap().is_none());
-            assert_eq!(fs::read_to_string(h.file()).unwrap(), "recovered text");
-            outcomes.push((
-                super::sequences::files(p),
-                super::sequences::files(h),
-                h.r.store().editor_writes().unwrap(),
-            ));
+        for room in [false, true] {
+            let (_, mut peer, mut holder) = open_pair(&format!("{tag}-{room}"), OLD);
+            if room {
+                holder.r.room_join(holder.s, RID).unwrap();
+            }
+            fs::write(holder.file(), replacement).unwrap();
+            observe_pair(&mut peer, &mut holder);
+            move_peer(&mut peer);
+            settle(&mut peer, &mut holder);
+            let version = |text: &str| DocVersion { path: DEST.into(), doc: Text::Inline(text.into()) };
+            peer.op(Op::Document(Document {
+                id: RID,
+                base: Some(version(OLD)),
+                new: Some(version("later peer edit")),
+                if_revision: None,
+            }));
+            settle(&mut peer, &mut holder);
+            assert!(holder.r.store().editor_writes().unwrap().iter().all(|r| r.room_file.is_none()));
+            assert_eq!(fs::read(holder.file()).unwrap(), replacement);
+            assert!(holder.r.store().holds().unwrap().is_empty());
+            fs::write(holder.file(), "recovered text").unwrap();
+            observe_pair(&mut peer, &mut holder);
+            let choices = holder.r.store().holds().unwrap();
+            let [choice] = choices.as_slice() else { panic!("{choices:?}") };
+            assert_ne!(choice.id, RID);
+            assert_eq!(choice.path, PATH);
+            assert_eq!(choice.mine, w::snapshot::TextOrBlob::Text("recovered text".into()));
+            assert!(choice.theirs.is_none());
+            holder.r.resolve_hold(holder.s, choice.id, answer.clone()).unwrap();
+            settle(&mut peer, &mut holder);
+            peer.op(Op::Document(Document {
+                id: RID, base: Some(version("later peer edit")), new: Some(version("next peer edit")), if_revision: None
+            }));
+            observe_pair(&mut peer,&mut holder);
+            let views = [&peer,&holder].map(|n| {
+                assert_eq!(n.r.store().record(&RID).unwrap().unwrap().doc,"next peer edit");
+                (super::sequences::files(n), n.r.confirmed_records().unwrap().into_iter().map(|r|(r.path,r.doc)).collect::<std::collections::BTreeMap<_,_>>())
+            });
+            outcomes.push(views);
         }
-        assert_eq!(outcomes[0], outcomes[1]);
+        assert_eq!(outcomes[0],outcomes[1],"{answer:?}");
     }
 }
 
@@ -1110,8 +1081,8 @@ fn a_peer_body_confirmed_at_the_new_name_is_remembered_by_the_old_room_row() {
         let ahead = doc("holder ahead").replace("old", "holder title");
         save_file(&mut p, &mut h, &ahead);
         assert!(h.r.store().hold(&RID).unwrap().is_some());
-        // The old file cannot hand off until the watcher verifies its text.
-        fs::write(h.file(), [0xff]).unwrap();
+        // Its indexed source is missing and still within the watcher’s move window.
+        fs::remove_file(h.file()).unwrap();
         if snapshot {
             h.log.faults.offline = true;
         }
@@ -1200,8 +1171,8 @@ fn compacted_confirmation_remembers_the_peer_body_after_the_original_record_move
     let ahead = "a\na\nlocally ahead";
     fs::write(h.file(), ahead).unwrap();
     h.report(h.s, ahead).unwrap();
-    // The old file cannot hand off until the watcher verifies its text.
-    fs::write(h.file(), [0xff]).unwrap();
+    // Its indexed source is missing and still within the watcher’s move window.
+    fs::remove_file(h.file()).unwrap();
     p.drive();
     let merged = record_text(&p).unwrap();
     assert_eq!(merged, "b\na\na\n");
@@ -1245,6 +1216,12 @@ fn compacted_confirmation_remembers_the_peer_body_after_the_original_record_move
         }
         assert_eq!(h.r.store().pending_count().unwrap(), 1);
     }
+    // The old source ended at handoff. Rejoin X at its confirmed name
+    // before delivering the compacted receipt for the capture at the old name.
+    let current = h.r.store().record(&RID).unwrap().unwrap();
+    fs::write(h.dir.join("vault").join(DEST), &current.doc).unwrap();
+    h.r.fence_report(h.s, vec![claim(DEST, false, &current.doc)]).unwrap();
+    h.r.room_join(h.s,RID).unwrap();
     for call in retries {
         let reply = h.log.call(call.request);
         h.r.on_log_reply(call.id, reply);
@@ -1278,8 +1255,8 @@ fn both_room_files_for_the_moved_id_remember_its_next_confirmed_body() {
     settle(&mut p, &mut h);
     let draft = doc("holder words").replace("old", "holder title");
     save_file(&mut p, &mut h, &draft);
-    // The old file cannot hand off until the watcher verifies its text.
-    fs::write(h.file(), [0xff]).unwrap();
+    // Its indexed source is missing and still within the watcher’s move window.
+    fs::remove_file(h.file()).unwrap();
     move_peer(&mut p);
     settle(&mut p, &mut h);
     let dest = h.dir.join("vault").join(DEST);
@@ -1478,8 +1455,8 @@ fn r9_leave_reads_the_current_claim_when_two_paths_name_the_same_room() {
     settle(&mut p, &mut h);
     let draft = doc("draft words").replacen("old", "holder title", 1);
     save_file(&mut p, &mut h, &draft);
-    // The old file cannot hand off until the watcher verifies its text.
-    fs::write(h.file(), [0xff]).unwrap();
+    // Its indexed source is missing and still within the watcher’s move window.
+    fs::remove_file(h.file()).unwrap();
     move_peer(&mut p);
     settle(&mut p, &mut h);
     let dest = h.dir.join("vault").join(DEST);
@@ -1600,8 +1577,8 @@ fn r10_two_file_leave_order_and_owner() {
             settle(&mut p, &mut h);
             let draft = doc("draft words").replace("old", "holder title");
             save_file(&mut p, &mut h, &draft);
-            // The old file cannot hand off until the watcher verifies its text.
-            fs::write(h.file(), [0xff]).unwrap();
+            // Its indexed source is missing and still within the watcher’s move window.
+            fs::remove_file(h.file()).unwrap();
             p.op(Op::Rename(w::intent::Rename {
                 id: RID,
                 from: PATH.into(),
@@ -1684,8 +1661,8 @@ fn r10_leave_observes_both_files() {
             settle(&mut p, &mut h);
             let draft = doc("draft words").replace("old", "holder title");
             save_file(&mut p, &mut h, &draft);
-            // The old file cannot hand off until the watcher verifies its text.
-            fs::write(h.file(), [0xff]).unwrap();
+            // Its indexed source is missing and still within the watcher’s move window.
+            fs::remove_file(h.file()).unwrap();
             p.op(Op::Rename(w::intent::Rename {
                 id: RID,
                 from: PATH.into(),
@@ -1741,21 +1718,13 @@ fn r10_leave_observes_both_files() {
             h.r.room_leave(session, RID).unwrap();
             h.advance(ROOM_FILE_RECLAIM_MS + 1);
             settle(&mut p, &mut h);
-            assert!(
-                h.r.store().disk_revision(PATH) == Some(revision(old_latest.as_bytes()))
-                    || h.r
-                        .store()
-                        .record(&RID)
-                        .unwrap()
-                        .is_some_and(|r| r.doc == old_latest)
-                    || h.r
-                        .store()
-                        .holds()
-                        .unwrap()
-                        .iter()
-                        .any(|h| h.mine == w::snapshot::TextOrBlob::Text(old_latest.clone())),
-                "{destination} split={split}: missed old save"
-            );
+            // Recreating the missing old file does not make it X's current
+            // file. Its content still has to survive ordinary ingestion.
+            observe_pair(&mut p, &mut h);
+            let old_visible = fs::read_to_string(h.file()).ok().as_ref() == Some(&old_latest)
+                || h.r.confirmed_records().unwrap().iter().any(|r|r.doc==old_latest)
+                || h.r.store().holds().unwrap().iter().any(|q|q.mine==w::snapshot::TextOrBlob::Text(old_latest.clone()));
+            assert!(old_visible,"{destination} split={split}: missed old save");
             assert!(
                 h.r.store().disk_revision(destination) == Some(revision(latest.as_bytes()))
                     || h.r

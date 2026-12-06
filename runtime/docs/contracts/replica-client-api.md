@@ -2074,16 +2074,16 @@ publication steps are still owed there. Its disk base is the indexed draft.
 Ordinary editor handling takes over from then on. A later release can leave
 an unclaimed row with no steps. A later genuine save follows ordinary file handling.
 
-A room row can remain at a name its note has left in three circumstances.
-A missing source waits for the watcher's paired move or verified unlink until
-the existing move window expires. Bytes at a vacated source that cannot yet
-be verified, including unreadable text or a read that differs from the
-watcher's observation, have one deadline. A restart re-arms it once.
-A matching in-place observation before expiry hands the draft to the original
-note. Expiry releases the row even if the read fails, the note was deleted
-or a successor owns the name. A verified local move can carry the row while its
-mutation is pending. Confirmation binds it at the agreed destination;
-settlement elsewhere reconciles its bytes on the original note.
+At handoff the watcher's normal in-place text observation determines the saved
+draft, even if a preliminary read saw different bytes. With no such observation
+the row ends and any existing choice keeps its displayed sides. Later files at
+that name go through ordinary ingestion.
+
+Two kinds of move can still be pending at a name its note has left. A missing
+source waits for the watcher's paired move or verified unlink until the existing
+move window expires. A verified local move can carry the row while its mutation
+is pending. Confirmation binds it at the agreed destination. Settlement elsewhere
+reconciles its bytes on the original note.
 A join is declined while another note owns the claimed path or has a carried
 room row there. A different note's open choice displaying that path also
 prevents binding, even if the joining note is confirmed there with its own

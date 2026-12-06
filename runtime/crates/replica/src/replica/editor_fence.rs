@@ -626,8 +626,6 @@ impl<S: Store> Replica<S> {
                 // Reopen lost the native watcher's timers. Inspect the two known
                 // names so its ordinary pairing window starts before the next tick.
                 self.observe(Some(&[path, record.path]))?;
-            } else if self.room_file_row(&path).is_some() && self.unverified_editor_file(&path) {
-                self.reserve_editor_file(&key, now);
             } else if !self.unverified_editor_file(&path)
                 && (self.store.disk_revision(&path)?.is_none()
                     || matches!(self.store.editor_file_base(&path)?, FileBase::Absent))
@@ -978,18 +976,6 @@ impl<S: Store> Replica<S> {
         }
         if !self.unverified_editor_file(path) {
             return Ok(true);
-        }
-        if let Some(room) = self
-            .room_file_row(path)
-            .and_then(|row| row.room_file.as_ref())
-            && self
-                .store
-                .record_at(&path_key(path))?
-                .is_some_and(|owner| owner != room.record)
-            && self.editor_publications.exits.contains_key(&path_key(path))
-        {
-            // The successor's edit cannot establish the old room's disk ancestor.
-            return Ok(false);
         }
         let file = self.store.editor_file_base(path)?;
         self.accept_editor_file_base(path, file)

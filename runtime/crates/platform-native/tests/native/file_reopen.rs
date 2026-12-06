@@ -3930,7 +3930,7 @@ mod review_r3 {
             r12_sync(&mut p, &mut h);
             (svc, p, h, y)
         }
-        fn check_reserved_save(replace_inode: bool, saved: &str, restart: bool) {
+        fn check_save_after_handoff(replace_inode: bool, saved: &str, restart: bool) {
             let (svc, mut p, mut h, y) =
                 concurrent_room_replacement(&format!("{saved}-{restart}"), replace_inode);
             if restart {
@@ -3944,28 +3944,35 @@ mod review_r3 {
             h.advance(16_001);
             h.observe();
             let choices = h.r.store().holds().unwrap();
-            assert_eq!(choices.len(), 1, "{choices:?}");
-            assert_eq!(choices[0].id, RID);
-            assert_eq!(choices[0].mine, w::snapshot::TextOrBlob::Text(saved.into()));
+            let mine = |id| choices.iter().find(|q| q.id == id).map(|q| &q.mine);
             assert_eq!(
-                h.r.store().disk_state(PATH).map(|d| (d.id, d.rev)),
-                Some((Some(RID), revision(saved.as_bytes())))
+                mine(RID),
+                Some(&w::snapshot::TextOrBlob::Text("latest X only".into()))
+            );
+            assert_eq!(mine(y), Some(&w::snapshot::TextOrBlob::Text(saved.into())));
+            assert_eq!(fs::read_to_string(h.file()).unwrap(), saved);
+            assert!(
+                h.r.store()
+                    .editor_writes()
+                    .unwrap()
+                    .iter()
+                    .all(|r| r.room_file.is_none())
             );
             r12_sync(&mut p, &mut h);
             assert_eq!(p.r.store().record(&y).unwrap().unwrap().doc, "only Y");
         }
         #[test]
         fn r15_return_to_preliminary_read() {
-            check_reserved_save(false, "first X draft", false);
+            check_save_after_handoff(false, "first X draft", false);
         }
         #[test]
         fn r15_replaced_inode_restoration() {
-            check_reserved_save(true, "first X draft", false);
+            check_save_after_handoff(true, "first X draft", false);
         }
         #[test]
-        fn a_later_in_place_save_hands_off_to_the_reserved_note() {
+        fn a_later_in_place_save_at_the_reused_name_leaves_xs_offer_unchanged() {
             for restart in [false, true] {
-                check_reserved_save(false, "another X draft", restart);
+                check_save_after_handoff(false, "another X draft", restart);
             }
         }
 
@@ -4197,7 +4204,7 @@ mod review_r3 {
                     .editor_writes()
                     .unwrap()
                     .iter()
-                    .any(|r| r.room_file.is_some() && r.disk.is_none())
+                    .all(|r| r.room_file.is_none())
             );
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(h.file(), fs::Permissions::from_mode(0)).unwrap();
@@ -4265,6 +4272,7 @@ mod review_r3 {
                                 }],
                             )
                             .unwrap();
+                            let before_move = h.r.store().hold(&RID).unwrap();
                             if oversized {
                                 fs::File::create(h.file())
                                     .unwrap()
@@ -4281,6 +4289,13 @@ mod review_r3 {
                                 if_revision: None,
                             }));
                             r12_sync(&mut p, &mut h);
+                            assert!(
+                                h.r.store()
+                                    .editor_writes()
+                                    .unwrap()
+                                    .iter()
+                                    .all(|r| r.room_file.is_none())
+                            );
                             let y = B16([91; 16]);
                             if reuse {
                                 p.op(Op::Create(Create {
@@ -4321,6 +4336,14 @@ mod review_r3 {
                                 hold(y),
                                 h.r.store().disk_state(PATH).map(|r| (r.id, r.rev)),
                                 fs::read_to_string(h.file()).ok()
+                            );
+                            if let Some(choice) = &before_move {
+                                assert_eq!(hold(RID).as_ref(), Some(&choice.mine));
+                            }
+                            assert_eq!(
+                                hold(y),
+                                reuse
+                                    .then(|| w::snapshot::TextOrBlob::Text("restored blue".into()))
                             );
                             let rows = h.r.store().editor_writes().unwrap();
                             let [ordinary] = rows.as_slice() else {
@@ -4566,6 +4589,361 @@ mod review_r3 {
 
         include!("file_reopen/r12_room_state.rs");
 
+        #[test]
+        fn rename_over_x_while_x_owns_the_name_updates_its_choice() {
+            use std::os::unix::fs::MetadataExt;
+            const OLD: &str = "---\ntitle: initial\n---\nbody";
+            const PEER: &str = "---\ntitle: peer\n---\nbody";
+            const MINE: &str = "---\ntitle: holder\n---\nonly X owned this private draft";
+            for room in [false, true] {
+                let (svc, mut p, mut h) = open_pair("older-replacement-main", OLD);
+                let file = h.file();
+                let backup = h.dir.join("historical-X");
+                fs::copy(&file, &backup).unwrap();
+                let original_inode = fs::metadata(&file).unwrap().ino();
+                let backup_inode = fs::metadata(&backup).unwrap().ino();
+                assert_ne!(original_inode, backup_inode);
+                if room {
+                    h.r.room_join(h.s, RID).unwrap();
+                }
+                p.change(Some(OLD), PEER);
+                for _ in 0..3 {
+                    p.drive();
+                    h.drive();
+                }
+                let (cb, _) = h.callback();
+                h.r.fence_result(h.s, cb, FenceResult::BufferChanged(MINE.into()))
+                    .unwrap();
+                save_file(&mut p, &mut h, MINE);
+                let hold = h.r.store().hold(&RID).unwrap().unwrap();
+                assert_eq!(hold.mine, w::snapshot::TextOrBlob::Text(MINE.into()));
+                assert_eq!(fs::read_to_string(&file).unwrap(), MINE);
+                assert_eq!(fs::metadata(&file).unwrap().ino(), original_inode);
+                eprintln!(
+                    "BEFORE X.mine={:?} actual inode={original_inode} archived inode={backup_inode}",
+                    hold.mine
+                );
+                assert_eq!(h.r.store().record_at(PATH).unwrap(), Some(RID));
+                if room {
+                    h.r.store()
+                        .testing_before_room_observation(Box::new(move || {
+                            fs::rename(backup, file).unwrap();
+                        }));
+                } else {
+                    fs::rename(backup, file).unwrap();
+                    h.r.observe(Some(&[PATH.into()])).unwrap();
+                    assert_eq!(
+                        h.r.store().hold(&RID).unwrap().unwrap().mine,
+                        w::snapshot::TextOrBlob::Text(OLD.into())
+                    );
+                }
+                let y = B16([91; 16]);
+                p.op(Op::Rename(w::intent::Rename {
+                    id: RID,
+                    from: PATH.into(),
+                    to: "notes/new-x.md".into(),
+                    update_refs: false,
+                    if_revision: None,
+                }));
+                p.drive();
+                p.op(Op::Create(Create {
+                    id: y,
+                    path: Some(PATH.into()),
+                    type_name: None,
+                    frontmatter: None,
+                    body: None,
+                    document: Some(Text::Inline("only Y".into())),
+                }));
+                p.drive();
+                p.r.build_snapshot_now().unwrap();
+                p.drive();
+                svc.compact(&COL, p.r.head().seq);
+                let _ = h.log.poll_pushes();
+                h.r.on_log_push(LogPush::Reconnected);
+                for _ in 0..3 {
+                    p.drive();
+                    h.drive();
+                }
+                assert_eq!(h.r.store().record_at(PATH).unwrap(), Some(y));
+                let final_hold = h.r.store().hold(&RID).unwrap().unwrap();
+                eprintln!("AFTER OWNERSHIP CHANGE mine={:?}", final_hold.mine);
+                assert_eq!(final_hold.mine, w::snapshot::TextOrBlob::Text(OLD.into()));
+            }
+        }
+        #[test]
+        fn r16_prior_mine_survives_external_replacement() {
+            let (_, mut p, mut h) = open_pair("r16-prior-mine", "---\ntitle: initial\n---\nbody");
+            h.r.room_join(h.s, RID).unwrap();
+            let peer = "---\ntitle: peer\n---\nbody";
+            let shown = "---\ntitle: holder\n---\nbody";
+            p.change(Some("---\ntitle: initial\n---\nbody"), peer);
+            r12_sync(&mut p, &mut h);
+            let (cb, _) = h.callback();
+            h.r.fence_result(h.s, cb, FenceResult::BufferChanged(shown.into()))
+                .unwrap();
+            save_file(&mut p, &mut h, shown);
+            assert!(h.r.store().hold(&RID).unwrap().is_some());
+            let unique = "---\ntitle: holder\n---\nonly X owned this private draft";
+            fs::write(h.file(), unique).unwrap();
+            h.r.observe(Some(&[PATH.into()])).unwrap();
+            assert_eq!(
+                h.r.store().hold(&RID).unwrap().unwrap().mine,
+                w::snapshot::TextOrBlob::Text(unique.into())
+            );
+            fs::write(h.file(), [0xff, 0xfe]).unwrap();
+            let y = B16([91; 16]);
+            let del = Op::Delete(w::intent::Delete {
+                id: RID,
+                if_revision: None,
+                base_revision: None,
+            });
+            let create = Op::Create(Create {
+                id: y,
+                path: Some(PATH.into()),
+                type_name: None,
+                frontmatter: None,
+                body: None,
+                document: Some(Text::Inline("Y text".into())),
+            });
+
+            p.r.submit(
+                p.s,
+                SubmitParams {
+                    ops: vec![del, create],
+                    room: None,
+                    wait: None,
+                    mutation_id: None,
+                    mutation_ids: None,
+                    conflict_mode: None,
+                    timezone: None,
+                    allow_partial: None,
+                    dry_run: None,
+                    include: None,
+                    validation: None,
+                    source: None,
+                },
+            )
+            .unwrap();
+            p.drive();
+            r12_sync(&mut p, &mut h);
+            assert!(h.r.store().record(&y).unwrap().is_some());
+
+            assert!(
+                h.r.store()
+                    .editor_writes()
+                    .unwrap()
+                    .iter()
+                    .all(|r| r.room_file.is_none())
+            );
+            let before = h.r.store().hold(&RID).unwrap().unwrap();
+            assert_eq!(before.mine, w::snapshot::TextOrBlob::Text(unique.into()));
+            let new = h.file().with_extension("incoming");
+            fs::write(&new, "Y independent replacement").unwrap();
+            fs::rename(new, h.file()).unwrap();
+            h.r.observe(Some(&[PATH.into()])).unwrap();
+            h.advance(16001);
+            r12_sync(&mut p, &mut h);
+            let mut keep = false;
+            for device in [&p, &h] {
+                let choices = device.r.store().holds().unwrap();
+                let docs = device.r.confirmed_records().unwrap();
+                let mut dirs = vec![device.dir.join("vault")];
+                let mut matching = Vec::new();
+                while let Some(dir) = dirs.pop() {
+                    for entry in fs::read_dir(dir).unwrap() {
+                        let path = entry.unwrap().path();
+                        if path.is_dir() {
+                            dirs.push(path);
+                        } else if fs::read(&path).ok().is_some_and(|b| b == unique.as_bytes()) {
+                            matching.push(path);
+                        }
+                    }
+                }
+                let side = w::snapshot::TextOrBlob::Text(unique.into());
+                keep |= docs.iter().any(|d| d.doc == unique)
+                    || choices.iter().any(|q| {
+                        q.mine == side
+                            || q.base.as_ref() == Some(&side)
+                            || q.theirs.as_ref() == Some(&side)
+                    })
+                    || !matching.is_empty();
+                eprintln!(
+                    "LOST side={} choices={choices:?} docs={:?} matching_files={matching:?}",
+                    device.n,
+                    docs.iter().map(|r| (&r.path, &r.doc)).collect::<Vec<_>>()
+                );
+            }
+            assert!(
+                keep,
+                "independent replacement removed X's previously offered mine from records, choices, and files on both devices"
+            );
+        }
+        fn r16_successor(atomic: bool, exact: bool, report: bool) {
+            r16_successor_on(atomic, exact, report, false);
+        }
+        #[test]
+        fn r16_reopened_successor_replace() {
+            r16_successor_on(true, false, false, true);
+        }
+        #[test]
+        fn r16_reopened_successor_exact() {
+            r16_successor_on(false, true, false, true);
+        }
+        #[test]
+        fn r16_reopened_successor_edit() {
+            r16_successor_on(false, false, true, true);
+        }
+        fn r16_successor_on(atomic: bool, exact: bool, report: bool, restart: bool) {
+            let (svc, mut p, mut h, y) = concurrent_room_replacement(
+                &format!("r16-Y-{atomic}-{exact}-{report}-{restart}"),
+                false,
+            );
+            if restart {
+                fs::write(h.file(), [0xff, 0xfe]).unwrap();
+                let dir = h.dir.clone();
+                let now = h.now.clone();
+                drop(h);
+                h = reopen(&svc, dir, 2, now);
+            }
+
+            let body = if exact {
+                "only Y"
+            } else {
+                "only Y plus a Y edit"
+            };
+            let before = h.r.store().hold(&RID).unwrap();
+            let rows = h.r.store().editor_writes().unwrap();
+            eprintln!(
+                "BEFORE {before:?} {rows:?} y={:?}",
+                h.r.store().record(&y).unwrap()
+            );
+            assert!(rows.iter().all(|r| r.room_file.is_none()));
+            if report {
+                h.r.fence_report(
+                    h.s,
+                    vec![FenceEditor {
+                        path: PATH.into(),
+                        dirty: true,
+                        buffer: revision(body.as_bytes()),
+                    }],
+                )
+                .unwrap();
+            }
+            let inode_before =
+                std::os::unix::fs::MetadataExt::ino(&fs::metadata(h.file()).unwrap());
+            if atomic {
+                let temp = h.file().with_extension("incoming");
+                fs::write(&temp, body).unwrap();
+                fs::rename(temp, h.file()).unwrap();
+            } else {
+                fs::write(h.file(), body).unwrap();
+            }
+            let inode_after = std::os::unix::fs::MetadataExt::ino(&fs::metadata(h.file()).unwrap());
+            assert_eq!(inode_before != inode_after, atomic);
+            let obs = h.r.store_mut().observe(Some(&[PATH.into()])).unwrap();
+            eprintln!("DELIVERY inodes={inode_before}/{inode_after} observations={obs:?}");
+            h.r.ingest(obs);
+            h.advance(16001);
+            h.observe();
+            r12_sync(&mut p, &mut h);
+            let choices = h.r.store().holds().unwrap();
+            eprintln!(
+                "OWNER atomic={atomic} exact={exact} report={report} choices={choices:?} index={:?} rows={:?}",
+                h.r.store().disk_state(PATH),
+                h.r.store().editor_writes().unwrap()
+            );
+            if h.r
+                .store()
+                .hold(&RID)
+                .unwrap()
+                .is_some_and(|q| q.mine == w::snapshot::TextOrBlob::Text(body.into()))
+            {
+                let a =
+                    h.r.resolve_hold(h.s, RID, r::api::HoldResolution::KeepBoth)
+                        .unwrap();
+                r12_sync(&mut p, &mut h);
+                eprintln!(
+                    "ANSWER {a:?} records={:?}",
+                    p.r.confirmed_records()
+                        .unwrap()
+                        .iter()
+                        .map(|r| (&r.path, &r.doc))
+                        .collect::<Vec<_>>()
+                );
+                panic!("X offers bytes saved for Y");
+            }
+        }
+        #[test]
+        fn r16_successor_exact() {
+            r16_successor(false, true, false)
+        }
+        #[test]
+        fn r16_successor_editor() {
+            r16_successor(false, false, true)
+        }
+        #[test]
+        fn r16_successor_replacement() {
+            r16_successor(true, false, false)
+        }
+        fn r16_churn(close: bool) {
+            let (_, _, mut h, y) =
+                concurrent_room_replacement(&format!("r16-churn-{close}"), false);
+            fs::write(h.file(), [0xff, 0xfe]).unwrap();
+            assert!(!h.r.testing_room_deadline(PATH));
+            for i in 0..4 {
+                h.advance(9000);
+                if close {
+                    h.r.close(h.s);
+                    h.s = session(&mut h.r);
+                } else {
+                    h.r.fence_report(h.s, vec![]).unwrap();
+                }
+                h.r.fence_report(
+                    h.s,
+                    vec![FenceEditor {
+                        path: PATH.into(),
+                        dirty: true,
+                        buffer: revision(b"only Y"),
+                    }],
+                )
+                .unwrap();
+                let next = h.r.testing_room_deadline(PATH);
+                let room =
+                    h.r.store()
+                        .editor_writes()
+                        .unwrap()
+                        .into_iter()
+                        .find(|r| r.path == PATH)
+                        .and_then(|r| r.room_file);
+                eprintln!("CHURN close={close} i={i} next={next:?} room={room:?}");
+                assert!(room.is_none());
+            }
+            // Restore verified Y with a claimed editor and attempt admission after the original wait.
+            let bound = h.r.testing_room_deadline(PATH);
+            fs::write(h.file(), "only Y").unwrap();
+            h.r.fence_report(
+                h.s,
+                vec![FenceEditor {
+                    path: PATH.into(),
+                    dirty: false,
+                    buffer: revision(b"only Y"),
+                }],
+            )
+            .unwrap();
+            eprintln!("CHURN JOIN {:?}", h.r.room_join(h.s, y));
+            assert!(
+                !bound,
+                "report or session churn kept the vacated binding alive without a replica reopen"
+            );
+        }
+        #[test]
+        fn r16_report_churn() {
+            r16_churn(false)
+        }
+        #[test]
+        fn r16_session_churn() {
+            r16_churn(true)
+        }
         fn open_pair(tag: &str, base: &str) -> (FakeLogService, Node, Node) {
             let svc = service();
             let mut a = start(&svc, &format!("r4-p-{tag}"), 1);
