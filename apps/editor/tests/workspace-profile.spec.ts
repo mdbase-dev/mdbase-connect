@@ -1,4 +1,4 @@
-import { openLocalCollection, seedLocalCollection } from "./local-collection";
+import { openLocalCollection, prepareWorkspace, seedLocalCollection } from "./local-collection";
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 
 type Milestone = { selector: string; text?: string; value?: string };
@@ -35,26 +35,30 @@ async function sample(page: Page, action: () => Promise<void>, milestones: Recor
   return page.evaluate(() => (window as ProfileWindow).workspaceTiming);
 }
 
-const profile = test.extend<{ populatedContexts: BrowserContext[] }>({
-  populatedContexts: [async ({ browser }, use) => {
+// Seed each context just before its run. Chromium drops the contents of a
+// context's OPFS files once the origin has had no open page for about ten
+// minutes, so a context seeded ahead of the others can open an empty collection.
+const profile = test.extend<{ populatedContext: () => Promise<BrowserContext> }>({
+  populatedContext: async ({ browser }, use) => {
     const contexts: BrowserContext[] = [];
     try {
-      for (let run = 0; run < 7; run += 1) {
+      await use(async () => {
         const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: "block", reducedMotion: "reduce" });
         contexts.push(context);
-        await seedLocalCollection(context, 10_000);
-      }
-      await use(contexts);
+        await prepareWorkspace("Seed a 10k browser collection", () => seedLocalCollection(context, 10_000), 240_000);
+        return context;
+      });
     } finally {
       await Promise.all(contexts.map(context => context.close()));
     }
-  }, { timeout: 7 * 240_000 }]
+  }
 });
 
-profile("profiles the 10k workspace", { tag: "@performance" }, async ({ populatedContexts }, testInfo) => {
+profile("profiles the 10k workspace", { tag: "@performance" }, async ({ populatedContext }, testInfo) => {
   test.setTimeout(120_000);
   const samples: Record<string, number>[] = [];
-  for (const context of populatedContexts) {
+  for (let run = 0; run < 7; run += 1) {
+    const context = await populatedContext();
     const page = await context.newPage();
     try {
       const cdp = await context.newCDPSession(page);

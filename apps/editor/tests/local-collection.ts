@@ -65,8 +65,7 @@ export async function navigateToEditor(page: Page, count?: number, search = "", 
 
 // SDK population and navigation have a bounded setup step. Preserve the test's
 // full interaction timeout and charge it only for time spent outside this step.
-export async function prepareWorkspace(title: string, prepare: () => Promise<void>) {
-  const setupTimeout = 60_000;
+export async function prepareWorkspace(title: string, prepare: () => Promise<void>, setupTimeout = 60_000) {
   const info = test.info();
   const timeout = info.timeout;
   const started = performance.now();
