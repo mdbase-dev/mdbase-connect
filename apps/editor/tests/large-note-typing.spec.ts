@@ -84,7 +84,8 @@ test("profiles typing latency in a large note", { tag: "@performance" }, async (
         IDBObjectStore.prototype.add = function (value, key) {
           const started = performance.now();
           const request = add.call(this, value, key);
-          if (this.transaction.db.name === "mdbase.record-drafts.v1" && value.value) {
+          const db = this.transaction.db.name;
+          if ((db === "mdbase.record-drafts.v1" || db.startsWith("mdbase.app.record-drafts.v1.")) && value.value) {
             this.transaction.addEventListener("complete", () => writes.push({ bytes: new Blob([value.value]).size, ms: performance.now() - started }));
           }
           return request;
