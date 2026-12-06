@@ -133,7 +133,12 @@ impl<S: Store> Replica<S> {
         // Drain the watcher's scheduled observations before retiring the row.
         // This consumes the opening walk if still pending. A completed walk
         // leaves only due paths and move timers to check here.
-        self.observe(None)?;
+        if let Err(error) = self.observe(None) {
+            self.incident(
+                IncidentKind::Integrity,
+                Some(Value::Text(error.to_string())),
+            );
+        }
         for path in due {
             if self
                 .editor_publications

@@ -4944,6 +4944,113 @@ mod review_r3 {
         fn r16_session_churn() {
             r16_churn(true)
         }
+        #[cfg(unix)]
+        #[test]
+        fn r16_missing_unreadable() {
+            use std::os::unix::fs::PermissionsExt;
+            let (_, mut p, mut h) = open_pair("r16-missing-denied", "base");
+            h.r.room_join(h.s, RID).unwrap();
+            fs::remove_file(h.file()).unwrap();
+            h.r.observe(Some(&[PATH.into()])).unwrap();
+            p.op(r12_mv(RID, PATH, "notes/new-x.md"));
+            r12_sync(&mut p, &mut h);
+            assert!(h.r.testing_awaiting_room_move(PATH));
+            assert_eq!(
+                h.r.store().record(&RID).unwrap().unwrap().path,
+                "notes/new-x.md"
+            );
+            fs::write(h.file(), "independent file").unwrap();
+            fs::set_permissions(h.file(), fs::Permissions::from_mode(0)).unwrap();
+            for _ in 0..3 {
+                h.r.store_mut().request_rescan();
+                h.advance(16001);
+            }
+            let waiting = h.r.testing_awaiting_room_move(PATH);
+            let rooms = h.r.store().editor_writes().unwrap();
+            eprintln!("MOVE WAIT {waiting} {rooms:?}");
+            fs::set_permissions(h.file(), fs::Permissions::from_mode(0o600)).unwrap();
+            assert!(
+                rooms.iter().all(|r| r.room_file.is_none()),
+                "vacated missing-source row remains past its move window"
+            );
+        }
+        #[cfg(unix)]
+        fn expire_unreadable_move(tag: &str) -> (Node, B16) {
+            use std::os::unix::fs::PermissionsExt;
+            let (_, mut p, mut h) = open_pair(tag, "base");
+            let z = B16([78; 16]);
+            let zp = "notes/z.md";
+            p.op(Op::Create(Create {
+                id: z,
+                path: Some(zp.into()),
+                type_name: None,
+                frontmatter: None,
+                body: None,
+                document: Some(Text::Inline("z".into())),
+            }));
+            r12_sync(&mut p, &mut h);
+            h.r.fence_report(
+                h.s,
+                vec![
+                    FenceEditor {
+                        path: PATH.into(),
+                        dirty: false,
+                        buffer: revision(b"base"),
+                    },
+                    FenceEditor {
+                        path: zp.into(),
+                        dirty: true,
+                        buffer: revision(b"z"),
+                    },
+                ],
+            )
+            .unwrap();
+            h.r.room_join(h.s, RID).unwrap();
+            let version = |s: &str| DocVersion {
+                path: zp.into(),
+                doc: Text::Inline(s.into()),
+            };
+            let m = h
+                .op(Op::Document(Document {
+                    id: z,
+                    base: Some(version("z")),
+                    new: Some(version("Z updated")),
+                    if_revision: None,
+                }))
+                .mutation;
+            r12_sync(&mut p, &mut h);
+            assert_eq!(h.publication(m), Some(PublishState::Publishing));
+            fs::remove_file(h.file()).unwrap();
+            h.r.observe(Some(&[PATH.into()])).unwrap();
+            p.op(r12_mv(RID, PATH, "notes/new-x.md"));
+            r12_sync(&mut p, &mut h);
+            assert_eq!(
+                h.r.store().record(&RID).unwrap().unwrap().path,
+                "notes/new-x.md"
+            );
+            fs::write(h.file(), "replacement").unwrap();
+            fs::set_permissions(h.file(), fs::Permissions::from_mode(0)).unwrap();
+            assert!(h.r.observe(Some(&[PATH.into()])).is_err());
+            for _ in 0..3 {
+                h.advance(310001);
+            }
+            fs::set_permissions(h.file(), fs::Permissions::from_mode(0o600)).unwrap();
+            (h, m)
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn r16_foreign_receipt() {
+            let (mut h, mutation) = expire_unreadable_move("r16-foreign-timeout");
+            assert_eq!(h.publication(mutation), Some(PublishState::NotPublished));
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn r16_failed_move_health() {
+            let (mut h, _) = expire_unreadable_move("r16-health-timeout");
+            assert!(h.r.list_holds(h.s).is_ok());
+        }
         fn open_pair(tag: &str, base: &str) -> (FakeLogService, Node, Node) {
             let svc = service();
             let mut a = start(&svc, &format!("r4-p-{tag}"), 1);
