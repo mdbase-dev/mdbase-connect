@@ -483,7 +483,11 @@ fn a_peer_typing_on_after_the_holder_vanishes_leaves_one_copy() {
     for (base, saved, later) in [
         ("para", "para hel", "para hello wor"),
         ("para\n", "para hel\n", "para hello wor\n"),
-        ("one\n\npara\n", "one\n\npara hel\n", "one\n\npara hello wor\n"),
+        (
+            "a\n\nb\n\nc\n",
+            "a\n\nb hel\n\nc\n",
+            "a\n\nb hello wor\n\nc\n",
+        ),
     ] {
         for restart in [false, true] {
             let (svc, mut p, mut h) = open_pair("typed-on", base);
