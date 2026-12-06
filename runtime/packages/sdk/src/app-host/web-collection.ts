@@ -22,6 +22,8 @@ import { AppAccountKeyUnlockError, type AppAccountKeySecret } from "./account-ke
 import type { ModelResourceSetupJournal } from "./collection-setup-types.js";
 import { createAppCollectionPeople } from "./collection-people.js";
 import type { MdbasePeopleClient } from "../people.js";
+import { browserDraftDatabase } from "../records/checkpoint.js";
+import { appRecordDraftsDatabase } from "./sign-out-erase.js";
 
 /** A push socket down this long shows as "live updates paused". */
 const PAUSED_AFTER_MS = 10_000;
@@ -669,7 +671,8 @@ export async function openAppWebCollectionClient(handoff: AppWebCollectionHandof
     control = appCollectionControlClient(controlPort, {scope, generation}, {signal, isCurrent: () => !stopped, onClose: close,
       ...(peopleEnabled ? {people: true} : {})});
     if(handoff.timerPort)timers=new TimersApi(appTimerPortClient(handoff.timerPort,{scope,generation},{signal,onClose:()=>{}}),{criteria:options.timerCriteria??[]});
-    client = await MdbaseClient.connect({app: options.app, connector, reconnect: false, signal, ledger: control.ledger});
+    client = await MdbaseClient.connect({app: options.app, connector, reconnect: false, signal, ledger: control.ledger,
+      drafts: browserDraftDatabase(appRecordDraftsDatabase(scope))});
     if (stopped || signal.aborted) {
       // An ignored-abort connect may deliver AFTER the earlier closer set
       // stopped while client was still null. Own/close that original late
