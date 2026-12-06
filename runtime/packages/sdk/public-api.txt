@@ -1428,6 +1428,9 @@ PROBLEM_CODES -> PROBLEM_CODES@describe-error.ts
 ProblemCode -> ProblemCode@describe-error.ts
 problemCodeOf -> problemCodeOf@describe-error.ts
 
+## entry ./room-port
+serveRoomPort -> serveRoomPort@room-port.ts
+
 ## entry ./room
 joinRoom -> joinRoom@room/live.ts
 liveRooms -> liveRooms@room/live.ts
@@ -6719,7 +6722,7 @@ isValid@cbor.ts
   : (bytes: Uint8Array) => boolean
 
 joinRoom@room/live.ts
-  : (client: MdbaseClient, record: Uuid) => Promise<RoomHandle>
+  : { (client: MdbaseClient, record: Uuid): Promise<RoomHandle>; (port: MessagePort): Promise<RoomHandle>; }
 
 keyId@account-key.ts
   : (secret: Uint8Array) => Uint8Array
@@ -6885,6 +6888,9 @@ selectAppEnvironment@app-host/app-environment.ts
 
 serveNoise@testing/noise-server.ts
   : (carrier: MessageCarrier, backend: Connector, o: ServeNoiseOptions) => void
+
+serveRoomPort@room-port.ts
+  : (client: MdbaseClient, record: Uuid, port: MessagePort) => () => void
 
 showMdbaseNotification@notifications.ts
   : (registration: MdbaseNotificationRegistration, value: unknown, options?: MdbaseNotificationDisplayOptions) => Promise<MdbaseNotification>

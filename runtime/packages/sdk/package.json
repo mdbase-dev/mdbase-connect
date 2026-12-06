@@ -62,6 +62,10 @@
       "types": "./dist/describe-error.d.ts",
       "import": "./dist/describe-error.js"
     },
+    "./room-port": {
+      "types": "./dist/room-port.d.ts",
+      "import": "./dist/room-port.js"
+    },
     "./room": {
       "types": "./dist/room/index.d.ts",
       "import": "./dist/room/index.js"

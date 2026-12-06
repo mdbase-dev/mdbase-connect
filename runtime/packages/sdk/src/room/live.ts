@@ -6,12 +6,13 @@
 import type * as Y from "yjs";
 import { toHex, type CborValue } from "../cbor.js";
 import type { MdbaseClient } from "../client.js";
-import { uuid as uuidCodec } from "../codec.js";
+import { reserveRoom, roomParams, submitCheckpoint, type RoomTransport } from "./transport.js";
+import { openRoomPort } from "./remote-port.js";
 import { isMdbaseError, mdbaseError } from "../errors.js";
 import { ROOM_FEATURE, servesRooms, type RecordRoom, type RecordRoomStatus, type RoomEvents, type RoomFlight, type RoomHandle as SessionRoom, type RoomProvider, type RoomUnsaved } from "../records/room.js";
 import { WriteRefusal, type Session } from "../session.js";
 import { diffEdits, revisionOf, uuidv7 } from "../values.js";
-import { roomEndPush, roomEntryPush, roomFramePush, roomJoinResult, roomMembersPush, type Op, type RoomEntryPush, type RoomJoinResult, type Uuid } from "../wire.js";
+import { roomEndPush, roomEntryPush, roomFramePush, roomJoinResult, roomMembersPush, type RoomEntryPush, type RoomJoinResult, type Uuid } from "../wire.js";
 import { Room, sameBytes, type RoomCheckpoint, type RoomEntry, type RoomMember } from "./room.js";
 
 /** IDs order as byte strings, a prefix first. So does their hex. */
@@ -46,20 +47,7 @@ class LiveRoom implements RoomHandle {
   private over = false;
   /** Settles when the replica has answered the last checkpoint submitted. */
   private sent: Promise<void> = Promise.resolve();
-  /** Resolves when the replica no longer has this session in the room, or has
-   * been asked to drop it: the client may join the record's room again. */
-  readonly gone: Promise<void>;
-  private readonly settle: () => void;
-
-  constructor(
-    private readonly rooms: Rooms,
-    private readonly client: MdbaseClient,
-    readonly record: Uuid,
-  ) {
-    let settle!: () => void;
-    this.gone = new Promise((resolve) => (settle = resolve));
-    this.settle = settle;
-  }
+  constructor(readonly record: Uuid, private readonly port: RoomTransport, private readonly released: () => void) {}
 
   get status(): RecordRoomStatus {
     return this.room!.status as RecordRoomStatus;
@@ -91,25 +79,18 @@ class LiveRoom implements RoomHandle {
     return unsaved;
   }
 
-  private params(frame?: Uint8Array): Map<number, CborValue> {
-    const p = new Map<number, CborValue>([[0, uuidCodec.enc(this.record)]]);
-    if (frame) p.set(1, frame);
-    return p;
-  }
-
   /** The replica takes a checkpoint only from a member, so the leave follows
    * the last one sent. */
   leave(): void {
     void this.sent.then(() => {
-      void this.client.call("room_leave", this.params()).catch(() => {});
+      this.port.leave();
       this.out();
     });
   }
 
   /** The replica does not have this session in the room. */
   private out(): void {
-    this.rooms.forget(this);
-    this.settle();
+    this.released();
   }
 
   private drain(): void {
@@ -118,9 +99,8 @@ class LiveRoom implements RoomHandle {
     }
   }
 
-  /** Join on `session` and start the room from what the replica answers. */
-  async join(session: Session): Promise<void> {
-    const joined = roomJoinResult.dec(await session.request("room_join", this.params()));
+  /** Start the room from the replica’s answer to the join. */
+  start(joined: RoomJoinResult): void {
     this.self = member({ id: joined.member, writer: joined.writer });
     this.at = { position: joined.head.seq, revision: joined.head.revision };
     this.room = new Room({
@@ -130,7 +110,7 @@ class LiveRoom implements RoomHandle {
       link: joined.link,
       port: {
         // At most once: a frame the replica cannot take is one the stream lost.
-        send: (bytes) => void this.client.call("room_send", this.params(bytes)).catch(() => {}),
+        send: (bytes) => this.port.send(bytes),
         checkpoint: (checkpoint) => this.checkpoint(checkpoint),
       },
     }, apply => this.push(apply));
@@ -160,7 +140,7 @@ class LiveRoom implements RoomHandle {
     let joined: RoomJoinResult | undefined;
     if (servesRooms(session.hello)) {
       try {
-        joined = roomJoinResult.dec(await session.request("room_join", this.params()));
+        joined = roomJoinResult.dec(await session.request("room_join", roomParams(this.record)));
       } catch {
         // The replica no longer gives this session the room.
       }
@@ -256,14 +236,10 @@ class LiveRoom implements RoomHandle {
 
   private async checkpoint(checkpoint: RoomCheckpoint): Promise<"confirmed" | "refused"> {
     const mutation = uuidv7();
-    const op: Op = {
-      kind: "update",
-      id: this.record,
-      bodyEdits: diffEdits(checkpoint.base, checkpoint.body),
-      bodyBase: revisionOf(checkpoint.base),
-      ifRevision: checkpoint.ifRevision,
-    };
-    const submitted = this.client.submit([op], { mutationId: mutation, room: checkpoint.data });
+    const submitted = this.port.submit({
+      edits: diffEdits(checkpoint.base, checkpoint.body), base: revisionOf(checkpoint.base),
+      revision: checkpoint.ifRevision, data: checkpoint.data,
+    }, mutation);
     this.sent = submitted.then(() => {}, () => {});
     // Why the log does not have it, when that is known.
     let refusal: unknown;
@@ -300,9 +276,6 @@ class LiveRoom implements RoomHandle {
 /** The rooms one client is in. */
 class Rooms {
   private readonly open = new Map<Uuid, LiveRoom>();
-  /** The last join requested for each record. Each waits for its predecessor
-   * to leave before becoming the membership that receives pushes. */
-  private readonly last = new Map<Uuid, LiveRoom>();
   private readonly wired = new WeakSet<Session>();
 
   constructor(private readonly client: MdbaseClient) {
@@ -313,10 +286,16 @@ class Rooms {
   }
 
   async join(record: Uuid): Promise<RoomHandle> {
-    const previous = this.last.get(record);
-    const room = new LiveRoom(this, this.client, record);
-    this.last.set(record, room);
-    await previous?.gone;
+    const ticket = reserveRoom(this.client, record);
+    const room = new LiveRoom(record, {
+      send: frame => { void this.client.call("room_send", roomParams(record, frame)).catch(() => {}); },
+      leave: () => { void this.client.call("room_leave", roomParams(record)).catch(() => {}); },
+      submit: (checkpoint, mutation) => submitCheckpoint(this.client, record, checkpoint, mutation),
+    }, () => {
+      if (this.open.get(record) === room) this.open.delete(record);
+      ticket.release();
+    });
+    await ticket.previous;
     let session: Session;
     try {
       session = await this.client.ready();
@@ -328,7 +307,7 @@ class Rooms {
     this.wire(session);
     this.open.set(room.record, room);
     try {
-      await room.join(session);
+      room.start(roomJoinResult.dec(await session.request("room_join", roomParams(record))));
     } catch (error) {
       // The replica may have joined the session and its answer been lost.
       if (session.closed) room.end(false);
@@ -338,33 +317,32 @@ class Rooms {
     return room;
   }
 
-  forget(room: LiveRoom): void {
-    if (this.open.get(room.record) === room) this.open.delete(room.record);
-    if (this.last.get(room.record) === room) this.last.delete(room.record);
-  }
-
   private wire(session: Session): void {
     if (this.wired.has(session)) return;
     this.wired.add(session);
-    const on = <T extends { record: Uuid }>(type: string, codec: { dec(value: CborValue): T }, apply: (live: LiveRoom, push: T, room: Room) => void): void => {
-      session.onPush(type, (payload) => {
-        let push: T;
-        try {
-          push = codec.dec(payload);
-        } catch {
-          return;
-        }
-        const live = this.open.get(push.record);
-        live?.push((room) => apply(live, push, room));
-      });
-    };
-    on("room_frame", roomFramePush, (_live, push, room) => room.receive(push.frame, member({ id: push.from, writer: push.writer })));
-    on("room_members", roomMembersPush, (live, push) => live.roster(push.members.map(member), push.link, push.writer));
-    on("room_entry", roomEntryPush, (live, push) => live.entry(push));
-    // A buffered end from a replaced connection can arrive at the listener
-    // after the client has already rejoined. Leave that membership too.
-    on("room_end", roomEndPush, (live) => live.end(session.closed));
+    wirePushes(session.onPush.bind(session), record => this.open.get(record), () => session.closed);
   }
+}
+
+function wirePushes(listen: (type: string, fn: (value: CborValue) => void) => void, find: (record: Uuid) => LiveRoom | undefined, closed: () => boolean) {
+  const on = <T extends { record: Uuid }>(type: string, codec: { dec(value: CborValue): T }, apply: (live: LiveRoom, push: T, room: Room) => void): void => {
+    listen(type, (payload) => {
+      let push: T;
+      try {
+        push = codec.dec(payload);
+      } catch {
+        return;
+      }
+      const live = find(push.record);
+      live?.push((room) => apply(live, push, room));
+    });
+  };
+  on("room_frame", roomFramePush, (_live, push, room) => room.receive(push.frame, member({ id: push.from, writer: push.writer })));
+  on("room_members", roomMembersPush, (live, push) => live.roster(push.members.map(member), push.link, push.writer));
+  on("room_entry", roomEntryPush, (live, push) => live.entry(push));
+  // A buffered end from a replaced connection can arrive at the listener
+  // after the client has already rejoined. Leave that membership too.
+  on("room_end", roomEndPush, (live) => live.end(closed()));
 }
 
 const clients = new WeakMap<MdbaseClient, Rooms>();
@@ -377,7 +355,23 @@ const clients = new WeakMap<MdbaseClient, Rooms>();
  * Take the handle, decide how to bind its initial text, and call `listen`
  * at once. Until then, incoming changes wait and the handle is stale.
  */
-export function joinRoom(client: MdbaseClient, record: Uuid): Promise<RoomHandle> {
+export function joinRoom(client: MdbaseClient, record: Uuid): Promise<RoomHandle>;
+/** Take a single-use port served for one record on the application's original client. */
+export function joinRoom(port: MessagePort): Promise<RoomHandle>;
+export async function joinRoom(...args: [MdbaseClient, Uuid] | [MessagePort]): Promise<RoomHandle> {
+  if (args.length === 1) {
+    let live: LiveRoom | undefined;
+    const remote = openRoomPort(args[0], () => live?.end(false));
+    try {
+      const reply = await remote.join;
+      live = new LiveRoom(reply.record, remote, remote.close);
+      live.start(roomJoinResult.dec(reply.value));
+      wirePushes(remote.listen, id => id === reply.record ? live : undefined, () => false);
+      remote.drain();
+      return live;
+    } catch (error) { remote.close(); throw error; }
+  }
+  const [client, record] = args;
   let rooms = clients.get(client);
   if (!rooms) clients.set(client, (rooms = new Rooms(client)));
   return rooms.join(record);
