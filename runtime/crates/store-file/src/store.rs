@@ -205,24 +205,8 @@ struct Outstanding {
     evidence: Option<RelPath>,
 }
 
-#[cfg(feature = "testing")]
-type FileCommitCut = (String, bool, Box<dyn FnOnce()>);
-
-#[cfg(feature = "testing")]
-#[derive(Default)]
-struct TestHooks {
-    before_observation: std::cell::Cell<Option<Box<dyn FnOnce()>>>,
-    after_observation: std::cell::Cell<Option<Box<dyn FnOnce()>>>,
-    scan_error: std::cell::Cell<Option<StoreError>>,
-    fail_room_base: std::cell::Cell<bool>,
-    inner_commit: std::cell::RefCell<Option<(String, bool)>>,
-    file_ack: std::cell::RefCell<Option<FileCommitCut>>,
-}
-
 /// The file-backed store.
 pub struct FileStore<P: FilePlatform, M: Store, D: DiskDb> {
-    #[cfg(feature = "testing")]
-    hooks: TestHooks,
     p: Rc<P>,
     inner: M,
     db: D,

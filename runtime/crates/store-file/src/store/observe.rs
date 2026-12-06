@@ -70,10 +70,6 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
             .and_then(|()| {
                 mdbn_replica::mirror_admission::ensure_open(&self.inner).map_err(ReadError::Store)
             });
-        #[cfg(feature = "testing")]
-        if let Some(error) = self.hooks.scan_error.take() {
-            return Err(error.into());
-        }
         let persisted = self.db.apply(changes).map_err(db_err);
         if scanned.is_err() || persisted.is_err() {
             self.rescan = true;
@@ -114,10 +110,6 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
                 true,
             )
             .await?;
-        }
-        #[cfg(feature = "testing")]
-        if let Some(error) = self.hooks.scan_error.take() {
-            return Err(error.into());
         }
         self.db.apply(changes).map_err(db_err)?;
         Ok(out)
@@ -413,17 +405,5 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
         }
         mdbn_replica::mirror_admission::ensure_open(&self.inner)?;
         Ok(String::from_utf8(read.bytes).ok())
-    }
-}
-
-#[cfg(feature = "testing")]
-impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
-    /// Fail the index write of the next observation.
-    pub fn testing_fail_scan_index(&self, error: StoreError) {
-        self.hooks.scan_error.replace(Some(error));
-    }
-    /// Fail the next preliminary room file read independently of the index.
-    pub fn testing_fail_room_base(&self) {
-        self.hooks.fail_room_base.set(true);
     }
 }

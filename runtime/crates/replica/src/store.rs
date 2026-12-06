@@ -1481,17 +1481,9 @@ pub trait Store {
     fn observe_editor_file(&mut self, path: &str) -> StoreResult<Vec<Observation>> {
         self.observe(Some(&[path.to_owned()]))
     }
-    /// Read a handoff source by name, or drain the scheduled scan at move expiry.
-    fn observe_room_files(&mut self, path: Option<&str>) -> RoomRead<Vec<Observation>> {
-        match path {
-            Some(path) => self.observe_editor_file(path),
-            None => self.observe(None),
-        }
-        .map(Ok)
-    }
-    /// Inspect the source for verified absence before the named room observation.
-    fn room_file_base(&self, path: &str) -> RoomRead<FileBase> {
-        self.editor_file_base(path).map(Ok)
+    /// Observe this room file, distinguishing an unreadable file from a store fault.
+    fn observe_room_file(&mut self, path: &str) -> RoomRead<Vec<Observation>> {
+        self.observe_editor_file(path).map(Ok)
     }
     /// Set the token’s record credit for acknowledgement after the choice commits.
     fn credit_room_draft(&mut self, _token: ObservationId, _id: Uuid) -> StoreResult<()> {

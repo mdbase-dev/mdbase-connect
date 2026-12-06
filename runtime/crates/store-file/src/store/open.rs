@@ -54,8 +54,6 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
         }
         let release = cfg.release.unwrap_or_else(|| p.release_policy());
         let mut s = FileStore {
-            #[cfg(feature = "testing")]
-            hooks: TestHooks::default(),
             p,
             inner,
             db,

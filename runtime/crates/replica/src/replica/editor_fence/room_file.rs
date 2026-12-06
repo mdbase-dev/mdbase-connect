@@ -46,7 +46,7 @@ impl<S: Store> Replica<S> {
         releases: &mut Vec<(SessionId, B16)>,
     ) -> Result<(), StoreError> {
         let id = row.room_file.as_ref().expect("room source").record;
-        let observations = match self.store.observe_room_files(Some(&row.path))? {
+        let observations = match self.store.observe_room_file(&row.path)? {
             Ok(observations) => observations,
             Err(error) => {
                 self.incident(IncidentKind::Integrity, Some(Value::Text(error)));
@@ -533,7 +533,7 @@ impl<S: Store> Replica<S> {
     pub(in crate::replica) fn resume_room_file(&mut self, path: &str) -> Result<(), StoreError> {
         let key = path_key(path);
         let deadline = self.start_room_exit(&key);
-        match self.store.observe_room_files(Some(path))? {
+        match self.store.observe_room_file(path)? {
             Ok(observations) => self.try_ingest(observations)?,
             Err(error) => self.incident(IncidentKind::Integrity, Some(Value::Text(error))),
         }
@@ -668,40 +668,5 @@ impl<S: Store> Replica<S> {
         let shown = self.editor_shown(&record.path);
         self.before.entry(DiskKey::Record(id)).or_insert(shown);
         Ok(())
-    }
-}
-
-#[cfg(feature = "test-fixtures")]
-impl<S: Store> Replica<S> {
-    /// Whether this session's accepted editor report still includes the file.
-    pub fn testing_file_claim(&self, session: SessionId, path: &str) -> bool {
-        self.owner(path) == Some(session)
-    }
-
-    /// Runtime-only reservations still retaining this canonical source name.
-    pub fn testing_room_reservation(&self, path: &str) -> bool {
-        let key = path_key(path);
-        self.editor_publications.exits.contains_key(&key)
-    }
-
-    /// Claims paired with an active membership on the confirmed record at that path.
-    pub fn testing_claimed_rooms(&self) -> Vec<(String, B16)> {
-        let mut claimed = Vec::new();
-        for (session, state) in &self.sessions {
-            for (key, claim) in state.editors.iter().flatten() {
-                if let Some(id) = self.store.record_at(key).expect("test store")
-                    && self.room_member(id, *session)
-                {
-                    claimed.push((claim.path.clone(), id));
-                }
-            }
-        }
-        claimed
-    }
-
-    /// Whether this room source has a scheduled exit or file-move expiry.
-    pub fn testing_room_deadline(&self, path: &str) -> bool {
-        self.reclaiming_room_file(path)
-            || self.editor_publications.exits.contains_key(&path_key(path))
     }
 }
