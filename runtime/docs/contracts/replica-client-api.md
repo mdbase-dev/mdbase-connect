@@ -1993,14 +1993,7 @@ the editor or publishing to the path.
 When the session holding a file also joins its record's room, it owns the
 body in the file. The fence continues to deliver confirmed headers. The
 replica captures header edits separately and compares verified body bytes
-with confirmed room entries to establish agreement. Store format version 4
-keeps the agreement and confirmed-body history on the editor row. The
-existing pending mutation records a conditional capture until it settles.
-The room rule adds no reads, hashes,
-document copies or scans over editor rows for a note without a room row.
-For an in-place observation, it checks the room index once and looks up the
-observed path once if the index contains any room rows.
-A pending confirmation compares its mutation ID against the active room exits.
+with confirmed room entries to establish agreement. Notes outside a room keep their ordinary editor, file and conflict behaviour.
 
 Leaving the room or releasing the path starts exit. If the holder loses its
 local editor session, it can reclaim its path and rejoin within 15 seconds,
@@ -2009,16 +2002,11 @@ The body decision waits for queued writes and header resolution. An editor
 still holding the path supplies a clean report matching the verified file
 or releases the path. A local rename of the bound or exit-pending file to
 a free name carries its identity and agreement through the correlated move.
-If the peer renames that record while the indexed source is missing, its
-publication and the retirement of the room row wait through the native
-watcher's move window. A correlated move supplies the saved file to the
-original record at its latest name. A verified unlink reaches the original
-record's ordinary unlink handling. At expiry, a scan with neither report
-releases the row to ordinary publication. Reopen starts the native check
-at the source and current record paths. The decision drains the watcher’s
-opening scan and due observations, including a move to a third name. The
-room exit deadline runs while
-the watcher checks the move.
+If the indexed source is missing when the peer also renames the note, the replica waits through the watcher's
+move window for a local move or unlink. A correlated move keeps the saved file
+on the original note. A verified unlink ends the editor's file claim and
+membership in the room continues. If neither is reported before the window
+ends, ordinary publication resumes.
 
 Let K be the agreed body, F the verified file body and R the confirmed record body.
 
@@ -2065,53 +2053,43 @@ for retry. A successful read that cannot verify F ends the agreement.
 Ordinary ingest offers a changed file against the confirmed record when
 its provenance cannot be established.
 
-When a confirmed move leaves a verified draft at the old name, the replica
-offers the whole document on the original note. An existing choice keeps
-its base and theirs and takes the verified bytes as mine. The replica
-commits the choice and ends the binding before acknowledging the file
-observation. A stop between those durable writes can leave a second
-answerable choice on the successor offering the same draft after restart.
-At handoff an ordinary editor row remains if the file is still claimed or
-publication steps are still owed there. Its disk base is the indexed draft.
-Ordinary editor handling takes over from then on. A later release can leave
-an unclaimed row with no steps. A later genuine save follows ordinary file handling.
+When a note leaves a name, an unagreed, verified draft at that name goes to
+the ordinary whole-document choice on its own note. An existing choice keeps
+its base and its peer side, and shows the newer saved text as mine. If the
+replica cannot verify the file as text, an existing choice keeps its displayed
+sides. The ordinary editor fence keeps a claim and any delivery still owed.
+Later saves at the old name follow ordinary file handling.
 
-At handoff the watcher's normal in-place text observation determines the saved
-draft, even if a preliminary read saw different bytes. With no such observation
-the row ends and any existing choice keeps its displayed sides. Later files at
-that name go through ordinary ingestion.
+A join that would bind a file is declined while a different note owns the
+name or has a pending move carrying its binding there. Settlement or rejection
+of the move resolves the ownership. An open choice on another note displaying
+that name also prevents binding, even when the joining note already has its
+own confirmed file there. Answering the choice removes that restriction.
+The editor can still report its ordinary claims.
 
-Two kinds of move can still be pending at a name its note has left. A missing
-source waits for the watcher's paired move or verified unlink until the existing
-move window expires. A verified local move can carry the row while its mutation
-is pending. Confirmation binds it at the agreed destination. Settlement elsewhere
-reconciles its bytes on the original note.
-A join is declined while another note owns the claimed path or has a carried
-room row there. A different note's open choice displaying that path also
-prevents binding, even if the joining note is confirmed there with its own
-independent file. Answering that choice removes the restriction. The editor can still report its ordinary claims.
-When retirement
-ends a member's last binding for that note, the replica sends that member
-`room-end` with `file_released`.
-A claimed file that is absent at admission has no disk ancestor. The editor
-can create the file with its first save. If it leaves the file absent, ordinary
-publication can create the confirmed document after the binding ends.
+When the replica releases a member's last bound file for the note, that
+session receives `room-end` with reason `file_released`. Other members
+continue in the room. If the file is absent at admission, the editor can create
+it with its first save. Leaving it absent until release lets ordinary
+publication create the confirmed document.
 
-Each room row follows its record ID across a confirmed rename. If an editor
-rejoins at the new name while the old file still awaits settlement, both rows
-remember body changes on that ID until their own agreements advance or end.
-Each keeps the newest 32 confirmed body hashes since agreement and whether
-a body-changing entry deleted a nonempty range in its body edits. A body
-change without inspectable edits also counts as a possible removal. When an
-exit capture confirms, its fresh history records a removal if the result
-does not contain F's scalars in order. A snapshot gap counts as a possible
-removal and retains the received body's
-hash among the 32. A header conflict leaves body agreement active on
-verified reads and clean reports. Agreement needs newly observed bytes whose
-body matches the record in either order, or a fresh clean report matching
-verified bytes with that body. Re-reading unchanged bytes, including after a
-timestamp change, supplies no new evidence. An editor’s saves arrive in order,
-so an agreement can retire the evidence preceding it.
+A stop between committing the choice and acknowledging its file can leave an
+additional answerable choice on the successor offering the same draft.
+A stop before the first replica commit of a carried move can leave the draft
+offered on a fresh note at the assigned name.
+Restarting during the watcher's pairing window can leave the draft of a
+subsequently deleted note offered on a fresh ID.
+If a peer deletion alone becomes durable before the draft's choice, reopening
+can recover the draft as an offer on a fresh ID.
+
+When the editor rejoins at a new name while the old file still awaits
+settlement, both bindings continue to remember confirmed body changes on the
+same note. Each remembers the latest 32 confirmed body revisions since its
+agreement. A snapshot gap or a change without inspectable edits counts as a
+possible removal when resolving an overlap. A header conflict leaves the
+body agreement active. A verified save or a fresh clean report can establish
+a new agreement when its body matches the confirmed record. A timestamp
+change alone does not establish agreement.
 
 ## 15. Rooms
 
@@ -2146,7 +2124,7 @@ Rooms use the ephemeral per-record streams of the log service
 | `room-frame {0: uuid record, 1: bstr from, 2: bool writer, 3: bstr frame}` | a frame from another member, and whether its sender may write the record |
 | `room-members {0: uuid record, 1: [* room-member], 2: bool link, 3: bool writer}` | who else is reachable, whether the stream is, and whether this session may write the record; on every change |
 | `room-entry {0: uuid record, 1: seq, 2: hash, ? 3: tstr body, ? 4: bstr data, ? 5: bool reset}` | the log changed the record |
-| `room-end {0: uuid record, 1: tstr reason}` | the session is no longer joined: `removed` (the record was deleted, is no longer an indexed record, or its body passed 1 MiB), `forbidden` (the session may no longer read), or `file_released` (the replica retired the file binding of this session) |
+| `room-end {0: uuid record, 1: tstr reason}` | the session is no longer joined: `removed` (the record was deleted, is no longer an indexed record, or its body passed 1 MiB), `forbidden` (the session may no longer read), or `file_released` (the replica released this session’s last bound file for this note) |
 
 ```cddl
 ; ---- rooms (replica-client-api.md §15) ----
