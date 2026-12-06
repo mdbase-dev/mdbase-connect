@@ -1037,6 +1037,35 @@ describe("refresh token rotation", () => {
       }
     } finally { await app.close(); await db.end(); }
   });
+
+  it("retires the authorization when a refresh token that was already rotated is revoked", async () => {
+    const fixture = await nativeOAuth();
+    const { app, db, oauth } = fixture;
+    try {
+      const callback = new URL((await fixture.callback()).headers.location!);
+      const token = (body: Record<string, unknown>) => app.inject({ method: "POST", url: "/oauth/token", payload: body });
+      const first = (await token({
+        grant_type: "authorization_code", code: callback.searchParams.get("code"), client_id: fixture.clientId,
+        redirect_uri: "https://client.example/callback", code_verifier: fixture.verifier
+      })).json();
+      const second = (await token({ grant_type: "refresh_token", refresh_token: first.refresh_token, client_id: fixture.clientId })).json();
+      expect(await oauth.authenticate(second.access_token)).not.toBeNull();
+      const revoke = (value: string, clientId = fixture.clientId) => app.inject({
+        method: "POST", url: "/oauth/revoke",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        payload: new URLSearchParams({ token: value, client_id: clientId }).toString()
+      });
+      expect((await revoke(first.refresh_token, "another-client")).statusCode).toBe(200);
+      expect(await oauth.authenticate(second.access_token)).not.toBeNull();
+      const response = await revoke(first.refresh_token);
+      expect(response.statusCode).toBe(200);
+      expect(await oauth.authenticate(second.access_token)).toBeNull();
+      expect((await token({ grant_type: "refresh_token", refresh_token: second.refresh_token, client_id: fixture.clientId })).statusCode).toBe(400);
+      for (const table of ["mcp_connection_sets", "mcp_connections", "mcp_refresh_tokens", "mcp_access_tokens"]) {
+        expect((await db.query(`SELECT id FROM ${table}`)).rows).toEqual([]);
+      }
+    } finally { await app.close(); await db.end(); }
+  });
 });
 
 const authorizeQuery = (clientId: string) => new URLSearchParams({
