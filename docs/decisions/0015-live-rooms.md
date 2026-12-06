@@ -1061,7 +1061,17 @@ pin (0.7.8), with experiments on the binding and the record session.
 - **A connection that returns.** The SDK joins the room again on the new
   connection. The plugin reports its open paths on every new connection, not
   only the first, so that the session holds the path again within the
-  replica's 15-second room reservation.
+  replica's 15-second room reservation. Holding the path and being bound
+  again are two moments. A note whose file and record agree is bound within
+  a few seconds. A note whose file is ahead of the record, because both sides
+  typed while the daemon was away, is admitted after the exit merge of §14.1
+  has been confirmed, which can take a little longer than the reservation.
+  Until then it is edited as an ordinary note.
+- **A desktop app that stops.** After a crash the daemon's ownership marker
+  stays and the plugin connects again when the daemon returns. After a
+  graceful stop the marker is released, and the plugin's ownership rule can
+  resume its own sync before the app returns; the note is then no longer
+  bound (mdbase-obsidian#342).
 - **Cursors.** A bound note joins presence for the record with the state
   `{ selection }`, the value the binding's `onSelection` gives or null, and
   draws the peers whose state has one. The Editor uses the same state, so
@@ -1106,12 +1116,21 @@ pin (0.7.8), with experiments on the binding and the record session.
       plugin's two ways of syncing. **Done**, in this repository (above).
       The native log gateway did not serve browser sockets, so the SDK's
       application host had never been run against it; it does now.
-   2. Replica and daemon: serve the fence of §14.
+   2. Replica and daemon: serve the fence of §14. **Done.**
    3. Replica: the file rule (above), advertised by `room-file-v1`, with the crash
-      case and the restart as its tests.
+      case and the restart as its tests. **Done.** Its accepted limits are in
+      #2596, and the mechanisms to review for removal in #2606.
    4. Notes of a vault attached to the daemon (above), as four changes:
       the plugin's embedded sync host in Base85; `joinRoom` in the SDK's
       room entry point; the plugin on that SDK, reporting its paths on every
       connection and applying the fence to one view; the binding, presence
-      and the status, with a run in Obsidian against a daemon.
+      and the status, with a run in Obsidian against a daemon. **Done.**
+      The run used two Obsidian 1.14.4 instances on separate computers.
+      Three minutes of overlapping typing with autosave converged with every
+      marker present once in both panes, both files and both confirmed
+      reads, and each side drew the other's cursor. Closing the note, an
+      abrupt stop of Obsidian, an abrupt daemon restart, frontmatter edits,
+      renames from either side, a peer's delete and an append by another
+      program behaved as described above. Not exercised: a network loss on
+      the daemon's own connection while a note is bound.
    5. Plugin: the same for a vault whose sync the plugin owns.
