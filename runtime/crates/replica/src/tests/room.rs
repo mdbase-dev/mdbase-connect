@@ -1515,3 +1515,111 @@ fn what_the_service_says_about_a_stream_is_bounded() {
         "asked again within five minutes whatever the service says"
     );
 }
+
+/// A writer whose entries carry room data other than what its checkpoint
+/// named.
+fn forge_room_data(plain: &[u8]) -> Vec<u8> {
+    use mdbn_wire::attachment_runtime_v1::EntryPayload;
+    let Ok(mut payload) = EntryPayload::from_bytes(plain) else {
+        return plain.to_vec();
+    };
+    let Some(room) = payload.mutation.room.as_mut() else {
+        return plain.to_vec();
+    };
+    room.data = Some(Bytes(b"not what the state names".to_vec()));
+    payload.to_bytes().unwrap()
+}
+
+/// Room data reaches the sessions only as its checkpoint named it.
+#[test]
+fn checkpoint_data_that_its_state_does_not_name_is_not_carried() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let svc = FakeLogService::new();
+    let sealer = super::fault_sealer::FaultSealer {
+        inner: Box::new(crate::seal::PlainSealer::for_device(B16(A))),
+        no_export: Rc::new(Cell::new(false)),
+        fail_import: Rc::new(Cell::new(false)),
+        rewrite: Some(forge_room_data),
+    };
+    let mut a = super::engine::node_with(
+        &svc,
+        1,
+        MemStore::new(),
+        super::engine::test_devices(),
+        Some(Box::new(sealer)),
+    );
+    let mut b = node(&svc, 2, MemStore::new());
+    planner(&mut a);
+    planner(&mut b);
+    settle(&mut [&mut a, &mut b]);
+    a.create(1, "note.md", DOC);
+    settle(&mut [&mut a, &mut b]);
+    a.r.set_stream_link(true);
+    b.r.set_stream_link(true);
+    a.r.room_join(a.s, NOTE).unwrap();
+    b.r.room_join(b.s, NOTE).unwrap();
+    step(&mut a, &mut b);
+    rooms(&mut b);
+
+    let receipt = checkpoint(&mut a, "Oh. ", &[0xa0]).unwrap().remove(0);
+    assert_eq!(
+        receipt.state,
+        ReceiptState::Pending,
+        "{:?}",
+        receipt.problem
+    );
+    settle(&mut [&mut a, &mut b]);
+    assert_eq!(
+        entries(&mine(&mut b)),
+        vec![entry(&b, Some("Oh. Hello\n"), None)],
+        "the body is the log's; the data is not passed on"
+    );
+}
+
+/// One entry is not copied to every session of a room past the backlog
+/// limit, even when nothing else waits: the room is given the record once.
+#[test]
+fn one_entry_too_large_to_copy_to_every_session_resets_the_room() {
+    let (_svc, mut a, mut b) = both_joined();
+    let mut sessions = vec![b.s];
+    for _ in 0..9 {
+        let s = second_session(&mut b);
+        b.r.room_join(s, NOTE).unwrap();
+        sessions.push(s);
+    }
+    step(&mut a, &mut b);
+    rooms(&mut b);
+
+    // 900 KiB of data to ten sessions is more than the 8 MiB a room's
+    // sessions may have waiting.
+    let data = vec![0x5a; 900 * 1024];
+    let receipt = checkpoint(&mut a, "Oh. ", &data).unwrap().remove(0);
+    assert_eq!(
+        receipt.state,
+        ReceiptState::Pending,
+        "{:?}",
+        receipt.problem
+    );
+    settle(&mut [&mut a, &mut b]);
+    let stored = row(&b, NOTE);
+    let told = rooms(&mut b);
+    for session in sessions {
+        let mine: Vec<Push> = told
+            .iter()
+            .filter(|(to, p)| *to == session && matches!(p, Push::RoomEntry { .. }))
+            .map(|(_, p)| p.clone())
+            .collect();
+        assert_eq!(
+            mine,
+            vec![Push::RoomEntry {
+                record: NOTE,
+                seq: stored.modified_seq,
+                revision: stored.revision,
+                body: Some("Oh. Hello\n".into()),
+                data: None,
+                reset: true,
+            }]
+        );
+    }
+}

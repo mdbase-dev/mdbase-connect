@@ -130,8 +130,8 @@ pub trait Sealer {
         None
     }
     /// Seal an unsigned ephemeral stream message under the CURRENT held epoch:
-    /// sets `epoch`, `salt` and `body` (`sealed-envelope.md` §9). Received
-    /// messages open with [`Sealer::open`].
+    /// sets `epoch`, `salt` and `body` (`sealed-envelope.md` §9), without
+    /// compression. Received messages open with [`Sealer::open_ephemeral`].
     fn seal_ephemeral(
         &self,
         _item: &mut Item,
@@ -338,6 +338,16 @@ pub trait Sealer {
     }
     /// Open a sealed item's body, from its bytes exactly as received.
     fn open(&self, item: &Item, raw: &[u8]) -> Result<Vec<u8>, OpenError>;
+    /// Open an ephemeral stream message sealed by [`Sealer::seal_ephemeral`]:
+    /// uncompressed, and at most `max_plain` bytes of plaintext.
+    fn open_ephemeral(
+        &self,
+        _item: &Item,
+        _raw: &[u8],
+        _max_plain: usize,
+    ) -> Result<Vec<u8>, OpenError> {
+        Err(OpenError::Aead)
+    }
     /// Additive consumer-bound DATA opening. Caller must hold its shared input,
     /// metadata and crypto peak/work reservations through the returned output.
     /// This does not verify signer/policy/currentness or mint install authority.
@@ -924,6 +934,18 @@ impl Sealer for KeyringSealer {
         crate::crypto::raw::open_item_bytes(key.expose(), raw).map_err(|_| OpenError::Aead)
     }
 
+    fn open_ephemeral(
+        &self,
+        item: &Item,
+        raw: &[u8],
+        max_plain: usize,
+    ) -> Result<Vec<u8>, OpenError> {
+        let epoch = item.epoch.ok_or(OpenError::Aead)?;
+        let key = self.key(epoch).ok_or(OpenError::NoKey)?;
+        crate::crypto::raw::open_ephemeral_bytes(key.expose(), raw, max_plain)
+            .map_err(|_| OpenError::Aead)
+    }
+
     fn open_bounded_borrowed(
         &self,
         item: &crate::crypto::raw::BorrowedEnvelope<'_>,
@@ -1362,6 +1384,18 @@ mod plain {
                 Some(e) if self.keyed.contains(&e) => Ok(item.body.0.clone()),
                 _ => Err(OpenError::NoKey),
             }
+        }
+        fn open_ephemeral(
+            &self,
+            item: &Item,
+            raw: &[u8],
+            max_plain: usize,
+        ) -> Result<Vec<u8>, OpenError> {
+            let plain = self.open(item, raw)?;
+            if plain.len() > max_plain {
+                return Err(OpenError::Aead);
+            }
+            Ok(plain)
         }
         fn verifier(&self) -> &dyn SigVerifier {
             &ZeroVerifier

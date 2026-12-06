@@ -11,10 +11,16 @@ use crate::crypto::{CsprngEntropy, keys::Recipient};
 use crate::policy::SigVerifier;
 use crate::seal::{KeyEvent, OpenError, SealError, Sealer};
 
+/// Rewrites a plaintext before it is sealed.
+pub(super) type Rewrite = fn(&[u8]) -> Vec<u8>;
+
 pub(super) struct FaultSealer {
     pub(super) inner: Box<dyn Sealer>,
     pub(super) no_export: Rc<Cell<bool>>,
     pub(super) fail_import: Rc<Cell<bool>>,
+    /// Rewrites each plaintext before it is sealed: a writer that puts what
+    /// it likes into its entries.
+    pub(super) rewrite: Option<Rewrite>,
 }
 
 impl Sealer for FaultSealer {
@@ -34,7 +40,10 @@ impl Sealer for FaultSealer {
         compress: bool,
         entropy: &mut dyn CsprngEntropy,
     ) -> Result<(), SealError> {
-        self.inner.seal(item, plain, compress, entropy)
+        match self.rewrite {
+            Some(rewrite) => self.inner.seal(item, &rewrite(plain), compress, entropy),
+            None => self.inner.seal(item, plain, compress, entropy),
+        }
     }
     fn seal_object(
         &mut self,

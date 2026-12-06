@@ -466,7 +466,11 @@ impl<S: Store> Replica<S> {
             };
             self.policy.check_device_signature(&item, &env).ok()?;
         }
-        self.sealer.open(&item, message).ok()
+        // A message is sealed uncompressed: its plaintext is no larger than
+        // the message itself.
+        self.sealer
+            .open_ephemeral(&item, message, MAX_MESSAGE_BYTES)
+            .ok()
     }
 
     pub(super) fn on_stream_joined(
