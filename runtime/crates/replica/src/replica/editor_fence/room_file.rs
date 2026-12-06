@@ -84,33 +84,38 @@ impl<S: Store> Replica<S> {
                 self.store.release_disk_observation(o.token)?;
                 continue;
             }
-            let mut hold = tx
-                .holds_put
-                .iter()
-                .rev()
-                .find(|h| h.id == id)
-                .cloned()
-                .or(self.store.hold(&id)?)
-                .unwrap_or_else(|| Hold {
-                    id,
-                    path: row.path.clone(),
-                    reason: if theirs.is_some() {
-                        HoldReason::Conflict
-                    } else {
-                        HoldReason::DeletedElsewhere
-                    },
-                    since: self.now(),
-                    base: row.disk.clone().map(TextOrBlob::Text),
-                    mine: TextOrBlob::Text(String::new()),
-                    theirs: theirs.map(|s| TextOrBlob::Text(s.to_owned())),
-                    saves: 1,
-                });
+            // A file the confirmed text only typed on from holds no draft.
+            let behind = matches!((theirs, row.disk.as_deref()),
+                (Some(theirs), Some(agreed)) if typed_on(agreed, &file, theirs));
             if let Some(staged) = Self::staged_room_row(tx, row, id) {
                 staged.disk = Some(file.clone());
             }
-            hold.mine = TextOrBlob::Text(file);
-            tx.holds_put.retain(|h| h.id != id);
-            tx.holds_put.push(hold);
+            if !behind {
+                let mut hold = tx
+                    .holds_put
+                    .iter()
+                    .rev()
+                    .find(|h| h.id == id)
+                    .cloned()
+                    .or(self.store.hold(&id)?)
+                    .unwrap_or_else(|| Hold {
+                        id,
+                        path: row.path.clone(),
+                        reason: if theirs.is_some() {
+                            HoldReason::Conflict
+                        } else {
+                            HoldReason::DeletedElsewhere
+                        },
+                        since: self.now(),
+                        base: row.disk.clone().map(TextOrBlob::Text),
+                        mine: TextOrBlob::Text(String::new()),
+                        theirs: theirs.map(|s| TextOrBlob::Text(s.to_owned())),
+                        saves: 1,
+                    });
+                hold.mine = TextOrBlob::Text(file);
+                tx.holds_put.retain(|h| h.id != id);
+                tx.holds_put.push(hold);
+            }
             self.store.credit_room_draft(o.token, id)?;
             tx.ack_observations.push(o.token);
         }

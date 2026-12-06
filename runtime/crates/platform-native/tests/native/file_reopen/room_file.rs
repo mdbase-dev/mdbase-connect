@@ -523,3 +523,32 @@ fn a_deletion_the_peer_never_saw_is_offered_when_the_peer_typed_on() {
     let choice = h.r.store().hold(&RID).unwrap().expect("both sides");
     assert_eq!(choice.mine, w::snapshot::TextOrBlob::Text("hello".into()));
 }
+
+#[test]
+fn a_peer_rename_moves_a_file_saved_part_way_through_a_sentence() {
+    let base = "opening line\nlast sentence";
+    let saved = "opening line\nlast sentence while renaming";
+    let confirmed = "opening line\nlast sentence while renaming one two";
+    let (_, mut p, mut h) = open_pair("rename-typed-on", base);
+    p.r.room_join(p.s, RID).unwrap();
+    h.r.room_join(h.s, RID).unwrap();
+    save_file(&mut p, &mut h, saved);
+    confirm_body(&mut p, &mut h, base, confirmed);
+    p.op(peer_move(true));
+    settle(&mut p, &mut h);
+    assert!(h.r.store().holds().unwrap().is_empty());
+    assert!(released(&mut h));
+    assert!(!h.file().exists());
+    let moved = h.dir.join("vault/notes/b.md");
+    assert_eq!(fs::read_to_string(moved).unwrap(), confirmed);
+    h.r.fence_report(
+        h.s,
+        vec![FenceEditor {
+            path: "notes/b.md".into(),
+            dirty: false,
+            buffer: revision(confirmed.as_bytes()),
+        }],
+    )
+    .unwrap();
+    h.r.room_join(h.s, RID).unwrap();
+}

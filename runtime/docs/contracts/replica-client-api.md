@@ -1983,7 +1983,7 @@ A rename, deletion, missing file, or open choice (including a header choice)
 ends the binding. The holder receives `room-end` with reason `file_released`.
 When a peer renames or deletes a bound note whose file holds text the record
 does not, its verified draft is offered as an ordinary choice on the same
-note. A choice opened while bound also takes the verified draft as mine.
+note. A file the confirmed text only typed on from holds no draft. A choice opened while bound also takes the verified draft as mine.
 
 When the holder leaves or releases the file, a saved body equal to the
 confirmed body, the last agreed body, or one of the last 32 remembered
