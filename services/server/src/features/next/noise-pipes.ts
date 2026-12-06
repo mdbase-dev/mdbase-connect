@@ -14,7 +14,7 @@ import type { DatabasePool } from "../../database-types.js";
 import { pipeSubject, type RelayBroker, type RelayBrokerBinding } from "../relay/relay-broker.js";
 import { currentRelayGeneration } from "../relay/relay-compatibility.js";
 import { tokenHash } from "../../security.js";
-import { nativeAdmission } from "./native-grant-target.js";
+import { nativeAdmission, type NativeAdmission } from "./native-grant-target.js";
 import type { EgressMeter } from "../usage/egress.js";
 
 export const NOISE_PIPE_CAPABILITY = "noise_pipe_v1";
@@ -324,7 +324,7 @@ export function registerNoisePipeClientRoute(
       }
       const admitted = await admission(auth.access_token, auth.collection, auth.grant, auth.device);
       if (!alive()) return;
-      if (!admitted) return closeWith("grant_inactive");
+      if (admitted.status !== "admitted") return closeWith(admitted.status);
       const connectorId = admitted.connectorId;
       bundle = admitted.bundle;
       const generation = await currentRelayGeneration(options.db, connectorId);
@@ -361,10 +361,11 @@ export function registerNoisePipeClientRoute(
     }
   });
 
-  /** The connector to open the pipe on and the client's bundle family, or null to refuse. */
-  async function admission(token: string, collection: string, grant: string, device: string): Promise<{ connectorId: string; bundle: string } | null> {
-    const legacy = await options.db.query<{ connector_id: string; application_family: string | null }>(
-      `SELECT col.connector_id, app.family_identity AS application_family
+  /** The connector to open the pipe on and the client's bundle family, or why admission failed. */
+  async function admission(token: string, collection: string, grant: string, device: string): Promise<NativeAdmission> {
+    const legacy = await options.db.query<{ connector_id: string; application_family: string | null; token_expired?: boolean }>(
+      `SELECT col.connector_id, app.family_identity AS application_family,
+              (tok.expires_at <= now()) AS token_expired
        FROM access_tokens tok
        JOIN grants g ON g.id = tok.grant_id
        LEFT JOIN applications app ON app.id = g.application_id
@@ -373,7 +374,7 @@ export function registerNoisePipeClientRoute(
        JOIN next_grant_client_keys k ON k.grant_id = g.id
        LEFT JOIN next_collections nc ON nc.collection_id = col.local_id
        LEFT JOIN next_grant_bindings binding ON binding.grant_id = g.id
-       WHERE tok.token_hash = $1 AND tok.expires_at > now() AND tok.revoked_at IS NULL
+       WHERE tok.token_hash = $1 AND tok.revoked_at IS NULL
          AND COALESCE(binding.log_grant_id, g.id)::text = $3
          AND (nc.runtime IS DISTINCT FROM 'next' OR binding.active = true)
          AND g.revoked_at IS NULL AND g.activated_at IS NOT NULL
@@ -382,7 +383,11 @@ export function registerNoisePipeClientRoute(
          AND col.present = true AND col.authority_state = 'active'`,
       [tokenHash(token), collection, grant]
     );
-    if (legacy.rows[0]) return { connectorId: legacy.rows[0].connector_id, bundle: legacy.rows[0].application_family ?? "" };
+    if (legacy.rows[0]) {
+      return legacy.rows[0].token_expired
+        ? { status: "token_expired" }
+        : { status: "admitted", connectorId: legacy.rows[0].connector_id, bundle: legacy.rows[0].application_family ?? "" };
+    }
     // A Private native collection: only a current serving device of the granting account.
     return nativeAdmission(options.db, tokenHash(token), collection, grant, device);
   }
@@ -398,7 +403,10 @@ export function registerNoisePipeClientRoute(
         if (verifying) return;
         verifying = true;
         void admission(token, collection, grant, device).then((current) => {
-          if (current?.connectorId !== connector) for (const close of pipes) close("grant_inactive", "grant_revoked");
+          if (current.status === "admitted" && current.connectorId === connector) return;
+          const clientReason = current.status === "token_expired" ? "token_expired" : "grant_inactive";
+          const deviceReason = current.status === "token_expired" ? "token_expired" : "grant_revoked";
+          for (const close of pipes) close(clientReason, deviceReason);
         }, () => {
           for (const close of pipes) close("connector_offline", "authorization_unavailable");
         }).finally(() => { verifying = false; });

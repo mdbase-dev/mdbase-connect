@@ -4,6 +4,7 @@
  * same derivations the stores use; nothing outside that scope is touched. */
 import { LOG_TOKEN_DATABASE, eraseAppLogTokens } from "./log-token-cache.js";
 import { uuidToBytes } from "../codec.js";
+import { RECORD_DRAFTS_DATABASE } from "../records/checkpoint.js";
 
 export interface AppSignOutEraseScope {
   readonly cpOrigin: string;
@@ -86,6 +87,12 @@ export async function eraseUnattestedDeviceCustody(scope: AppDeviceCustodyScope)
   } catch { return false; }
 }
 
+/** Record drafts of one collection of one installation (web-collection's client store). */
+export function appRecordDraftsDatabase(scope: Readonly<{account: string; installation: string; collection: string}>): string {
+  return `${draftsPrefix(scope.account, scope.installation)}${lower(scope.collection)}`;
+}
+const draftsPrefix = (account: string, installation: string) => `mdbase.app.record-drafts.v1.${lower(account)}.${lower(installation)}.`;
+
 /** installation-store database names: [current slot, unlabelled v1 slot]. */
 function ledgerNames(scope: AppSignOutEraseScope): readonly [string, string] {
   const cp = encodeURIComponent(scope.cpOrigin), unlabelled = `mdbase.app.installation.v1.${cp}.${scope.appId}`;
@@ -98,20 +105,26 @@ type InstallationStores = Pick<AppSignOutEraseScope, "cpOrigin" | "accountId" | 
 async function installationDatabaseNames(scope: InstallationStores): Promise<string[]> {
   const others = new Set<string>();
   const { accountId: account, connectorId: connector, deviceId: device, installationId: installation } = scope;
+  const scoped: string[] = [];
+  if (account && installation) {
+    scoped.push(draftsPrefix(account, installation));
+    for (const collection of scope.collectionIds) others.add(appRecordDraftsDatabase({account, installation, collection}));
+  }
   if (account && connector && device && installation) {
     for (const name of deviceCustodyDatabaseNames({ accountId: account, connectorId: connector, deviceId: device, installationId: installation })) others.add(name);
     const prefix = [account, connector, device, installation].map(lower).join(".");
-    const scoped = [`mdbase.app.cloud-copy-outcome.v1.${prefix}.`, `mdbase.app.private-bootstrap.v1.${prefix}.`];
+    const outcome = `mdbase.app.cloud-copy-outcome.v1.${prefix}.`, bootstrap = `mdbase.app.private-bootstrap.v1.${prefix}.`;
+    scoped.push(outcome, bootstrap);
     for (const collection of scope.collectionIds) {
       const id = lower(collection);
-      for (const purpose of ["create", "join"]) others.add(`${scoped[0]}${id}.${purpose}`);
-      for (const purpose of ["create", "enrol"]) others.add(`${scoped[1]}${id}.${purpose}`);
+      for (const purpose of ["create", "join"]) others.add(`${outcome}${id}.${purpose}`);
+      for (const purpose of ["create", "enrol"]) others.add(`${bootstrap}${id}.${purpose}`);
     }
-    const list = (indexedDB as { databases?: () => Promise<readonly { name?: string }[]> }).databases;
-    if (typeof list === "function") {
-      const found = await bounded(list.call(indexedDB), [] as readonly { name?: string }[]);
-      for (const { name } of found) if (name && scoped.some(p => name.startsWith(p))) others.add(name);
-    }
+  }
+  const list = (indexedDB as { databases?: () => Promise<readonly { name?: string }[]> }).databases;
+  if (scoped.length && typeof list === "function") {
+    const found = await bounded(list.call(indexedDB), [] as readonly { name?: string }[]);
+    for (const { name } of found) if (name && scoped.some(p => name.startsWith(p))) others.add(name);
   }
   return [...others];
 }
@@ -135,7 +148,7 @@ async function removeReplicas(account: string, installation: string): Promise<bo
   })(), false);
 }
 
-/** Forget one retired hosted scope's replica keys/data and bootstrap outcomes.
+/** Forget one retired hosted scope's replica keys/data, record drafts and bootstrap outcomes.
  * The original installation signing custody, other scopes, shared journals and
  * token cache remain untouched. Call only after that scope's native/SQL stop. */
 export async function eraseAppCollectionAccess(scope: AppSignOutEraseScope, collectionId: string): Promise<boolean> {
@@ -144,6 +157,7 @@ export async function eraseAppCollectionAccess(scope: AppSignOutEraseScope, coll
     const collection = lower(collectionId), prefix = [scope.accountId, scope.connectorId, scope.deviceId, scope.installationId].map(lower).join(".");
     const names = ["create", "join"].map(purpose => `mdbase.app.cloud-copy-outcome.v1.${prefix}.${collection}.${purpose}`);
     names.push(...["create", "enrol"].map(purpose => `mdbase.app.private-bootstrap.v1.${prefix}.${collection}.${purpose}`));
+    names.push(appRecordDraftsDatabase({account: scope.accountId, installation: scope.installationId, collection}));
     const results = await Promise.all(names.map(deleteDatabase));
     const storage = (globalThis.navigator as {storage?: {getDirectory?: () => Promise<unknown>}} | undefined)?.storage;
     if (typeof storage?.getDirectory === "function") {
@@ -168,6 +182,8 @@ export async function eraseAppInstallationData(scope: AppSignOutEraseScope): Pro
   // Preserve legacy default erasure. Namespace callers share the cache DB,
   // so they remove only their CP/connector/device records below.
   if (!scope.isolated && scope.storageNamespace === undefined) others.add(LOG_TOKEN_DATABASE);
+  // Drafts that builds before per-installation stores kept in the browser's shared store.
+  if (!scope.isolated && scope.storageNamespace === undefined) others.add(RECORD_DRAFTS_DATABASE);
   const [results, complete] = await Promise.all([
     Promise.all([...others].map(deleteDatabase)),
     eraseInstallationStores(scope, scope.storageNamespace !== undefined),

@@ -209,7 +209,7 @@ describePostgres("Private native collection grants", () => {
       });
       expect(await g.list()).toEqual([expect.objectContaining({ collection, name: "Journal", state: "synced_e2e", routable: true, availability: { state: "available" } })]);
       // Relay admission opens the pipe on that device's connector only.
-      expect((await nativeAdmission(db, tokenHash(g.token), collection, g.logGrant, desktop.id))?.connectorId).toBe(desktop.connector);
+      expect(await nativeAdmission(db, tokenHash(g.token), collection, g.logGrant, desktop.id)).toMatchObject({ status: "admitted", connectorId: desktop.connector });
     } finally {
       await binding.close();
     }
@@ -316,16 +316,22 @@ describePostgres("Private native collection grants", () => {
     const devices = (await g.route()).json().targets.map((target: { device: string }) => target.device);
     expect(devices).toEqual([desktop.id]);
     for (const other of [unenrolled, strangerDesktop]) {
-      expect(await nativeAdmission(db, tokenHash(g.token), collection, g.logGrant, other.id)).toBeNull();
+      expect(await nativeAdmission(db, tokenHash(g.token), collection, g.logGrant, other.id)).toEqual({ status: "grant_inactive" });
     }
     // A token for this grant opens nothing on another collection.
     const other = await privateCollection(owner, [desktop]);
     expect((await app.inject({ method: "GET", url: `/v1/next/collections/${other}/route`, headers: { authorization: `Bearer ${g.token}` } })).statusCode).toBe(401);
-    expect(await nativeAdmission(db, tokenHash(g.token), other, g.logGrant, desktop.id)).toBeNull();
-    // A revoked device is never a target again.
+    expect(await nativeAdmission(db, tokenHash(g.token), other, g.logGrant, desktop.id)).toEqual({ status: "grant_inactive" });
+    // An expired token on an otherwise active grant/device reports token_expired, not grant_inactive.
+    await db.query("UPDATE access_tokens SET expires_at = now() - interval '1 second' WHERE token_hash = $1", [tokenHash(g.token)]);
+    expect(await nativeAdmission(db, tokenHash(g.token), collection, g.logGrant, desktop.id)).toEqual({ status: "token_expired" });
+    // A revoked device is never a target again, even when the token also expired.
     await queueNextPolicy(db, collection, [{ op: "device-revoke", device: desktop.id }]);
+    await db.query("UPDATE access_tokens SET expires_at = now() + interval '1 hour' WHERE token_hash = $1", [tokenHash(g.token)]);
     expect((await g.route()).json()).toMatchObject({ targets: [], availability: { state: "unavailable", reason: "no_device_registered" } });
-    expect(await nativeAdmission(db, tokenHash(g.token), collection, g.logGrant, desktop.id)).toBeNull();
+    expect(await nativeAdmission(db, tokenHash(g.token), collection, g.logGrant, desktop.id)).toEqual({ status: "grant_inactive" });
+    await db.query("UPDATE access_tokens SET expires_at = now() - interval '1 second' WHERE token_hash = $1", [tokenHash(g.token)]);
+    expect(await nativeAdmission(db, tokenHash(g.token), collection, g.logGrant, desktop.id)).toEqual({ status: "grant_inactive" });
     // A grant of an account that is no longer a member must be set up again.
     const member = await user();
     const memberDesktop = await device(member);
@@ -336,7 +342,7 @@ describePostgres("Private native collection grants", () => {
     expect((await memberGrant.route()).json().targets).toHaveLength(1);
     await queueNextPolicy(db, shared, [{ op: "member-remove", account: member }]);
     expect((await memberGrant.route()).json()).toMatchObject({ targets: [], availability: { state: "unavailable", reason: "access_removed" } });
-    expect(await nativeAdmission(db, tokenHash(memberGrant.token), shared, memberGrant.logGrant, memberDesktop.id)).toBeNull();
+    expect(await nativeAdmission(db, tokenHash(memberGrant.token), shared, memberGrant.logGrant, memberDesktop.id)).toEqual({ status: "grant_inactive" });
   });
 
   it("lists the account's current role on a Private collection, and none once access is removed", async () => {
@@ -627,7 +633,7 @@ describePostgres("Private native collection grants", () => {
       expect(route.json()).toMatchObject({ grant: grant.log_grant_id, availability: { state: "available" } });
       expect(route.json().targets.map((t: { kind: string; device: string; online: boolean }) => [t.kind, t.device, t.online]))
         .toEqual([["hosted", expect.any(String), false], ["desktop", desktop.id, false]]);
-      expect((await nativeAdmission(db, tokenHash(token), collection, grant.log_grant_id, desktop.id))?.connectorId).toBe(desktop.connector);
+      expect(await nativeAdmission(db, tokenHash(token), collection, grant.log_grant_id, desktop.id)).toMatchObject({ status: "admitted", connectorId: desktop.connector });
       expect(await legacyTimerGrantResolver.resolve(db, grant.id)).toMatchObject({ state: "cloud_copy", usable: true });
     } finally { offers = noOffers; }
   });
@@ -754,7 +760,7 @@ describePostgres("Private native collection grants", () => {
     const owner = await user(), desktop = await device(owner), collection = await cloudCopyCollection(owner, [desktop]);
     const g = await nativeGrant(owner, collection, "cloud_copy");
     expect(await hostedRouteTarget(db, tokenHash(g.token), collection, hostedOrigin)).not.toBeNull();
-    expect((await nativeAdmission(db, tokenHash(g.token), collection, g.logGrant, desktop.id))?.connectorId).toBe(desktop.connector);
+    expect(await nativeAdmission(db, tokenHash(g.token), collection, g.logGrant, desktop.id)).toMatchObject({ status: "admitted", connectorId: desktop.connector });
     expect(await g.list()).toEqual([expect.not.objectContaining({ availability: expect.anything() })]);
     // Defence in depth behind the revocation: every serving path checks the mode.
     await db.query("ALTER TABLE next_collections DISABLE TRIGGER next_collection_mode_revokes_grants");
@@ -762,7 +768,7 @@ describePostgres("Private native collection grants", () => {
     finally { await db.query("ALTER TABLE next_collections ENABLE TRIGGER next_collection_mode_revokes_grants"); }
     expect(await grantState(g.grant)).toMatchObject({ revoked: false });
     expect(await hostedRouteTarget(db, tokenHash(g.token), collection, hostedOrigin)).toBeNull();
-    expect(await nativeAdmission(db, tokenHash(g.token), collection, g.logGrant, desktop.id)).toBeNull();
+    expect(await nativeAdmission(db, tokenHash(g.token), collection, g.logGrant, desktop.id)).toEqual({ status: "grant_inactive" });
     const snapshot = await buildPolicySnapshot(db, desktop.connector, 55_000, undefined, () => true, "lease_v1", true, true, true) as LeasePolicySnapshot;
     expect(snapshot.grants.map(row => String(row.id))).not.toContain(g.logGrant);
     expect((await g.route()).json()).toMatchObject({ targets: [], availability: { state: "unavailable", reason: "sync_required" } });
@@ -774,11 +780,11 @@ describePostgres("Private native collection grants", () => {
     // hosted-routed, fed to the computer nor admitted through the relay.
     const journal = await privateCollection(owner, [desktop]);
     const p = await nativeGrant(owner, journal, "private");
-    expect((await nativeAdmission(db, tokenHash(p.token), journal, p.logGrant, desktop.id))?.connectorId).toBe(desktop.connector);
+    expect(await nativeAdmission(db, tokenHash(p.token), journal, p.logGrant, desktop.id)).toMatchObject({ status: "admitted", connectorId: desktop.connector });
     await db.query("ALTER TABLE next_collections DISABLE TRIGGER next_collection_mode_revokes_grants");
     try { await setMode(journal, "cloud_copy"); }
     finally { await db.query("ALTER TABLE next_collections ENABLE TRIGGER next_collection_mode_revokes_grants"); }
-    expect(await nativeAdmission(db, tokenHash(p.token), journal, p.logGrant, desktop.id)).toBeNull();
+    expect(await nativeAdmission(db, tokenHash(p.token), journal, p.logGrant, desktop.id)).toEqual({ status: "grant_inactive" });
     expect(await hostedRouteTarget(db, tokenHash(p.token), journal, hostedOrigin)).toBeNull();
     const fed = await buildPolicySnapshot(db, desktop.connector, 55_000, undefined, () => true, "lease_v1", true, true, true) as LeasePolicySnapshot;
     expect(fed.grants.map(row => String(row.id))).not.toContain(p.logGrant);
@@ -799,10 +805,10 @@ describePostgres("Private native collection grants", () => {
       expect(route.json().targets.map((t: { kind: string; online: boolean }) => [t.kind, t.online])).toEqual([["hosted", false], ["desktop", true]]);
     } finally { await binding.close(); }
     // Only the granting account's enrolled devices are admitted.
-    expect((await nativeAdmission(db, tokenHash(g.token), collection, g.logGrant, desktop.id))?.connectorId).toBe(desktop.connector);
-    expect(await nativeAdmission(db, tokenHash(g.token), collection, g.logGrant, other.id)).toBeNull();
+    expect(await nativeAdmission(db, tokenHash(g.token), collection, g.logGrant, desktop.id)).toMatchObject({ status: "admitted", connectorId: desktop.connector });
+    expect(await nativeAdmission(db, tokenHash(g.token), collection, g.logGrant, other.id)).toEqual({ status: "grant_inactive" });
     await db.query("UPDATE grants SET revoked_at = now() WHERE id = $1", [g.grant]);
-    expect(await nativeAdmission(db, tokenHash(g.token), collection, g.logGrant, desktop.id)).toBeNull();
+    expect(await nativeAdmission(db, tokenHash(g.token), collection, g.logGrant, desktop.id)).toEqual({ status: "grant_inactive" });
   });
 
   it("offers cloud copies, and only cloud copies, to an app that requires an mdbase cloud collection", async () => {

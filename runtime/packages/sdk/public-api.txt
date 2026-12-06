@@ -3716,6 +3716,7 @@ ClientKey@keys.ts
 ClientOptions@client.ts
   app: { name: string; version: string; }
   connector: Connector
+  drafts?: RecordCheckpointStore | undefined
   features?: string[] | undefined
   ledger?: WriteLedgerStore | undefined
   onWaiting?: ((why: MdbaseError) => void) | undefined

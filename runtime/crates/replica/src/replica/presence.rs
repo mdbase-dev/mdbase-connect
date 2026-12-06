@@ -563,6 +563,14 @@ impl<S: Store> Replica<S> {
         if msg.roster.len() > MAX_SESSIONS || msg.entries.len() > MAX_SESSIONS {
             return;
         }
+        // The receiver names the account, from its own confirmed policy: only
+        // an active device is shown, as its own account, or as a grant of
+        // that account. A hosted device serves the grants of every member.
+        let Some(sender) = self.policy.devices.get(&from).filter(|d| d.active) else {
+            return;
+        };
+        let hosted = sender.kind == mdbn_wire::policy::DeviceKind::Hosted;
+        let sender_account = sender.account;
         let now = self.now();
         let device_account = self.presence_device_account(&from);
         let entries: Vec<(B16, Remote)> = msg
@@ -571,11 +579,10 @@ impl<S: Store> Replica<S> {
             .filter(|e| msg.roster.contains(&e.session))
             .filter(|e| e.state.to_bytes().is_ok_and(|b| b.len() <= MAX_STATE_BYTES))
             .map(|e| {
-                // The receiver names the account, from its own confirmed policy.
                 let grant = e
                     .grant
                     .and_then(|g| self.policy.grants.get(&g))
-                    .filter(|g| g.active);
+                    .filter(|g| g.active && (hosted || g.account == sender_account));
                 let remote = Remote {
                     account: grant.map(|g| g.account).or(device_account),
                     app: grant

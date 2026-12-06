@@ -30,15 +30,16 @@ async function fixture(native = false) {
   vi.useFakeTimers();
   const auth = { access_token: randomUUID(), collection: randomUUID(), grant: randomUUID(), device: randomUUID() };
   const credentials = [auth];
-  const revokedGrants = new Set<string>(), revokedTokens = new Set<string>(), revokedDevices = new Set<string>();
+  const revokedGrants = new Set<string>(), revokedTokens = new Set<string>(), expiredTokens = new Set<string>(), revokedDevices = new Set<string>();
   const state = { connector: "connector", unavailable: false };
   const query = vi.fn(async (sql: string, values: unknown[]) => {
     if (state.unavailable) throw new Error("database unavailable");
     if (sql.includes("FROM access_tokens tok")) {
       const credential = credentials.find(c => tokenHash(c.access_token) === values[0] && c.collection === values[1] && (!sql.includes("SELECT col.connector_id") || c.grant === values[2]));
       const active = credential && !revokedGrants.has(credential.grant) && !revokedTokens.has(credential.access_token);
-      if (sql.includes("SELECT col.connector_id")) return { rows: !native && active && credential.grant === values[2] ? [{ connector_id: state.connector }] : [] };
-      return { rows: active ? [{ grant_id: credential.grant, user_id: "owner", has_client_key: true, policy_active: true, sync: "private" }] : [] };
+      const token_expired = credential ? expiredTokens.has(credential.access_token) : false;
+      if (sql.includes("SELECT col.connector_id")) return { rows: !native && active && credential.grant === values[2] ? [{ connector_id: state.connector, token_expired }] : [] };
+      return { rows: active ? [{ grant_id: credential.grant, user_id: "owner", has_client_key: true, policy_active: true, sync: "private", token_expired }] : [] };
     }
     if (sql.includes("FROM next_collections n")) return { rows: [{ collection_id: (values[0] as string[])[0], sync: "private", deleted: false, op: "member-set", role: "owner" }] };
     if (sql.includes("WITH devices AS")) return { rows: revokedDevices.has(String(values[2])) ? [] : [{ collection_id: (values[0] as string[])[0], device_id: values[2], connector_id: state.connector }] };
@@ -74,7 +75,7 @@ async function fixture(native = false) {
     return client;
   };
   const tick = () => vi.advanceTimersByTimeAsync(DEFAULT_NOISE_PIPE_LIMITS.revalidateMs);
-  return { auth, open, tick, query, revokedGrants, revokedTokens, revokedDevices, deviceCloses, state, accept };
+  return { auth, open, tick, query, revokedGrants, revokedTokens, expiredTokens, revokedDevices, deviceCloses, state, accept };
 }
 
 describe("Noise pipe revalidation query budget", () => {
@@ -100,18 +101,20 @@ describe("Noise pipe revalidation query budget", () => {
     }
   });
 
-  it.each(["grant", "token", "device"])("closes all 8 pipes within an interval after %s revocation, leaving another grant open", async revoked => {
+  it.each(["grant", "token", "expired", "device"])("closes all 8 pipes within an interval after %s denial, leaving another grant open", async revoked => {
     const f = await fixture(true);
     const clients = await Promise.all(Array.from({ length: 8 }, () => f.open()));
     const other = await f.open({ access_token: randomUUID(), grant: randomUUID(), device: randomUUID() });
     await f.tick();
-    // Revoke just after a successful shared check: no previous result may survive.
+    // Deny just after a successful shared check: no previous result may survive.
     if (revoked === "grant") f.revokedGrants.add(f.auth.grant);
     else if (revoked === "token") f.revokedTokens.add(f.auth.access_token);
+    else if (revoked === "expired") f.expiredTokens.add(f.auth.access_token);
     else f.revokedDevices.add(f.auth.device);
     await f.tick();
-    for (const client of clients) expect(client.close).toHaveBeenCalledWith(4403, "grant_inactive");
-    expect(f.deviceCloses).toEqual(Array(8).fill("grant_revoked"));
+    const expectedClose = revoked === "expired" ? [4000, "token_expired"] : [4403, "grant_inactive"];
+    for (const client of clients) expect(client.close).toHaveBeenCalledWith(...expectedClose);
+    expect(f.deviceCloses).toEqual(Array(8).fill(revoked === "expired" ? "token_expired" : "grant_revoked"));
     expect(other.close).not.toHaveBeenCalled();
     f.query.mockClear();
     await f.tick();

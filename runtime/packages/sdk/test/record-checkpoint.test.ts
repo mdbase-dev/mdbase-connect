@@ -5,7 +5,7 @@ import { mdbaseError } from "../src/errors.js";
 import { MemoryReplica } from "../src/testing/index.js";
 import { RecordSessionImpl } from "../src/records/session.js";
 import { include } from "../src/records/witness.js";
-import { browserDraftStore } from "../src/records/checkpoint.js";
+import { browserDraftDatabase, browserDraftStore } from "../src/records/checkpoint.js";
 import { clientFrame } from "../src/wire.js";
 import type { Connector } from "../src/transport/port.js";
 import { memoryWriteLedgerStore, type MdbaseClient, type RecordCheckpointStore, type RecordSession } from "../src/index.js";
@@ -31,6 +31,48 @@ function fixture() {
 }
 
 describe("device-local record draft", () => {
+    it("keeps drafts in the client's own store, which another store never offers and erasure empties", async () => {
+        const f = fixture();
+        const own = `drafts-${crypto.randomUUID()}`, other = `drafts-${crypto.randomUUID()}`;
+        const open = async (name: string) => {
+            const client = await connect({ connector: f.replica.connector(), app: { name: "reader", version: "test" }, reconnect: false,
+                ledger: f.ledger, drafts: browserDraftDatabase(name) });
+            clients.push(client);
+            return client;
+        };
+        const first = await open(own);
+        const a = await first.records.open(f.record.id, { checkpoint: f.checkpoint });
+        a.session.setBody("Unsaved");
+        await a.session.keepDraft();
+        a.release();
+        first.close();
+
+        const elsewhere = await open(other);
+        const b = await elsewhere.records.open(f.record.id, { checkpoint: f.checkpoint });
+        expect(b.session.getSnapshot()).toMatchObject({ body: "Original", checkpoint: { needsReview: false } });
+        b.release();
+        const shared = await f.open();
+        const c = await shared.records.open(f.record.id, { checkpoint: f.checkpoint });
+        expect(c.session.getSnapshot()).toMatchObject({ body: "Original", checkpoint: { needsReview: false } });
+        c.release();
+
+        const again = await open(own);
+        const d = await again.records.open(f.record.id, { checkpoint: f.checkpoint });
+        expect(d.session.getSnapshot()).toMatchObject({ body: "Unsaved", checkpoint: { needsReview: true } });
+        d.release();
+        again.close();
+
+        // The open connection gives way to the delete.
+        await new Promise<void>((resolve, reject) => {
+            const request = indexedDB.deleteDatabase(own);
+            request.onsuccess = () => resolve();
+            request.onerror = () => reject(request.error);
+        });
+        const erased = await open(own);
+        const e = await erased.records.open(f.record.id, { checkpoint: f.checkpoint });
+        expect(e.session.getSnapshot()).toMatchObject({ body: "Original", checkpoint: { needsReview: false } });
+    });
+
     it.each([false, true])("pauses on reload and retains the first edit's base (peer changed: %s)", async changed => {
         const f = fixture();
         const first = await f.open();

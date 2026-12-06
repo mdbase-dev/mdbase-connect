@@ -1737,8 +1737,11 @@ policy item.
   sessions with `unavailable`, reason `grant_lease_expired`, recovery `retry`, and
   `retry_after_ms: 1000`. It is not revoked consent. Pending approval, local denial,
   unknown grants and account/key mismatches retain their precise terminal reasons.
-  Relay pipes carry the same lapse reason with existing close code 4000; terminal
-  local consent refusals use existing 4403. N-1 SDK (beta.151) decodes the ordinary
+  Relay pipes carry the same lapse reason with existing close code 4000, and
+  likewise close with `4000 / token_expired` when an unrevoked access token
+  expires while its grant and device remain active (so the client refreshes its
+  access token and reconnects); terminal local consent refusals and inactive or
+  revoked grants use existing 4403. N-1 SDK (beta.151) decodes the ordinary
   Problem as retryable; it treats an unknown 4000 reason as `unavailable` /
   `pipe_closed` and reconnects, while 4403 remains terminal `forbidden`.
   The native daemon acknowledges a control-plane feed snapshot as `policy_applied`
