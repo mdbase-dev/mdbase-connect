@@ -77,19 +77,6 @@ impl<S: Store> Replica<S> {
             .map(|(_, key)| &self.editor_publications.paths[key])
     }
 
-
-
-
-    fn room_read<T>(&mut self, read: Result<T, String>) -> Option<T> {
-        match read {
-            Ok(value) => Some(value),
-            Err(error) => {
-                self.incident(IncidentKind::Integrity, Some(Value::Text(error)));
-                None
-            }
-        }
-    }
-
     fn remember_room_file(&mut self, id: B16, path: &str, rev: Hash) {
         self.before.insert(
             DiskKey::Record(id),
@@ -98,23 +85,6 @@ impl<S: Store> Replica<S> {
                 rev,
             }),
         );
-    }
-
-    pub(in crate::replica) fn retire_room_source(&self, tx: &mut Tx, path: &str) {
-        self.end_room_source(tx, path, true)
-    }
-
-    fn end_room_source(&self, tx: &mut Tx, path: &str, end_claim: bool) {
-        for mutation in self.waiting_on_path(path) {
-            self.complete_key(tx, mutation, path, false);
-        }
-        Self::end_editor_file(tx, path_key(path), end_claim);
-    }
-
-    fn detach_room_file(&self, tx: &mut Tx, row: &mut EditorWrite, end_claim: bool) {
-        self.end_room_source(tx, &row.path, end_claim);
-        row.steps.clear();
-        row.acknowledged = None;
     }
 
     fn room_file_conflict(
@@ -140,254 +110,89 @@ impl<S: Store> Replica<S> {
     /// A missing indexed source can still be paired by the watcher. A saved
     /// draft follows the named observation. Anything left at the name after
     /// this handoff belongs to ordinary ingestion.
-    fn handoff_room_source(
-        &mut self,
-        tx: &mut Tx,
-        row: &EditorWrite,
-        confirmed: Option<&str>,
-        replaced: bool,
-        releases: &mut Vec<(SessionId, B16)>,
-    ) -> Result<(), StoreError> {
-        let id = row.room_file.as_ref().expect("room source").record;
-        let key = path_key(&row.path);
-        // An earlier effect in this transaction may have already ended the source.
-        let staged;
-        let row = if tx.editor_writes_del.iter().any(|(k, _)| k == &key) {
-            let Some(source) = Self::staged_room_row(tx, row, id) else {
-                return Ok(());
-            };
-            staged = source.clone();
-            &staged
-        } else {
-            row
-        };
-        let existing = tx.holds_put.iter().rev().find(|h| h.id == id).cloned().or(
-            if tx.holds_del.contains(&id) {
-                None
-            } else {
-                self.store.hold(&id)?
-            },
-        );
-        let base = self.store.room_file_base(&row.path)?;
-        if matches!(self.room_read(base), Some(FileBase::Absent)) {
-            if let Some(row) = Self::staged_room_row(tx, row, id) {
-                row.room_file = None;
-            }
-            if let Some(session) = self.owner(&row.path).filter(|s| self.room_member(id, *s)) {
-                releases.push((session, id));
-            }
-            return Ok(());
-        }
-        let read = self.store.observe_room_files(Some(&row.path))?;
-        let observations = self.room_read(read).unwrap_or_default();
-        let mut saved = None;
-        for o in observations {
-            if path_key(&o.path) == key
-                && o.moved_from.is_none()
-                && !o.from_replaced_file
-                && o.provenance == crate::store::Provenance::Normal
-                && let Some(crate::store::Observed::Text(text)) = o.now
-            {
-                saved = Some((o.token, text));
-            } else {
-                self.store.defer_disk_observations(&[o.token])?;
-            }
-        }
-        let Some((token, file)) = saved else {
-            self.end_room_draft(tx, row, None, releases);
-            return Ok(());
-        };
-        if existing.is_some()
-            || (Some(file.as_str()) != row.disk.as_deref() && Some(file.as_str()) != confirmed)
-        {
-            self.store.credit_room_draft(token, id)?;
-            tx.ack_observations.push(token);
-            let peer = confirmed.ok_or(if replaced {
-                HoldReason::UnknownProvenance
-            } else {
-                HoldReason::DeletedElsewhere
-            });
-            self.handoff_verified_source(tx, row, file, peer, existing, releases);
-        } else if replaced {
-            self.store.release_disk_observation(token)?;
-            self.end_room_draft(tx, row, Some(&file), releases);
-        } else {
-            // The agreeing file can follow publication after the last exit write settles.
-            let pending = self
-                .editor_publications
-                .exits
-                .get(&key)
-                .and_then(|e| e.pending);
-            if let Some(m) = pending
-                && self.owner(&row.path).is_none()
-                && Some(file.as_str()) == row.disk.as_deref()
-                && (tx.pending_del.contains(&m) || self.store.pending_get(&m)?.is_none())
-            {
-                tx.ack_observations.push(token);
-                self.retire_room_source(tx, &row.path);
-            } else {
-                self.store.release_disk_observation(token)?;
-            }
-        }
-        Ok(())
-    }
-
-    pub(in crate::replica) fn handoff_verified_source(
+    pub(in crate::replica) fn release_room_file(
         &self,
         tx: &mut Tx,
         row: &EditorWrite,
-        file: String,
-        peer: Result<&str, HoldReason>,
-        existing: Option<Hold>,
         releases: &mut Vec<(SessionId, B16)>,
     ) {
         let id = row.room_file.as_ref().expect("room source").record;
-        // A divergent draft supersedes the outstanding room delivery. A save
-        // collected into the existing draft still owes its earlier header edit.
-        let mut discharged;
-        let source = if !row.steps.is_empty()
-            && row.disk.as_deref() != Some(&file)
-            && !existing.as_ref().is_some_and(
-                |h| matches!(&h.mine, TextOrBlob::Text(old) if row.disk.as_ref() == Some(old)),
-            )
-            && !tx.records_del.contains(&id)
-        {
-            discharged = row.clone();
-            self.detach_room_file(tx, &mut discharged, false);
-            &discharged
-        } else {
-            row
-        };
-        self.end_room_draft(tx, source, Some(&file), releases);
-        if existing.is_none() && peer.as_ref().is_ok_and(|doc| *doc == file) {
-            // The credited bytes are already confirmed on the original note.
-            return;
+        if let Some(staged) = Self::staged_room_row(tx, row, id) {
+            staged.room_file = None;
         }
-        tx.holds_del.push(id);
-        tx.holds_put.retain(|h| h.id != id);
-        let hold = if let Some(mut hold) = existing {
-            let mine = TextOrBlob::Text(file);
-            if hold.mine != mine {
-                hold.saves += 1;
-                hold.mine = mine;
-            }
-            hold
-        } else {
-            match peer {
-                Ok(doc) => self.room_file_conflict(row, id, file, doc, None),
-                Err(reason) => Hold {
-                    id,
-                    path: row.path.clone(),
-                    reason,
-                    since: self.now(),
-                    base: None,
-                    mine: TextOrBlob::Text(file),
-                    theirs: None,
-                    saves: 1,
-                },
-            }
-        };
-        tx.holds_put.push(hold);
-    }
-
-    /// Leave the indexed ancestor and any outstanding publication of that draft to ordinary ingest.
-    fn end_room_draft(
-        &self,
-        tx: &mut Tx,
-        row: &EditorWrite,
-        draft: Option<&str>,
-        releases: &mut Vec<(SessionId, B16)>,
-    ) {
-        let id = row.room_file.as_ref().expect("room source").record;
-        let claimant = self.owner(&row.path);
-        if let Some(session) = claimant.filter(|s| self.room_member(id, *s)) {
+        if let Some(session) = self.owner(&row.path) {
             releases.push((session, id));
         }
-        let mut steps =
-            if !row.steps.is_empty() || (claimant.is_some() && tx.records_del.contains(&id)) {
-                let staged = Self::staged_room_row(tx, row, id).expect("retiring room row");
-                std::mem::take(&mut staged.steps)
-            } else {
-                self.end_room_source(tx, &row.path, false);
-                Vec::new()
-            };
-        // A successor staged against the binding may already be on disk.
-        // Its ordinary publication needs neither an edit nor a callback.
-        if row.steps.is_empty()
-            && let [step] = steps.as_slice()
-            && step.target.is_some()
-            && step.target.as_deref() == draft
-        {
-            self.complete_key(tx, step.mutation, &row.path, true);
-            steps.clear();
-        }
-        Self::end_editor_file(tx, path_key(&row.path), false);
-        if claimant.is_some() || !steps.is_empty() {
-            tx.editor_writes_put.push(EditorWrite {
-                path: row.path.clone(),
-                disk: draft.map(str::to_owned),
-                acknowledged: None,
-                room_file: None,
-                steps,
-            });
-        }
     }
 
-    /// A watcher's verified move can carry the row ahead of the log. When the
-    /// move settles elsewhere its physical draft still belongs to that row.
-    pub(in crate::replica) fn carried_room_row(
-        &self,
-        pending: &crate::store::PendingRow,
-    ) -> Option<EditorWrite> {
-        use mdbn_wire::attachment_runtime_v1::Op::Legacy;
-        let [Legacy(Op::Document(d))] = pending.mutation.ops.as_slice() else {
-            return None;
-        };
-        let (from, to) = (d.base.as_ref()?, d.new.as_ref()?);
-        if pending.mutation.source != mdbn_wire::intent::Source::External || from.path == to.path {
-            return None;
-        }
-        let mut rows = self.room_rows_for_record(d.id).peekable();
-        rows.peek()?;
-        // The physical file follows the planner's assigned name, which can
-        // differ from the name in the document operation.
-        let target = pending
-            .effects
-            .iter()
-            .find_map(|e| match e {
-                Effect::PutRecord(r) if r.id == d.id => Some(&r.path),
-                _ => None,
-            })
-            .unwrap_or(&to.path);
-        let key = path_key(target);
-        rows.find(|row| path_key(&row.path) == key).cloned()
-    }
-
-    pub(in crate::replica) fn finish_room_move(
+    /// On a peer rename or deletion the old name still identifies whose draft
+    /// was observed. Offer that file before ordinary ingestion sees the new owner.
+    fn handoff_room_file(
         &mut self,
         tx: &mut Tx,
         row: &EditorWrite,
+        theirs: Option<&str>,
         releases: &mut Vec<(SessionId, B16)>,
     ) -> Result<(), StoreError> {
-        let id = row.room_file.as_ref().expect("carried room row").record;
-        let key = path_key(&row.path);
-        let owner = if let Some(r) = tx.records_put.iter().find(|r| r.id == id) {
-            path_key(&r.path) == key
-        } else {
-            !tx.records_del.contains(&id) && self.store.record_at(&key)? == Some(id)
-        };
-        if !owner {
-            #[cfg(feature = "test-fixtures")]
-            if let Some(save) = self.editor_publications.before_carried_handoff.take() {
-                save(&row.path);
+        let id = row.room_file.as_ref().expect("room source").record;
+        let observations = match self.store.observe_room_files(Some(&row.path))? {
+            Ok(observations) => observations,
+            Err(error) => {
+                self.incident(IncidentKind::Integrity, Some(Value::Text(error)));
+                Vec::new()
             }
-            self.handoff_room_source(tx, row, None, true, releases)?;
+        };
+        for o in observations {
+            if o.path != row.path
+                || o.moved_from.is_some()
+                || o.from_replaced_file
+                || o.provenance != crate::store::Provenance::Normal
+            {
+                self.store.defer_disk_observations(&[o.token])?;
+                continue;
+            }
+            let Some(Observed::Text(file)) = o.now else {
+                self.store.release_disk_observation(o.token)?;
+                continue;
+            };
+            if Some(file.as_str()) == row.disk.as_deref() || Some(file.as_str()) == theirs {
+                self.store.release_disk_observation(o.token)?;
+                continue;
+            }
+            let mut hold = tx
+                .holds_put
+                .iter()
+                .rev()
+                .find(|h| h.id == id)
+                .cloned()
+                .or(self.store.hold(&id)?)
+                .unwrap_or_else(|| Hold {
+                    id,
+                    path: row.path.clone(),
+                    reason: if theirs.is_some() {
+                        HoldReason::Conflict
+                    } else {
+                        HoldReason::DeletedElsewhere
+                    },
+                    since: self.now(),
+                    base: row.disk.clone().map(TextOrBlob::Text),
+                    mine: TextOrBlob::Text(String::new()),
+                    theirs: theirs.map(|s| TextOrBlob::Text(s.to_owned())),
+                    saves: 1,
+                });
+            if let Some(staged) = Self::staged_room_row(tx, row, id) {
+                staged.disk = Some(file.clone());
+            }
+            hold.mine = TextOrBlob::Text(file);
+            tx.holds_put.retain(|h| h.id != id);
+            tx.holds_put.push(hold);
+            self.store.credit_room_draft(o.token, id)?;
+            tx.ack_observations.push(o.token);
         }
+        self.release_room_file(tx, row, releases);
         Ok(())
     }
 
-    // Handoff can retire the old path and stage a row for the same ID in one
-    // transaction. Advance that row, or the surviving source still waiting for a move.
     pub(in crate::replica) fn staged_room_row<'a>(
         tx: &'a mut Tx,
         previous: &EditorWrite,
@@ -411,31 +216,6 @@ impl<S: Store> Replica<S> {
         tx.editor_writes_put.last_mut()
     }
 
-    /// Replanning a queued save can open its first choice after the note has moved.
-    pub(in crate::replica) fn handoff_replanned_drafts(
-        &mut self,
-        tx: &mut Tx,
-        releases: &mut Vec<(SessionId, B16)>,
-    ) -> Result<(), StoreError> {
-        let sources: Vec<_> = tx
-            .holds_put
-            .iter()
-            .filter_map(|h| {
-                self.room_file_row(&h.path)
-                    .filter(|r| r.room_file.as_ref().unwrap().record == h.id)
-                    .map(|r| (h.id, r.clone()))
-            })
-            .collect();
-        for (id, row) in sources {
-            if let Some(record) = self.store.record(&id)?
-                && path_key(&record.path) != path_key(&row.path)
-            {
-                self.handoff_room_source(tx, &row, Some(&record.doc), false, releases)?;
-            }
-        }
-        Ok(())
-    }
-
     pub(in crate::replica) fn stage_room_history(
         &mut self,
         tx: &mut Tx,
@@ -445,26 +225,10 @@ impl<S: Store> Replica<S> {
         if self.editor_publications.room_paths.is_empty() {
             return Ok(());
         }
-        if let Some(row) = tx
-            .own_retained_put
-            .last()
-            .and_then(|(_, p)| self.carried_room_row(p))
-        {
-            self.finish_room_move(tx, &row, releases)?;
-        }
         for i in 0..tx.records_del.len() {
-            let id = tx.records_del[i];
-            if self.room_rows_for_record(id).next().is_none() {
-                continue;
-            }
-            if let Some(hold) = self.store.hold(&id)? {
-                let row = self
-                    .room_file_row(&hold.path)
-                    .filter(|r| r.room_file.as_ref().unwrap().record == id)
-                    .cloned();
-                if let Some(row) = row {
-                    self.handoff_room_source(tx, &row, None, false, releases)?;
-                }
+            let row = self.room_rows_for_record(tx.records_del[i]).next().cloned();
+            if let Some(row) = row {
+                self.handoff_room_file(tx, &row, None, releases)?;
             }
         }
         for i in 0..tx.records_put.len() {
@@ -476,20 +240,13 @@ impl<S: Store> Replica<S> {
             let Some(old) = self.store.record(&id)? else {
                 continue;
             };
-            let destination = path_key(&record.path);
-            if destination != path_key(&old.path) || self.store.hold(&id)?.is_some() {
-                let sources: Vec<_> = self
-                    .room_rows_for_record(id)
-                    .filter(|row| {
-                        let key = path_key(&row.path);
-                        key != destination && !tx.editor_writes_del.iter().any(|(k, _)| k == &key)
-                    })
-                    .cloned()
-                    .collect();
-                for source in sources {
-                    let doc = tx.records_put[i].doc.clone();
-                    self.handoff_room_source(tx, &source, Some(&doc), false, releases)?;
+            if old.path != record.path {
+                let row = self.room_rows_for_record(id).next().cloned();
+                if let Some(row) = row {
+                    let theirs = record.doc.clone();
+                    self.handoff_room_file(tx, &row, Some(&theirs), releases)?;
                 }
+                continue;
             }
             for previous in self.room_rows_for_record(id) {
                 let record = &tx.records_put[i];
@@ -537,7 +294,7 @@ impl<S: Store> Replica<S> {
             if let Some(row) = self.room_file_row(&record.path)
                 && row.room_file.as_ref().unwrap().record != id
             {
-                self.handoff_room_source(tx, &row.clone(), None, true, releases)?;
+                self.release_room_file(tx, row, releases);
             }
         }
         Ok(())
@@ -765,12 +522,8 @@ impl<S: Store> Replica<S> {
             let previous = &self.editor_publications.paths[&key];
             let index = &self.install_rows.index;
             let record = index.record_path(&id);
-            let replaced =
-                record.is_none_or(|(p, _)| path_key(p) != key) && index.has_record_at(&key);
             let Some((path, revision)) = record else {
-                if replaced {
-                    self.handoff_room_source(tx, &previous.clone(), None, true, releases)?;
-                }
+                self.handoff_room_file(tx, &previous.clone(), None, releases)?;
                 continue;
             };
             let old = self.store.record(&id)?;
@@ -786,19 +539,12 @@ impl<S: Store> Replica<S> {
                 .as_ref()
                 .is_some_and(|r| r.modified_seq == record.modified_seq && r.revision == *revision);
             let previous = previous.clone();
-            let body = sha256(previous.pieces(&record.doc).1.as_bytes());
-            if replaced
-                || (key != path_key(path)
-                    && old
-                        .as_ref()
-                        .is_some_and(|r| path_key(&r.path) != path_key(path)))
-            {
-                let doc = record.doc.clone();
-                self.handoff_room_source(tx, &previous, Some(&doc), replaced, releases)?;
-                if replaced {
-                    continue;
-                }
+            if previous.path != *path {
+                let theirs = record.doc.clone();
+                self.handoff_room_file(tx, &previous, Some(&theirs), releases)?;
+                continue;
             }
+            let body = sha256(previous.pieces(&record.doc).1.as_bytes());
             if unchanged {
                 continue;
             }
@@ -1091,20 +837,6 @@ impl<S: Store> Replica<S> {
         Ok(true)
     }
 
-    pub(in crate::replica) fn bind_current_room_file(
-        &mut self,
-        path: &str,
-        id: B16,
-    ) -> Result<(), StoreError> {
-        if self.bound_room(path, id)
-            && self.room_file_row(path).is_none()
-            && self.store.record_at(&path_key(path))? == Some(id)
-        {
-            self.bind_room_file(path, id)?;
-        }
-        Ok(())
-    }
-
     fn room_claim_conflict(&self, path: &str, id: B16) -> Result<Option<&'static str>, StoreError> {
         if self
             .room_file_row(path)
@@ -1114,9 +846,15 @@ impl<S: Store> Replica<S> {
                 "the file still holds an unresolved draft of another note",
             ));
         }
+        if self.room_rows_for_record(id).any(|row| row.path != path) {
+            return Ok(Some("the note is bound at another path"));
+        }
+        if matches!(self.store.editor_file_base(path)?, FileBase::Absent) {
+            return Ok(Some("the file is missing"));
+        }
         let key = path_key(path);
         Ok(match self.store.record_at(&key)? {
-            Some(owner) if owner != id => {
+            owner if owner != Some(id) => {
                 Some("the file belongs to another note until the local rename confirms")
             }
             _ if self
@@ -1254,22 +992,6 @@ impl<S: Store> Replica<S> {
         handoff.and(self.try_ingest(read))
     }
 
-    pub(in crate::replica) fn reserve_vacated_room_sources(
-        &mut self,
-        id: B16,
-        current: Option<&str>,
-    ) {
-        let paths: Vec<_> = self
-            .room_rows_for_record(id)
-            .filter(|r| Some(r.path.as_str()) != current)
-            .map(|r| path_key(&r.path))
-            .filter(|key| !self.editor_publications.exits.contains_key(key))
-            .collect();
-        for key in paths {
-            self.start_room_exit(&key);
-        }
-    }
-
     pub(super) fn resume_room_file(&mut self, path: &str) -> Result<(), StoreError> {
         self.ingest_room_exit(path, |store| store.observe_editor_file(path))
     }
@@ -1366,121 +1088,6 @@ impl<S: Store> Replica<S> {
             self.resume_room_file(path)?;
         }
         Ok(ready)
-    }
-
-    /// A matched local move can be assigned a free sibling because its
-    /// requested name already belongs to a different record. Carry the verified
-    /// file to that sibling with its identity before the other hold sees a save.
-    pub(in crate::replica) fn stage_assigned_room_move(
-        &self,
-        tx: &mut Tx,
-        effects: &[Effect],
-        before: &mut super::super::disk::Before,
-    ) -> Result<(), StoreError> {
-        let [row] = tx.editor_writes_put.as_mut_slice() else {
-            return Ok(());
-        };
-        let Some(history) = &row.room_file else {
-            return Ok(());
-        };
-        let id = history.record;
-        let Some(Effect::PutRecord(target)) = effects
-            .iter()
-            .find(|e| matches!(e,Effect::PutRecord(r) if r.id==id))
-        else {
-            return Ok(());
-        };
-        let key = DiskKey::Record(id);
-        let Some(Some(shown)) = self.before.get(&key) else {
-            return Ok(());
-        };
-        if target.path == row.path || shown.path != row.path {
-            return Ok(());
-        }
-        let FileBase::Text(file) = self.store.editor_file_base(&row.path)? else {
-            return Ok(());
-        };
-        let Text::Inline(doc) = &target.doc else {
-            return Ok(());
-        };
-        if sha256(file.as_bytes()) != shown.rev {
-            return Ok(());
-        }
-        tx.publish.push(crate::store::Publish::Move {
-            id,
-            from: row.path.clone(),
-            to: target.path.clone(),
-            expect: crate::store::Expect::Revision(shown.rev),
-            content: None,
-        });
-        row.path = target.path.clone();
-        if file != *doc && row.disk.as_ref() != Some(&file) {
-            tx.holds_put
-                .push(self.room_file_conflict(row, id, file, doc, None));
-        }
-        before.insert(
-            key,
-            Some(Shown {
-                path: target.path.clone(),
-                rev: shown.rev,
-            }),
-        );
-        Ok(())
-    }
-
-
-    /// Move the note with its verified file. A choice travels in the same
-    /// transaction. A room file also carries its agreement and exit deadline.
-    pub(in crate::replica) fn move_room_file(
-        &mut self,
-        id: B16,
-        mut row: EditorWrite,
-        o: &crate::store::Observation,
-        file: &str,
-    ) -> Result<(), StoreError> {
-        let from = row.path.clone();
-        let old = path_key(&from);
-        let mut tx = Tx::default();
-        if let Some(mut hold) = self.store.hold(&id)? {
-            hold.path = o.path.clone();
-            hold.mine = TextOrBlob::Text(file.into());
-            tx.holds_put.push(hold);
-        }
-        self.detach_room_file(&mut tx, &mut row, true);
-        row.path = o.path.clone();
-        let Some(record) = self.store.record(&id)? else {
-            return self.store.release_disk_observation(o.token);
-        };
-        tx.editor_writes_put.push(row);
-        let version = |path| DocVersion {
-            path,
-            doc: Text::Inline(record.doc.clone()),
-        };
-        let op = Op::Document(Document {
-            id,
-            base: Some(version(from)),
-            new: Some(version(o.path.clone())),
-            if_revision: None,
-        });
-        let m = self.capture(vec![op], mdbn_wire::intent::Source::External);
-        let mutation = m.id;
-        let deadline = self.start_room_exit(&old).deadline;
-        self.remember_room_file(id, &o.path, sha256(file.as_bytes()));
-        self.queue_mutation_inner(m, vec![o.token], None, false, tx)?;
-        let remaining = self.room_rows_for_record(id).next();
-        if let Some(row) = remaining
-            && !self.bound_room(&row.path, id)
-        {
-            self.editor_publications.exits.insert(
-                path_key(&row.path),
-                RoomExit {
-                    pending: Some(mutation),
-                    deadline,
-                    revision: None,
-                },
-            );
-        }
-        Ok(())
     }
 
     pub(in crate::replica) fn reclaiming_room_file(&self, path: &str) -> bool {
@@ -1620,7 +1227,6 @@ impl<S: Store> Replica<S> {
         claimed
     }
 
-
     /// Whether this room source has a scheduled exit or file-move expiry.
     pub fn testing_room_deadline(&self, path: &str) -> bool {
         self.reclaiming_room_file(path)
@@ -1629,17 +1235,5 @@ impl<S: Store> Replica<S> {
                 .exits
                 .get(&path_key(path))
                 .is_some_and(|e| e.deadline.is_some())
-    }
-}
-
-#[cfg(feature = "test-fixtures")]
-pub(super) type HandoffHook = Box<dyn FnOnce(&str)>;
-#[cfg(feature = "test-fixtures")]
-impl<S: Store> Replica<S> {
-    /// Race a save with settlement of the next carried room file.
-    pub fn testing_before_carried_handoff(&self, save: Box<dyn FnOnce(&str)>) {
-        self.editor_publications
-            .before_carried_handoff
-            .set(Some(save));
     }
 }

@@ -6003,152 +6003,6 @@ fn unclaimed_room_draft_leaves_the_same_owed_editor_steps_as_an_ordinary_draft()
 }
 
 #[test]
-fn r14_receipt_cut() {
-    for before in [true, false] {
-        carried_handoff_interruption(before);
-    }
-}
-#[test]
-fn r14_receipt_cut_without_early_credit() {
-    // A stop before the choice commits leaves the unconfirmed write on disk.
-    // Ordinary provenance recovery offers it on a new identity.
-    carried_handoff_interruption(true);
-}
-fn carried_handoff_interruption(before: bool) {
-    let mut pair = Pair::new(11);
-
-    let id = records(&pair.holder)[PATH].0;
-    let assigned = "notes/b (2).md";
-    for step in [
-        Step::Report(PATH.into()),
-        Step::Join(PATH.into()),
-        Step::Rename {
-            peer: false,
-            from: PATH.into(),
-            to: DEST.into(),
-        },
-        Step::Create(DEST.into()),
-        Step::Link(false),
-        Step::Rename {
-            peer: true,
-            from: PATH.into(),
-            to: NAMES[3].into(),
-        },
-        Step::Rename {
-            peer: true,
-            from: NAMES[1].into(),
-            to: PATH.into(),
-        },
-        Step::Leave,
-        Step::Advance(3001),
-    ] {
-        pair.step(step).unwrap();
-    }
-    assert!(has_room_file(&pair.holder, assigned));
-    assert_eq!(records(&pair.holder)[PATH].0, id);
-    assert!(
-        pair.holder
-            .r
-            .store()
-            .pending(None, 100)
-            .unwrap()
-            .iter()
-            .any(|p| p.effects.iter().any(
-                |e| matches!(e,w::entry::Effect::PutRecord(r) if r.id == id && r.path == assigned)
-            ))
-    );
-
-    let peer_dir = pair.peer.dir.clone();
-    let dir = pair.holder.dir.clone();
-    let now = pair.holder.now.clone();
-    let svc = pair.svc.clone();
-    let cut = dir.join("cut-image");
-    let saved = cut.clone();
-    let state = dir.clone();
-    let draft = "r14 assigned file save";
-    let root = dir.join("vault");
-    now.0.set(now.0.get() + 1);
-    drop(pair.holder);
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        reopen_with(&svc, dir.clone(), 2, now.clone(), |replica| {
-            replica.testing_before_carried_handoff(Box::new(move |path| {
-                assert_eq!(path, assigned);
-                fs::write(root.join(path), draft).unwrap();
-            }));
-
-            replica.store().testing_interrupt_file_ack(
-                assigned,
-                before,
-                Box::new(move || {
-                    fs::create_dir_all(&saved).unwrap();
-                    for name in ["state.db", "state.db-wal"] {
-                        if state.join(name).exists() {
-                            fs::copy(state.join(name), saved.join(name)).unwrap();
-                        }
-                    }
-                    panic!("r14 persisted cut");
-                }),
-            );
-        })
-    }));
-    assert!(
-        cut.join("state.db").exists(),
-        "no credited handoff at the assigned name"
-    );
-    fs::rename(dir.join("vault"), cut.join("vault")).unwrap();
-    let durable = open_store(&cut);
-    assert_eq!(
-        durable
-            .disk_state(assigned)
-            .map(|index| (index.id, index.rev)),
-        Some((Some(id), revision(DOCUMENT.as_bytes())))
-    );
-    let offered = durable.hold(&id).unwrap();
-    assert_eq!(
-        offered.as_ref().and_then(|h| text(Some(&h.mine))),
-        (!before).then_some(draft)
-    );
-    drop(durable);
-    let mut h = reopen(&svc, cut, 2, now);
-    for _ in 0..3 {
-        h.observe();
-        h.advance(16001);
-    }
-    let holds = h.r.store().holds().unwrap();
-    assert_eq!(files(&h).get(assigned).map(String::as_str), Some(draft));
-    if before {
-        assert!(
-            holds
-                .iter()
-                .any(|hold| hold.id != id && text(Some(&hold.mine)) == Some(draft))
-        );
-    } else {
-        assert!(
-            holds
-                .iter()
-                .any(|hold| hold.id == id && text(Some(&hold.mine)) == Some(draft))
-        );
-        let duplicate = holds
-            .iter()
-            .find(|q| q.id != id && q.path == assigned)
-            .unwrap();
-        assert_eq!(text(Some(&duplicate.mine)), Some(draft));
-        assert!(h.r.store().record(&duplicate.id).unwrap().is_none());
-        h.r.resolve_hold(h.s, duplicate.id, r::api::HoldResolution::TakeTheirs)
-            .unwrap();
-        h.drive();
-        assert!(h.r.store().hold(&duplicate.id).unwrap().is_none());
-        assert_eq!(
-            text(Some(&h.r.store().hold(&id).unwrap().unwrap().mine)),
-            Some(draft)
-        );
-    }
-    drop(h);
-    fs::remove_dir_all(peer_dir).unwrap();
-    fs::remove_dir_all(dir).unwrap();
-}
-
-#[test]
 fn r14_verified_unoffered_save_passes_five_checks() {
     verified_replacement_with_choice();
 }
@@ -6323,4 +6177,60 @@ fn an_offline_answer_credit_expires_when_the_mutation_settles() {
             fs::remove_dir_all(dir).unwrap();
         }
     }
+}
+
+#[test]
+fn a_peer_rename_preserves_the_holders_saved_draft() {
+    let mut p = Pair::new(21);
+    let dirs = [p.holder.dir.clone(), p.peer.dir.clone()];
+    let draft = "---\ntitle: initial\n---\ncedar unique room draft";
+    for step in [
+        Step::Report(PATH.into()),
+        Step::Join(PATH.into()),
+        Step::SaveBuffer {
+            path: PATH.into(),
+            doc: draft.into(),
+        },
+        Step::Rename {
+            peer: true,
+            from: PATH.into(),
+            to: DEST.into(),
+        },
+    ] {
+        p.step_checking_destination(step, None).unwrap();
+    }
+    for _ in 0..3 {
+        p.holder.advance(3001);
+        p.holder.observe();
+        settle(&mut p.peer, &mut p.holder);
+    }
+    let choices = visible_choices(&mut p);
+    let mut on_x = false;
+    let mut anywhere = false;
+    for node in [&p.holder, &p.peer] {
+        let docs = records(node);
+        let physical = files(node);
+        eprintln!(
+            "device {} docs={docs:?} files={physical:?} choices={choices:?}",
+            node.n
+        );
+        on_x |= docs.values().any(|(id, doc)| *id == RID && doc == draft);
+        anywhere |=
+            docs.values().any(|(_, doc)| doc == draft) || physical.values().any(|doc| doc == draft);
+    }
+    for (_, hold) in choices {
+        if text(Some(&hold.mine)) == Some(draft) || text(hold.theirs.as_ref()) == Some(draft) {
+            anywhere = true;
+            on_x |= hold.id == RID;
+        }
+    }
+    drop(p);
+    for dir in dirs {
+        fs::remove_dir_all(dir).unwrap();
+    }
+    assert!(
+        anywhere,
+        "saved draft vanished from all records, files and choices"
+    );
+    assert!(on_x, "draft belongs to the note the peer renamed");
 }

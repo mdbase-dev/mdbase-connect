@@ -27,8 +27,6 @@ const RECLAIM_MS: u64 = 5_000;
 pub const ROOM_FILE_RECLAIM_MS: u64 = 15_000;
 #[derive(Default)]
 pub(crate) struct EditorPublications {
-    #[cfg(feature = "test-fixtures")]
-    before_carried_handoff: std::cell::Cell<Option<room_file::HandoffHook>>,
     paths: BTreeMap<String, EditorWrite>,
     pub(super) room_paths: BTreeSet<(B16, String)>,
     outcomes: BTreeMap<B16, EditorOutcome>,
@@ -294,40 +292,13 @@ impl<S: Store> Replica<S> {
                 row.retire(&finished);
             }
         }
-        // A skipped move or deletion can finish its source delivery without
-        // carrying the row. Keep the ordinary fence at a still-claimed source.
         let mut released_members = Vec::new();
-        let mut ended = Vec::new();
-        for row in &mut tx.editor_writes_put {
-            let Some(room) = &row.room_file else { continue };
-            if !row.steps.is_empty() {
-                continue;
-            }
-            let key = path_key(&row.path);
-            if !self
-                .editor_publications
-                .paths
-                .get(&key)
-                .is_some_and(|previous| {
-                    previous
-                        .room_file
-                        .as_ref()
-                        .is_some_and(|h| h.record == room.record)
-                        && previous.steps.iter().any(|step| step.target.is_none())
-                })
-                || self.read_holder_at(&row.path)? == Some(room.record)
+        for (key, _) in &tx.editor_writes_del {
+            if let Some(row) = self.room_file_row(key)
+                && let Some(session) = self.owner(key)
             {
-                continue;
+                released_members.push((session, row.room_file.as_ref().unwrap().record));
             }
-            if let Some(session) = self.owner(&row.path) {
-                released_members.push((session, room.record));
-                row.room_file = None;
-            } else {
-                ended.push(key);
-            }
-        }
-        for key in ended {
-            Self::end_editor_file(tx, key, false);
         }
         Ok(EditorChanges {
             released_members,
@@ -1449,12 +1420,6 @@ impl<S: Store> Replica<S> {
             if let Some(token) = held {
                 observations.retain(|o| o.token != token);
             }
-            if shown
-                && expected.is_some()
-                && let DiskKey::Record(id) = key
-            {
-                self.bind_current_room_file(path, *id)?;
-            }
             if !observations.is_empty() {
                 self.ingest(observations);
             }
@@ -1467,26 +1432,10 @@ impl<S: Store> Replica<S> {
         }
         // An outside unlink has already changed the file. When its document
         // operation conflicts, the pending result will establish the hold.
-        // After a peer rename the room row still identifies the unlinked
-        // file. Its new name must wait for that same operation's result.
-        let mut tx = Tx::default();
-        let room = self
-            .room_file_row(path)
-            .map(|r| r.room_file.as_ref().unwrap().record);
-        if let Some(id) = self.read_holder_at(path)?.or(room) {
+        if let Some(id) = self.read_holder_at(path)? {
             self.before.remove(&DiskKey::Record(id));
-            if room == Some(id) {
-                // The same unlink also settles an unverified room destination that is still absent.
-                for row in self
-                    .room_rows_for_record(id)
-                    .filter(|r| r.path != path && r.disk.is_none())
-                {
-                    if self.store.editor_file_base(&row.path)? == FileBase::Absent {
-                        self.retire_room_source(&mut tx, &row.path);
-                    }
-                }
-            }
         }
+        let mut tx = Tx::default();
         Self::end_editor_file(&mut tx, path_key(path), true);
         self.commit_editor(tx)
     }
