@@ -22,8 +22,10 @@ export type Message =
 const FRAME = 12 * 1024;
 /** The largest message a receiver puts back together. */
 const MAX_FRAMES = 1024;
-/** Unfinished messages kept, one per sender: the sessions a stream allows. */
+/** Unfinished messages kept: one per session a stream allows. */
 const MAX_PARTIAL = 64;
+/** Unfinished messages kept from one member: a device's sessions share its ID. */
+const MAX_PARTIAL_FROM = 4;
 
 const KIND = { update: 1, sync: 2, state: 3 } as const;
 
@@ -88,7 +90,8 @@ export class Frames {
    * the same device. */
   private readonly sender = crypto.getRandomValues(new Uint32Array(1))[0]!;
   private next = 0;
-  private partial = new Map<number, { id: number; count: number; parts: Uint8Array[] }>();
+  /** By the member the replica verified, then the sender it names. */
+  private partial = new Map<string, { from: string; id: number; count: number; parts: Uint8Array[] }>();
 
   split(m: Message): Uint8Array[] {
     const data = encodeMessage(m);
@@ -101,8 +104,9 @@ export class Frames {
     return frames;
   }
 
-  /** The message this frame completes, `partial` when more of it is to come. */
-  join(frame: Uint8Array): Message | "partial" | null {
+  /** The message this frame from member `from` completes, `partial` when
+   * more of it is to come. A member's frames never touch another's. */
+  join(frame: Uint8Array, from: string): Message | "partial" | null {
     try {
       const f = decode(frame);
       if (!(f instanceof Map)) return null;
@@ -111,13 +115,17 @@ export class Frames {
       if (profile !== PROFILE_ID) return null;
       if (!natural(sender) || !natural(id) || !natural(index) || !natural(count) || !bytes(part)) return null;
       if (count < 1 || count > MAX_FRAMES || index >= count) return null;
-      let message = this.partial.get(sender);
-      this.partial.delete(sender);
-      if (index === 0) message = { id, count, parts: [] };
+      const key = `${from}/${sender}`;
+      let message = this.partial.get(key);
+      this.partial.delete(key);
+      if (index === 0) message = { from, id, count, parts: [] };
       else if (!message || message.id !== id || message.count !== count || message.parts.length !== index) return null;
       message.parts.push(part);
       if (message.parts.length < count) {
-        this.partial.set(sender, message);
+        this.partial.set(key, message);
+        // The oldest goes: this member's own past its share, anyone's past the total.
+        const own = [...this.partial].filter(([, m]) => m.from === from);
+        if (own.length > MAX_PARTIAL_FROM) this.partial.delete(own[0]![0]);
         if (this.partial.size > MAX_PARTIAL) this.partial.delete(this.partial.keys().next().value!);
         return "partial";
       }

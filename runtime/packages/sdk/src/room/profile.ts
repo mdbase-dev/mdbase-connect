@@ -42,6 +42,17 @@ export function liveDoc(): Y.Doc {
   return doc;
 }
 
+/** Whether a Yjs update holds only text: a room's document is the body's
+ * characters, and an embed or a formatting mark in it would put the text's
+ * positions out of step with its string. */
+export function textOnly(update: Uint8Array): boolean {
+  try {
+    return Y.decodeUpdate(update).structs.every((struct) => !(struct instanceof Y.Item) || struct.content instanceof Y.ContentString || struct.content instanceof Y.ContentDeleted);
+  } catch {
+    return false;
+  }
+}
+
 /** Run `change` on the shadow as the entry at `position`: the items it makes
  * are a function of the shadow and the entry alone. */
 function asEntry(shadow: Y.Doc, position: number, change: (text: Y.Text) => void): void {
@@ -83,7 +94,7 @@ function decodeData(bytes: Uint8Array): { anchor: number; update: Uint8Array } |
  */
 export function applyEntry(shadow: Y.Doc, anchor: number, position: number, body: string, room?: Uint8Array): void {
   const data = room && decodeData(room);
-  if (data && data.anchor === anchor) {
+  if (data && data.anchor === anchor && textOnly(data.update)) {
     try {
       Y.applyUpdate(shadow, data.update, FROM_LOG);
     } catch {

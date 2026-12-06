@@ -2,7 +2,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { MdbaseError } from "../src/errors.js";
-import { Room } from "../src/room/room.js";
+import { Frames, type Message } from "../src/room/messages.js";
+import { Room, type RoomMember } from "../src/room/room.js";
 import { Hub, type Session } from "./room.fixture.js";
 
 const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
@@ -380,5 +381,96 @@ describe("a room of several", () => {
     await wait(50);
     while (hub.deliver());
     expect(v.text).toBe(a.text);
+  });
+});
+
+describe("what others may ask of a room", () => {
+  const frames = new Frames();
+  const send = (to: Session, from: RoomMember, message: Message) => {
+    for (const frame of frames.split(message)) to.room.receive(frame, from);
+  };
+
+  it("answers one member's requests at most once a half second", async () => {
+    const hub = new Hub("one\n");
+    const a = hub.open("a");
+    const v = hub.open("v", { writer: false });
+    await hub.settle();
+    const before = a.sent;
+    for (let nonce = 0; nonce < 50; nonce++) send(a, v.member, { t: "sync", nonce, anchor: null, position: 0 });
+    await hub.settle(400);
+    expect(a.sent - before).toBe(1);
+    send(a, v.member, { t: "sync", nonce: 98, anchor: null, position: 0 });
+    await hub.settle();
+    expect(a.sent - before).toBe(1);
+    await wait(500);
+    send(a, v.member, { t: "sync", nonce: 99, anchor: null, position: 0 });
+    await hub.settle();
+    expect(a.sent - before).toBe(2);
+  });
+
+  it("leaves out answers that would queue more than a bounded number of frames", async () => {
+    const hub = new Hub("a line of the note\n".repeat(30_000));
+    const a = hub.open("a");
+    hub.open("v", { writer: false });
+    await hub.settle(3_000);
+    const before = a.sent;
+    // Fifty frames an answer, asked by many members at once.
+    for (let i = 0; i < 20; i++) send(a, { id: `p${i}`, writer: false }, { t: "sync", nonce: i, anchor: null, position: 0 });
+    await hub.settle(30_000);
+    const sent = a.sent - before;
+    expect(sent).toBeGreaterThan(100);
+    expect(sent).toBeLessThanOrEqual(256 + 60);
+  });
+
+  it("takes a document whose shadow is ahead of its replica only once the log shows it", async () => {
+    const hub = new Hub("one\n");
+    const a = hub.open("a");
+    await hub.settle();
+    const b = hub.open("b");
+    // Before a's answer: a document claimed to be far ahead.
+    const forged = new Y.Doc();
+    forged.getText("body").insert(0, "forged\n");
+    send(b, a.member, { t: "state", re: 0, anchor: 0, update: new Uint8Array([0, 0]), shadow: { position: 1_000, update: Y.encodeStateAsUpdate(forged) } });
+    expect(b.room.status).toBe("joining");
+    await hub.settle();
+    expect(b.text).toBe("one\n");
+    hub.append("one\ntwo\n");
+    await hub.settle();
+    expect(b.text).toBe("one\ntwo\n");
+  });
+
+  it("takes a document from a member whose replica is ahead once its own catches up", async () => {
+    const hub = new Hub("one\n");
+    hub.append("one\ntwo\n");
+    const a = hub.open("a");
+    await hub.settle();
+    append(a, "typed\n");
+    const b = hub.open("b", { behind: 1 });
+    expect(b.room.status).toBe("joining");
+    for (let i = 0; i < 10; i++) {
+      await wait(50);
+      while (hub.deliver());
+    }
+    expect(b.room.status).toBe("joining");
+    hub.advance(b);
+    expect(b.room.status).toBe("live");
+    expect(b.text).toBe("one\ntwo\ntyped\n");
+    expect(b.sent).toBe(1);
+  });
+
+  it("applies no update that puts anything but text in the document", async () => {
+    const hub = new Hub("one\n");
+    const a = hub.open("a");
+    const b = hub.open("b");
+    await hub.settle();
+    const peer = new Y.Doc();
+    Y.applyUpdate(peer, Y.encodeStateAsUpdate(a.room.text!.doc!));
+    const vector = Y.encodeStateVector(peer);
+    peer.getText("body").insertEmbed(0, { image: "x" });
+    send(a, b.member, { t: "update", anchor: 0, update: Y.encodeStateAsUpdate(peer, vector) });
+    expect(a.room.text!.toDelta()).toEqual([{ insert: "one\n" }]);
+    append(b, "two\n");
+    await hub.settle();
+    expect(a.text).toBe("one\ntwo\n");
   });
 });

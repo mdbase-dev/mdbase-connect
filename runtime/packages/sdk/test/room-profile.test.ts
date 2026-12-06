@@ -195,7 +195,51 @@ describe("the profile's fixed results", () => {
     expect(hex(fields.get(5) as Uint8Array)).toBe("a3000102182905420000");
     // A frame of another profile is not this room's.
     const other = encode(new Map([...fields].map(([key, value]) => [key, key === 0 ? 2 : value]) as [number, never][]));
-    expect(new Frames().join(other)).toBeNull();
-    expect(new Frames().join(frame!)).toEqual({ t: "update", anchor: 41, update: new Uint8Array([0, 0]) });
+    expect(new Frames().join(other, "a")).toBeNull();
+    expect(new Frames().join(frame!, "a")).toEqual({ t: "update", anchor: 41, update: new Uint8Array([0, 0]) });
+  });
+});
+
+describe("putting frames back together", () => {
+  const long = { t: "update" as const, anchor: 1, update: new Uint8Array(30_000).fill(7) };
+
+  it("keeps a member's message whole whatever another member sends under its sender number", () => {
+    const frames = new Frames().split(long);
+    expect(frames).toHaveLength(3);
+    const sender = (decode(frames[0]!) as Map<number, unknown>).get(1) as number;
+    const forged = (index: number) => encode(new Map<number, number | Uint8Array>([[0, 1], [1, sender], [2, 9], [3, index], [4, 3], [5, new Uint8Array(1)]]));
+    const receiver = new Frames();
+    expect(receiver.join(frames[0]!, "writer")).toBe("partial");
+    expect(receiver.join(forged(0), "viewer")).toBe("partial");
+    expect(receiver.join(frames[1]!, "writer")).toBe("partial");
+    expect(receiver.join(forged(1), "viewer")).toBe("partial");
+    expect(receiver.join(frames[2]!, "writer")).toEqual(long);
+  });
+
+  it("keeps a few unfinished messages per member, so one member cannot push out another's", () => {
+    const frames = new Frames().split(long);
+    const receiver = new Frames();
+    expect(receiver.join(frames[0]!, "writer")).toBe("partial");
+    for (let sender = 0; sender < 200; sender++) {
+      const first = encode(new Map<number, number | Uint8Array>([[0, 1], [1, sender], [2, 0], [3, 0], [4, 1024], [5, new Uint8Array(12 * 1024)]]));
+      expect(receiver.join(first, "viewer")).toBe("partial");
+    }
+    expect(receiver.join(frames[1]!, "writer")).toBe("partial");
+    expect(receiver.join(frames[2]!, "writer")).toEqual(long);
+  });
+});
+
+describe("what a room document holds", () => {
+  it("takes no embed from a checkpoint's data: the text comes from the body", () => {
+    const shadow = shadowDoc();
+    seed(shadow, 0, "one\n");
+    const peer = new Y.Doc();
+    Y.applyUpdate(peer, Y.encodeStateAsUpdate(shadow));
+    textOf(peer).insertEmbed(4, { image: "x" });
+    textOf(peer).insert(4, "two\n");
+    const update = Y.encodeStateAsUpdate(peer, Y.encodeStateVector(shadow));
+    applyEntry(shadow, 0, 1, "one\ntwo\n", encodeData(0, update));
+    expect(textOf(shadow).toString()).toBe("one\ntwo\n");
+    expect(textOf(shadow).toDelta()).toEqual([{ insert: "one\ntwo\n" }]);
   });
 });

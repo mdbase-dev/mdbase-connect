@@ -17,7 +17,7 @@ import * as Y from "yjs";
 import { mdbaseError } from "../errors.js";
 import type { RoomUnsaved } from "../records/room.js";
 import { Frames, type Message } from "./messages.js";
-import { applyEntry, encodeData, forward, FROM_LOG, FROM_PEER, liveDoc, seed, shadowDoc, textOf } from "./profile.js";
+import { applyEntry, encodeData, forward, FROM_LOG, FROM_PEER, liveDoc, seed, shadowDoc, textOf, textOnly } from "./profile.js";
 
 /** Someone on the record's room stream. */
 export interface RoomMember {
@@ -94,14 +94,19 @@ const ANSWER_MS = 250;
 const ASK_MS = 1_000;
 /** How many times a joiner asks before it starts the document itself. */
 const ASKS = 3;
+/** A member's `sync` is answered at most once in this long. Joiners and
+ * resyncs ask once in {@link ASK_MS}. */
+const ANSWER_INTERVAL_MS = ASK_MS / 2;
+/** Frames waiting to be sent before an answer to a `sync` is left out: about
+ * three MiB, a dozen seconds of the pace. The asker asks again. */
+const MAX_QUEUED_FRAMES = 256;
 
 type Timer = ReturnType<typeof setTimeout>;
 
 interface Documents {
-  /** The log position of the entry the document started from. Its identity. */
+  /** The log position of the entry the document started from. Its identity.
+   * The shadow is at the room's `head`. */
   anchor: number;
-  /** The log position the shadow has reached. */
-  position: number;
   shadow: Y.Doc;
   live: Y.Doc;
   /** Updates the live document has and the shadow may lack. */
@@ -135,7 +140,13 @@ export class Room {
   private pace: Timer | undefined;
 
   private asking: { nonce: number; asks: number; timer: Timer | undefined } | null = null;
-  private answers = new Map<number, { timer: Timer; delay: number; send: () => void }>();
+  /** A document from a writer whose shadow is ahead of this replica, until
+   * the replica reaches that position and can check it. */
+  private offered: { anchor: number; shadow: { position: number; update: Uint8Array }; unsaved: Uint8Array } | null = null;
+  /** By request: who asked, and the answer to send after the others' turns. */
+  private answers = new Map<number, { peer: string; timer: Timer; delay: number; send: () => void }>();
+  /** When each member's `sync` was last taken up. */
+  private answered = new Map<string, number>();
   private resyncing: { nonce: number; timer: Timer } | null = null;
   private told: Timer | undefined;
 
@@ -202,16 +213,19 @@ export class Room {
     const docs = this.docs;
     if (!docs) {
       if (entry.body !== undefined) this.body = entry.body;
+      const offered = this.offered;
+      if (offered && offered.shadow.position <= this.head.position) {
+        this.offered = null;
+        this.enter(offered.anchor, offered.shadow, offered.unsaved);
+      }
       return;
     }
-    // A document taken from a peer can be ahead of this replica.
-    if (entry.position > docs.position) {
-      if (entry.body !== undefined) {
-        applyEntry(docs.shadow, docs.anchor, entry.position, entry.body, entry.room);
-        forward(docs.shadow, docs.live);
-        this.prune(docs);
-      }
-      docs.position = entry.position;
+    // A document's shadow is never ahead of this replica: it takes every
+    // entry after the one it was taken at.
+    if (entry.body !== undefined) {
+      applyEntry(docs.shadow, docs.anchor, entry.position, entry.body, entry.room);
+      forward(docs.shadow, docs.live);
+      this.prune(docs);
     }
     this.review();
     this.note();
@@ -220,7 +234,7 @@ export class Room {
   /** A room message from `from`, already opened and verified by the replica. */
   receive(bytes: Uint8Array, from: RoomMember): void {
     if (this.state === "closed") return;
-    const message = this.frames.join(bytes);
+    const message = this.frames.join(bytes, from.id);
     if (message === "partial") {
       // A long message is on its way, most likely the answer to a `sync`.
       // Neither ask again nor answer in its sender's place while it arrives.
@@ -238,16 +252,16 @@ export class Room {
       const position = message.position!;
       const turn = this.turn(message.nonce, from);
       if (turn === undefined) return;
-      this.answer(message.nonce, turn, () => {
+      this.answer(message.nonce, from.id, turn, () => {
         const now = this.docs;
         // A joiner applies later entries itself and cannot apply earlier ones.
-        if (!now || now.position < position) return;
+        if (!now || this.head.position < position) return;
         this.post({
           t: "state",
           re: message.nonce,
           anchor: now.anchor,
           update: this.unsaved(now),
-          shadow: { position: now.position, update: Y.encodeStateAsUpdate(now.shadow) },
+          shadow: { position: this.head.position, update: Y.encodeStateAsUpdate(now.shadow) },
         });
       });
       return;
@@ -269,7 +283,7 @@ export class Room {
       const vector = message.vector!;
       const turn = this.turn(message.nonce, from);
       if (turn === undefined) return;
-      this.answer(message.nonce, turn, () => {
+      this.answer(message.nonce, from.id, turn, () => {
         const now = this.docs;
         if (now?.anchor !== message.anchor) return;
         try {
@@ -440,33 +454,40 @@ export class Room {
     }
     for (const [request, answer] of this.answers) {
       clearTimeout(answer.timer);
-      this.answer(request, answer.delay, answer.send);
+      this.answer(request, answer.peer, answer.delay, answer.send);
     }
   }
 
   private seed(): void {
     const shadow = shadowDoc();
     seed(shadow, this.head.position, this.body!);
-    this.adopt({ anchor: this.head.position, position: this.head.position, shadow, live: liveDoc(), unsaved: [] });
+    this.adopt({ anchor: this.head.position, shadow, live: liveDoc(), unsaved: [] });
   }
 
   private enter(anchor: number, from: { position: number; update: Uint8Array }, unsaved: Uint8Array): void {
     // A shadow behind this replica cannot be brought forward: the entries
     // between have already gone by. Ask again once its holder has caught up.
     if (from.position < this.head.position) return;
+    // One ahead is checked against the log once this replica is there.
+    if (from.position > this.head.position) {
+      this.offered = { anchor, shadow: from, unsaved };
+      return;
+    }
+    if (!textOnly(from.update) || !textOnly(unsaved)) return;
     const shadow = shadowDoc();
     try {
       Y.applyUpdate(shadow, from.update, FROM_LOG);
     } catch {
       return;
     }
-    if (from.position === this.head.position && textOf(shadow).toString() !== this.body) return;
-    this.adopt({ anchor, position: from.position, shadow, live: liveDoc(), unsaved: [] }, unsaved);
+    if (textOf(shadow).toString() !== this.body) return;
+    this.adopt({ anchor, shadow, live: liveDoc(), unsaved: [] }, unsaved);
   }
 
   private adopt(docs: Documents, unsaved?: Uint8Array): void {
     if (this.asking) clearTimeout(this.asking.timer);
     this.asking = null;
+    this.offered = null;
     forward(docs.shadow, docs.live);
     docs.live.on("update", (update: Uint8Array, origin: unknown) => {
       // Anything the room did not apply itself is someone typing here.
@@ -490,6 +511,7 @@ export class Room {
    * complete at any later change, so only the update itself says what the
    * shadow may still lack. */
   private absorb(docs: Documents, update: Uint8Array): boolean {
+    if (!textOnly(update)) return false;
     try {
       Y.applyUpdate(docs.live, update, FROM_PEER);
     } catch {
@@ -514,8 +536,9 @@ export class Room {
       clearTimeout(timer);
     }
     this.pace = this.idle = this.deadline = this.told = undefined;
-    this.asking = this.resyncing = null;
+    this.asking = this.resyncing = this.offered = null;
     this.answers.clear();
+    this.answered.clear();
     this.outbox = [];
     this.typed = [];
   }
@@ -533,7 +556,11 @@ export class Room {
   private post(message: Message): void {
     // A room of one sends nothing.
     if (!this.members.length) return;
-    this.outbox.push(...this.frames.split(message));
+    const frames = this.frames.split(message);
+    // An answer waits for nothing else queued past the bound. What is typed
+    // is always sent.
+    if (message.t === "state" && this.outbox.length && this.outbox.length + frames.length > MAX_QUEUED_FRAMES) return;
+    this.outbox.push(...frames);
     this.pump();
   }
 
@@ -558,18 +585,25 @@ export class Room {
 
   /** Answer a `sync`, after the writers ahead of this one had their turn. A
    * message goes to the whole stream, so one answer serves everybody. */
-  private answer(request: number, delay: number, send: () => void): void {
+  private answer(request: number, peer: string, delay: number, send: () => void): void {
     const timer = setTimeout(() => {
       this.answers.delete(request);
       send();
     }, delay);
-    this.answers.set(request, { timer, delay, send });
+    this.answers.set(request, { peer, timer, delay, send });
   }
 
   /** How long to leave a `sync` from `from` to the writers ahead of this one,
-   * or nothing if this session does not answer it. */
+   * or nothing if this session does not answer it. A member has one answer
+   * waiting at a time, and one taken up per {@link ANSWER_INTERVAL_MS}. */
   private turn(request: number, from: RoomMember): number | undefined {
-    return this.self.writer && !this.answers.has(request) ? this.rank(from) * ANSWER_MS : undefined;
+    if (!this.self.writer || this.answers.has(request)) return undefined;
+    if ([...this.answers.values()].some((answer) => answer.peer === from.id)) return undefined;
+    const now = Date.now();
+    for (const [peer, at] of this.answered) if (now - at >= ANSWER_INTERVAL_MS) this.answered.delete(peer);
+    if (this.answered.has(from.id)) return undefined;
+    this.answered.set(from.id, now);
+    return this.rank(from) * ANSWER_MS;
   }
 
   /** How many writers come before this one, by device ID. */
@@ -665,7 +699,7 @@ export class Room {
       // A viewer goes on waiting while it shows text that is not saved.
       if (this.self.writer || !this.ahead()) this.disarm();
       for (const waiter of this.waiters.splice(0)) waiter.resolve();
-      if (this.state === "moving" && !this.inFlight && docs.position === this.head.position) {
+      if (this.state === "moving" && !this.inFlight) {
         this.leave();
         this.start();
       }
@@ -679,7 +713,7 @@ export class Room {
     this.disarm();
     const docs = this.docs;
     // The entry that settles each of these calls `review`.
-    if (!docs || this.inFlight || this.landing || this.awaitingEntry || docs.position !== this.head.position) return;
+    if (!docs || this.inFlight || this.landing || this.awaitingEntry) return;
     const base = textOf(docs.shadow).toString();
     const body = textOf(docs.live).toString();
     if (base === body) return this.review();
