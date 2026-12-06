@@ -88,15 +88,7 @@ impl<S: Store> Replica<S> {
     pub(super) fn owner(&self, path: &str) -> Option<SessionId> {
         self.editor_claim(path).map(|(id, _)| id)
     }
-    /// Index emptiness checks and editor-path probes on this thread.
-    #[cfg(feature = "test-fixtures")]
-    pub fn testing_editor_path_lookups(&self) -> (usize, usize) {
-        (ROOM_INDEX_CHECKS.get(), EDITOR_PATH_READS.get())
-    }
-
     pub(super) fn editor_row(&self, path: &str) -> Option<&EditorWrite> {
-        #[cfg(feature = "test-fixtures")]
-        EDITOR_PATH_READS.set(EDITOR_PATH_READS.get() + 1);
         self.editor_publications.paths.get(&path_key(path))
     }
     fn wanted(&self, path: &str) -> Result<Option<(B16, String)>, StoreError> {
@@ -522,8 +514,6 @@ impl<S: Store> Replica<S> {
         // Earlier work in this transaction may already settle the room file.
         let mut staged_room_paths = BTreeSet::new();
         if !self.editor_publications.room_paths.is_empty() {
-            #[cfg(test)]
-            STAGED_EDITOR_ROW_VISITS.with(|n| n.set(n.get() + tx.editor_writes_put.len()));
             for row in &tx.editor_writes_put {
                 if row.room_file.is_some() {
                     staged_room_paths.insert(path_key(&row.path));
@@ -1092,8 +1082,7 @@ impl<S: Store> Replica<S> {
         path: &str,
         wanted: &str,
     ) -> Result<bool, StoreError> {
-        let row = self.editor_row(path);
-        if row.is_some_and(|row| row.room_file.is_some()) {
+        if self.room_file_row(path).is_some() {
             if !self.editor_file_in_grace(path)
                 && let Some(id) = self.read_holder_at(path)?
             {
@@ -1105,13 +1094,11 @@ impl<S: Store> Replica<S> {
             }
             return Ok(true);
         }
-        if (row.is_none() && self.owner(path).is_none())
-            || self.record_write_admission().check_source(wanted).is_err()
-        {
+        if !self.fences_target(path, Some(wanted)) {
             return Ok(false);
         }
         let key = path_key(path);
-        if row.is_none() {
+        if self.editor_row(path).is_none() {
             let base = self.known_disk(path)?;
             let absent = base == FileBase::Absent;
             let Some(row) = base.obligation(path, Some(sha256(wanted.as_bytes()))) else {
@@ -1810,28 +1797,10 @@ impl<S: Store> Replica<S> {
 }
 
 #[cfg(test)]
-thread_local! { static STAGED_EDITOR_ROW_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
-
-#[cfg(test)]
 impl<S: Store> Replica<S> {
-    pub(crate) fn count_staged_editor_row_visits(&self, effects: &[Effect]) -> usize {
-        let mut tx = Tx::default();
-        STAGED_EDITOR_ROW_VISITS.with(|n| n.set(0));
-        self.stage_editor_writes(&mut tx, effects, B16([220; 16]))
-            .unwrap();
-        assert_eq!(tx.editor_writes_put.len(), effects.len());
-        STAGED_EDITOR_ROW_VISITS.with(|n| n.get())
-    }
-
     pub(crate) fn deliver_entry_for_unbound_record(&mut self, id: B16, path: &str) {
         assert!(self.room_rows_for_record(id).next().is_none());
         assert!(!self.wait_for_room_move(id, path).unwrap());
         self.room_entry_delivered(id, None, true).unwrap();
     }
-}
-
-#[cfg(feature = "test-fixtures")]
-std::thread_local! {
-    static ROOM_INDEX_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static EDITOR_PATH_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }

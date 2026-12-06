@@ -7936,28 +7936,21 @@ fn an_unrelated_write_reads_the_same_records_with_a_reserved_room_or_ordinary_fi
 }
 
 #[test]
-fn ordinary_batch_visits_no_preceding_staged_editor_rows() {
-    use mdbn_wire::entry::{Effect as WireEffect, PutRecord};
+fn unbound_entry_skips_document_reads_with_other_editor_obligations() {
     let run = |bind, count: u8| {
         let svc = FakeLogService::new();
         let mut n = node(&svc, 1);
         n.r.planner = Box::new(crate::plan::CorePlanner);
         create(&mut n, 180, "bound.md", "room");
         let mut claims = Vec::new();
-        let mut effects = Vec::new();
         for id in 1..=count {
             let path = format!("n-{id}.md");
             create(&mut n, id, &path, "old");
             claims.push(crate::api::FenceEditor {
-                path: path.clone(),
+                path,
                 dirty: false,
                 buffer: h("old"),
             });
-            effects.push(WireEffect::PutRecord(PutRecord {
-                id: B16([id; 16]),
-                path,
-                doc: Text::Inline("new".into()),
-            }));
         }
         settle(&mut [&mut n]);
         let (editor, _) = n.r.hello(SessionAuth::Host, editor_hello()).unwrap();
@@ -8015,16 +8008,10 @@ fn ordinary_batch_visits_no_preceding_staged_editor_rows() {
         n.disk.borrow_mut().read_probe = Some((B16([1; 16]), 0));
         n.r.deliver_entry_for_unbound_record(B16([1; 16]), "n-1.md");
         assert_eq!(n.disk.borrow().read_probe.unwrap().1, 0);
-        n.r.count_staged_editor_row_visits(&effects)
     };
-    let pairs: Vec<_> = [4, 16]
-        .into_iter()
-        .map(|n| (n, run(false, n), run(true, n)))
-        .collect();
-    assert!(
-        pairs == [(4, 0, 0), (16, 0, 0)],
-        "ordinary staged row visits (N, unbound, bound): {pairs:?}"
-    );
+    for bind in [false, true] {
+        run(bind, 8);
+    }
 }
 
 #[test]

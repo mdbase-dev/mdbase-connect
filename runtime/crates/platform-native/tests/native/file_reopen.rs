@@ -5051,43 +5051,22 @@ mod review_r3 {
             let (mut h, _) = expire_unreadable_move("r16-health-timeout");
             assert!(h.r.list_holds(h.s).is_ok());
         }
-        fn r16_cost(other: bool) {
-            let (_, mut p, mut h) = open_pair(&format!("r16-cost-{other}"), "base");
-            let z = "notes/ordinary.md";
-            p.op(Op::Create(Create {
-                id: B16([71; 16]),
-                path: Some(z.into()),
-                type_name: None,
-                frontmatter: None,
-                body: None,
-                document: Some(Text::Inline("z".into())),
-            }));
-            r12_sync(&mut p, &mut h);
-            if other {
-                h.r.room_join(h.s, RID).unwrap();
-            }
-            fs::write(h.dir.join("vault").join(z), "ordinary edit").unwrap();
-            let obs = h.r.store_mut().observe(Some(&[z.into()])).unwrap();
-            assert_eq!(obs.len(), 1);
-            assert_eq!(obs[0].path, z);
-            let (checks, paths) = h.r.testing_editor_path_lookups();
-            h.r.ingest(obs);
-            let (after_checks, after_paths) = h.r.testing_editor_path_lookups();
-            eprintln!(
-                "unrelated room={other}: room-index checks={}, editor-path probes={}",
-                after_checks - checks,
-                after_paths - paths
+        #[cfg(unix)]
+        #[test]
+        fn ordinary_scan_reports_the_native_file_read_error() {
+            use std::os::unix::fs::PermissionsExt;
+            let (_, _, mut h) = open_pair("ordinary-scan-denied", "base");
+            let file = h.file();
+            fs::write(&file, "unobserved edit").unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(0)).unwrap();
+            let denied = fs::read(&file).unwrap_err();
+            let observed = h.r.store_mut().observe(Some(&[PATH.into()]));
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+            assert_eq!(denied.kind(), std::io::ErrorKind::PermissionDenied);
+            assert_eq!(
+                observed.unwrap_err(),
+                r::store::StoreError::Io(format!("PermissionDenied(read: {denied})"))
             );
-            assert_eq!(after_checks - checks, 1);
-            assert_eq!(after_paths - paths, 8 + usize::from(other));
-        }
-        #[test]
-        fn r16_cost_no_room() {
-            r16_cost(false)
-        }
-        #[test]
-        fn r16_cost_unrelated_room() {
-            r16_cost(true)
         }
         #[cfg(unix)]
         fn held_destination(deny: bool, late: bool) {

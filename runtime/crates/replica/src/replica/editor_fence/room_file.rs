@@ -59,8 +59,6 @@ impl RoomFileHistory {
 
 impl<S: Store> Replica<S> {
     pub(in crate::replica) fn room_file_row(&self, path: &str) -> Option<&EditorWrite> {
-        #[cfg(feature = "test-fixtures")]
-        super::ROOM_INDEX_CHECKS.set(super::ROOM_INDEX_CHECKS.get() + 1);
         // An exit retains its durable room history until the decision settles.
         if self.editor_publications.room_paths.is_empty() {
             return None;
