@@ -975,19 +975,17 @@ pin (0.7.8), with experiments on the binding and the record session.
   has applied the entry to its text. A file whose body is the record's is
   known, as always, so what the replica knows of the file follows the room
   whenever typing pauses for longer than a save.
-- **When it ends.** Settle the header first. Compare the saved body with the
-  confirmed body, the last agreement and up to 32 confirmed bodies since
-  agreement. A matching file takes the confirmed body. If no body change was confirmed
-  since the agreement, capture the file. Otherwise merge lines from the
-  agreement using the overlap rule in §14.1 of the replica client API.
-  When the overlap cannot be resolved, offer both texts on the original
-  note. A local rename to a free name carries the identity and agreement.
-- **Reclaim and confirmation.** Losing the link to the log service leaves the
-  local binding active. When the holder’s local session disappears, it has
-  15 seconds to report the path and rejoin. An uncertain exit waits 15 seconds from exit
-  before offering a choice or submitting against the compared revision.
-  A log confirmation or a snapshot settles the submission. If the file
-  changed again, compare it from the captured file body.
+- **When it ends.** Renaming or deleting the file or note, losing the file, or
+  opening a choice releases the binding. A verified draft at the source of a
+  peer rename or delete is offered on its own note. The holder can rejoin at
+  the current name after resolving any choice.
+- **Leaving and reclaim.** A saved body matching the confirmed body, the last
+  agreement, or a remembered confirmed body takes the current record body.
+  Otherwise the replica gives the holder 15 seconds for a final checkpoint.
+  It submits the file body if no body change was confirmed since agreement.
+  Concurrent changes use the ordinary three-way merge and conflict choices.
+  A lost local session can reclaim within 15 seconds, including after
+  restart. Losing the link to the log service leaves the binding active.
 - **Another program that writes the file** while the rule holds is not
   captured by the replica either. Obsidian reloads the file into the buffer,
   the binding sends the difference to the room, and it is saved as the
