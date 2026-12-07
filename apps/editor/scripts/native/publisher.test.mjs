@@ -2,14 +2,14 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmod, cp, readFile, mkdtemp, writeFile, mkdir, rm } from 'node:fs/promises';
+import { chmod, cp, readFile, readdir, mkdtemp, writeFile, mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { it } from 'node:test';
 import { parse } from 'yaml';
 import { assertDispatch, assertCheckout, assertAncestor, deploymentFor } from './refs.mjs';
-import { loadOriginals, productionPin, compareInstalled, protectedHashes } from './originals.mjs';
+import { assertUnifiedSdk, loadOriginals, productionPin, compareInstalled, protectedHashes } from './originals.mjs';
 import { authenticateProduction, stagingArchive } from './authentication.mjs';
 import { prepareInstall, productionSdkTargets } from './install-inputs.mjs';
 import { capturePrevious, crawlConcurrency, rollback } from './rollback.mjs';
@@ -699,4 +699,86 @@ it('recovery failures name the fixed refusal or only the error type', () => {
  const other=run('unknown-command',tmpdir());
  assert.equal(other.status,1);
  assert.equal(other.stderr,'Editor recovery operation failed: transport or runtime error (Error)\n');
+});
+// The same Editor after its cutover to the unified publisher: the vendored
+// original is repacked into the unified shape (protocol from npm at the SDK
+// version, no bundle, a qualified release record), and the protocol and UI are
+// exact npm pins at that version. Only the package manifest changes; the trust,
+// runtime and native members are the real vendored ones.
+async function unifiedFixture() {
+ const f=await originalsFixture();
+ const {pin}=await productionPin(f.root),version=pin.version;
+ const vendor=join(f.app,'vendor'),archivePath=join(vendor,pin.artifact);
+ const unpack=join(f.root,'unpack');await mkdir(unpack,{recursive:true});
+ execFileSync('tar',['-xzf',archivePath,'-C',unpack]);
+ const manifestPath=join(unpack,'package/package.json'),manifest=JSON.parse(await readFile(manifestPath,'utf8'));
+ manifest.dependencies['@mdbase-dev/connect-protocol']=version;delete manifest.bundleDependencies;
+ manifest.mdbaseRelease={commit:pin.sourceCommit,candidate:version+'-rc.1'};
+ await writeFile(manifestPath,JSON.stringify(manifest,null,2)+'\n');
+ execFileSync('tar',['-czf',archivePath,'-C',unpack,'package']);
+ const sdk=await readFile(archivePath);
+ const oldSri=pin.sri,sri='sha512-'+createHash('sha512').update(sdk).digest('base64');
+ const facts={source:pin.sourceCommit,sha256:sha(sdk),packagedTrustModuleSha256:pin.packagedTrustModuleSha256};
+ const factsText=JSON.stringify(facts,null,2)+'\n';
+ await writeFile(join(vendor,pin.artifactFacts),factsText);
+ const unified={...pin,bytes:sdk.length,sha256:sha(sdk),sri,bundledDependencies:[],artifactFactsSha256:sha(factsText),
+  publication:{...pin.publication,workflow:'.github/workflows/publish-npm.yml',ref:'refs/tags/v'+version,integrity:sri}};
+ for(const name of await readdir(vendor))if(/^sdk-production-[\w.-]+\.json$/.test(name))await writeFile(join(vendor,name),JSON.stringify(unified,null,2));
+ const protocolDir=join(f.root,'protocol/package');await mkdir(protocolDir,{recursive:true});
+ await writeFile(join(protocolDir,'package.json'),JSON.stringify({name:'@mdbase-dev/connect-protocol',version}));
+ const protocol=execFileSync('tar',['-czf','-','-C',join(f.root,'protocol'),'package']);
+ const protocolSri='sha512-'+createHash('sha512').update(protocol).digest('base64');
+ const pkg=JSON.parse(await readFile(join(f.app,'package.json'),'utf8'));
+ const oldProtocol=pkg.dependencies['@mdbase-dev/connect-protocol'];
+ pkg.dependencies['@mdbase-dev/connect-protocol']=version;
+ await writeFile(join(f.app,'package.json'),JSON.stringify(pkg));
+ let lock=await readFile(join(f.root,'pnpm-lock.yaml'),'utf8');
+ lock=lock.replaceAll(oldSri,sri)
+  .replace(`'@mdbase-dev/connect-protocol':\n        specifier: ${oldProtocol}\n        version: file:apps/editor/${oldProtocol.slice(5)}\n`,
+   `'@mdbase-dev/connect-protocol':\n        specifier: ${version}\n        version: ${version}\n`)
+  .replace('\npackages:\n\n',`\npackages:\n\n  '@mdbase-dev/connect-protocol@${version}':\n    resolution: {integrity: ${protocolSri}}\n\n`);
+ await writeFile(join(f.root,'pnpm-lock.yaml'),lock);
+ const installed=join(f.app,'node_modules/@mdbase-dev/connect-protocol');
+ await rm(installed,{recursive:true,force:true});await mkdir(installed,{recursive:true});
+ execFileSync('tar',['-xzf','-','--strip-components=1','-C',installed],{input:protocol});
+ const sdkInstalled=join(f.app,'node_modules/@mdbase-dev/sdk');
+ await rm(sdkInstalled,{recursive:true,force:true});await mkdir(sdkInstalled,{recursive:true});
+ execFileSync('tar',['-xzf','-','--strip-components=1','-C',sdkInstalled],{input:sdk});
+ const uiFetch=f.options.fetchImpl,authenticated=[];
+ const fetchImpl=async url=>url===`https://registry.npmjs.org/@mdbase-dev/connect-protocol/-/connect-protocol-${version}.tgz`?new Response(protocol):uiFetch(url);
+ const authenticateNpm=async(name,integrity,value)=>{authenticated.push([name,integrity,value.publication.workflow]);return {kind:'test-double',name};};
+ return {...f,version,sdk,protocol,protocolSri,authenticated,options:{...f.options,fetchImpl,authenticateNpm}};
+}
+it('accepts a unified original with its protocol and UI at the same release, each authenticated as a member',async()=>{
+ const f=await unifiedFixture();
+ try {
+  const plan=await loadOriginals({...f.options,installed:true});
+  assert.equal(plan.release.assetSha256,hashes.EDITOR_TRUST_ASSET_SHA256);
+  assert.equal(plan.archives.protocol.path,`https://registry.npmjs.org/@mdbase-dev/connect-protocol/-/connect-protocol-${f.version}.tgz`);
+  assert.equal(plan.archives.protocol.sri,f.protocolSri);
+  assert.deepEqual(f.authenticated.map(([name,,workflow])=>[name,workflow]),
+   [['@mdbase-dev/connect-protocol','.github/workflows/publish-npm.yml'],['@mdbase-dev/ui','.github/workflows/publish-npm.yml']]);
+  assert.deepEqual(plan.authentication.members.map(member=>member.name),['@mdbase-dev/connect-protocol','@mdbase-dev/ui']);
+  await assert.rejects(loadOriginals({...f.options,authenticateNpm:async()=>{throw Error('SDK authentication refusal: @mdbase-dev/ui provenance source mismatch');}}),/provenance source mismatch/);
+  await assert.rejects(loadOriginals({...f.options,fetchImpl:async url=>url.includes('connect-protocol')?new Response('wrong'):f.options.fetchImpl(url)}),/protocol registry archive integrity mismatch/);
+ }finally{await rm(f.root,{recursive:true,force:true});}
+});
+it('refuses a unified pin whose members or archive do not match the one release',async()=>{
+ for(const [label,change,message] of [
+  ['protocol at another version',async f=>{const p=join(f.app,'package.json'),pkg=JSON.parse(await readFile(p,'utf8'));pkg.dependencies['@mdbase-dev/connect-protocol']='0.9.13';await writeFile(p,JSON.stringify(pkg));},/protocol must pin the unified SDK release version/],
+  ['UI at another version',async f=>{const p=join(f.app,'package.json'),pkg=JSON.parse(await readFile(p,'utf8'));pkg.dependencies['@mdbase-dev/ui']='0.9.13';await writeFile(p,JSON.stringify(pkg));},/UI must pin the unified SDK release version/],
+  ['legacy main ref',async f=>{const {pin}=await productionPin(f.root);await writeFile(join(f.app,'vendor',`sdk-production-${pin.version}.json`),JSON.stringify({...pin,publication:{...pin.publication,ref:'refs/heads/main'}}));},/production publication identity/],
+  ['bundled dependency metadata',async f=>{const {pin}=await productionPin(f.root);await writeFile(join(f.app,'vendor',`sdk-production-${pin.version}.json`),JSON.stringify({...pin,bundledDependencies:[{name:'x'}]}));},/production publication identity/],
+ ]) {
+  const f=await unifiedFixture();
+  try { await change(f);await assert.rejects(loadOriginals(f.options),message,label); }
+  finally{await rm(f.root,{recursive:true,force:true});}
+ }
+});
+it('refuses a legacy original relabelled as unified',async()=>{
+ const f=await originalsFixture();
+ try {
+  const {pin,bytes}=await productionPin(f.root);
+  assert.throws(()=>assertUnifiedSdk(pin,bytes),/unified SDK must take the protocol/);
+ }finally{await rm(f.root,{recursive:true,force:true});}
 });
