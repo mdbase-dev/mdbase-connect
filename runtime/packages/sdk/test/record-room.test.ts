@@ -7,7 +7,8 @@ import { describe, expect, it, vi } from "vitest";
 import { uuid } from "../src/codec.js";
 import { liveRooms } from "../src/room/index.js";
 import { revisionOf } from "../src/values.js";
-import { BODY, fixture, leases, live, saved, shows, snap, text } from "./record-room.fixture.js";
+import { connect } from "../src/thin-client.js";
+import { BODY, clients, fixture, leases, live, saved, shows, snap, text } from "./record-room.fixture.js";
 
 describe("a record session in a live room", () => {
     it("joins the room, gives its text and refuses to write the body any other way", async () => {
@@ -409,6 +410,30 @@ describe("a record session in a live room", () => {
         await saved(b, `Back. ${BODY}`);
         text(b).insert(0, "Both. ");
         await shows(a, `Both. Back. ${BODY}`);
+    });
+
+    it("saves what was typed while the connection to the replica was down as soon as it is back", async () => {
+        const f = await fixture();
+        const transport = f.replica.connector();
+        let reachable = true;
+        const client = await connect({ app: { name: "test", version: "0" }, reconnect: { minDelayMs: 1, maxDelayMs: 5 },
+            connector: { ...transport, open(...args) {
+                if (!reachable) throw new Error("the replica is out of reach");
+                return transport.open(...args);
+            } } });
+        clients.push(client);
+        const a = await f.open(client);
+        reachable = false;
+        f.replica.dropConnections();
+        await vi.waitFor(() => expect(client.link).not.toBe("open"));
+        text(a).insert(0, "Away. ");
+        // The room has tried to save and could not.
+        await new Promise(resolve => setTimeout(resolve, 900));
+        expect(snap(a)).toMatchObject({ dirty: true, room: { status: "live" } });
+        reachable = true;
+        await vi.waitFor(() => expect(f.stored().body).toBe(`Away. ${BODY}`), { timeout: 3_000 });
+        await saved(a, `Away. ${BODY}`);
+        expect(snap(a).room?.status).toBe("live");
     });
 
     it("writes a save too large for a checkpoint as an ordinary edit", async () => {

@@ -241,7 +241,10 @@ the diff and the resulting Yjs bytes for a fixed sequence of entries
   Members of the surviving document see that checkpoint as an outside change.
 - **Rejoining with a document.** A session that lost the stream keeps its
   documents and keeps applying log entries. When the stream returns it sends
-  `sync`; same anchor, and Yjs merges both sides exactly.
+  `sync`; same anchor, and Yjs merges both sides exactly. A session whose
+  connection to its replica was replaced also saves at once when it has
+  joined again: a checkpoint it tried while away failed, and the next try
+  would otherwise wait for the 30 s limit.
 - **Seeded before the stream.** A replica joins a room's stream after its
   session joins the room, so a session that joins while its replica is not yet
   on the stream finds nobody listed and seeds at its own head. That anchor is
