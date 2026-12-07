@@ -39,7 +39,13 @@ export class NoteRoom {
    * lands, or its refusal reaches the session's state and the editor shows
    * the reason with a retry. That happens for a checkpoint that stays pending,
    * one the log refused, and text that nothing has tried to save for
-   * {@link ROOM_STALL_MS}. */
+   * {@link ROOM_STALL_MS}.
+   *
+   * While the log is out of reach the room is left alone: it holds its text
+   * and saves it on return, merged with what the others typed, and the
+   * session keeps a copy on this device meanwhile. Where no copy is kept (a
+   * Private collection stores no drafts) the session takes the text over as
+   * before, so that it is kept as a write. */
   watchSaves(timeoutMs: number, stallMs = ROOM_STALL_MS) {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let flushing = false;
@@ -48,24 +54,37 @@ export class NoteRoom {
     const handled = new Set<string>();
     /** When the room last had unsaved text with no write on its way. */
     let stalledSince: number | undefined;
+    /** Since when the log is out of reach and no copy of the text is kept. */
+    let unkeptSince: number | undefined;
+    /** When the log was last found in reach again. A write made before then
+     * has had no chance to settle. */
+    let reachedAt = since;
+    let away = false;
     const check = () => {
       clearTimeout(timer);
-      const { room, dirty, record, state } = this.lease.session.getSnapshot();
-      if (!room || !dirty) stalledSince = undefined;
+      const { room, dirty, record, state, checkpoint } = this.lease.session.getSnapshot();
+      const offline = this.client.link !== "open" || this.client.status.connection === "offline";
+      if (away && !offline) reachedAt = Date.now();
+      away = offline;
+      if (!room || !dirty) stalledSince = unkeptSince = undefined;
       if (!room || !dirty || flushing) return;
       const flush = () => {
         flushing = true;
-        stalledSince = undefined;
+        stalledSince = unkeptSince = undefined;
         void this.lease.session.flush({ timeoutMs }).then(result => {
           // The text is in the log now, by another write: the refusals that
           // kept it out no longer need anyone's attention.
           if (result.ok) for (const id of handled) void this.client.ledger.acknowledge(id).catch(() => {});
         }).finally(() => { flushing = false; check(); }).catch(() => {});
       };
-      if (this.client.link !== "open" || this.client.status.connection === "offline") {
-        flush();
+      if (offline) {
+        // `stored` is false for a moment after each keystroke: only a copy
+        // that stays missing means none is kept.
+        if (checkpoint?.stored) unkeptSince = undefined;
+        else timer = setTimeout(flush, Math.max(0, (unkeptSince ??= Date.now()) + timeoutMs - Date.now()));
         return;
       }
+      unkeptSince = undefined;
       const writes = this.client.ledger.getSnapshot();
       const refused = writes.rejected.filter(write => write.records.includes(record.id) && write.createdAt >= since && !handled.has(write.mutationId));
       // A refusal the session already shows waits for the person's retry.
@@ -77,7 +96,7 @@ export class NoteRoom {
       const pending = writes.pending.find(write => write.records.includes(record.id));
       if (pending) {
         stalledSince = undefined;
-        timer = setTimeout(flush, Math.max(0, pending.createdAt + timeoutMs - Date.now()));
+        timer = setTimeout(flush, Math.max(0, Math.max(pending.createdAt, reachedAt) + timeoutMs - Date.now()));
         return;
       }
       if (state === "error") return;

@@ -8,6 +8,7 @@ import { noteProperties, noteWriter } from "./workspace-chunks";
 import { closeNativeFixtures, readyFixture } from "./test/native-fixture";
 import { act, fireEvent, render, waitFor, within } from "./test/locale";
 import { NoteSession } from "./note-session";
+import { NOTE_SESSION_TIMEOUT_MS } from "./note";
 import { liveRooms, joinRoom, roomText } from "@mdbase-dev/sdk/room";
 import { deferred } from "./test/private-grant-script";
 import { roomPeers, type EditorLease } from "./note-room";
@@ -165,11 +166,47 @@ it.each(["no room-v1", "oversized body", "offline", "Viewer", "16 rooms", "16 me
   await waitFor(() => expect(f.replica.allRecords[0].body).toBe("Ordinary edit"));
 });
 
+it("keeps both people's text with no choice when one of them loses the connection while typing (#2635)", async () => {
+  const f = await workspace("# Original\n\nNorth paragraph\n\nSouth paragraph\n");
+  const transport = f.replica.connector();
+  let reachable = true;
+  const client = await connect({ app: { name: "Editor", version: "test" }, reconnect: { minDelayMs: 30, maxDelayMs: 100 },
+    connector: { ...transport, open(...args) {
+      if (!reachable) throw new Error("Replica link down");
+      return transport.open(...args);
+    } } });
+  onTestFinished(() => client.close());
+  const peer = await connect({ app: { name: "Editor", version: "test" }, reconnect: { minDelayMs: 30, maxDelayMs: 100 }, connector: f.replica.connector() });
+  onTestFinished(() => peer.close());
+  const a = await f.mount(client);
+  const b = await f.mount(peer);
+  const states: unknown[] = [];
+  a.session.subscribe(() => { const s = a.session.getSnapshot(); states.push([s.state, s.room?.status ?? null]); });
+  const handover = { timeout: 8000 };
+  act(() => { reachable = false; f.replica.dropConnections(); });
+  await waitFor(() => expect(client.link).not.toBe("open"));
+  await waitFor(() => expect(peer.link).toBe("open"), handover);
+  await waitFor(() => expect(b.session.getSnapshot().room?.status).toBe("live"), handover);
+  const north = a.view.state.doc.toString().indexOf("North paragraph") + "North paragraph".length;
+  act(() => a.view.dispatch({ changes: { from: north, insert: " from A" } }));
+  const south = b.view.state.doc.toString().indexOf("South paragraph") + "South paragraph".length;
+  act(() => b.view.dispatch({ changes: { from: south, insert: " from B" } }));
+  await waitFor(() => expect(f.replica.allRecords[0].body).toBe("# Original\n\nNorth paragraph\n\nSouth paragraph from B\n"), handover);
+  await new Promise(resolve => setTimeout(resolve, NOTE_SESSION_TIMEOUT_MS + 500));
+  reachable = true;
+  const both = "# Original\n\nNorth paragraph from A\n\nSouth paragraph from B\n";
+  await waitFor(() => expect(f.replica.allRecords[0].body).toBe(both), handover);
+  await waitFor(() => expect(a.session.getSnapshot()).toMatchObject({ state: "saved", room: { status: "live" } }), handover);
+  expect(states.map(s => (s as [string])[0])).not.toContain("conflict");
+  expect(a.view.state.doc.toString()).toBe("North paragraph from A\n\nSouth paragraph from B\n");
+  expect(b.view.state.doc.toString()).toBe("North paragraph from A\n\nSouth paragraph from B\n");
+}, 30_000);
+
 it.each([
   { outcome: "reload", inFlight: true },
   { outcome: "reconnect", inFlight: true },
   { outcome: "reconnect", inFlight: false }
-])("hands offline typing to the draft before $outcome (room checkpoint in flight: $inFlight)", async ({ outcome, inFlight }) => {
+])("leaves offline typing in the room and keeps it on the device before $outcome (room checkpoint in flight: $inFlight)", async ({ outcome, inFlight }) => {
   const f = await workspace();
   const { connect } = await import("@mdbase-dev/sdk/thin-client");
   const transport = f.replica.connector();
@@ -182,9 +219,11 @@ it.each([
   onTestFinished(() => client.close());
   const a = await f.mount(client);
   const update = vi.spyOn(client, "update");
+  const rooms: unknown[] = [];
+  a.session.subscribe(() => rooms.push(a.session.getSnapshot().room?.status ?? null));
   const body = "# Original\n\nReplacement text";
-  // Handing the room to the draft, and rejoining it after a reconnect, each take
-  // several link and replica round trips: on a loaded runner more than 1 s.
+  // Rejoining the room after a reconnect takes several link and replica round
+  // trips: on a loaded runner more than 1 s.
   const handover = { timeout: 8000 };
   if (inFlight) f.replica.stallConfirmations();
   act(() => a.view.dispatch({ changes: { from: 0, to: 4, insert: "text" } }));
@@ -195,9 +234,11 @@ it.each([
   });
   await waitFor(() => expect(client.link).not.toBe("open"));
   act(() => a.view.dispatch({ changes: { from: 0, insert: "Replacement " } }));
-  await waitFor(() => expect(a.session.getSnapshot()).toMatchObject({
-    room: null, body, checkpoint: { stored: true }
-  }), handover);
+  await waitFor(() => expect(a.session.getSnapshot()).toMatchObject({ room: { status: "live" }, checkpoint: { stored: true } }), handover);
+  // Longer than the session is given to save: the room is not ended for it.
+  await new Promise(resolve => setTimeout(resolve, NOTE_SESSION_TIMEOUT_MS + 500));
+  expect(a.session.getSnapshot()).toMatchObject({ room: { status: "live" }, checkpoint: { stored: true } });
+  expect(a.view.state.doc.toString()).toBe("Replacement text");
   expect(f.replica.allRecords[0].body).toBe(inFlight ? "# Original\n\ntext" : "# Original\n\nBody");
   if (outcome === "reload") {
     a.unmount();
@@ -212,13 +253,15 @@ it.each([
     fireEvent.click(within(review).getByRole("button", { name: "Restore unsaved edits" }));
   } else {
     reachable = true;
-    f.replica.stallConfirmations(false);
     await waitFor(() => expect(client.link).toBe("open"), handover);
-    await waitFor(() => expect(a.session.getSnapshot().room?.status).toBe("live"), handover);
-    expect(update).toHaveBeenCalledTimes(1);
+    f.replica.stallConfirmations(false);
+    await waitFor(() => expect(a.session.getSnapshot()).toMatchObject({ state: "saved", room: { status: "live" } }), handover);
+    // The room saved its own text: the session never took it over.
+    expect(update).not.toHaveBeenCalled();
+    expect(rooms).not.toContain(null);
   }
   await waitFor(() => expect(f.replica.allRecords[0].body).toBe(body), handover);
-}, 20_000);
+}, 30_000);
 
 it("flushes an unsettled room save on an open link and rejoins after the log takes the draft", async () => {
   const f = await workspace();
