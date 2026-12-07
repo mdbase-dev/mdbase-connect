@@ -5744,6 +5744,7 @@ RetainedCollectionRecoveries@app-host/installation-sign-in.ts
 RoomEvents@records/room.ts
   changed: () => void
   ended: (unsaved: RoomUnsaved | null) => void
+  typed?: (() => void) | undefined
 
 RoomFlight@records/room.ts
   body: string
@@ -5752,6 +5753,7 @@ RoomFlight@records/room.ts
 
 RoomHandle@records/room.ts
   close: () => RoomUnsaved | null
+  readonly draft: RoomUnsaved | null
   flush: () => Promise<void>
   listen: (events: RoomEvents) => void
   readonly saved: boolean
@@ -5760,6 +5762,7 @@ RoomHandle@records/room.ts
 
 RoomHandle@room/live.ts
   close: () => RoomUnsaved | null
+  readonly draft: RoomUnsaved | null
   flush: () => Promise<void>
   listen: (events: RoomEvents) => void
   readonly saved: boolean

@@ -387,7 +387,7 @@ describe("a room that ends or grows under a draft of fields", () => {
     function roomHarness() {
         let events!: RoomEvents;
         const room: RoomProvider = { feature: "room-v1", async join(_c, _id) {
-            return {status: "live", saved: true, text: {}, listen(ev) { events = ev; }, flush: async () => {}, close: () => null};
+            return {status: "live", saved: true, draft: null, text: {}, listen(ev) { events = ev; }, flush: async () => {}, close: () => null};
         }};
         return {room, end: () => events.ended(null)};
     }
@@ -399,7 +399,7 @@ describe("a room that ends or grows under a draft of fields", () => {
         let events!: RoomEvents;
         const room: RoomProvider = { feature: "room-v1", async join() {
             await joining;
-            return { status: "live", saved: true, text: {}, listen(ev) { events = ev; }, flush: async () => {}, close: () => null };
+            return { status: "live", saved: true, draft: null, text: {}, listen(ev) { events = ev; }, flush: async () => {}, close: () => null };
         } };
         const { session } = await c.records.open(f.record.id, { room, checkpoint: { scope: crypto.randomUUID() } });
         const lookup = c.awaitReceipt.bind(c);
@@ -530,7 +530,7 @@ describe("a draft that follows, stored and budgeted", () => {
         const body = "b".repeat(1024), base = "a".repeat(2048), submitted = "c".repeat(4096);
         const flight = {body: submitted, mutation: crypto.randomUUID(), outcome: new Promise<boolean>(() => {})};
         s.resume({room: {feature: "room-v1", async join() {
-            return {status: "live", saved: false, text: {}, listen() {}, flush: async () => {}, close: () => ({body, base, flight})};
+            return {status: "live", saved: false, draft: null, text: {}, listen() {}, flush: async () => {}, close: () => ({body, base, flight})};
         }}});
         await vi.waitFor(() => expect(s.getSnapshot().room?.status).toBe("live"));
         s.suspend();

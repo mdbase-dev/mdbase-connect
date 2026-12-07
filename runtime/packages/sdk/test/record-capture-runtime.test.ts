@@ -109,7 +109,7 @@ it("uses the original revision when a delayed dispatch lands between Restore and
 function localRoom() {
     let events: RoomEvents;
     const room: RoomProvider = { feature: "room-v1", async join() {
-        return { status: "live", saved: true, text: {}, listen(joined) { events = joined; }, flush: async () => {}, close: () => null };
+        return { status: "live", saved: true, draft: null, text: {}, listen(joined) { events = joined; }, flush: async () => {}, close: () => null };
     } };
     return { room, handBack: () => events.ended({ base: "Original", body: "Original\nMine" }) };
 }

@@ -206,13 +206,17 @@ export class RecordSessionImpl {
         return { body: this.handed?.base ?? this.base.body!, revision: this.base.revision, frontmatter: this.base.frontmatter };
     }
     private storedDraft(): StoredDraft | null {
-        if (!this.drafted && !this.captured && !this.needsReview) return null;
+        // What was typed in the room and is not saved yet is kept too: a room
+        // that has lost its connection holds its text until it returns.
+        const typed = this.room?.draft ?? null;
+        if (!this.drafted && !this.captured && !this.needsReview && !typed) return null;
         const capture = this.captured;
         const ref = capture?.recovery;
-        const base = this.draftBase ?? this.currentBase();
+        const base = typed ? { ...(this.draftBase ?? this.currentBase()), body: typed.base } : this.draftBase ?? this.currentBase();
         // In a room `body` follows the record: it is not this session's edit.
         // A draft still to be reviewed is, whatever the record has become.
-        return { version: 1, base, body: this.needsReview || this.bodyDrafted || base.body === null ? this.body : base.body, patch: packPatch(this.patch),
+        const body = typed ? typed.body : this.needsReview || this.bodyDrafted || base.body === null ? this.body : base.body;
+        return { version: 1, base, body, patch: packPatch(this.patch),
             capture: capture && ref ? { ref: { mutationId: ref.mutationId, recordId: ref.recordId, baseRevision: ref.baseRevision },
                 body: capture.body, patch: packPatch(capture.patch), ...(capture.loose ? { loose: true as const } : {}) } : null };
     }
@@ -223,6 +227,13 @@ export class RecordSessionImpl {
             await this.checkpoint.write(this.storedDraft(), resend);
         } catch (error) {
             if (resend && this.checkpoint.displaced) this.captured = null;
+            // Another window of this device stored a draft. In a room it is
+            // most likely in the room too and holds this text: its copy stays
+            // and this window carries on without one.
+            if (this.room && !this.drafted && !this.needsReview && this.checkpoint.displaced) {
+                await this.checkpoint.write(null, "theirs").catch(() => {});
+                throw error;
+            }
             if (!this.needsReview && this.checkpoint.displaced) {
                 this.needsReview = true;
                 this.leaveRoom();
@@ -444,6 +455,9 @@ export class RecordSessionImpl {
                         changed: () => {
                             if (this.room === joined) this.roomChanged();
                         },
+                        typed: () => {
+                            if (this.room === joined) this.checkpoint?.edited();
+                        },
                         ended: (unsaved) => {
                             if (this.room !== joined) return;
                             this.room = null;
@@ -473,6 +487,8 @@ export class RecordSessionImpl {
         if (this.state === "saved" || this.state === "saved_on_device" || this.state === "unsaved") {
             this.state = this.dirty ? "unsaved" : this.restState;
         }
+        // The copy of the room's draft goes once the room has saved it.
+        this.checkpoint?.edited();
         this.publish();
     }
     private leaveRoom(): void {

@@ -66,6 +66,11 @@ export interface RoomHandle extends RecordRoom {
     /** Whether the log holds everything this membership has to save. A
      * viewer has nothing to save. */
     readonly saved: boolean;
+    /** What this membership typed that the log lacks, with the confirmed body
+     * it was typed against. A room that loses its connection keeps its text
+     * and saves it when the connection returns; its owner keeps a copy of
+     * this meanwhile, so that the text outlives the page. */
+    readonly draft: RoomUnsaved | null;
     /** Ask the room to checkpoint now. Resolves when this membership has
      * nothing left to save. */
     flush(): Promise<void>;
@@ -79,6 +84,9 @@ export interface RoomHandle extends RecordRoom {
 export interface RoomEvents {
     /** `status`, `text`, `writer` or `saved` changed. */
     changed(): void;
+    /** This membership typed: `draft` has more in it. For an owner that
+     * keeps a copy of it. */
+    typed?(): void;
     /** The room ended on its own. The record may be gone, read access may
      * have been revoked, or the replica may have refused a rejoin. The room
      * also ends if it cannot follow an entry or save its text after a reset,

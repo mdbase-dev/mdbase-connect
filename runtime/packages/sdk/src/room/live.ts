@@ -69,6 +69,10 @@ class LiveRoom implements RoomHandle {
     return this.room!.saved;
   }
 
+  get draft(): RoomUnsaved | null {
+    return this.over ? null : this.room!.draft;
+  }
+
   flush(): Promise<void> {
     return this.room!.flush();
   }
@@ -123,6 +127,9 @@ class LiveRoom implements RoomHandle {
     };
     this.room.subscribe(changed);
     this.room.subscribeSaved(changed);
+    this.room.subscribeTyped(() => {
+      if (!this.over) this.events?.typed?.();
+    });
     this.answered = true;
   }
 
