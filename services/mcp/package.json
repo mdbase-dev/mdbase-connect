@@ -21,7 +21,7 @@
     "@fastify/helmet": "^13.1.1",
     "@fastify/rate-limit": "^11.2.0",
     "@mdbase-dev/connect-protocol": "workspace:*",
-    "@mdbase-dev/sdk": "file:../../apps/editor/vendor/sdk-0a897cd7-production-0.9.20.tgz",
+    "@mdbase-dev/sdk": "file:../../apps/editor/vendor/sdk-d0670f34-production-0.9.21.tgz",
     "@modelcontextprotocol/ext-apps": "^1.7.5",
     "@modelcontextprotocol/sdk": "^1.31.0",
     "fastify": "^5.12.5",
