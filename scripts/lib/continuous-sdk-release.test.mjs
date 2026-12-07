@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { gunzipSync } from "node:zlib";
-import { advancePackages, baselineHistory, contentChanged, failedPublisherRuns, inputChanged, lockfileChanged, lockfileClosure, npmArchive, packageInputs, publicationBaseline, provenanceSource, readReservation, releaseDecision, runtimeQualified } from "../continuous-sdk-release.mjs";
+import { advancePackages, baselineHistory, bootstrapOnly, contentChanged, failedPublisherRuns, inputChanged, lockfileChanged, lockfileClosure, npmArchive, packageInputs, publicationBaseline, provenanceSource, readReservation, releaseDecision, runtimeQualified } from "../continuous-sdk-release.mjs";
 import { publicPackageDirectories } from "../public-packages.mjs";
 
 const name = "@mdbase-dev/sdk";
@@ -431,4 +431,16 @@ test("an exact registry read distinguishes absence from indeterminate or unverif
   await assert.rejects(read({ prove: () => ({ commit: A, identity: identity.replace("v0.4.0", "other") }) }));
   entry.dist.integrity = integrity;
   await assert.rejects(read({}));
+});
+
+test("new SDK names stay in bootstrap with the registry's 0.0.0-stage placeholder, not with any other version", () => {
+  const meta = (...versions) => ({ "dist-tags": { bootstrap: "0.0.0-bootstrap.0", latest: "0.0.0-bootstrap.0" },
+    versions: Object.fromEntries(versions.map(v => [v, {}])) });
+  assert.equal(bootstrapOnly(meta("0.0.0-bootstrap.0")), true);
+  assert.equal(bootstrapOnly(meta("0.0.0-bootstrap.0", "0.0.0-stage")), true);
+  assert.equal(bootstrapOnly(meta("0.0.0-bootstrap.0", "0.0.0-stage", "0.9.15-rc.1")), true);
+  assert.equal(bootstrapOnly(meta("0.0.0-bootstrap.0", "0.9.15")), false);
+  assert.equal(bootstrapOnly(meta("0.0.0-bootstrap.0", "0.0.1-stage")), false);
+  assert.equal(bootstrapOnly(meta("0.0.0-stage")), false);
+  assert.equal(bootstrapOnly({ ...meta("0.0.0-bootstrap.0"), "dist-tags": { latest: "0.0.0-bootstrap.0" } }), false);
 });

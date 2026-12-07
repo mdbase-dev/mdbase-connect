@@ -34,6 +34,16 @@ async function registryJson(path) {
   return response.json();
 }
 
+// The two new names start with Callum's explicit bootstrap under the bootstrap tag.
+// The registry adds its own 0.0.0-stage placeholder when a new name is first
+// published; it is never a product version, so it does not end the bootstrap.
+export const registryStagePlaceholder = "0.0.0-stage";
+export function bootstrapOnly(metadata) {
+  const versions = Object.keys(metadata.versions ?? {});
+  return metadata["dist-tags"]?.bootstrap === "0.0.0-bootstrap.0" && versions.includes("0.0.0-bootstrap.0")
+    && versions.every(v => v === "0.0.0-bootstrap.0" || v === registryStagePlaceholder || candidateVersion.test(v));
+}
+
 export function publicationBaseline(metadata, item, workflow) {
   assert.equal(metadata.name, item.name);
   const versions = Object.keys(metadata.versions ?? {});
@@ -96,10 +106,8 @@ async function published(item) {
   assert.equal(metadata.name, item.name);
   const versions = Object.keys(metadata.versions);
   const newIdentity = [sdkPackages.lab, sdkPackages.staging].includes(item.name);
-  // The two new names start with Callum's explicit bootstrap under the bootstrap tag.
   // Until their first stable release, derive their product baseline from the production SDK.
-  if (newIdentity && metadata["dist-tags"].bootstrap === "0.0.0-bootstrap.0"
-      && versions.includes("0.0.0-bootstrap.0") && versions.every(v => v === "0.0.0-bootstrap.0" || candidateVersion.test(v))) return { ...item, versions };
+  if (newIdentity && bootstrapOnly(metadata)) return { ...item, versions };
   const allowed = item.name === sdkPackages.production ? [workflow, "publish-sdk-npm.yml"] : workflow;
   const baseline = publicationBaseline(metadata, item, allowed);
   const source = await provenSource(item.name, baseline);
