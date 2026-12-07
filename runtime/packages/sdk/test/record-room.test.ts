@@ -2,6 +2,7 @@
 // client, room adapter and room module, with the replica's part played by the
 // test double. The room module's own convergence is tested in room.test.ts,
 // and record-room-runtime.test.ts runs the same path on the real runtime.
+import "fake-indexeddb/auto";
 import { describe, expect, it, vi } from "vitest";
 import { uuid } from "../src/codec.js";
 import { liveRooms } from "../src/room/index.js";
@@ -180,6 +181,67 @@ describe("a record session in a live room", () => {
         await live(a);
         expect(text(a).toString()).toBe(`${body}Last\n`);
         expect(f.stored().body).toBe(`${body}Last\n`);
+    });
+
+    it("stays in the room while the log is away, keeps a copy of what was typed, and saves it with a peer's text on return", async () => {
+        const f = await fixture();
+        const checkpoint = { scope: crypto.randomUUID() };
+        const a = await f.open(await f.client(), { checkpoint });
+        const b = await f.open(await f.client());
+        f.replica.setOnline(false);
+        text(a).insert(0, "Away. ");
+        text(b).insert(BODY.length, "Peer.\n");
+        await vi.waitFor(() => expect(snap(a)).toMatchObject({ state: "unsaved", checkpoint: { stored: true, needsReview: false } }));
+        text(a).insert(0, "Still ");
+        await shows(b, "Still Away. " + BODY + "Peer.\n");
+        // The copy follows the typing within a quarter of a second.
+        await new Promise(resolve => setTimeout(resolve, 400));
+        expect(snap(a)).toMatchObject({ room: { status: "live" }, checkpoint: { stored: true } });
+        // What a session opened after the page had gone would be offered.
+        const other = await (await f.client()).records.open(f.record.id, { checkpoint });
+        leases.push(other);
+        await vi.waitFor(() => expect(snap(other)).toMatchObject({ body: "Still Away. " + BODY + "Peer.\n", checkpoint: { needsReview: true, baseBody: BODY } }));
+        other.release();
+        expect(snap(a).room?.status).toBe("live");
+        f.replica.setOnline(true);
+        await saved(a, "Still Away. " + BODY + "Peer.\n");
+        await saved(b, "Still Away. " + BODY + "Peer.\n");
+        expect(snap(a).room?.status).toBe("live");
+        await vi.waitFor(() => expect(snap(a).checkpoint).toMatchObject({ stored: false, needsReview: false }));
+        // Saved: nothing is offered again.
+        const later = await (await f.client()).records.open(f.record.id, { checkpoint });
+        leases.push(later);
+        expect(snap(later)).toMatchObject({ body: "Still Away. " + BODY + "Peer.\n", checkpoint: { needsReview: false } });
+    });
+
+    it("keeps no copy of text a peer typed", async () => {
+        const f = await fixture();
+        const a = await f.open(await f.client(), { checkpoint: { scope: crypto.randomUUID() } });
+        const b = await f.open(await f.client());
+        f.replica.setOnline(false);
+        text(b).insert(0, "Peer. ");
+        await shows(a, "Peer. " + BODY);
+        await new Promise(resolve => setTimeout(resolve, 400));
+        expect(snap(a)).toMatchObject({ checkpoint: { stored: false, needsReview: false } });
+    });
+
+    it("carries on in the room when another window of the device holds the copy", async () => {
+        const f = await fixture();
+        const checkpoint = { scope: crypto.randomUUID() };
+        const a = await f.open(await f.client(), { checkpoint });
+        const b = await f.open(await f.client(), { checkpoint });
+        f.replica.setOnline(false);
+        text(a).insert(0, "One. ");
+        await vi.waitFor(() => expect(snap(a).checkpoint).toMatchObject({ stored: true }));
+        await shows(b, "One. " + BODY);
+        text(b).insert(0, "Two. ");
+        await shows(a, "Two. One. " + BODY);
+        await new Promise(resolve => setTimeout(resolve, 400));
+        expect(snap(b)).toMatchObject({ state: "unsaved", room: { status: "live" }, checkpoint: { stored: false, needsReview: false } });
+        f.replica.setOnline(true);
+        await saved(a, "Two. One. " + BODY);
+        await saved(b, "Two. One. " + BODY);
+        expect(snap(b)).toMatchObject({ room: { status: "live" }, checkpoint: { needsReview: false } });
     });
 
     it("keeps unsaved text as a draft when the lease is released, and merges it when saved", async () => {

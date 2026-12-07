@@ -511,7 +511,11 @@ stays free of any editor. It needs only the room's Yjs text, not the SDK.
   cannot reach the log therefore has one pending checkpoint, and everything
   typed after it is only in memory until the link returns. Today's autosave
   queues every save as a pending mutation that survives a reload. See open
-  question 8.
+  question 8. A record session with a draft checkpoint now stores what was
+  typed in the room and is not saved as its device draft, and removes it once
+  the room has saved, so an app can leave the session in the room while the
+  log is away and the room saves its text, merged, on return. Without a draft
+  checkpoint the app still ends the room to keep the text as a pending write.
 - **A checkpoint over the entry limit.** A checkpoint's entry holds its edits,
   its `data` and the whole document, in at most 1 MiB sealed. One that does not
   fit is rejected with `too_large` every time, so a save that large cannot go

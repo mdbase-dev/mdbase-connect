@@ -135,6 +135,7 @@ export class Room {
   /** `saved` as its listeners were last told. */
   private toldSaved = true;
   private savedListeners = new Set<() => void>();
+  private typedListeners = new Set<() => void>();
 
   private frames = new Frames();
   private outbox: Uint8Array[] = [];
@@ -203,6 +204,21 @@ export class Room {
   subscribeSaved(listener: () => void): () => void {
     this.savedListeners.add(listener);
     return () => this.savedListeners.delete(listener);
+  }
+
+  /** What this session typed that the log lacks, with the confirmed body it
+   * was typed against. Text nobody typed here is not in it: the members who
+   * typed it hold it and save it, and a copy kept here would come back as
+   * this person's own draft of words that are already in the record. */
+  get draft(): RoomUnsaved | null {
+    const docs = this.docs;
+    return docs && docs.mine && !this.saved ? { base: textOf(docs.shadow).toString(), body: textOf(docs.live).toString() } : null;
+  }
+
+  /** Called when this session types: `draft` has more in it. */
+  subscribeTyped(listener: () => void): () => void {
+    this.typedListeners.add(listener);
+    return () => this.typedListeners.delete(listener);
   }
 
   /** A confirmed entry changed the record. Entries arrive in log order. */
@@ -390,13 +406,9 @@ export class Room {
     return unsaved;
   }
 
-  /** Drop the document, and say what it showed that the log lacks. Text
-   * nobody typed here is not handed back: the members who typed it hold it
-   * and save it, and a copy kept here would come back as this person's own
-   * draft of words that are already in the record. */
+  /** Drop the document, and hand back its `draft`. */
   private drop(): RoomUnsaved | null {
-    const docs = this.docs;
-    const unsaved = docs && docs.mine && !this.saved ? { base: textOf(docs.shadow).toString(), body: textOf(docs.live).toString() } : null;
+    const unsaved = this.draft;
     this.leave();
     return unsaved;
   }
@@ -507,6 +519,7 @@ export class Room {
       }
       this.arm();
       this.note();
+      for (const listener of [...this.typedListeners]) listener();
     });
     this.docs = docs;
     this.body = null;

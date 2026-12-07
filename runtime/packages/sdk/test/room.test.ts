@@ -205,6 +205,24 @@ describe("a room of several", () => {
     expect(b.room.close()).toEqual({ base: "one\n", body: "one\ntwo\n" });
   });
 
+  it("says what was typed here and is not saved, each time more is typed", async () => {
+    const hub = new Hub("one\n");
+    const a = hub.open("a");
+    const b = hub.open("b");
+    await hub.settle();
+    let typed = 0;
+    a.room.subscribeTyped(() => typed++);
+    append(b, "two\n");
+    await wait(50);
+    while (hub.deliver());
+    // A peer's typing is the peer's to keep.
+    expect([typed, a.room.draft]).toEqual([0, null]);
+    append(a, "three\n");
+    expect([typed, a.room.draft]).toEqual([1, { base: "one\n", body: "one\ntwo\nthree\n" }]);
+    await hub.settle(10_000);
+    expect([hub.body, a.room.draft, b.room.draft]).toEqual(["one\ntwo\nthree\n", null, null]);
+  });
+
   it("hands back nothing a peer typed after this member's own text was saved", async () => {
     const hub = new Hub("one\n");
     const a = hub.open("a");
