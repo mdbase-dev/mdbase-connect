@@ -222,6 +222,7 @@ msgid "{0} retained file storage included"
 msgstr "{0} di spazio incluso per i file conservati"
 
 #. placeholder {0}: literal(unavailableConnectors.map((connector) => connector.reason === "paused" ? t(i18n)`${connector.connector_name} has remote access paused.` : t(i18n)`${connector.connector_name} is offline.`).join(" "))
+#. placeholder {0}: literal(unavailableConnectors.map((connector) => connector.reason === "paused" ? t(i18n)`${connector.connector_name} has remote access paused.` : t(i18n)`${connector.connector_name} is offline.`).join(" "))
 #: src/authorization-view.tsx
 msgid "{0} Those local collections cannot be selected until their computer is available."
 msgstr "{0} Queste raccolte locali non possono essere selezionate finché il loro computer non è disponibile."
@@ -671,6 +672,11 @@ msgstr "Raccolta già autorizzata (attualmente non disponibile)"
 msgid "Already connected"
 msgstr "Già connesso"
 
+#: src/authority-workflows.tsx
+#: src/authorization-view.tsx
+msgid "Already have a folder or Obsidian vault? Sync it in <0>mdbase Desktop</0>, then return to this page."
+msgstr "Hai già una cartella o un vault di Obsidian? Sincronizzala in <0>mdbase Desktop</0>, poi torna su questa pagina."
+
 #: src/auth-view.tsx
 msgid "Already have an account? <0>Sign in</0>"
 msgstr "Hai già un account? <0>Accedi</0>"
@@ -739,11 +745,6 @@ msgstr "Approvazione registrata"
 #: src/authority-workflows.tsx
 msgid "Approve computer"
 msgstr "Approva computer"
-
-#. placeholder {0}: literal(pairing.connector_name)
-#: src/authority-workflows.tsx
-msgid "Approve will create this collection and open it in {0}."
-msgstr "L'approvazione creerà questa raccolta e la aprirà in {0}."
 
 #: src/authority-workflows.tsx
 msgctxt "Collection connection"
@@ -1073,6 +1074,8 @@ msgstr "ID della raccolta"
 msgid "Collection invitation link"
 msgstr "Link di invito alla raccolta"
 
+#: src/authority-workflows.tsx
+#: src/authorization-view.tsx
 #: src/ConnectApp.tsx
 msgid "Collection name"
 msgstr "Nome della raccolta"
@@ -1295,6 +1298,16 @@ msgstr "Crea un account"
 msgid "Create and maintain timers that run while the app is closed."
 msgstr "Crea e gestisci timer che funzionano anche quando l'applicazione è chiusa."
 
+#. placeholder {0}: pairing.connector_name
+#: src/authority-workflows.tsx
+msgid "Create and open {0}"
+msgstr "Crea e apri {0}"
+
+#: src/authorization-view.tsx
+msgctxt "Application access approval"
+msgid "Create and review access"
+msgstr "Crea e verifica accesso"
+
 #: src/authorization-capabilities.ts
 msgid "Create and update record types and apply declared type packs."
 msgstr "Crea e aggiorna i tipi di record e applica i pacchetti di tipi dichiarati."
@@ -1318,6 +1331,11 @@ msgstr "Crea record"
 msgid "Create records and add files"
 msgstr "Crea record e aggiungi file"
 
+#: src/authority-workflows.tsx
+#: src/authorization-view.tsx
+msgid "Create your first collection"
+msgstr "Crea la tua prima raccolta"
+
 #: src/authorization-capabilities.ts
 msgid "Create, change, and delete saved view definitions."
 msgstr "Crea, modifica ed elimina le definizioni delle viste salvate."
@@ -1337,8 +1355,17 @@ msgid "Created, but this browser could not clear its request. Retrying will use 
 msgstr "Creata, ma il browser non è riuscito a cancellare la richiesta. Un nuovo tentativo userà la stessa raccolta."
 
 #: src/authorization-view.tsx
+msgid "Creates a plain mdbase collection with a cloud copy, available from any device. You'll review app permissions next."
+msgstr "Crea una semplice raccolta mdbase con copia nel cloud, disponibile da qualsiasi dispositivo. Nel passaggio successivo verificherai le autorizzazioni dell’app."
+
+#: src/authorization-view.tsx
 msgid "Creates a plain mdbase collection with a cloud copy. App access is still approved separately."
 msgstr "Crea una semplice raccolta mdbase con copia nel cloud. L’accesso dell’app viene comunque approvato separatamente."
+
+#. placeholder {0}: literal(pairing.connector_name)
+#: src/authority-workflows.tsx
+msgid "Creates this collection and opens it in {0}."
+msgstr "Crea questa raccolta e la apre in {0}."
 
 #: src/auth-view.tsx
 msgctxt "Account sign-in"
@@ -1362,14 +1389,19 @@ msgctxt "Application access approval"
 msgid "Creating…"
 msgstr "Creazione in corso…"
 
+#: src/authority-workflows.tsx
+msgctxt "Collection connection"
+msgid "Creating…"
+msgstr "Creazione in corso…"
+
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Creating…"
 msgstr "Creazione in corso…"
 
 #: src/authority-workflows.tsx
-msgid "Creation hasn't finished. Approve continues the same named collection."
-msgstr "La creazione non è terminata. L'approvazione prosegue con la stessa raccolta denominata."
+msgid "Creation hasn't finished. Continuing finishes the same named collection."
+msgstr "La creazione non è terminata. Continuando completi la stessa raccolta denominata."
 
 #: src/AccountManagement.tsx
 msgctxt "Browser session status"
@@ -1919,6 +1951,11 @@ msgstr "Codice dell'invitato"
 msgid "Join the signup waitlist"
 msgstr "Iscriviti alla lista d'attesa per la registrazione"
 
+#: src/portal-model.ts
+msgctxt "Suggested collection name"
+msgid "Journal"
+msgstr "Diario"
+
 #: src/auth-view.tsx
 msgctxt "Account sign-in"
 msgid "Just a moment…"
@@ -2309,6 +2346,11 @@ msgstr "Non ancora connesso"
 msgid "Not now"
 msgstr "Non ora"
 
+#: src/portal-model.ts
+msgctxt "Suggested collection name"
+msgid "Notes"
+msgstr "Note"
+
 #: src/authorization-view.tsx
 msgid "Nothing is allowed until you review access."
 msgstr "Non viene consentito nulla prima della verifica dell'accesso."
@@ -2649,6 +2691,11 @@ msgstr "Leggi record e file"
 msgctxt "Application access approval"
 msgid "Read this collection"
 msgstr "Leggi questa raccolta"
+
+#: src/portal-model.ts
+msgctxt "Suggested collection name"
+msgid "Reading"
+msgstr "Letture"
 
 #: src/ApplicationAccess.tsx
 msgctxt "Connect interface"
@@ -3318,6 +3365,11 @@ msgctxt "Account management"
 msgid "Tailscale identity"
 msgstr "Identità Tailscale"
 
+#: src/portal-model.ts
+msgctxt "Suggested collection name"
+msgid "Tasks"
+msgstr "Attività"
+
 #: src/auth-view.tsx
 msgid "Terms"
 msgstr "Termini"
@@ -3854,9 +3906,10 @@ msgctxt "Application access approval"
 msgid "Work with files"
 msgstr "Lavora con i file"
 
-#: src/authorization-view.tsx
-msgid "Workouts"
-msgstr "Allenamenti"
+#: src/portal-model.ts
+msgctxt "Suggested collection name"
+msgid "Writing"
+msgstr "Scrittura"
 
 #: src/authority-workflows.tsx
 msgid "You allowed reminders for the selected collections."
@@ -3865,6 +3918,10 @@ msgstr "I promemoria sono stati autorizzati per le raccolte selezionate."
 #: src/authority-workflows.tsx
 msgid "You can close this tab."
 msgstr "Puoi chiudere questa scheda."
+
+#: src/authority-workflows.tsx
+msgid "You can rename it or sync it with a folder on your computer later."
+msgstr "Puoi rinominarla o sincronizzarla con una cartella sul tuo computer più tardi."
 
 #: src/AccountManagement.tsx
 msgid "You will need to sign in again to manage your collections."
@@ -3935,6 +3992,11 @@ msgstr "L'account mdbase sarà aggiornato a breve, quindi {app} non può ancora 
 #: src/portal-model.ts
 msgid "Your mdbase account's upgrade was paused, so {app} can't use it yet. Your account and collections still work with your current mdbase apps. Email support@mdbase.dev if you need help."
 msgstr "L'aggiornamento dell'account mdbase è stato sospeso, quindi {app} non può ancora usarlo. L'account e le raccolte continuano a funzionare con le app mdbase attuali. Per assistenza scrivi a support@mdbase.dev."
+
+#. placeholder {0}: literal(pairing.connector_name)
+#: src/authority-workflows.tsx
+msgid "Your notes stay as plain Markdown files with a cloud copy, ready in {0} and other mdbase apps."
+msgstr "Le tue note restano semplici file Markdown con una copia nel cloud, pronte in {0} e nelle altre app mdbase."
 
 #: src/auth-view.tsx
 msgid "Your other browser sessions have been signed out. This browser is now signed in with the new password."

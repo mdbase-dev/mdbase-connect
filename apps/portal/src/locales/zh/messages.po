@@ -222,6 +222,7 @@ msgid "{0} retained file storage included"
 msgstr "包含 {0} 保留文件存储空间"
 
 #. placeholder {0}: literal(unavailableConnectors.map((connector) => connector.reason === "paused" ? t(i18n)`${connector.connector_name} has remote access paused.` : t(i18n)`${connector.connector_name} is offline.`).join(" "))
+#. placeholder {0}: literal(unavailableConnectors.map((connector) => connector.reason === "paused" ? t(i18n)`${connector.connector_name} has remote access paused.` : t(i18n)`${connector.connector_name} is offline.`).join(" "))
 #: src/authorization-view.tsx
 msgid "{0} Those local collections cannot be selected until their computer is available."
 msgstr "{0} 在这些本地集合所在的电脑可用之前，无法选择它们。"
@@ -671,6 +672,11 @@ msgstr "已获准访问的集合（当前不可用）"
 msgid "Already connected"
 msgstr "已连接"
 
+#: src/authority-workflows.tsx
+#: src/authorization-view.tsx
+msgid "Already have a folder or Obsidian vault? Sync it in <0>mdbase Desktop</0>, then return to this page."
+msgstr "已有文件夹或 Obsidian 仓库？请在 <0>mdbase Desktop</0> 中同步，然后返回此页面。"
+
 #: src/auth-view.tsx
 msgid "Already have an account? <0>Sign in</0>"
 msgstr "已有账户？<0>登录</0>"
@@ -739,11 +745,6 @@ msgstr "批准已记录"
 #: src/authority-workflows.tsx
 msgid "Approve computer"
 msgstr "批准电脑"
-
-#. placeholder {0}: literal(pairing.connector_name)
-#: src/authority-workflows.tsx
-msgid "Approve will create this collection and open it in {0}."
-msgstr "批准后将创建此集合，并在 {0} 中打开。"
 
 #: src/authority-workflows.tsx
 msgctxt "Collection connection"
@@ -1073,6 +1074,8 @@ msgstr "集合 ID"
 msgid "Collection invitation link"
 msgstr "集合邀请链接"
 
+#: src/authority-workflows.tsx
+#: src/authorization-view.tsx
 #: src/ConnectApp.tsx
 msgid "Collection name"
 msgstr "集合名称"
@@ -1295,6 +1298,16 @@ msgstr "创建账户"
 msgid "Create and maintain timers that run while the app is closed."
 msgstr "创建并维护在应用关闭后仍会运行的定时任务。"
 
+#. placeholder {0}: pairing.connector_name
+#: src/authority-workflows.tsx
+msgid "Create and open {0}"
+msgstr "创建并打开 {0}"
+
+#: src/authorization-view.tsx
+msgctxt "Application access approval"
+msgid "Create and review access"
+msgstr "创建并审查访问权限"
+
 #: src/authorization-capabilities.ts
 msgid "Create and update record types and apply declared type packs."
 msgstr "创建和更新记录类型，并应用声明的类型包。"
@@ -1318,6 +1331,11 @@ msgstr "创建记录"
 msgid "Create records and add files"
 msgstr "创建记录并添加文件"
 
+#: src/authority-workflows.tsx
+#: src/authorization-view.tsx
+msgid "Create your first collection"
+msgstr "创建你的第一个集合"
+
 #: src/authorization-capabilities.ts
 msgid "Create, change, and delete saved view definitions."
 msgstr "创建、更改和删除已保存视图的定义。"
@@ -1337,8 +1355,17 @@ msgid "Created, but this browser could not clear its request. Retrying will use 
 msgstr "已创建，但此浏览器无法清除其请求。重试将使用同一个集合。"
 
 #: src/authorization-view.tsx
+msgid "Creates a plain mdbase collection with a cloud copy, available from any device. You'll review app permissions next."
+msgstr "创建一个带云端副本的普通 mdbase 集合，可在任何设备上使用。下一步你将审查应用权限。"
+
+#: src/authorization-view.tsx
 msgid "Creates a plain mdbase collection with a cloud copy. App access is still approved separately."
 msgstr "创建一个带云端副本的普通 mdbase 集合。应用访问仍需单独批准。"
+
+#. placeholder {0}: literal(pairing.connector_name)
+#: src/authority-workflows.tsx
+msgid "Creates this collection and opens it in {0}."
+msgstr "创建此集合并在 {0} 中打开。"
 
 #: src/auth-view.tsx
 msgctxt "Account sign-in"
@@ -1362,14 +1389,19 @@ msgctxt "Application access approval"
 msgid "Creating…"
 msgstr "正在创建…"
 
+#: src/authority-workflows.tsx
+msgctxt "Collection connection"
+msgid "Creating…"
+msgstr "正在创建…"
+
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Creating…"
 msgstr "正在创建…"
 
 #: src/authority-workflows.tsx
-msgid "Creation hasn't finished. Approve continues the same named collection."
-msgstr "创建尚未完成。批准后将继续创建同名集合。"
+msgid "Creation hasn't finished. Continuing finishes the same named collection."
+msgstr "创建尚未完成。继续操作将完成同名集合的创建。"
 
 #: src/AccountManagement.tsx
 msgctxt "Browser session status"
@@ -1919,6 +1951,11 @@ msgstr "受邀者代码"
 msgid "Join the signup waitlist"
 msgstr "加入注册候补名单"
 
+#: src/portal-model.ts
+msgctxt "Suggested collection name"
+msgid "Journal"
+msgstr "日记"
+
 #: src/auth-view.tsx
 msgctxt "Account sign-in"
 msgid "Just a moment…"
@@ -2309,6 +2346,11 @@ msgstr "尚未连接"
 msgid "Not now"
 msgstr "暂不"
 
+#: src/portal-model.ts
+msgctxt "Suggested collection name"
+msgid "Notes"
+msgstr "笔记"
+
 #: src/authorization-view.tsx
 msgid "Nothing is allowed until you review access."
 msgstr "在你审查访问权限之前，不会允许任何操作。"
@@ -2649,6 +2691,11 @@ msgstr "读取记录和文件"
 msgctxt "Application access approval"
 msgid "Read this collection"
 msgstr "读取此集合"
+
+#: src/portal-model.ts
+msgctxt "Suggested collection name"
+msgid "Reading"
+msgstr "阅读"
 
 #: src/ApplicationAccess.tsx
 msgctxt "Connect interface"
@@ -3318,6 +3365,11 @@ msgctxt "Account management"
 msgid "Tailscale identity"
 msgstr "Tailscale 身份"
 
+#: src/portal-model.ts
+msgctxt "Suggested collection name"
+msgid "Tasks"
+msgstr "任务"
+
 #: src/auth-view.tsx
 msgid "Terms"
 msgstr "条款"
@@ -3854,9 +3906,10 @@ msgctxt "Application access approval"
 msgid "Work with files"
 msgstr "操作文件"
 
-#: src/authorization-view.tsx
-msgid "Workouts"
-msgstr "锻炼记录"
+#: src/portal-model.ts
+msgctxt "Suggested collection name"
+msgid "Writing"
+msgstr "写作"
 
 #: src/authority-workflows.tsx
 msgid "You allowed reminders for the selected collections."
@@ -3865,6 +3918,10 @@ msgstr "你已允许所选集合发送提醒。"
 #: src/authority-workflows.tsx
 msgid "You can close this tab."
 msgstr "你可以关闭此标签页。"
+
+#: src/authority-workflows.tsx
+msgid "You can rename it or sync it with a folder on your computer later."
+msgstr "之后你可以重命名该集合，或将其与电脑上的文件夹同步。"
 
 #: src/AccountManagement.tsx
 msgid "You will need to sign in again to manage your collections."
@@ -3935,6 +3992,11 @@ msgstr "你的 mdbase 账户即将升级，{app} 暂时无法使用它。升级�
 #: src/portal-model.ts
 msgid "Your mdbase account's upgrade was paused, so {app} can't use it yet. Your account and collections still work with your current mdbase apps. Email support@mdbase.dev if you need help."
 msgstr "你的 mdbase 账户升级已暂停，因此 {app} 暂时无法使用它。你的账户和集合仍可在当前的 mdbase 应用中使用。如需帮助，请发送邮件至 support@mdbase.dev。"
+
+#. placeholder {0}: literal(pairing.connector_name)
+#: src/authority-workflows.tsx
+msgid "Your notes stay as plain Markdown files with a cloud copy, ready in {0} and other mdbase apps."
+msgstr "你的笔记将保持带云端副本的普通 Markdown 文件格式，可直接在 {0} 和其他 mdbase 应用中使用。"
 
 #: src/auth-view.tsx
 msgid "Your other browser sessions have been signed out. This browser is now signed in with the new password."

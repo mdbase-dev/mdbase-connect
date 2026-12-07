@@ -165,9 +165,58 @@ it("hides legacy desktop continuation for next accounts even when continue_in_de
   expect(screen.queryByText("Use a folder on this computer")).not.toBeInTheDocument();
   expect(screen.queryByRole("link", { name: "Use a local folder" })).not.toBeInTheDocument();
   expect(screen.queryByText(/Waiting for mdbase Connect/)).not.toBeInTheDocument();
-  expect(screen.getByText("Create a new collection below, or sync an existing folder in mdbase Desktop first.")).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "New collection" })).toBeInTheDocument();
-  expect(screen.getByRole("link", { name: "Get mdbase Desktop" })).toHaveAttribute("href", "https://mdbase.dev/downloads/");
+  expect(screen.getByRole("heading", { name: "Create your first collection" })).toBeInTheDocument();
+  expect(screen.getByRole("textbox", { name: "Collection name" })).toHaveValue("Notes");
+  expect(screen.getByRole("button", { name: "Create and review access" })).toBeEnabled();
+  expect(screen.getByRole("link", { name: "mdbase Desktop" })).toHaveAttribute("href", "https://mdbase.dev/downloads/");
+});
+
+it("pre-fills a sensible first collection name and advances straight to review in one click", async () => {
+  vi.setSystemTime(new Date("2026-11-07T00:00:00Z"));
+  const created = { id: "col-first", display_name: "Tasks" };
+  const posts: Array<{ path: string; body: unknown }> = [];
+  vi.mocked(api).mockImplementation(async (path, options) => {
+    if (path === "/v1/me") return { user: { id: "owner" } };
+    if (path === "/v1/account/collections") {
+      posts.push({ path, body: JSON.parse(String(options?.body)) });
+      return { collection: created };
+    }
+    if (path.endsWith("/status")) return { status: "pending" };
+    return {
+      authorization: {
+        id: requestId,
+        application_name: "TaskNotes",
+        account_backend: "next",
+        expires_at: "2026-11-07T00:10:00Z",
+        requested_operations: capabilityOperations("collection.read"),
+        requirements: {
+          contracts: [],
+          access: "full_collection",
+          capabilities: { contract_version: 2, required: ["collection.read"], optional: [] },
+          files: { required: ["list", "read"], scope: { kind: "collection" } }
+        },
+        provisions: { type_packs: [] },
+        notifications: { criteria: [] }
+      },
+      collection_creation_available: true,
+      collections: [],
+      unavailable_connectors: []
+    };
+  });
+  render(<Authorization requestId={requestId} />);
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  expect(screen.getByRole("heading", { name: "Create your first collection" })).toBeInTheDocument();
+  expect(screen.queryByText("Choose another way")).not.toBeInTheDocument();
+  expect(screen.getByRole("textbox", { name: "Collection name" })).toHaveValue("Tasks");
+  const createButton = screen.getByRole("button", { name: "Create and review access" });
+  expect(createButton).toBeEnabled();
+  expect(posts).toEqual([]);
+  fireEvent.click(createButton);
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  expect(posts).toHaveLength(1);
+  expect(posts[0]!.body).toMatchObject({ display_name: "Tasks" });
+  expect(screen.getByRole("button", { name: "Allow access" })).toBeEnabled();
+  expect(screen.getByText("TaskNotes can use Tasks until you revoke access in mdbase Connect.")).toBeInTheDocument();
 });
 
 it("can cancel a refused saved creation and submit a fresh request from approval", async () => {
@@ -195,13 +244,12 @@ it("can cancel a refused saved creation and submit a fresh request from approval
     render(<Authorization requestId={requestId} />);
     await act(() => vi.advanceTimersByTimeAsync(0));
     for (const name of ["Different", "Fresh"]) {
-      fireEvent.click(screen.getByRole("button", { name: "New collection" }));
-      fireEvent.change(screen.getByRole("textbox", { name: "New collection name" }), { target: { value: name } });
-      fireEvent.click(screen.getByRole("button", { name: "Create collection" }));
+      fireEvent.change(screen.getByRole("textbox", { name: "Collection name" }), { target: { value: name } });
+      fireEvent.click(screen.getByRole("button", { name: "Create and review access" }));
       await act(() => vi.advanceTimersByTimeAsync(0));
       if (name === "Different") {
         expect(submissions).toHaveLength(0);
-        expect(screen.getByRole("textbox", { name: "New collection name" })).toHaveValue("Old");
+        expect(screen.getByRole("textbox", { name: "Collection name" })).toHaveValue("Old");
         fireEvent.click(screen.getByRole("button", { name: "Retry creation" }));
         await act(() => vi.advanceTimersByTimeAsync(0));
       }

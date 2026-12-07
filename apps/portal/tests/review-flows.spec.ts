@@ -1123,7 +1123,7 @@ test("signed-out pairing signs in locally and remembers approval", async ({ page
 
 test("create-new pairing creates a collection and persists it", async ({ page }) => {
   await openScenario(page, "pairing-create-new");
-  await page.getByRole("button", { name: "Open Reader", exact: true }).click();
+  await page.getByRole("button", { name: "Create and open Reader", exact: true }).click();
   await expect.poll(async () => (await (await page.request.get(`/v1/pairing-requests/${pairingId}`)).json()).pairing.creation.completed).toBe(true);
   await page.goto("/collections");
   await expect(page.getByText("Reader highlights", { exact: true }).first()).toBeVisible();
