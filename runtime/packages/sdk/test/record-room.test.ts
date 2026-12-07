@@ -242,6 +242,24 @@ describe("a record session in a live room", () => {
         await saved(again, `Mine. Typed since. ${BODY}Theirs\n`);
     });
 
+    it("takes back text whose checkpoint the log refused after the replica took it (#2639)", async () => {
+        const f = await fixture();
+        f.replica.stallConfirmations();
+        const c = await f.client();
+        const submit = vi.spyOn(c, "submit");
+        const a = await f.open(c);
+        text(a).insert(text(a).length, "Kept\n");
+        await vi.waitFor(() => expect(submit).toHaveBeenCalledTimes(1), { timeout: 4_000 });
+        // Rejected at head: the record is where the room last saw it, so no
+        // entry follows the refusal.
+        f.replica.reject(submit.mock.calls[0]![1]!.mutationId!);
+        await vi.waitFor(() => expect(snap(a)).toMatchObject({ room: null, dirty: true, body: `${BODY}Kept\n` }), { timeout: 8_000 });
+        f.replica.stallConfirmations(false);
+        expect(await a.session.flush()).toMatchObject({ ok: true });
+        await saved(a, `${BODY}Kept\n`);
+        expect(f.stored().body).toBe(`${BODY}Kept\n`);
+    }, 15_000);
+
     it("writes on top of a checkpoint that is still pending when the flush runs out of time", async () => {
         const f = await fixture();
         f.replica.stallConfirmations();
