@@ -106,6 +106,57 @@ describe("device-local record draft", () => {
         expect(c.session.getSnapshot()).toMatchObject({ body: "Latest typing", checkpoint: { needsReview: false } });
     });
 
+    it("drops a stored draft whose text the record already has", async () => {
+        const f = fixture();
+        const first = await f.open();
+        const a = await first.records.open(f.record.id, { checkpoint: f.checkpoint });
+        a.session.setBody("Original and more");
+        await a.session.keepDraft();
+        a.release();
+        first.close();
+        // Someone else saved those words and typed on.
+        f.replica.editElsewhere(f.record.id, { body: "Original and more, typed on" });
+        const b = await (await f.open()).records.open(f.record.id, { checkpoint: f.checkpoint });
+        expect(b.session.getSnapshot()).toMatchObject({ body: "Original and more, typed on", state: "saved", checkpoint: { needsReview: false } });
+        b.release();
+        // It is gone from the store, not passed over: a record that no longer has the words is not asked about.
+        f.replica.editElsewhere(f.record.id, { body: "Rewritten" });
+        const c = await (await f.open()).records.open(f.record.id, { checkpoint: f.checkpoint });
+        expect(c.session.getSnapshot()).toMatchObject({ body: "Rewritten", state: "saved", checkpoint: { needsReview: false } });
+    });
+
+    it("asks about a stored draft that took text out, or whose text the record lacks", async () => {
+        for (const [draft, record] of [["Orig", "Original and more"], ["Original, mine", "Original, theirs"]] as const) {
+            const f = fixture();
+            const first = await f.open();
+            const a = await first.records.open(f.record.id, { checkpoint: f.checkpoint });
+            a.session.setBody(draft);
+            await a.session.keepDraft();
+            a.release();
+            first.close();
+            f.replica.editElsewhere(f.record.id, { body: record });
+            const b = await (await f.open()).records.open(f.record.id, { checkpoint: f.checkpoint });
+            expect(b.session.getSnapshot()).toMatchObject({ body: draft, state: "conflict", checkpoint: { needsReview: true } });
+        }
+    });
+
+    it("keeps the record when asked to restore a draft the record has come to hold", async () => {
+        const f = fixture();
+        const first = await f.open();
+        const a = await first.records.open(f.record.id, { checkpoint: f.checkpoint });
+        a.session.setBody("Original and more");
+        await a.session.keepDraft();
+        a.release();
+        first.close();
+        const b = await (await f.open()).records.open(f.record.id, { checkpoint: f.checkpoint });
+        expect(b.session.getSnapshot()).toMatchObject({ body: "Original and more", checkpoint: { needsReview: true } });
+        f.replica.editElsewhere(f.record.id, { body: "Original and more, typed on" });
+        await vi.waitFor(() => expect(b.session.getSnapshot().remote?.body).toBe("Original and more, typed on"));
+        await b.session.reviewDraft("mine");
+        expect(b.session.getSnapshot()).toMatchObject({ body: "Original and more, typed on", state: "saved", checkpoint: { needsReview: false } });
+        expect(f.replica.allRecords.find(r => r.id === f.record.id)!.body).toBe("Original and more, typed on");
+    });
+
     it("preserves the newer window's checkpoint when an older review discards its copy", async () => {
         const f = fixture();
         const a = await (await f.open()).records.open(f.record.id, { checkpoint: f.checkpoint });
@@ -212,7 +263,8 @@ describe("device-local record draft", () => {
         expect(c.session.getSnapshot().body).toBe("Typed in the other window");
     });
 
-    it.each(["First", "Original"])("does not replace a draft another window stored while a choice to keep was queued (%s)", async body => {
+    // The second draft changes nothing, and is still asked about: the record has none of its text.
+    it.each(["First", "Gone"])("does not replace a draft another window stored while a choice to keep was queued (%s)", async body => {
         const f = fixture();
         let hold: (() => void) | undefined, held: (() => void) | undefined;
         const holding = new Promise<void>(resolve => { held = resolve; });
@@ -229,7 +281,7 @@ describe("device-local record draft", () => {
         const page = new EventTarget();
         vi.stubGlobal("window", page);
         vi.stubGlobal("document", new EventTarget());
-        const a = await client.records.open(f.record.id, { checkpoint: { ...f.checkpoint, store, importDraft: { body, baseBody: "Original" } } });
+        const a = await client.records.open(f.record.id, { checkpoint: { ...f.checkpoint, store, importDraft: { body, baseBody: body === "Gone" ? body : "Original" } } });
         const b = await (await f.open()).records.open(f.record.id, { checkpoint: f.checkpoint });
         await b.session.reviewDraft("mine");
         b.session.setBody("Unseen text from the other window");

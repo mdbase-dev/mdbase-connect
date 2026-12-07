@@ -52,6 +52,12 @@ type Captured = {
 const MAX_ROOM_BODY = 1 << 20;
 // A null key denotes the body. Each field keeps only its latest local intent,
 // even when several writes are accepted on the device before going online.
+/** Whether `whole` has every character of `part`, in order. */
+function runsThrough(part: string, whole: string): boolean {
+    let i = 0;
+    for (let j = 0; i < part.length && j < whole.length; j++) if (part[i] === whole[j]) i++;
+    return i === part.length;
+}
 // `merged` marks a body the replica merged into the record: `value` is the
 // text this session wrote, which the record need not show while it is pending.
 type PendingEdits = Map<string | null, { mutation: string; value: CborValue | undefined; merged?: true }>;
@@ -158,8 +164,13 @@ export class RecordSessionImpl {
             return;
         }
         signal?.throwIfAborted();
-        const draft = readDraft(entry, options.importDraft, this.id);
+        let draft = readDraft(entry, options.importDraft, this.id);
         this.checkpoint = new DraftCheckpoint(store, key, entry, this.keepDraft, () => this.publish());
+        // Nothing to ask about: the stored draft is cleared, and stays to be
+        // reviewed if it cannot be.
+        if (draft && !draft.capture && !draft.packedImport && this.holds(this.base, draft.base.body, draft.body, draft.patch) &&
+            await this.checkpoint.write(null, "theirs", signal).then(() => true, () => false)) draft = null;
+        signal?.throwIfAborted();
         if (draft) {
             if (draft.packedImport) {
                 admitText(draft.body);
@@ -181,6 +192,15 @@ export class RecordSessionImpl {
         }
         this.publish();
         if (draft?.packedImport) await this.checkpoint.write(draft.packedImport, undefined, signal);
+    }
+    /** Whether `record` already has a draft's text: the draft added to the
+     * body it was typed on and took nothing out of it, it sets no field, and
+     * the record has every character of it in order. Text typed in a room
+     * comes back like this when the others in the room saved it, or when the
+     * session's last checkpoint landed after the page had gone. Saving it
+     * again would write those words a second time. */
+    private holds(record: RecordView, base: string | null, body: string, patch: ReadonlyMap<string, unknown>): boolean {
+        return patch.size === 0 && base !== null && runsThrough(base, body) && runsThrough(body, record.body!);
     }
     private currentBase(): DraftBase {
         return { body: this.handed?.base ?? this.base.body!, revision: this.base.revision, frontmatter: this.base.frontmatter };
@@ -242,7 +262,10 @@ export class RecordSessionImpl {
                 this.publish();
                 throw this.reviewRequired();
             }
-            const body = keep === "mine" && this.body !== this.draftBase!.body ? this.body : remote.body!;
+            // A draft the record has come to hold has nothing to keep: its
+            // body would only take out what was written since.
+            const mine = keep === "mine" && this.body !== this.draftBase!.body && !this.holds(remote, this.draftBase!.body, this.body, this.patch);
+            const body = mine ? this.body : remote.body!;
             const patch = keep === "mine" ? this.patch : new Map<string, CborValue | undefined>();
             const base = { body: remote.body!, revision: remote.revision, frontmatter: remote.frontmatter };
             const dirty = body !== remote.body || patch.size > 0;
@@ -863,7 +886,13 @@ export class RecordSessionImpl {
                         this.state = "unsaved";
                         this.why = null;
                     }
-                    if (!this.drafted && !this.handed?.flight) {
+                    // Text a room handed back that the record came to hold is no draft.
+                    const held = !!this.handed && !this.handed.flight && this.holds(current, this.handed.base, this.body, this.patch);
+                    if (held && this.draftBase) {
+                        this.draftBase = undefined;
+                        this.checkpoint!.edited();
+                    }
+                    if (held || (!this.drafted && !this.handed?.flight)) {
                         this.base = copy(current);
                         this.body = current.body!;
                         this.handed = null;

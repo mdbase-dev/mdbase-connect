@@ -111,6 +111,8 @@ interface Documents {
   live: Y.Doc;
   /** Updates the live document has and the shadow may lack. */
   unsaved: Uint8Array[];
+  /** Some of them were typed here. The rest is other members' to save. */
+  mine: boolean;
 }
 
 /** A Yjs update that changes nothing. */
@@ -388,10 +390,13 @@ export class Room {
     return unsaved;
   }
 
-  /** Drop the document, and say what it showed that the log lacks. */
+  /** Drop the document, and say what it showed that the log lacks. Text
+   * nobody typed here is not handed back: the members who typed it hold it
+   * and save it, and a copy kept here would come back as this person's own
+   * draft of words that are already in the record. */
   private drop(): RoomUnsaved | null {
     const docs = this.docs;
-    const unsaved = docs && !this.saved ? { base: textOf(docs.shadow).toString(), body: textOf(docs.live).toString() } : null;
+    const unsaved = docs && docs.mine && !this.saved ? { base: textOf(docs.shadow).toString(), body: textOf(docs.live).toString() } : null;
     this.leave();
     return unsaved;
   }
@@ -463,7 +468,7 @@ export class Room {
   private seed(): void {
     const shadow = shadowDoc();
     seed(shadow, this.head.position, this.body!);
-    this.adopt({ anchor: this.head.position, shadow, live: liveDoc(), unsaved: [] });
+    this.adopt({ anchor: this.head.position, shadow, live: liveDoc(), unsaved: [], mine: false });
   }
 
   private enter(anchor: number, from: { position: number; update: Uint8Array }, unsaved: Uint8Array): void {
@@ -483,7 +488,7 @@ export class Room {
       return;
     }
     if (textOf(shadow).toString() !== this.body) return;
-    this.adopt({ anchor, shadow, live: liveDoc(), unsaved: [] }, unsaved);
+    this.adopt({ anchor, shadow, live: liveDoc(), unsaved: [], mine: false }, unsaved);
   }
 
   private adopt(docs: Documents, unsaved?: Uint8Array): void {
@@ -494,6 +499,7 @@ export class Room {
     docs.live.on("update", (update: Uint8Array, origin: unknown) => {
       // Anything the room did not apply itself is someone typing here.
       if (origin === FROM_LOG || origin === FROM_PEER || this.docs !== docs) return;
+      docs.mine = true;
       docs.unsaved.push(update);
       if (this.self.writer) {
         this.typed.push(update);
@@ -661,8 +667,10 @@ export class Room {
     // The live document holds everything the shadow does. With the same
     // items, the same length and nothing waiting, it holds nothing more.
     const same = !store.pendingStructs && !store.pendingDs && sameBytes(vector, Y.encodeStateVector(docs.live)) && textOf(docs.live).length === textOf(docs.shadow).length;
-    if (same) docs.unsaved = [];
-    else if (docs.unsaved.length) docs.unsaved = [Y.diffUpdate(this.since(docs), vector)];
+    if (same) {
+      docs.unsaved = [];
+      docs.mine = false;
+    } else if (docs.unsaved.length) docs.unsaved = [Y.diffUpdate(this.since(docs), vector)];
   }
 
   private get urgent(): boolean {
