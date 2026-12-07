@@ -562,3 +562,103 @@ fn a_peer_rename_moves_a_file_saved_part_way_through_a_sentence() {
     .unwrap();
     h.r.room_join(h.s, RID).unwrap();
 }
+
+mod receiving_rename {
+    use super::*;
+
+    const BASE: &str = "Alpha\nBeta\n";
+    const PREFIX: &str = "Alpha\nBeta one two three\n";
+    const TYPING: &str = "Alpha\nBeta one two three four fi\n";
+    const FINISHED: &str = "Alpha\nBeta one two three four five six seven eight\n";
+    const MOVED: &str = "notes/b.md";
+
+    fn renamed_while_typing() -> (Node, Node) {
+        let (_, mut a, mut b) = open_pair("receiving-rename", BASE);
+        a.report(a.s, BASE).unwrap();
+        a.r.room_join(a.s, RID).unwrap();
+        b.r.room_join(b.s, RID).unwrap();
+
+        // Both room buffers received the prefix. A saved it. B checkpointed it,
+        // kept typing, and has not yet flushed its dirty buffer to its own file.
+        confirm_body(&mut b, &mut a, BASE, PREFIX);
+        save_file(&mut b, &mut a, PREFIX);
+        b.report(b.s, TYPING).unwrap();
+        assert_eq!(fs::read_to_string(b.file()).unwrap(), BASE);
+        assert_eq!(record_text(&b).as_deref(), Some(PREFIX));
+        b.r.take_pushes();
+
+        fs::rename(a.file(), a.dir.join("vault").join(MOVED)).unwrap();
+        observe_pair(&mut b, &mut a);
+        settle(&mut a, &mut b);
+        assert!(!b.file().exists());
+        assert_eq!(b.r.store().record(&RID).unwrap().unwrap().path, MOVED);
+        (a, b)
+    }
+
+    #[test]
+    fn a_peer_move_keeps_the_saved_bytes_of_the_dirty_receiving_editor() {
+        let (_, mut b) = renamed_while_typing();
+        let pushes = b.r.take_pushes();
+        // This move changed only the path. Neither a room body update nor a
+        // fence callback should be needed to move B's existing file.
+        assert!(pushes.iter().any(|(_, p)| matches!(
+            p,
+            Push::RoomEntry {
+                record: RID,
+                body: None,
+                data: None,
+                reset: false,
+                ..
+            }
+        )));
+        assert!(
+            !pushes
+                .iter()
+                .any(|(_, p)| matches!(p, Push::FenceApply { .. }))
+        );
+        assert_eq!(
+            fs::read_to_string(b.dir.join("vault").join(MOVED)).unwrap(),
+            BASE,
+            "reloading different file bytes into the dirty pane can apply its own typing twice"
+        );
+    }
+
+    #[test]
+    fn autosaves_at_the_renamed_path_do_not_conflict_with_the_writers_own_checkpoint() {
+        let (mut a, mut b) = renamed_while_typing();
+        // The new path report reaches the replica before the SDK has finished
+        // closing the room. The SDK submits its last checkpoint before leaving.
+        b.r.fence_report(
+            b.s,
+            vec![FenceEditor {
+                path: MOVED.into(),
+                dirty: true,
+                buffer: revision(TYPING.as_bytes()),
+            }],
+        )
+        .unwrap();
+        checkpoint(&mut b, PREFIX, TYPING);
+        b.r.room_leave(b.s, RID).unwrap();
+        settle(&mut a, &mut b);
+        let path = b.dir.join("vault").join(MOVED);
+        // Model two more whole-buffer saves. This also tests the conflict
+        // independently of how the editor handles a dirty file reload.
+        for saved in ["Alpha\nBeta one two three four five six\n", FINISHED] {
+            fs::write(&path, saved).unwrap();
+            observe_pair(&mut a, &mut b);
+        }
+        settle(&mut a, &mut b);
+        let hold = b.r.store().hold(&RID).unwrap();
+        let a_file = fs::read_to_string(a.dir.join("vault").join(MOVED)).unwrap();
+        let b_file = fs::read_to_string(path).unwrap();
+        assert!(
+            hold.is_none(),
+            "A file={a_file:?}, B file={b_file:?}, records={:?}, choice={hold:?}",
+            (record_text(&a), record_text(&b))
+        );
+        assert_eq!(a_file, FINISHED);
+        assert_eq!(b_file, FINISHED);
+        assert_eq!(record_text(&a).as_deref(), Some(FINISHED));
+        assert_eq!(record_text(&b).as_deref(), Some(FINISHED));
+    }
+}
