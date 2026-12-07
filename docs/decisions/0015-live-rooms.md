@@ -289,7 +289,10 @@ Rules:
 5. **One at a time.** Confirmed or refused, a settled checkpoint means the
    record has an entry its author has not read. The author waits for that entry
    before it checkpoints again. Refused mutations never enter the log, so a
-   refusal costs nothing there.
+   refusal costs nothing there. A checkpoint the log refuses after the replica
+   took it may have no newer entry behind it. If no entry moves the record
+   within five seconds, the room ends and hands the text to its session, which
+   writes it as its own edit and shows any refusal (#2639).
 
 So the write cost of a room is one log entry per pause in typing, however many
 people are in it. Today each of them autosaves separately.

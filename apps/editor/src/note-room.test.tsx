@@ -1002,3 +1002,43 @@ it("binds another pane to a live room while the link reconnects, and shows it to
   serving = true;
   expect((await peers).length).toBeGreaterThan(0);
 });
+
+/** Type at the end of the note and catch the room checkpoint the replica captured (#2639). */
+async function refusedCheckpoint() {
+  const f = await workspace();
+  f.replica.stallConfirmations();
+  const a = await f.mount(f.client);
+  const submitted: string[] = [];
+  const submit = f.client.submit.bind(f.client);
+  vi.spyOn(f.client, "submit").mockImplementation(async (ops, options) => {
+    const write = await submit(ops, options);
+    submitted.push(write.mutationId);
+    return write;
+  });
+  act(() => a.view.dispatch({ changes: { from: a.view.state.doc.length, insert: "\nKept" } }));
+  await waitFor(() => expect(submitted).toHaveLength(1), { timeout: 4000 });
+  // The log refuses it at head: the record is where the room last saw it, so
+  // no room entry follows the refusal.
+  act(() => f.replica.reject(submitted[0], { code: "conflict", recovery: "refresh", message: "rejected at head", reason: "revision" }));
+  return { ...f, a, submitted };
+}
+
+it("writes the text of a room checkpoint the log refused, and forgets the refusal once it is saved (#2639)", async () => {
+  const { a, replica, client } = await refusedCheckpoint();
+  await waitFor(() => expect(replica.allRecords[0].body).toBe("# Original\n\nBody\nKept"), { timeout: 8000 });
+  replica.stallConfirmations(false);
+  await waitFor(() => expect(client.ledger.getSnapshot()).toMatchObject({ pending: [], rejected: [] }), { timeout: 8000 });
+  expect(a.view.state.doc.toString()).toBe("Body\nKept");
+}, 20_000);
+
+it("shows a refused room save with a way to keep the text when the note's own write is refused too (#2639)", async () => {
+  const { a, replica, submitted } = await refusedCheckpoint();
+  await waitFor(() => expect(submitted).toHaveLength(2), { timeout: 8000 });
+  act(() => replica.reject(submitted[1], { code: "conflict", recovery: "refresh", message: "rejected at head", reason: "revision" }));
+  const resolver = await a.controls.findByRole("button", { name: "Keep my edits" }, { timeout: 8000 });
+  expect(a.container.querySelector(".save-indicator")).toHaveTextContent("Needs attention");
+  expect(a.session.getSnapshot()).toMatchObject({ state: "conflict", dirty: true, problem: { code: "conflict" } });
+  replica.stallConfirmations(false);
+  fireEvent.click(resolver);
+  await waitFor(() => expect(replica.allRecords[0].body).toBe("# Original\n\nBody\nKept"), { timeout: 8000 });
+}, 20_000);

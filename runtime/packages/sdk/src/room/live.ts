@@ -15,6 +15,10 @@ import { diffEdits, revisionOf, uuidv7 } from "../values.js";
 import { roomEndPush, roomEntryPush, roomFramePush, roomJoinResult, roomMembersPush, type RoomEntryPush, type RoomJoinResult, type Uuid } from "../wire.js";
 import { Room, sameBytes, type RoomCheckpoint, type RoomEntry, type RoomMember } from "./room.js";
 
+/** How long a checkpoint the log refused as stale waits for the entry that
+ * made it stale before the room hands its text back. */
+const LATE_ENTRY_MS = 5_000;
+
 /** IDs order as byte strings, a prefix first. So does their hex. */
 const member = (m: { id: Uint8Array; writer: boolean }): RoomMember => ({ id: toHex(m.id), writer: m.writer });
 
@@ -236,6 +240,7 @@ class LiveRoom implements RoomHandle {
 
   private async checkpoint(checkpoint: RoomCheckpoint): Promise<"confirmed" | "refused"> {
     const mutation = uuidv7();
+    const position = this.at.position;
     const submitted = this.port.submit({
       edits: diffEdits(checkpoint.base, checkpoint.body), base: revisionOf(checkpoint.base),
       revision: checkpoint.ifRevision, data: checkpoint.data,
@@ -243,13 +248,19 @@ class LiveRoom implements RoomHandle {
     this.sent = submitted.then(() => {}, () => {});
     // Why the log does not have it, when that is known.
     let refusal: unknown;
+    /** The replica took the checkpoint and the log refused it afterwards. */
+    let late = false;
     const refused = (error: unknown): false => {
       refusal = error;
       return false;
     };
     const outcome = submitted.then(
       // A receipt that turns `unknown` says nothing either way.
-      (write) => write.confirmed.then(() => true, (error: unknown) => (write.state === "rejected" ? refused(error) : Promise.reject(error))),
+      (write) => write.confirmed.then(() => true, (error: unknown) => {
+        if (write.state !== "rejected") return Promise.reject(error);
+        late = true;
+        return refused(error);
+      }),
       (error: unknown) => {
         // Only a refusal proves the replica did not take it. Any other
         // failure leaves that open, and so does this.
@@ -265,11 +276,26 @@ class LiveRoom implements RoomHandle {
     // meanwhile needs to know about it.
     if (await outcome) return "confirmed";
     if (this.flight === flight) this.flight = null;
-    // The record had changed first, here or in the log.
-    if (isMdbaseError(refusal, "conflict") && refusal.reason === "revision") return "refused";
+    // The record had changed first, here or in the log: its entry is on the way.
+    if (isMdbaseError(refusal, "conflict") && refusal.reason === "revision") {
+      // A refusal from the log after the replica took the checkpoint may have
+      // no entry behind it: the record is where the room last saw it. Waiting
+      // for one then keeps the text unsaved, with nothing to say why (#2639).
+      // Hand the text to its owner, whose own write lands or is refused where
+      // the person can see it.
+      if (late) this.expectEntry(position);
+      return "refused";
+    }
     // Its entry cannot hold it, and saving it again would fail the same way.
     if (isMdbaseError(refusal, "too_large")) this.end();
     throw refusal;
+  }
+
+  /** End the room unless an entry moves the record past `position` soon. */
+  private expectEntry(position: number): void {
+    setTimeout(() => {
+      if (!this.over && this.at.position === position) this.end();
+    }, LATE_ENTRY_MS);
   }
 }
 

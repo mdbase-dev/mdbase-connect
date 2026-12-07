@@ -8,6 +8,10 @@ import { changedSpan } from "./changed-span";
 
 export { liveRooms };
 export type EditorLease = RecordLease & { roomEditor?: NoteRoom; signal?: AbortSignal };
+/** How long a room may hold unsaved text that no write is carrying before the
+ * session takes it over. A room saves within 30 s, later by five seconds per
+ * writer ranked ahead of this one. */
+export const ROOM_STALL_MS = 60_000;
 const colors = ["#2167a5", "#a34629", "#7451a6", "#347249", "#a03972", "#537121", "#087882", "#956015"];
 
 export function roomPeers(peers: readonly Peer[], accountName: (id: string) => string | undefined): RoomPeer[] {
@@ -26,24 +30,59 @@ export class NoteRoom {
   private owner?: EditorView;
 
   constructor(private lease: RecordLease, private client: MdbaseClient, private accountName: (id: string) => string | undefined) {}
-  /** End a stalled room through the session so it can checkpoint the handed-back draft. */
-  watchSaves(timeoutMs: number) {
+  /** End a stalled room through the session so it can checkpoint the handed-back draft.
+   *
+   * The room saves its text itself and tells nobody when the log refuses a
+   * checkpoint: after a refusal it can wait for a log entry that never comes,
+   * and the session stays `unsaved` with no reason (#2639). A flush makes the
+   * session take the text back and write it as its own edit, so the write
+   * lands, or its refusal reaches the session's state and the editor shows
+   * the reason with a retry. That happens for a checkpoint that stays pending,
+   * one the log refused, and text that nothing has tried to save for
+   * {@link ROOM_STALL_MS}. */
+  watchSaves(timeoutMs: number, stallMs = ROOM_STALL_MS) {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let flushing = false;
+    const since = Date.now();
+    /** Refused checkpoints already handed to the session. */
+    const handled = new Set<string>();
+    /** When the room last had unsaved text with no write on its way. */
+    let stalledSince: number | undefined;
     const check = () => {
       clearTimeout(timer);
-      const { room, dirty, record } = this.lease.session.getSnapshot();
+      const { room, dirty, record, state } = this.lease.session.getSnapshot();
+      if (!room || !dirty) stalledSince = undefined;
       if (!room || !dirty || flushing) return;
       const flush = () => {
         flushing = true;
-        void this.lease.session.flush({ timeoutMs }).finally(() => { flushing = false; }).catch(() => {});
+        stalledSince = undefined;
+        void this.lease.session.flush({ timeoutMs }).then(result => {
+          // The text is in the log now, by another write: the refusals that
+          // kept it out no longer need anyone's attention.
+          if (result.ok) for (const id of handled) void this.client.ledger.acknowledge(id).catch(() => {});
+        }).finally(() => { flushing = false; check(); }).catch(() => {});
       };
       if (this.client.link !== "open" || this.client.status.connection === "offline") {
         flush();
         return;
       }
-      const pending = this.client.ledger.getSnapshot().pending.find(write => write.records.includes(record.id));
-      if (pending) timer = setTimeout(flush, Math.max(0, pending.createdAt + timeoutMs - Date.now()));
+      const writes = this.client.ledger.getSnapshot();
+      const refused = writes.rejected.filter(write => write.records.includes(record.id) && write.createdAt >= since && !handled.has(write.mutationId));
+      // A refusal the session already shows waits for the person's retry.
+      if (refused.length && state !== "error") {
+        for (const write of refused) handled.add(write.mutationId);
+        flush();
+        return;
+      }
+      const pending = writes.pending.find(write => write.records.includes(record.id));
+      if (pending) {
+        stalledSince = undefined;
+        timer = setTimeout(flush, Math.max(0, pending.createdAt + timeoutMs - Date.now()));
+        return;
+      }
+      if (state === "error") return;
+      stalledSince ??= Date.now();
+      timer = setTimeout(flush, Math.max(0, stalledSince + stallMs - Date.now()));
     };
     const stops = [this.client.onLink(check), this.client.onStatus(check),
       this.client.ledger.subscribe(check), this.lease.session.subscribe(check)];
