@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { gunzipSync } from "node:zlib";
-import { advancePackages, baselineHistory, bootstrapOnly, contentChanged, failedPublisherRuns, inputChanged, lockfileChanged, lockfileClosure, npmArchive, packageInputs, publicationBaseline, provenanceSource, readReservation, releaseDecision, runtimeQualified } from "../continuous-sdk-release.mjs";
+import { advancePackages, baselineHistory, bootstrapOnly, contentChanged, failedPublisherRuns, inputChanged, lockfileChanged, lockfileClosure, npmArchive, observePublication, packageInputs, publicationBaseline, provenanceSource, readReservation, RegistryMissing, releaseDecision, runtimeQualified } from "../continuous-sdk-release.mjs";
 import { publicPackageDirectories } from "../public-packages.mjs";
 
 const name = "@mdbase-dev/sdk";
@@ -431,6 +431,35 @@ test("an exact registry read distinguishes absence from indeterminate or unverif
   await assert.rejects(read({ prove: () => ({ commit: A, identity: identity.replace("v0.4.0", "other") }) }));
   entry.dist.integrity = integrity;
   await assert.rejects(read({}));
+});
+
+test("post-publish observation waits out registry propagation but nothing else (#2644)", async () => {
+  const bytes = Buffer.from("published fixture");
+  const observe = (archive, waits) => observePublication(name, "0.9.15", A, { archive, wait: ms => waits.push(ms) });
+  const clearsAfter = (misses, miss) => {
+    let calls = 0;
+    return async () => ++calls > misses ? bytes : miss();
+  };
+
+  // A missing version (npmArchive's null) and a missing attestation (RegistryMissing) both clear.
+  for (const miss of [() => null, () => { throw new RegistryMissing("-/npm/v1/attestations/x"); }]) {
+    const waits = [];
+    assert.deepEqual(await observe(clearsAfter(19, miss), waits), bytes);
+    assert.deepEqual(waits, Array(19).fill(60_000));
+  }
+
+  // A miss that outlasts the 30-minute window fails with a distinct, triageable message.
+  const waits = [];
+  await assert.rejects(observe(async () => { throw new RegistryMissing("x"); }, waits), /^Error: publication-not-propagated: /);
+  assert.equal(waits.length, 30);
+  assert.equal(waits.reduce((sum, ms) => sum + ms, 0), 30 * 60_000);
+
+  // Any other failure, including a mismatch after the version appears, fails on the first read.
+  for (const error of [new Error("npm registry read refused: HTTP 503"), new assert.AssertionError({ message: "commit differs" })]) {
+    const waits = [];
+    await assert.rejects(observe(async () => { throw error; }, waits), error);
+    assert.deepEqual(waits, []);
+  }
 });
 
 test("new SDK names stay in bootstrap with the registry's 0.0.0-stage placeholder, not with any other version", () => {

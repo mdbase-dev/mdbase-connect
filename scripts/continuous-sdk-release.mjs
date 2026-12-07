@@ -27,9 +27,19 @@ export async function candidatePublicPackages(commit) {
   return [...await publicPackages(), ...Object.values(sdkPackages).map(name => ({ name, directory: sdkDirectory }))];
 }
 
+// A 404 is the only registry answer that can mean "published but not yet
+// visible"; every other refusal stays an ordinary assertion failure.
+export class RegistryMissing extends Error {
+  constructor(path) {
+    super(`npm registry read refused: HTTP 404 (${path})`);
+    this.name = "RegistryMissing";
+  }
+}
+
 async function registryJson(path) {
   const response = await fetch(`${registry}/${path}`, { redirect: "error", cache: "no-store",
     headers: { accept: "application/json" }, signal: AbortSignal.timeout(30_000) });
+  if (response.status === 404) throw new RegistryMissing(path);
   assert(response.ok, `npm registry read refused: HTTP ${response.status}`);
   return response.json();
 }
@@ -560,6 +570,26 @@ export async function npmArchive(name, version, commit, { request = fetch, prove
   return bytes;
 }
 
+// npm has taken ~19 minutes to expose a freshly published version and its
+// attestation (#2644). After our own publish, a missing version or attestation
+// is propagation: wait up to 30 minutes for it. Integrity, identity, commit and
+// byte checks inside npmArchive stay strict and fail on the first read.
+export async function observePublication(name, version, commit, { archive = npmArchive,
+  wait = ms => new Promise(done => setTimeout(done, ms)), interval = 60_000, window = 30 * 60_000 } = {}) {
+  for (let waited = 0; ; waited += interval) {
+    try {
+      const bytes = await archive(name, version, commit);
+      if (bytes) return bytes;
+    } catch (error) {
+      if (!(error instanceof RegistryMissing)) throw error;
+    }
+    if (waited >= window) {
+      throw new Error(`publication-not-propagated: ${name}@${version} or its provenance attestation is still missing from the npm registry after ${window / 60_000} minutes`);
+    }
+    await wait(interval);
+  }
+}
+
 function verifyReceipt(file, record) {
   gh("attestation", "verify", file, "--repo", repository, "--deny-self-hosted-runners",
     "--signer-workflow", `${repository}/.github/workflows/${workflow}`, "--source-digest", record.commit,
@@ -628,12 +658,7 @@ async function publishPackages(planFile, directory, env = process.env) {
   const status = async (state, details) => {
     if (state === "candidate-published" || state === "promoted") {
       for (const { name } of record.packages) {
-        let bytes = await npmArchive(name, record.version, record.commit);
-        for (let retry = 0; bytes === null && retry < 3; retry++) {
-          await new Promise(done => setTimeout(done, 60_000));
-          bytes = await npmArchive(name, record.version, record.commit);
-        }
-        assert(bytes, `${name}: publication not observable after registry reconciliation`);
+        const bytes = await observePublication(name, record.version, record.commit);
         if (missing.some(item => item.name === name)) {
           assert(bytes.equals(readFileSync(join(directory, archiveName(name, record.version)))), `${name}: published archive differs`);
         }
