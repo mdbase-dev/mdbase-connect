@@ -216,12 +216,15 @@ While the session is in a room:
   log returns, merged with what the other people typed meanwhile wherever
   they typed it. Leave the session in the room for that: a `flush` that runs
   out of time ends the room (below), and the text is then merged by lines.
-  With `checkpoint`, what this session typed in the room and the log lacks is
-  the device draft, stored within 250 ms of typing and removed once the room
-  has saved it, so the text outlives the page. `checkpoint.stored` says the
-  copy is kept. Text other people typed is not copied: they hold it. When
-  another window of the device holds the stored draft, this window carries on
-  in the room without a copy.
+  With `checkpoint`, while the log is out of reach, what this session typed
+  in the room and the log lacks is the device draft, stored within 250 ms of
+  typing and removed when the log is back or the room has saved it, so the
+  text outlives the page. `checkpoint.stored` says the copy is kept. While
+  the log is in reach nothing of the room's typing is stored: the room saves
+  at the next pause, and a second window of the device on the same record
+  finds no draft to ask about. Text other people typed is not copied: they
+  hold it. When another window of the device holds the stored draft, this
+  window carries on in the room without a copy.
 
 The session joins when it has nothing of its own to save and the replica
 serves rooms (`room-v1`), and joins again by itself after each of the cases
