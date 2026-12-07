@@ -214,6 +214,45 @@ describe("a record session in a live room", () => {
         expect(snap(later)).toMatchObject({ body: "Still Away. " + BODY + "Peer.\n", checkpoint: { needsReview: false } });
     });
 
+    it("stores nothing of a room's typing while the log is in reach, so two windows of a device do not meet over it (#2654)", async () => {
+        const f = await fixture();
+        const checkpoint = { scope: crypto.randomUUID() };
+        const a = await f.open(await f.client(), { checkpoint });
+        const b = await f.open(await f.client(), { checkpoint });
+        text(a).insert(0, "Typed. ");
+        await new Promise(resolve => setTimeout(resolve, 300));
+        expect(snap(a)).toMatchObject({ room: { status: "live" }, checkpoint: { stored: false, needsReview: false } });
+        // B's field edit goes into the device's one draft of this record.
+        b.session.patchFrontmatter({ status: "final" });
+        await vi.waitFor(() => expect(snap(b).checkpoint).toMatchObject({ stored: true }));
+        expect(snap(b)).toMatchObject({ room: { status: "live" }, checkpoint: { needsReview: false } });
+        expect(await b.session.flush()).toMatchObject({ ok: true });
+        await saved(a, "Typed. " + BODY);
+        await saved(b, "Typed. " + BODY);
+        expect(f.stored().frontmatter.get("status")).toBe("final");
+        expect(snap(b)).toMatchObject({ room: { status: "live" }, checkpoint: { needsReview: false } });
+    });
+
+    it("keeps a copy of unsaved typing from the moment the log goes out of reach, and drops it on return", async () => {
+        const f = await fixture({ confirmDelayMs: null });
+        const checkpoint = { scope: crypto.randomUUID() };
+        const a = await f.open(await f.client(), { checkpoint });
+        text(a).insert(0, "Typed. ");
+        await new Promise(resolve => setTimeout(resolve, 400));
+        expect(snap(a).checkpoint).toMatchObject({ stored: false });
+        // A window opened before the room has saved finds no draft to ask
+        // about, and has the text from the room.
+        const other = await f.open(await f.client(), { checkpoint });
+        expect(snap(other).checkpoint).toMatchObject({ needsReview: false });
+        await shows(other, "Typed. " + BODY);
+        other.release();
+        f.replica.setOnline(false);
+        await vi.waitFor(() => expect(snap(a).checkpoint).toMatchObject({ stored: true }));
+        f.replica.setOnline(true);
+        await vi.waitFor(() => expect(snap(a).checkpoint).toMatchObject({ stored: false, needsReview: false }));
+        expect(snap(a).room?.status).toBe("live");
+    });
+
     it("keeps no copy of text a peer typed", async () => {
         const f = await fixture();
         const a = await f.open(await f.client(), { checkpoint: { scope: crypto.randomUUID() } });
