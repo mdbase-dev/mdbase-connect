@@ -164,8 +164,13 @@ class LiveRoom implements RoomHandle {
         this.reset({ record: this.record, seq: joined.head.seq, revision: joined.head.revision, body: joined.head.body, reset: true });
       }
       if (!this.over) this.roster(joined.members.map(member), joined.link, joined.writer, toHex(joined.member));
-      // Frames sent while this session was away never reached it.
-      if (!this.over) room.resync();
+      // Frames sent while this session was away never reached it, and a
+      // checkpoint tried then had nowhere to go: its next try is not due for
+      // half a minute.
+      if (!this.over) {
+        room.resync();
+        room.save();
+      }
     });
     this.answered = true;
     this.drain();
