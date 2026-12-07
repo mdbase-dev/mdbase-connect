@@ -461,6 +461,7 @@ msgid "Access denied"
 msgstr "アクセスを拒否しました"
 
 #: src/ConnectApp.tsx
+#: src/ExportCollectionDialog.tsx
 msgid "Access to this collection is paused on its computer."
 msgstr "このコレクションへのアクセスは、そのコンピューターで一時停止中です。"
 
@@ -819,6 +820,11 @@ msgctxt "Account management"
 msgid "Browser sessions"
 msgstr "ブラウザーセッション"
 
+#: src/ExportCollectionDialog.tsx
+msgctxt "Collection export"
+msgid "Building zip archive…"
+msgstr "ZIPアーカイブを作成しています…"
+
 #: src/ApplicationAccess.tsx
 msgid "Can create collections for your account"
 msgstr "アカウント用のコレクションを作成できます"
@@ -842,6 +848,7 @@ msgstr "読み取り専用アプリの表示と接続ができます"
 #: src/authority-workflows.tsx
 #: src/authorization-view.tsx
 #: src/ConnectApp.tsx
+#: src/ExportCollectionDialog.tsx
 msgid "Cancel"
 msgstr "キャンセル"
 
@@ -1185,6 +1192,11 @@ msgstr "接続済み"
 msgctxt "Connect interface"
 msgid "Connected"
 msgstr "接続済み"
+
+#: src/ExportCollectionDialog.tsx
+msgctxt "Collection export"
+msgid "Connecting to collection…"
+msgstr "コレクションに接続しています…"
 
 #: src/ConnectApp.tsx
 msgid "Contact the person who operates this mdbase Connect deployment."
@@ -1576,6 +1588,10 @@ msgid "Don't allow"
 msgstr "許可しない"
 
 #: src/ConnectApp.tsx
+msgid "Download your Markdown notes, type definitions, and files as a zip archive."
+msgstr "Markdownノート、型定義、ファイルをZIPアーカイブとしてダウンロードします。"
+
+#: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Downloads only"
 msgstr "ダウンロードのみ"
@@ -1711,6 +1727,25 @@ msgstr "詳細情報"
 #: src/ApplicationAccess.tsx
 msgid "Explore apps"
 msgstr "アプリを探す"
+
+#. placeholder {0}: collection.name
+#: src/ExportCollectionDialog.tsx
+msgid "Export {0}"
+msgstr "{0}をエクスポート"
+
+#. placeholder {0}: collection.name
+#: src/portal-commands.ts
+msgid "Export {0} as zip"
+msgstr "{0}をZIPでエクスポート"
+
+#: src/ConnectApp.tsx
+msgid "Export as zip"
+msgstr "ZIPでエクスポート"
+
+#. placeholder {0}: result.filename
+#: src/ExportCollectionDialog.tsx
+msgid "Exported {0}"
+msgstr "{0}をエクスポートしました"
 
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
@@ -2416,6 +2451,7 @@ msgstr "既存のコレクションを開くか、「削除」が表示されて
 
 #: src/authorization-view.tsx
 #: src/ConnectApp.tsx
+#: src/ExportCollectionDialog.tsx
 msgid "Open desktop app"
 msgstr "デスクトップアプリを開く"
 
@@ -2663,6 +2699,11 @@ msgstr "非公開コレクション — 鍵をこのデバイスに保存"
 msgid "Private collection — on your computers"
 msgstr "非公開コレクション — お使いのコンピューター上"
 
+#: src/ConnectApp.tsx
+#: src/ExportCollectionDialog.tsx
+msgid "Private collections stay encrypted on your computers. Open the desktop app on a computer holding this collection to export it."
+msgstr "プライベートコレクションはコンピューター上で暗号化されたまま保持されます。エクスポートするには、このコレクションがあるコンピューターでデスクトップアプリを開いてください。"
+
 #: src/AccountManagement.tsx
 msgctxt "Account management"
 msgid "Product updates"
@@ -2696,6 +2737,17 @@ msgstr "このコレクションを読み取る"
 msgctxt "Suggested collection name"
 msgid "Reading"
 msgstr "読書"
+
+#: src/ExportCollectionDialog.tsx
+msgctxt "Collection export"
+msgid "Reading collection files…"
+msgstr "コレクションのファイルを読み込んでいます…"
+
+#. placeholder {0}: progress.completed
+#. placeholder {1}: progress.total
+#: src/ExportCollectionDialog.tsx
+msgid "Reading files ({0} of {1})…"
+msgstr "ファイルを読み込んでいます（{0}/{1}）…"
 
 #: src/ApplicationAccess.tsx
 msgctxt "Connect interface"
@@ -3420,6 +3472,10 @@ msgstr "このアプリケーションが要求したコレクションは利用
 msgid "the computer holding this collection"
 msgstr "このコレクションを保持するコンピューター"
 
+#: src/ExportCollectionDialog.tsx
+msgid "The computer holding this collection is offline. Open the desktop app on that computer and try again."
+msgstr "このコレクションがあるコンピューターはオフラインです。そのコンピューターでデスクトップアプリを開いてから、もう一度お試しください。"
+
 #. placeholder {0}: collection.detail
 #: src/ConnectApp.tsx
 msgid "The editor can reach this collection through {0}."
@@ -3459,6 +3515,7 @@ msgstr "リンクが無効、期限切れ、使用済み、またはパスワー
 msgid "The main copy has moved to a computer."
 msgstr "メインのコピーはコンピューターに移動しました。"
 
+#: src/ExportCollectionDialog.tsx
 #: src/portal-model.ts
 msgid "The mdbase Connect app on this computer needs to be updated before you can continue."
 msgstr "続行するには、このコンピューターの mdbase Connect アプリを更新する必要があります。"
@@ -3563,6 +3620,10 @@ msgstr "このコレクションには {0} がありません。"
 msgid "This collection is no longer available. Choose a collection again."
 msgstr "このコレクションは利用できなくなりました。コレクションを選び直してください。"
 
+#: src/ExportCollectionDialog.tsx
+msgid "This collection is not available to export right now. Refresh and try again."
+msgstr "このコレクションは現在エクスポートできません。再読み込みしてからもう一度お試しください。"
+
 #: src/authority-workflows.tsx
 msgid "This collection stays on your computer. It can connect when a computer signed in to this account is available."
 msgstr "このコレクションはコンピューター上に残ります。このアカウントでログイン中のコンピューターが利用可能になると接続できます。"
@@ -3656,6 +3717,7 @@ msgstr "別のコンピューター名をお試しください。絞り込みで
 #: src/authorization-view.tsx
 #: src/ConnectApp.tsx
 #: src/ConnectPrimitives.tsx
+#: src/ExportCollectionDialog.tsx
 #: src/onboarding-view.tsx
 msgid "Try again"
 msgstr "再試行"
@@ -3853,6 +3915,11 @@ msgstr "閲覧者"
 msgid "Waiting for mdbase Connect"
 msgstr "mdbase Connect を待機中"
 
+#: src/ExportCollectionDialog.tsx
+msgctxt "Collection export"
+msgid "Waiting for your computer…"
+msgstr "コンピューターの応答を待っています…"
+
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Waiting to sync"
@@ -3968,6 +4035,14 @@ msgstr "コレクションはすでに作成されている可能性がありま
 #: src/ConnectApp.tsx
 msgid "Your collections were not deleted."
 msgstr "コレクションは削除されていません。"
+
+#: src/ExportCollectionDialog.tsx
+msgid "Your computer has not approved export access yet. Open the desktop app and try again."
+msgstr "コンピューターがエクスポートアクセスをまだ承認していません。デスクトップアプリを開いてもう一度お試しください。"
+
+#: src/ExportCollectionDialog.tsx
+msgid "Your computer is online, but it is not serving this collection right now. Open the desktop app to check it."
+msgstr "コンピューターはオンラインですが、現在このコレクションを提供していません。デスクトップアプリを開いて確認してください。"
 
 #: src/auth-view.tsx
 msgid "Your email is verified. Choose a name and password to finish setting up your account."

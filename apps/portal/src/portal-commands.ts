@@ -1,5 +1,5 @@
 import { navigationShortcuts, useConnectKeyboard } from "@mdbase/connect-ui/keyboard";
-import { createElement, useCallback, useEffect, useMemo, useRef } from "react";
+import { createElement, useCallback, useEffect, useRef } from "react";
 import { flushSync } from "react-dom";
 import { type Command } from "@mdbase-dev/ui/command-palette";
 import { t } from "@lingui/core/macro";
@@ -56,7 +56,6 @@ export function usePortalCommands({ data, collections, applications, sessions, c
   activate: ReturnType<typeof usePortalCommandActivation>["activate"];
   cancel(): void;
 }) {
-  const manageableCollections = useMemo(() => collections.filter(collection => collection.kind !== "local"), [collections]);
   const commands: Command[] = [];
   const keyboard = useConnectKeyboard({ commands, enabled, root: ".connect-main", filter: ".connect-list-filter input", listFocus: ".connect-collection-link, summary", onShow: cancel });
   const focusedItem = keyboard.open ? keyboard.invoker.current?.closest("[data-list-item]")?.getAttribute("data-command") : undefined;
@@ -74,12 +73,15 @@ export function usePortalCommands({ data, collections, applications, sessions, c
     ...(keyboard.open ? (sessions ?? []).map(session => ({ id: `session:${session.id}`, label: session.client_name, detail: session.current ? t(i18n)`This browser, active now` : t(i18n)`Last used ${relativeTime(session.last_seen_at)}`, group: "sessions", run: () => reveal("account", [target(`session:${session.id}`)]) })) : []),
     ...(["home", "collections", "applications", "computers", "account", ...(selectedCollectionId ? ["overview", "storage", "access"] as const : [])] as const).map(view => ({ id: view, label: t(i18n)`Go to ${viewLabel(view)}`, shortcut: navigationShortcuts[view], group: "navigation", run: () => navigate(view, view === "home" ? undefined : selectedCollectionId) })),
     { id: "create", label: t(i18n)`Add collection`, shortcut: "c", group: "commands", run: () => reveal("collections", [target("create")], true) },
-    ...manageableCollections.flatMap(collection => {
+    ...collections.flatMap(collection => {
       const row = target(`collection:${collection.id}`);
+      const canExport = collection.kind === "local"
+        || (collection.kind === "native" && collection.source.access.relationship === "owner");
       const canDelete = collection.kind === "hosted"
         ? collection.source.access.can_delete_collection
         : collection.kind === "native" && collection.source.access.relationship === "owner";
       return [
+        ...(canExport ? [{ id: `export:${collection.id}`, label: t(i18n)`Export ${collection.name} as zip`, detail: collection.detail, group: "commands", run: () => reveal("collections", [`${row} .connect-collection-menu > button`, `${row} [role=menuitem][data-action=export]`], true) }] : []),
         ...(collection.kind === "hosted" && collection.source.authority_state === "active" && collection.source.access.can_rename_collection ? [{ id: `rename:${collection.id}`, label: t(i18n)`Rename ${collection.name}`, detail: collection.detail, shortcut: focusedItem === `collection:${collection.id}` ? "r" : undefined, group: "commands", run: () => reveal("collections", [`${row} .connect-collection-menu > button`, `${row} [role=menuitem][data-action=rename]`], true) }] : []),
         ...(canDelete ? [{ id: `delete:${collection.id}`, label: t(i18n)`Delete ${collection.name}`, detail: collection.detail, group: "commands", run: () => reveal("collections", [`${row} .connect-collection-menu > button`, `${row} [role=menuitem][data-action=delete]`], true) }] : [])
       ];
@@ -103,7 +105,7 @@ export function usePortalCommands({ data, collections, applications, sessions, c
   const contextCommand = commands.find(command => command.id === contextItem);
   if (contextCommand && contextItem) {
     const [kind, id] = contextItem.split(":");
-    const actions = kind === "collection" ? [contextItem, `storage:${id}`, `access:${id}`, `rename:${id}`, `delete:${id}`]
+    const actions = kind === "collection" ? [contextItem, `storage:${id}`, `access:${id}`, `export:${id}`, `rename:${id}`, `delete:${id}`]
       : kind === "computer" ? [`rename-computer:${id}`, `revoke-computer:${id}`]
       : kind === "app" ? [`revoke-app:${id}`] : [`revoke-session:${id}`];
     commands.forEach((command, index) => { if (actions.includes(command.id)) commands[index] = { ...command, context: contextCommand.label }; });

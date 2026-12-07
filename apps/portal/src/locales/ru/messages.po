@@ -461,6 +461,7 @@ msgid "Access denied"
 msgstr "В доступе отказано"
 
 #: src/ConnectApp.tsx
+#: src/ExportCollectionDialog.tsx
 msgid "Access to this collection is paused on its computer."
 msgstr "Доступ к этой коллекции приостановлен на её компьютере."
 
@@ -819,6 +820,11 @@ msgctxt "Account management"
 msgid "Browser sessions"
 msgstr "Сеансы браузера"
 
+#: src/ExportCollectionDialog.tsx
+msgctxt "Collection export"
+msgid "Building zip archive…"
+msgstr "Создание ZIP-архива…"
+
 #: src/ApplicationAccess.tsx
 msgid "Can create collections for your account"
 msgstr "Может создавать коллекции для вашей учётной записи"
@@ -842,6 +848,7 @@ msgstr "Может просматривать и подключать прило
 #: src/authority-workflows.tsx
 #: src/authorization-view.tsx
 #: src/ConnectApp.tsx
+#: src/ExportCollectionDialog.tsx
 msgid "Cancel"
 msgstr "Отмена"
 
@@ -1185,6 +1192,11 @@ msgstr "Подключено"
 msgctxt "Connect interface"
 msgid "Connected"
 msgstr "Подключено"
+
+#: src/ExportCollectionDialog.tsx
+msgctxt "Collection export"
+msgid "Connecting to collection…"
+msgstr "Подключение к коллекции…"
 
 #: src/ConnectApp.tsx
 msgid "Contact the person who operates this mdbase Connect deployment."
@@ -1576,6 +1588,10 @@ msgid "Don't allow"
 msgstr "Не разрешать"
 
 #: src/ConnectApp.tsx
+msgid "Download your Markdown notes, type definitions, and files as a zip archive."
+msgstr "Скачайте заметки Markdown, определения типов и файлы в виде ZIP-архива."
+
+#: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Downloads only"
 msgstr "Только загрузка"
@@ -1711,6 +1727,25 @@ msgstr "Технические подробности"
 #: src/ApplicationAccess.tsx
 msgid "Explore apps"
 msgstr "Обзор приложений"
+
+#. placeholder {0}: collection.name
+#: src/ExportCollectionDialog.tsx
+msgid "Export {0}"
+msgstr "Экспортировать {0}"
+
+#. placeholder {0}: collection.name
+#: src/portal-commands.ts
+msgid "Export {0} as zip"
+msgstr "Экспортировать {0} в ZIP"
+
+#: src/ConnectApp.tsx
+msgid "Export as zip"
+msgstr "Экспортировать в ZIP"
+
+#. placeholder {0}: result.filename
+#: src/ExportCollectionDialog.tsx
+msgid "Exported {0}"
+msgstr "Экспортировано: {0}"
 
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
@@ -2416,6 +2451,7 @@ msgstr "Откройте существующую коллекцию или уд
 
 #: src/authorization-view.tsx
 #: src/ConnectApp.tsx
+#: src/ExportCollectionDialog.tsx
 msgid "Open desktop app"
 msgstr "Открыть настольное приложение"
 
@@ -2663,6 +2699,11 @@ msgstr "Личная коллекция — ключ хранится на эт�
 msgid "Private collection — on your computers"
 msgstr "Личная коллекция — на ваших компьютерах"
 
+#: src/ConnectApp.tsx
+#: src/ExportCollectionDialog.tsx
+msgid "Private collections stay encrypted on your computers. Open the desktop app on a computer holding this collection to export it."
+msgstr "Закрытые коллекции остаются зашифрованными на ваших компьютерах. Откройте настольное приложение на компьютере с этой коллекцией, чтобы экспортировать её."
+
 #: src/AccountManagement.tsx
 msgctxt "Account management"
 msgid "Product updates"
@@ -2696,6 +2737,17 @@ msgstr "Читать эту коллекцию"
 msgctxt "Suggested collection name"
 msgid "Reading"
 msgstr "Чтение"
+
+#: src/ExportCollectionDialog.tsx
+msgctxt "Collection export"
+msgid "Reading collection files…"
+msgstr "Чтение файлов коллекции…"
+
+#. placeholder {0}: progress.completed
+#. placeholder {1}: progress.total
+#: src/ExportCollectionDialog.tsx
+msgid "Reading files ({0} of {1})…"
+msgstr "Чтение файлов ({0} из {1})…"
 
 #: src/ApplicationAccess.tsx
 msgctxt "Connect interface"
@@ -3420,6 +3472,10 @@ msgstr "Коллекция, запрошенная этим приложение
 msgid "the computer holding this collection"
 msgstr "компьютер, на котором хранится эта коллекция"
 
+#: src/ExportCollectionDialog.tsx
+msgid "The computer holding this collection is offline. Open the desktop app on that computer and try again."
+msgstr "Компьютер с этой коллекцией не в сети. Откройте настольное приложение на этом компьютере и попробуйте снова."
+
 #. placeholder {0}: collection.detail
 #: src/ConnectApp.tsx
 msgid "The editor can reach this collection through {0}."
@@ -3459,6 +3515,7 @@ msgstr "Ссылка недействительна, просрочена, уж�
 msgid "The main copy has moved to a computer."
 msgstr "Основная копия перенесена на компьютер."
 
+#: src/ExportCollectionDialog.tsx
 #: src/portal-model.ts
 msgid "The mdbase Connect app on this computer needs to be updated before you can continue."
 msgstr "Прежде чем продолжить, обновите приложение mdbase Connect на этом компьютере."
@@ -3563,6 +3620,10 @@ msgstr "Эта коллекция не поддерживает {0}."
 msgid "This collection is no longer available. Choose a collection again."
 msgstr "Эта коллекция больше недоступна. Выберите коллекцию заново."
 
+#: src/ExportCollectionDialog.tsx
+msgid "This collection is not available to export right now. Refresh and try again."
+msgstr "Эту коллекцию сейчас нельзя экспортировать. Обновите страницу и попробуйте снова."
+
 #: src/authority-workflows.tsx
 msgid "This collection stays on your computer. It can connect when a computer signed in to this account is available."
 msgstr "Эта коллекция остаётся на вашем компьютере. Она сможет подключиться, когда будет доступен компьютер, вошедший в вашу учётную запись."
@@ -3656,6 +3717,7 @@ msgstr "Попробуйте другое имя компьютера. Филь�
 #: src/authorization-view.tsx
 #: src/ConnectApp.tsx
 #: src/ConnectPrimitives.tsx
+#: src/ExportCollectionDialog.tsx
 #: src/onboarding-view.tsx
 msgid "Try again"
 msgstr "Повторить попытку"
@@ -3853,6 +3915,11 @@ msgstr "Наблюдатель"
 msgid "Waiting for mdbase Connect"
 msgstr "Ожидание mdbase Connect"
 
+#: src/ExportCollectionDialog.tsx
+msgctxt "Collection export"
+msgid "Waiting for your computer…"
+msgstr "Ожидание вашего компьютера…"
+
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Waiting to sync"
@@ -3968,6 +4035,14 @@ msgstr "Возможно, коллекция уже создана. Повтор
 #: src/ConnectApp.tsx
 msgid "Your collections were not deleted."
 msgstr "Ваши коллекции не удалены."
+
+#: src/ExportCollectionDialog.tsx
+msgid "Your computer has not approved export access yet. Open the desktop app and try again."
+msgstr "Ваш компьютер ещё не одобрил доступ для экспорта. Откройте настольное приложение и попробуйте снова."
+
+#: src/ExportCollectionDialog.tsx
+msgid "Your computer is online, but it is not serving this collection right now. Open the desktop app to check it."
+msgstr "Ваш компьютер в сети, но сейчас не обслуживает эту коллекцию. Откройте настольное приложение, чтобы проверить."
 
 #: src/auth-view.tsx
 msgid "Your email is verified. Choose a name and password to finish setting up your account."
