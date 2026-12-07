@@ -226,11 +226,12 @@ it is gone: the viewer drops its document and joins again.
 **The replica skipped entries.** When the replica reports the record with
 `reset` (`replica-client-api.md` §15), the shadow cannot follow: the entries
 between are gone. The participant drops its document and joins again from the
-head it was given. A writer first takes the text its document showed that the
-log lacks, with the confirmed body it was typed against, and writes it as an
-ordinary body edit, which the writer merges by lines. That text has lost its
-Yjs identity. A peer that still holds the same typed text unsaved will save it
-a second time; see §10.
+head it was given. A writer that typed some of the text its document showed
+and the log lacks first takes that text, with the confirmed body it was typed
+against, and writes it as an ordinary body edit, which the writer merges by
+lines. A participant that typed none of it takes nothing: the participants who
+typed it hold it. That text has lost its Yjs identity. A peer that still holds
+the same typed text unsaved will save it a second time; see §10.
 
 **Leaving.** A writer saves before it leaves (§8). Text it cannot save, because
 the log is out of reach or the session is ending, goes the same way as after a
@@ -273,8 +274,11 @@ record is still at that revision (`intent.md` §7).
 Text written back as an ordinary edit (§7, after a reset or on leaving unsaved)
 is merged by lines against whatever the log has by then.
 
-- If a checkpoint by this participant or a peer saved some of the same text
-  meanwhile, the line merge can refuse the edit, or, for text added at the end
+- A participant does not write the edit when the record already has all of
+  the text: the text only added to the body it was typed on, and the record
+  has every character of it in order. If a checkpoint by this participant or
+  a peer saved only some of the same text meanwhile, or the text also removed
+  something, the line merge can refuse the edit, or, for text added at the end
   of the note, keep both copies.
 - A reset after the log lost its tail reaches participants who are editing
   together at that moment. Each still holds the others' unsaved typing, so the

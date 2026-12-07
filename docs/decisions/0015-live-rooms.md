@@ -1,10 +1,11 @@
 # ADR 0015: Live rooms
 
-- Status: proposed (second draft). Steps 1 to 7 of the build order exist: the
+- Status: built (second draft). All eight steps of the build order exist: the
   SDK room module, the contracts, the log service's envelope check, the replica
   serving rooms, room mode in the SDK's record session behind the
-  `@mdbase-dev/sdk/room` entry point, and the editor binding in
-  `@mdbase-dev/ui/room`. The Editor now binds notes and cursors to these rooms.
+  `@mdbase-dev/sdk/room` entry point, the editor binding in
+  `@mdbase-dev/ui/room`, the Editor binding notes and cursors to these rooms,
+  and the Obsidian plugin binding notes in both of its ways of syncing.
 - Date: 2026-12-01, revised 2026-12-02 after building the module, writing the
   contracts, building the replica's part and building the SDK's
 
@@ -674,7 +675,11 @@ binding under a real room and anything in Obsidian.
    own draft (frontmatter, and text a room handed back), so text typed in a
    room is not on the device until a checkpoint is. Storing it needs the room
    to tell the draft checkpoint when the shadow comes to contain it, or a
-   reload offers a draft that is already in the record.
+   reload offers a draft that is already in the record. A production run
+   showed the second half of this already happens with the text a room hands
+   back when a page is reloaded or closed. Two rules now cover it: a room
+   hands back only text typed in that session, and a draft whose text the
+   record already has is dropped without asking.
 3. **Message size.** State transfer is framed at 12 KiB and paced at one frame
    per 50 ms, so a 1 MiB note takes several seconds to join. Whether the
    64 KiB profile limit is worth negotiating depends on measured join times.

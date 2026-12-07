@@ -127,6 +127,24 @@ describe("a record session in a live room", () => {
         expect(text(a).toString()).toBe(body);
     });
 
+    it("writes nothing when the record already has the text a room handed back", async () => {
+        const f = await fixture();
+        const ca = await f.client();
+        const update = vi.spyOn(ca, "update");
+        const a = await f.open(ca, { autosave: { idleMs: 20 } });
+        text(a).insert(0, "Mine. ");
+        // A peer that held the same words saved them and typed on. The real
+        // replica merges a second write of them into a second copy, or
+        // refuses it as a conflict.
+        const body = `Mine. ${BODY}Theirs\n`;
+        f.replica.editElsewhere(f.record.id, { body }, { snapshot: true });
+        await saved(a, body);
+        expect(update).not.toHaveBeenCalled();
+        await live(a);
+        expect(text(a).toString()).toBe(body);
+        expect(f.stored().body).toBe(body);
+    });
+
     it("asks when the merge of handed-back text is refused", async () => {
         const f = await fixture();
         const a = await f.open(await f.client());

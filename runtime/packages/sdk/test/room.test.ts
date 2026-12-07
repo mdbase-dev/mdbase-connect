@@ -191,6 +191,35 @@ describe("a room of several", () => {
     expect(hub.body).toBe("one\ntwo\n");
   });
 
+  it("hands back only text that was typed here", async () => {
+    const hub = new Hub("one\n");
+    const a = hub.open("a");
+    const b = hub.open("b");
+    await hub.settle();
+    append(b, "two\n");
+    await wait(50);
+    while (hub.deliver());
+    expect(a.text).toBe("one\ntwo\n");
+    // `a` typed none of it. `b` holds it and saves it.
+    expect(a.room.close()).toBeNull();
+    expect(b.room.close()).toEqual({ base: "one\n", body: "one\ntwo\n" });
+  });
+
+  it("hands back nothing a peer typed after this member's own text was saved", async () => {
+    const hub = new Hub("one\n");
+    const a = hub.open("a");
+    const b = hub.open("b");
+    await hub.settle();
+    append(a, "two\n");
+    await hub.settle(10_000);
+    expect(hub.body).toBe("one\ntwo\n");
+    append(b, "three\n");
+    await wait(50);
+    while (hub.deliver());
+    expect(a.text).toBe("one\ntwo\nthree\n");
+    expect(a.room.close()).toBeNull();
+  });
+
   it("is saved by the next writer when the first does not", async () => {
     const hub = new Hub("one\n");
     const a = hub.open("a");
