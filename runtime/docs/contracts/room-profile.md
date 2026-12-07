@@ -248,7 +248,9 @@ record is still at that revision (`intent.md` §7).
 
 1. **When.** 650 ms after the last change to the live document, and at least
    every 30 s while changes continue. A writer adds 5 s to both for each writer
-   with a lower member ID, so that one member normally saves for all.
+   with a lower member ID, so that one member normally saves for all. When a
+   writer leaves the room, the writer with the lowest member ID left saves at
+   once: the one that left may have typed the text and will not save it.
 2. **One at a time.** A writer has at most one checkpoint outstanding. After it
    is confirmed or refused, the record has an entry the writer has not applied,
    and it waits for that entry before it saves again.
@@ -276,7 +278,8 @@ is merged by lines against whatever the log has by then.
 
 - A participant does not write the edit when the record already has all of
   the text: the text only added to the body it was typed on, and the record
-  has every character of it in order. If a checkpoint by this participant or
+  has each run it added, unbroken, with the 16 characters it was typed after
+  or the 16 it was typed before next to it. If a checkpoint by this participant or
   a peer saved only some of the same text meanwhile, or the text also removed
   something, the line merge can refuse the edit, or, for text added at the end
   of the note, keep both copies.

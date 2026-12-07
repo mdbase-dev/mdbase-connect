@@ -252,6 +252,37 @@ describe("a room of several", () => {
     expect(b.flight!.checkpoint.body).toBe("one\ntwo\n");
   });
 
+  it("is saved at once by the next writer when the one that typed it has left", async () => {
+    const hub = new Hub("one\n");
+    const a = hub.open("a");
+    const b = hub.open("b");
+    await hub.settle();
+    append(a, "two\n");
+    await wait(200);
+    while (hub.deliver());
+    expect(b.text).toBe("one\ntwo\n");
+    // a's page closes before the pause it would have saved at.
+    hub.close(a);
+    expect(b.flight!.checkpoint.body).toBe("one\ntwo\n");
+  });
+
+  it("leaves a departed writer's text to the writers ahead, and saves nothing while the stream is away", async () => {
+    const hub = new Hub("one\n");
+    const a = hub.open("a");
+    const b = hub.open("b");
+    const c = hub.open("c");
+    await hub.settle();
+    append(a, "two\n");
+    await wait(200);
+    while (hub.deliver());
+    hub.setLink(c, false);
+    expect(c.flight).toBeNull();
+    hub.setLink(c, true);
+    hub.close(a);
+    expect(b.flight!.checkpoint.body).toBe("one\ntwo\n");
+    expect(c.flight).toBeNull();
+  });
+
   it("gives a joiner the document with what is typed and unsaved, in frames", async () => {
     const hub = new Hub("line\n".repeat(10_000));
     const a = hub.open("a");

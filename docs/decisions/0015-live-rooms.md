@@ -287,7 +287,10 @@ Rules:
    session closes.
 2. **Who.** The member with the lowest device ID among those who may write.
    Any other writer checkpoints if the live text has differed from the confirmed
-   body for five seconds. Two checkpoints at once are safe: the log takes one,
+   body for five seconds, and the first of them at once when a writer leaves:
+   a page that closes within the pause leaves its last words with the others,
+   and its own device asks to write them again if it opens the note before
+   the log has them. Two checkpoints at once are safe: the log takes one,
    the other is refused, and its author finds nothing left to save after reading
    the first.
 3. **Refused.** The record changed first, in its body or its frontmatter. The
