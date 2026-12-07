@@ -44,6 +44,12 @@ export function appUpdateBackend(afterLinuxSwap: ElectronUpdateBackendOptions["a
   });
 }
 
+/** The relaunched app's arguments: with its window unless it was `hidden`. */
+export function relaunchArguments(argv: readonly string[], hidden: boolean): string[] {
+  const args = argv.slice(1).filter((argument) => argument !== "--hidden");
+  return hidden ? [...args, "--hidden"] : args;
+}
+
 /** The app's release channel; see update-coordinator.ts. */
 export class ElectronUpdateBackend implements UpdateBackend {
   readonly currentVersion: string;
@@ -147,15 +153,16 @@ export class ElectronUpdateBackend implements UpdateBackend {
     return archive;
   }
 
-  async installAutomatic(): Promise<void> {
+  async installAutomatic(hidden: boolean): Promise<void> {
     if (!this.linuxAppDirectory) {
+      // macOS relaunches the app itself, with its window.
       autoUpdater.quitAndInstall();
       return;
     }
     await swapStagedApp(this.linuxAppDirectory);
     if (this.options.afterLinuxSwap === "return") return;
-    // The same path now holds the new app. A window was asked for, so not --hidden.
-    app.relaunch({ args: process.argv.slice(1).filter((argument) => argument !== "--hidden") });
+    // The same path now holds the new app.
+    app.relaunch({ args: relaunchArguments(process.argv, hidden) });
     app.quit();
   }
 

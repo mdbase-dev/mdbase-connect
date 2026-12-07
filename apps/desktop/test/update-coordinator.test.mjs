@@ -68,8 +68,8 @@ function backend(overrides = {}) {
       progress(35);
       progress(90);
     },
-    async installAutomatic() {
-      events.push("install");
+    async installAutomatic(hidden) {
+      events.push(hidden ? "install:hidden" : "install");
     },
     async openExternal(url) {
       events.push(`open:${url}`);
@@ -152,6 +152,18 @@ test("a verified automatic release downloads, becomes ready and installs the app
   const saved = JSON.parse(await readFile(path, "utf8"));
   assert.equal(saved.highest_trusted_version, "0.1.0-beta.9");
   assert.equal(saved.transaction, undefined);
+});
+
+test("a scheduled install while nobody uses the window relaunches the app hidden", async () => {
+  const { store } = await fixture();
+  const runtime = backend();
+  const coordinator = new UpdateCoordinator(store, runtime);
+  await coordinator.initialize();
+  assert.equal((await coordinator.check()).phase, "ready");
+  // A staged release is not checked again: only installing it moves the app on.
+  assert.equal((await coordinator.check()).phase, "ready");
+  assert.equal((await coordinator.install(true)).phase, "installing");
+  assert.deepEqual(runtime.events, ["find", "stage", "install:hidden"]);
 });
 
 test("a package target that this installation replaces itself is staged, not opened", async () => {

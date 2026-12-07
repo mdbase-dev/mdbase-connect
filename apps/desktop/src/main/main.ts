@@ -790,9 +790,9 @@ app.whenReady().then(async () => {
   });
   // Update checks need only the boot gate's initialization, not the daemon: the
   // first one is due 30 seconds after launch however long daemon startup takes.
-  const initialUpdateCheck = setTimeout(() => void bootGate.check(() => updater.check(false)).catch(() => undefined), 30_000);
+  const initialUpdateCheck = setTimeout(() => void scheduledUpdate(), 30_000);
   initialUpdateCheck.unref();
-  const updateChecks = setInterval(() => void bootGate.check(() => updater.check(false)).catch(() => undefined), 6 * 60 * 60 * 1000);
+  const updateChecks = setInterval(() => void scheduledUpdate(), 6 * 60 * 60 * 1000);
   updateChecks.unref();
   registerIpc();
   createWindow();
@@ -822,11 +822,30 @@ app.whenReady().then(async () => {
   }
 });
 
+/**
+ * The update check at launch, every six hours and when the background timer
+ * finds the app running. A ready release installs now unless the window is
+ * open: an app that lives in the tray is never restarted by hand, and a staged
+ * release stops further checks, so waiting for the user left it on that
+ * release indefinitely. With the window open it waits for Restart and update
+ * or the next scheduled check.
+ */
+async function scheduledUpdate(): Promise<void> {
+  try {
+    const status = await bootGate.check(() => updater.check(false));
+    if (status.phase !== "ready" || mainWindow?.isVisible()) return;
+    await bootGate.install(() => updater.install(true));
+  } catch (error) {
+    // The update status shows the failure; the next scheduled check tries again.
+    console.warn("The scheduled update did not finish:", error);
+  }
+}
+
 app.on("second-instance", (_event, argv) => {
   // The background update found the app running: the app owns its folder while it
-  // runs, so it checks (and offers Restart and update) itself.
+  // runs, so it updates itself.
   if (argv.includes(UPDATE_SWITCH)) {
-    void bootGate?.check(() => updater.check(false)).catch(() => undefined);
+    if (bootGate) void scheduledUpdate();
     return;
   }
   mainWindow?.show();
