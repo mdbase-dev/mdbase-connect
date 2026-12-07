@@ -51,9 +51,19 @@ test("container recipes copy every file-pinned archive the lockfile resolves", a
     const dockerfile = await readFile(resolve(root, `deploy/docker/Dockerfile.${name}`), "utf8");
     const copied = dockerfile.slice(0, dockerfile.indexOf("RUN pnpm install")).split("\n")
       .filter(line => line.startsWith("COPY apps/editor/vendor/")).flatMap(line => line.split(" ").slice(1, -1))
-      .map(source => new RegExp(`^${source.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", "[^/]*")}$`));
+      // A directory source (trailing slash) copies everything beneath it.
+      .map(source => new RegExp(`^${source.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", "[^/]*")}${source.endsWith("/") ? ".+" : ""}$`));
     for (const file of pinned) {
       assert.ok(copied.some(source => source.test(file)), `Dockerfile.${name} must copy ${file} before the frozen install`);
     }
+  }
+});
+test("container recipes copy the Editor vendor directory, so SDK repins never rewrite them", async () => {
+  for (const name of ["server", "mcp"]) {
+    const dockerfile = await readFile(resolve(root, `deploy/docker/Dockerfile.${name}`), "utf8");
+    const install = dockerfile.indexOf("RUN pnpm install");
+    assert.ok(dockerfile.indexOf("COPY apps/editor/vendor/ apps/editor/vendor/\n") !== -1 &&
+      dockerfile.indexOf("COPY apps/editor/vendor/ apps/editor/vendor/\n") < install, `Dockerfile.${name} must copy apps/editor/vendor/`);
+    assert.doesNotMatch(dockerfile, /sdk-[0-9a-f]{8}-production-|connect-protocol-[\w.-]+\.tgz/, `Dockerfile.${name} must not name a versioned SDK archive`);
   }
 });

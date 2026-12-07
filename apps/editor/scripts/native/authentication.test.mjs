@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { it } from 'node:test';
-import { archiveBytes, publicBytes, stagingArchive } from './authentication.mjs';
+import { archiveBytes, authenticateMember, authenticateProduction, publicBytes, publisher, stagingArchive } from './authentication.mjs';
 const repository='mdbase-dev/mdbase-connect';
-const pin={version:'0.1.0-beta.1',sourceCommit:'a'.repeat(40),publication:{ref:'refs/heads/main'}};
+const pin={version:'0.1.0-beta.1',sourceCommit:'a'.repeat(40),publication:{repository,workflow:'.github/workflows/publish-sdk-npm.yml',ref:'refs/heads/main'}};
 const fixture=(version=pin.version)=>{
  const bytes=Buffer.from('staging'),proof=Buffer.from('{}'),tag='sdk-v'+version;
  const assets=[['sdk-staging.tgz',bytes],['sdk-staging.tgz.sigstore.json',proof]].map(([name,content],index)=>({
@@ -54,10 +54,10 @@ it('keeps the no-response refusal format after exhausted network retries',async(
 it('authenticates the SDK release API read without trusting mismatched metadata',async()=>{
  const seen=[];
  const fetchImpl=async(url,init)=>{seen.push([url,init.headers?.authorization]);return new Response(JSON.stringify({tag_name:'other'}),{status:200});};
- await assert.rejects(stagingArchive({version:'0.1.0-beta.1'},{fetchImpl,token:'t0'}),/exact published SDK release required/);
+ await assert.rejects(stagingArchive(pin,{fetchImpl,token:'t0'}),/exact published SDK release required/);
  assert.deepEqual(seen,[['https://api.github.com/repos/mdbase-dev/mdbase-connect/releases/tags/sdk-v0.1.0-beta.1','Bearer t0']]);
  seen.length=0;
- await assert.rejects(stagingArchive({version:'0.1.0-beta.1'},{fetchImpl,token:''}),/exact published SDK release required/);
+ await assert.rejects(stagingArchive(pin,{fetchImpl,token:''}),/exact published SDK release required/);
  assert.equal(seen[0][1],undefined);
 });
 const serve=(data,token)=>async url=>{
@@ -166,4 +166,50 @@ it('does not silently fall back to anonymous downloads when authenticated access
   seen.push(url);return url===data.metadata?Response.json(data.release):new Response(null,{status:401});
  },run:()=>assert.fail('must not verify')}),/^Error: SDK authentication refusal: public artifact unavailable \(401\)$/);
  assert.deepEqual(seen,[data.metadata,`https://api.github.com/repos/${repository}/releases/assets/100`]);
+});
+
+const unifiedPin={version:'0.10.0',sourceCommit:'a'.repeat(40),sri:'',
+ publication:{repository,workflow:'.github/workflows/publish-npm.yml',ref:'refs/tags/v0.10.0'}};
+it('names the signer from the committed pin: legacy from main or its tag, unified only from its exact tag',()=>{
+ assert.deepEqual(publisher(pin),{workflow:'publish-sdk-npm.yml',unified:false,identity:`https://github.com/${repository}/.github/workflows/publish-sdk-npm.yml@refs/heads/main`});
+ assert.equal(publisher({...pin,publication:{...pin.publication,ref:'refs/tags/v0.1.0-beta.1'}}).unified,false);
+ assert.deepEqual(publisher(unifiedPin),{workflow:'publish-npm.yml',unified:true,identity:`https://github.com/${repository}/.github/workflows/publish-npm.yml@refs/tags/v0.10.0`});
+ for(const [label,publication,message] of [
+  ['unified from main',{...unifiedPin.publication,ref:'refs/heads/main'},/ref mismatch/],
+  ['unified from another tag',{...unifiedPin.publication,ref:'refs/tags/v0.10.0-rc.1'},/ref mismatch/],
+  ['legacy from another tag',{...pin.publication,ref:'refs/tags/v9.9.9'},/ref mismatch/],
+  ['another workflow',{...unifiedPin.publication,workflow:'.github/workflows/release.yml'},/unknown SDK publisher/],
+  ['another repository',{...unifiedPin.publication,repository:'other/repo'},/unknown SDK publisher/],
+ ])assert.throws(()=>publisher({...unifiedPin,publication}),message,label);
+});
+it('verifies a unified staging original against publish-npm.yml at the exact version tag',async()=>{
+ const data=fixture('0.10.0'),commands=[];
+ await stagingArchive(unifiedPin,{fetchImpl:serve(data,''),token:'',run:(...args)=>{commands.push(args);}});
+ const args=commands[0][1];
+ assert.deepEqual(args.slice(5),['--repo',repository,'--signer-workflow',`${repository}/.github/workflows/publish-npm.yml`,
+  '--source-ref','refs/tags/v0.10.0','--source-digest',unifiedPin.sourceCommit]);
+});
+const npmEntry=(name,bytes,release={commit:unifiedPin.sourceCommit,candidate:'0.10.0-rc.1'})=>
+ ({name,version:'0.10.0',dist:{integrity:'sha512-'+createHash('sha512').update(bytes).digest('base64')},...(release?{mdbaseRelease:release}:{})});
+const proving=(calls,identity=`https://github.com/${repository}/.github/workflows/publish-npm.yml@refs/tags/v0.10.0`,commit=unifiedPin.sourceCommit)=>
+ async(name,baseline)=>{calls.push([name,baseline.workflow]);return {commit,identity};};
+it('authenticates a unified production SDK only with its release record and the unified identity',async()=>{
+ const bytes=Buffer.from('sdk'),entry=npmEntry('@mdbase-dev/sdk',bytes),value={...unifiedPin,sri:entry.dist.integrity},calls=[];
+ const fetchImpl=async()=>Response.json(entry);
+ assert.deepEqual(await authenticateProduction(value,bytes,{fetchImpl,prove:proving(calls)}),{kind:'npm-provenance',version:'0.10.0',source:value.sourceCommit});
+ assert.deepEqual(calls,[['@mdbase-dev/sdk','publish-npm.yml']]);
+ await assert.rejects(authenticateProduction(value,bytes,{fetchImpl,prove:proving([],`https://github.com/${repository}/.github/workflows/publish-sdk-npm.yml@refs/tags/v0.10.0`)}),/provenance source mismatch/);
+ await assert.rejects(authenticateProduction(value,bytes,{fetchImpl:async()=>Response.json(npmEntry('@mdbase-dev/sdk',bytes,null)),prove:proving([])}),/release record mismatch/);
+ await assert.rejects(authenticateProduction(value,bytes,{fetchImpl:async()=>Response.json(npmEntry('@mdbase-dev/sdk',bytes,{commit:'b'.repeat(40),candidate:'0.10.0-rc.1'})),prove:proving([])}),/release record mismatch/);
+});
+it('authenticates the protocol and UI as members of the same unified release',async()=>{
+ const bytes=Buffer.from('protocol'),entry=npmEntry('@mdbase-dev/connect-protocol',bytes),calls=[],seen=[];
+ const fetchImpl=async url=>{seen.push(url);return Response.json(entry);};
+ assert.equal((await authenticateMember('@mdbase-dev/connect-protocol',entry.dist.integrity,unifiedPin,{fetchImpl,prove:proving(calls)})).source,unifiedPin.sourceCommit);
+ assert.deepEqual(seen,['https://registry.npmjs.org/@mdbase-dev/connect-protocol/0.10.0']);
+ assert.deepEqual(calls,[['@mdbase-dev/connect-protocol','publish-npm.yml']]);
+ await assert.rejects(authenticateMember('@mdbase-dev/connect-protocol','sha512-other',unifiedPin,{fetchImpl,prove:proving([])}),/integrity mismatch/);
+ await assert.rejects(authenticateMember('@mdbase-dev/connect-protocol',entry.dist.integrity,unifiedPin,{fetchImpl,prove:proving([],undefined,'b'.repeat(40))}),/provenance source mismatch/);
+ await assert.rejects(authenticateMember('@mdbase-dev/ui',entry.dist.integrity,unifiedPin,{fetchImpl,prove:proving([])}),/version\/integrity mismatch/);
+ await assert.rejects(authenticateMember('@mdbase-dev/connect-protocol',entry.dist.integrity,pin,{fetchImpl,prove:proving([])}),/only a unified SDK release/);
 });

@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { lstat, readFile, readdir, realpath } from 'node:fs/promises';
 import { join, relative, resolve } from 'node:path';
-import { authenticateProduction, stagingArchive, archiveBytes } from './authentication.mjs';
+import { authenticateMember, authenticateProduction, publisher, stagingArchive, archiveBytes } from './authentication.mjs';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 const hash = (bytes, algorithm = 'sha256') => createHash(algorithm).update(bytes).digest(algorithm === 'sha512' ? 'base64' : 'hex');
@@ -68,8 +68,10 @@ export async function productionPin(repoRoot) {
   requireValue(pin.schema==='tnapp/production-sdk-original/1' && pin.environment==='production' &&
     /^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(pin.version) && /^[a-f0-9]{40}$/.test(pin.sourceCommit),'production pin identity');
   requireValue(pin.sha256===hash(bytes) && pin.bytes===bytes.length && pin.sri==='sha512-'+hash(bytes,'sha512'),'committed SDK archive mismatch');
-  requireValue(pin.publication.repository==='mdbase-dev/mdbase-connect' && pin.publication.workflow==='.github/workflows/publish-sdk-npm.yml' &&
-    ['refs/heads/main', 'refs/tags/v'+pin.version].includes(pin.publication.ref),'production publication identity');
+  let signer=null;
+  try { signer=publisher(pin); } catch {}
+  // A unified SDK takes the protocol from npm; only a legacy original bundles it.
+  requireValue(signer && (!signer.unified || (Array.isArray(pin.bundledDependencies) && pin.bundledDependencies.length===0)),'production publication identity');
   requireValue(pin.publication.npm==='@mdbase-dev/sdk@'+pin.version && pin.publication.integrity===pin.sri &&
     pin.publication.tarball===`https://registry.npmjs.org/@mdbase-dev/sdk/-/sdk-${pin.version}.tgz` &&
     pin.publication.attestations===`https://registry.npmjs.org/-/npm/v1/attestations/@mdbase-dev%2fsdk@${pin.version}`,'committed npm publication mismatch');
@@ -91,6 +93,14 @@ export async function compareInstalled(repoRoot,archives,{fetchImpl=fetch}={}) {
     equal(await installedMembers(installedRoot,ignored),members,name+' ALL installed original members differ');
   }
 }
+// The unified SDK depends on the protocol at its own release version from npm
+// and bundles nothing; every SDK archive of that release (production or
+// staging) must say so.
+export function assertUnifiedSdk(pin, sdkBytes) {
+  const manifest=JSON.parse(memberBytes(sdkBytes,originalMembers(sdkBytes),'package.json'));
+  requireValue(manifest.dependencies?.[packages.protocol]===pin.version && !manifest.bundleDependencies?.includes(packages.protocol) &&
+    !manifest.bundledDependencies?.includes(packages.protocol),'unified SDK must take the protocol at its own version from npm');
+}
 export function assertProtocolArchive(pin, sdkBytes, protocolBytes) {
   const entries=pin.bundledDependencies?.filter(d=>d.name===packages.protocol)??[];
   requireValue(entries.length===1,'one SDK bundled protocol required');
@@ -100,7 +110,7 @@ export function assertProtocolArchive(pin, sdkBytes, protocolBytes) {
   requireValue(bundled.length===dependency.bytes && hash(bundled)===dependency.sha256,'SDK bundled protocol metadata mismatch');
   requireValue(protocolBytes.equals(bundled),'direct protocol must be byte-identical to authenticated SDK bundled protocol');
 }
-export async function loadOriginals({target,repoRoot,hashes,installed=false,fetchImpl=fetch,authenticate=authenticateProduction,stage=stagingArchive}) {
+export async function loadOriginals({target,repoRoot,hashes,installed=false,fetchImpl=fetch,authenticate=authenticateProduction,stage=stagingArchive,authenticateNpm=authenticateMember}) {
   requireValue(['staging','production'].includes(target),'unknown target');
   protectedHashes(hashes??{});
   repoRoot=await realpath(repoRoot);
@@ -123,24 +133,47 @@ export async function loadOriginals({target,repoRoot,hashes,installed=false,fetc
     const result=await stage(pin,{fetchImpl});
     sdkBytes=result.bytes;sdkPath=result.path;authentication=result.authentication;
   }
+  // An exact npm pin in the frozen Editor importer and its registry bytes.
+  const frozenNpm=async(name,version,label)=>{
+    requireValue(/^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(version??''),label+' must be an exact npm version');
+    const entry=lock.split(`\n  '${name}@${version}':\n`)[1]?.split(/\n  [^ ]/)[0];
+    const integrity=/resolution: \{integrity: (sha512-[A-Za-z0-9+/]+={0,2})\}/.exec(entry??'')?.[1];
+    const frozen=importer?.split(`'${name}':\n        specifier: ${version}\n        version: `)[1]?.split('\n')[0]?.split('(')[0];
+    requireValue(integrity && frozen===version,label+' frozen version/integrity missing');
+    const path=`https://registry.npmjs.org/${name}/-/${name.split('/')[1]}-${version}.tgz`;
+    const response=await fetchImpl(path,{redirect:'error',signal:AbortSignal.timeout(30000)});
+    requireValue(response.ok,label+' registry archive unavailable');
+    const bytes=Buffer.from(await response.arrayBuffer());
+    equal('sha512-'+hash(bytes,'sha512'),integrity,label+' registry archive integrity mismatch');
+    return {path,bytes,integrity};
+  };
+  const {unified}=publisher(pin);
   const protocolSpec=pkg.dependencies[packages.protocol];
-  requireValue(/^file:vendor\/[\w.-]+\.tgz$/.test(protocolSpec??''),'protocol must be a committed file pin');
-  const protocolPath=relative(repoRoot,resolve(app,protocolSpec.slice(5)));
-  const protocolBytes=await regular(repoRoot,protocolPath);
-  assertProtocolArchive(pin,productionBytes,protocolBytes);
-  if(target==='staging')assertProtocolArchive(pin,sdkBytes,protocolBytes);
-  frozenFile(packages.protocol,protocolSpec,protocolBytes);
+  let protocolPath,protocolBytes;
+  const members=[];
+  if(unified) {
+    // One release number: the Editor's protocol and UI are the SDK's own release.
+    requireValue(protocolSpec===pin.version,'protocol must pin the unified SDK release version');
+    const protocol=await frozenNpm(packages.protocol,protocolSpec,'protocol');
+    members.push(await authenticateNpm(packages.protocol,protocol.integrity,pin,{fetchImpl}));
+    protocolPath=protocol.path;protocolBytes=protocol.bytes;
+    assertUnifiedSdk(pin,productionBytes);
+    if(target==='staging')assertUnifiedSdk(pin,sdkBytes);
+  } else {
+    requireValue(/^file:vendor\/[\w.-]+\.tgz$/.test(protocolSpec??''),'protocol must be a committed file pin');
+    protocolPath=relative(repoRoot,resolve(app,protocolSpec.slice(5)));
+    protocolBytes=await regular(repoRoot,protocolPath);
+    assertProtocolArchive(pin,productionBytes,protocolBytes);
+    if(target==='staging')assertProtocolArchive(pin,sdkBytes,protocolBytes);
+    frozenFile(packages.protocol,protocolSpec,protocolBytes);
+  }
   const version=pkg.dependencies[packages.ui];
-  requireValue(/^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(version??''),'UI must be an exact npm version');
-  const entry=lock.split(`\n  '${packages.ui}@${version}':\n`)[1]?.split(/\n  [^ ]/)[0];
-  const integrity=/resolution: \{integrity: (sha512-[A-Za-z0-9+/]+={0,2})\}/.exec(entry??'')?.[1];
-  const frozenUi=importer?.split(`'${packages.ui}':\n        specifier: ${version}\n        version: `)[1]?.split('\n')[0]?.split('(')[0];
-  requireValue(integrity && frozenUi===version,'UI frozen version/integrity missing');
-  const uiPath=`https://registry.npmjs.org/@mdbase-dev/ui/-/ui-${version}.tgz`;
-  const response=await fetchImpl(uiPath,{redirect:'error',signal:AbortSignal.timeout(30000)});
-  requireValue(response.ok,'UI registry archive unavailable');
-  const uiBytes=Buffer.from(await response.arrayBuffer());
-  equal('sha512-'+hash(uiBytes,'sha512'),integrity,'UI registry archive integrity mismatch');
+  if(unified)requireValue(version===pin.version,'UI must pin the unified SDK release version');
+  const {path:uiPath,bytes:uiBytes,integrity:uiIntegrity}=await frozenNpm(packages.ui,version,'UI');
+  if(unified) {
+    members.push(await authenticateNpm(packages.ui,uiIntegrity,pin,{fetchImpl}));
+    authentication={...authentication,members};
+  }
   for(const [key,path,bytes] of [['sdk',sdkPath,sdkBytes],['protocol',protocolPath,protocolBytes],['ui',uiPath,uiBytes]]) {
     originals[key]=originalMembers(bytes);
     archives[key]={path,bytes:bytes.length,sha256:hash(bytes),sri:'sha512-'+hash(bytes,'sha512'),members:originals[key].length};
@@ -150,7 +183,9 @@ export async function loadOriginals({target,repoRoot,hashes,installed=false,fetc
   const publication=(await json(join(repoRoot,'config/release-components.json'))).sdkPublication;
   const trust=publication.environments[target];
   requireValue(manifest.name===trust.package && manifest.version===pin.version,'SDK package/version/target mismatch');
-  requireValue(target==='production' ? manifest.private!==true && manifest.publishConfig?.registry==='https://registry.npmjs.org/' : manifest.private===true && manifest.publishConfig===undefined,'SDK distribution policy mismatch');
+  // Legacy staging originals were private release assets; the unified publisher
+  // also publishes @mdbase-dev/sdk-staging to npm, so its staging archive is public.
+  requireValue(target==='production' || unified ? manifest.private!==true && manifest.publishConfig?.registry==='https://registry.npmjs.org/' : manifest.private===true && manifest.publishConfig===undefined,'SDK distribution policy mismatch');
   const ui=JSON.parse(memberBytes(uiBytes,originals.ui,'package.json'));
   requireValue(ui.name===packages.ui && ui.version===version,'UI package identity mismatch');
   const provenance=JSON.parse(member('dist/native/provenance.json'));

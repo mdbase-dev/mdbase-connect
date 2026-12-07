@@ -6,8 +6,26 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { provenSource } from '../../../../scripts/continuous-sdk-release.mjs';
 const repository='mdbase-dev/mdbase-connect';
-const workflow='publish-sdk-npm.yml';
 const need=(ok,message)=>{if(!ok)throw Error('SDK authentication refusal: '+message);};
+// The committed original names its signer. `publish-sdk-npm.yml` signed every
+// legacy original (from main or its exact version tag) and remains valid for
+// those archives. The unified `publish-npm.yml` publishes only from its reserved
+// `v<version>` tag run and also publishes the protocol and UI at that version.
+export const legacyWorkflow='publish-sdk-npm.yml',unifiedWorkflow='publish-npm.yml';
+export function publisher(pin) {
+ const publication=pin?.publication??{};
+ const workflow=[legacyWorkflow,unifiedWorkflow].find(name=>publication.workflow==='.github/workflows/'+name);
+ need(publication.repository===repository && workflow,'unknown SDK publisher');
+ const refs=workflow===unifiedWorkflow?['refs/tags/v'+pin.version]:['refs/heads/main','refs/tags/v'+pin.version];
+ need(refs.includes(publication.ref),'SDK publisher ref mismatch');
+ return {workflow,unified:workflow===unifiedWorkflow,identity:`https://github.com/${repository}/.github/workflows/${workflow}@${publication.ref}`};
+}
+// A unified stable keeps the record of the qualified RC it was promoted from.
+export function unifiedRelease(manifest,pin) {
+ const candidate=manifest?.mdbaseRelease?.candidate;
+ return manifest?.mdbaseRelease?.commit===pin.sourceCommit && typeof candidate==='string' &&
+  candidate.startsWith(pin.version+'-rc.') && /^[1-9][0-9]*$/.test(candidate.slice(pin.version.length+4));
+}
 import { publicBytes } from '../../../../scripts/lib/github-release-download.mjs';
 export { publicBytes };
 // The release must be the exact, published tag. Its prerelease flag must agree
@@ -43,15 +61,30 @@ export async function archiveBytes(url,fetchImpl=fetch,token=process.env.GITHUB_
  return assetBytes(releaseAsset(release,tag,name),fetchImpl,token);
 }
 export async function authenticateProduction(pin,bytes,{fetchImpl=fetch,prove=provenSource}={}) {
+ const {workflow,unified,identity}=publisher(pin);
  const url=`https://registry.npmjs.org/@mdbase-dev/sdk/${pin.version}`;
  const entry=JSON.parse(await publicBytes(url,fetchImpl));
  const sri='sha512-'+createHash('sha512').update(bytes).digest('base64');
  need(entry.name==='@mdbase-dev/sdk' && entry.version===pin.version && entry.dist?.integrity===sri && pin.sri===sri,'exact npm version/archive integrity mismatch');
+ if(unified)need(unifiedRelease(entry,pin),'unified release record mismatch');
  const source=await prove('@mdbase-dev/sdk',{version:pin.version,entry,workflow});
- need(source.commit===pin.sourceCommit && source.identity===`https://github.com/${repository}/.github/workflows/${workflow}@${pin.publication.ref}`,'npm provenance source mismatch');
+ need(source.commit===pin.sourceCommit && source.identity===identity,'npm provenance source mismatch');
  return {kind:'npm-provenance',version:pin.version,source:source.commit};
 }
+// The unified release's other members: same version, signer, tag run and
+// source as the SDK, at the integrity the frozen lock pins.
+export async function authenticateMember(name,sri,pin,{fetchImpl=fetch,prove=provenSource}={}) {
+ const {workflow,unified,identity}=publisher(pin);
+ need(unified,'only a unified SDK release has npm members');
+ const entry=JSON.parse(await publicBytes(`https://registry.npmjs.org/${name}/${pin.version}`,fetchImpl));
+ need(entry.name===name && entry.version===pin.version && entry.dist?.integrity===sri,`exact npm ${name} version/integrity mismatch`);
+ need(unifiedRelease(entry,pin),`${name} release record mismatch`);
+ const source=await prove(name,{version:pin.version,entry,workflow});
+ need(source.commit===pin.sourceCommit && source.identity===identity,`${name} provenance source mismatch`);
+ return {kind:'npm-provenance',name,version:pin.version,source:source.commit};
+}
 export async function stagingArchive(pin,{fetchImpl=fetch,run=execFileSync,token=process.env.GITHUB_TOKEN}={}) {
+ const {workflow}=publisher(pin);
  const tag=`sdk-v${pin.version}`;
  // The job token only lifts anonymous API/download limits; release metadata,
  // digests and attestations are still judged below, so it grants no trust.
