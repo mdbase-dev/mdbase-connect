@@ -10,7 +10,7 @@ import { it } from 'node:test';
 import { parse } from 'yaml';
 import { assertDispatch, assertCheckout, assertAncestor, deploymentFor } from './refs.mjs';
 import { assertUnifiedSdk, loadOriginals, productionPin, compareInstalled, protectedHashes } from './originals.mjs';
-import { authenticateProduction, stagingArchive } from './authentication.mjs';
+import { authenticateProduction, publisher, stagingArchive } from './authentication.mjs';
 import { prepareInstall, productionSdkTargets } from './install-inputs.mjs';
 import { capturePrevious, crawlConcurrency, rollback } from './rollback.mjs';
 import { assertArtifactMetadata, assertArtifactRun, assertArtifactDirectory } from './artifact.mjs';
@@ -48,6 +48,10 @@ it('admits an exact clean ancestor even when main and the dispatch SHA move ahea
   for(const patch of [{SOURCE_SHA:'abcd'},{GITHUB_EVENT_NAME:'push'},{GITHUB_REF:'refs/tags/v1'},{TARGET:'lab'}])assert.throws(()=>assertDispatch({...env,...patch}));
  }finally{await rm(root,{recursive:true,force:true});}
 });
+// The fixture follows the committed pin's signer: a legacy original takes the
+// protocol from a committed file, a unified one takes it (like the UI) from npm
+// at the SDK's release version. npm members are local stand-ins whose integrity
+// replaces the frozen lock's, served by `fetchImpl` and recorded by `authenticateNpm`.
 async function originalsFixture() {
  const root=await mkdtemp(join(tmpdir(),'editor-originals-')),app=join(root,'apps/editor');
  await mkdir(app,{recursive:true});
@@ -62,22 +66,33 @@ async function originalsFixture() {
   await mkdir(join(root,dirname(target.manifest)),{recursive:true});
   await cp(join(repoRoot,target.manifest),join(root,target.manifest));
  }
- const uiDir=join(root,'ui/package');await mkdir(uiDir,{recursive:true});
- await writeFile(join(uiDir,'package.json'),JSON.stringify({name:'@mdbase-dev/ui',version:pkg.dependencies['@mdbase-dev/ui']}));
- await writeFile(join(uiDir,'index.js'),'export const value=1;');
- const ui=execFileSync('tar',['-czf','-','-C',join(root,'ui'),'package']);
- const integrity='sha512-'+createHash('sha512').update(ui).digest('base64');
- const entry=lock.split(`\n  '@mdbase-dev/ui@${pkg.dependencies['@mdbase-dev/ui']}':\n`)[1].split(/\n  [^ ]/)[0];
- lock=lock.replace(entry,entry.replace(/sha512-[A-Za-z0-9+/]+=*/,integrity));
+ const npm=new Map();
+ const npmMember=async name=>{
+  const version=pkg.dependencies[name],dir=join(root,'npm',name.split('/')[1],'package');
+  await mkdir(dir,{recursive:true});
+  await writeFile(join(dir,'package.json'),JSON.stringify({name,version}));
+  await writeFile(join(dir,'index.js'),'export const value=1;');
+  const bytes=execFileSync('tar',['-czf','-','-C',dirname(dir),'package']);
+  const integrity='sha512-'+createHash('sha512').update(bytes).digest('base64');
+  const entry=lock.split(`\n  '${name}@${version}':\n`)[1].split(/\n  [^ ]/)[0];
+  lock=lock.replace(entry,entry.replace(/sha512-[A-Za-z0-9+/]+=*/,integrity));
+  npm.set(`https://registry.npmjs.org/${name}/-/${name.split('/')[1]}-${version}.tgz`,bytes);
+  return bytes;
+ };
+ const ui=await npmMember('@mdbase-dev/ui');
+ const protocolSpec=pkg.dependencies['@mdbase-dev/connect-protocol'];
+ const protocol=protocolSpec.startsWith('file:')?await readFile(join(app,protocolSpec.slice('file:'.length))):await npmMember('@mdbase-dev/connect-protocol');
  await writeFile(join(root,'pnpm-lock.yaml'),lock);
- for(const [name,bytes] of [['@mdbase-dev/sdk',(await productionPin(root)).bytes],['@mdbase-dev/ui',ui],
-  ['@mdbase-dev/connect-protocol',await readFile(join(app,pkg.dependencies['@mdbase-dev/connect-protocol'].slice(5)))]]) {
+ for(const [name,bytes] of [['@mdbase-dev/sdk',(await productionPin(root)).bytes],['@mdbase-dev/ui',ui],['@mdbase-dev/connect-protocol',protocol]]) {
   const installed=join(app,'node_modules',name);await mkdir(installed,{recursive:true});
   execFileSync('tar',['-xzf','-','--strip-components=1','-C',installed],{input:bytes});
  }
- const options={target:'production',repoRoot:root,hashes,fetchImpl:async()=>new Response(ui),
+ const authenticated=[];
+ const fetchImpl=async url=>{assert.ok(npm.has(url),'unexpected fetch '+url);return new Response(npm.get(url));};
+ const authenticateNpm=async(name,integrity,value)=>{authenticated.push([name,integrity,value.publication.workflow]);return {kind:'test-double',name};};
+ const options={target:'production',repoRoot:root,hashes,fetchImpl,authenticateNpm,
   authenticate:async()=>({kind:'test-double'})};
- return {root,app,options};
+ return {root,app,options,ui,protocol,authenticated};
 }
 it('binds current repin metadata, frozen SDK/UI/protocol pins and every installed original member',async()=>{
  const f=await originalsFixture();
@@ -96,30 +111,49 @@ it('binds current repin metadata, frozen SDK/UI/protocol pins and every installe
   await rm(path);await assert.rejects(compareInstalled(f.root,plan.archives,{fetchImpl:f.options.fetchImpl}),/ALL installed/);
   await writeFile(path,'export const value=1;');await writeFile(join(f.app,'node_modules/@mdbase-dev/ui/extra'),'extra');
   await assert.rejects(compareInstalled(f.root,plan.archives,{fetchImpl:f.options.fetchImpl}),/ALL installed/);
-  await assert.rejects(loadOriginals({...f.options,fetchImpl:async()=>new Response('wrong UI')}),/UI registry archive integrity/);
+  await assert.rejects(loadOriginals({...f.options,fetchImpl:async url=>url.includes('/@mdbase-dev/ui/')?new Response('wrong UI'):f.options.fetchImpl(url)}),/UI registry archive integrity/);
  }finally{await rm(f.root,{recursive:true,force:true});}
 });
+// The committed pin is the bytes under test; each signer shape is exercised
+// explicitly so neither path depends on which publisher signed the committed pin.
+const signers=pin=>({
+ legacy:{...pin,publication:{...pin.publication,workflow:'.github/workflows/publish-sdk-npm.yml',ref:'refs/heads/main'}},
+ unified:{...pin,bundledDependencies:[],publication:{...pin.publication,workflow:'.github/workflows/publish-npm.yml',ref:'refs/tags/v'+pin.version}}});
 it('checks exact npm integrity and authenticated publisher source before accepting the production archive',async()=>{
- const {pin,bytes}=await productionPin(repoRoot);
- const options={fetchImpl:async()=>Response.json({name:'@mdbase-dev/sdk',version:pin.version,dist:{integrity:pin.sri}}),
-  prove:async(name,baseline)=>{assert.equal(name,'@mdbase-dev/sdk');assert.equal(baseline.workflow,'publish-sdk-npm.yml');return {commit:pin.sourceCommit,identity:`https://github.com/mdbase-dev/mdbase-connect/.github/workflows/publish-sdk-npm.yml@${pin.publication.ref}`};}};
- await authenticateProduction(pin,bytes,options);
- await assert.rejects(authenticateProduction(pin,Buffer.from('wrong'),options),/integrity/);
- await assert.rejects(authenticateProduction(pin,bytes,{...options,prove:async()=>({commit:source})}),/source mismatch/);
- await assert.rejects(authenticateProduction(pin,bytes,{...options,prove:async()=>{throw Error('bad certificate');}}),/certificate/);
+ const {pin:committed,bytes}=await productionPin(repoRoot);
+ for(const [shape,pin] of Object.entries(signers(committed))) {
+  const workflow=pin.publication.workflow.split('/').at(-1),identity=`https://github.com/mdbase-dev/mdbase-connect/.github/workflows/${workflow}@${pin.publication.ref}`;
+  const record=shape==='unified'?{mdbaseRelease:{commit:pin.sourceCommit,candidate:pin.version+'-rc.2'}}:{};
+  const entry=extra=>async()=>Response.json({name:'@mdbase-dev/sdk',version:pin.version,dist:{integrity:pin.sri},...record,...extra});
+  const options={fetchImpl:entry(),
+   prove:async(name,baseline)=>{assert.equal(name,'@mdbase-dev/sdk');assert.equal(baseline.workflow,workflow);return {commit:pin.sourceCommit,identity};}};
+  await authenticateProduction(pin,bytes,options);
+  await assert.rejects(authenticateProduction(pin,Buffer.from('wrong'),options),/integrity/,shape);
+  await assert.rejects(authenticateProduction(pin,bytes,{...options,prove:async()=>({commit:source,identity})}),/source mismatch/,shape);
+  await assert.rejects(authenticateProduction(pin,bytes,{...options,prove:async()=>({commit:pin.sourceCommit,identity:identity.replace(workflow,'other.yml')})}),/source mismatch/,shape);
+  await assert.rejects(authenticateProduction(pin,bytes,{...options,prove:async()=>{throw Error('bad certificate');}}),/certificate/,shape);
+  if(shape==='unified') {
+   await assert.rejects(authenticateProduction(pin,bytes,{...options,fetchImpl:entry({mdbaseRelease:undefined})}),/unified release record mismatch/);
+   await assert.rejects(authenticateProduction(pin,bytes,{...options,fetchImpl:entry({mdbaseRelease:{commit:source,candidate:pin.version+'-rc.2'}})}),/unified release record mismatch/);
+  }
+ }
 });
 it('pins staging to the production version and verifies both release digests and the repository/workflow/source attestation',async()=>{
- const {pin}=await productionPin(repoRoot),bytes=Buffer.from('staging'),proof=Buffer.from('{}');
- const prefix=`https://github.com/mdbase-dev/mdbase-connect/releases/download/sdk-v${pin.version}/`;
- const release={tag_name:'sdk-v'+pin.version,prerelease:pin.version.includes('-'),draft:false,assets:[
+ const {pin:committed}=await productionPin(repoRoot),bytes=Buffer.from('staging'),proof=Buffer.from('{}');
+ const prefix=`https://github.com/mdbase-dev/mdbase-connect/releases/download/sdk-v${committed.version}/`;
+ const release={tag_name:'sdk-v'+committed.version,prerelease:committed.version.includes('-'),draft:false,assets:[
   {name:'sdk-staging.tgz',digest:'sha256:'+sha(bytes),browser_download_url:prefix+'sdk-staging.tgz'},
   {name:'sdk-staging.tgz.sigstore.json',digest:'sha256:'+sha(proof),browser_download_url:prefix+'sdk-staging.tgz.sigstore.json'}]};
- let called=false;
- const options={token:'',fetchImpl:async url=>url.includes('api.github.com')?Response.json(release):new Response(url.endsWith('.json')?proof:bytes),
-  run:(command,args)=>{called=true;assert.equal(command,'gh');assert.ok(args.includes('--bundle'));assert.ok(args.includes(pin.sourceCommit));assert.ok(args.includes('mdbase-dev/mdbase-connect/.github/workflows/publish-sdk-npm.yml'));}};
- assert.equal((await stagingArchive(pin,options)).authentication.sha256,sha(bytes));assert.equal(called,true);
- await assert.rejects(stagingArchive(pin,{...options,fetchImpl:async url=>url.includes('api.github.com')?Response.json(release):new Response('wrong')}),/digest mismatch/);
- await assert.rejects(stagingArchive(pin,{...options,run:()=>{throw Error('invalid signature');}}),/attestation verification failed/);
+ for(const [shape,pin] of Object.entries(signers(committed))) {
+  let called=false;
+  const options={token:'',fetchImpl:async url=>url.includes('api.github.com')?Response.json(release):new Response(url.endsWith('.json')?proof:bytes),
+   run:(command,args)=>{called=true;assert.equal(command,'gh');assert.ok(args.includes('--bundle'));assert.ok(args.includes(pin.sourceCommit));
+    assert.equal(args[args.indexOf('--signer-workflow')+1],'mdbase-dev/mdbase-connect/'+pin.publication.workflow,shape);
+    assert.equal(args[args.indexOf('--source-ref')+1],pin.publication.ref,shape);}};
+  assert.equal((await stagingArchive(pin,options)).authentication.sha256,sha(bytes));assert.equal(called,true);
+  await assert.rejects(stagingArchive(pin,{...options,fetchImpl:async url=>url.includes('api.github.com')?Response.json(release):new Response('wrong')}),/digest mismatch/);
+  await assert.rejects(stagingArchive(pin,{...options,run:()=>{throw Error('invalid signature');}}),/attestation verification failed/);
+ }
 });
 it('derives the staging frozen install without changing any other dependency',async()=>{
  const f=await originalsFixture();
@@ -708,6 +742,10 @@ it('recovery failures name the fixed refusal or only the error type', () => {
 async function unifiedFixture() {
  const f=await originalsFixture();
  const {pin}=await productionPin(f.root),version=pin.version;
+ if(publisher(pin).unified) {
+  const protocolSri='sha512-'+createHash('sha512').update(f.protocol).digest('base64');
+  return {...f,version,sdk:(await productionPin(f.root)).bytes,protocolSri};
+ }
  const vendor=join(f.app,'vendor'),archivePath=join(vendor,pin.artifact);
  const unpack=join(f.root,'unpack');await mkdir(unpack,{recursive:true});
  execFileSync('tar',['-xzf',archivePath,'-C',unpack]);
@@ -744,10 +782,9 @@ async function unifiedFixture() {
  const sdkInstalled=join(f.app,'node_modules/@mdbase-dev/sdk');
  await rm(sdkInstalled,{recursive:true,force:true});await mkdir(sdkInstalled,{recursive:true});
  execFileSync('tar',['-xzf','-','--strip-components=1','-C',sdkInstalled],{input:sdk});
- const uiFetch=f.options.fetchImpl,authenticated=[];
- const fetchImpl=async url=>url===`https://registry.npmjs.org/@mdbase-dev/connect-protocol/-/connect-protocol-${version}.tgz`?new Response(protocol):uiFetch(url);
- const authenticateNpm=async(name,integrity,value)=>{authenticated.push([name,integrity,value.publication.workflow]);return {kind:'test-double',name};};
- return {...f,version,sdk,protocol,protocolSri,authenticated,options:{...f.options,fetchImpl,authenticateNpm}};
+ const npmFetch=f.options.fetchImpl;
+ const fetchImpl=async url=>url===`https://registry.npmjs.org/@mdbase-dev/connect-protocol/-/connect-protocol-${version}.tgz`?new Response(protocol):npmFetch(url);
+ return {...f,version,sdk,protocol,protocolSri,options:{...f.options,fetchImpl}};
 }
 it('accepts a unified original with its protocol and UI at the same release, each authenticated as a member',async()=>{
  const f=await unifiedFixture();
@@ -779,6 +816,18 @@ it('refuses a legacy original relabelled as unified',async()=>{
  const f=await originalsFixture();
  try {
   const {pin,bytes}=await productionPin(f.root);
-  assert.throws(()=>assertUnifiedSdk(pin,bytes),/unified SDK must take the protocol/);
+  // Repack the committed SDK into the legacy shape: protocol bundled from a file.
+  const unpack=join(f.root,'legacy');await mkdir(unpack,{recursive:true});
+  execFileSync('tar',['-xzf','-','-C',unpack],{input:bytes});
+  const manifestPath=join(unpack,'package/package.json'),manifest=JSON.parse(await readFile(manifestPath,'utf8'));
+  manifest.dependencies['@mdbase-dev/connect-protocol']='file:vendor/protocol.tgz';manifest.bundleDependencies=['@mdbase-dev/connect-protocol'];
+  await writeFile(manifestPath,JSON.stringify(manifest));
+  const archive=join(f.root,'legacy.tgz'),repack=async()=>{execFileSync('tar',['-czf',archive,'-C',unpack,'package']);return readFile(archive);};
+  const unified=signers(pin).unified;
+  const bundled=await repack();
+  assert.throws(()=>assertUnifiedSdk(unified,bundled),/unified SDK must take the protocol/);
+  delete manifest.bundleDependencies;await writeFile(manifestPath,JSON.stringify(manifest));
+  const filePinned=await repack();
+  assert.throws(()=>assertUnifiedSdk(unified,filePinned),/unified SDK must take the protocol/);
  }finally{await rm(f.root,{recursive:true,force:true});}
 });

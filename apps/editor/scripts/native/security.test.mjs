@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { it } from 'node:test';
 import { parse } from 'yaml';
 import { assertProtocolArchive, productionPin } from './originals.mjs';
+import { publisher } from './authentication.mjs';
 import { assertEntryAsset, smoke } from './smoke.mjs';
 import { installTool } from './tool.mjs';
 import { verifyProvenanceBundle } from '../../../../scripts/continuous-sdk-release.mjs';
@@ -31,18 +34,30 @@ it('cryptographically refuses a real public npm bundle when its certificate iden
  assert.equal(response.ok,true);
  const proofs=(await response.json()).attestations.filter(a=>a.predicateType==='https://slsa.dev/provenance/v1');
  assert.equal(proofs.length,1);
- const identity=`https://github.com/mdbase-dev/mdbase-connect/.github/workflows/publish-sdk-npm.yml@${pin.publication.ref}`;
+ // The committed pin names its signer (legacy publish-sdk-npm.yml or unified publish-npm.yml).
+ const {identity}=publisher(pin);
  await verifyProvenanceBundle(proofs[0].bundle,{identity});
+ const other=identity.includes('/publish-npm.yml@')?identity.replace('/publish-npm.yml@','/publish-sdk-npm.yml@'):identity.replace('/publish-sdk-npm.yml@','/publish-npm.yml@');
+ await assert.rejects(verifyProvenanceBundle(proofs[0].bundle,{identity:other}),error=>error.code==='UNTRUSTED_SIGNER_ERROR');
  await assert.rejects(verifyProvenanceBundle(proofs[0].bundle,{identity:'https://github.com/other/repo/.github/workflows/publish.yml@refs/heads/main'}),
   error=>error.code==='UNTRUSTED_SIGNER_ERROR');
 });
 it('refuses any direct protocol bytes that differ from the SDK authenticated bundled archive',async()=>{
- const {pin,bytes}=await productionPin(root);
- const pkg=JSON.parse(await readFile(root+'apps/editor/package.json','utf8'));
- const protocol=await readFile(root+'apps/editor/'+pkg.dependencies['@mdbase-dev/connect-protocol'].slice(5));
- assertProtocolArchive(pin,bytes,protocol);
- assert.throws(()=>assertProtocolArchive(pin,bytes,Buffer.from('different archive')),/byte-identical/);
- assert.throws(()=>assertProtocolArchive({...pin,bundledDependencies:pin.bundledDependencies.map(d=>({...d,sha256:'0'.repeat(64)}))},bytes,protocol),/metadata mismatch/);
+ // A legacy original bundles the protocol; build one so this holds whichever signer the committed pin names.
+ const directory=await mkdtemp(join(tmpdir(),'editor-legacy-protocol-'));
+ try {
+  const protocol=Buffer.from('legacy bundled protocol archive');
+  await mkdir(join(directory,'package/vendor'),{recursive:true});
+  await writeFile(join(directory,'package/package.json'),'{}');
+  await writeFile(join(directory,'package/vendor/protocol.tgz'),protocol);
+  const bytes=execFileSync('tar',['-czf','-','-C',directory,'package']);
+  const pin={bundledDependencies:[{name:'@mdbase-dev/connect-protocol',member:'package/vendor/protocol.tgz',bytes:protocol.length,
+   sha256:createHash('sha256').update(protocol).digest('hex')}]};
+  assertProtocolArchive(pin,bytes,protocol);
+  assert.throws(()=>assertProtocolArchive(pin,bytes,Buffer.from('different archive')),/byte-identical/);
+  assert.throws(()=>assertProtocolArchive({...pin,bundledDependencies:pin.bundledDependencies.map(d=>({...d,sha256:'0'.repeat(64)}))},bytes,protocol),/metadata mismatch/);
+  assert.throws(()=>assertProtocolArchive({bundledDependencies:[]},bytes,protocol),/one SDK bundled protocol required/);
+ }finally{await rm(directory,{recursive:true,force:true});}
 });
 it('scopes the read-only job token to SDK intake rather than dependency installation',async()=>{
  const {jobs,permissions}=parse(await readFile(root+'.github/workflows/editor-pages.yml','utf8'));
