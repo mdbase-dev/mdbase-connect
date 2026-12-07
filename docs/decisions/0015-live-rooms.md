@@ -242,6 +242,14 @@ the diff and the resulting Yjs bytes for a fixed sequence of entries
 - **Rejoining with a document.** A session that lost the stream keeps its
   documents and keeps applying log entries. When the stream returns it sends
   `sync`; same anchor, and Yjs merges both sides exactly.
+- **Seeded before the stream.** A replica joins a room's stream after its
+  session joins the room, so a session that joins while its replica is not yet
+  on the stream finds nobody listed and seeds at its own head. That anchor is
+  usually later than the room's, and announcing it would move every member
+  that is typing in the room's document (read-only while it saves and joins
+  again). When the stream arrives and lists writers, a document seeded without
+  it that nothing was typed in is dropped, and the session joins as a joiner
+  does. One that was typed in stays and is announced, as above (#2648).
 - **Viewers.** A viewer joins the same way and takes whichever document the
   writers hold. Writers ignore the anchor a viewer names. A viewer cannot save,
   so text it shows that no writer saves came from a writer that has gone:

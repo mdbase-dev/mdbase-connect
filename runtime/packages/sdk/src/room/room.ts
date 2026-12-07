@@ -113,6 +113,9 @@ interface Documents {
   unsaved: Uint8Array[];
   /** Some of them were typed here. The rest is other members' to save. */
   mine: boolean;
+  /** Started here while this replica was not on the stream, so the members
+   * it could not see may hold the room's document. */
+  unseen: boolean;
 }
 
 /** A Yjs update that changes nothing. */
@@ -329,8 +332,18 @@ export class Room {
     this.self = self;
     // A member that left and joined again asks as a joiner, and is answered.
     for (const peer of this.answered.keys()) if (!members.some((member) => member.id === peer)) this.answered.delete(peer);
+    const docs = this.docs;
     if (this.asking && !this.writers().length) this.seed();
-    else if (back && this.docs) this.resync();
+    else if (back && docs?.unseen && !docs.mine && !docs.unsaved.length && this.writers().length) {
+      // A replica joins the stream after the session joins the room, so a
+      // session that joined again found nobody listed and started a document
+      // at its later position. Announced, it would win, and every member
+      // typing in the room's document would stop to save and move to it
+      // (#2648). Nothing was typed in it: take the room's document instead.
+      this.leave();
+      this.start();
+    } else if (back && docs) this.resync();
+    if (link && this.docs) this.docs.unseen = false;
     if (writer) {
       // A writer saves at the next pause. A viewer waits for someone to.
       this.disarm();
@@ -468,7 +481,7 @@ export class Room {
   private seed(): void {
     const shadow = shadowDoc();
     seed(shadow, this.head.position, this.body!);
-    this.adopt({ anchor: this.head.position, shadow, live: liveDoc(), unsaved: [], mine: false });
+    this.adopt({ anchor: this.head.position, shadow, live: liveDoc(), unsaved: [], mine: false, unseen: !this.link });
   }
 
   private enter(anchor: number, from: { position: number; update: Uint8Array }, unsaved: Uint8Array): void {
@@ -488,7 +501,7 @@ export class Room {
       return;
     }
     if (textOf(shadow).toString() !== this.body) return;
-    this.adopt({ anchor, shadow, live: liveDoc(), unsaved: [], mine: false }, unsaved);
+    this.adopt({ anchor, shadow, live: liveDoc(), unsaved: [], mine: false, unseen: false }, unsaved);
   }
 
   private adopt(docs: Documents, unsaved?: Uint8Array): void {
