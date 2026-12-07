@@ -284,6 +284,24 @@ describe("a record session in a live room", () => {
         expect(snap(b)).toMatchObject({ room: { status: "live" }, checkpoint: { needsReview: false } });
     });
 
+    it("asks nothing about a word typed just before the page closed when a peer was in the room", async () => {
+        const f = await fixture();
+        const checkpoint = { scope: crypto.randomUUID() };
+        const page = await f.client();
+        const a = await f.open(page, { checkpoint });
+        const b = await f.open(await f.client());
+        text(a).insert(0, "Typed. ");
+        await shows(b, "Typed. " + BODY);
+        // The page goes before the room's pause. Its device keeps the word,
+        // and the peer saves it without the wait a present writer is owed.
+        page.close();
+        await saved(b, "Typed. " + BODY);
+        const again = await f.open(await f.client(), { checkpoint });
+        expect(snap(again).checkpoint).toMatchObject({ needsReview: false, stored: false });
+        await saved(again, "Typed. " + BODY);
+        expect(f.stored().body).toBe("Typed. " + BODY);
+    });
+
     it("keeps unsaved text as a draft when the lease is released, and merges it when saved", async () => {
         const f = await fixture();
         const c = await f.client();

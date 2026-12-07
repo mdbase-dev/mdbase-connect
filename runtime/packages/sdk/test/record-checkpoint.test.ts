@@ -106,6 +106,32 @@ describe("device-local record draft", () => {
         expect(c.session.getSnapshot()).toMatchObject({ body: "Latest typing", checkpoint: { needsReview: false } });
     });
 
+    it("asks about a stored draft when the record has its letters only among other words", async () => {
+        const f = fixture();
+        const first = await f.open();
+        const a = await first.records.open(f.record.id, { checkpoint: f.checkpoint });
+        a.session.setBody("Original ok");
+        await a.session.keepDraft();
+        a.release();
+        first.close();
+        f.replica.editElsewhere(f.record.id, { body: "Original look at this" });
+        const b = await (await f.open()).records.open(f.record.id, { checkpoint: f.checkpoint });
+        expect(b.session.getSnapshot()).toMatchObject({ body: "Original ok", checkpoint: { needsReview: true } });
+    });
+
+    it("drops a stored draft of text typed in two places once the record has both, typed on", async () => {
+        const f = fixture();
+        const first = await f.open();
+        const a = await first.records.open(f.record.id, { checkpoint: f.checkpoint });
+        a.session.setBody("Mine. Original and the");
+        await a.session.keepDraft();
+        a.release();
+        first.close();
+        f.replica.editElsewhere(f.record.id, { body: "Mine. Original and their words" });
+        const b = await (await f.open()).records.open(f.record.id, { checkpoint: f.checkpoint });
+        expect(b.session.getSnapshot()).toMatchObject({ body: "Mine. Original and their words", state: "saved", checkpoint: { needsReview: false } });
+    });
+
     it("drops a stored draft whose text the record already has", async () => {
         const f = fixture();
         const first = await f.open();

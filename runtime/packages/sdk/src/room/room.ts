@@ -343,6 +343,8 @@ export class Room {
     if (this.state === "closed") return;
     const back = link && !this.link;
     const writer = self.writer !== this.self.writer;
+    // A replica that lost the stream lists nobody on it: they are cut off, not gone.
+    const left = (link || !this.link) && this.writers().some((gone) => !members.some((member) => member.id === gone.id));
     this.members = members;
     this.link = link;
     this.self = self;
@@ -360,6 +362,11 @@ export class Room {
       this.start();
     } else if (back && docs) this.resync();
     if (link && this.docs) this.docs.unseen = false;
+    // A writer that is gone saves nothing more, so the wait it was owed is
+    // over: the first writer left saves what it typed now. Its own device
+    // kept that text when its page closed, and asks to write it again if it
+    // opens the note before the log has it.
+    if (left && !this.rank()) this.save();
     if (writer) {
       // A writer saves at the next pause. A viewer waits for someone to.
       this.disarm();

@@ -52,11 +52,28 @@ type Captured = {
 const MAX_ROOM_BODY = 1 << 20;
 // A null key denotes the body. Each field keeps only its latest local intent,
 // even when several writes are accepted on the device before going online.
-/** Whether `whole` has every character of `part`, in order. */
-function runsThrough(part: string, whole: string): boolean {
-    let i = 0;
-    for (let j = 0; i < part.length && j < whole.length; j++) if (part[i] === whole[j]) i++;
-    return i === part.length;
+/** How much of the text beside a typed run has to be beside it in the record. */
+const BESIDE = 16;
+/** Whether `whole` has what `body` added to `base`, which took nothing out:
+ * each run of added text unbroken, with the text it was typed after or
+ * before next to it. Letters found in order among other words are not it. */
+function hasAdded(base: string, body: string, whole: string): boolean {
+    // Both ends are marked, so a run at an end of the note is found only there.
+    const text = `\0${body}\0`, record = `\0${whole}\0`;
+    let kept = 0;
+    for (let at = 0; at < body.length;) {
+        if (body[at] === base[kept]) {
+            kept++;
+            at++;
+            continue;
+        }
+        let end = at + 1;
+        while (end < body.length && body[end] !== base[kept]) end++;
+        // `text` is one mark ahead of `body`.
+        if (!record.includes(text.slice(Math.max(0, at + 1 - BESIDE), end + 1)) && !record.includes(text.slice(at + 1, end + 1 + BESIDE))) return false;
+        at = end;
+    }
+    return kept === base.length;
 }
 // `merged` marks a body the replica merged into the record: `value` is the
 // text this session wrote, which the record need not show while it is pending.
@@ -195,12 +212,12 @@ export class RecordSessionImpl {
     }
     /** Whether `record` already has a draft's text: the draft added to the
      * body it was typed on and took nothing out of it, it sets no field, and
-     * the record has every character of it in order. Text typed in a room
+     * the record has each thing it added where it was typed. Text typed in a room
      * comes back like this when the others in the room saved it, or when the
      * session's last checkpoint landed after the page had gone. Saving it
      * again would write those words a second time. */
     private holds(record: RecordView, base: string | null, body: string, patch: ReadonlyMap<string, unknown>): boolean {
-        return patch.size === 0 && base !== null && runsThrough(base, body) && runsThrough(body, record.body!);
+        return patch.size === 0 && base !== null && (body === base ? body === record.body : hasAdded(base, body, record.body!));
     }
     /** The log cannot take a save now: the client has no replica, or its
      * replica has no log service. */
