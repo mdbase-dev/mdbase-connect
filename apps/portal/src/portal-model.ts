@@ -60,9 +60,12 @@ export function finishDeniedPairing(
 
 export const NEW_COLLECTION = "new-collection";
 
-/** Default collection name suggested when a new account creates its first collection during app sign-in. */
+/** Default collection name suggested when a new account creates its first
+ * collection during app sign-in. Apps declare their own display name, and the
+ * mdbase family registers with a product prefix ("mdbase writer", "mdbase
+ * Reader"), so the prefix is ignored when matching. */
 export function suggestedCollectionName(applicationName: string): string {
-  const normalized = applicationName.trim().toLocaleLowerCase();
+  const normalized = applicationName.trim().toLocaleLowerCase().replace(/^mdbase\s+/, "");
   if (normalized === "tasknotes") return t(i18n)({ message: "Tasks", context: "Suggested collection name" });
   if (normalized === "journal") return t(i18n)({ message: "Journal", context: "Suggested collection name" });
   if (normalized === "writer") return t(i18n)({ message: "Writing", context: "Suggested collection name" });
