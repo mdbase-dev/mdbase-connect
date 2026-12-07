@@ -384,6 +384,52 @@ describe("a room of several", () => {
     expect(b.text).toBe(a.text);
   });
 
+  it("takes the room's document when it joined before its replica reached the stream (#2648)", async () => {
+    // b types in a document started at r0 while the log moves on. a leaves
+    // and joins again; its replica rejoins the stream after the join, so a
+    // starts with nobody listed.
+    const hub = new Hub("one\n");
+    const b = hub.open("b");
+    append(b, "two ");
+    await hub.settle();
+    expect(hub.head).toBeGreaterThan(0);
+    const statuses: string[] = [];
+    b.room.subscribe(() => statuses.push(b.room.status));
+    const a = hub.open("a", { link: false });
+    expect(a.room.status).toBe("live");
+    append(b, "three ");
+    hub.setLink(a, true);
+    for (let i = 0; i < 20; i++) {
+      await wait(50);
+      while (hub.deliver());
+      if (i === 2) append(b, "four ");
+    }
+    // b never stopped taking keys.
+    expect(statuses.filter((s) => s !== "live")).toEqual([]);
+    expect(b.text).toBe("one\ntwo three four ");
+    expect(a.text).toBe(b.text);
+    await hub.settle(5_000);
+    expect(hub.body).toBe(b.text);
+  });
+
+  it("keeps a document started without the stream once something was typed in it", async () => {
+    const hub = new Hub("one\n");
+    const b = hub.open("b");
+    append(b, "two ");
+    await hub.settle();
+    const a = hub.open("a", { link: false });
+    append(a, "mine ");
+    const statuses: string[] = [];
+    a.room.subscribe(() => statuses.push(a.room.status));
+    hub.setLink(a, true);
+    await hub.settle(5_000);
+    // The later document stays, as before: b saves and moves to a's.
+    expect(statuses).toEqual([]);
+    expect(hub.body).toContain("mine ");
+    expect(hub.body).toContain("two ");
+    expect(b.text).toBe(a.text);
+  });
+
   it("lets a viewer watch and applies nothing a viewer sends", async () => {
     const hub = new Hub("one\n");
     const a = hub.open("a");
