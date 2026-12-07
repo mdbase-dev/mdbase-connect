@@ -9,7 +9,7 @@ import {
   ApiError,
   type DevicePairing,
 } from "./api";
-import { fileActionLabel, finishDeniedPairing, pendingPairingChoice, rememberCollection, installationAccountLabel, installationRefusal, managedOriginsFor, message, NEW_COLLECTION, pairingInspectionPath } from "./portal-model";
+import { fileActionLabel, finishDeniedPairing, pendingPairingChoice, rememberCollection, installationAccountLabel, installationRefusal, managedOriginsFor, message, NEW_COLLECTION, pairingInspectionPath, suggestedCollectionName } from "./portal-model";
 import { CollectionPicker, CollectionIdentity, RequestShell, useRequestExpiry } from "./authorization-review";
 import { RequestIdentity, RequestOutcome } from "./authorization-view";
 import { watchPairingCollections, watchPairingPreparation } from "./pairing-progress";
@@ -43,9 +43,19 @@ export function Pairing({ pairingId }: { pairingId: string }) {
   const [createCollections,setCreateCollections] = useState(false);
   const [allowReminders,setAllowReminders] = useState(false);
   const [chosenCollectionId,setChosenCollectionId] = useState("");
+  const creatingFirstCollection = Boolean(
+    pairing?.installation_device
+    && !pairing.approved_at
+    && !pairing.recovery_collection_id
+    && (pairing.collections?.length ?? 0) === 0
+    && pairing.can_create_collection
+    && !pairing.creation?.completed
+  );
   const selectedCollectionId = pairing?.recovery_collection_id && !pairing.approved_at
     ? pairing.collections?.find(c => c.collection_id === pairing.recovery_collection_id)?.collection_id ?? ""
-    : chosenCollectionId;
+    : creatingFirstCollection
+      ? NEW_COLLECTION
+      : chosenCollectionId;
   const [newCollectionName,setNewCollectionName] = useState("");
   const [removingId,setRemovingId] = useState("");
   const [revokingId,setRevokingId] = useState("");
@@ -69,10 +79,12 @@ export function Pairing({ pairingId }: { pairingId: string }) {
     // A pick made on this page before the app sent the person away stays
     // chosen when the app opens the page again, while it is still offered.
     const kept = value.approved_at || !value.return_url ? null : pendingPairingChoice.read(pairingId);
+    const creatingFirst = value.installation_device === true && !value.approved_at && !value.recovery_collection_id
+      && (value.collections?.length ?? 0) === 0 && value.can_create_collection === true && !value.creation?.completed;
     setChosenCollectionId(value.creation && !value.creation.completed ? NEW_COLLECTION
       : value.selected_collection_id || value.creation?.collection_id
         || (kept && value.collections?.some(c => c.collection_id === kept) ? kept : ""));
-    setNewCollectionName(value.creation?.display_name ?? "");
+    setNewCollectionName(value.creation?.display_name ?? (creatingFirst ? suggestedCollectionName(value.connector_name) : ""));
     setCreateCollections(value.retained_create_collections || value.approved_create_collections || value.requested_create_collections || false);
     setAllowReminders(value.timer_consent === true);
   }
@@ -473,6 +485,37 @@ export function Pairing({ pairingId }: { pairingId: string }) {
                   </>
                 )}
                 {pairing.account_selection_confirmed && !pairing.attested && <p role="status">{preparing(preparationError)}</p>}
+                {creatingFirstCollection ? (
+                  <section className="approval-section first-collection-setup" aria-labelledby={`first-collection-${pairingId}`}>
+                    <h2 className="approval-section-title" id={`first-collection-${pairingId}`}><Trans>Create your first collection</Trans></h2>
+                    <p className="approval-section-note">
+                      <Trans>Your notes stay as plain Markdown files with a cloud copy, ready in {literal(pairing.connector_name)} and other mdbase apps.</Trans>
+                    </p>
+                    <div className="installation-choice">
+                      <label htmlFor="installation-collection-name"><Trans>Collection name</Trans></label>
+                      <input
+                        className="mdbase-field"
+                        id="installation-collection-name"
+                        aria-describedby="installation-collection-note"
+                        value={newCollectionName}
+                        placeholder={suggestedCollectionName(pairing.connector_name)}
+                        maxLength={200}
+                        disabled={busy}
+                        readOnly={!!pairing.creation}
+                        onChange={event => setNewCollectionName(event.target.value)}
+                      />
+                      <small id="installation-collection-note">
+                        {pairing.creation
+                          ? <Trans>Creation hasn't finished. Continuing finishes the same named collection.</Trans>
+                          : <Trans>You can rename it or sync it with a folder on your computer later.</Trans>}
+                      </small>
+                    </div>
+                    <p className="field-note first-collection-desktop-note">
+                      <Trans>Already have a folder or Obsidian vault? Sync it in <a href="https://mdbase.dev/downloads/" target="_blank" rel="noreferrer">mdbase Desktop</a>, then return to this page.</Trans>
+                    </p>
+                  </section>
+                ) : (
+                  <>
                     <CollectionPicker
                       label={t(i18n)`Open in ${pairing.connector_name}`}
                       collections={(pairing.collections ?? []).map(collection=>({id:collection.collection_id,name:collection.display_name,kind:collection.kind ? "private" as const : "cloud_copy" as const,
@@ -484,10 +527,12 @@ export function Pairing({ pairingId }: { pairingId: string }) {
                     />
                     {selectedCollectionId === NEW_COLLECTION && <div className="installation-choice">
                       <label htmlFor="installation-collection-name"><Trans>New collection name</Trans></label>
-                      <input className="mdbase-field" id="installation-collection-name" aria-describedby="installation-collection-note" value={newCollectionName} maxLength={200} disabled={busy} readOnly={!!pairing.creation} onChange={event=>setNewCollectionName(event.target.value)} />
-                      <small id="installation-collection-note"><Trans>Approve will create this collection and open it in {literal(pairing.connector_name)}.</Trans></small>
-                      {pairing.creation && <small role="status"><Trans>Creation hasn't finished. Approve continues the same named collection.</Trans></small>}
+                      <input className="mdbase-field" id="installation-collection-name" aria-describedby="installation-collection-note" value={newCollectionName} placeholder={suggestedCollectionName(pairing.connector_name)} maxLength={200} disabled={busy} readOnly={!!pairing.creation} onChange={event=>setNewCollectionName(event.target.value)} />
+                      <small id="installation-collection-note"><Trans>Creates this collection and opens it in {literal(pairing.connector_name)}.</Trans></small>
+                      {pairing.creation && <small role="status"><Trans>Creation hasn't finished. Continuing finishes the same named collection.</Trans></small>}
                     </div>}
+                  </>
+                )}
                     {privateChoice && <p className="field-note"><Trans>This collection stays on your computer. It can connect when a computer signed in to this account is available.</Trans></p>}
                     {privateChoice && !!pairing.private_file_actions?.length && <div className="installation-choice">
                       <strong>{t(i18n)({ message: "File permissions", context: "Application access approval" })}</strong>
@@ -540,7 +585,13 @@ export function Pairing({ pairingId }: { pairingId: string }) {
                       aria-describedby={`pairing-target-${pairingId}`}
                       disabled={busy || !installationAccountLabel(pairing) || !selectedCollectionId || (selectedCollectionId===NEW_COLLECTION ? !pairing.can_create_collection || !newCollectionName.trim() : !pairing.collections?.some(collection=>collection.collection_id===selectedCollectionId))}
                       onClick={()=>void act("approve")}>
-                      {busy ? t(i18n)({ message: "Approving…", context: "Collection connection" }) : t(i18n)`Open ${pairing.connector_name}`}
+                      {busy
+                        ? (creatingFirstCollection
+                            ? t(i18n)({ message: "Creating…", context: "Collection connection" })
+                            : t(i18n)({ message: "Approving…", context: "Collection connection" }))
+                        : creatingFirstCollection
+                          ? t(i18n)`Create and open ${pairing.connector_name}`
+                          : t(i18n)`Open ${pairing.connector_name}`}
                     </button>}
                       </div>
                     </footer>

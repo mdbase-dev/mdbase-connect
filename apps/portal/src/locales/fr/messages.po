@@ -222,6 +222,7 @@ msgid "{0} retained file storage included"
 msgstr "{0} de stockage de fichiers conservés inclus"
 
 #. placeholder {0}: literal(unavailableConnectors.map((connector) => connector.reason === "paused" ? t(i18n)`${connector.connector_name} has remote access paused.` : t(i18n)`${connector.connector_name} is offline.`).join(" "))
+#. placeholder {0}: literal(unavailableConnectors.map((connector) => connector.reason === "paused" ? t(i18n)`${connector.connector_name} has remote access paused.` : t(i18n)`${connector.connector_name} is offline.`).join(" "))
 #: src/authorization-view.tsx
 msgid "{0} Those local collections cannot be selected until their computer is available."
 msgstr "{0} Ces collections locales ne peuvent pas être sélectionnées tant que leur ordinateur n’est pas disponible."
@@ -671,6 +672,11 @@ msgstr "Collection déjà autorisée (actuellement indisponible)"
 msgid "Already connected"
 msgstr "Déjà connecté"
 
+#: src/authority-workflows.tsx
+#: src/authorization-view.tsx
+msgid "Already have a folder or Obsidian vault? Sync it in <0>mdbase Desktop</0>, then return to this page."
+msgstr "Vous avez déjà un dossier ou un coffre Obsidian ? Synchronisez-le dans <0>mdbase Desktop</0>, puis revenez sur cette page."
+
 #: src/auth-view.tsx
 msgid "Already have an account? <0>Sign in</0>"
 msgstr "Vous avez déjà un compte ? <0>Connectez-vous</0>"
@@ -739,11 +745,6 @@ msgstr "Approbation enregistrée"
 #: src/authority-workflows.tsx
 msgid "Approve computer"
 msgstr "Approuver l’ordinateur"
-
-#. placeholder {0}: literal(pairing.connector_name)
-#: src/authority-workflows.tsx
-msgid "Approve will create this collection and open it in {0}."
-msgstr "L’approbation créera cette collection et l’ouvrira dans {0}."
 
 #: src/authority-workflows.tsx
 msgctxt "Collection connection"
@@ -1073,6 +1074,8 @@ msgstr "ID de la collection"
 msgid "Collection invitation link"
 msgstr "Lien d’invitation à la collection"
 
+#: src/authority-workflows.tsx
+#: src/authorization-view.tsx
 #: src/ConnectApp.tsx
 msgid "Collection name"
 msgstr "Nom de la collection"
@@ -1295,6 +1298,16 @@ msgstr "Créer un compte"
 msgid "Create and maintain timers that run while the app is closed."
 msgstr "Créer et gérer des minuteurs qui fonctionnent même lorsque l’application est fermée."
 
+#. placeholder {0}: pairing.connector_name
+#: src/authority-workflows.tsx
+msgid "Create and open {0}"
+msgstr "Créer et ouvrir {0}"
+
+#: src/authorization-view.tsx
+msgctxt "Application access approval"
+msgid "Create and review access"
+msgstr "Créer et examiner l’accès"
+
 #: src/authorization-capabilities.ts
 msgid "Create and update record types and apply declared type packs."
 msgstr "Créer et mettre à jour des types de documents et appliquer les ensembles de types déclarés."
@@ -1318,6 +1331,11 @@ msgstr "Créer des documents"
 msgid "Create records and add files"
 msgstr "Créer des documents et ajouter des fichiers"
 
+#: src/authority-workflows.tsx
+#: src/authorization-view.tsx
+msgid "Create your first collection"
+msgstr "Créer votre première collection"
+
 #: src/authorization-capabilities.ts
 msgid "Create, change, and delete saved view definitions."
 msgstr "Créer, modifier et supprimer des définitions de vues enregistrées."
@@ -1337,8 +1355,17 @@ msgid "Created, but this browser could not clear its request. Retrying will use 
 msgstr "Créée, mais le navigateur n’a pas pu effacer sa demande. Une nouvelle tentative utilisera la même collection."
 
 #: src/authorization-view.tsx
+msgid "Creates a plain mdbase collection with a cloud copy, available from any device. You'll review app permissions next."
+msgstr "Crée une collection mdbase simple avec une copie cloud, accessible depuis n’importe quel appareil. Vous examinerez ensuite les autorisations de l’application."
+
+#: src/authorization-view.tsx
 msgid "Creates a plain mdbase collection with a cloud copy. App access is still approved separately."
 msgstr "Crée une collection mdbase simple avec une copie cloud. L’accès de l’application reste approuvé séparément."
+
+#. placeholder {0}: literal(pairing.connector_name)
+#: src/authority-workflows.tsx
+msgid "Creates this collection and opens it in {0}."
+msgstr "Crée cette collection et l’ouvre dans {0}."
 
 #: src/auth-view.tsx
 msgctxt "Account sign-in"
@@ -1362,14 +1389,19 @@ msgctxt "Application access approval"
 msgid "Creating…"
 msgstr "Création…"
 
+#: src/authority-workflows.tsx
+msgctxt "Collection connection"
+msgid "Creating…"
+msgstr "Création…"
+
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Creating…"
 msgstr "Création…"
 
 #: src/authority-workflows.tsx
-msgid "Creation hasn't finished. Approve continues the same named collection."
-msgstr "La création n’est pas terminée. « Approuver » reprend la même collection nommée."
+msgid "Creation hasn't finished. Continuing finishes the same named collection."
+msgstr "La création n’est pas terminée. Continuer achève la même collection nommée."
 
 #: src/AccountManagement.tsx
 msgctxt "Browser session status"
@@ -1919,6 +1951,11 @@ msgstr "Code de la personne invitée"
 msgid "Join the signup waitlist"
 msgstr "Rejoindre la liste d’attente des inscriptions"
 
+#: src/portal-model.ts
+msgctxt "Suggested collection name"
+msgid "Journal"
+msgstr "Journal personnel"
+
 #: src/auth-view.tsx
 msgctxt "Account sign-in"
 msgid "Just a moment…"
@@ -2309,6 +2346,11 @@ msgstr "Pas encore connecté"
 msgid "Not now"
 msgstr "Pas maintenant"
 
+#: src/portal-model.ts
+msgctxt "Suggested collection name"
+msgid "Notes"
+msgstr "Notes personnelles"
+
 #: src/authorization-view.tsx
 msgid "Nothing is allowed until you review access."
 msgstr "Rien n’est autorisé tant que vous n’avez pas examiné l’accès."
@@ -2649,6 +2691,11 @@ msgstr "Lire des documents et fichiers"
 msgctxt "Application access approval"
 msgid "Read this collection"
 msgstr "Lire cette collection"
+
+#: src/portal-model.ts
+msgctxt "Suggested collection name"
+msgid "Reading"
+msgstr "Lectures"
 
 #: src/ApplicationAccess.tsx
 msgctxt "Connect interface"
@@ -3318,6 +3365,11 @@ msgctxt "Account management"
 msgid "Tailscale identity"
 msgstr "Identité Tailscale"
 
+#: src/portal-model.ts
+msgctxt "Suggested collection name"
+msgid "Tasks"
+msgstr "Tâches"
+
 #: src/auth-view.tsx
 msgid "Terms"
 msgstr "Conditions d’utilisation"
@@ -3854,9 +3906,10 @@ msgctxt "Application access approval"
 msgid "Work with files"
 msgstr "Travailler avec des fichiers"
 
-#: src/authorization-view.tsx
-msgid "Workouts"
-msgstr "Workouts"
+#: src/portal-model.ts
+msgctxt "Suggested collection name"
+msgid "Writing"
+msgstr "Écriture"
 
 #: src/authority-workflows.tsx
 msgid "You allowed reminders for the selected collections."
@@ -3865,6 +3918,10 @@ msgstr "Vous avez autorisé les rappels pour les collections sélectionnées."
 #: src/authority-workflows.tsx
 msgid "You can close this tab."
 msgstr "Vous pouvez fermer cet onglet."
+
+#: src/authority-workflows.tsx
+msgid "You can rename it or sync it with a folder on your computer later."
+msgstr "Vous pourrez la renommer ou la synchroniser avec un dossier sur votre ordinateur plus tard."
 
 #: src/AccountManagement.tsx
 msgid "You will need to sign in again to manage your collections."
@@ -3935,6 +3992,11 @@ msgstr "Votre compte mdbase sera bientôt mis à niveau ; {app} ne peut donc pas
 #: src/portal-model.ts
 msgid "Your mdbase account's upgrade was paused, so {app} can't use it yet. Your account and collections still work with your current mdbase apps. Email support@mdbase.dev if you need help."
 msgstr "La mise à niveau de votre compte mdbase a été suspendue ; {app} ne peut donc pas encore l’utiliser. Votre compte et vos collections fonctionnent toujours avec vos applications mdbase actuelles. Écrivez à support@mdbase.dev si vous avez besoin d’aide."
+
+#. placeholder {0}: literal(pairing.connector_name)
+#: src/authority-workflows.tsx
+msgid "Your notes stay as plain Markdown files with a cloud copy, ready in {0} and other mdbase apps."
+msgstr "Vos notes restent de simples fichiers Markdown avec une copie cloud, prêtes dans {0} et les autres applications mdbase."
 
 #: src/auth-view.tsx
 msgid "Your other browser sessions have been signed out. This browser is now signed in with the new password."

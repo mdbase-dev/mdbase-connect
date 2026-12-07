@@ -222,6 +222,7 @@ msgid "{0} retained file storage included"
 msgstr "Включено хранилище сохранённых файлов объёмом {0}"
 
 #. placeholder {0}: literal(unavailableConnectors.map((connector) => connector.reason === "paused" ? t(i18n)`${connector.connector_name} has remote access paused.` : t(i18n)`${connector.connector_name} is offline.`).join(" "))
+#. placeholder {0}: literal(unavailableConnectors.map((connector) => connector.reason === "paused" ? t(i18n)`${connector.connector_name} has remote access paused.` : t(i18n)`${connector.connector_name} is offline.`).join(" "))
 #: src/authorization-view.tsx
 msgid "{0} Those local collections cannot be selected until their computer is available."
 msgstr "{0} Эти локальные коллекции нельзя выбрать, пока их компьютер недоступен."
@@ -671,6 +672,11 @@ msgstr "Ранее разрешённая коллекция (сейчас не�
 msgid "Already connected"
 msgstr "Уже подключено"
 
+#: src/authority-workflows.tsx
+#: src/authorization-view.tsx
+msgid "Already have a folder or Obsidian vault? Sync it in <0>mdbase Desktop</0>, then return to this page."
+msgstr "Уже есть папка или хранилище Obsidian? Синхронизируйте его в <0>mdbase Desktop</0>, затем вернитесь на эту страницу."
+
 #: src/auth-view.tsx
 msgid "Already have an account? <0>Sign in</0>"
 msgstr "Уже есть учётная запись? <0>Войти</0>"
@@ -739,11 +745,6 @@ msgstr "Подтверждение получено"
 #: src/authority-workflows.tsx
 msgid "Approve computer"
 msgstr "Одобрить компьютер"
-
-#. placeholder {0}: literal(pairing.connector_name)
-#: src/authority-workflows.tsx
-msgid "Approve will create this collection and open it in {0}."
-msgstr "При одобрении коллекция будет создана и открыта в {0}."
 
 #: src/authority-workflows.tsx
 msgctxt "Collection connection"
@@ -1073,6 +1074,8 @@ msgstr "ID коллекции"
 msgid "Collection invitation link"
 msgstr "Ссылка для приглашения в коллекцию"
 
+#: src/authority-workflows.tsx
+#: src/authorization-view.tsx
 #: src/ConnectApp.tsx
 msgid "Collection name"
 msgstr "Название коллекции"
@@ -1295,6 +1298,16 @@ msgstr "Создайте учётную запись"
 msgid "Create and maintain timers that run while the app is closed."
 msgstr "Создавать и поддерживать таймеры, работающие при закрытом приложении."
 
+#. placeholder {0}: pairing.connector_name
+#: src/authority-workflows.tsx
+msgid "Create and open {0}"
+msgstr "Создать и открыть {0}"
+
+#: src/authorization-view.tsx
+msgctxt "Application access approval"
+msgid "Create and review access"
+msgstr "Создать и проверить доступ"
+
 #: src/authorization-capabilities.ts
 msgid "Create and update record types and apply declared type packs."
 msgstr "Создавать и обновлять типы записей и применять заявленные пакеты типов."
@@ -1318,6 +1331,11 @@ msgstr "Создавать записи"
 msgid "Create records and add files"
 msgstr "Создавать записи и добавлять файлы"
 
+#: src/authority-workflows.tsx
+#: src/authorization-view.tsx
+msgid "Create your first collection"
+msgstr "Создайте первую коллекцию"
+
 #: src/authorization-capabilities.ts
 msgid "Create, change, and delete saved view definitions."
 msgstr "Создавать, изменять и удалять определения сохранённых представлений."
@@ -1337,8 +1355,17 @@ msgid "Created, but this browser could not clear its request. Retrying will use 
 msgstr "Создано, но браузеру не удалось убрать запрос. При повторной попытке будет использована та же коллекция."
 
 #: src/authorization-view.tsx
+msgid "Creates a plain mdbase collection with a cloud copy, available from any device. You'll review app permissions next."
+msgstr "Создаёт обычную коллекцию mdbase с облачной копией, доступную с любого устройства. На следующем шаге вы проверите разрешения приложения."
+
+#: src/authorization-view.tsx
 msgid "Creates a plain mdbase collection with a cloud copy. App access is still approved separately."
 msgstr "Создаёт обычную коллекцию mdbase с облачной копией. Доступ приложения по-прежнему одобряется отдельно."
+
+#. placeholder {0}: literal(pairing.connector_name)
+#: src/authority-workflows.tsx
+msgid "Creates this collection and opens it in {0}."
+msgstr "Создаёт эту коллекцию и открывает её в {0}."
 
 #: src/auth-view.tsx
 msgctxt "Account sign-in"
@@ -1362,14 +1389,19 @@ msgctxt "Application access approval"
 msgid "Creating…"
 msgstr "Создание…"
 
+#: src/authority-workflows.tsx
+msgctxt "Collection connection"
+msgid "Creating…"
+msgstr "Создание…"
+
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Creating…"
 msgstr "Создание…"
 
 #: src/authority-workflows.tsx
-msgid "Creation hasn't finished. Approve continues the same named collection."
-msgstr "Создание ещё не завершено. При одобрении будет использована та же коллекция с указанным названием."
+msgid "Creation hasn't finished. Continuing finishes the same named collection."
+msgstr "Создание ещё не завершено. Продолжение завершит ту же коллекцию с указанным названием."
 
 #: src/AccountManagement.tsx
 msgctxt "Browser session status"
@@ -1919,6 +1951,11 @@ msgstr "Код приглашённого пользователя"
 msgid "Join the signup waitlist"
 msgstr "Записаться в очередь на регистрацию"
 
+#: src/portal-model.ts
+msgctxt "Suggested collection name"
+msgid "Journal"
+msgstr "Дневник"
+
 #: src/auth-view.tsx
 msgctxt "Account sign-in"
 msgid "Just a moment…"
@@ -2309,6 +2346,11 @@ msgstr "Пока не подключено"
 msgid "Not now"
 msgstr "Не сейчас"
 
+#: src/portal-model.ts
+msgctxt "Suggested collection name"
+msgid "Notes"
+msgstr "Заметки"
+
 #: src/authorization-view.tsx
 msgid "Nothing is allowed until you review access."
 msgstr "Доступ не будет предоставлен, пока вы его не проверите."
@@ -2649,6 +2691,11 @@ msgstr "Читать записи и файлы"
 msgctxt "Application access approval"
 msgid "Read this collection"
 msgstr "Читать эту коллекцию"
+
+#: src/portal-model.ts
+msgctxt "Suggested collection name"
+msgid "Reading"
+msgstr "Чтение"
 
 #: src/ApplicationAccess.tsx
 msgctxt "Connect interface"
@@ -3318,6 +3365,11 @@ msgctxt "Account management"
 msgid "Tailscale identity"
 msgstr "Учётная запись Tailscale"
 
+#: src/portal-model.ts
+msgctxt "Suggested collection name"
+msgid "Tasks"
+msgstr "Задачи"
+
 #: src/auth-view.tsx
 msgid "Terms"
 msgstr "Условия использования"
@@ -3854,9 +3906,10 @@ msgctxt "Application access approval"
 msgid "Work with files"
 msgstr "Работать с файлами"
 
-#: src/authorization-view.tsx
-msgid "Workouts"
-msgstr "Тренировки"
+#: src/portal-model.ts
+msgctxt "Suggested collection name"
+msgid "Writing"
+msgstr "Тексты"
 
 #: src/authority-workflows.tsx
 msgid "You allowed reminders for the selected collections."
@@ -3865,6 +3918,10 @@ msgstr "Вы разрешили напоминания для выбранных
 #: src/authority-workflows.tsx
 msgid "You can close this tab."
 msgstr "Эту вкладку можно закрыть."
+
+#: src/authority-workflows.tsx
+msgid "You can rename it or sync it with a folder on your computer later."
+msgstr "Позже её можно переименовать или синхронизировать с папкой на компьютере."
 
 #: src/AccountManagement.tsx
 msgid "You will need to sign in again to manage your collections."
@@ -3935,6 +3992,11 @@ msgstr "Ваша учётная запись mdbase скоро будет обн
 #: src/portal-model.ts
 msgid "Your mdbase account's upgrade was paused, so {app} can't use it yet. Your account and collections still work with your current mdbase apps. Email support@mdbase.dev if you need help."
 msgstr "Обновление вашей учётной записи mdbase приостановлено, поэтому {app} пока не может её использовать. Учётная запись и коллекции по-прежнему работают с вашими текущими приложениями mdbase. Если нужна помощь, напишите на support@mdbase.dev."
+
+#. placeholder {0}: literal(pairing.connector_name)
+#: src/authority-workflows.tsx
+msgid "Your notes stay as plain Markdown files with a cloud copy, ready in {0} and other mdbase apps."
+msgstr "Ваши заметки остаются обычными файлами Markdown с облачной копией, готовыми к работе в {0} и других приложениях mdbase."
 
 #: src/auth-view.tsx
 msgid "Your other browser sessions have been signed out. This browser is now signed in with the new password."

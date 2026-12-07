@@ -241,6 +241,70 @@ describe("approval collection chooser",()=>{
     expect(screen.getByRole("button",{name:"Open Reader"})).toBeEnabled();
     expect(vi.mocked(api)).toHaveBeenCalledTimes(1);
   });
+  it("opens directly on first-collection creation with a suggested name when an account has no collections", async () => {
+    let selected = false, attested = false, approved = false;
+    let created: { collection_id: string; display_name: string; completed: boolean } | null = null;
+    let available: Array<{ collection_id: string; display_name: string; role: string }> = [];
+    vi.mocked(api).mockReset().mockImplementation(async (path, options) => {
+      if (options?.method === "POST") {
+        if (path.endsWith("/select-account")) { selected = true; attested = true; return {}; }
+        if (path.endsWith("/collections")) {
+          const { display_name } = JSON.parse(String(options.body));
+          created = { collection_id: "col-1", display_name, completed: true };
+          available = [{ collection_id: "col-1", display_name, role: "owner" }];
+          return { collection_id: "col-1" };
+        }
+        if (path.endsWith("/approve")) { approved = true; return {}; }
+        throw new Error(`Unexpected mutation: ${path}`);
+      }
+      return {
+        pairing: {
+          connector_name: "TaskNotes", approved_at: approved ? "2026-12-06T00:00:00Z" : null,
+          installation_device: true, kind: "app-runtime", account_selection_confirmed: selected,
+          attested, fingerprint: attested ? "1234-5678" : null,
+          signed_in_account_email: "new@example.test", account_email: selected ? "new@example.test" : null,
+          app_origin: "https://app.tasknotes.dev", can_create_collection: true,
+          creation: created, selected_collection_id: created?.collection_id ?? null, collections: available
+        }
+      };
+    });
+    render(<Pairing pairingId="first" />);
+    expect(await screen.findByRole("heading", { name: "Create your first collection" })).toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: "Open in TaskNotes" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("listbox", { name: "Open in TaskNotes" })).not.toBeInTheDocument();
+    expect(screen.queryByText("No collections are available.")).not.toBeInTheDocument();
+    const input = screen.getByRole("textbox", { name: "Collection name" });
+    expect(input).toHaveValue("Tasks");
+    const submit = screen.getByRole("button", { name: "Create and open TaskNotes" });
+    expect(submit).toBeEnabled();
+    expect(vi.mocked(api).mock.calls.some(([, options]) => options?.method === "POST")).toBe(false);
+    fireEvent.change(input, { target: { value: "   " } });
+    expect(submit).toBeDisabled();
+    fireEvent.change(input, { target: { value: "Tasks" } });
+    expect(submit).toBeEnabled();
+    fireEvent.click(submit);
+    expect(await screen.findByRole("heading", { name: "TaskNotes can now use Tasks" })).toBeInTheDocument();
+    expect(vi.mocked(api).mock.calls.filter(([, options]) => options?.method === "POST").map(([path]) => path.split("/").at(-1)))
+      .toEqual(["select-account", "collections", "approve"]);
+  });
+  it("switches to the manual picker without preselecting if a collection is synced while on first-collection setup", async () => {
+    let available: Array<{ collection_id: string; display_name: string; role: string }> = [];
+    vi.mocked(api).mockReset().mockImplementation(async () => ({
+      pairing: {
+        connector_name: "TaskNotes", approved_at: null, installation_device: true, kind: "app-runtime",
+        account_selection_confirmed: false, signed_in_account_email: "new@example.test",
+        app_origin: "https://app.tasknotes.dev", can_create_collection: true, collections: available
+      }
+    }));
+    render(<Pairing pairingId="first" />);
+    expect(await screen.findByRole("heading", { name: "Create your first collection" })).toBeInTheDocument();
+    available = [{ collection_id: "synced-1", display_name: "Obsidian Vault", role: "owner" }];
+    fireEvent(window, new Event("focus"));
+    const option = await screen.findByRole("option", { name: "Obsidian Vault" });
+    expect(option).toHaveAttribute("aria-selected", "false");
+    expect(screen.getByRole("button", { name: "Open TaskNotes" })).toBeDisabled();
+    expect(vi.mocked(api).mock.calls.every(([, options]) => !options?.method)).toBe(true);
+  });
   it.each([["Australia/Melbourne", "Australia/Melbourne"], ["local", null]])("passes the browser time zone %s when creating in pairing", async (reported, expected) => {
     vi.mocked(api).mockReset().mockResolvedValue({ pairing: { ...preparedPairing(), can_create_collection: true } });
     render(<Pairing pairingId="pairing" />);

@@ -60,6 +60,16 @@ export function finishDeniedPairing(
 
 export const NEW_COLLECTION = "new-collection";
 
+/** Default collection name suggested when a new account creates its first collection during app sign-in. */
+export function suggestedCollectionName(applicationName: string): string {
+  const normalized = applicationName.trim().toLocaleLowerCase();
+  if (normalized === "tasknotes") return t(i18n)({ message: "Tasks", context: "Suggested collection name" });
+  if (normalized === "journal") return t(i18n)({ message: "Journal", context: "Suggested collection name" });
+  if (normalized === "writer") return t(i18n)({ message: "Writing", context: "Suggested collection name" });
+  if (normalized === "reader") return t(i18n)({ message: "Reading", context: "Suggested collection name" });
+  return t(i18n)({ message: "Notes", context: "Suggested collection name" });
+}
+
 export function pairingInspectionPath(pairingId: string, search: string): string {
   const incoming = new URLSearchParams(search), query = new URLSearchParams();
   for (const key of ["collection_hint", "return_url"]) {
