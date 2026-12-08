@@ -3,36 +3,13 @@
 // `mcp-noise:<grant key handle>`, existing columns), and is attested by the grant
 // signing key, at consent (`client_noise_key`) or by the one-time attach route.
 import { randomBytes } from "node:crypto";
+import { clientKeyAttachMessage, clientNoiseKeyMessage } from "@mdbase-dev/connect-protocol";
 import { keyPairFromSecret, type KeyPair } from "@mdbase-dev/sdk/thin-client";
 import type { GrantKeyRecord } from "./grant-crypto.js";
 import type { DatabasePool, DatabaseQueryable } from "./db.js";
 import { SecretBox } from "./security.js";
 
-const field = (bytes: Uint8Array) => {
-  const length = Buffer.alloc(4);
-  length.writeUInt32BE(bytes.length);
-  return Buffer.concat([length, bytes]);
-};
-const uuidBytes = (id: string) => {
-  const hex = id.replaceAll("-", "");
-  if (!/^[0-9a-f]{32}$/iu.test(hex)) throw new Error("Invalid UUID.");
-  return Buffer.from(hex, "hex");
-};
-
-/** Matches the control plane's `clientNoiseKeyMessage`. */
-export function clientNoiseKeyMessage(authorizationId: string, publicKey: Uint8Array): Buffer {
-  return Buffer.concat([Buffer.from("mdbase-next client noise key v1\0", "utf8"), field(uuidBytes(authorizationId)), field(publicKey)]);
-}
-
-/** Matches the control plane's `clientKeyAttachMessage`. */
-export function clientKeyAttachMessage(grantId: string, publicKey: Uint8Array, expiresAt: string, nonce: Uint8Array): Buffer {
-  return Buffer.concat([
-    Buffer.from("mdbase-next client noise key attach v1\0", "utf8"),
-    field(uuidBytes(grantId)), field(publicKey), field(Buffer.from(expiresAt, "utf8")), field(nonce)
-  ]);
-}
-
-async function signP1363(grantKey: GrantKeyRecord, message: Buffer): Promise<string> {
+async function signP1363(grantKey: GrantKeyRecord, message: Uint8Array): Promise<string> {
   const signature = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, grantKey.signingPrivateKey, Uint8Array.from(message));
   return Buffer.from(signature).toString("base64url");
 }
@@ -67,14 +44,6 @@ export class NoiseKeyStore {
   async delete(grantKeyHandle: string): Promise<void> {
     await this.db.query("DELETE FROM mcp_grant_keys WHERE handle = $1", [noiseHandle(grantKeyHandle)]);
   }
-}
-
-/** `client_noise_key` form field for an authorization request. */
-export async function clientNoiseKeyField(grantKey: GrantKeyRecord, authorizationId: string, noise: KeyPair): Promise<string> {
-  return JSON.stringify({
-    public_key: Buffer.from(noise.publicKey).toString("base64url"),
-    signature: await signP1363(grantKey, clientNoiseKeyMessage(authorizationId, noise.publicKey))
-  });
 }
 
 /** Body for `POST /v1/next/grants/client-key`. */

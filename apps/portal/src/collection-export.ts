@@ -1,12 +1,10 @@
 import {
-  APPLICATION_AUTHORIZATION_PROTOCOL_VERSION,
-  applicationInstallationIdFromPublicKey,
   authorizationContractRequirements,
   authorizationFiles,
   authorizationOperations,
-  authorizationSigningMessage,
+  createApplicationAuthorizationRequest,
   semanticContractVersion,
-  type ApplicationAuthorizationBinding
+  type ApplicationAuthorizationSigner
 } from "@mdbase-dev/connect-protocol";
 import { parseVersionedAppManifest } from "@mdbase-dev/connect-protocol/manifest";
 import {
@@ -29,9 +27,6 @@ import { zipSync, type Zippable } from "fflate";
 const EXPORT_APP_ID = "dev.mdbase.connect-export";
 const EXPORT_APP_NAME = "mdbase Connect";
 const EXPORT_APP_VERSION = "1.0.0";
-const NOISE_KEY_DOMAIN = new TextEncoder().encode("mdbase-next client noise key v1\0");
-const P256_ORDER = BigInt("0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551");
-const UUID_PATTERN = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const RECORD_BATCH_SIZE = 64;
 const READ_CONCURRENCY = 4;
 const APPROVAL_WAIT_MS = 15_000;
@@ -358,52 +353,13 @@ function base64Url(bytes: Uint8Array): string {
   return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/u, "");
 }
 
-function randomBytes(length: number): Uint8Array {
-  return crypto.getRandomValues(new Uint8Array(length));
-}
-
-function uint32Be(value: number): Uint8Array {
-  const bytes = new Uint8Array(4);
-  new DataView(bytes.buffer).setUint32(0, value);
-  return bytes;
-}
-
-function uuidBytes(value: string): Uint8Array {
-  if (!UUID_PATTERN.test(value)) throw new Error("Expected a collection UUID.");
-  const hex = value.replaceAll("-", "");
-  const out = new Uint8Array(16);
-  for (let i = 0; i < 16; i += 1) out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
-  return out;
-}
-
-function concatBytes(...parts: Uint8Array[]): Uint8Array {
-  const out = new Uint8Array(parts.reduce((sum, part) => sum + part.byteLength, 0));
-  let offset = 0;
-  for (const part of parts) {
-    out.set(part, offset);
-    offset += part.byteLength;
-  }
-  return out;
-}
-
-async function signP256LowS(key: CryptoKey, message: Uint8Array): Promise<Uint8Array> {
-  const signature = new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key, message as BufferSource));
-  if (signature.length !== 64) throw new Error("Unexpected P-256 signature length.");
-  let s = 0n;
-  for (const byte of signature.subarray(32)) s = (s << 8n) | BigInt(byte);
-  if (s <= P256_ORDER / 2n) return signature;
-  let low = P256_ORDER - s;
-  for (let i = 63; i >= 32; i -= 1) {
-    signature[i] = Number(low & 0xffn);
-    low >>= 8n;
-  }
-  return signature;
-}
-
-async function generateP256Pair(algorithm: "ECDSA" | "ECDH", usages: KeyUsage[]): Promise<{ privateKey: CryptoKey; publicKey: string }> {
+async function generateP256Pair(algorithm: "ECDSA" | "ECDH", usages: KeyUsage[]): Promise<ApplicationAuthorizationSigner & { publicKey: string }> {
   const pair = (await crypto.subtle.generateKey({ name: algorithm, namedCurve: "P-256" }, false, usages)) as CryptoKeyPair;
   const raw = new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey));
-  return { privateKey: pair.privateKey, publicKey: base64Url(raw) };
+  return {
+    publicKey: base64Url(raw),
+    sign: async (message) => new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, pair.privateKey, message as BufferSource))
+  };
 }
 
 function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
@@ -521,7 +477,7 @@ async function openPortalExportSession(
   const applicationId = appRecord.id;
   const manifestDigest = appRecord.manifest_digest;
 
-  // 2. Generate ephemeral browser-only keys for this single export session.
+  // 2. Ephemeral browser-only keys for this single export session.
   const [installationSigning, grantAgreement, grantSigning] = await Promise.all([
     generateP256Pair("ECDSA", ["sign"]),
     generateP256Pair("ECDH", ["deriveBits"]),
@@ -556,66 +512,28 @@ async function openPortalExportSession(
   };
 
   try {
-    const installationId = await applicationInstallationIdFromPublicKey(installationSigning.publicKey);
-    const verifier = base64Url(randomBytes(32));
-    const codeChallenge = base64Url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))));
-    const state = base64Url(randomBytes(24));
-    const authorizationId = crypto.randomUUID();
-    const issued = new Date();
-    const binding: ApplicationAuthorizationBinding = {
-      protocol_version: APPLICATION_AUTHORIZATION_PROTOCOL_VERSION,
-      authorization_id: authorizationId,
-      application_id: applicationId,
-      application_declaration_id: EXPORT_APP_ID,
-      application_manifest_digest: manifestDigest,
-      application_installation_id: installationId,
-      installation_signing_public_key: installationSigning.publicKey,
-      grant_agreement_public_key: grantAgreement.publicKey,
-      grant_signing_public_key: grantSigning.publicKey,
-      flow: "authorization_code",
-      authorization_nonce: base64Url(randomBytes(32)),
-      issued_at: issued.toISOString(),
-      expires_at: new Date(issued.getTime() + 10 * 60_000).toISOString(),
-      redirect_uri: redirectUri,
-      state,
-      code_challenge: codeChallenge,
+    const request = await createApplicationAuthorizationRequest({
+      applicationId,
+      manifestDigest,
+      declarationId: EXPORT_APP_ID,
+      redirectUri,
+      operations,
+      ...(files ? { files } : {}),
       contracts,
-      requested_operations: [...operations],
-      ...(files ? { requested_files: files } : {}),
-      collection_id: options.collectionId
-    };
-    const proof = {
-      binding,
-      signature: base64Url(await signP256LowS(installationSigning.privateKey, authorizationSigningMessage(binding)))
-    };
-    const noiseKeyMessage = concatBytes(
-      NOISE_KEY_DOMAIN,
-      uint32Be(16),
-      uuidBytes(authorizationId),
-      uint32Be(32),
-      noiseKey.publicKey
-    );
-    const clientNoiseKey = {
-      public_key: base64Url(noiseKey.publicKey),
-      signature: base64Url(await signP256LowS(grantSigning.privateKey, noiseKeyMessage))
-    };
+      collectionId: options.collectionId,
+      installation: installationSigning,
+      grantAgreementPublicKey: grantAgreement.publicKey,
+      grantSigning,
+      noisePublicKey: noiseKey.publicKey
+    });
+    const { authorizationId, state, codeVerifier: verifier } = request;
 
     // 3. Create the authorization request.
     const startRes = await fetcher(`${origin}/oauth/authorization_request`, {
       method: "POST",
       credentials: "omit",
       headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
-      body: new URLSearchParams({
-        client_id: applicationId,
-        redirect_uri: redirectUri,
-        code_challenge: codeChallenge,
-        code_challenge_method: "S256",
-        state,
-        operations: operations.join(","),
-        collection_id: options.collectionId,
-        application_authorization: JSON.stringify(proof),
-        client_noise_key: JSON.stringify(clientNoiseKey)
-      }),
+      body: request.form,
       signal
     });
     const startBody = await parseJsonBody(startRes);
