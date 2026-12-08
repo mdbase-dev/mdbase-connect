@@ -10,7 +10,7 @@ const local: SyncStatus = { ...synced, mode: "local_only", confirmedThrough: 0, 
 const write = (state: WriteLedgerEntry["state"]): WriteLedgerEntry => ({ mutationId: "0192f3a4-6000-7abc-8def-0123456789ab", records: [], createdAt: 1, state });
 const ledger = (pending = 0, rejected = 0): WriteLedgerSnapshot => ({
   pending: Array.from({ length: pending }, () => write("pending")), rejected: Array.from({ length: rejected }, () => write("rejected")),
-  saveState: rejected ? "rejected" : pending ? "saving" : "saved", restored: true,
+  saveState: rejected ? "rejected" : pending ? "saving" : "saved", deferred: false, restored: true,
 });
 const sync = (status: Partial<SyncStatus>, rest: Omit<SyncInput, "status"> = {}) => summarizeSync({ status: { ...synced, ...status }, ...rest });
 

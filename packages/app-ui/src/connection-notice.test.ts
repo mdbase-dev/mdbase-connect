@@ -23,7 +23,7 @@ it("uses the SDK's write, connection and delivery facts in display order", () =>
 
 it("keeps a missing receipt visible until the SDK clears the entry", () => {
   const write = { mutationId: "11111111-1111-4111-8111-111111111111", records: [], createdAt: 0, state: "rejected" } as const;
-  const writes = { pending: [], restored: true, saveState: "rejected" } as const;
+  const writes = { pending: [], restored: true, deferred: false, saveState: "rejected" } as const;
   const sync = { ...saved, state: "attention", attention: ["rejected"] } as const;
   const unknown = { ...write, problem: { code: "outcome_unknown", recovery: "resolve_outcome", message: "mutation unknown" } } as const;
   const refused = { ...write, problem: { code: "forbidden", recovery: "contact_support", message: "write refused" } } as const;
