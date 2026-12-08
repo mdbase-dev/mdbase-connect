@@ -21,6 +21,7 @@ import { ScheduledEmailWorker } from "./features/email/scheduled-email.js";
 import { UsageRetentionWorker } from "./features/usage/usage-report.js";
 import { EgressMeter, registerHttpEgress } from "./features/usage/egress.js";
 import { OpsMetricsPushWorker, type OpsMetricsPushSetting } from "./features/usage/ops-metrics-push.js";
+import { HeapUsageGauge } from "./platform/heap-usage.js";
 import type { GitHubAuthConfig } from "./features/auth/github-auth.js";
 import type { GoogleAuthConfig } from "./features/auth/google-auth.js";
 import { LogServiceClient } from "./features/next/log-service-client.js";
@@ -218,6 +219,9 @@ export async function buildApp(options: BuildOptions) {
     options.db,
     (error) => app.log.error({ err: error }, "usage retention worker failed")
   );
+  const heapUsage = new HeapUsageGauge(
+    (metric) => app.log.info(metric, "privacy-safe Connect metric")
+  );
   const opsMetricsPush = options.opsMetricsPush?.enabled
     ? new OpsMetricsPushWorker({
         db: options.db,
@@ -359,6 +363,7 @@ export async function buildApp(options: BuildOptions) {
   app.addHook("onClose", async () => {
     await scheduledEmails?.close();
     await usageRetention.close();
+    heapUsage.close();
     await opsMetricsPush?.close();
     await objectGc?.close();
     await fileQuota?.close();
@@ -637,6 +642,7 @@ export async function buildApp(options: BuildOptions) {
   scheduledEmails?.start();
   usageRetention.start();
   egress.start();
+  heapUsage.start();
   opsMetricsPush?.start();
   objectGc?.start();
   fileQuota?.start();

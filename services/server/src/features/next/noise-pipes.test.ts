@@ -92,3 +92,34 @@ it("counts a pipe's client bytes in each direction under the client's bundle fam
     await broker.close();
   }
 });
+
+it("keeps nothing for a daemon socket that closed while its bind was subscribing", async () => {
+  const db = { query: vi.fn() } as unknown as DatabasePool;
+  const broker = new LocalRelayBroker();
+  const device = new Socket();
+  const subscribed: Array<{ subject: string; close: ReturnType<typeof vi.fn> }> = [];
+  const subscribePipe = broker.subscribePipe.bind(broker);
+  broker.subscribePipe = async (subject, handle) => {
+    const binding = await subscribePipe(subject, handle);
+    // The daemon drops its relay socket before the subscription resolves.
+    device.close();
+    const close = vi.fn(() => binding.close());
+    subscribed.push({ subject, close });
+    return { close };
+  };
+  const pipes = new NoisePipes(db, broker);
+  try {
+    await pipes.attach(device as unknown as WebSocket, "connector", "1", "device");
+    expect(subscribed).toHaveLength(1);
+    expect(subscribed[0]!.close).toHaveBeenCalledTimes(1);
+    expect(pipes.isBound(device as unknown as WebSocket, "1", "device")).toBe(false);
+    // A later attach for the same (closed) socket is not refused as a duplicate
+    // of a retained entry; it is dropped the same way.
+    await pipes.attach(device as unknown as WebSocket, "connector", "1", "device");
+    expect(subscribed).toHaveLength(2);
+    expect(subscribed[1]!.close).toHaveBeenCalledTimes(1);
+  } finally {
+    pipes.close();
+    await broker.close();
+  }
+});
