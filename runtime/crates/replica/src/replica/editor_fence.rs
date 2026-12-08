@@ -1392,15 +1392,16 @@ impl<S: Store> Replica<S> {
         state: PublishState,
     ) -> Result<(), StoreError> {
         use crate::store::Provenance;
-        if let (DiskKey::Record(id), [(from, None), (to, Some(revision))]) = (key, targets)
-            && let Some(row) = self
+        if let (DiskKey::Record(id), [(from, None), (to, Some(_))]) = (key, targets)
+            && let Some(mut row) = self
                 .room_row_for_record(*id)
                 .filter(|row| row.path == *from)
                 .cloned()
             && state == PublishState::Published
-            && self.store.disk_revision(to)? == Some(*revision)
-            && self.store.disk_revision(from)?.is_none()
         {
+            // The source removal is published. Only deliveries of text can
+            // still be owed to the editor at the destination.
+            row.steps.retain(|step| step.target.is_some());
             let mut tx = self.moved_room_row(&row, to);
             for path in [from, to] {
                 for mutation in self.waiting_on_path(path) {

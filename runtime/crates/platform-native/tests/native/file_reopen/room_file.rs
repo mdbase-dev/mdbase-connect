@@ -1263,3 +1263,7 @@ mod saved_peer_word {
         delayed_save(false);
     }
 }
+
+mod bound_moves {
+    include!("bound_moves.rs");
+}

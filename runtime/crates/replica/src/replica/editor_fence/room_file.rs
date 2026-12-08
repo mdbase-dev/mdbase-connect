@@ -205,6 +205,7 @@ impl<S: Store> Replica<S> {
         tx: &mut Tx,
         row: &EditorWrite,
         record: &crate::store::RecordRow,
+        old: &str,
         releases: &mut Vec<(SessionId, B16)>,
     ) -> Result<(), StoreError> {
         let destination = &record.path;
@@ -222,14 +223,13 @@ impl<S: Store> Replica<S> {
                 self.store.editor_file_base(destination),
                 Ok(FileBase::Absent)
             )
-            && let Some(old) = self.store.record(&record.id)?
-            && row.pieces(&old.doc).0 == row.pieces(&record.doc).0
-            && self.verify_move_source(tx, row, record.id)?
+            && row.pieces(old).0 == row.pieces(&record.doc).0
+            && self.verify_move_source(row, record.id)?
         {
             // The ordinary fence staged a removal. Existing header deliveries
             // still belong to the same file. The rename itself is a file move.
             tx.editor_writes_put.retain(|r| r.path != row.path);
-            if row.pieces(&old.doc).1 != row.pieces(&record.doc).1 {
+            if row.pieces(old).1 != row.pieces(&record.doc).1 {
                 let mut row = row.clone();
                 let body = sha256(row.pieces(&record.doc).1.as_bytes());
                 row.room_file.as_mut().unwrap().confirmed(body);
@@ -240,22 +240,11 @@ impl<S: Store> Replica<S> {
         self.handoff_room_file(tx, row, Some(&record.doc), releases)
     }
 
-    fn verify_move_source(
-        &mut self,
-        tx: &mut Tx,
-        row: &EditorWrite,
-        id: B16,
-    ) -> Result<bool, StoreError> {
+    fn verify_move_source(&mut self, row: &EditorWrite, id: B16) -> Result<bool, StoreError> {
         let indexed = self.store.disk_revision(&row.path)?;
-        if self
-            .store
-            .editor_file_base(&row.path)
-            .is_ok_and(|read| matches!(read.verified(indexed), FileBase::Text(_)))
-        {
-            return Ok(true);
-        }
-        // Bound autosaves can be set aside without advancing the disk index.
-        // Verify one against its indexed predecessor before moving those bytes.
+        // A locally ingested file can have a revision without an ID. Credit
+        // the verified source before committing the new record path: a
+        // restart between the two can then recover from either location.
         let Ok(observations) = self.store.observe_room_file(&row.path)? else {
             return Ok(false);
         };
@@ -269,7 +258,7 @@ impl<S: Store> Replica<S> {
                 && matches!(o.now, Some(Observed::Text(_)))
             {
                 self.store.credit_room_draft(o.token, id)?;
-                tx.ack_observations.push(o.token);
+                self.ack(o.token)?;
                 verified = true;
             } else {
                 self.store.defer_disk_observations(&[o.token])?;
@@ -392,13 +381,13 @@ impl<S: Store> Replica<S> {
             let Some(previous) = self.room_row_for_record(id) else {
                 continue;
             };
-            if previous.path != record.path {
-                let row = previous.clone();
-                let record = record.clone();
-                self.stage_peer_room_move(tx, &row, &record, releases)?;
-                continue;
-            }
             if let Some(old) = self.store.record(&id)? {
+                if old.path != record.path && previous.path != record.path {
+                    let row = previous.clone();
+                    let record = record.clone();
+                    self.stage_peer_room_move(tx, &row, &record, &old.doc, releases)?;
+                    continue;
+                }
                 let old_body = previous.pieces(&old.doc).1;
                 let new_body = previous.pieces(&record.doc).1;
                 if old_body == new_body {
@@ -477,12 +466,15 @@ impl<S: Store> Replica<S> {
                 .as_ref()
                 .is_some_and(|r| r.modified_seq == record.modified_seq && r.revision == *revision);
             let previous = previous.clone();
-            if previous.path != *path {
+            if let Some(old) = &old
+                && old.path != *path
+                && previous.path != *path
+            {
                 let record = record.clone();
                 if path_key(path) != key && index.contains_path_key(&key) {
                     self.handoff_room_file(tx, &previous, Some(&record.doc), releases)?;
                 } else {
-                    self.stage_peer_room_move(tx, &previous, &record, releases)?;
+                    self.stage_peer_room_move(tx, &previous, &record, &old.doc, releases)?;
                 }
                 continue;
             }

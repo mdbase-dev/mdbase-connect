@@ -209,10 +209,14 @@ mod review_r3 {
     use w::intent::{Create, DocVersion, Document, FileInclusion, Op, SyncSettings};
     const PATH: &str = "notes/a.md";
     const RID: B16 = B16([13; 16]);
+    type ClockHook = Rc<RefCell<Option<Box<dyn Fn() -> bool>>>>;
     #[derive(Clone)]
-    struct Now(Rc<Cell<u64>>);
+    struct Now(Rc<Cell<u64>>, ClockHook);
     impl mdbn_core::host::Clock for Now {
         fn now_ms(&self) -> u64 {
+            if self.1.borrow().as_ref().is_some_and(|hook| hook()) {
+                self.1.borrow_mut().take();
+            }
             self.0.get()
         }
     }
@@ -236,7 +240,12 @@ mod review_r3 {
     fn start(svc: &FakeLogService, tag: &str, n: u8) -> Node {
         let dir = scratch(tag);
         fs::create_dir_all(dir.join("vault/notes")).unwrap();
-        reopen(svc, dir, n, Now(Rc::new(Cell::new(1700000000000))))
+        reopen(
+            svc,
+            dir,
+            n,
+            Now(Rc::new(Cell::new(1700000000000)), Default::default()),
+        )
     }
     fn reopen(svc: &FakeLogService, dir: PathBuf, n: u8, now: Now) -> Node {
         let dev = B16([100 + n; 16]);

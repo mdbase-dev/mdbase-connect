@@ -1419,7 +1419,6 @@ impl<S: Store> Replica<S> {
             let id = row.room_file.as_ref().expect("bound source").record;
             if !o.from_replaced_file
                 && o.provenance == Provenance::Normal
-                && o.base.is_some()
                 && self.store.disk_revision(&from)? == o.base
                 && row
                     .disk

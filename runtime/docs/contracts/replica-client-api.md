@@ -2000,7 +2000,9 @@ A deletion, missing file, open choice, or move that cannot be verified ends
 the binding. A move that also changes the header or meets another claim or
 an occupied destination uses ordinary conditional publication. A released
 holder receives `room-end` with reason `file_released`. A verified draft
-at a released source is offered on the original note.
+observed before release is offered on the original note. If the source changes
+after verification and the conditional move fails, the changed file is offered
+as a separate local copy and the confirmed note is published at its destination.
 
 When the holder leaves or releases the file, a saved body equal to the
 confirmed body, the last agreed body, or one of the last 32 remembered
