@@ -263,6 +263,34 @@ it.each([
   await waitFor(() => expect(f.replica.allRecords[0].body).toBe(body), handover);
 }, 30_000);
 
+it("leaves a room alone while the browser is offline and its checkpoint is pending (#2635)", async () => {
+  const f = await workspace();
+  const client = await f.replica.client();
+  onTestFinished(() => client.close());
+  const a = await f.mount(client);
+  const update = vi.spyOn(client, "update");
+  const seen: unknown[] = [];
+  a.session.subscribe(() => { const s = a.session.getSnapshot(); seen.push([s.state, s.room?.status ?? null]); });
+  const handover = { timeout: 8000 };
+  // What the application entry tells the client when the browser goes offline.
+  const offline = (away: boolean) => act(() => (client as unknown as { setTransportDeferred(away: boolean): void }).setTransportDeferred(away));
+  offline(true);
+  f.replica.stallConfirmations();
+  act(() => a.view.dispatch({ changes: { from: 0, insert: "Replacement " } }));
+  await waitFor(() => expect(f.replica.allRecords[0].pending).toBe(true), handover);
+  await waitFor(() => expect(a.session.getSnapshot()).toMatchObject({ room: { status: "live" }, checkpoint: { stored: true } }), handover);
+  await new Promise(resolve => setTimeout(resolve, NOTE_SESSION_TIMEOUT_MS + 1500));
+  expect(a.session.getSnapshot()).toMatchObject({ room: { status: "live" }, checkpoint: { stored: true } });
+  act(() => a.view.dispatch({ changes: { from: 0, insert: "More " } }));
+  f.replica.stallConfirmations(false);
+  offline(false);
+  await waitFor(() => expect(a.session.getSnapshot()).toMatchObject({ state: "saved", room: { status: "live" } }), handover);
+  expect(update).not.toHaveBeenCalled();
+  expect(seen.map(s => (s as [string, unknown])[1])).not.toContain(null);
+  expect(seen.map(s => (s as [string])[0])).not.toContain("conflict");
+  expect(f.replica.allRecords[0].body).toContain("More Replacement ");
+}, 30_000);
+
 it("flushes an unsettled room save on an open link and rejoins after the log takes the draft", async () => {
   const f = await workspace();
   const a = await f.mount(f.client);
