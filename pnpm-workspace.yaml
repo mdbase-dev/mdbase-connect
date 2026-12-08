@@ -77,8 +77,8 @@ auditConfig:
 
 minimumReleaseAgeExclude:
   - '@mdbase-dev/panels@0.4.0'
-  - '@mdbase-dev/ui@0.9.25'
-  - '@mdbase-dev/connect-protocol@0.9.25'
+  - '@mdbase-dev/ui@0.9.26'
+  - '@mdbase-dev/connect-protocol@0.9.26'
 
 patchedDependencies:
   '@sigstore/core@3.2.1': patches/@sigstore__core@3.2.1.patch
