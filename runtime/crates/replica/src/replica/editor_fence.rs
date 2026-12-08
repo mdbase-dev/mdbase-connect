@@ -22,6 +22,20 @@ use mdbn_wire::{
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Someone went on typing at one place after this file was saved: the record
+/// is the file with one run of text added, and the file removed nothing from
+/// the agreement. The file then holds no text the record lacks.
+fn typed_on(agreed: &str, file: &str, record: &str) -> bool {
+    let prefix: usize = file
+        .chars()
+        .zip(record.chars())
+        .take_while(|(a, b)| a == b)
+        .map(|(c, _)| c.len_utf8())
+        .sum();
+    let mut kept = file.chars();
+    record[prefix..].ends_with(&file[prefix..]) && agreed.chars().all(|c| kept.any(|k| k == c))
+}
+
 const RECLAIM_MS: u64 = 5_000;
 /// A room peer saves after five seconds. Allow time for that checkpoint's round trip.
 pub const ROOM_FILE_RECLAIM_MS: u64 = 15_000;
@@ -126,6 +140,20 @@ impl<S: Store> Replica<S> {
 
     pub(super) fn remember_editor_writes(&mut self, changes: EditorChanges) {
         self.before.extend(changes.ordinary);
+        for row in &changes.paths {
+            if let Some(room) = &row.room_file
+                && let Some(source) = self
+                    .editor_publications
+                    .room_paths
+                    .get(&room.record)
+                    .cloned()
+                && self.editor_publications.paths[&source].path != row.path
+                && (source == path_key(&row.path)
+                    || changes.removed.iter().any(|(key, _)| key == &source))
+            {
+                self.remember_room_move(&source, &row.path);
+            }
+        }
         for (key, end_claim) in changes.removed {
             if let Some(row) = self.editor_publications.paths.remove(&key)
                 && let Some(room) = row.room_file
@@ -481,6 +509,20 @@ impl<S: Store> Replica<S> {
             }
         }
         for (path, target) in targets {
+            if target.is_none()
+                && staged_room_paths.contains(&path_key(&path))
+                && (tx
+                    .editor_writes_del
+                    .iter()
+                    .any(|(key, _)| key == &path_key(&path))
+                    || tx.editor_writes_put.iter().any(|row| {
+                        row.room_file.is_some()
+                            && row.path != path
+                            && path_key(&row.path) == path_key(&path)
+                    }))
+            {
+                continue;
+            }
             if target.is_some()
                 && (!tx.ack_observations.is_empty()
                     || !staged_room_paths.is_empty()
@@ -599,6 +641,15 @@ impl<S: Store> Replica<S> {
         for path in paths {
             let key = path_key(&path);
             let wanted = self.wanted(&path)?;
+            if let Some(row) = self.room_file_row(&path)
+                && let Some(record) = self.store.record(&row.room_file.as_ref().unwrap().record)?
+                && record.path != path
+            {
+                // The confirmed path moved before its file publication finished.
+                // Reconciliation uses both indexed path identities to finish it.
+                self.reserve_editor_file(&key, now);
+                continue;
+            }
             if let Some((id, _)) = wanted {
                 awaiting.push(path.clone());
                 self.reserve_editor_file(&key, now);
@@ -1079,6 +1130,22 @@ impl<S: Store> Replica<S> {
             return Err(ErrorCode::InvalidRequest.err("settled editor callback"));
         };
         let path = row.path.clone();
+        let (result, target) = match result {
+            FenceResult::BufferChanged(buffer) => {
+                if let Err(e) = self.record_write_admission().check_source(&buffer) {
+                    self.editor_publications
+                        .deliveries
+                        .insert(key, Delivery::Failed);
+                    return Err(super::record_admission::record_too_large(e));
+                }
+                if typed_on(&base, &target, &buffer) {
+                    (FenceResult::Applied, buffer)
+                } else {
+                    (FenceResult::BufferChanged(buffer), target)
+                }
+            }
+            other => (other, target),
+        };
         match result {
             FenceResult::Failed => {
                 self.editor_publications
@@ -1141,9 +1208,6 @@ impl<S: Store> Replica<S> {
                 self.editor_publications
                     .deliveries
                     .insert(key.clone(), Delivery::Failed);
-                self.record_write_admission()
-                    .check_source(&buffer)
-                    .map_err(super::record_admission::record_too_large)?;
                 let merge = self.editor_merge(&path, &base, &target, &buffer);
                 if merge.conflicts.is_empty() {
                     if let Some(e) = self
@@ -1311,7 +1375,11 @@ impl<S: Store> Replica<S> {
                     Expect::Revision(h) => Some(*h),
                     Expect::Absent => None,
                 });
-                add(to, revision);
+                if self.room_file_row(from).is_some() {
+                    targets.push((to.clone(), revision));
+                } else {
+                    add(to, revision);
+                }
             }
         }
         targets
@@ -1324,6 +1392,27 @@ impl<S: Store> Replica<S> {
         state: PublishState,
     ) -> Result<(), StoreError> {
         use crate::store::Provenance;
+        if let (DiskKey::Record(id), [(from, None), (to, Some(_))]) = (key, targets)
+            && let Some(mut row) = self
+                .room_row_for_record(*id)
+                .filter(|row| row.path == *from)
+                .cloned()
+            && state == PublishState::Published
+        {
+            // The source removal is published. Only deliveries of text can
+            // still be owed to the editor at the destination.
+            row.steps.retain(|step| step.target.is_some());
+            let mut tx = self.moved_room_row(&row, to);
+            for path in [from, to] {
+                for mutation in self.waiting_on_path(path) {
+                    if !row.steps.iter().any(|s| s.mutation == mutation) {
+                        self.complete_key(&mut tx, mutation, path, true);
+                    }
+                }
+            }
+            self.commit_editor(tx)?;
+            return self.deliver(to);
+        }
         for (path, expected) in targets {
             let known = self.store.disk_revision(path)?;
             let indexed = state == PublishState::Published && known == *expected;
@@ -1466,6 +1555,9 @@ impl<S: Store> Replica<S> {
                 .unwrap_or(disk);
         };
         let delivered = row.file_part(&ack.logical);
+        if typed_on(disk, delivered, saved) {
+            return delivered;
+        }
         let merge = self.editor_merge(path, disk, delivered, saved);
         if merge.conflicts.is_empty() && merge.document == saved {
             return delivered;
@@ -1550,9 +1642,19 @@ impl<S: Store> Replica<S> {
         let key = path_key(path);
         let prefix = row.published_prefix(Some(file));
         let delivered = row.acknowledged.as_ref();
-        let base = self.editor_save_base(path, &row, file, observed, prefix);
         let text = row.file_part(file);
         let target = row.file_part(&target);
+        let base = if delivered.is_none()
+            && matches!(self.editor_publications.deliveries.get(&key), Some(Delivery::Asked { logical, .. }) if row.file_part(logical) == target)
+            && typed_on(disk, target, text)
+        {
+            // The verified save can reach us before the answer. Attribute only
+            // what it shows of the still-current request; it cannot acknowledge
+            // the editor's buffer or an intervening revision.
+            target
+        } else {
+            self.editor_save_base(path, &row, file, observed, prefix)
+        };
         // Core accounts for a concurrent edit which takes the file past the
         // target. Capture only that edit, based on the target it actually shows.
         let (shown, edit, clean) = if base == text {

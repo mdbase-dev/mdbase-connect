@@ -1668,6 +1668,10 @@ pub trait Store {
     fn disk_revision(&self, _path: &str) -> StoreResult<Option<Hash>> {
         Ok(None)
     }
+    /// Record identity credited to these bytes in the file index, if known.
+    fn disk_record_at(&self, _path: &str) -> Option<Uuid> {
+        None
+    }
     /// Every path the store last knew to hold bytes, with their revisions, sorted by
     /// path. Same source as [`Store::disk_revision`].
     fn disk_paths(&self) -> StoreResult<Vec<(String, Hash)>> {

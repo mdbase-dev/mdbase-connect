@@ -39,8 +39,8 @@ use crate::convert;
 use crate::layer::LayerView;
 use crate::plan::{StoreView, effect_keys, mutation_keys};
 use crate::store::{
-    Content, Drift, Expect, Observation, ObservationId, Observed, Page, PendingRow, Provenance,
-    Publish, Store, StoreError, Tx, meta_keys,
+    Content, Drift, Expect, FileBase, Observation, ObservationId, Observed, Page, PendingRow,
+    Provenance, Publish, Store, StoreError, Tx, meta_keys,
 };
 
 /// Native disk convenience only. Async hosts retain/poll the original future.
@@ -211,11 +211,18 @@ impl<S: Store> Replica<S> {
                         // guarded file in place and conditionally create the new path.
                         was = None;
                     } else {
-                        if self.wait_for_editor_base(&old)? {
+                        if self.room_file_row(&old).is_none() && self.wait_for_editor_base(&old)? {
                             continue;
                         }
                         if self.editor_row(&old).is_some() {
-                            was = self.editor_shown(&old);
+                            was = if self.room_file_row(&old).is_some() && now.is_some() {
+                                self.store.disk_revision(&old)?.map(|rev| Shown {
+                                    path: old.clone(),
+                                    rev,
+                                })
+                            } else {
+                                self.editor_shown(&old)
+                            };
                         }
                     }
                 }
@@ -258,12 +265,15 @@ impl<S: Store> Replica<S> {
                             content: Content::Text(doc),
                         })
                     } else if let Some(i) = id {
+                        let keep_bytes = self
+                            .room_row_for_record(i)
+                            .is_some_and(|row| row.path == w.path);
                         Some(Publish::Move {
                             id: i,
                             from: w.path,
                             to: path,
                             expect: Expect::Revision(w.rev),
-                            content: (w.rev != r).then_some(Content::Text(doc)),
+                            content: (!keep_bytes && w.rev != r).then_some(Content::Text(doc)),
                         })
                     } else {
                         None
@@ -565,6 +575,42 @@ impl<S: Store> Replica<S> {
             }
         }
         let known: BTreeMap<String, Hash> = self.store.disk_paths()?.into_iter().collect();
+        // A snapshot or restart may span a confirmed move. An indexed destination
+        // credited to this note is the completed create half of the move; normal
+        // stray cleanup retires the source. Otherwise move the indexed source.
+        let mut moving = BTreeSet::new();
+        for (id, source) in self.editor_publications.room_paths.clone() {
+            let Some((to, _)) = self.read_view_doc(&DiskKey::Record(id))? else {
+                continue;
+            };
+            let row = self.room_file_row(&source).unwrap().clone();
+            if to == row.path {
+                continue;
+            }
+            if self.store.disk_record_at(&to) == Some(id)
+                && matches!(
+                    self.store
+                        .editor_file_base(&to)?
+                        .verified(known.get(&to).copied()),
+                    FileBase::Text(_)
+                )
+            {
+                self.commit_editor(self.moved_room_row(&row, &to))?;
+            } else if self.store.disk_record_at(&row.path) == Some(id)
+                && !wanted.contains_key(&row.path)
+                && !known.contains_key(&to)
+                && let Some(rev) = known.get(&row.path)
+            {
+                moving.insert(row.path.clone());
+                self.before.insert(
+                    DiskKey::Record(id),
+                    Some(Shown {
+                        path: row.path,
+                        rev: *rev,
+                    }),
+                );
+            }
+        }
         let held: std::collections::BTreeSet<String> =
             self.store.holds()?.into_iter().map(|h| h.path).collect();
         for (path, (key, shows)) in &wanted {
@@ -589,7 +635,8 @@ impl<S: Store> Replica<S> {
         // interrupted move or delete.
         let mut stray = Vec::new();
         for (path, rev) in &known {
-            if wanted.contains_key(path)
+            if moving.contains(path)
+                || wanted.contains_key(path)
                 || held.contains(path)
                 || self.refused.fenced(None, &[Some(path)])
             {
@@ -1365,6 +1412,50 @@ impl<S: Store> Replica<S> {
         }
         // Which record is this?
         let from = o.moved_from.clone().unwrap_or_else(|| o.path.clone());
+        if o.moved_from.is_some()
+            && let Some(row) = self.room_file_row(&from)
+            && let Some(file) = text.as_deref()
+        {
+            let id = row.room_file.as_ref().expect("bound source").record;
+            if !o.from_replaced_file
+                && o.provenance == Provenance::Normal
+                && self.store.disk_revision(&from)? == o.base
+                && row
+                    .disk
+                    .as_deref()
+                    .is_some_and(|known| row.pieces(known).0 == row.pieces(file).0)
+                && self.can_move_room_file(row, &o.path, id)?
+                && let Some((source, document)) = self.read_view_doc(&DiskKey::Record(id))?
+                && source == from
+            {
+                let tx = self.moved_room_row(row, &o.path);
+                // External record moves use a Document. Equal predecessor and
+                // successor text encode only the move, including at log replan.
+                let rename = Op::Document(Document {
+                    id,
+                    base: Some(DocVersion {
+                        path: from,
+                        doc: Text::Inline(document.clone()),
+                    }),
+                    new: Some(DocVersion {
+                        path: o.path.clone(),
+                        doc: Text::Inline(document),
+                    }),
+                    if_revision: None,
+                });
+                self.store.credit_room_draft(o.token, id)?;
+                self.before.insert(
+                    DiskKey::Record(id),
+                    Some(Shown {
+                        path: o.path.clone(),
+                        rev: rev(file),
+                    }),
+                );
+                let m = self.capture(vec![rename], Source::External);
+                self.queue_mutation_inner(m, vec![o.token], None, false, tx)?;
+                return Ok(());
+            }
+        }
         if (o.moved_from.is_some() || text.is_none())
             && let Some(row) = self.room_file_row(&from)
         {

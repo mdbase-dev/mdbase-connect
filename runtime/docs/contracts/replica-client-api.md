@@ -1867,7 +1867,8 @@ and an overlap continues to wait for the file.
 
 A change from text to text at a held record path goes to its editor, one
 request at a time. A removal or move uses the ordinary conditional file
-operation against the last verified file and ends the source claim. A move
+operation against the last verified file. A verified move of a bound file carries
+its claim (§14.1). Other moves and removals end the source claim. A move
 destination follows its own claim. Each delivery starts from the verified file.
 An editor whose buffer already hashes to `expected` answers `applied` without editing, even when its
 buffer differs from `base`. After `applied`, further targets queue until a live
@@ -1885,8 +1886,10 @@ force when the report arrived because `applied` supersedes earlier reports. When
 in flight from the previous owner is ordinary outside input and merges like
 any other edit from outside, with the attribution described below for a change
 it shares with an outstanding delivery. Only a live read or verified file write advances
-the known file state. On `buffer_changed` the
-replica merges the returned text with the request's base and target using Core's
+the known file state. On `buffer_changed`, if the returned buffer is the target with one contiguous
+run of text added and the target retained the base text in order, the replica
+acknowledges the logical target with the returned buffer's hash without asking
+again. Otherwise the replica merges the returned text with the request's base and target using Core's
 record merge. It asks again against the returned buffer when the changes merge.
 An overlap waits for an actual file read and goes through ordinary external-edit
 ingest against the pre-write base, including its conflict hold (§8.1). Only an
@@ -1922,7 +1925,9 @@ the replica chooses the base of the person's edit from a live read in this order
 1. A save hashing to the acknowledged buffer uses the delivered logical target.
    This captures typing carried in a merged retry once.
 2. A read equal to the last verified file adds no edit.
-3. Core merges the logical target and the save against the last verified file.
+3. A save that extends the logical target by one contiguous run takes that target
+   as its base when the target retained the verified file's text in order.
+   Otherwise Core merges the logical target and the save against the last verified file.
    If that merge is clean and equals the save, the save is read as the
    editor's buffer saved with the delivered change in it. The logical target
    is the edit base, including when the person edited another property or
@@ -1932,6 +1937,11 @@ the replica chooses the base of the person's edit from a live read in this order
    only what it shows, adds no edit, and leaves the acknowledgement outstanding.
    A shown piece with no other changed piece still at its old text gives the
    logical target as base. With no shown piece the base is the verified file.
+
+A live save that extends a still-current unanswered request by one run also uses
+its logical target as the base when the target retained the verified file's
+text in order. The read supplies file evidence and leaves acknowledgement of the
+buffer to the editor.
 
 Publication still requires file evidence. A delivered change, or a piece of it, that
 the person reverts before the editor has saved it is offered again.
@@ -1979,15 +1989,20 @@ can bind one file at its current confirmed name. A join that would bind a
 missing file, a different note's file, or a file or note with an open choice
 is refused. The editor can join again when the file and note are available.
 
-A rename, deletion, missing file, or open choice (including a header choice)
-ends the binding. Except as below, the holder receives `room-end` with
-reason `file_released`.
-When a peer renames or deletes a bound note whose file holds text the record
-does not, its verified draft is offered as an ordinary choice on the same
-note. A file the confirmed text only typed on from holds no draft. After a
-peer's rename with no draft to offer, the holder stays in the room without a
-bound file, so the checkpoint its editor sends on closing reaches the renamed
-note. A choice opened while bound also takes the verified draft as mine.
+When a peer moves the same note to a free path, the replica conditionally moves
+the receiver's verified file bytes and carries the binding and editor claim to
+that path. When the watcher verifies a move made by the holder, the replica
+submits the path change with the record’s current text and carries the binding
+to the moved file. The editor can report the new name before or after the watcher
+pairs the move. A report naming the former path still holds the moved file until
+the session reports the new path or another record occupies the former path.
+A deletion, missing file, open choice, or move that cannot be verified ends
+the binding. A move that also changes the header or meets another claim or
+an occupied destination uses ordinary conditional publication. A released
+holder receives `room-end` with reason `file_released`. A verified draft
+observed before release is offered on the original note. If the source changes
+after verification and the conditional move fails, the changed file is offered
+as a separate local copy and the confirmed note is published at its destination.
 
 When the holder leaves or releases the file, a saved body equal to the
 confirmed body, the last agreed body, or one of the last 32 remembered
@@ -1998,6 +2013,7 @@ the replica decides once, 15 seconds after exit. If no body change was confirmed
 agreement, it submits the file body. Concurrent changes use the ordinary
 three-way merge from the agreement, with both sides offered on conflict.
 The ordinary external-edit path handles a refused submission.
+If the editor still claims the path, delivery of the confirmed text goes through the fence (§14).
 
 A lost local session has 15 seconds to reclaim the file and rejoin, including
 after a replica restart. Losing the link to the log service leaves an active

@@ -976,6 +976,7 @@ impl<S: Store> ClientApi for Replica<S> {
                 auth,
                 tz: params.timezone.clone(),
                 editors: fence.then(Default::default),
+                former_room_paths: Default::default(),
                 status_sub: false,
                 holds_sub: false,
                 conflicts_sub: false,
@@ -1625,9 +1626,39 @@ impl<S: Store> ClientApi for Replica<S> {
         let mut prepared = std::collections::BTreeMap::new();
         let mut tx = crate::store::Tx::default();
         let settings = self.store.settings().map_err(store_err)?;
-        for editor in editors {
-            mdbn_core::paths::check_path(&editor.path)
+        let previous = &self.sessions[&session].former_room_paths;
+        let mut former = std::collections::BTreeMap::new();
+        let names: std::collections::BTreeSet<_> =
+            editors.iter().map(|e| e.path.as_str()).collect();
+        for report in &editors {
+            mdbn_core::paths::check_path(&report.path)
                 .map_err(|_| ErrorCode::InvalidRequest.err("invalid editor path"))?;
+            let mut editor = report.clone();
+            let reported_key = mdbn_core::paths::path_key(&report.path);
+            if let Some(id) = previous.get(&report.path)
+                && let Some(row) = self.room_row_for_record(*id)
+                && row.path != report.path
+                && self.owner(&row.path) == Some(session)
+                && !names.contains(row.path.as_str())
+                && (mdbn_core::paths::path_key(&row.path) == reported_key
+                    || (self
+                        .read_holder_at(&report.path)
+                        .map_err(store_err)?
+                        .is_none()
+                        && self
+                            .store
+                            .record_at(&reported_key)
+                            .map_err(store_err)?
+                            .is_none()))
+            {
+                former.extend(
+                    previous
+                        .iter()
+                        .filter(|(_, record)| *record == id)
+                        .map(|(path, id)| (path.clone(), *id)),
+                );
+                editor.path.clone_from(&row.path);
+            }
             let key = mdbn_core::paths::path_key(&editor.path);
             if !catalog.is_record_path(&editor.path)
                 || !self
@@ -1694,6 +1725,27 @@ impl<S: Store> ClientApi for Replica<S> {
             .filter(|key| !paths.contains_key(*key))
             .cloned()
             .collect();
+        // A report can name the destination before its watcher move. Leave
+        // the missing source to the existing reclaim deadline until pairing.
+        if reported.iter().any(|(_, id)| id.is_none()) {
+            for key in &ended {
+                if let Some(row) = self.room_file_row(key)
+                    && let Some(room) = &row.room_file
+                    && self.room_member(room.record, session)
+                    && matches!(
+                        self.store.editor_file_base(&row.path).map_err(store_err)?,
+                        crate::store::FileBase::Absent
+                    )
+                {
+                    former.insert(row.path.clone(), room.record);
+                }
+            }
+            for (key, id) in previous {
+                if self.reclaiming_room_file(key) && self.room_member(*id, session) {
+                    former.insert(key.clone(), *id);
+                }
+            }
+        }
         for (key, claim) in &paths {
             if let Some(mut row) = prepared
                 .remove(key)
@@ -1710,12 +1762,17 @@ impl<S: Store> ClientApi for Replica<S> {
         if !tx.editor_writes_put.is_empty() {
             self.commit_editor(tx).map_err(store_err)?;
         }
-        self.sessions
-            .get_mut(&session)
-            .expect("validated session")
-            .editors = Some(paths);
+        let state = self.sessions.get_mut(&session).expect("validated session");
+        state.editors = Some(paths);
+        state.former_room_paths = former;
         for key in ended {
-            if let Some(path) = self.room_file_row(&key).map(|r| r.path.clone()) {
+            if self.room_file_row(&key).is_some_and(|row| {
+                self.sessions[&session]
+                    .former_room_paths
+                    .contains_key(&row.path)
+            }) {
+                self.editor_claim_ended(&key);
+            } else if let Some(path) = self.room_file_row(&key).map(|r| r.path.clone()) {
                 self.resume_room_file(&path).map_err(store_err)?;
             } else {
                 self.editor_claim_ended(&key);

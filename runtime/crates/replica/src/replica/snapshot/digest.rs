@@ -57,6 +57,10 @@ impl DigestIndex {
             .map(|(path, revision)| (path.as_str(), *revision))
     }
 
+    pub(in crate::replica) fn contains_path_key(&self, key: &str) -> bool {
+        self.live.contains(key)
+    }
+
     pub(in crate::replica) fn record_path(
         &self,
         id: &mdbn_wire::common::Uuid,
