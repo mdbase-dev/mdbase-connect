@@ -34,8 +34,11 @@ const P256_ORDER = BigInt("0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b
 const UUID_PATTERN = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const RECORD_BATCH_SIZE = 64;
 const READ_CONCURRENCY = 4;
-const APPROVAL_WAIT_MS = 15_000;
+/** How long a just-approved grant may take to reach the device or hosted replica. */
+const APPROVAL_WAIT_MS = 30_000;
 const APPROVAL_POLL_MS = 1_000;
+/** Attempts per file download; a dropped link reconnects on the same grant in between. */
+const FILE_READ_ATTEMPTS = 3;
 const REVOKE_TIMEOUT_MS = 10_000;
 
 /** Formats that are already compressed; store them without wasting CPU on deflate. */
@@ -311,15 +314,31 @@ export async function collectCollectionFiles(
 
   // 6. Stream binary/non-record files sequentially (each replica holds one leased read region).
   for (const file of fileViews) {
-    signal?.throwIfAborted();
-    const stream = client.files.downloadStream(file, { signal });
-    const bytes = await readStreamBytes(stream, signal);
-    files.set(normalizeArchivePath(file.path), bytes);
+    files.set(normalizeArchivePath(file.path), await downloadFile(client, file, signal));
     completed += 1;
     report();
   }
 
   return files;
+}
+
+/**
+ * Download one file, again from the start when the link drops mid-stream. A stream
+ * does not survive its session, but the client reconnects on the same grant (the
+ * other reads retry inside the SDK). A file that keeps failing is named.
+ */
+async function downloadFile(client: ExportableCollectionClient, file: FileView, signal?: AbortSignal): Promise<Uint8Array> {
+  for (let attempt = 1; ; attempt += 1) {
+    signal?.throwIfAborted();
+    try {
+      return await readStreamBytes(client.files.downloadStream(file, { signal }), signal);
+    } catch (error) {
+      if (signal?.aborted || !isMdbaseError(error, "unavailable")) throw error;
+      if (attempt >= FILE_READ_ATTEMPTS) {
+        throw new Error(`Could not read ${file.path}: ${error.message}`, { cause: error });
+      }
+    }
+  }
 }
 
 /** Export a collection from the signed-in portal into a browser-built `.zip` archive. */
@@ -792,7 +811,7 @@ async function openPortalExportSession(
         client = await connect({
           connector,
           app: { name: EXPORT_APP_NAME, version: EXPORT_APP_VERSION },
-          reconnect: false,
+          reconnect: { minDelayMs: 250, maxDelayMs: 2_000 },
           signal
         });
         return { client, close: cleanup };
@@ -801,6 +820,14 @@ async function openPortalExportSession(
         client = null;
         if (isTransientReplicaAdmissionError(error) && Date.now() < deadline) {
           onProgress?.({ phase: "waiting_for_device" });
+          await abortableDelay(APPROVAL_POLL_MS, signal);
+          continue;
+        }
+        // The route names the hosted replica as soon as the grant is approved, but the
+        // replica only admits it once it has read the grant from the collection log,
+        // a few seconds later. Until then it closes the socket at hello, without a
+        // reason. Retry on this grant: a new export would mint a new grant and race again.
+        if (relayRoute.prologueFirst && isMdbaseError(error, "unavailable") && Date.now() < deadline) {
           await abortableDelay(APPROVAL_POLL_MS, signal);
           continue;
         }

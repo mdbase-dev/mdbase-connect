@@ -12,7 +12,12 @@ import {
   type CollectionExportProgress,
   type ExportableCollectionClient
 } from "./collection-export";
-import type { FileView, QueryResult, RecordView } from "@mdbase-dev/sdk/thin-client";
+import { connect, mdbaseError, type FileView, type QueryResult, type RecordView } from "@mdbase-dev/sdk/thin-client";
+
+vi.mock("@mdbase-dev/sdk/thin-client", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@mdbase-dev/sdk/thin-client")>();
+  return { ...actual, connect: vi.fn(actual.connect) };
+});
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -188,6 +193,7 @@ function makeFakeClient(input: {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.mocked(connect).mockReset();
 });
 
 describe("sanitizeZipFilename", () => {
@@ -327,6 +333,41 @@ describe("collectCollectionFiles and buildCollectionZip", () => {
   });
 });
 
+describe("file downloads across a dropped link", () => {
+  const file = { id: "00000000-0000-7000-8000-000000000201", path: "Attachments/big.bin", bytes: new Uint8Array([7, 8, 9]) };
+
+  function droppingClient(drops: number) {
+    const client = makeFakeClient({ files: [file] });
+    const original = client.files.downloadStream.bind(client.files);
+    let calls = 0;
+    const downloadStream: typeof client.files.downloadStream = (ref, o) => {
+      calls += 1;
+      if (calls > drops) return original(ref, o);
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array([7]));
+          controller.error(mdbaseError("unavailable", "connection to the replica closed"));
+        }
+      });
+      return Object.assign(stream, { file: Promise.resolve({} as FileView) });
+    };
+    return { client: { ...client, files: { ...client.files, downloadStream } }, calls: () => calls };
+  }
+
+  it("downloads a file again from the start after the link drops mid-stream", async () => {
+    const { client, calls } = droppingClient(2);
+    const files = await collectCollectionFiles(client);
+    expect(calls()).toBe(3);
+    expect([...files.get(file.path)!]).toEqual([7, 8, 9]);
+  });
+
+  it("names the file when its download keeps failing", async () => {
+    const { client, calls } = droppingClient(Number.POSITIVE_INFINITY);
+    await expect(collectCollectionFiles(client)).rejects.toThrow("Could not read Attachments/big.bin: connection to the replica closed");
+    expect(calls()).toBe(3);
+  });
+});
+
 describe("portal export grant handshake and cleanup", () => {
   const collectionId = "22222222-2222-4222-8222-222222222222";
   const applicationId = "33333333-3333-4333-8333-333333333333";
@@ -403,6 +444,104 @@ describe("portal export grant handshake and cleanup", () => {
       collection_id: collectionId,
       file_actions: ["list", "read"]
     });
+  });
+
+  function hostedControlPlane() {
+    const calls: Array<{ method: string; path: string }> = [];
+    let state = "";
+    let grants = 0;
+    const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const method = init?.method ?? "GET";
+      const bodyText = init?.body instanceof URLSearchParams ? init.body.toString() : undefined;
+      calls.push({ method, path: url.pathname });
+      if (url.pathname === "/v1/apps/register") {
+        return Response.json({ application: { id: applicationId, manifest_digest: manifestDigest } });
+      }
+      if (url.pathname === "/oauth/authorization_request") {
+        const params = new URLSearchParams(bodyText);
+        state = params.get("state") ?? "";
+        const auth = JSON.parse(params.get("application_authorization") ?? "{}");
+        return Response.json({ authorization_id: auth.binding.authorization_id, expires_in: 600 });
+      }
+      if (url.pathname === "/oauth/authorize") return new Response(null, { status: 302, headers: { location: "/authorize/ok" } });
+      if (url.pathname.endsWith("/approve")) return Response.json({ ok: true });
+      if (url.pathname.endsWith("/status")) {
+        return Response.json({ status: "approved", redirect_uri: `https://connect.mdbase.dev/export-callback?code=c&state=${encodeURIComponent(state)}` });
+      }
+      if (url.pathname === "/oauth/token") {
+        grants += 1;
+        return Response.json({ access_token: `tok-${grants}`, grant_id: `${grantId.slice(0, -1)}${grants}` });
+      }
+      if (url.pathname === `/v1/next/collections/${collectionId}/route`) {
+        return Response.json({
+          collection: collectionId,
+          grant: `${grantId.slice(0, -1)}${grants}`,
+          targets: [{ kind: "hosted", device: "55555555-5555-4555-8555-555555555555", noise_pk: "ab".repeat(32), url: "wss://hosted.test/v1/hosted/app", online: false }],
+          availability: { state: "available" }
+        });
+      }
+      if (url.pathname.startsWith("/v1/grants/") && method === "DELETE") return Response.json({ ok: true });
+      return new Response("not found", { status: 404 });
+    });
+    return { fetcher, calls };
+  }
+
+  const handshakeClosed = () => mdbaseError("unavailable", "connection closed during the handshake");
+
+  it("waits on the same grant until the hosted replica admits it, on every export of a Cloud copy", async () => {
+    const { fetcher, calls } = hostedControlPlane();
+    const sessions: Array<{ close: ReturnType<typeof vi.fn> }> = [];
+    vi.mocked(connect).mockImplementation(async () => {
+      // The replica refuses each export's first hello: it has not read the new grant yet.
+      if (vi.mocked(connect).mock.calls.length % 2 === 1) throw handshakeClosed();
+      const session = Object.assign(makeFakeClient({ resources: [{ path: "mdbase.yaml", text: "spec_version: \"0.2.1\"\n" }] }), { close: vi.fn() });
+      sessions.push(session);
+      return session as never;
+    });
+
+    for (const attempt of [1, 2]) {
+      const result = await exportCollectionAsZip({
+        baseUrl: "https://connect.mdbase.dev",
+        collectionId,
+        collectionName: "Cloud notes",
+        mode: "cloud_copy",
+        fetch: fetcher as unknown as typeof fetch
+      });
+      expect(result.fileCount).toBe(1);
+      expect(calls.filter((call) => call.path === "/oauth/token")).toHaveLength(attempt);
+      expect(calls.filter((call) => call.method === "DELETE")).toHaveLength(attempt);
+    }
+    expect(vi.mocked(connect)).toHaveBeenCalledTimes(4);
+    expect(vi.mocked(connect).mock.calls.every(([options]) => options.reconnect !== false)).toBe(true);
+    expect(sessions.every((session) => session.close.mock.calls.length === 1)).toBe(true);
+  });
+
+  it("gives up and revokes the grant when the hosted replica never admits it", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const { fetcher, calls } = hostedControlPlane();
+      vi.mocked(connect).mockImplementation(async () => { throw handshakeClosed(); });
+      let settled = false;
+      const outcome = exportCollectionAsZip({
+        baseUrl: "https://connect.mdbase.dev",
+        collectionId,
+        collectionName: "Cloud notes",
+        mode: "cloud_copy",
+        fetch: fetcher as unknown as typeof fetch
+      }).then(() => null, (error: unknown) => error).finally(() => { settled = true; });
+      // Key generation is real async work; the retry loop after it runs on fake time.
+      await vi.waitFor(() => expect(vi.mocked(connect)).toHaveBeenCalled(), { timeout: 10_000 });
+      for (let tick = 0; !settled && tick < 100; tick += 1) await vi.advanceTimersByTimeAsync(1_000);
+      expect(settled).toBe(true);
+      const error = await outcome;
+      expect(error).toMatchObject({ code: "unavailable", message: "connection closed during the handshake" });
+      expect(vi.mocked(connect).mock.calls.length).toBeGreaterThan(20);
+      expect(calls.filter((call) => call.path === "/oauth/token")).toHaveLength(1);
+      expect(calls.filter((call) => call.method === "DELETE")).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("inspects the live local connector offer and reports paused local collections", async () => {
