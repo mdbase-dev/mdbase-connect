@@ -98,6 +98,13 @@ export class NoisePipes {
     const open = await this.broker.subscribePipe(pipeSubject("open", connectorId, generation), (data) => {
       void this.open(socket, data).catch(() => undefined);
     });
+    // A socket that closed while the bind was in flight has already emitted
+    // `close`, so the listener below would never run and the entry (with the
+    // socket and its subscription) would stay in `sockets` for the process's life.
+    if (socket.readyState === 3 /* CLOSED */) {
+      await open.close();
+      return;
+    }
     this.sockets.set(socket, { connectorId, generation, deviceId, open, pipes: new Map() });
     socket.once("close", () => void this.detach(socket, "connector_offline"));
   }
