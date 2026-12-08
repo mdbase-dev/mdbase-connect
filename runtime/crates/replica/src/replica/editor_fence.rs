@@ -50,6 +50,7 @@ pub(crate) struct EditorPublications {
 }
 #[derive(Debug, Clone)]
 pub(crate) struct EditorClaim {
+    pub(super) former_path: Option<String>,
     pub(super) path: String,
     // Only the latest clean report can confirm a delivery. A dirty report
     // withdraws it and applying another delivery supersedes it.
@@ -140,6 +141,19 @@ impl<S: Store> Replica<S> {
 
     pub(super) fn remember_editor_writes(&mut self, changes: EditorChanges) {
         self.before.extend(changes.ordinary);
+        for row in &changes.paths {
+            if let Some(room) = &row.room_file
+                && let Some(source) = self
+                    .editor_publications
+                    .room_paths
+                    .get(&room.record)
+                    .cloned()
+                && source != path_key(&row.path)
+                && changes.removed.iter().any(|(key, _)| key == &source)
+            {
+                self.remember_room_move(&source, &row.path);
+            }
+        }
         for (key, end_claim) in changes.removed {
             if let Some(row) = self.editor_publications.paths.remove(&key)
                 && let Some(room) = row.room_file
@@ -613,6 +627,15 @@ impl<S: Store> Replica<S> {
         for path in paths {
             let key = path_key(&path);
             let wanted = self.wanted(&path)?;
+            if let Some(row) = self.room_file_row(&path)
+                && let Some(record) = self.store.record(&row.room_file.as_ref().unwrap().record)?
+                && record.path != path
+            {
+                // The confirmed path moved before its file publication finished.
+                // Reconciliation uses both indexed path identities to finish it.
+                self.reserve_editor_file(&key, now);
+                continue;
+            }
             if let Some((id, _)) = wanted {
                 awaiting.push(path.clone());
                 self.reserve_editor_file(&key, now);
@@ -1338,7 +1361,11 @@ impl<S: Store> Replica<S> {
                     Expect::Revision(h) => Some(*h),
                     Expect::Absent => None,
                 });
-                add(to, revision);
+                if self.room_file_row(from).is_some() {
+                    targets.push((to.clone(), revision));
+                } else {
+                    add(to, revision);
+                }
             }
         }
         targets
@@ -1351,6 +1378,26 @@ impl<S: Store> Replica<S> {
         state: PublishState,
     ) -> Result<(), StoreError> {
         use crate::store::Provenance;
+        if let (DiskKey::Record(id), [(from, None), (to, Some(revision))]) = (key, targets)
+            && let Some(row) = self
+                .room_row_for_record(*id)
+                .filter(|row| row.path == *from)
+                .cloned()
+            && state == PublishState::Published
+            && self.store.disk_revision(to)? == Some(*revision)
+            && self.store.disk_revision(from)?.is_none()
+        {
+            let mut tx = self.moved_room_row(&row, to);
+            for path in [from, to] {
+                for mutation in self.waiting_on_path(path) {
+                    if !row.steps.iter().any(|s| s.mutation == mutation) {
+                        self.complete_key(&mut tx, mutation, path, true);
+                    }
+                }
+            }
+            self.commit_editor(tx)?;
+            return self.deliver(to);
+        }
         for (path, expected) in targets {
             let known = self.store.disk_revision(path)?;
             let indexed = state == PublishState::Published && known == *expected;
@@ -1580,9 +1627,19 @@ impl<S: Store> Replica<S> {
         let key = path_key(path);
         let prefix = row.published_prefix(Some(file));
         let delivered = row.acknowledged.as_ref();
-        let base = self.editor_save_base(path, &row, file, observed, prefix);
         let text = row.file_part(file);
         let target = row.file_part(&target);
+        let base = if delivered.is_none()
+            && matches!(self.editor_publications.deliveries.get(&key), Some(Delivery::Asked { logical, .. }) if row.file_part(logical) == target)
+            && typed_on(disk, target, text)
+        {
+            // The verified save can reach us before the answer. Attribute only
+            // what it shows of the still-current request; it cannot acknowledge
+            // the editor's buffer or an intervening revision.
+            target
+        } else {
+            self.editor_save_base(path, &row, file, observed, prefix)
+        };
         // Core accounts for a concurrent edit which takes the file past the
         // target. Capture only that edit, based on the target it actually shows.
         let (shown, edit, clean) = if base == text {

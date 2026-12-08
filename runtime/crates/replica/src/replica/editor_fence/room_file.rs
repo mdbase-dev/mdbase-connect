@@ -105,16 +105,7 @@ impl<S: Store> Replica<S> {
             self.store.credit_room_draft(o.token, id)?;
             tx.ack_observations.push(o.token);
         }
-        if theirs.is_some() && !tx.holds_put.iter().any(|h| h.id == id) {
-            // Renamed with no draft to offer. The file moves away from its
-            // editor, whose unsaved text is in the room: the member stays and
-            // saves it as a checkpoint when the editor closes.
-            if let Some(staged) = Self::staged_room_row(tx, row, id) {
-                staged.room_file = None;
-            }
-        } else {
-            self.release_room_file(tx, row, releases);
-        }
+        self.release_room_file(tx, row, releases);
         Ok(())
     }
 
@@ -169,6 +160,165 @@ impl<S: Store> Replica<S> {
         tx.editor_writes_put.last_mut()
     }
 
+    /// A path-only publication can move the editor's bytes without asking
+    /// the editor to change its document. Keep the binding at the source
+    /// until the conditional file operation actually succeeds.
+    fn stage_peer_room_move(
+        &mut self,
+        tx: &mut Tx,
+        row: &EditorWrite,
+        record: &crate::store::RecordRow,
+        releases: &mut Vec<(SessionId, B16)>,
+    ) -> Result<(), StoreError> {
+        let destination = &record.path;
+        let key = path_key(destination);
+        if row.disk.is_some()
+            && self
+                .store
+                .disk_record_at(&row.path)
+                .is_none_or(|id| id == record.id)
+            && path_key(&row.path) != key
+            && !self.relevant(destination)
+            && self.store.record_at(&key)?.is_none_or(|id| id == record.id)
+            && !tx
+                .records_put
+                .iter()
+                .any(|r| r.id != record.id && path_key(&r.path) == path_key(&row.path))
+            && !tx
+                .holds_put
+                .iter()
+                .any(|h| h.id == record.id || path_key(&h.path) == key)
+            && self
+                .store
+                .holds()?
+                .iter()
+                .all(|h| h.id != record.id && path_key(&h.path) != key)
+            && self
+                .store
+                .mirrors_path(destination, &self.store.settings()?)?
+            && matches!(self.store.editor_file_base(destination)?, FileBase::Absent)
+            && let Some(old) = self.store.record(&record.id)?
+            && row.pieces(&old.doc).0 == row.pieces(&record.doc).0
+            && self.verify_move_source(tx, row, record.id)?
+        {
+            // The ordinary fence staged a removal. Existing header deliveries
+            // still belong to the same file. The rename itself is a file move.
+            tx.editor_writes_put.retain(|r| r.path != row.path);
+            if row.pieces(&old.doc).1 != row.pieces(&record.doc).1 {
+                let mut row = row.clone();
+                let body = sha256(row.pieces(&record.doc).1.as_bytes());
+                row.room_file.as_mut().unwrap().confirmed(body);
+                tx.editor_writes_put.push(row);
+            }
+            return Ok(());
+        }
+        self.handoff_room_file(tx, row, Some(&record.doc), releases)
+    }
+
+    fn verify_move_source(
+        &mut self,
+        tx: &mut Tx,
+        row: &EditorWrite,
+        id: B16,
+    ) -> Result<bool, StoreError> {
+        let indexed = self.store.disk_revision(&row.path)?;
+        if matches!(
+            self.store.editor_file_base(&row.path)?.verified(indexed),
+            FileBase::Text(_)
+        ) {
+            return Ok(true);
+        }
+        // Bound autosaves can be set aside without advancing the disk index.
+        // Verify one against its indexed predecessor before moving those bytes.
+        let Ok(observations) = self.store.observe_room_file(&row.path)? else {
+            return Ok(false);
+        };
+        let mut verified = false;
+        for o in observations {
+            if o.path == row.path
+                && o.moved_from.is_none()
+                && !o.from_replaced_file
+                && o.provenance == crate::store::Provenance::Normal
+                && o.base == indexed
+                && matches!(o.now, Some(Observed::Text(_)))
+            {
+                self.store.credit_room_draft(o.token, id)?;
+                tx.ack_observations.push(o.token);
+                verified = true;
+            } else {
+                self.store.defer_disk_observations(&[o.token])?;
+            }
+        }
+        Ok(verified)
+    }
+
+    pub(in crate::replica) fn moved_room_row(&self, row: &EditorWrite, path: &str) -> Tx {
+        let from = path_key(&row.path);
+        let to = path_key(path);
+        let mut moved = row.clone();
+        moved.path = path.into();
+        let mut tx = Tx {
+            editor_writes_del: vec![(from.clone(), false)],
+            editor_writes_put: vec![moved],
+            ..Tx::default()
+        };
+        for step in &row.steps {
+            if let Some(EditorOutcome::Pending { deadline, paths }) =
+                self.editor_publications.outcomes.get(&step.mutation)
+            {
+                let mut paths = paths.clone();
+                for key in &mut paths {
+                    if *key == from {
+                        key.clone_from(&to);
+                    }
+                }
+                paths.sort();
+                paths.dedup();
+                tx.editor_outcomes_put.push((
+                    step.mutation,
+                    EditorOutcome::Pending {
+                        deadline: *deadline,
+                        paths,
+                    },
+                ));
+            }
+        }
+        tx
+    }
+
+    /// Mirror a committed change of row key in the session and callback state.
+    pub(super) fn remember_room_move(&mut self, from: &str, path: &str) {
+        let to = path_key(path);
+        let owner = self.owner(from);
+        if let Some(session) = owner
+            && let Some(editors) = self
+                .sessions
+                .get_mut(&session)
+                .and_then(|s| s.editors.as_mut())
+            && let Some(mut claim) = editors.remove(from)
+            && !editors.contains_key(&to)
+        {
+            claim.former_path.get_or_insert(claim.path);
+            claim.path = path.into();
+            editors.insert(to.clone(), claim);
+        }
+        if let Some(deadline) = self.editor_publications.exits.remove(from) {
+            self.editor_publications.exits.insert(to.clone(), deadline);
+        }
+        if let Some(delivery) = self.editor_publications.deliveries.remove(from) {
+            if let Delivery::Asked { id, .. } = delivery {
+                for (_, push) in &mut self.pushes {
+                    if let Push::FenceApply { id: queued, apply } = push
+                        && *queued == id
+                    {
+                        apply.path = path.into();
+                    }
+                }
+            }
+            self.editor_publications.deliveries.insert(to, delivery);
+        }
+    }
+
     pub(in crate::replica) fn stage_room_history(
         &mut self,
         tx: &mut Tx,
@@ -191,8 +341,8 @@ impl<S: Store> Replica<S> {
             };
             if previous.path != record.path {
                 let row = previous.clone();
-                let theirs = record.doc.clone();
-                self.handoff_room_file(tx, &row, Some(&theirs), releases)?;
+                let record = record.clone();
+                self.stage_peer_room_move(tx, &row, &record, releases)?;
                 continue;
             }
             if let Some(old) = self.store.record(&id)? {
@@ -275,8 +425,8 @@ impl<S: Store> Replica<S> {
                 .is_some_and(|r| r.modified_seq == record.modified_seq && r.revision == *revision);
             let previous = previous.clone();
             if previous.path != *path {
-                let theirs = record.doc.clone();
-                self.handoff_room_file(tx, &previous, Some(&theirs), releases)?;
+                let record = record.clone();
+                self.stage_peer_room_move(tx, &previous, &record, releases)?;
                 continue;
             }
             let body = sha256(previous.pieces(&record.doc).1.as_bytes());

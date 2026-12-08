@@ -448,6 +448,9 @@ impl<P: FilePlatform + 'static, M: Store, D: DiskDb> Store for FileStore<P, M, D
         self.att_move(id, from, to, expect)
     }
 
+    fn disk_record_at(&self, path: &str) -> Option<Uuid> {
+        self.disk.get(path)?.id
+    }
     fn disk_revision(&self, path: &str) -> StoreResult<Option<Hash>> {
         Ok(FileStore::disk_revision(self, path))
     }

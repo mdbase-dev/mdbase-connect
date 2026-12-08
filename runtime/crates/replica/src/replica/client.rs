@@ -1625,9 +1625,31 @@ impl<S: Store> ClientApi for Replica<S> {
         let mut prepared = std::collections::BTreeMap::new();
         let mut tx = crate::store::Tx::default();
         let settings = self.store.settings().map_err(store_err)?;
-        for editor in editors {
-            mdbn_core::paths::check_path(&editor.path)
+        let old_claims = self.session(session)?.editors.as_ref().unwrap();
+        let names: std::collections::BTreeSet<_> =
+            editors.iter().map(|e| e.path.as_str()).collect();
+        for report in &editors {
+            mdbn_core::paths::check_path(&report.path)
                 .map_err(|_| ErrorCode::InvalidRequest.err("invalid editor path"))?;
+            let mut editor = report.clone();
+            let mut former_path = None;
+            if let Some(claim) = old_claims
+                .values()
+                .find(|c| c.former_path.as_ref() == Some(&editor.path))
+                && self
+                    .read_holder_at(&editor.path)
+                    .map_err(store_err)?
+                    .is_none()
+                && self
+                    .store
+                    .record_at(&mdbn_core::paths::path_key(&editor.path))
+                    .map_err(store_err)?
+                    .is_none()
+                && !names.contains(claim.path.as_str())
+            {
+                former_path = Some(editor.path);
+                editor.path = claim.path.clone();
+            }
             let key = mdbn_core::paths::path_key(&editor.path);
             if !catalog.is_record_path(&editor.path)
                 || !self
@@ -1660,6 +1682,7 @@ impl<S: Store> ClientApi for Replica<S> {
                 );
             }
             let claim = super::editor_fence::EditorClaim {
+                former_path,
                 path: editor.path.clone(),
                 clean_buffer: (!editor.dirty).then_some(editor.buffer),
             };

@@ -239,36 +239,101 @@ fn released(h: &mut Node) -> bool {
 }
 
 #[test]
-fn peer_rename_or_delete_offers_the_verified_draft_on_the_original_note() {
-    for rename in [false, true] {
-        let (_, mut peer, mut holder) = bound("peer-ends-binding");
-        save_file(&mut peer, &mut holder, AHEAD);
-        peer.op(peer_move(rename));
-        settle(&mut peer, &mut holder);
-        let hold = holder
-            .r
-            .store()
-            .hold(&RID)
-            .unwrap()
-            .expect("original note offers draft");
-        assert_eq!(hold.mine, w::snapshot::TextOrBlob::Text(AHEAD.into()));
-        assert!(released(&mut holder));
-        assert!(holder.r.room_send(holder.s, RID, vec![1]).is_err());
-        if rename {
-            holder
-                .r
-                .fence_report(
-                    holder.s,
-                    vec![FenceEditor {
-                        path: "notes/b.md".into(),
-                        dirty: false,
-                        buffer: revision(OLD.as_bytes()),
-                    }],
-                )
-                .unwrap();
-            assert!(holder.r.room_join(holder.s, RID).is_err());
+fn peer_delete_offers_the_verified_draft_on_the_original_note() {
+    let (_, mut peer, mut holder) = bound("peer-delete");
+    save_file(&mut peer, &mut holder, AHEAD);
+    peer.op(peer_move(false));
+    settle(&mut peer, &mut holder);
+    let hold = holder
+        .r
+        .store()
+        .hold(&RID)
+        .unwrap()
+        .expect("original note offers draft");
+    assert_eq!(hold.mine, w::snapshot::TextOrBlob::Text(AHEAD.into()));
+    assert!(released(&mut holder));
+    assert!(holder.r.room_send(holder.s, RID, vec![1]).is_err());
+}
+
+#[test]
+fn verified_peer_move_preserves_an_ahead_file_and_its_claim_through_stale_reports() {
+    for snapshot in [false, true] {
+        let (svc, mut p, mut h) = bound("peer-move-ahead");
+        save_file(&mut p, &mut h, AHEAD);
+        p.op(peer_move(true));
+        p.drive();
+        if snapshot {
+            let seq = p.r.head().seq;
+            p.r.build_snapshot_now().unwrap();
+            p.drive();
+            svc.compact(&COL, seq);
+            let _ = h.log.poll_pushes();
+            h.r.on_log_push(LogPush::Reconnected);
         }
+        settle(&mut p, &mut h);
+        if snapshot {
+            assert_eq!(h.r.stats.snapshots_installed, 1);
+        }
+        let path = "notes/b.md";
+        assert!(!h.file().exists());
+        assert_eq!(
+            fs::read_to_string(h.dir.join("vault").join(path)).unwrap(),
+            AHEAD
+        );
+        assert!(h.r.store().hold(&RID).unwrap().is_none());
+        assert!(!released(&mut h));
+        h.report(h.s, AHEAD).unwrap();
+        let at_new = FenceEditor {
+            path: path.into(),
+            dirty: true,
+            buffer: revision(AHEAD.as_bytes()),
+        };
+        let other = session(&mut h.r);
+        assert!(h.r.fence_report(other, vec![at_new.clone()]).is_err());
+        h.r.fence_report(h.s, vec![at_new.clone()]).unwrap();
+        h.report(h.s, AHEAD).unwrap();
+        h.r.fence_report(other, vec![at_new]).unwrap();
     }
+}
+
+#[test]
+fn reopening_after_the_destination_create_recovers_the_moved_room_file() {
+    let (svc, mut p, mut h) = bound("interrupted-room-move");
+    save_file(&mut p, &mut h, AHEAD);
+    let old = h.r.store().editor_writes().unwrap().pop().unwrap();
+    p.op(peer_move(true));
+    settle(&mut p, &mut h);
+    let to = "notes/b.md";
+    // Reconstruct the durable cut between the two FileStore publish operations:
+    // the confirmed rename and the indexed destination exist, the indexed
+    // source and its old editor row have not yet been removed.
+    h.r.store_mut()
+        .commit(Tx {
+            editor_writes_del: vec![(to.into(), false)],
+            editor_writes_put: vec![old],
+            publish: vec![Publish::Write {
+                id: Some(RID),
+                path: PATH.into(),
+                expect: Expect::Absent,
+                content: Content::Text(AHEAD.into()),
+            }],
+            ..Tx::default()
+        })
+        .unwrap();
+    let (dir, now) = (h.dir.clone(), h.now.clone());
+    drop(h);
+    let h = reopen(&svc, dir, 2, now);
+    assert!(!h.file().exists());
+    assert_eq!(
+        fs::read_to_string(h.dir.join("vault").join(to)).unwrap(),
+        AHEAD
+    );
+    let rows = h.r.store().editor_writes().unwrap();
+    assert!(
+        rows.iter()
+            .any(|row| row.path == to && row.room_file.as_ref().is_some_and(|r| r.record == RID))
+    );
+    assert!(rows.iter().all(|row| row.path != PATH));
 }
 
 #[test]
@@ -539,9 +604,8 @@ fn a_peer_rename_moves_a_file_saved_part_way_through_a_sentence() {
     assert!(h.r.store().holds().unwrap().is_empty());
     assert!(!h.file().exists());
     let moved = h.dir.join("vault/notes/b.md");
-    assert_eq!(fs::read_to_string(&moved).unwrap(), confirmed);
-    // The editor lost its file with words still unsaved. It is still in the
-    // room, so the checkpoint it sends on closing reaches the renamed note.
+    assert_eq!(fs::read_to_string(&moved).unwrap(), saved);
+    // The checkpoint still uses the same room at the new path.
     assert!(!released(&mut h));
     let all = format!("{confirmed} three");
     checkpoint(&mut h, confirmed, &all);
@@ -549,7 +613,12 @@ fn a_peer_rename_moves_a_file_saved_part_way_through_a_sentence() {
     h.r.room_leave(h.s, RID).unwrap();
     settle(&mut p, &mut h);
     assert_eq!(record_text(&p).as_deref(), Some(all.as_str()));
-    assert_eq!(fs::read_to_string(&moved).unwrap(), all);
+    assert_eq!(fs::read_to_string(&moved).unwrap(), saved);
+    let (cb, request) = h.callback();
+    assert_eq!(request.path, "notes/b.md");
+    h.r.fence_result(h.s, cb, FenceResult::Applied).unwrap();
+    fs::write(&moved, &all).unwrap();
+    observe_pair(&mut p, &mut h);
     assert!(h.r.store().holds().unwrap().is_empty());
     h.r.fence_report(
         h.s,

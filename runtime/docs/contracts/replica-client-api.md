@@ -1867,7 +1867,8 @@ and an overlap continues to wait for the file.
 
 A change from text to text at a held record path goes to its editor, one
 request at a time. A removal or move uses the ordinary conditional file
-operation against the last verified file and ends the source claim. A move
+operation against the last verified file. A verified move of a bound file carries
+its claim (§14.1). Other moves and removals end the source claim. A move
 destination follows its own claim. Each delivery starts from the verified file.
 An editor whose buffer already hashes to `expected` answers `applied` without editing, even when its
 buffer differs from `base`. After `applied`, further targets queue until a live
@@ -1937,6 +1938,11 @@ the replica chooses the base of the person's edit from a live read in this order
    A shown piece with no other changed piece still at its old text gives the
    logical target as base. With no shown piece the base is the verified file.
 
+A live save that extends a still-current unanswered request by one run also uses
+its logical target as the base when the target retained the verified file's
+text in order. The read supplies file evidence and leaves acknowledgement of the
+buffer to the editor.
+
 Publication still requires file evidence. A delivered change, or a piece of it, that
 the person reverts before the editor has saved it is offered again.
 
@@ -1983,15 +1989,15 @@ can bind one file at its current confirmed name. A join that would bind a
 missing file, a different note's file, or a file or note with an open choice
 is refused. The editor can join again when the file and note are available.
 
-A rename, deletion, missing file, or open choice (including a header choice)
-ends the binding. Except as below, the holder receives `room-end` with
-reason `file_released`.
-When a peer renames or deletes a bound note whose file holds text the record
-does not, its verified draft is offered as an ordinary choice on the same
-note. A file the confirmed text only typed on from holds no draft. After a
-peer's rename with no draft to offer, the holder stays in the room without a
-bound file, so the checkpoint its editor sends on closing reaches the renamed
-note. A choice opened while bound also takes the verified draft as mine.
+When a peer moves the same note to a free path, the replica conditionally moves
+the receiver's verified file bytes and carries the binding and editor claim to
+that path. A report naming the former path still holds the moved file until
+the session reports the new path or another record occupies the former path.
+A deletion, missing file, open choice, or move that cannot be verified ends
+the binding. A move that also changes the header or meets another claim or
+an occupied destination uses ordinary conditional publication. A released
+holder receives `room-end` with reason `file_released`. A verified draft
+at a released source is offered on the original note.
 
 When the holder leaves or releases the file, a saved body equal to the
 confirmed body, the last agreed body, or one of the last 32 remembered

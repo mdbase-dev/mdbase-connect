@@ -39,8 +39,8 @@ use crate::convert;
 use crate::layer::LayerView;
 use crate::plan::{StoreView, effect_keys, mutation_keys};
 use crate::store::{
-    Content, Drift, Expect, Observation, ObservationId, Observed, Page, PendingRow, Provenance,
-    Publish, Store, StoreError, Tx, meta_keys,
+    Content, Drift, Expect, FileBase, Observation, ObservationId, Observed, Page, PendingRow,
+    Provenance, Publish, Store, StoreError, Tx, meta_keys,
 };
 
 /// Native disk convenience only. Async hosts retain/poll the original future.
@@ -211,11 +211,18 @@ impl<S: Store> Replica<S> {
                         // guarded file in place and conditionally create the new path.
                         was = None;
                     } else {
-                        if self.wait_for_editor_base(&old)? {
+                        if self.room_file_row(&old).is_none() && self.wait_for_editor_base(&old)? {
                             continue;
                         }
                         if self.editor_row(&old).is_some() {
-                            was = self.editor_shown(&old);
+                            was = if self.room_file_row(&old).is_some() && now.is_some() {
+                                self.store.disk_revision(&old)?.map(|rev| Shown {
+                                    path: old.clone(),
+                                    rev,
+                                })
+                            } else {
+                                self.editor_shown(&old)
+                            };
                         }
                     }
                 }
@@ -258,12 +265,15 @@ impl<S: Store> Replica<S> {
                             content: Content::Text(doc),
                         })
                     } else if let Some(i) = id {
+                        let keep_bytes = self
+                            .room_row_for_record(i)
+                            .is_some_and(|row| row.path == w.path);
                         Some(Publish::Move {
                             id: i,
                             from: w.path,
                             to: path,
                             expect: Expect::Revision(w.rev),
-                            content: (w.rev != r).then_some(Content::Text(doc)),
+                            content: (!keep_bytes && w.rev != r).then_some(Content::Text(doc)),
                         })
                     } else {
                         None
@@ -565,6 +575,42 @@ impl<S: Store> Replica<S> {
             }
         }
         let known: BTreeMap<String, Hash> = self.store.disk_paths()?.into_iter().collect();
+        // A snapshot or restart may span a confirmed move. An indexed destination
+        // credited to this note is the completed create half of the move; normal
+        // stray cleanup retires the source. Otherwise move the indexed source.
+        let mut moving = BTreeSet::new();
+        for (id, source) in self.editor_publications.room_paths.clone() {
+            let Some((to, _)) = self.read_view_doc(&DiskKey::Record(id))? else {
+                continue;
+            };
+            let row = self.room_file_row(&source).unwrap().clone();
+            if to == row.path {
+                continue;
+            }
+            if self.store.disk_record_at(&to) == Some(id)
+                && matches!(
+                    self.store
+                        .editor_file_base(&to)?
+                        .verified(known.get(&to).copied()),
+                    FileBase::Text(_)
+                )
+            {
+                self.commit_editor(self.moved_room_row(&row, &to))?;
+            } else if self.store.disk_record_at(&row.path) == Some(id)
+                && !wanted.contains_key(&row.path)
+                && !known.contains_key(&to)
+                && let Some(rev) = known.get(&row.path)
+            {
+                moving.insert(row.path.clone());
+                self.before.insert(
+                    DiskKey::Record(id),
+                    Some(Shown {
+                        path: row.path,
+                        rev: *rev,
+                    }),
+                );
+            }
+        }
         let held: std::collections::BTreeSet<String> =
             self.store.holds()?.into_iter().map(|h| h.path).collect();
         for (path, (key, shows)) in &wanted {
@@ -589,7 +635,8 @@ impl<S: Store> Replica<S> {
         // interrupted move or delete.
         let mut stray = Vec::new();
         for (path, rev) in &known {
-            if wanted.contains_key(path)
+            if moving.contains(path)
+                || wanted.contains_key(path)
                 || held.contains(path)
                 || self.refused.fenced(None, &[Some(path)])
             {
