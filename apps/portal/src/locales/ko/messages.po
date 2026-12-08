@@ -461,6 +461,7 @@ msgid "Access denied"
 msgstr "액세스 거부됨"
 
 #: src/ConnectApp.tsx
+#: src/ExportCollectionDialog.tsx
 msgid "Access to this collection is paused on its computer."
 msgstr "이 컬렉션에 대한 액세스가 해당 컴퓨터에서 일시 중지되었습니다."
 
@@ -819,6 +820,11 @@ msgctxt "Account management"
 msgid "Browser sessions"
 msgstr "브라우저 세션"
 
+#: src/ExportCollectionDialog.tsx
+msgctxt "Collection export"
+msgid "Building zip archive…"
+msgstr "ZIP 아카이브를 만드는 중…"
+
 #: src/ApplicationAccess.tsx
 msgid "Can create collections for your account"
 msgstr "내 계정의 컬렉션 생성 가능"
@@ -842,6 +848,7 @@ msgstr "읽기 전용 앱 확인 및 연결 가능"
 #: src/authority-workflows.tsx
 #: src/authorization-view.tsx
 #: src/ConnectApp.tsx
+#: src/ExportCollectionDialog.tsx
 msgid "Cancel"
 msgstr "취소"
 
@@ -1185,6 +1192,11 @@ msgstr "연결됨"
 msgctxt "Connect interface"
 msgid "Connected"
 msgstr "연결됨"
+
+#: src/ExportCollectionDialog.tsx
+msgctxt "Collection export"
+msgid "Connecting to collection…"
+msgstr "컬렉션에 연결하는 중…"
 
 #: src/ConnectApp.tsx
 msgid "Contact the person who operates this mdbase Connect deployment."
@@ -1576,6 +1588,10 @@ msgid "Don't allow"
 msgstr "허용하지 않음"
 
 #: src/ConnectApp.tsx
+msgid "Download your Markdown notes, type definitions, and files as a zip archive."
+msgstr "Markdown 노트, 유형 정의 및 파일을 ZIP 아카이브로 다운로드합니다."
+
+#: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Downloads only"
 msgstr "다운로드 전용"
@@ -1711,6 +1727,25 @@ msgstr "고급 정보"
 #: src/ApplicationAccess.tsx
 msgid "Explore apps"
 msgstr "앱 살펴보기"
+
+#. placeholder {0}: collection.name
+#: src/ExportCollectionDialog.tsx
+msgid "Export {0}"
+msgstr "{0} 내보내기"
+
+#. placeholder {0}: collection.name
+#: src/portal-commands.ts
+msgid "Export {0} as zip"
+msgstr "{0}을(를) ZIP으로 내보내기"
+
+#: src/ConnectApp.tsx
+msgid "Export as zip"
+msgstr "ZIP으로 내보내기"
+
+#. placeholder {0}: result.filename
+#: src/ExportCollectionDialog.tsx
+msgid "Exported {0}"
+msgstr "{0}을(를) 내보냈습니다"
 
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
@@ -2416,6 +2451,7 @@ msgstr "기존 컬렉션을 열거나, 삭제 옵션이 있는 경우 소유한 
 
 #: src/authorization-view.tsx
 #: src/ConnectApp.tsx
+#: src/ExportCollectionDialog.tsx
 msgid "Open desktop app"
 msgstr "데스크톱 앱 열기"
 
@@ -2663,6 +2699,11 @@ msgstr "비공개 컬렉션 — 키를 이 기기에 보관"
 msgid "Private collection — on your computers"
 msgstr "비공개 컬렉션 — 내 컴퓨터에 저장"
 
+#: src/ConnectApp.tsx
+#: src/ExportCollectionDialog.tsx
+msgid "Private collections stay encrypted on your computers. Open the desktop app on a computer holding this collection to export it."
+msgstr "비공개 컬렉션은 컴퓨터에 암호화된 상태로 유지됩니다. 내보내려면 이 컬렉션이 있는 컴퓨터에서 데스크톱 앱을 여세요."
+
 #: src/AccountManagement.tsx
 msgctxt "Account management"
 msgid "Product updates"
@@ -2696,6 +2737,17 @@ msgstr "이 컬렉션 읽기"
 msgctxt "Suggested collection name"
 msgid "Reading"
 msgstr "독서"
+
+#: src/ExportCollectionDialog.tsx
+msgctxt "Collection export"
+msgid "Reading collection files…"
+msgstr "컬렉션 파일을 읽는 중…"
+
+#. placeholder {0}: progress.completed
+#. placeholder {1}: progress.total
+#: src/ExportCollectionDialog.tsx
+msgid "Reading files ({0} of {1})…"
+msgstr "파일을 읽는 중({0}/{1})…"
 
 #: src/ApplicationAccess.tsx
 msgctxt "Connect interface"
@@ -3420,6 +3472,10 @@ msgstr "이 애플리케이션에서 요청한 컬렉션을 사용할 수 없습
 msgid "the computer holding this collection"
 msgstr "이 컬렉션이 있는 컴퓨터"
 
+#: src/ExportCollectionDialog.tsx
+msgid "The computer holding this collection is offline. Open the desktop app on that computer and try again."
+msgstr "이 컬렉션이 있는 컴퓨터가 오프라인입니다. 해당 컴퓨터에서 데스크톱 앱을 열고 다시 시도하세요."
+
 #. placeholder {0}: collection.detail
 #: src/ConnectApp.tsx
 msgid "The editor can reach this collection through {0}."
@@ -3459,6 +3515,7 @@ msgstr "링크가 유효하지 않거나 만료되었거나 이미 사용되었�
 msgid "The main copy has moved to a computer."
 msgstr "기본 사본이 컴퓨터로 이동했습니다."
 
+#: src/ExportCollectionDialog.tsx
 #: src/portal-model.ts
 msgid "The mdbase Connect app on this computer needs to be updated before you can continue."
 msgstr "계속하려면 이 컴퓨터의 mdbase Connect 앱을 업데이트해야 합니다."
@@ -3563,6 +3620,10 @@ msgstr "이 컬렉션은 {0}을(를) 제공하지 않습니다."
 msgid "This collection is no longer available. Choose a collection again."
 msgstr "이 컬렉션을 더 이상 사용할 수 없습니다. 컬렉션을 다시 선택하세요."
 
+#: src/ExportCollectionDialog.tsx
+msgid "This collection is not available to export right now. Refresh and try again."
+msgstr "지금은 이 컬렉션을 내보낼 수 없습니다. 새로 고친 후 다시 시도하세요."
+
 #: src/authority-workflows.tsx
 msgid "This collection stays on your computer. It can connect when a computer signed in to this account is available."
 msgstr "이 컬렉션은 내 컴퓨터에 남습니다. 이 계정에 로그인한 컴퓨터를 사용할 수 있으면 연결할 수 있습니다."
@@ -3656,6 +3717,7 @@ msgstr "다른 컴퓨터 이름을 입력하세요. 필터링은 접근 권한�
 #: src/authorization-view.tsx
 #: src/ConnectApp.tsx
 #: src/ConnectPrimitives.tsx
+#: src/ExportCollectionDialog.tsx
 #: src/onboarding-view.tsx
 msgid "Try again"
 msgstr "다시 시도"
@@ -3853,6 +3915,11 @@ msgstr "열람자"
 msgid "Waiting for mdbase Connect"
 msgstr "mdbase Connect 기다리는 중"
 
+#: src/ExportCollectionDialog.tsx
+msgctxt "Collection export"
+msgid "Waiting for your computer…"
+msgstr "컴퓨터를 기다리는 중…"
+
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Waiting to sync"
@@ -3968,6 +4035,14 @@ msgstr "컬렉션이 이미 생성되었을 수 있습니다. 다시 시도하�
 #: src/ConnectApp.tsx
 msgid "Your collections were not deleted."
 msgstr "컬렉션은 삭제되지 않았습니다."
+
+#: src/ExportCollectionDialog.tsx
+msgid "Your computer has not approved export access yet. Open the desktop app and try again."
+msgstr "컴퓨터가 아직 내보내기 액세스를 승인하지 않았습니다. 데스크톱 앱을 열고 다시 시도하세요."
+
+#: src/ExportCollectionDialog.tsx
+msgid "Your computer is online, but it is not serving this collection right now. Open the desktop app to check it."
+msgstr "컴퓨터가 온라인이지만 지금은 이 컬렉션을 제공하고 있지 않습니다. 데스크톱 앱을 열어 확인하세요."
 
 #: src/auth-view.tsx
 msgid "Your email is verified. Choose a name and password to finish setting up your account."

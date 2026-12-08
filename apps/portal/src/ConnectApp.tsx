@@ -68,6 +68,7 @@ import { Select } from "@mdbase-dev/ui/select";
 import { literal } from "./literal";
 import { usePortalCommandActivation, usePortalCommands } from "./portal-commands";
 import { announceCollectionDeletion, NativeStorageReads, useOverviewRefresh } from "./overview-refresh";
+import { ExportCollectionDialog, type ExportableCollectionTarget } from "./ExportCollectionDialog";
 
 type MemberRole = "viewer" | "editor";
 
@@ -505,10 +506,13 @@ function CollectionOverview({ error, collection, applications, editorOrigin, ori
 }) {
   useLocaleRevision();
   const [deleting, setDeleting] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const deleteTrigger = useRef<HTMLButtonElement>(null);
+  const exportTrigger = useRef<HTMLButtonElement>(null);
   const place = collection.kind === "hosted" ? collection.detail : [collection.status, collection.detail].filter(Boolean).join(" · ");
   const usable = collection.kind !== "local" || collection.available;
   const nativeOwner = collection.kind === "native" && collection.source.access.relationship === "owner";
+  const exportable = exportTarget(collection);
   const existingApps = applications.flatMap((application) => {
     const appOrigins = [
       ...application.grants.flatMap((grant) => [grant.application_origin, grant.homepage]),
@@ -538,7 +542,12 @@ function CollectionOverview({ error, collection, applications, editorOrigin, ori
     <section>
       <SectionTitle title={t(i18n)`Collection settings`} />
       <div className="connect-row"><div><strong><Trans>Time zone</Trans></strong><small><Trans>Use mdbase Desktop or an app with access to this collection to view or change its time zone.</Trans></small></div></div>
+      {exportable && <div className="connect-row">
+        <div><strong><Trans>Export as zip</Trans></strong><small><Trans>Download your Markdown notes, type definitions, and files as a zip archive.</Trans></small></div>
+        <button ref={exportTrigger} className="mdbase-button is-tertiary" onClick={() => setExporting(true)}><Trans>Export as zip</Trans></button>
+      </div>}
     </section>
+    {exportable && <ExportCollectionDialog open={exporting} collection={exportable} baseUrl={management.baseUrl} returnFocusRef={exportTrigger} onClose={() => setExporting(false)} />}
     {nativeOwner && <section>
       <div className="connect-row">
         <div><strong>{t(i18n)`Delete ${collection.name}`}</strong><small><Trans>Permanent for hosted data. Local files are never removed from your computers.</Trans></small></div>
@@ -989,9 +998,45 @@ interface CollectionRowBase {
   upgradeRequired?: boolean;
 }
 type CollectionRow =
-  | CollectionRowBase & { kind: "local"; paused: boolean }
+  | CollectionRowBase & { kind: "local"; localId: string; paused: boolean }
   | CollectionRowBase & { kind: "hosted"; source: HostedCollection }
   | CollectionRowBase & { kind: "native"; source: NativeCollection };
+
+function exportTarget(collection: CollectionRow): ExportableCollectionTarget | null {
+  if (collection.kind === "local") {
+    return {
+      id: collection.localId,
+      name: collection.name,
+      mode: "local",
+      unavailableMessage: collection.available ? null : connectionDescription(collection),
+      showDesktopLink: true
+    };
+  }
+  if (collection.kind === "native" && collection.source.access.relationship === "owner") {
+    if (collection.source.sync === "cloud_copy") {
+      return {
+        id: collection.id,
+        name: collection.name,
+        mode: "cloud_copy",
+        unavailableMessage: null,
+        showDesktopLink: false
+      };
+    }
+    const unavailableMessage = collection.glyph === "online"
+      ? null
+      : collection.glyph === "offline"
+        ? t(i18n)`Open desktop app on ${collection.detail} to make this collection available.`
+        : t(i18n)({ message: "Private collections stay encrypted on your computers. Open the desktop app on a computer holding this collection to export it." });
+    return {
+      id: collection.id,
+      name: collection.name,
+      mode: "private",
+      unavailableMessage,
+      showDesktopLink: true
+    };
+  }
+  return null;
+}
 
 function collectionRows(data: ManagementOverview): CollectionRow[] {
   const connectors = new Map(data.connectors.map((connector) => [connector.id, connector]));
@@ -1001,6 +1046,7 @@ function collectionRows(data: ManagementOverview): CollectionRow[] {
     const online = !upgradeRequired && isConnectorOnline(connector?.last_seen_at ?? null);
     return {
       id: collection.id,
+      localId: collection.local_id,
       name: collection.display_name,
       detail: collection.connector_name,
       status: collection.unavailable_reason === "claimed_by_newer_runtime" ? t(i18n)({ message: "Moved to newer runtime", context: "Connect interface" }) : !collection.enabled ? t(i18n)({ message: "Paused", context: "Connect interface" }) : upgradeRequired ? t(i18n)({ message: "Update required", context: "Connect interface" }) : online ? t(i18n)({ message: "Connected", context: "Connect interface" }) : t(i18n)({ message: "Offline", context: "Connect interface" }),
@@ -1094,7 +1140,7 @@ const CollectionSummary = memo(function CollectionSummary({ error, className = "
   // The row's menu is the only entry point to its dialogs. Mount them after
   // the first interaction so their close animations and focus handling still run.
   const [menuOpen, setMenuOpen] = useState<boolean | null>(null);
-  const [editing, setEditing] = useState<"rename" | "delete" | null>(null);
+  const [editing, setEditing] = useState<"rename" | "delete" | "export" | null>(null);
   const renameReturn = useRef<HTMLElement | null>(null);
   const [name, setName] = useState("");
   const trigger = useRef<HTMLButtonElement>(null);
@@ -1107,8 +1153,9 @@ const CollectionSummary = memo(function CollectionSummary({ error, className = "
   const locationIcon = hosted || native?.sync === "cloud_copy" ? <Cloud aria-hidden="true" /> : <Computer aria-hidden="true" />;
   const canRename = !!hosted && active && hosted.access.can_rename_collection;
   const canDelete = !!hosted?.access.can_delete_collection || native?.access.relationship === "owner";
+  const exportable = exportTarget(collection);
   // A member of someone else's hosted collection has no action on the Storage tab.
-  const hasActions = !!navigate || !hosted || canRename || canDelete;
+  const hasActions = !!navigate || !hosted || canRename || canDelete || !!exportable;
   return <div className={`connect-collection-row ${className}`} data-list-item data-command={`collection:${collection.id}`}>
     <span className="connect-location-glyph">{locationIcon}</span>
     <div className="connect-collection-name">{navigate ? <RouteLink className="connect-collection-link" view="overview" collectionId={collection.id} navigate={navigate}><strong>{collection.name}</strong></RouteLink> : <strong>{collection.name}</strong>}<small>{collection.detail}{folders > 0 && <> · {countLabel(folders, "folder")}</>}</small></div>
@@ -1118,6 +1165,7 @@ const CollectionSummary = memo(function CollectionSummary({ error, className = "
       {menuOpen !== null && <Menu open={menuOpen} triggerRef={trigger} id={`collection-menu-${collection.id}`} label={collection.name} onClose={refocus => { setMenuOpen(false); if (refocus) trigger.current?.focus(); }}>
         {navigate && <button role="menuitem" className="mdbase-menu-item" onClick={() => { setMenuOpen(false); navigate("overview", collection.id); }}>{t(i18n)({ message: "Overview", context: "Connect interface" })}</button>}
         {!hosted && <DesktopLink role="menuitem" href="mdbase-connect://open"><Trans>Open desktop app</Trans></DesktopLink>}
+        {exportable && <button role="menuitem" className="mdbase-menu-item" data-action="export" onClick={() => { setMenuOpen(false); setEditing("export"); }}><Trans>Export as zip</Trans></button>}
         {canRename && <button role="menuitem" className="mdbase-menu-item" data-action="rename" onClick={() => { renameReturn.current = trigger.current!.closest("[data-list-item]")!.querySelector<HTMLElement>(".connect-collection-link") ?? trigger.current; setMenuOpen(false); setName(collection.name); setEditing("rename"); }}><Trans>Rename</Trans></button>}
         {canDelete && <button role="menuitem" data-action="delete" className="mdbase-menu-item is-danger" onClick={() => { setMenuOpen(false); setName(""); setEditing("delete"); }}><Trans>Delete</Trans></button>}
       </Menu>}</>}
@@ -1126,6 +1174,7 @@ const CollectionSummary = memo(function CollectionSummary({ error, className = "
       event.preventDefault();
       if (await perform(`collection-${collection.id}`, options => management.renameHostedCollection(collection.id, name.trim(), options), false, {kind: "rename-collection", id: collection.id, name: name.trim(), previous: collection.name}, t(i18n)`Renamed ${collection.name} to ${name.trim()}`)) setEditing(null);
     }}><label><span><Trans>Collection name</Trans></span><input className="mdbase-field" aria-label={t(i18n)`Rename ${collection.name}`} data-autofocus onFocus={event => event.currentTarget.select()} maxLength={200} value={name} onChange={event => setName(event.target.value)} /></label><footer className="mdbase-dialog-actions"><button type="button" className="mdbase-button is-tertiary" onClick={() => setEditing(null)} disabled={working}><Trans>Cancel</Trans></button><button className="mdbase-button is-primary" disabled={working || !name.trim() || name.trim() === collection.name}>{working ? t(i18n)`Saving…` : t(i18n)`Save`}</button></footer></form></Dialog>}
+    {menuOpen !== null && exportable && <ExportCollectionDialog open={editing === "export"} collection={exportable} baseUrl={management.baseUrl} returnFocusRef={trigger} onClose={() => setEditing(null)} />}
     {menuOpen !== null && canDelete && <DeleteCollectionDialog open={editing === "delete"} error={error} collection={collection} busy={working} returnFocusRef={trigger} perform={perform} onClose={() => setEditing(null)} />}
   </div>;
 });

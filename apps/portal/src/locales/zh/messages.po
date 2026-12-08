@@ -461,6 +461,7 @@ msgid "Access denied"
 msgstr "访问已拒绝"
 
 #: src/ConnectApp.tsx
+#: src/ExportCollectionDialog.tsx
 msgid "Access to this collection is paused on its computer."
 msgstr "此集合所在的电脑已暂停对其访问。"
 
@@ -819,6 +820,11 @@ msgctxt "Account management"
 msgid "Browser sessions"
 msgstr "浏览器会话"
 
+#: src/ExportCollectionDialog.tsx
+msgctxt "Collection export"
+msgid "Building zip archive…"
+msgstr "正在创建 ZIP 压缩包…"
+
 #: src/ApplicationAccess.tsx
 msgid "Can create collections for your account"
 msgstr "可以为你的账户创建集合"
@@ -842,6 +848,7 @@ msgstr "可以查看和连接只读应用"
 #: src/authority-workflows.tsx
 #: src/authorization-view.tsx
 #: src/ConnectApp.tsx
+#: src/ExportCollectionDialog.tsx
 msgid "Cancel"
 msgstr "取消"
 
@@ -1185,6 +1192,11 @@ msgstr "已连接"
 msgctxt "Connect interface"
 msgid "Connected"
 msgstr "已连接"
+
+#: src/ExportCollectionDialog.tsx
+msgctxt "Collection export"
+msgid "Connecting to collection…"
+msgstr "正在连接到集合…"
 
 #: src/ConnectApp.tsx
 msgid "Contact the person who operates this mdbase Connect deployment."
@@ -1576,6 +1588,10 @@ msgid "Don't allow"
 msgstr "不允许"
 
 #: src/ConnectApp.tsx
+msgid "Download your Markdown notes, type definitions, and files as a zip archive."
+msgstr "将你的 Markdown 笔记、类型定义和文件下载为 ZIP 压缩包。"
+
+#: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Downloads only"
 msgstr "仅下载"
@@ -1711,6 +1727,25 @@ msgstr "高级详情"
 #: src/ApplicationAccess.tsx
 msgid "Explore apps"
 msgstr "探索应用"
+
+#. placeholder {0}: collection.name
+#: src/ExportCollectionDialog.tsx
+msgid "Export {0}"
+msgstr "导出 {0}"
+
+#. placeholder {0}: collection.name
+#: src/portal-commands.ts
+msgid "Export {0} as zip"
+msgstr "将 {0} 导出为 ZIP"
+
+#: src/ConnectApp.tsx
+msgid "Export as zip"
+msgstr "导出为 ZIP"
+
+#. placeholder {0}: result.filename
+#: src/ExportCollectionDialog.tsx
+msgid "Exported {0}"
+msgstr "已导出 {0}"
 
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
@@ -2416,6 +2451,7 @@ msgstr "打开现有集合，或者在有“删除”选项时删除你拥有的
 
 #: src/authorization-view.tsx
 #: src/ConnectApp.tsx
+#: src/ExportCollectionDialog.tsx
 msgid "Open desktop app"
 msgstr "打开桌面应用"
 
@@ -2663,6 +2699,11 @@ msgstr "私有集合 — 密钥保存在此设备上"
 msgid "Private collection — on your computers"
 msgstr "私有集合 — 存储在您的电脑上"
 
+#: src/ConnectApp.tsx
+#: src/ExportCollectionDialog.tsx
+msgid "Private collections stay encrypted on your computers. Open the desktop app on a computer holding this collection to export it."
+msgstr "私有集合会保持加密状态存储在你的电脑上。请在持有该集合的电脑上打开桌面应用以进行导出。"
+
 #: src/AccountManagement.tsx
 msgctxt "Account management"
 msgid "Product updates"
@@ -2696,6 +2737,17 @@ msgstr "读取此集合"
 msgctxt "Suggested collection name"
 msgid "Reading"
 msgstr "阅读"
+
+#: src/ExportCollectionDialog.tsx
+msgctxt "Collection export"
+msgid "Reading collection files…"
+msgstr "正在读取集合文件…"
+
+#. placeholder {0}: progress.completed
+#. placeholder {1}: progress.total
+#: src/ExportCollectionDialog.tsx
+msgid "Reading files ({0} of {1})…"
+msgstr "正在读取文件（{0}/{1}）…"
 
 #: src/ApplicationAccess.tsx
 msgctxt "Connect interface"
@@ -3420,6 +3472,10 @@ msgstr "此应用请求的集合不可用。"
 msgid "the computer holding this collection"
 msgstr "存有此集合的电脑"
 
+#: src/ExportCollectionDialog.tsx
+msgid "The computer holding this collection is offline. Open the desktop app on that computer and try again."
+msgstr "持有该集合的电脑处于离线状态。请在该电脑上打开桌面应用后重试。"
+
 #. placeholder {0}: collection.detail
 #: src/ConnectApp.tsx
 msgid "The editor can reach this collection through {0}."
@@ -3459,6 +3515,7 @@ msgstr "链接无效、已过期或已使用，也可能是密码登录暂不可
 msgid "The main copy has moved to a computer."
 msgstr "主副本已移至一台电脑。"
 
+#: src/ExportCollectionDialog.tsx
 #: src/portal-model.ts
 msgid "The mdbase Connect app on this computer needs to be updated before you can continue."
 msgstr "继续之前，需要更新此电脑上的 mdbase Connect 应用。"
@@ -3563,6 +3620,10 @@ msgstr "此集合不提供 {0}。"
 msgid "This collection is no longer available. Choose a collection again."
 msgstr "此集合已不可用。请重新选择集合。"
 
+#: src/ExportCollectionDialog.tsx
+msgid "This collection is not available to export right now. Refresh and try again."
+msgstr "该集合当前无法导出。请刷新后重试。"
+
 #: src/authority-workflows.tsx
 msgid "This collection stays on your computer. It can connect when a computer signed in to this account is available."
 msgstr "此集合保留在你的电脑上。只要有一台登录此账户的电脑可用，就可以连接。"
@@ -3656,6 +3717,7 @@ msgstr "请尝试其他电脑名称。筛选不会撤销访问权限。"
 #: src/authorization-view.tsx
 #: src/ConnectApp.tsx
 #: src/ConnectPrimitives.tsx
+#: src/ExportCollectionDialog.tsx
 #: src/onboarding-view.tsx
 msgid "Try again"
 msgstr "重试"
@@ -3853,6 +3915,11 @@ msgstr "查看者"
 msgid "Waiting for mdbase Connect"
 msgstr "等待 mdbase Connect"
 
+#: src/ExportCollectionDialog.tsx
+msgctxt "Collection export"
+msgid "Waiting for your computer…"
+msgstr "正在等待你的电脑…"
+
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Waiting to sync"
@@ -3968,6 +4035,14 @@ msgstr "集合可能已创建。请重试以完成同一集合的设置。"
 #: src/ConnectApp.tsx
 msgid "Your collections were not deleted."
 msgstr "你的集合未被删除。"
+
+#: src/ExportCollectionDialog.tsx
+msgid "Your computer has not approved export access yet. Open the desktop app and try again."
+msgstr "你的电脑尚未批准导出访问权限。请打开桌面应用后重试。"
+
+#: src/ExportCollectionDialog.tsx
+msgid "Your computer is online, but it is not serving this collection right now. Open the desktop app to check it."
+msgstr "你的电脑在线，但当前未提供此集合服务。请打开桌面应用进行检查。"
 
 #: src/auth-view.tsx
 msgid "Your email is verified. Choose a name and password to finish setting up your account."

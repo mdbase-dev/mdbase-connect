@@ -41,6 +41,7 @@ import { NoisePipes, registerNoisePipeClientRoute } from "./features/next/noise-
 import { registerCollectionLogTokenRoute } from "./features/next/collection-log-token.js";
 import { registerNextDeviceRoutes } from "./features/next/device-routes.js";
 import { registerNextRouteRoutes } from "./features/next/route-routes.js";
+import { hostedClientOrigin } from "./features/next/hosted-route-target.js";
 import { registerClientKeyAttachRoute } from "./features/next/client-key-attach.js";
 import { NotificationService, type NotificationTransports } from "./features/notifications/notifications.js";
 import { RelayHub } from "./features/relay/relay.js";
@@ -293,6 +294,10 @@ export async function buildApp(options: BuildOptions) {
 
   await app.register(cookie);
   acceptOnlyIssuedSessionCookie(app, publicUrl);
+  const hostedConnectOrigins = [...new Set([
+    ...(options.nextControlPlane?.hostedClientUrl ? [hostedClientOrigin(options.nextControlPlane.hostedClientUrl)] : []),
+    ...(options.nextControlPlane?.logService.labPitr?.hostedUrl ? [hostedClientOrigin(options.nextControlPlane.logService.labPitr.hostedUrl)] : [])
+  ])];
   await app.register(helmet, {
     referrerPolicy: {
       policy: "strict-origin-when-cross-origin"
@@ -301,7 +306,7 @@ export async function buildApp(options: BuildOptions) {
       directives: {
         defaultSrc: ["'self'"],
         baseUri: ["'self'"],
-        connectSrc: ["'self'", ...(options.googleAuth ? ["https://accounts.google.com/gsi/"] : [])],
+        connectSrc: ["'self'", ...hostedConnectOrigins, ...(options.googleAuth ? ["https://accounts.google.com/gsi/"] : [])],
         fontSrc: ["'self'", "data:"],
         formAction: ["'self'"],
         frameSrc: options.googleAuth ? ["https://accounts.google.com/gsi/"] : ["'none'"],
