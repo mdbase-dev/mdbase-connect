@@ -596,12 +596,16 @@ function invalidInvitationCode(): CollectionInvitationError {
   );
 }
 
-/** Member seats an owner holds across all their collections, including seats still being released. */
+/**
+ * Member seats an owner holds across all their collections, including seats still being released.
+ * A deleted collection has ended access for everyone, so its members hold no seat.
+ */
 export async function collectionMemberSeatUsage(db: DatabaseQueryable, ownerUserId: string): Promise<number> {
   const usage = await db.query<{ count: string | number }>(
     `SELECT count(*) AS count FROM (
-       SELECT membership_id FROM account_collection_member_seats
-       WHERE owner_user_id = $1 AND released_at IS NULL
+       SELECT seat.membership_id FROM account_collection_member_seats seat
+       LEFT JOIN next_collection_deletion_facts deleted ON deleted.collection_id = seat.collection_id
+       WHERE seat.owner_user_id = $1 AND seat.released_at IS NULL AND deleted.collection_id IS NULL
        UNION
        SELECT seat_membership_id AS membership_id FROM provider_revocation_jobs
        WHERE seat_owner_user_id = $1 AND completed_at IS NULL
