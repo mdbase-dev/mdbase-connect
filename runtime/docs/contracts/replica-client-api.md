@@ -1885,8 +1885,10 @@ force when the report arrived because `applied` supersedes earlier reports. When
 in flight from the previous owner is ordinary outside input and merges like
 any other edit from outside, with the attribution described below for a change
 it shares with an outstanding delivery. Only a live read or verified file write advances
-the known file state. On `buffer_changed` the
-replica merges the returned text with the request's base and target using Core's
+the known file state. On `buffer_changed`, if the returned buffer is the target with one contiguous
+run of text added and the target retained the base text in order, the replica
+acknowledges the logical target with the returned buffer's hash without asking
+again. Otherwise the replica merges the returned text with the request's base and target using Core's
 record merge. It asks again against the returned buffer when the changes merge.
 An overlap waits for an actual file read and goes through ordinary external-edit
 ingest against the pre-write base, including its conflict hold (§8.1). Only an
@@ -1922,7 +1924,9 @@ the replica chooses the base of the person's edit from a live read in this order
 1. A save hashing to the acknowledged buffer uses the delivered logical target.
    This captures typing carried in a merged retry once.
 2. A read equal to the last verified file adds no edit.
-3. Core merges the logical target and the save against the last verified file.
+3. A save that extends the logical target by one contiguous run takes that target
+   as its base when the target retained the verified file's text in order.
+   Otherwise Core merges the logical target and the save against the last verified file.
    If that merge is clean and equals the save, the save is read as the
    editor's buffer saved with the delivered change in it. The logical target
    is the edit base, including when the person edited another property or
@@ -1998,6 +2002,7 @@ the replica decides once, 15 seconds after exit. If no body change was confirmed
 agreement, it submits the file body. Concurrent changes use the ordinary
 three-way merge from the agreement, with both sides offered on conflict.
 The ordinary external-edit path handles a refused submission.
+If the editor still claims the path, delivery of the confirmed text goes through the fence (§14).
 
 A lost local session has 15 seconds to reclaim the file and rejoin, including
 after a replica restart. Losing the link to the log service leaves an active

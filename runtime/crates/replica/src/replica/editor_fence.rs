@@ -22,6 +22,20 @@ use mdbn_wire::{
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Someone went on typing at one place after this file was saved: the record
+/// is the file with one run of text added, and the file removed nothing from
+/// the agreement. The file then holds no text the record lacks.
+fn typed_on(agreed: &str, file: &str, record: &str) -> bool {
+    let prefix: usize = file
+        .chars()
+        .zip(record.chars())
+        .take_while(|(a, b)| a == b)
+        .map(|(c, _)| c.len_utf8())
+        .sum();
+    let mut kept = file.chars();
+    record[prefix..].ends_with(&file[prefix..]) && agreed.chars().all(|c| kept.any(|k| k == c))
+}
+
 const RECLAIM_MS: u64 = 5_000;
 /// A room peer saves after five seconds. Allow time for that checkpoint's round trip.
 pub const ROOM_FILE_RECLAIM_MS: u64 = 15_000;
@@ -1079,6 +1093,22 @@ impl<S: Store> Replica<S> {
             return Err(ErrorCode::InvalidRequest.err("settled editor callback"));
         };
         let path = row.path.clone();
+        let (result, target) = match result {
+            FenceResult::BufferChanged(buffer) => {
+                if let Err(e) = self.record_write_admission().check_source(&buffer) {
+                    self.editor_publications
+                        .deliveries
+                        .insert(key, Delivery::Failed);
+                    return Err(super::record_admission::record_too_large(e));
+                }
+                if typed_on(&base, &target, &buffer) {
+                    (FenceResult::Applied, buffer)
+                } else {
+                    (FenceResult::BufferChanged(buffer), target)
+                }
+            }
+            other => (other, target),
+        };
         match result {
             FenceResult::Failed => {
                 self.editor_publications
@@ -1141,9 +1171,6 @@ impl<S: Store> Replica<S> {
                 self.editor_publications
                     .deliveries
                     .insert(key.clone(), Delivery::Failed);
-                self.record_write_admission()
-                    .check_source(&buffer)
-                    .map_err(super::record_admission::record_too_large)?;
                 let merge = self.editor_merge(&path, &base, &target, &buffer);
                 if merge.conflicts.is_empty() {
                     if let Some(e) = self
@@ -1466,6 +1493,9 @@ impl<S: Store> Replica<S> {
                 .unwrap_or(disk);
         };
         let delivered = row.file_part(&ack.logical);
+        if typed_on(disk, delivered, saved) {
+            return delivered;
+        }
         let merge = self.editor_merge(path, disk, delivered, saved);
         if merge.conflicts.is_empty() && merge.document == saved {
             return delivered;

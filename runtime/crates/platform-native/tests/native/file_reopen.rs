@@ -1261,6 +1261,34 @@ mod review_r3 {
             b.r.fence_result(b.s, id, FenceResult::Applied).unwrap();
             m
         }
+        #[test]
+        fn a_returned_buffer_keeping_deleted_text_is_not_acknowledged_as_applied() {
+            let base = "A note.\n";
+            let target = "A note\n";
+            let buffer = "A note. local\n";
+            let (_, mut a, mut b) = open_pair("buffer-kept-deletion", base);
+            a.change(Some(base), target);
+            a.drive();
+            b.drive();
+            let (id, _) = b.callback();
+            b.r.fence_result(b.s, id, FenceResult::BufferChanged(buffer.into()))
+                .unwrap();
+            let row = b.r.store().editor_writes().unwrap().pop().unwrap();
+            assert!(row.acknowledged.is_none());
+            save_file(&mut a, &mut b, buffer);
+            assert!(b.r.store().hold(&RID).unwrap().is_some());
+        }
+
+        #[test]
+        fn a_save_keeping_deleted_text_uses_the_verified_file_as_its_base() {
+            let base = "A note.\n";
+            let target = "A note\n";
+            let (_, mut a, mut b) = open_pair("save-kept-deletion", base);
+            acknowledge_change(&mut a, &mut b, base, target);
+            save_file(&mut a, &mut b, "A note. local\n");
+            let hold = b.r.store().hold(&RID).unwrap().unwrap();
+            assert_eq!(hold.base, Some(w::snapshot::TextOrBlob::Text(base.into())));
+        }
         fn answer_requests(b: &mut Node, buf: &mut String) {
             for _ in 0..8 {
                 let req = b.r.take_pushes().into_iter().find_map(|(_, p)| match p {

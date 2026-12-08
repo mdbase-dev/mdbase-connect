@@ -7,20 +7,6 @@ use mdbn_wire::{
     snapshot::TextOrBlob,
 };
 
-/// Someone went on typing at one place after this file was saved: the record
-/// is the file with one run of text added, and the file removed nothing from
-/// the agreement. The file then holds no text the record lacks.
-fn typed_on(agreed: &str, file: &str, record: &str) -> bool {
-    let prefix: usize = file
-        .chars()
-        .zip(record.chars())
-        .take_while(|(a, b)| a == b)
-        .map(|(c, _)| c.len_utf8())
-        .sum();
-    let mut kept = file.chars();
-    record[prefix..].ends_with(&file[prefix..]) && agreed.chars().all(|c| kept.any(|k| k == c))
-}
-
 impl<S: Store> Replica<S> {
     pub(in crate::replica) fn room_file_row(&self, path: &str) -> Option<&EditorWrite> {
         if self.editor_publications.room_paths.is_empty() {
@@ -355,13 +341,19 @@ impl<S: Store> Replica<S> {
         for step in row.steps.drain(..row.published_prefix(Some(file))) {
             self.complete_key(&mut tx, step.mutation, &path, true);
         }
-        if row.steps.is_empty() {
+        let to_editor = chosen == record.doc && chosen != file && self.owner(&path).is_some();
+        if row.steps.is_empty() && !to_editor {
             Self::end_editor_file(&mut tx, path_key(&path), false);
         } else {
             tx.editor_writes_put.push(row);
         }
         if chosen == record.doc {
             tx.ack_observations.extend(token);
+            if to_editor {
+                self.commit_editor(tx)?;
+                self.deliver(&path)?;
+                return Ok(true);
+            }
             if chosen != file {
                 tx.publish.push(crate::store::Publish::Write {
                     id: Some(id),

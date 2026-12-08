@@ -572,8 +572,8 @@ mod receiving_rename {
     const FINISHED: &str = "Alpha\nBeta one two three four five six seven eight\n";
     const MOVED: &str = "notes/b.md";
 
-    fn renamed_while_typing() -> (Node, Node) {
-        let (_, mut a, mut b) = open_pair("receiving-rename", BASE);
+    fn renamed_while_typing(tag: &str) -> (Node, Node) {
+        let (_, mut a, mut b) = open_pair(tag, BASE);
         a.report(a.s, BASE).unwrap();
         a.r.room_join(a.s, RID).unwrap();
         b.r.room_join(b.s, RID).unwrap();
@@ -597,7 +597,7 @@ mod receiving_rename {
 
     #[test]
     fn a_peer_move_keeps_the_saved_bytes_of_the_dirty_receiving_editor() {
-        let (_, mut b) = renamed_while_typing();
+        let (_, mut b) = renamed_while_typing("receiving-move");
         let pushes = b.r.take_pushes();
         // This move changed only the path. Neither a room body update nor a
         // fence callback should be needed to move B's existing file.
@@ -625,7 +625,7 @@ mod receiving_rename {
 
     #[test]
     fn autosaves_at_the_renamed_path_do_not_conflict_with_the_writers_own_checkpoint() {
-        let (mut a, mut b) = renamed_while_typing();
+        let (mut a, mut b) = renamed_while_typing("receiving-autosave");
         // The new path report reaches the replica before the SDK has finished
         // closing the room. The SDK submits its last checkpoint before leaving.
         b.r.fence_report(
@@ -661,4 +661,83 @@ mod receiving_rename {
         assert_eq!(record_text(&a).as_deref(), Some(FINISHED));
         assert_eq!(record_text(&b).as_deref(), Some(FINISHED));
     }
+}
+
+#[test]
+fn leaving_with_a_dirty_claim_delivers_a_known_behind_file_through_the_fence() {
+    check_room_exit_after_typing(
+        "Alpha\nBeta\n",
+        "Alpha\nBeta one two three\n",
+        "Alpha\nBeta one two three four fi\n",
+    );
+}
+
+#[test]
+fn a_room_exit_does_not_repeat_the_last_run_in_a_file_without_a_final_newline() {
+    check_room_exit_after_typing(
+        "Alpha\nBeta",
+        "Alpha\nBeta one two three",
+        "Alpha\nBeta one two three four fi",
+    );
+}
+
+fn check_room_exit_after_typing(base: &str, checkpointed: &str, unsaved: &str) {
+    let (_, mut peer, mut holder) = open_pair(
+        if base.ends_with('\n') {
+            "leave-dirty-lf"
+        } else {
+            "leave-dirty-eof"
+        },
+        base,
+    );
+    peer.r.room_join(peer.s, RID).unwrap();
+    holder.r.room_join(holder.s, RID).unwrap();
+    confirm_body(&mut peer, &mut holder, base, checkpointed);
+    holder.report(holder.s, unsaved).unwrap();
+    assert_eq!(fs::read_to_string(holder.file()).unwrap(), base);
+    assert_eq!(record_text(&holder).as_deref(), Some(checkpointed));
+    holder.r.take_pushes();
+
+    holder.r.room_leave(holder.s, RID).unwrap();
+    settle(&mut peer, &mut holder);
+    let other = session(&mut holder.r);
+    assert!(
+        holder.report(other, base).is_err(),
+        "editor still owns the file"
+    );
+    assert_eq!(fs::read_to_string(holder.file()).unwrap(), base);
+    let (id, request) = holder.callback();
+    assert_eq!(request.path, PATH);
+    assert_eq!(request.base, revision(base.as_bytes()));
+    assert_eq!(request.expected, revision(checkpointed.as_bytes()));
+    holder
+        .r
+        .fence_result(holder.s, id, FenceResult::BufferChanged(unsaved.into()))
+        .unwrap();
+    holder.no_callback();
+    let saved = unsaved.replace("four fi", "four five");
+    save_file(&mut peer, &mut holder, &saved);
+    settle(&mut peer, &mut holder);
+    let hold = holder.r.store().hold(&RID).unwrap();
+    assert!(hold.is_none(), "saved={saved:?}, choice={hold:?}");
+    assert_bodies(&peer, &holder, &saved, &saved, &saved);
+}
+
+#[test]
+fn applied_room_exit_target_is_published_by_the_editor_save() {
+    let (_, mut peer, mut holder) = bound("exit-applied");
+    peer.r.room_join(peer.s, RID).unwrap();
+    confirm_body(&mut peer, &mut holder, "base", "typing");
+    holder.report(holder.s, AHEAD).unwrap();
+    holder.r.room_leave(holder.s, RID).unwrap();
+    let (id, request) = holder.callback();
+    assert_eq!(request.expected, revision(AHEAD.as_bytes()));
+    holder
+        .r
+        .fence_result(holder.s, id, FenceResult::Applied)
+        .unwrap();
+    assert_eq!(fs::read_to_string(holder.file()).unwrap(), OLD);
+    save_file(&mut peer, &mut holder, AHEAD);
+    assert!(holder.r.store().hold(&RID).unwrap().is_none());
+    assert_bodies(&peer, &holder, AHEAD, AHEAD, AHEAD);
 }
