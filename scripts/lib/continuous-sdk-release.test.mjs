@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { gunzipSync } from "node:zlib";
-import { advancePackages, baselineHistory, bootstrapOnly, contentChanged, failedPublisherRuns, inputChanged, lockfileChanged, lockfileClosure, npmArchive, observePublication, packageInputs, publicationBaseline, provenanceSource, readReservation, RegistryMissing, releaseDecision, runtimeQualified } from "../continuous-sdk-release.mjs";
+import { advancePackages, baselineHistory, bootstrapOnly, contentChanged, failedPublisherRuns, inputChanged, lockfileChanged, lockfileClosure, npmArchive, observePublication, packageInputs, publicationBaseline, provenanceSource, readReservation, RegistryMissing, RegistryUnavailable, releaseDecision, runtimeQualified } from "../continuous-sdk-release.mjs";
 import { publicPackageDirectories } from "../public-packages.mjs";
 
 const name = "@mdbase-dev/sdk";
@@ -427,38 +427,107 @@ test("an exact registry read distinguishes absence from indeterminate or unverif
   assert.deepEqual(await read({}), bytes);
   assert.equal(await read({ request: () => ({ status: 404 }) }), null);
   for (const code of [401, 403, 429, 500, 503]) await assert.rejects(read({ request: () => ({ status: code }) }), /registry lookup refused/);
+  // 429 and 5xx are marked transient so only the post-publish observation retries them (#2662).
+  for (const code of [429, 500, 503]) await assert.rejects(read({ request: () => ({ status: code }) }), RegistryUnavailable);
+  for (const code of [401, 403]) await assert.rejects(read({ request: () => ({ status: code }) }), assert.AssertionError);
+  // The tarball is a separate read: a 404 there is RegistryMissing, a 429/5xx RegistryUnavailable,
+  // anything else an assertion failure. None of them is mistaken for absence.
+  const tarball = status => read({ request: async url => String(url).endsWith(".tgz") ? { status } : { status: 200, json: () => entry } });
+  await assert.rejects(tarball(404), RegistryMissing);
+  for (const code of [429, 502, 503]) await assert.rejects(tarball(code), RegistryUnavailable);
+  for (const code of [401, 403, 410]) await assert.rejects(tarball(code), assert.AssertionError);
   await assert.rejects(read({ prove: () => ({ commit: B, identity }) }));
   await assert.rejects(read({ prove: () => ({ commit: A, identity: identity.replace("v0.4.0", "other") }) }));
   entry.dist.integrity = integrity;
   await assert.rejects(read({}));
 });
 
-test("post-publish observation waits out registry propagation but nothing else (#2644)", async () => {
+test("post-publish observation waits out registry propagation but nothing else (#2644, #2662)", async () => {
   const bytes = Buffer.from("published fixture");
-  const observe = (archive, waits) => observePublication(name, "0.9.15", A, { archive, wait: ms => waits.push(ms) });
+  // A fake clock: each wait advances it, and each read takes 5 s.
+  const observe = (archive, waits, options = {}) => {
+    let clock = 0;
+    const timed = async (...args) => { clock += 5_000; return archive(...args); };
+    return observePublication(name, "0.9.15", A, { archive: timed, now: () => clock,
+      wait: ms => { waits.push(ms); clock += ms; }, ...options });
+  };
   const clearsAfter = (misses, miss) => {
     let calls = 0;
     return async () => ++calls > misses ? bytes : miss();
   };
 
-  // A missing version (npmArchive's null) and a missing attestation (RegistryMissing) both clear.
-  for (const miss of [() => null, () => { throw new RegistryMissing("-/npm/v1/attestations/x"); }]) {
+  // A missing version, attestation or tarball, and a 429/5xx from any read, all clear,
+  // backing off 10 s, 20 s, 40 s and then every 60 s.
+  for (const miss of [() => null, () => { throw new RegistryMissing("-/npm/v1/attestations/x"); },
+    () => { throw new RegistryMissing("/@mdbase-dev/sdk/-/sdk-0.9.15.tgz"); },
+    () => { throw new RegistryUnavailable("@mdbase-dev/sdk@0.9.15: tarball read refused (503)"); },
+    () => { throw new RegistryUnavailable("npm registry read refused: HTTP 429 (x)"); }]) {
     const waits = [];
-    assert.deepEqual(await observe(clearsAfter(19, miss), waits), bytes);
-    assert.deepEqual(waits, Array(19).fill(60_000));
+    assert.deepEqual(await observe(clearsAfter(6, miss), waits), bytes);
+    assert.deepEqual(waits, [10_000, 20_000, 40_000, 60_000, 60_000, 60_000]);
   }
 
-  // A miss that outlasts the 30-minute window fails with a distinct, triageable message.
-  const waits = [];
-  await assert.rejects(observe(async () => { throw new RegistryMissing("x"); }, waits), /^Error: publication-not-propagated: /);
-  assert.equal(waits.length, 30);
-  assert.equal(waits.reduce((sum, ms) => sum + ms, 0), 30 * 60_000);
+  // A 404 on the tarball about seven minutes after publishing (the #2662 runs) is inside the window.
+  {
+    const waits = [];
+    let clock = 0;
+    const archive = async () => { if (clock < 7 * 60_000) throw new RegistryMissing("/x.tgz"); return bytes; };
+    assert.deepEqual(await observePublication(name, "0.9.15", A, { archive, now: () => clock,
+      wait: ms => { waits.push(ms); clock += ms; } }), bytes);
+    assert.ok(clock >= 7 * 60_000 && clock < 8 * 60_000);
+  }
 
-  // Any other failure, including a mismatch after the version appears, fails on the first read.
-  for (const error of [new Error("npm registry read refused: HTTP 503"), new assert.AssertionError({ message: "commit differs" })]) {
+  // A miss that outlasts the 30-minute window fails with a distinct, triageable message,
+  // and never waits past the deadline.
+  for (const miss of [async () => { throw new RegistryMissing("/x.tgz"); }, async () => null]) {
+    const waits = [];
+    await assert.rejects(observe(miss, waits), /^Error: publication-not-propagated: .*30-minute window/);
+    const total = waits.reduce((sum, ms) => sum + ms, 0);
+    // Reads take time too (5 s each here), so the waits alone come to a little under the window.
+    assert.ok(total <= 30 * 60_000 && total > 25 * 60_000, `waited ${total} ms`);
+    assert.ok(waits.every(ms => ms <= 60_000));
+  }
+
+  // The deadline is shared: a later package gets only what an earlier one left.
+  {
+    const waits = [];
+    await assert.rejects(observe(async () => null, waits, { deadline: 2 * 60_000 }), /publication-not-propagated/);
+    assert.ok(waits.reduce((sum, ms) => sum + ms, 0) <= 2 * 60_000);
+    const none = [];
+    await assert.rejects(observe(async () => null, none, { deadline: 0 }), /publication-not-propagated/);
+    assert.deepEqual(none, []);
+  }
+
+  // Any other failure, including a 403 or an integrity, release-record, provenance or commit
+  // mismatch after the version appears, fails on the first read with no wait.
+  for (const error of [new assert.AssertionError({ message: "npm registry read refused: HTTP 403" }),
+    new assert.AssertionError({ message: "commit differs" }), new assert.AssertionError({ message: "integrity differs" }),
+    new Error("Exactly one npm provenance attestation is required.")]) {
     const waits = [];
     await assert.rejects(observe(async () => { throw error; }, waits), error);
     assert.deepEqual(waits, []);
+  }
+
+  // End to end through npmArchive: a tarball 404 then 200 succeeds, a wrong tarball fails at once.
+  const good = Buffer.from("published tarball");
+  const entry = { name, version: "0.9.15", dist: { integrity: "sha512-" + createHash("sha512").update(good).digest("base64"),
+    tarball: "https://registry.npmjs.org/@mdbase-dev/sdk/-/sdk-0.9.15.tgz" } };
+  const identity = "https://github.com/mdbase-dev/mdbase-connect/.github/workflows/publish-npm.yml@refs/tags/v0.9.15";
+  const through = (tarballs, waits) => {
+    let clock = 0;
+    const request = async url => String(url).endsWith(".tgz") ? tarballs.shift() : { status: 200, json: () => entry };
+    return observePublication(name, "0.9.15", A, { now: () => clock, wait: ms => { waits.push(ms); clock += ms; },
+      archive: (n, v, c) => npmArchive(n, v, c, { request, prove: () => ({ commit: A, identity }) }) });
+  };
+  {
+    const waits = [];
+    assert.deepEqual(await through([{ status: 404 }, { status: 503 }, { status: 200, arrayBuffer: () => good }], waits), good);
+    assert.deepEqual(waits, [10_000, 20_000]);
+  }
+  {
+    const waits = [];
+    await assert.rejects(through([{ status: 404 }, { status: 200, arrayBuffer: () => Buffer.from("tampered") }], waits), assert.AssertionError);
+    assert.deepEqual(waits, [10_000]);
   }
 });
 
