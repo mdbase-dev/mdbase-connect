@@ -27,8 +27,8 @@ export async function candidatePublicPackages(commit) {
   return [...await publicPackages(), ...Object.values(sdkPackages).map(name => ({ name, directory: sdkDirectory }))];
 }
 
-// A 404 is the only registry answer that can mean "published but not yet
-// visible"; every other refusal stays an ordinary assertion failure.
+// A 404 can mean "published but not yet visible". It is still a refusal for
+// every caller except the post-publish observation, which waits it out.
 export class RegistryMissing extends Error {
   constructor(path) {
     super(`npm registry read refused: HTTP 404 (${path})`);
@@ -36,10 +36,23 @@ export class RegistryMissing extends Error {
   }
 }
 
+// A 429 or 5xx is a passing registry or CDN failure, not a verdict on the
+// package. Like RegistryMissing it fails every caller except the post-publish
+// observation. Every other non-OK status stays an ordinary assertion failure.
+export class RegistryUnavailable extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "RegistryUnavailable";
+  }
+}
+
+const unavailable = status => status === 429 || status >= 500;
+
 async function registryJson(path) {
   const response = await fetch(`${registry}/${path}`, { redirect: "error", cache: "no-store",
     headers: { accept: "application/json" }, signal: AbortSignal.timeout(30_000) });
   if (response.status === 404) throw new RegistryMissing(path);
+  if (unavailable(response.status)) throw new RegistryUnavailable(`npm registry read refused: HTTP ${response.status} (${path})`);
   assert(response.ok, `npm registry read refused: HTTP ${response.status}`);
   return response.json();
 }
@@ -553,6 +566,7 @@ export async function npmArchive(name, version, commit, { request = fetch, prove
   const response = await request(`${registry}/${encodeURIComponent(name)}/${version}`, { redirect: "error",
     cache: "no-store", signal: AbortSignal.timeout(30_000) });
   if (response.status === 404) return null;
+  if (unavailable(response.status)) throw new RegistryUnavailable(`${name}@${version}: registry lookup refused (${response.status})`);
   assert.equal(response.status, 200, `${name}@${version}: registry lookup refused (${response.status})`);
   const entry = await response.json();
   assert.equal(entry.name, name);
@@ -564,29 +578,43 @@ export async function npmArchive(name, version, commit, { request = fetch, prove
   const url = new URL(entry.dist.tarball);
   assert.equal(url.origin, registry);
   const tarball = await request(url, { redirect: "error", cache: "no-store", signal: AbortSignal.timeout(60_000) });
-  assert.equal(tarball.status, 200);
+  // The tarball is served separately and can lag the version document (#2662).
+  if (tarball.status === 404) throw new RegistryMissing(url.pathname);
+  if (unavailable(tarball.status)) throw new RegistryUnavailable(`${name}@${version}: tarball read refused (${tarball.status})`);
+  assert.equal(tarball.status, 200, `${name}@${version}: tarball read refused (${tarball.status})`);
   const bytes = Buffer.from(await tarball.arrayBuffer());
   assert.equal("sha512-" + createHash("sha512").update(bytes).digest("base64"), entry.dist.integrity);
   return bytes;
 }
 
-// npm has taken ~19 minutes to expose a freshly published version and its
-// attestation (#2644). After our own publish, a missing version or attestation
-// is propagation: wait up to 30 minutes for it. Integrity, identity, commit and
-// byte checks inside npmArchive stay strict and fail on the first read.
+// npm has taken ~19 minutes to expose a freshly published version, its
+// attestation and its tarball (#2644, #2662). After our own publish, a missing
+// version, attestation or tarball, or a 429/5xx from any of those reads, is
+// propagation or a passing outage: retry with backoff until the deadline, which
+// the caller shares across every package so the whole observation is bounded.
+// Integrity, identity, commit and byte checks inside npmArchive stay strict and
+// fail on the first read.
+export const propagationWindow = 30 * 60_000;
+const propagationDelays = [10_000, 20_000, 40_000, 60_000];
+
 export async function observePublication(name, version, commit, { archive = npmArchive,
-  wait = ms => new Promise(done => setTimeout(done, ms)), interval = 60_000, window = 30 * 60_000 } = {}) {
-  for (let waited = 0; ; waited += interval) {
+  wait = ms => new Promise(done => setTimeout(done, ms)), now = Date.now,
+  deadline = now() + propagationWindow } = {}) {
+  let last = "the version is not listed";
+  for (let attempt = 0; ; attempt++) {
     try {
       const bytes = await archive(name, version, commit);
       if (bytes) return bytes;
+      last = "the version is not listed";
     } catch (error) {
-      if (!(error instanceof RegistryMissing)) throw error;
+      if (!(error instanceof RegistryMissing || error instanceof RegistryUnavailable)) throw error;
+      last = error.message;
     }
-    if (waited >= window) {
-      throw new Error(`publication-not-propagated: ${name}@${version} or its provenance attestation is still missing from the npm registry after ${window / 60_000} minutes`);
+    const remaining = deadline - now();
+    if (remaining <= 0) {
+      throw new Error(`publication-not-propagated: ${name}@${version}, its provenance attestation or its tarball is still unreadable on the npm registry at the end of the ${propagationWindow / 60_000}-minute window (last: ${last})`);
     }
-    await wait(interval);
+    await wait(Math.min(propagationDelays[Math.min(attempt, propagationDelays.length - 1)], remaining));
   }
 }
 
@@ -657,8 +685,11 @@ async function publishPackages(planFile, directory, env = process.env) {
   assert.deepEqual(record.packages, await candidatePublicPackages(record.commit));
   const status = async (state, details) => {
     if (state === "candidate-published" || state === "promoted") {
+      // One window for all packages: they propagate in parallel, so the
+      // observation stays bounded by the window rather than six times it.
+      const deadline = Date.now() + propagationWindow;
       for (const { name } of record.packages) {
-        const bytes = await observePublication(name, record.version, record.commit);
+        const bytes = await observePublication(name, record.version, record.commit, { deadline });
         if (missing.some(item => item.name === name)) {
           assert(bytes.equals(readFileSync(join(directory, archiveName(name, record.version)))), `${name}: published archive differs`);
         }
