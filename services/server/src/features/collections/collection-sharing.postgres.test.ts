@@ -2,10 +2,13 @@ import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDatabase, type DatabasePool } from "../../db.js";
+import { inTransaction } from "../next/bootstrap-common.js";
+import { recordCollectionDeletionIntent } from "../next/collection-deletion.js";
 import {
   createCollectionInvitationCode,
   createHostedCollectionInvitation,
-  acceptHostedCollectionInvitation
+  acceptHostedCollectionInvitation,
+  collectionMemberSeatUsage
 } from "./collection-invitations.js";
 
 const testUrl = process.env.MDBASE_CONNECT_TEST_DATABASE_URL;
@@ -59,6 +62,19 @@ suite("collection sharing PostgreSQL boundaries", () => {
         )
       ).rows
     ).toHaveLength(1);
+  });
+
+  it("frees the member seats of a collection its owner deleted (#2680)", async () => {
+    const { owner, collectionId } = await member();
+    const target = await account();
+    const invitation = await invite(owner, await collection(owner), target);
+    const accept = () => acceptHostedCollectionInvitation(db, { userId: target, token: invitation.token });
+    await expect(accept()).rejects.toMatchObject({ code: "collection_member_seat_unavailable" });
+
+    await inTransaction(db, (client) => recordCollectionDeletionIntent(client, collectionId, owner));
+    expect(await collectionMemberSeatUsage(db, owner)).toBe(0);
+    await accept();
+    expect(await collectionMemberSeatUsage(db, owner)).toBe(1);
   });
 });
 
