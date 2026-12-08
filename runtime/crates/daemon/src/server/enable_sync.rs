@@ -158,11 +158,18 @@ impl Daemon {
             let frozen = match rt.freeze().await {
                 Ok(frozen) => frozen,
                 Err(failure) => {
+                    let detail = failure
+                        .as_ref()
+                        .and_then(|f| f.cause)
+                        .and_then(crate::sync_failure::Cause::resource_ingest_limit_message);
                     self.retain_failed_capture(&entry.id, failure).await?;
-                    return Err(ControlError::invalid(
-                        "source_capture_incomplete",
-                        "Source capture did not complete; the original collection remains paused. Resolve the incident or original pending outcome before resuming.",
-                    ));
+                    let message = match detail {
+                        Some(detail) => format!(
+                            "Source capture did not complete; the original collection remains paused. {detail}"
+                        ),
+                        None => "Source capture did not complete; the original collection remains paused. Resolve the incident or original pending outcome before resuming.".into(),
+                    };
+                    return Err(ControlError::invalid("source_capture_incomplete", message));
                 }
             };
             let refused =

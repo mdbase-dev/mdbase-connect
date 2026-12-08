@@ -2868,6 +2868,103 @@ fn local_cold_scan_with_a_definition_ingests_more_than_65536_files() {
 }
 
 #[test]
+fn local_cold_scan_ingests_more_than_64_definition_files() {
+    use mdbn_wire::client::{IncidentKind, SyncMode};
+    let svc = FakeLogService::new();
+    let mut a = node_mode(&svc, 1, SyncMode::LocalOnly);
+    a.r.planner = Box::new(crate::plan::CorePlanner);
+    a.disk
+        .borrow_mut()
+        .user_write("mdbase.yaml", Some("spec_version: 0.3.0\n"));
+    for i in 0..40 {
+        a.disk.borrow_mut().user_write(
+            &format!("_contracts/example.c{i:02}.md"),
+            Some(&format!(
+                "---\nkind: mdbase.contract\nid: example.c{i:02}\nversion: 1.0.0\ncontract_type: record\nrecord_schema:\n  dialect: json-schema-2020-12\n  value: {{type: object}}\n---\n"
+            )),
+        );
+    }
+    for i in 0..31 {
+        a.disk.borrow_mut().user_write(
+            &format!("_types/t{i:02}.md"),
+            Some(&format!(
+                "---\nkind: mdbase.type\nname: t{i:02}\nschema:\n  dialect: json-schema-2020-12\n  value: {{type: object}}\n---\n"
+            )),
+        );
+    }
+    a.disk.borrow_mut().user_write("note.md", Some("hello\n"));
+    a.r.observe(None).unwrap();
+    assert!(
+        a.r.resource_ingest_paths().is_empty(),
+        "72 definition files must not be deferred"
+    );
+    assert!(
+        !a.r.sync_status()
+            .incidents
+            .iter()
+            .any(|i| i.kind == IncidentKind::Integrity),
+        "unexpected integrity incident: {:?}",
+        a.r.sync_status().incidents
+    );
+    assert_eq!(a.r.store().resources().unwrap().len(), 72);
+    assert_eq!(a.r.store().record_count().unwrap(), 1);
+    let described = a.r.describe(a.s).unwrap();
+    assert_eq!(described.types.len(), 31);
+    assert_eq!(described.contracts.len(), 40);
+}
+
+#[test]
+fn resource_ingest_over_ops_limit_reports_explicit_limit_and_recovers() {
+    use mdbn_wire::client::{IncidentKind, SyncMode};
+    let svc = FakeLogService::new();
+    let mut a = node_mode(&svc, 1, SyncMode::LocalOnly);
+    a.r.planner = Box::new(crate::plan::CorePlanner);
+    let over = crate::store::RESOURCE_INGEST_MAX_OPS + 1;
+    for i in 0..over {
+        a.disk.borrow_mut().user_write(
+            &format!("_types/t{i:04}.md"),
+            Some(&format!(
+                "---\nkind: mdbase.type\nname: t{i:04}\nschema:\n  dialect: json-schema-2020-12\n  value: {{type: object}}\n---\n"
+            )),
+        );
+    }
+    a.r.observe(None).unwrap();
+    let incident =
+        a.r.sync_status()
+            .incidents
+            .into_iter()
+            .find(|i| i.kind == IncidentKind::Integrity)
+            .expect("exceeding the ops limit must record an integrity incident");
+    assert_eq!(
+        incident.details,
+        Some(mdbn_wire::common::Value::Text(
+            crate::RESOURCE_INGEST_OPS_LIMIT.into()
+        ))
+    );
+    assert!(a.r.store().resources().unwrap().is_empty());
+
+    // Remove the excess definition so the batch fits within the limit.
+    let excess = format!("_types/t{:04}.md", over - 1);
+    {
+        let mut disk = a.disk.borrow_mut();
+        disk.files.remove(&excess);
+        disk.queued.retain(|o| o.path != excess);
+    }
+    a.r.observe(None).unwrap();
+    assert!(
+        !a.r.sync_status()
+            .incidents
+            .iter()
+            .any(|i| i.kind == IncidentKind::Integrity),
+        "limit incident must clear once the folder fits"
+    );
+    assert_eq!(
+        a.r.store().resources().unwrap().len(),
+        crate::store::RESOURCE_INGEST_MAX_OPS
+    );
+}
+
+#[test]
 fn local_scan_groups_are_bounded_by_text_bytes_as_well_as_count() {
     let svc = FakeLogService::new();
     let mut a = node_mode(&svc, 1, mdbn_wire::client::SyncMode::LocalOnly);

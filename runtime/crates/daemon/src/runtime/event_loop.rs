@@ -415,14 +415,18 @@ pub(super) fn run(
                                     &rep.adopt_status(),
                                 );
                                 if let Some(failure) = &mut failure
-                                    && failure.cause
-                                        == Some(crate::sync_failure::Cause::ResourceIngestDeferred)
+                                    && failure
+                                        .cause
+                                        .is_some_and(crate::sync_failure::Cause::is_resource_ingest)
                                 {
                                     failure.paths = rep.resource_ingest_paths();
                                 }
                                 tracing::warn!(
                                     pending = status.pending,
                                     terminal,
+                                    detail = crate::sync_failure::log_detail(&status)
+                                        .as_deref()
+                                        .unwrap_or("none"),
                                     "freeze source capture incomplete"
                                 );
                                 None

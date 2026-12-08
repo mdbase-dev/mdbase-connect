@@ -547,6 +547,11 @@ pub const RESOURCE_PATH_BYTES: usize = 4096;
 pub const RESOURCE_SOURCE_BYTES: usize = 1024 * 1024;
 /// Maximum path candidates, including one pagination lookahead.
 pub const RESOURCE_PATH_CANDIDATES: u32 = 129;
+/// Maximum tracked resources in one filesystem resource bootstrap inventory.
+pub const RESOURCE_INGEST_MAX_INVENTORY: usize = 1024;
+/// Maximum operations in one atomic filesystem resource bootstrap batch,
+/// matching the planner's per-mutation operation cap.
+pub const RESOURCE_INGEST_MAX_OPS: usize = mdbn_core::plan::MAX_OPS as usize;
 
 /// A bounded scan of the existing tracked resource table, in UTF-8 byte order.
 #[derive(Debug, Clone, Copy)]

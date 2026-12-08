@@ -539,7 +539,9 @@ impl CollectionHost {
                                         detail = crate::sync_failure::log_detail(&s).as_deref().unwrap_or("none"),
                                         "collection stopped by a sync incident"
                                     );
-                                    let resource_failure = failure.cause == Some(crate::sync_failure::Cause::ResourceIngestDeferred);
+                                    let resource_failure = failure
+                                        .cause
+                                        .is_some_and(crate::sync_failure::Cause::is_resource_ingest);
                                     crate::sync_failure::retain_and_stop(
                                         &last_sync_failure,
                                         &failure_dir,
@@ -1155,6 +1157,16 @@ impl CollectionHost {
                 notices.push(Notice {
                     path: None,
                     code: "adopt_failed".into(),
+                    message: message.into(),
+                });
+            }
+            if let Some(message) = failure
+                .cause
+                .and_then(crate::sync_failure::Cause::resource_ingest_limit_message)
+            {
+                notices.push(Notice {
+                    path: None,
+                    code: crate::sync_failure::RESOURCE_INGEST_DEFERRED_CODE.into(),
                     message: message.into(),
                 });
             }

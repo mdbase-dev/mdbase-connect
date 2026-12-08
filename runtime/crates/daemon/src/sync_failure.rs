@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 const FILE: &str = "last-sync-failure.json";
 const MAX_BYTES: u64 = 4096;
 pub(crate) const RESOURCE_INGEST_DEFERRED_CODE: &str = "resource_ingest_deferred";
-const RESOURCE_DEFERRED: &str = "Resource ingestion deferred: incomplete, unstable, invalid, over-budget or previously refused registry; original observations retained.";
+const RESOURCE_DEFERRED: &str = mdbn_replica::RESOURCE_INGEST_DEFERRED;
 
 /// Terminal incident classes understood by the native readiness gate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,10 +53,45 @@ pub enum Stage {
 pub enum Cause {
     /// The resource set could not be safely ingested; original observations stay.
     ResourceIngestDeferred,
+    /// One resource bootstrap batch exceeded the per-mutation operation limit.
+    ResourceIngestOpsLimit,
+    /// The collection's tracked resource inventory exceeded its file-count limit.
+    ResourceIngestInventoryLimit,
+    /// The collection's tracked resource sources exceeded the total byte budget.
+    ResourceIngestBytesLimit,
+    /// A single resource source file exceeded the per-file byte budget.
+    ResourceIngestDocumentLimit,
     /// The initial folder snapshot exceeds this writer's direct reference limit.
     AdoptionRefLimit,
     /// One bucket exceeds the generation-zero writer's row or byte limit.
     AdoptionBucketLimit,
+}
+
+impl Cause {
+    /// Whether this failure stopped at local resource ingestion.
+    pub(crate) fn is_resource_ingest(self) -> bool {
+        matches!(
+            self,
+            Self::ResourceIngestDeferred
+                | Self::ResourceIngestOpsLimit
+                | Self::ResourceIngestInventoryLimit
+                | Self::ResourceIngestBytesLimit
+                | Self::ResourceIngestDocumentLimit
+        )
+    }
+
+    /// The exact static limit message when a resource ingestion budget was exceeded.
+    pub(crate) fn resource_ingest_limit_message(self) -> Option<&'static str> {
+        match self {
+            Self::ResourceIngestOpsLimit => Some(mdbn_replica::RESOURCE_INGEST_OPS_LIMIT),
+            Self::ResourceIngestInventoryLimit => {
+                Some(mdbn_replica::RESOURCE_INGEST_INVENTORY_LIMIT)
+            }
+            Self::ResourceIngestBytesLimit => Some(mdbn_replica::RESOURCE_INGEST_BYTES_LIMIT),
+            Self::ResourceIngestDocumentLimit => Some(mdbn_replica::RESOURCE_INGEST_DOCUMENT_LIMIT),
+            _ => None,
+        }
+    }
 }
 
 /// Retained failure shown by control status even after the actor stops/reopens.
@@ -189,9 +224,20 @@ impl Failure {
                 _ => return None,
             };
             let cause = match &incident.details {
-                Some(Value::Text(text)) if kind == Kind::Integrity && text == RESOURCE_DEFERRED => {
-                    Some(Cause::ResourceIngestDeferred)
-                }
+                Some(Value::Text(text)) if kind == Kind::Integrity => match text.as_str() {
+                    RESOURCE_DEFERRED => Some(Cause::ResourceIngestDeferred),
+                    mdbn_replica::RESOURCE_INGEST_OPS_LIMIT => Some(Cause::ResourceIngestOpsLimit),
+                    mdbn_replica::RESOURCE_INGEST_INVENTORY_LIMIT => {
+                        Some(Cause::ResourceIngestInventoryLimit)
+                    }
+                    mdbn_replica::RESOURCE_INGEST_BYTES_LIMIT => {
+                        Some(Cause::ResourceIngestBytesLimit)
+                    }
+                    mdbn_replica::RESOURCE_INGEST_DOCUMENT_LIMIT => {
+                        Some(Cause::ResourceIngestDocumentLimit)
+                    }
+                    _ => None,
+                },
                 _ => None,
             };
             let stage = if cause.is_some() {

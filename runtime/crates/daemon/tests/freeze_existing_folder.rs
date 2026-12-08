@@ -278,3 +278,148 @@ async fn freeze_drains_captured_changes_before_building_the_sync_base() {
     );
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fresh_folder_with_more_than_64_definitions_loads_all_and_freezes() {
+    let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("many-defs-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let folder = root.join("source");
+    std::fs::create_dir_all(folder.join("_contracts")).unwrap();
+    std::fs::create_dir_all(folder.join("_types")).unwrap();
+    std::fs::create_dir_all(folder.join("notes")).unwrap();
+    std::fs::write(
+        folder.join("mdbase.yaml"),
+        "spec_version: 0.3.0\nsettings:\n  types_folder: _types\n  record_extensions:\n    - md\n    - base\n",
+    )
+    .unwrap();
+    for i in 0..40 {
+        std::fs::write(
+            folder.join(format!("_contracts/example.c{i:02}.md")),
+            format!(
+                "---\nkind: mdbase.contract\nid: example.c{i:02}\nversion: 1.0.0\ncontract_type: record\nrecord_schema:\n  dialect: json-schema-2020-12\n  value: {{type: object}}\n---\n"
+            ),
+        )
+        .unwrap();
+    }
+    for i in 0..31 {
+        std::fs::write(
+            folder.join(format!("_types/t{i:02}.md")),
+            format!(
+                "---\nkind: mdbase.type\nname: t{i:02}\nschema:\n  dialect: json-schema-2020-12\n  value: {{type: object}}\n---\n"
+            ),
+        )
+        .unwrap();
+    }
+    for i in 0..4 {
+        std::fs::write(
+            folder.join(format!("_types/old-{i}.md.bak")),
+            "backup copy\n",
+        )
+        .unwrap();
+    }
+    for i in 0..2000 {
+        let ext = if i % 10 == 0 { "base" } else { "md" };
+        std::fs::write(folder.join(format!("notes/note-{i:04}.{ext}")), "hello\n").unwrap();
+    }
+    let rt = Runtime::open(
+        RuntimeConfig {
+            collection: [1; 16],
+            replica_id: [2; 16],
+            device_id: [3; 16],
+            root: folder,
+            private_dir: root.join("state"),
+            adopt: None,
+            id_hints: vec![],
+            computer_name: None,
+            sync: None,
+        },
+        DeviceSecrets {
+            sign_sk: [4; 32],
+            kem_sk: [5; 32],
+        },
+        Box::new(NoAuthority),
+        Default::default(),
+    )
+    .unwrap();
+    let (_, notices) = tokio::time::timeout(std::time::Duration::from_secs(10), rt.telemetry())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        !notices.iter().any(|n| n.code == "resource_ingest_deferred"),
+        "76 definition files must not defer: {notices:?}"
+    );
+    let frozen = tokio::time::timeout(std::time::Duration::from_secs(30), rt.freeze())
+        .await
+        .unwrap()
+        .expect("fresh folder with >64 definition files must freeze for sync enable");
+    assert_eq!(frozen.inventory.1.len(), 76);
+    assert_eq!(frozen.inventory.0.len(), 2000);
+    assert_eq!((frozen.holds, frozen.unresolved), (0, 0));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn freeze_over_resource_ops_limit_reports_explicit_ops_limit() {
+    let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("over-ops-defs-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let folder = root.join("source");
+    std::fs::create_dir_all(folder.join("_types")).unwrap();
+    std::fs::write(folder.join("mdbase.yaml"), "spec_version: 0.3.0\n").unwrap();
+    for i in 0..mdbn_replica::store::RESOURCE_INGEST_MAX_OPS {
+        std::fs::write(
+            folder.join(format!("_types/t{i:04}.md")),
+            format!(
+                "---\nkind: mdbase.type\nname: t{i:04}\nschema:\n  dialect: json-schema-2020-12\n  value: {{type: object}}\n---\n"
+            ),
+        )
+        .unwrap();
+    }
+    let rt = Runtime::open(
+        RuntimeConfig {
+            collection: [1; 16],
+            replica_id: [2; 16],
+            device_id: [3; 16],
+            root: folder,
+            private_dir: root.join("state"),
+            adopt: None,
+            id_hints: vec![],
+            computer_name: None,
+            sync: None,
+        },
+        DeviceSecrets {
+            sign_sk: [4; 32],
+            kem_sk: [5; 32],
+        },
+        Box::new(NoAuthority),
+        Default::default(),
+    )
+    .unwrap();
+    let (_, notices) = tokio::time::timeout(std::time::Duration::from_secs(15), rt.telemetry())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        notices.iter().any(|n| {
+            n.code == "resource_ingest_deferred"
+                && n.message == mdbn_replica::RESOURCE_INGEST_OPS_LIMIT
+        }),
+        "live status notice must name the 1,000-op limit: {notices:?}"
+    );
+    let failure = tokio::time::timeout(std::time::Duration::from_secs(15), rt.freeze())
+        .await
+        .unwrap()
+        .expect_err("over-limit definition batch must refuse freeze")
+        .expect("over-limit refusal must retain failure diagnostic");
+    assert_eq!(
+        failure.cause,
+        Some(mdbn_daemon::sync_failure::Cause::ResourceIngestOpsLimit)
+    );
+    assert_eq!(
+        failure.stage,
+        mdbn_daemon::sync_failure::Stage::ResourceIngestion
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}

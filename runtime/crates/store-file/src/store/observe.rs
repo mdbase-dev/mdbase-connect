@@ -284,7 +284,9 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
         observations: &[Observation],
     ) -> StoreResult<bool> {
         mdbn_replica::mirror_admission::ensure_open(&self.inner)?;
-        if observations.len() > 64 || self.refused_resource_sets.len() >= 64 {
+        if observations.len() > mdbn_replica::store::RESOURCE_INGEST_MAX_OPS
+            || self.refused_resource_sets.len() >= 64
+        {
             return Ok(false);
         }
         let mut tokens = observations.iter().map(|o| o.token.0).collect::<Vec<_>>();
@@ -306,7 +308,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
                 continue;
             }
             requested += 1;
-            if requested > 1024 {
+            if requested > mdbn_replica::store::RESOURCE_INGEST_MAX_INVENTORY {
                 return Ok(false);
             }
             if paths.contains(original.path.as_str()) {

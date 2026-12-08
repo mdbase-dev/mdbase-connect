@@ -173,11 +173,14 @@ pub(super) fn resource_put(
     r: &ResourcePut,
     batch: Option<&ResourceBatch>,
 ) -> Result<(), Rejection> {
-    let catalog = ov.catalog();
-    if !batch.map_or_else(
-        || catalog.is_resource_path(&r.path),
-        |b| b.is_resource_path(&r.path),
-    ) {
+    let (is_resource, before_catalog) = match batch {
+        Some(b) => (b.is_resource_path(&r.path), None),
+        None => {
+            let catalog = ov.catalog();
+            (catalog.is_resource_path(&r.path), Some(catalog))
+        }
+    };
+    if !is_resource {
         return Err(invalid(
             "not_a_resource_path",
             format!("`{}` is not a resource path", r.path),
@@ -218,7 +221,9 @@ pub(super) fn resource_put(
             doc: r.doc.clone(),
         },
     );
-    if ctx.api() && batch.is_none() {
+    if let Some(catalog) = before_catalog
+        && ctx.api()
+    {
         resolve_catalog(ctx, ov, &r.path, Some(&catalog))?;
     }
     Ok(())
@@ -230,11 +235,14 @@ pub(super) fn resource_delete(
     r: &ResourceDelete,
     batch: Option<&ResourceBatch>,
 ) -> Result<(), Rejection> {
-    let catalog = ov.catalog();
-    if !batch.map_or_else(
-        || catalog.is_resource_path(&r.path),
-        |b| b.is_resource_path(&r.path),
-    ) {
+    let (is_resource, before_catalog) = match batch {
+        Some(b) => (b.is_resource_path(&r.path), None),
+        None => {
+            let catalog = ov.catalog();
+            (catalog.is_resource_path(&r.path), Some(catalog))
+        }
+    };
+    if !is_resource {
         return Err(invalid(
             "not_a_resource_path",
             format!("`{}` is not a resource path", r.path),
@@ -252,7 +260,9 @@ pub(super) fn resource_delete(
             path: r.path.clone(),
         },
     );
-    if ctx.api() && batch.is_none() {
+    if let Some(catalog) = before_catalog
+        && ctx.api()
+    {
         resolve_catalog(ctx, ov, &r.path, Some(&catalog))?;
     }
     Ok(())

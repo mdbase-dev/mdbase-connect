@@ -76,6 +76,10 @@ pub use collection_setup::{
     CollectionSetupSession, PreparedCollectionSetupPlan, PreparedCollectionSetupReview,
     SetupCaptureFence, SetupCapturedInventory, SetupSourceRead,
 };
+pub use disk::{
+    RESOURCE_INGEST_BYTES_LIMIT, RESOURCE_INGEST_DEFERRED, RESOURCE_INGEST_DOCUMENT_LIMIT,
+    RESOURCE_INGEST_INVENTORY_LIMIT, RESOURCE_INGEST_OPS_LIMIT,
+};
 pub use hosted_attachment_upload::FileReplacement;
 pub use unindexed_capture::{PreparedUnindexedCapture, UnindexedCaptureTarget};
 pub use unindexed_source::{

@@ -79,6 +79,46 @@ fn only_exact_static_cause_is_allowlisted() {
         f.generation, None,
         "a sticky Done status cannot prove the current generation"
     );
+    for (message, expected_cause) in [
+        (
+            mdbn_replica::RESOURCE_INGEST_OPS_LIMIT,
+            Cause::ResourceIngestOpsLimit,
+        ),
+        (
+            mdbn_replica::RESOURCE_INGEST_INVENTORY_LIMIT,
+            Cause::ResourceIngestInventoryLimit,
+        ),
+        (
+            mdbn_replica::RESOURCE_INGEST_BYTES_LIMIT,
+            Cause::ResourceIngestBytesLimit,
+        ),
+        (
+            mdbn_replica::RESOURCE_INGEST_DOCUMENT_LIMIT,
+            Cause::ResourceIngestDocumentLimit,
+        ),
+    ] {
+        let f = Failure::project(
+            &status(IncidentKind::Integrity, Some(Value::Text(message.into()))),
+            &None,
+        )
+        .unwrap();
+        assert_eq!(f.cause, Some(expected_cause));
+        assert_eq!(f.stage, Stage::ResourceIngestion);
+        assert!(expected_cause.is_resource_ingest());
+        assert_eq!(
+            expected_cause.resource_ingest_limit_message(),
+            Some(message)
+        );
+        let trailing = Failure::project(
+            &status(
+                IncidentKind::Integrity,
+                Some(Value::Text(format!("{message} extra"))),
+            ),
+            &None,
+        )
+        .unwrap();
+        assert_eq!(trailing.cause, None);
+    }
     for details in [
         Value::Text(format!("{RESOURCE_DEFERRED} user content")),
         Value::Map(vec![(
