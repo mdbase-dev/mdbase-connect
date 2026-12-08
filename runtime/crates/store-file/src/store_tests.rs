@@ -324,6 +324,74 @@ fn a_first_scan_over_65536_files_defers_and_certifies_its_resource_set() {
 }
 
 #[test]
+fn large_resource_set_certifies_and_reoffers_ahead_of_ordinary_deferred_files() {
+    let world = World::new(ReplaceStrategy::Exchange, CaseSensitivity::Sensitive);
+    let mut store = world.open_with(Config {
+        move_window_ms: 0,
+        quiescence_ms: 0,
+        ..Config::default()
+    });
+    // Ordinary files sort alphabetically before `_types/` so their tokens come first.
+    for n in 0..100 {
+        world
+            .p
+            .fs
+            .write_replace(&format!("A{n:03}.md"), b"note")
+            .unwrap();
+    }
+    for n in 0..80 {
+        world
+            .p
+            .fs
+            .write_replace(
+                &format!("_types/t{n:03}.md"),
+                format!("---\nkind: mdbase.type\nname: t{n:03}\n---\n").as_bytes(),
+            )
+            .unwrap();
+    }
+    let scan = store.observe(None).unwrap();
+    assert_eq!(scan.len(), 180);
+    let tokens = scan.iter().map(|o| o.token).collect::<Vec<_>>();
+    store.defer_disk_observations(&tokens).unwrap();
+    let definitions = scan
+        .iter()
+        .filter(|o| o.path.starts_with("_types/"))
+        .cloned()
+        .collect::<Vec<_>>();
+    assert_eq!(definitions.len(), 80);
+    for def in &definitions {
+        assert!(
+            store
+                .resource_observation_text(def, 1024)
+                .unwrap()
+                .is_some()
+        );
+    }
+    assert!(
+        store
+            .resource_observation_batch_complete(&definitions)
+            .unwrap(),
+        "an 80-file resource set must certify within RESOURCE_INGEST_MAX_OPS"
+    );
+    let reoffered = store.observe(None).unwrap();
+    let reoffered_defs = reoffered
+        .iter()
+        .filter(|o| o.path.starts_with("_types/"))
+        .cloned()
+        .collect::<Vec<_>>();
+    assert_eq!(
+        reoffered_defs.len(),
+        80,
+        "all 80 deferred resources must be reoffered ahead of ordinary deferred notes"
+    );
+    assert!(
+        store
+            .resource_observation_batch_complete(&reoffered_defs)
+            .unwrap()
+    );
+}
+
+#[test]
 fn resource_restored_to_confirmed_bytes_revalidates_without_acknowledging_old_source() {
     let world = World::new(ReplaceStrategy::Exchange, CaseSensitivity::Sensitive);
     let mut store = world.open_with(Config {

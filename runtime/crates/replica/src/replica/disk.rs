@@ -18,6 +18,10 @@
 //! the hold, and nothing propagates until a client resolves it.
 
 mod resources;
+pub use resources::{
+    RESOURCE_INGEST_BYTES_LIMIT, RESOURCE_INGEST_DEFERRED, RESOURCE_INGEST_DOCUMENT_LIMIT,
+    RESOURCE_INGEST_INVENTORY_LIMIT, RESOURCE_INGEST_OPS_LIMIT,
+};
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -791,17 +795,23 @@ impl<S: Store> Replica<S> {
             return None;
         }
         match self.ingest_resource_set(observations).await {
-            Ok(Some(ready)) => Some(ready),
-            Ok(None) => {
-                if !self
+            Ok(resources::IngestResources::Ready(ready)) => Some(ready),
+            Ok(resources::IngestResources::Deferred(reason)) => {
+                let replace = self
                     .incidents
-                    .contains_key(&mdbn_wire::client::IncidentKind::Integrity.value())
-                {
+                    .get(&mdbn_wire::client::IncidentKind::Integrity.value())
+                    .is_none_or(|incident| {
+                        matches!(
+                            &incident.details,
+                            Some(mdbn_wire::common::Value::Text(message))
+                                if resources::is_resource_ingest_deferred(message)
+                                    && message != reason
+                        )
+                    });
+                if replace {
                     self.incident(
                         mdbn_wire::client::IncidentKind::Integrity,
-                        Some(mdbn_wire::common::Value::Text(
-                            resources::RESOURCE_INGEST_DEFERRED.into(),
-                        )),
+                        Some(mdbn_wire::common::Value::Text(reason.into())),
                     );
                 }
                 self.flush_status();

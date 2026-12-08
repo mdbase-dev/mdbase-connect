@@ -91,13 +91,17 @@ pub(super) fn telemetry(
     counters.pending += queued_ingest as u64 + rep.pending_file_transfers();
     counters.unsupported_entries = rep.store().inner().stats.unsupported_entries;
     let mut notices = file_notices(rep);
-    if crate::sync_failure::Failure::project(&status, &rep.adopt_status()).is_some_and(|failure| {
-        failure.cause == Some(crate::sync_failure::Cause::ResourceIngestDeferred)
-    }) {
+    if let Some(cause) = crate::sync_failure::Failure::project(&status, &rep.adopt_status())
+        .and_then(|failure| failure.cause)
+        .filter(|cause| cause.is_resource_ingest())
+    {
+        let message = cause.resource_ingest_limit_message().unwrap_or(
+            "The folder scan is waiting to apply its definitions. Check the collection’s type, schema and configuration files.",
+        );
         notices.push(crate::control::Notice {
             path: None,
             code: crate::sync_failure::RESOURCE_INGEST_DEFERRED_CODE.into(),
-            message: "The folder scan is waiting to apply its definitions. Check the collection’s type, schema and configuration files.".into(),
+            message: message.into(),
         });
     }
     (counters, notices)

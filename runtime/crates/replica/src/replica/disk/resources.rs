@@ -10,18 +10,52 @@ use mdbn_wire::intent::{Op, ResourceDelete, ResourcePut, Source};
 use super::{DiskKey, Replica, Shown, rev};
 use crate::store::{Observation, Observed, Provenance, ResourcePathPage, Store, StoreError};
 
-const INVENTORY: usize = 1024;
-const OPERATIONS: usize = 64;
+const INVENTORY: usize = crate::store::RESOURCE_INGEST_MAX_INVENTORY;
+const OPERATIONS: usize = crate::store::RESOURCE_INGEST_MAX_OPS;
 const BYTES: usize = 8 * 1024 * 1024;
 const DOCUMENT: usize = 1024 * 1024;
-pub(super) const RESOURCE_INGEST_DEFERRED: &str = "Resource ingestion deferred: incomplete, unstable, invalid, over-budget or previously refused registry; original observations retained.";
+/// Generic deferral when a resource set is incomplete, unstable, invalid or previously refused.
+pub const RESOURCE_INGEST_DEFERRED: &str = "Resource ingestion deferred: incomplete, unstable, invalid, over-budget or previously refused registry; original observations retained.";
+/// Deferral when one atomic resource bootstrap exceeds the per-mutation operation limit.
+pub const RESOURCE_INGEST_OPS_LIMIT: &str =
+    "Resource ingestion deferred: definition batch exceeds the limit of 1,000 resource operations.";
+/// Deferral when the collection's tracked resource inventory exceeds its file-count limit.
+pub const RESOURCE_INGEST_INVENTORY_LIMIT: &str = "Resource ingestion deferred: collection exceeds the limit of 1,024 definition and configuration files.";
+/// Deferral when the collection's tracked resources exceed the total source-byte budget.
+pub const RESOURCE_INGEST_BYTES_LIMIT: &str =
+    "Resource ingestion deferred: collection definitions exceed the 8 MiB total size limit.";
+/// Deferral when a single resource file exceeds the per-file source-byte budget.
+pub const RESOURCE_INGEST_DOCUMENT_LIMIT: &str = "Resource ingestion deferred: a definition or configuration file exceeds the 1 MiB file size limit.";
 
-fn checked_insert(map: &mut BTreeMap<String, String>, path: &str, doc: &str) -> bool {
-    if path.len() > 4096
-        || doc.len() > DOCUMENT
-        || map.len() >= INVENTORY && !map.contains_key(path)
-    {
-        return false;
+pub(super) fn is_resource_ingest_deferred(message: &str) -> bool {
+    matches!(
+        message,
+        RESOURCE_INGEST_DEFERRED
+            | RESOURCE_INGEST_OPS_LIMIT
+            | RESOURCE_INGEST_INVENTORY_LIMIT
+            | RESOURCE_INGEST_BYTES_LIMIT
+            | RESOURCE_INGEST_DOCUMENT_LIMIT
+    )
+}
+
+pub(super) enum IngestResources {
+    Ready(Vec<Observation>),
+    Deferred(&'static str),
+}
+
+fn checked_insert(
+    map: &mut BTreeMap<String, String>,
+    path: &str,
+    doc: &str,
+) -> Result<(), &'static str> {
+    if path.len() > 4096 {
+        return Err(RESOURCE_INGEST_DEFERRED);
+    }
+    if doc.len() > DOCUMENT {
+        return Err(RESOURCE_INGEST_DOCUMENT_LIMIT);
+    }
+    if map.len() >= INVENTORY && !map.contains_key(path) {
+        return Err(RESOURCE_INGEST_INVENTORY_LIMIT);
     }
     let bytes = map.values().map(String::len).sum::<usize>();
     if bytes
@@ -29,19 +63,19 @@ fn checked_insert(map: &mut BTreeMap<String, String>, path: &str, doc: &str) -> 
         .saturating_add(doc.len())
         > BYTES
     {
-        return false;
+        return Err(RESOURCE_INGEST_BYTES_LIMIT);
     }
     map.insert(path.to_owned(), doc.to_owned());
-    true
+    Ok(())
 }
 
-fn apply(map: &mut BTreeMap<String, String>, o: &Observation) -> bool {
+fn apply(map: &mut BTreeMap<String, String>, o: &Observation) -> Result<(), &'static str> {
     if o.provenance != Provenance::Normal || mdbn_core::paths::check_path(&o.path).is_err() {
-        return false;
+        return Err(RESOURCE_INGEST_DEFERRED);
     }
     if let Some(from) = &o.moved_from {
         if mdbn_core::paths::check_path(from).is_err() {
-            return false;
+            return Err(RESOURCE_INGEST_DEFERRED);
         }
         map.remove(from);
     }
@@ -49,9 +83,9 @@ fn apply(map: &mut BTreeMap<String, String>, o: &Observation) -> bool {
         Some(Observed::Text(doc)) => checked_insert(map, &o.path, doc),
         None => {
             map.remove(&o.path);
-            true
+            Ok(())
         }
-        Some(Observed::Attachment { .. }) => false,
+        Some(Observed::Attachment { .. }) => Err(RESOURCE_INGEST_DEFERRED),
     }
 }
 
@@ -67,11 +101,11 @@ impl<S: Store> Replica<S> {
             .collect()
     }
 
-    /// None means deferred: no observation in this round was acknowledged.
+    /// `Deferred` means no observation in this round was acknowledged.
     pub(super) async fn ingest_resource_set(
         &mut self,
         mut observations: Vec<Observation>,
-    ) -> Result<Option<Vec<Observation>>, StoreError> {
+    ) -> Result<IngestResources, StoreError> {
         self.check_apply_store_health()?;
         let current = self.layer.catalog().unwrap_or_else(|| self.catalog.clone());
         if !observations.iter().any(|o| {
@@ -80,7 +114,7 @@ impl<S: Store> Replica<S> {
                     .as_ref()
                     .is_some_and(|p| current.is_resource_path(p))
         }) {
-            return Ok(Some(observations));
+            return Ok(IngestResources::Ready(observations));
         }
         self.resource_ingest_paths.clear();
         self.resource_ingest_paths
@@ -105,12 +139,13 @@ impl<S: Store> Replica<S> {
                 break;
             }
             for path in paths {
-                if after.as_ref().is_some_and(|p| path <= *p)
-                    || path.len() > 4096
-                    || sources.len() >= INVENTORY
-                {
+                if after.as_ref().is_some_and(|p| path <= *p) || path.len() > 4096 {
                     self.resource_ingest_paths.insert(0, path.clone());
-                    return Ok(None);
+                    return Ok(IngestResources::Deferred(RESOURCE_INGEST_DEFERRED));
+                }
+                if sources.len() >= INVENTORY {
+                    self.resource_ingest_paths.insert(0, path.clone());
+                    return Ok(IngestResources::Deferred(RESOURCE_INGEST_INVENTORY_LIMIT));
                 }
                 let Some(doc) = self.store.resource_bounded(&path, DOCUMENT)? else {
                     return Err(StoreError::Corrupt(
@@ -119,11 +154,20 @@ impl<S: Store> Replica<S> {
                 };
                 let Some(text) = doc.text else {
                     self.resource_ingest_paths.insert(0, path.clone());
-                    return Ok(None);
+                    let reason = if doc.size > DOCUMENT as u64 {
+                        RESOURCE_INGEST_DOCUMENT_LIMIT
+                    } else {
+                        RESOURCE_INGEST_DEFERRED
+                    };
+                    return Ok(IngestResources::Deferred(reason));
                 };
-                if doc.size != text.len() as u64 || !checked_insert(&mut sources, &path, &text) {
+                if doc.size != text.len() as u64 {
                     self.resource_ingest_paths.insert(0, path.clone());
-                    return Ok(None);
+                    return Ok(IngestResources::Deferred(RESOURCE_INGEST_DEFERRED));
+                }
+                if let Err(reason) = checked_insert(&mut sources, &path, &text) {
+                    self.resource_ingest_paths.insert(0, path.clone());
+                    return Ok(IngestResources::Deferred(reason));
                 }
                 after = Some(path);
             }
@@ -133,12 +177,12 @@ impl<S: Store> Replica<S> {
             touched += 1;
             if touched > INVENTORY {
                 self.resource_ingest_paths.insert(0, path.to_owned());
-                return Ok(None);
+                return Ok(IngestResources::Deferred(RESOURCE_INGEST_INVENTORY_LIMIT));
             }
             if let Some(doc) = value {
-                if !checked_insert(&mut sources, path, doc) {
+                if let Err(reason) = checked_insert(&mut sources, path, doc) {
                     self.resource_ingest_paths.insert(0, path.to_owned());
-                    return Ok(None);
+                    return Ok(IngestResources::Deferred(reason));
                 }
             } else {
                 sources.remove(path);
@@ -161,14 +205,14 @@ impl<S: Store> Replica<S> {
                         .await?
                     else {
                         self.resource_ingest_paths.insert(0, o.path.clone());
-                        return Ok(None);
+                        return Ok(IngestResources::Deferred(RESOURCE_INGEST_DEFERRED));
                     };
                     self.check_apply_store_health()?;
                     o.now = Some(Observed::Text(text));
                 }
-                if !apply(&mut sources, o) {
+                if let Err(reason) = apply(&mut sources, o) {
                     self.resource_ingest_paths.insert(0, o.path.clone());
-                    return Ok(None);
+                    return Ok(IngestResources::Deferred(reason));
                 }
             }
         }
@@ -188,14 +232,14 @@ impl<S: Store> Replica<S> {
                         .await?
                     else {
                         self.resource_ingest_paths.insert(0, o.path.clone());
-                        return Ok(None);
+                        return Ok(IngestResources::Deferred(RESOURCE_INGEST_DEFERRED));
                     };
                     self.check_apply_store_health()?;
                     o.now = Some(Observed::Text(text));
                 }
-                if !apply(&mut sources, o) {
+                if let Err(reason) = apply(&mut sources, o) {
                     self.resource_ingest_paths.insert(0, o.path.clone());
-                    return Ok(None);
+                    return Ok(IngestResources::Deferred(reason));
                 }
             }
         }
@@ -205,12 +249,16 @@ impl<S: Store> Replica<S> {
         for (path, doc) in &sources {
             let Ok(refs) = definition_schema_refs(path, doc) else {
                 self.resource_ingest_paths.insert(0, path.clone());
-                return Ok(None);
+                return Ok(IngestResources::Deferred(RESOURCE_INGEST_DEFERRED));
             };
             for target in refs {
-                if target.len() > 4096 || targets.len() == INVENTORY {
+                if target.len() > 4096 {
                     self.resource_ingest_paths.insert(0, path.clone());
-                    return Ok(None);
+                    return Ok(IngestResources::Deferred(RESOURCE_INGEST_DEFERRED));
+                }
+                if targets.len() == INVENTORY {
+                    self.resource_ingest_paths.insert(0, path.clone());
+                    return Ok(IngestResources::Deferred(RESOURCE_INGEST_INVENTORY_LIMIT));
                 }
                 targets.insert(target);
             }
@@ -221,7 +269,7 @@ impl<S: Store> Replica<S> {
         for (index, o) in observations.iter().enumerate() {
             if targets.contains(&o.path) && found.insert(o.path.clone(), index).is_some() {
                 self.resource_ingest_paths.insert(0, o.path.clone());
-                return Ok(None);
+                return Ok(IngestResources::Deferred(RESOURCE_INGEST_DEFERRED));
             }
         }
         for index in found.into_values() {
@@ -233,14 +281,14 @@ impl<S: Store> Replica<S> {
                     .await?
                 else {
                     self.resource_ingest_paths.insert(0, o.path.clone());
-                    return Ok(None);
+                    return Ok(IngestResources::Deferred(RESOURCE_INGEST_DEFERRED));
                 };
                 self.check_apply_store_health()?;
                 o.now = Some(Observed::Text(text));
             }
-            if !apply(&mut sources, o) {
+            if let Err(reason) = apply(&mut sources, o) {
                 self.resource_ingest_paths.insert(0, o.path.clone());
-                return Ok(None);
+                return Ok(IngestResources::Deferred(reason));
             }
         }
         let staged = Catalog::load(sources.iter().map(|(p, d)| (p.as_str(), d.as_str())));
@@ -255,7 +303,7 @@ impl<S: Store> Replica<S> {
                     self.resource_ingest_paths.insert(0, path.clone());
                 }
             }
-            return Ok(None);
+            return Ok(IngestResources::Deferred(RESOURCE_INGEST_DEFERRED));
         }
         let mut selected = Vec::new();
         let mut rest = Vec::new();
@@ -269,13 +317,13 @@ impl<S: Store> Replica<S> {
                     .is_some_and(|p| current.is_resource_path(p))
             {
                 if !seen.insert(mdbn_core::paths::path_key(&o.path)) {
-                    return Ok(None);
+                    return Ok(IngestResources::Deferred(RESOURCE_INGEST_DEFERRED));
                 }
                 if let Some(from) = &o.moved_from {
                     if !current.is_resource_path(from)
                         || !seen.insert(mdbn_core::paths::path_key(from))
                     {
-                        return Ok(None);
+                        return Ok(IngestResources::Deferred(RESOURCE_INGEST_DEFERRED));
                     }
                     ops.push(Op::ResourceDelete(ResourceDelete {
                         path: from.clone(),
@@ -293,10 +341,13 @@ impl<S: Store> Replica<S> {
                         path: o.path.clone(),
                         base_revision: None,
                     }),
-                    Some(Observed::Attachment { .. }) => return Ok(None),
+                    Some(Observed::Attachment { .. }) => {
+                        return Ok(IngestResources::Deferred(RESOURCE_INGEST_DEFERRED));
+                    }
                 });
                 if ops.len() > OPERATIONS {
-                    return Ok(None);
+                    self.resource_ingest_paths.insert(0, o.path.clone());
+                    return Ok(IngestResources::Deferred(RESOURCE_INGEST_OPS_LIMIT));
                 }
                 selected.push(o);
             } else {
@@ -304,7 +355,7 @@ impl<S: Store> Replica<S> {
             }
         }
         if selected.is_empty() {
-            return Ok(Some(rest));
+            return Ok(IngestResources::Ready(rest));
         }
         self.check_apply_store_health()?;
         if !self
@@ -312,12 +363,12 @@ impl<S: Store> Replica<S> {
             .resource_observation_batch_complete_async(&selected)
             .await?
         {
-            return Ok(None);
+            return Ok(IngestResources::Deferred(RESOURCE_INGEST_DEFERRED));
         }
         self.check_apply_store_health()?;
         for o in &selected {
             if !self.store.resource_observation_current_async(o).await? {
-                return Ok(None);
+                return Ok(IngestResources::Deferred(RESOURCE_INGEST_DEFERRED));
             }
             self.check_apply_store_health()?;
         }
@@ -360,7 +411,7 @@ impl<S: Store> Replica<S> {
                     self.before.remove(&key);
                 }
             }
-            return Ok(None);
+            return Ok(IngestResources::Deferred(RESOURCE_INGEST_DEFERRED));
         }
         self.pump();
         self.check_apply_store_health()?;
@@ -368,12 +419,12 @@ impl<S: Store> Replica<S> {
             .incidents
             .get(&mdbn_wire::client::IncidentKind::Integrity.value())
             .is_some_and(|incident| {
-                matches!(&incident.details, Some(mdbn_wire::common::Value::Text(message)) if message == RESOURCE_INGEST_DEFERRED)
+                matches!(&incident.details, Some(mdbn_wire::common::Value::Text(message)) if is_resource_ingest_deferred(message))
             });
         if own_refusal {
             self.clear_incident(mdbn_wire::client::IncidentKind::Integrity);
         }
         self.resource_ingest_paths.clear();
-        Ok(Some(rest))
+        Ok(IngestResources::Ready(rest))
     }
 }

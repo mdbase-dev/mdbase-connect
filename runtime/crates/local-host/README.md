@@ -118,9 +118,10 @@ native capture refusal retains its original mutation/set binding in a bounded
 live-session cache; unchanged redelivery cannot mint another attempt. Changing
 actual observed input creates a new set, not a retry of an unknown original.
 
-The prepass bounds inventory to 1024 resources, resource operations to 64,
-retained sources to 8 MiB, each document to 1 MiB and paths to 4096 bytes, with
-bounded reference-search work. These are not peak-heap or CPU certification.
+The prepass bounds inventory to 1024 resources, resource operations to 1000
+(matching the planner's per-mutation operation cap), retained sources to 8 MiB,
+each document to 1 MiB and paths to 4096 bytes, with bounded reference-search
+work. These are not peak-heap or CPU certification.
 Native tests cover complete and staggered filesystem inputs. A shared Rust
 queued-publication model exercises the generic Replica prepass, and the portable
 WASM target compiles. Neither check executes the Obsidian runtime's asynchronous
