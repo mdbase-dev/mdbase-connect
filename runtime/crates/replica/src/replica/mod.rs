@@ -429,6 +429,8 @@ pub(crate) struct Session {
     pub(crate) tz: Option<String>,
     /// Reported editor paths by collection path key, only on a negotiated host session.
     pub(crate) editors: Option<BTreeMap<String, editor_fence::EditorClaim>>,
+    /// Former names reported by this editor while a bound move is being recognized.
+    pub(crate) former_room_paths: BTreeMap<String, Uuid>,
     pub(crate) status_sub: bool,
     pub(crate) holds_sub: bool,
     pub(crate) conflicts_sub: bool,

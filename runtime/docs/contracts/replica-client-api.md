@@ -1991,7 +1991,10 @@ is refused. The editor can join again when the file and note are available.
 
 When a peer moves the same note to a free path, the replica conditionally moves
 the receiver's verified file bytes and carries the binding and editor claim to
-that path. A report naming the former path still holds the moved file until
+that path. When the watcher verifies a move made by the holder, the replica
+submits the path change with the record’s current text and carries the binding
+to the moved file. The editor can report the new name before or after the watcher
+pairs the move. A report naming the former path still holds the moved file until
 the session reports the new path or another record occupies the former path.
 A deletion, missing file, open choice, or move that cannot be verified ends
 the binding. A move that also changes the header or meets another claim or

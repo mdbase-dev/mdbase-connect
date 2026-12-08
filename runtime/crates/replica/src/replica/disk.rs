@@ -1412,6 +1412,51 @@ impl<S: Store> Replica<S> {
         }
         // Which record is this?
         let from = o.moved_from.clone().unwrap_or_else(|| o.path.clone());
+        if o.moved_from.is_some()
+            && let Some(row) = self.room_file_row(&from)
+            && let Some(file) = text.as_deref()
+        {
+            let id = row.room_file.as_ref().expect("bound source").record;
+            if !o.from_replaced_file
+                && o.provenance == Provenance::Normal
+                && o.base.is_some()
+                && self.store.disk_revision(&from)? == o.base
+                && row
+                    .disk
+                    .as_deref()
+                    .is_some_and(|known| row.pieces(known).0 == row.pieces(file).0)
+                && self.can_move_room_file(row, &o.path, id)?
+                && let Some((source, document)) = self.read_view_doc(&DiskKey::Record(id))?
+                && source == from
+            {
+                let tx = self.moved_room_row(row, &o.path);
+                // External record moves use a Document. Equal predecessor and
+                // successor text encode only the move, including at log replan.
+                let rename = Op::Document(Document {
+                    id,
+                    base: Some(DocVersion {
+                        path: from,
+                        doc: Text::Inline(document.clone()),
+                    }),
+                    new: Some(DocVersion {
+                        path: o.path.clone(),
+                        doc: Text::Inline(document),
+                    }),
+                    if_revision: None,
+                });
+                self.store.credit_room_draft(o.token, id)?;
+                self.before.insert(
+                    DiskKey::Record(id),
+                    Some(Shown {
+                        path: o.path.clone(),
+                        rev: rev(file),
+                    }),
+                );
+                let m = self.capture(vec![rename], Source::External);
+                self.queue_mutation_inner(m, vec![o.token], None, false, tx)?;
+                return Ok(());
+            }
+        }
         if (o.moved_from.is_some() || text.is_none())
             && let Some(row) = self.room_file_row(&from)
         {

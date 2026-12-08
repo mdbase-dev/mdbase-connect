@@ -50,7 +50,6 @@ pub(crate) struct EditorPublications {
 }
 #[derive(Debug, Clone)]
 pub(crate) struct EditorClaim {
-    pub(super) former_path: Option<String>,
     pub(super) path: String,
     // Only the latest clean report can confirm a delivery. A dirty report
     // withdraws it and applying another delivery supersedes it.
@@ -148,8 +147,9 @@ impl<S: Store> Replica<S> {
                     .room_paths
                     .get(&room.record)
                     .cloned()
-                && source != path_key(&row.path)
-                && changes.removed.iter().any(|(key, _)| key == &source)
+                && self.editor_publications.paths[&source].path != row.path
+                && (source == path_key(&row.path)
+                    || changes.removed.iter().any(|(key, _)| key == &source))
             {
                 self.remember_room_move(&source, &row.path);
             }
@@ -509,6 +509,20 @@ impl<S: Store> Replica<S> {
             }
         }
         for (path, target) in targets {
+            if target.is_none()
+                && staged_room_paths.contains(&path_key(&path))
+                && (tx
+                    .editor_writes_del
+                    .iter()
+                    .any(|(key, _)| key == &path_key(&path))
+                    || tx.editor_writes_put.iter().any(|row| {
+                        row.room_file.is_some()
+                            && row.path != path
+                            && path_key(&row.path) == path_key(&path)
+                    }))
+            {
+                continue;
+            }
             if target.is_some()
                 && (!tx.ack_observations.is_empty()
                     || !staged_room_paths.is_empty()

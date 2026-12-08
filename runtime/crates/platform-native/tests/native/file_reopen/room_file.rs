@@ -297,6 +297,138 @@ fn verified_peer_move_preserves_an_ahead_file_and_its_claim_through_stale_report
 }
 
 #[test]
+fn a_header_callback_and_its_publication_proof_follow_a_peer_move() {
+    let (_, mut p, mut h) = bound("header-callback-move");
+    let mutation = p.change(Some(OLD), HEADER).mutation;
+    settle(&mut p, &mut h);
+    let (callback, _) = h.callback();
+    p.op(peer_move(true));
+    settle(&mut p, &mut h);
+    let moved = h.dir.join("vault/notes/b.md");
+    assert_eq!(fs::read_to_string(&moved).unwrap(), OLD);
+    assert_eq!(h.publication(mutation), Some(PublishState::Publishing));
+    h.r.fence_result(h.s, callback, FenceResult::Applied)
+        .unwrap();
+    fs::write(&moved, HEADER).unwrap();
+    observe_pair(&mut p, &mut h);
+    assert_eq!(h.publication(mutation), Some(PublishState::Published));
+    assert!(h.r.store().hold(&RID).unwrap().is_none());
+    assert_eq!(fs::read_to_string(&moved).unwrap(), HEADER);
+}
+
+#[test]
+fn a_move_during_exit_keeps_the_original_deadline() {
+    let (_, mut p, mut h) = bound("room-move-exit-deadline");
+    save_file(&mut p, &mut h, AHEAD);
+    release(&mut p, &mut h);
+    h.advance(ROOM_FILE_RECLAIM_MS / 2);
+    p.op(peer_move(true));
+    settle(&mut p, &mut h);
+    assert_eq!(record_text(&h).as_deref(), Some(OLD));
+    let moved = h.dir.join("vault/notes/b.md");
+    assert_eq!(fs::read_to_string(&moved).unwrap(), AHEAD);
+    h.advance(ROOM_FILE_RECLAIM_MS / 2 + 1);
+    settle(&mut p, &mut h);
+    assert_eq!(record_text(&p).as_deref(), Some(AHEAD));
+}
+
+#[test]
+fn a_peer_move_with_a_header_edit_or_another_editor_at_its_destination_releases_the_file() {
+    for header_edit in [false, true] {
+        let (_, mut p, mut h) = bound("exceptional-peer-move");
+        let path = "notes/b.md";
+        let op = if header_edit {
+            Op::Document(Document {
+                id: RID,
+                base: Some(DocVersion {
+                    path: PATH.into(),
+                    doc: Text::Inline(OLD.into()),
+                }),
+                new: Some(DocVersion {
+                    path: path.into(),
+                    doc: Text::Inline(HEADER.into()),
+                }),
+                if_revision: None,
+            })
+        } else {
+            let other = session(&mut h.r);
+            h.r.fence_report(
+                other,
+                vec![FenceEditor {
+                    path: path.into(),
+                    dirty: true,
+                    buffer: revision(b""),
+                }],
+            )
+            .unwrap();
+            peer_move(true)
+        };
+        save_file(&mut p, &mut h, AHEAD);
+        p.op(op);
+        settle(&mut p, &mut h);
+        assert!(released(&mut h));
+        let choice = h.r.store().hold(&RID).unwrap().expect("source draft");
+        assert_eq!(choice.mine, w::snapshot::TextOrBlob::Text(AHEAD.into()));
+        assert_eq!(fs::read_to_string(h.file()).unwrap(), AHEAD);
+    }
+}
+
+#[test]
+fn reports_in_flight_across_two_peer_moves_hold_the_same_file() {
+    let (_, mut p, mut h) = bound("two-peer-room-moves");
+    for (from, to) in [(PATH, "notes/b.md"), ("notes/b.md", "notes/c.md")] {
+        p.op(Op::Rename(w::intent::Rename {
+            id: RID,
+            from: from.into(),
+            to: to.into(),
+            update_refs: false,
+            if_revision: None,
+        }));
+        settle(&mut p, &mut h);
+    }
+    let other = session(&mut h.r);
+    for name in [PATH, "notes/b.md", "notes/c.md"] {
+        let report = |path: &str| FenceEditor {
+            path: path.into(),
+            dirty: true,
+            buffer: revision(OLD.as_bytes()),
+        };
+        h.r.fence_report(h.s, vec![report(name)]).unwrap();
+        assert!(h.r.fence_report(other, vec![report("notes/c.md")]).is_err());
+    }
+}
+
+#[test]
+fn reusing_the_former_name_ends_its_alias() {
+    let (_, mut p, mut h) = bound("reused-former-room-name");
+    p.op(peer_move(true));
+    settle(&mut p, &mut h);
+    let other = B16([34; 16]);
+    p.op(Op::Create(Create {
+        id: other,
+        path: Some(PATH.into()),
+        document: Some(Text::Inline("other note".into())),
+        type_name: None,
+        frontmatter: None,
+        body: None,
+    }));
+    settle(&mut p, &mut h);
+    h.report(h.s, "other note").unwrap();
+    let another_session = session(&mut h.r);
+    h.r.fence_report(
+        another_session,
+        vec![FenceEditor {
+            path: "notes/b.md".into(),
+            dirty: false,
+            buffer: revision(OLD.as_bytes()),
+        }],
+    )
+    .unwrap();
+    assert!(h.report(another_session, OLD).is_err());
+    assert_eq!(fs::read_to_string(h.file()).unwrap(), "other note");
+}
+
+#[test]
 fn reopening_after_the_destination_create_recovers_the_moved_room_file() {
     let (svc, mut p, mut h) = bound("interrupted-room-move");
     save_file(&mut p, &mut h, AHEAD);
@@ -337,42 +469,168 @@ fn reopening_after_the_destination_create_recovers_the_moved_room_file() {
 }
 
 #[test]
-fn moving_or_removing_the_file_releases_the_editor() {
-    for rename in [false, true] {
-        let (_, mut p, mut h) = bound("disk-ends-binding");
-        if rename {
-            save_file(&mut p, &mut h, AHEAD);
-            fs::rename(h.file(), h.dir.join("vault/notes/b.md")).unwrap();
-        } else {
-            fs::remove_file(h.file()).unwrap();
+fn removing_the_file_releases_the_editor() {
+    let (_, mut p, mut h) = bound("unlink-bound");
+    fs::remove_file(h.file()).unwrap();
+    observe_pair(&mut p, &mut h);
+    h.advance(4_000);
+    h.observe();
+    assert!(released(&mut h));
+    assert!(h.r.room_send(h.s, RID, vec![1]).is_err());
+}
+
+#[test]
+fn a_local_room_move_carries_typing_in_either_report_order() {
+    for report_first in [true, false] {
+        let (_, mut p, mut h) = bound("local-room-move");
+        let to = "notes/b.md";
+        save_file(&mut p, &mut h, AHEAD);
+        fs::rename(h.file(), h.dir.join("vault").join(to)).unwrap();
+        let report = FenceEditor {
+            path: to.into(),
+            dirty: true,
+            buffer: revision(AHEAD.as_bytes()),
+        };
+        if report_first {
+            h.r.fence_report(h.s, vec![report.clone()]).unwrap();
         }
         observe_pair(&mut p, &mut h);
-        h.advance(4_000);
-        h.observe();
-        settle(&mut p, &mut h);
-        assert!(released(&mut h));
-        assert!(h.r.room_send(h.s, RID, vec![1]).is_err());
-        if rename {
-            assert_eq!(
-                p.r.store().record(&RID).unwrap().unwrap().path,
-                "notes/b.md"
-            );
-            assert_eq!(record_text(&p).as_deref(), Some(AHEAD));
-            assert_eq!(
-                fs::read_to_string(h.dir.join("vault/notes/b.md")).unwrap(),
-                AHEAD
-            );
-            h.r.fence_report(
-                h.s,
-                vec![FenceEditor {
-                    path: "notes/b.md".into(),
-                    dirty: false,
-                    buffer: revision(AHEAD.as_bytes()),
-                }],
-            )
-            .unwrap();
-            h.r.room_join(h.s, RID).unwrap();
+        h.r.fence_report(h.s, vec![report]).unwrap();
+        assert!(!released(&mut h));
+        h.r.room_send(h.s, RID, vec![1]).unwrap();
+        assert_eq!(p.r.store().record(&RID).unwrap().unwrap().path, to);
+        assert_eq!(record_text(&p).as_deref(), Some(OLD));
+        assert_eq!(
+            fs::read_to_string(h.dir.join("vault").join(to)).unwrap(),
+            AHEAD
+        );
+        assert!(h.r.store().holds().unwrap().is_empty());
+        assert!(
+            h.r.store()
+                .editor_writes()
+                .unwrap()
+                .iter()
+                .any(|r| r.path == to && r.room_file.is_some())
+        );
+    }
+}
+
+#[test]
+fn a_restart_on_either_side_of_a_local_move_preserves_the_bound_file() {
+    for paired in [false, true] {
+        let (svc, mut p, mut h) = bound("reopen-local-room-move");
+        let to = "notes/b.md";
+        save_file(&mut p, &mut h, AHEAD);
+        fs::rename(h.file(), h.dir.join("vault").join(to)).unwrap();
+        if paired {
+            observe_pair(&mut p, &mut h);
         }
+        let (dir, now) = (h.dir.clone(), h.now.clone());
+        drop(h);
+        h = reopen(&svc, dir, 2, now);
+        observe_pair(&mut p, &mut h);
+        h.r.fence_report(
+            h.s,
+            vec![FenceEditor {
+                path: to.into(),
+                dirty: true,
+                buffer: revision(AHEAD.as_bytes()),
+            }],
+        )
+        .unwrap();
+        h.r.room_join(h.s, RID).unwrap();
+        h.advance(ROOM_FILE_RECLAIM_MS + 1);
+        settle(&mut p, &mut h);
+        let record = p.r.store().record(&RID).unwrap().unwrap();
+        assert_eq!((record.path.as_str(), record.doc.as_str()), (to, OLD));
+        assert_eq!(
+            fs::read_to_string(h.dir.join("vault").join(to)).unwrap(),
+            AHEAD
+        );
+        assert!(!h.file().exists());
+        assert!(h.r.store().holds().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn a_local_move_with_a_header_change_uses_ordinary_capture() {
+    let (_, mut p, mut h) = bound("local-header-rename");
+    let to = "notes/b.md";
+    fs::rename(h.file(), h.dir.join("vault").join(to)).unwrap();
+    fs::write(h.dir.join("vault").join(to), HEADER).unwrap();
+    observe_pair(&mut p, &mut h);
+    assert!(released(&mut h));
+    let record = p.r.store().record(&RID).unwrap().unwrap();
+    assert_eq!((record.path.as_str(), record.doc.as_str()), (to, HEADER));
+}
+
+#[test]
+fn a_snapshot_reusing_the_former_path_releases_its_bound_file() {
+    let (svc, mut p, mut h) = bound("snapshot-reuses-source");
+    save_file(&mut p, &mut h, AHEAD);
+    p.op(peer_move(true));
+    p.drive();
+    p.op(Op::Create(Create {
+        id: B16([34; 16]),
+        path: Some(PATH.into()),
+        document: Some(Text::Inline("new occupant".into())),
+        type_name: None,
+        frontmatter: None,
+        body: None,
+    }));
+    p.drive();
+    let seq = p.r.head().seq;
+    p.r.build_snapshot_now().unwrap();
+    p.drive();
+    svc.compact(&COL, seq);
+    let _ = h.log.poll_pushes();
+    h.r.on_log_push(LogPush::Reconnected);
+    settle(&mut p, &mut h);
+    assert_eq!(h.r.stats.snapshots_installed, 1);
+    assert!(released(&mut h));
+    assert!(
+        h.r.store()
+            .editor_writes()
+            .unwrap()
+            .iter()
+            .all(|row| row.room_file.is_none())
+    );
+    assert_eq!(fs::read_to_string(h.file()).unwrap(), AHEAD);
+}
+
+#[test]
+fn a_verified_change_of_spelling_carries_the_same_room_file() {
+    for local in [false, true] {
+        let (_, mut p, mut h) = bound("room-case-move");
+        let to = "notes/A.md";
+        save_file(&mut p, &mut h, AHEAD);
+        if local {
+            fs::rename(h.file(), h.dir.join("vault").join(to)).unwrap();
+            observe_pair(&mut p, &mut h);
+        } else {
+            p.op(Op::Rename(w::intent::Rename {
+                id: RID,
+                from: PATH.into(),
+                to: to.into(),
+                update_refs: false,
+                if_revision: None,
+            }));
+            settle(&mut p, &mut h);
+        }
+        assert_eq!(p.r.store().record(&RID).unwrap().unwrap().path, to);
+        assert_eq!(
+            fs::read_to_string(h.dir.join("vault").join(to)).unwrap(),
+            AHEAD
+        );
+        assert!(
+            h.r.store()
+                .editor_writes()
+                .unwrap()
+                .iter()
+                .any(|r| r.path == to && r.room_file.is_some())
+        );
+        h.report(h.s, AHEAD).unwrap();
+        assert!(!released(&mut h));
     }
 }
 
@@ -717,6 +975,24 @@ mod receiving_rename {
             observe_pair(&mut a, &mut b);
         }
         settle(&mut a, &mut b);
+        // A still has a bound editor. Save the body it actually received from
+        // the room, as a live editor does, before checking its physical file.
+        if let Some(body) =
+            a.r.take_pushes()
+                .into_iter()
+                .rev()
+                .find_map(|(_, push)| match push {
+                    Push::RoomEntry {
+                        record: RID,
+                        body: Some(body),
+                        ..
+                    } => Some(body),
+                    _ => None,
+                })
+        {
+            fs::write(a.dir.join("vault").join(MOVED), body).unwrap();
+            observe_pair(&mut b, &mut a);
+        }
         let hold = b.r.store().hold(&RID).unwrap();
         let a_file = fs::read_to_string(a.dir.join("vault").join(MOVED)).unwrap();
         let b_file = fs::read_to_string(path).unwrap();
@@ -809,4 +1085,181 @@ fn applied_room_exit_target_is_published_by_the_editor_save() {
     save_file(&mut peer, &mut holder, AHEAD);
     assert!(holder.r.store().hold(&RID).unwrap().is_none());
     assert_bodies(&peer, &holder, AHEAD, AHEAD, AHEAD);
+}
+
+mod saved_peer_word {
+    use super::*;
+
+    const FOUR: &str = "Alpha\nBeta one two three four \n";
+    const FIVE: &str = "Alpha\nBeta one two three four five \n";
+    const MOVED: &str = "notes/b.md";
+
+    fn typing_pair(tag: &str) -> (Node, Node) {
+        let (_, mut peer, mut holder) = open_pair(tag, FOUR);
+        peer.r.room_join(peer.s, RID).unwrap();
+        holder.r.room_join(holder.s, RID).unwrap();
+        (peer, holder)
+    }
+
+    fn move_file(holder: &Node) {
+        fs::rename(holder.file(), holder.dir.join("vault").join(MOVED)).unwrap();
+    }
+
+    fn assert_word_survives(peer: &mut Node, holder: &Node, path: &str) {
+        let peer_file = fs::read_to_string(peer.dir.join("vault").join(path)).unwrap();
+        let holder_file = fs::read_to_string(holder.dir.join("vault").join(path)).unwrap();
+        let hold = holder.r.store().hold(&RID).unwrap();
+        let room: Vec<_> = peer
+            .r
+            .take_pushes()
+            .into_iter()
+            .filter_map(|(_, push)| match push {
+                Push::RoomEntry {
+                    record,
+                    seq,
+                    body: Some(body),
+                    data,
+                    ..
+                } if record == RID => Some((seq, body, data.is_some())),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            room.iter()
+                .any(|(_, body, checkpoint)| *checkpoint && body == FIVE),
+            "the peer received its confirmed checkpoint: {room:?}"
+        );
+        assert_eq!(
+            (record_text(peer), record_text(holder), peer_file.clone()),
+            (Some(FIVE.into()), Some(FIVE.into()), FIVE.into()),
+            "peer file={peer_file:?}, holder file={holder_file:?}, choice={hold:?}, peer room={room:?}"
+        );
+        if holder_file != FIVE {
+            assert_eq!(holder_file, FOUR);
+            assert!(
+                holder
+                    .r
+                    .store()
+                    .editor_writes()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r.path == path && r.room_file.is_some())
+            );
+            assert!(hold.is_none());
+        }
+    }
+
+    #[test]
+    fn renaming_unchanged_lagging_bytes_preserves_the_peer_checkpoint() {
+        #[derive(Clone, Copy)]
+        enum Checkpoint {
+            ConfirmedOnBoth,
+            ConfirmedOnPeer,
+            QueuedOnPeer,
+            AfterPhysicalMove,
+            AfterSettledMove,
+        }
+        use Checkpoint::*;
+        for order in [
+            ConfirmedOnBoth,
+            ConfirmedOnPeer,
+            QueuedOnPeer,
+            AfterPhysicalMove,
+            AfterSettledMove,
+        ] {
+            let (mut p, mut h) = typing_pair("checkpoint-orders");
+            match order {
+                ConfirmedOnBoth => confirm_body(&mut p, &mut h, FOUR, FIVE),
+                ConfirmedOnPeer | QueuedOnPeer => {
+                    checkpoint(&mut p, FOUR, FIVE);
+                    if matches!(order, ConfirmedOnPeer) {
+                        p.drive();
+                    }
+                }
+                _ => {}
+            }
+            assert_eq!(fs::read_to_string(h.file()).unwrap(), FOUR);
+            move_file(&h);
+            if matches!(order, AfterPhysicalMove) {
+                confirm_body(&mut p, &mut h, FOUR, FIVE);
+            }
+            // Let the holder append the move without pumping the peer's queue.
+            for _ in 0..3 {
+                h.observe();
+                h.advance(1000);
+            }
+            if matches!(order, QueuedOnPeer | AfterSettledMove) {
+                assert_eq!(
+                    fs::read_to_string(h.dir.join("vault").join(MOVED)).unwrap(),
+                    FOUR
+                );
+                assert_eq!(h.r.store().record(&RID).unwrap().unwrap().path, MOVED);
+            }
+            settle(&mut p, &mut h);
+            if matches!(order, AfterSettledMove) {
+                confirm_body(&mut p, &mut h, FOUR, FIVE);
+            }
+            assert_word_survives(&mut p, &h, MOVED);
+            assert!(h.r.store().hold(&RID).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn stale_buffer_saved_before_move_pairing_preserves_the_peer_word() {
+        let (mut p, mut h) = typing_pair("save-before-move");
+        save_file(&mut p, &mut h, FIVE);
+        confirm_body(&mut p, &mut h, FOUR, FIVE);
+        assert_bodies(&p, &h, FIVE, FIVE, FIVE);
+
+        // The watcher first sees the older buffer at the new name.
+        fs::write(h.file(), FOUR).unwrap();
+        move_file(&h);
+        observe_pair(&mut p, &mut h);
+        settle(&mut p, &mut h);
+        assert_word_survives(&mut p, &h, MOVED);
+    }
+
+    fn delayed_save(rename: bool) {
+        let (mut p, mut h) = typing_pair(if rename {
+            "save-after-move"
+        } else {
+            "save-after-release"
+        });
+        confirm_body(&mut p, &mut h, FOUR, FIVE);
+        assert_eq!(fs::read_to_string(h.file()).unwrap(), FOUR);
+        let path = if rename {
+            move_file(&h);
+            observe_pair(&mut p, &mut h);
+            settle(&mut p, &mut h);
+            MOVED
+        } else {
+            release(&mut p, &mut h);
+            PATH
+        };
+        // Publication has already put the checkpoint on disk. The outstanding
+        // buffer save has never contained the peer's last word.
+        let file = h.dir.join("vault").join(path);
+        if rename {
+            // The binding follows the file. The editor, which received FIVE
+            // through the room, is the writer of that version at the new name.
+            fs::write(&file, FIVE).unwrap();
+            observe_pair(&mut p, &mut h);
+        }
+        assert_eq!(fs::read_to_string(&file).unwrap(), FIVE);
+        fs::write(file, FOUR).unwrap();
+        observe_pair(&mut p, &mut h);
+        settle(&mut p, &mut h);
+        assert_word_survives(&mut p, &h, path);
+    }
+
+    #[test]
+    fn late_buffer_save_after_a_local_rename_preserves_the_peer_word() {
+        delayed_save(true);
+    }
+
+    #[test]
+    #[ignore = "#2649: a late save after a genuine path release is ordinary file input"]
+    fn late_buffer_save_after_a_path_release_preserves_the_peer_word() {
+        delayed_save(false);
+    }
 }

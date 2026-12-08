@@ -160,6 +160,43 @@ impl<S: Store> Replica<S> {
         tx.editor_writes_put.last_mut()
     }
 
+    pub(in crate::replica) fn can_move_room_file(
+        &self,
+        row: &EditorWrite,
+        destination: &str,
+        id: B16,
+    ) -> Result<bool, StoreError> {
+        let to = path_key(destination);
+        let same_owner =
+            self.owner(destination)
+                .is_none_or(|session| match self.owner(&row.path) {
+                    Some(owner) => owner == session,
+                    None => self.sessions[&session].former_room_paths.get(&row.path) == Some(&id),
+                });
+        Ok(row.disk.is_some()
+            && same_owner
+            && self
+                .store
+                .disk_record_at(&row.path)
+                .is_none_or(|owner| owner == id)
+            && self
+                .editor_row(destination)
+                .is_none_or(|other| other.path == row.path)
+            && self
+                .read_holder_at(destination)?
+                .is_none_or(|owner| owner == id)
+            && self.store.record_at(&to)?.is_none_or(|owner| owner == id)
+            && self.store.file_at(&to)?.is_none()
+            && self
+                .store
+                .mirrors_path(destination, &self.store.settings()?)?
+            && self
+                .store
+                .holds()?
+                .iter()
+                .all(|h| h.id != id && path_key(&h.path) != to))
+    }
+
     /// A path-only publication can move the editor's bytes without asking
     /// the editor to change its document. Keep the binding at the source
     /// until the conditional file operation actually succeeds.
@@ -172,31 +209,19 @@ impl<S: Store> Replica<S> {
     ) -> Result<(), StoreError> {
         let destination = &record.path;
         let key = path_key(destination);
-        if row.disk.is_some()
-            && self
-                .store
-                .disk_record_at(&row.path)
-                .is_none_or(|id| id == record.id)
-            && path_key(&row.path) != key
-            && !self.relevant(destination)
-            && self.store.record_at(&key)?.is_none_or(|id| id == record.id)
+        if self.can_move_room_file(row, destination, record.id)?
             && !tx
                 .records_put
                 .iter()
-                .any(|r| r.id != record.id && path_key(&r.path) == path_key(&row.path))
+                .any(|r| r.id != record.id && r.path_key == path_key(&row.path))
             && !tx
                 .holds_put
                 .iter()
                 .any(|h| h.id == record.id || path_key(&h.path) == key)
-            && self
-                .store
-                .holds()?
-                .iter()
-                .all(|h| h.id != record.id && path_key(&h.path) != key)
-            && self
-                .store
-                .mirrors_path(destination, &self.store.settings()?)?
-            && matches!(self.store.editor_file_base(destination)?, FileBase::Absent)
+            && matches!(
+                self.store.editor_file_base(destination),
+                Ok(FileBase::Absent)
+            )
             && let Some(old) = self.store.record(&record.id)?
             && row.pieces(&old.doc).0 == row.pieces(&record.doc).0
             && self.verify_move_source(tx, row, record.id)?
@@ -222,10 +247,11 @@ impl<S: Store> Replica<S> {
         id: B16,
     ) -> Result<bool, StoreError> {
         let indexed = self.store.disk_revision(&row.path)?;
-        if matches!(
-            self.store.editor_file_base(&row.path)?.verified(indexed),
-            FileBase::Text(_)
-        ) {
+        if self
+            .store
+            .editor_file_base(&row.path)
+            .is_ok_and(|read| matches!(read.verified(indexed), FileBase::Text(_)))
+        {
             return Ok(true);
         }
         // Bound autosaves can be set aside without advancing the disk index.
@@ -262,6 +288,10 @@ impl<S: Store> Replica<S> {
             editor_writes_put: vec![moved],
             ..Tx::default()
         };
+        if from == to {
+            tx.editor_writes_del.clear();
+            return tx;
+        }
         for step in &row.steps {
             if let Some(EditorOutcome::Pending { deadline, paths }) =
                 self.editor_publications.outcomes.get(&step.mutation)
@@ -290,22 +320,45 @@ impl<S: Store> Replica<S> {
     pub(super) fn remember_room_move(&mut self, from: &str, path: &str) {
         let to = path_key(path);
         let owner = self.owner(from);
+        let destination_owner = self.owner(path);
         if let Some(session) = owner
-            && let Some(editors) = self
-                .sessions
-                .get_mut(&session)
-                .and_then(|s| s.editors.as_mut())
+            && let Some(state) = self.sessions.get_mut(&session)
+            && let Some(editors) = state.editors.as_mut()
             && let Some(mut claim) = editors.remove(from)
             && !editors.contains_key(&to)
         {
-            claim.former_path.get_or_insert(claim.path);
+            let id = self.editor_publications.paths[from]
+                .room_file
+                .as_ref()
+                .unwrap()
+                .record;
+            state.former_room_paths.insert(claim.path.clone(), id);
             claim.path = path.into();
             editors.insert(to.clone(), claim);
+        } else if let Some(session) = destination_owner {
+            let former = &self.editor_publications.paths[from].path;
+            self.sessions
+                .get_mut(&session)
+                .unwrap()
+                .former_room_paths
+                .remove(former);
         }
         if let Some(deadline) = self.editor_publications.exits.remove(from) {
             self.editor_publications.exits.insert(to.clone(), deadline);
         }
         if let Some(delivery) = self.editor_publications.deliveries.remove(from) {
+            if matches!(delivery, Delivery::Grace(_))
+                && self.bound_room(
+                    path,
+                    self.editor_publications.paths[from]
+                        .room_file
+                        .as_ref()
+                        .unwrap()
+                        .record,
+                )
+            {
+                return;
+            }
             if let Delivery::Asked { id, .. } = delivery {
                 for (_, push) in &mut self.pushes {
                     if let Push::FenceApply { id: queued, apply } = push
@@ -426,7 +479,11 @@ impl<S: Store> Replica<S> {
             let previous = previous.clone();
             if previous.path != *path {
                 let record = record.clone();
-                self.stage_peer_room_move(tx, &previous, &record, releases)?;
+                if path_key(path) != key && index.contains_path_key(&key) {
+                    self.handoff_room_file(tx, &previous, Some(&record.doc), releases)?;
+                } else {
+                    self.stage_peer_room_move(tx, &previous, &record, releases)?;
+                }
                 continue;
             }
             let body = sha256(previous.pieces(&record.doc).1.as_bytes());
