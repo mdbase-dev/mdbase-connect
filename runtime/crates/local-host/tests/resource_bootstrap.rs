@@ -135,14 +135,20 @@ fn malformed_dependency_is_retained_until_the_actual_file_is_repaired() {
 
 #[test]
 fn oversized_operation_set_defers_without_partial_resource_ack() {
+    let limit = mdbn_replica::store::RESOURCE_INGEST_MAX_OPS;
     let folder = Folder::new();
     folder.write("mdbase.yaml", "spec_version: '0.3.0'\n");
-    for index in 0..64 {
-        folder.write(&format!("_types/type{index:02}.md"), &format!("---\nkind: mdbase.type\nname: type{index:02}\nschema:\n  dialect: json-schema-2020-12\n  value: {{type: object}}\n---\n"));
+    for index in 0..limit {
+        folder.write(
+            &format!("_types/type{index:04}.md"),
+            &format!(
+                "---\nkind: mdbase.type\nname: type{index:04}\nschema:\n  dialect: json-schema-2020-12\n  value: {{type: object}}\n---\n"
+            ),
+        );
     }
     let (lock, mut local) = open(&folder.0);
     local.rescan().unwrap();
-    assert!(local.settle(2000).unwrap());
+    assert!(local.settle(10_000).unwrap());
     let session = local.session();
     assert!(local.replica().describe(session).unwrap().types.is_empty());
     assert!(
@@ -151,10 +157,27 @@ fn oversized_operation_set_defers_without_partial_resource_ack() {
             .get_resource(session, "mdbase.yaml".into())
             .is_err()
     );
-    std::fs::remove_file(folder.0.join("_types/type63.md")).unwrap();
+    assert!(
+        local
+            .replica()
+            .sync_status()
+            .incidents
+            .iter()
+            .any(|incident| {
+                incident.details
+                    == Some(mdbn_wire::common::Value::Text(
+                        mdbn_replica::RESOURCE_INGEST_OPS_LIMIT.into(),
+                    ))
+            }),
+        "over-limit resource set must report RESOURCE_INGEST_OPS_LIMIT"
+    );
+    std::fs::remove_file(folder.0.join(format!("_types/type{:04}.md", limit - 1))).unwrap();
     local.rescan().unwrap();
-    assert!(local.settle(2000).unwrap());
-    assert_eq!(local.replica().describe(session).unwrap().types.len(), 63);
+    assert!(local.settle(10_000).unwrap());
+    assert_eq!(
+        local.replica().describe(session).unwrap().types.len(),
+        limit - 1
+    );
     assert!(
         local
             .replica()
