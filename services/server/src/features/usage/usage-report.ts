@@ -58,23 +58,11 @@ interface ApplicationUsage {
   active_users_in_window: Set<string>;
   approved_in_window: number;
   revoked_in_window: number;
-  consent: ConsentCounts;
+  consent: ConsentSummary;
   pairing: ReturnType<typeof emptyPairing>;
 }
 
-interface ConsentCounts {
-  started: number;
-  approved: number;
-  denied: number;
-  abandoned: number;
-  abandoned_before_sign_in: number;
-  pending: number;
-  installations: Set<string>;
-  approved_installations: Set<string>;
-  abandoned_by_installation: Map<string, number>;
-}
-
-type ConsentOutcome = "approved" | "denied" | "abandoned" | "pending";
+type ConsentSummary = ReturnType<typeof emptyConsentSummary>;
 
 export async function usageReport(
   argv: string[],
@@ -92,6 +80,29 @@ export async function usageReport(
   const firstCohortDate = new Date(firstCohortDay * DAY_MS);
   const sinceDate = since.toISOString().slice(0, 10);
   const { db } = context;
+  // A JavaScript Date keeps whole milliseconds, so the old row-by-row count
+  // treated a request as expired once `expires_at`, truncated to the
+  // millisecond, was at or before `now`. `expires_at < notExpiredFrom` is the
+  // same test in PostgreSQL's microseconds.
+  const notExpiredFrom = new Date(now + 1);
+  // Release canaries and test fixtures are known only by family name, so the
+  // aggregate queries below take the synthetic families as a parameter.
+  const applications = await db.query<{
+    id: string;
+    canonical_identity: string;
+    family_identity: string;
+    name: string;
+    distribution: string;
+    updated_at: Timestamp;
+  }>(
+    `SELECT id, canonical_identity, family_identity, name, distribution, updated_at
+     FROM applications`
+  );
+  const syntheticFamilies = [...new Set(applications.rows.map(applicationFamilyOf))]
+    .filter((family) => SYNTHETIC_FAMILY.test(family));
+  // Authorization requests, access tokens, device days and pairings are
+  // counted in PostgreSQL, so result sizes follow accounts, applications and
+  // devices, never request or token volume (#2535).
   const [
     users,
     emailIdentities,
@@ -102,17 +113,15 @@ export async function usageReport(
     localCollections,
     hostedCollections,
     nativeCollections,
-    applications,
     grants,
     installations,
     tokenGrants,
-    tokenDays,
-    deviceDays,
+    activeWeeks,
+    deviceUse,
     signedIn,
     transports,
-    authorizations,
-    pairings,
-    pairingChallenges,
+    consentCounts,
+    pairingCounts,
     fileUsage,
     entitlementGrants,
     egress
@@ -178,17 +187,6 @@ export async function usageReport(
        WHERE n.runtime = 'next' AND n.left_sync_at IS NULL AND f.collection_id IS NULL`,
       [sinceDate]
     ),
-    db.query<{
-      id: string;
-      canonical_identity: string;
-      family_identity: string;
-      name: string;
-      distribution: string;
-      updated_at: Timestamp;
-    }>(
-      `SELECT id, canonical_identity, family_identity, name, distribution, updated_at
-       FROM applications`
-    ),
     db.query<GrantRow>(
       `SELECT id, user_id, application_id, hosted_collection_id, next_collection_id,
               created_at, activated_at, revoked_at
@@ -207,28 +205,38 @@ export async function usageReport(
       "SELECT DISTINCT grant_id FROM access_tokens WHERE created_at >= $1",
       [since]
     ),
-    // Day offsets from the first retention cohort. Subtracting dates yields an
-    // integer in PostgreSQL, so no driver date parsing is involved.
-    db.query<{ grant_id: string; day: number | string }>(
-      `SELECT DISTINCT grant_id, (created_at::date - $2::date) AS day
-       FROM access_tokens WHERE created_at >= $1`,
-      [firstCohortDate, firstCohortDate.toISOString().slice(0, 10)]
+    // Weeks with activity for each account that signed up in a retention
+    // cohort, counted from the first cohort. A week is whole days since that
+    // date, so the epoch difference is an exact multiple of a day. Native sync
+    // never touches access_tokens; a device's log-token refresh is its signal.
+    db.query<{ user_id: string; week: number | string }>(
+      `SELECT DISTINCT activity.user_id,
+              ((extract(epoch from activity.day) - extract(epoch from $2::date))::integer / 604800) AS week
+       FROM (
+         SELECT g.user_id, t.created_at::date AS day
+         FROM access_tokens t JOIN grants g ON g.id = t.grant_id
+         WHERE t.created_at >= $1
+         UNION ALL
+         SELECT d.user_id, a.day
+         FROM device_activity_days a
+         JOIN next_devices d ON d.connector_id = a.connector_id
+         WHERE a.day >= $3::date AND a.day >= $2::date
+       ) activity
+       JOIN users u ON u.id = activity.user_id
+       WHERE u.created_at >= $1`,
+      [firstCohortDate, firstCohortDate.toISOString().slice(0, 10), sinceDate]
     ),
-    // Native sync never touches access_tokens; a device's log-token refresh is
-    // its signal. `day` is the same offset as above, and negative before the
-    // first cohort.
     db.query<{
       user_id: string;
       kind: "desktop" | "cli" | "app-runtime" | "mobile";
       app_id: string | null;
-      day: number | string;
     }>(
-      `SELECT DISTINCT d.user_id, d.kind, k.app_id, (a.day - $2::date) AS day
+      `SELECT DISTINCT d.user_id, d.kind, k.app_id
        FROM device_activity_days a
        JOIN next_devices d ON d.connector_id = a.connector_id
        LEFT JOIN installation_device_credentials k ON k.connector_id = a.connector_id
        WHERE a.day >= $1::date`,
-      [sinceDate, firstCohortDate.toISOString().slice(0, 10)]
+      [sinceDate]
     ),
     // Signing in shows a person, not use, so this stays out of activeUsers.
     db.query<{ user_id: string }>(
@@ -238,54 +246,44 @@ export async function usageReport(
     // Direct same-computer use never refreshes; connectors report only
     // per-account protocol counts, which is the whole direct signal.
     db.query<{ user_id: string; surface: "direct" | "relay" | "hosted" }>(
-      `SELECT user_id, surface FROM protocol_usage_telemetry
+      `SELECT DISTINCT user_id, surface FROM protocol_usage_telemetry
        WHERE last_seen_at >= $1`,
       [since]
     ),
-    // Authorization lifetimes are capped at 15 minutes, so expiry dates a
-    // request closely enough for a reporting window.
+    consentQuery(db, {
+      since,
+      notExpiredFrom,
+      // A companion is made while its pairing is live, so it outlives the
+      // pairing by at most its own lifetime.
+      companionsFrom: new Date(start - MAX_AUTHORIZATION_LIFETIME_MS),
+      syntheticFamilies
+    }),
     db.query<{
-      user_id: string | null;
-      application_id: string;
-      application_installation_id: string;
-      flow: string;
-      authorization_nonce: string | null;
-      expires_at: Timestamp;
-      completed_at: Timestamp | null;
-      denied_at: Timestamp | null;
-    }>(
-      `SELECT user_id, application_id, application_installation_id, flow,
-              application_authorization->'binding'->>'authorization_nonce' AS authorization_nonce,
-              expires_at, completed_at, denied_at
-       FROM authorization_requests WHERE expires_at >= $1`,
-      [since]
-    ),
-    db.query<{
-      user_id: string | null;
-      created_at: Timestamp;
-      approved_at: Timestamp | null;
-      consumed_at: Timestamp | null;
-      expires_at: Timestamp;
-      installation_pairing_id: string | null;
       app_id: string | null;
+      app_pairing: number | string;
+      started: number | string;
+      approved: number | string;
+      completed: number | string;
+      expired_unapproved: number | string;
+      pending: number | string;
     }>(
-      `SELECT p.user_id, p.created_at, p.approved_at, p.consumed_at, p.expires_at,
-              i.pairing_id AS installation_pairing_id, i.app_id
-       FROM pairing_requests p
-       LEFT JOIN installation_device_pairings i ON i.pairing_id = p.id
-       WHERE p.created_at >= $1`,
-      [since]
-    ),
-    // An app pairing prepares a Native companion authorization, bound to the
-    // pairing's challenge, in case the person picks a Private collection. It
-    // is part of that pairing, not a consent of its own. A companion is made
-    // while its pairing is live, so it outlives the pairing by at most its own
-    // lifetime.
-    db.query<{ challenge: Buffer }>(
-      `SELECT i.challenge FROM installation_device_pairings i
-       JOIN pairing_requests p ON p.id = i.pairing_id
-       WHERE p.expires_at >= $1`,
-      [new Date(start - MAX_AUTHORIZATION_LIFETIME_MS)]
+      `SELECT app_id, app_pairing, COUNT(*) AS started,
+              SUM(approved) AS approved, SUM(completed) AS completed,
+              SUM(CASE WHEN approved = 0 AND expired = 1 THEN 1 ELSE 0 END) AS expired_unapproved,
+              SUM(CASE WHEN approved = 0 AND expired = 0 THEN 1 ELSE 0 END) AS pending
+       FROM (
+         SELECT i.app_id,
+                CASE WHEN i.pairing_id IS NULL THEN 0 ELSE 1 END AS app_pairing,
+                CASE WHEN p.approved_at IS NULL THEN 0 ELSE 1 END AS approved,
+                CASE WHEN p.consumed_at IS NULL THEN 0 ELSE 1 END AS completed,
+                CASE WHEN p.expires_at < $2 THEN 1 ELSE 0 END AS expired
+         FROM pairing_requests p
+         LEFT JOIN installation_device_pairings i ON i.pairing_id = p.id
+         LEFT JOIN users u ON u.id = p.user_id
+         WHERE p.created_at >= $1 AND u.test_account IS NOT TRUE
+       ) pairing
+       GROUP BY app_id, app_pairing`,
+      [since, notExpiredFrom]
     ),
     // Written by the hourly file quota pass, for accounts holding a native
     // collection: uploaded files only, not log text or snapshots.
@@ -323,15 +321,10 @@ export async function usageReport(
   withoutTestAccounts(nativeCollections, (row) => row.owner_user_id);
   withoutTestAccounts(grants, (row) => row.user_id);
   withoutTestAccounts(installations, (row) => row.user_id);
-  withoutTestAccounts(deviceDays, (row) => row.user_id);
+  withoutTestAccounts(deviceUse, (row) => row.user_id);
   withoutTestAccounts(signedIn, (row) => row.user_id);
   withoutTestAccounts(transports, (row) => row.user_id);
-  withoutTestAccounts(authorizations, (row) => row.user_id);
-  withoutTestAccounts(pairings, (row) => row.user_id);
   withoutTestAccounts(fileUsage, (row) => row.user_id);
-  const companionNonces = new Set(
-    pairingChallenges.rows.map((row) => row.challenge.toString("base64url"))
-  );
 
   // Pre-native Desktop releases (including beta.126) have no next_devices row.
   // Count each still-paired connector once, including offline computers.
@@ -355,7 +348,7 @@ export async function usageReport(
   ]);
   const activeUsers = new Set([
     ...transports.rows.map((row) => row.user_id),
-    ...deviceDays.rows.map((row) => row.user_id)
+    ...deviceUse.rows.map((row) => row.user_id)
   ]);
   for (const { grant_id } of tokenGrants.rows) {
     const grant = grantsById.get(grant_id);
@@ -404,11 +397,10 @@ export async function usageReport(
     }
   }
 
-  const consentTotals = emptyConsent();
   const applicationFamily = new Map<string, string>();
   const usage = new Map<string, ApplicationUsage>();
   for (const application of applications.rows) {
-    const family = application.family_identity || application.canonical_identity;
+    const family = applicationFamilyOf(application);
     applicationFamily.set(application.id, family);
     const namedAt = instant(application.updated_at);
     const existing = usage.get(family);
@@ -427,7 +419,7 @@ export async function usageReport(
         active_users_in_window: new Set(),
         approved_in_window: 0,
         revoked_in_window: 0,
-        consent: emptyConsent(),
+        consent: emptyConsentSummary(),
         pairing: emptyPairing()
       });
     } else if (namedAt > existing.named_at) {
@@ -468,44 +460,34 @@ export async function usageReport(
     if (grant) usageFor(grant.application_id).active_users_in_window.add(grant.user_id);
   }
   // Desktops and the CLI serve every app, so only installations name one.
-  for (const { app_id: appId, user_id: userId } of deviceDays.rows) {
+  for (const { app_id: appId, user_id: userId } of deviceUse.rows) {
     installedApplication(appId)?.active_users_in_window.add(userId);
   }
-  const consentByFlow = new Map<string, ConsentCounts>();
-  for (const request of authorizations.rows) {
-    if (request.authorization_nonce !== null && companionNonces.has(request.authorization_nonce)) continue;
-    // A denial also sets completed_at, so it is checked first.
-    const outcome: ConsentOutcome = request.denied_at
-      ? "denied"
-      : request.completed_at
-        ? "approved"
-        : instant(request.expires_at) <= now
-          ? "abandoned"
-          : "pending";
-    const entry = usageFor(request.application_id);
-    const recorded = [entry.consent];
-    if (!entry.synthetic) {
-      if (!consentByFlow.has(request.flow)) consentByFlow.set(request.flow, emptyConsent());
-      recorded.push(consentTotals, consentByFlow.get(request.flow)!);
-    }
-    for (const counts of recorded) {
-      recordConsent(counts, outcome, request.user_id, request.application_installation_id);
+  // Synthetic families count under their application only, not in the totals.
+  let consentTotals = emptyConsentSummary();
+  const consentByFlow = new Map<string, ConsentSummary>();
+  for (const { scope, key, ...counts } of consentCounts) {
+    if (scope === "total") consentTotals = counts;
+    else if (scope === "flow") consentByFlow.set(key, counts);
+    else {
+      const entry = usage.get(key);
+      if (entry) entry.consent = counts;
     }
   }
 
   const betaSignups = [...betaSignupIds];
   const pairing = emptyPairing();
   const appPairing = emptyPairing();
-  for (const request of pairings.rows) {
-    const entry = installedApplication(request.app_id);
+  for (const row of pairingCounts.rows) {
+    const entry = installedApplication(row.app_id);
     const recorded = entry ? [entry.pairing] : [];
-    if (!entry?.synthetic) recorded.push(request.installation_pairing_id ? appPairing : pairing);
+    if (!entry?.synthetic) recorded.push(Number(row.app_pairing) ? appPairing : pairing);
     for (const counts of recorded) {
-      counts.started += 1;
-      if (request.consumed_at) counts.completed += 1;
-      if (request.approved_at) counts.approved += 1;
-      else if (instant(request.expires_at) <= now) counts.expired_unapproved += 1;
-      else counts.pending += 1;
+      counts.started += Number(row.started);
+      counts.completed += Number(row.completed);
+      counts.approved += Number(row.approved);
+      counts.expired_unapproved += Number(row.expired_unapproved);
+      counts.pending += Number(row.pending);
     }
   }
 
@@ -514,19 +496,14 @@ export async function usageReport(
     transports.rows.filter((row) => row.surface === surface).map((row) => row.user_id)
   ).size;
   const deviceUsers = (kind: string) => new Set(
-    deviceDays.rows.filter((row) => row.kind === kind).map((row) => row.user_id)
+    deviceUse.rows.filter((row) => row.kind === kind).map((row) => row.user_id)
   ).size;
-  const activeDaysByUser = new Map<string, Set<number>>();
-  const addActiveDay = (userId: string, day: number | string) => {
-    const days = activeDaysByUser.get(userId) ?? new Set<number>();
-    days.add(Number(day));
-    activeDaysByUser.set(userId, days);
-  };
-  for (const row of tokenDays.rows) {
-    const grant = grantsById.get(row.grant_id);
-    if (grant) addActiveDay(grant.user_id, row.day);
+  const activeWeeksByUser = new Map<string, Set<number>>();
+  for (const row of activeWeeks.rows) {
+    const weeks = activeWeeksByUser.get(row.user_id) ?? new Set<number>();
+    weeks.add(Number(row.week));
+    activeWeeksByUser.set(row.user_id, weeks);
   }
-  for (const row of deviceDays.rows) addActiveDay(row.user_id, row.day);
   const cohorts = Array.from({ length: cohortCount }, (_, cohort) => ({
     starts_on: new Date((firstCohortDay + cohort * 7) * DAY_MS).toISOString().slice(0, 10),
     accounts: 0,
@@ -538,16 +515,10 @@ export async function usageReport(
     const cohort = Math.floor(signupOffset / 7);
     const entry = cohorts[cohort]!;
     entry.accounts += 1;
-    const days = activeDaysByUser.get(user.id);
-    if (!days) continue;
+    const weeks = activeWeeksByUser.get(user.id);
+    if (!weeks) continue;
     entry.active_by_week.forEach((_, week) => {
-      const weekStart = (cohort + week) * 7;
-      for (let day = weekStart; day < weekStart + 7; day += 1) {
-        if (days.has(day)) {
-          entry.active_by_week[week]! += 1;
-          return;
-        }
-      }
+      if (weeks.has(cohort + week)) entry.active_by_week[week]! += 1;
     });
   }
 
@@ -627,11 +598,9 @@ export async function usageReport(
     },
     pairing,
     app_pairing: appPairing,
-    consent: consentSummary(consentTotals),
+    consent: consentTotals,
     consent_by_flow: Object.fromEntries(
-      [...consentByFlow.entries()]
-        .sort(([left], [right]) => left.localeCompare(right))
-        .map(([flow, counts]) => [flow, consentSummary(counts)])
+      [...consentByFlow.entries()].sort(([left], [right]) => left.localeCompare(right))
     ),
     collections: {
       local: {
@@ -698,7 +667,7 @@ export async function usageReport(
         native_active_grants: entry.native_active_grants,
         approved_in_window: entry.approved_in_window,
         revoked_in_window: entry.revoked_in_window,
-        consent: consentSummary(entry.consent),
+        consent: entry.consent,
         pairing: entry.pairing
       }))
       .sort((left, right) =>
@@ -713,7 +682,7 @@ function emptyPairing() {
   return { started: 0, approved: 0, completed: 0, expired_unapproved: 0, pending: 0 };
 }
 
-function emptyConsent(): ConsentCounts {
+function emptyConsentSummary() {
   return {
     started: 0,
     approved: 0,
@@ -721,52 +690,123 @@ function emptyConsent(): ConsentCounts {
     abandoned: 0,
     abandoned_before_sign_in: 0,
     pending: 0,
-    installations: new Set(),
-    approved_installations: new Set(),
-    abandoned_by_installation: new Map()
+    installations: 0,
+    installations_approved: 0,
+    installations_abandoned_only: 0,
+    abandoned_from_installations_that_approved: 0
   };
 }
 
-function recordConsent(
-  counts: ConsentCounts,
-  outcome: ConsentOutcome,
-  userId: string | null,
-  installationId: string
-): void {
-  counts.started += 1;
-  counts[outcome] += 1;
-  counts.installations.add(installationId);
-  if (outcome === "approved") counts.approved_installations.add(installationId);
-  if (outcome !== "abandoned") return;
-  if (userId === null) counts.abandoned_before_sign_in += 1;
-  counts.abandoned_by_installation.set(
-    installationId,
-    (counts.abandoned_by_installation.get(installationId) ?? 0) + 1
-  );
+function applicationFamilyOf(application: { family_identity: string; canonical_identity: string }): string {
+  return application.family_identity || application.canonical_identity;
 }
 
+// Consent outcomes, counted in PostgreSQL for each application family, each
+// flow and in total; the last two leave out synthetic families. A denial also
+// sets completed_at, so it is checked first. Authorization lifetimes are
+// capped at 15 minutes, so expiry dates a request closely enough for a
+// reporting window.
+//
+// An app pairing prepares a Native companion authorization, bound to the
+// pairing's challenge, in case the person picks a Private collection. It is
+// part of that pairing, not a consent of its own, and its nonce is the
+// challenge in unpadded base64url. Test accounts' requests are left out;
+// requests nobody has signed in to yet cannot be told apart.
+//
 // Installation IDs derive from a per-browser application signing key, so they
 // separate one browser retrying from many browsers giving up. They are counted,
 // never returned.
-function consentSummary(counts: ConsentCounts) {
-  let abandonedThenApproved = 0;
-  for (const [installationId, abandoned] of counts.abandoned_by_installation) {
-    if (counts.approved_installations.has(installationId)) abandonedThenApproved += abandoned;
+async function consentQuery(
+  db: DatabasePool,
+  options: {
+    since: Date;
+    notExpiredFrom: Date;
+    companionsFrom: Date;
+    syntheticFamilies: string[];
   }
-  return {
-    started: counts.started,
-    approved: counts.approved,
-    denied: counts.denied,
-    abandoned: counts.abandoned,
-    abandoned_before_sign_in: counts.abandoned_before_sign_in,
-    pending: counts.pending,
-    installations: counts.installations.size,
-    installations_approved: counts.approved_installations.size,
-    installations_abandoned_only: [...counts.abandoned_by_installation.keys()]
-      .filter((installationId) => !counts.approved_installations.has(installationId))
-      .length,
-    abandoned_from_installations_that_approved: abandonedThenApproved
-  };
+): Promise<Array<{ scope: "application" | "flow" | "total"; key: string } & ConsentSummary>> {
+  type Count = number | string;
+  const result = await db.query<{
+    scope: "application" | "flow" | "total";
+    key: string;
+    started: Count;
+    approved: Count;
+    denied: Count;
+    abandoned: Count;
+    abandoned_before_sign_in: Count;
+    pending: Count;
+    installations: Count;
+    installations_approved: Count;
+    installations_abandoned_only: Count;
+    abandoned_from_installations_that_approved: Count;
+  }>(
+    // translate() turns PostgreSQL's base64 (76-column lines, '=' padding)
+    // into Node's unpadded base64url; the third character of its first
+    // argument is a newline.
+    `WITH requests AS (
+       SELECT CASE WHEN a.family_identity IS NULL OR a.family_identity = ''
+                   THEN a.canonical_identity ELSE a.family_identity END AS family,
+              r.flow, r.application_installation_id AS installation,
+              CASE WHEN r.user_id IS NULL THEN 1 ELSE 0 END AS before_sign_in,
+              CASE WHEN r.denied_at IS NOT NULL THEN 'denied'
+                   WHEN r.completed_at IS NOT NULL THEN 'approved'
+                   WHEN r.expires_at < $2 THEN 'abandoned'
+                   ELSE 'pending' END AS outcome
+       FROM authorization_requests r
+       JOIN applications a ON a.id = r.application_id
+       LEFT JOIN users u ON u.id = r.user_id
+       LEFT JOIN (
+         SELECT DISTINCT translate(encode(i.challenge, 'base64'), '+/=\n', '-_') AS nonce
+         FROM installation_device_pairings i
+         JOIN pairing_requests p ON p.id = i.pairing_id
+         WHERE p.expires_at >= $3
+       ) companion
+         ON companion.nonce = r.application_authorization->'binding'->>'authorization_nonce'
+       WHERE r.expires_at >= $1 AND u.test_account IS NOT TRUE AND companion.nonce IS NULL
+     ),
+     scoped AS (
+       SELECT 'application' AS scope, family AS key, installation, before_sign_in, outcome
+       FROM requests
+       UNION ALL
+       SELECT 'flow' AS scope, flow AS key, installation, before_sign_in, outcome
+       FROM requests WHERE NOT (family = ANY($4::text[]))
+       UNION ALL
+       SELECT 'total' AS scope, '' AS key, installation, before_sign_in, outcome
+       FROM requests WHERE NOT (family = ANY($4::text[]))
+     ),
+     by_installation AS (
+       SELECT scope, key, installation, COUNT(*) AS started,
+              SUM(CASE WHEN outcome = 'approved' THEN 1 ELSE 0 END) AS approved,
+              SUM(CASE WHEN outcome = 'denied' THEN 1 ELSE 0 END) AS denied,
+              SUM(CASE WHEN outcome = 'abandoned' THEN 1 ELSE 0 END) AS abandoned,
+              SUM(CASE WHEN outcome = 'abandoned' THEN before_sign_in ELSE 0 END) AS abandoned_before_sign_in,
+              SUM(CASE WHEN outcome = 'pending' THEN 1 ELSE 0 END) AS pending
+       FROM scoped GROUP BY scope, key, installation
+     )
+     SELECT scope, key, SUM(started) AS started, SUM(approved) AS approved,
+            SUM(denied) AS denied, SUM(abandoned) AS abandoned,
+            SUM(abandoned_before_sign_in) AS abandoned_before_sign_in,
+            SUM(pending) AS pending, COUNT(*) AS installations,
+            SUM(CASE WHEN approved > 0 THEN 1 ELSE 0 END) AS installations_approved,
+            SUM(CASE WHEN approved = 0 AND abandoned > 0 THEN 1 ELSE 0 END) AS installations_abandoned_only,
+            SUM(CASE WHEN approved > 0 THEN abandoned ELSE 0 END) AS abandoned_from_installations_that_approved
+     FROM by_installation GROUP BY scope, key`,
+    [options.since, options.notExpiredFrom, options.companionsFrom, options.syntheticFamilies]
+  );
+  return result.rows.map((row) => ({
+    scope: row.scope,
+    key: row.key,
+    started: Number(row.started),
+    approved: Number(row.approved),
+    denied: Number(row.denied),
+    abandoned: Number(row.abandoned),
+    abandoned_before_sign_in: Number(row.abandoned_before_sign_in),
+    pending: Number(row.pending),
+    installations: Number(row.installations),
+    installations_approved: Number(row.installations_approved),
+    installations_abandoned_only: Number(row.installations_abandoned_only),
+    abandoned_from_installations_that_approved: Number(row.abandoned_from_installations_that_approved)
+  }));
 }
 
 function instant(value: Timestamp): number {

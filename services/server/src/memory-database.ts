@@ -79,6 +79,25 @@ export async function openMemoryDatabase(): Promise<DatabasePool> {
     implementation: (value: string, from: string, to: string) =>
       value.split(from).join(to)
   });
+  // The usage report matches pairing challenges to authorization nonces in
+  // base64url. PostgreSQL's encode() wraps base64 at 76 characters.
+  memory.public.registerFunction({
+    name: "encode", args: [DataType.bytea, DataType.text], returns: DataType.text,
+    implementation: (value: Uint8Array, format: string) => {
+      if (format !== "base64") throw new Error("Unsupported memory encode format.");
+      return Buffer.from(value).toString("base64").replace(/(.{76})(?=.)/gsu, "$1\n");
+    }
+  });
+  memory.public.registerFunction({
+    name: "translate", args: [DataType.text, DataType.text, DataType.text], returns: DataType.text,
+    implementation: (value: string, from: string, to: string) => {
+      const source = Array.from(from), target = Array.from(to);
+      return Array.from(value).map((character) => {
+        const index = source.indexOf(character);
+        return index < 0 ? character : target[index] ?? "";
+      }).join("");
+    }
+  });
   // pg-mem cannot execute this one PostgreSQL locking CTE. Recognize its
   // private marker and preserve equivalent single-process test semantics.
   memory.public.interceptQueries((sql) => {
