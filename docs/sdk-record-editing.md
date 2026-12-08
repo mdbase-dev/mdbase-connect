@@ -219,7 +219,11 @@ While the session is in a room:
   With `checkpoint`, while the log is out of reach, what this session typed
   in the room and the log lacks is the device draft, stored within 250 ms of
   typing and removed when the log is back or the room has saved it, so the
-  text outlives the page. `checkpoint.stored` says the copy is kept. While
+  text outlives the page. `checkpoint.stored` says the copy is kept. The log
+  is out of reach while `client.ledger.getSnapshot().deferred` is true: the
+  client has no replica, the replica has no log service, or the app's own
+  path to the log is offline or failing (a browser's replica keeps its link
+  and its `online` status when the network goes). While
   the log is in reach nothing of the room's typing is stored: the room saves
   at the next pause, and a second window of the device on the same record
   finds no draft to ask about. Text other people typed is not copied: they

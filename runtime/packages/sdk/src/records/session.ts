@@ -219,10 +219,9 @@ export class RecordSessionImpl {
     private holds(record: RecordView, base: string | null, body: string, patch: ReadonlyMap<string, unknown>): boolean {
         return patch.size === 0 && base !== null && (body === base ? body === record.body : hasAdded(base, body, record.body!));
     }
-    /** The log cannot take a save now: the client has no replica, or its
-     * replica has no log service. */
+    /** The log cannot take a save now. */
     private get away(): boolean {
-        return this.client.link !== "open" || this.client.status.connection === "offline";
+        return this.client.ledger.getSnapshot().deferred;
     }
     /** The draft last handed to the store had a room's typing in it. */
     private typedKept = false;
@@ -239,7 +238,7 @@ export class RecordSessionImpl {
         // the log is out of reach: the room holds its text until it returns.
         // In reach, the room saves at the next pause and nothing is stored,
         // so the windows of one device do not meet over a copy.
-        const typed = this.away ? this.room?.draft ?? null : null;
+        const typed = this.room && this.away ? this.room.draft : null;
         this.typedKept = typed !== null;
         if (!this.drafted && !this.captured && !this.needsReview && !typed) return null;
         const capture = this.captured;
@@ -439,8 +438,8 @@ export class RecordSessionImpl {
             this.life = new AbortController();
             this.active = true;
             this.checkpoint?.resume();
-            const stops = [this.client.onLink(this.keepTyped), this.client.onStatus(this.keepTyped)];
-            this.life.signal.addEventListener("abort", () => stops.forEach(stop => stop()), { once: true });
+            // Only a room's typing follows whether the log is in reach.
+            if (options.room) this.life.signal.addEventListener("abort", this.client.ledger.subscribe(this.keepTyped), { once: true });
         }
         this.requireLive = options.requireLive ?? false;
         this.defaultTimeout = timeout(options.timeoutMs);

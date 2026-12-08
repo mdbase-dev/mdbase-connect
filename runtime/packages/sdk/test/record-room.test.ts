@@ -254,6 +254,20 @@ describe("a record session in a live room", () => {
         expect(snap(a).room?.status).toBe("live");
     });
 
+    it("keeps a copy while the app's own path to the log is down, with the replica linked and saying online (#2635)", async () => {
+        // A browser's replica runs in the page: its link stays open and its
+        // status stays online when the network goes. The host says so.
+        const f = await fixture({ confirmDelayMs: null });
+        const client = await f.client();
+        const a = await f.open(client, { checkpoint: { scope: crypto.randomUUID() } });
+        text(a).insert(0, "Typed. ");
+        client.setTransportDeferred(true);
+        await vi.waitFor(() => expect(snap(a)).toMatchObject({ room: { status: "live" }, checkpoint: { stored: true, needsReview: false } }));
+        client.setTransportDeferred(false);
+        await vi.waitFor(() => expect(snap(a).checkpoint).toMatchObject({ stored: false, needsReview: false }));
+        expect(snap(a).room?.status).toBe("live");
+    });
+
     it("keeps no copy of text a peer typed", async () => {
         const f = await fixture();
         const a = await f.open(await f.client(), { checkpoint: { scope: crypto.randomUUID() } });

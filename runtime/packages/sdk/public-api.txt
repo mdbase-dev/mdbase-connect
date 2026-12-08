@@ -6428,6 +6428,7 @@ WriteLedgerEntry@write-ledger.ts
   readonly state: 'pending' | 'rejected'
 
 WriteLedgerSnapshot@write-ledger.ts
+  readonly deferred: boolean
   readonly pending: readonly WriteLedgerEntry[]
   readonly rejected: readonly WriteLedgerEntry[]
   readonly restored: boolean
