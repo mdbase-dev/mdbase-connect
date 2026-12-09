@@ -1641,10 +1641,15 @@ impl<S: Store> Replica<S> {
                     total_plain_bytes: f.expected.total_plain_bytes,
                 });
                 hold.saves = hold.saves.saturating_add(1);
+                let mut meta = up.origin.meta.clone();
+                meta.push(super::attachment_inventory::inventory_meta_of_refs(
+                    f.descriptor.manifest_cipher_hash,
+                    &f.refs,
+                ));
                 if let Err(error) = self.commit_file_choices(Tx {
                     holds_put: vec![hold],
                     ack_observations: up.origin.acks.clone(),
-                    meta: up.origin.meta.clone(),
+                    meta,
                     ..Tx::default()
                 }) {
                     if matches!(error, crate::store::StoreError::CommitAborted(_)) {

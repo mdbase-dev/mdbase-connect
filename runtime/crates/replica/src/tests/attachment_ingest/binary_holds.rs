@@ -823,3 +823,24 @@ fn binary_hold_delete_removes_file_on_authority_and_disk() {
     assert!(file_at(&winner, PATH).is_none());
     assert!(!origin.r.store().att_disk().files.contains_key(PATH));
 }
+
+#[test]
+fn held_resave_persists_attachment_inventory() {
+    let svc = FakeLogService::new();
+    let (_winner, mut origin, id) = make_binary_conflict(&svc, b"base", b"rival", b"lost");
+    let newer_save = b"newer held binary save\0\xfe";
+    user(&mut origin, |d| d.user_write(PATH, newer_save));
+    let latest = origin.r.store().hold(&id).unwrap().expect("updated hold");
+    assert_eq!(latest.saves, 2);
+    let TextOrBlob::Attachment(latest_content) = &latest.mine else {
+        panic!("expected attachment hold")
+    };
+    let inv = origin
+        .r
+        .attachment_inventory(&latest_content.reference.manifest_cipher_hash)
+        .unwrap();
+    assert!(
+        inv.is_some(),
+        "held resave must persist object inventory for resolution"
+    );
+}
