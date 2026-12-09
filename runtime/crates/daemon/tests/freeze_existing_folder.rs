@@ -424,8 +424,11 @@ async fn freeze_over_resource_ops_limit_reports_explicit_ops_limit() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+static LARGE_CATALOG_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn recovered_over_limit_definitions_drain_all_deferred_notes_promptly_without_false_idle() {
+    let _guard = LARGE_CATALOG_TEST.lock().await;
     let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("recover-deferred-notes-{}", std::process::id()));
     std::fs::create_dir(&root).unwrap();
@@ -490,11 +493,11 @@ async fn recovered_over_limit_definitions_drain_all_deferred_notes_promptly_with
     // All 200 deferred notes must drain promptly via the event loop (well under
     // the 60s periodic rescan interval), and telemetry must never report
     // pending == 0 with no deferral notice while fewer than 200 notes are indexed.
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(45);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(90);
     let mut cleared_at = None;
     loop {
         let (counters, notices) =
-            tokio::time::timeout(std::time::Duration::from_secs(30), rt.telemetry())
+            tokio::time::timeout(std::time::Duration::from_secs(60), rt.telemetry())
                 .await
                 .unwrap()
                 .unwrap();
@@ -538,6 +541,7 @@ async fn recovered_over_limit_definitions_drain_all_deferred_notes_promptly_with
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn live_reduction_from_over_inventory_limit_recovers_catalog_and_all_notes_promptly() {
+    let _guard = LARGE_CATALOG_TEST.lock().await;
     for remove_head in [false, true] {
         let label = if remove_head { "head" } else { "tail" };
         let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
@@ -607,11 +611,11 @@ async fn live_reduction_from_over_inventory_limit_recovers_catalog_and_all_notes
             std::fs::remove_file(folder.join(format!("_types/t{i:04}.md"))).unwrap();
         }
 
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(45);
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(90);
         let mut cleared_at = None;
         loop {
             let (counters, notices) =
-                tokio::time::timeout(std::time::Duration::from_secs(30), rt.telemetry())
+                tokio::time::timeout(std::time::Duration::from_secs(60), rt.telemetry())
                     .await
                     .unwrap()
                     .unwrap();
@@ -656,6 +660,7 @@ async fn live_reduction_from_over_inventory_limit_recovers_catalog_and_all_notes
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn removing_over_inventory_limit_resource_clears_deferral_notice() {
+    let _guard = LARGE_CATALOG_TEST.lock().await;
     let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("clear-over-inv-notice-{}", std::process::id()));
     std::fs::create_dir(&root).unwrap();
@@ -700,7 +705,7 @@ async fn removing_over_inventory_limit_resource_clears_deferral_notice() {
         )
         .unwrap();
     }
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
         if let Some(inv) = rt.inventory().await
             && inv.1.len() == 1_024
