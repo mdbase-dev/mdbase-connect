@@ -100,7 +100,7 @@ impl<S: Store> Replica<S> {
             layer: &self.layer,
         };
         let catalog = local.catalog();
-        if catalog.types().len() > RECORDS {
+        if catalog.types().len() > crate::store::RESOURCE_INGEST_MAX_INVENTORY {
             return Err(budget());
         }
         if !catalog.is_valid() {

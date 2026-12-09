@@ -423,3 +423,115 @@ async fn freeze_over_resource_ops_limit_reports_explicit_ops_limit() {
     );
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn recovered_over_limit_definitions_drain_all_deferred_notes_promptly_without_false_idle() {
+    let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("recover-deferred-notes-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let folder = root.join("source");
+    std::fs::create_dir_all(folder.join("_types")).unwrap();
+    std::fs::create_dir_all(folder.join("notes")).unwrap();
+    std::fs::write(folder.join("mdbase.yaml"), "spec_version: 0.3.0\n").unwrap();
+    for i in 0..1_005 {
+        std::fs::write(
+            folder.join(format!("_types/t{i:04}.md")),
+            format!(
+                "---\nkind: mdbase.type\nname: t{i:04}\nschema:\n  dialect: json-schema-2020-12\n  value: {{type: object}}\n---\n"
+            ),
+        )
+        .unwrap();
+    }
+    for i in 0..200 {
+        std::fs::write(folder.join(format!("notes/n{i:03}.md")), "body\n").unwrap();
+    }
+    let rt = Runtime::open(
+        RuntimeConfig {
+            collection: [1; 16],
+            replica_id: [2; 16],
+            device_id: [3; 16],
+            root: folder.clone(),
+            private_dir: root.join("state"),
+            adopt: None,
+            id_hints: vec![],
+            computer_name: None,
+            sync: None,
+        },
+        DeviceSecrets {
+            sign_sk: [4; 32],
+            kem_sk: [5; 32],
+        },
+        Box::new(NoAuthority),
+        Default::default(),
+    )
+    .unwrap();
+    let (counters, notices) =
+        tokio::time::timeout(std::time::Duration::from_secs(15), rt.telemetry())
+            .await
+            .unwrap()
+            .unwrap();
+    assert!(
+        notices.iter().any(|n| {
+            n.code == "resource_ingest_deferred"
+                && n.message == mdbn_replica::RESOURCE_INGEST_OPS_LIMIT
+        }),
+        "expected initial ops-limit deferral notice: {notices:?}"
+    );
+    assert_eq!(
+        counters.confirmed_record_digest.as_ref().map(|d| d.records),
+        Some(0)
+    );
+
+    // Trim types back under the 1,000-op cap (990 types + mdbase.yaml = 991).
+    for i in 990..1_005 {
+        std::fs::remove_file(folder.join(format!("_types/t{i:04}.md"))).unwrap();
+    }
+
+    // All 200 deferred notes must drain promptly via the event loop (well under
+    // the 60s periodic rescan interval), and telemetry must never report
+    // pending == 0 with no deferral notice while fewer than 200 notes are indexed.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(45);
+    let mut cleared_at = None;
+    loop {
+        let (counters, notices) =
+            tokio::time::timeout(std::time::Duration::from_secs(30), rt.telemetry())
+                .await
+                .unwrap()
+                .unwrap();
+        let deferred = notices.iter().any(|n| n.code == "resource_ingest_deferred");
+        let records = counters
+            .confirmed_record_digest
+            .as_ref()
+            .map(|d| d.records)
+            .unwrap_or(0);
+        if !deferred {
+            let started = *cleared_at.get_or_insert_with(tokio::time::Instant::now);
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(10),
+                "deferred notes trickled instead of draining promptly after recovery: records={records}, pending={}",
+                counters.pending
+            );
+        }
+        if !deferred && counters.pending == 0 {
+            assert_eq!(
+                records, 200,
+                "telemetry reported pending == 0 before all deferred notes were indexed: {counters:?}"
+            );
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "deferred notes did not finish draining promptly: records={records}, pending={}, deferred={deferred}",
+            counters.pending
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+
+    let frozen = tokio::time::timeout(std::time::Duration::from_secs(15), rt.freeze())
+        .await
+        .unwrap()
+        .expect("recovered folder must freeze cleanly");
+    assert_eq!(frozen.inventory.1.len(), 991);
+    assert_eq!(frozen.inventory.0.len(), 200);
+    std::fs::remove_dir_all(root).unwrap();
+}

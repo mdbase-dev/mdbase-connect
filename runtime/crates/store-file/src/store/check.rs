@@ -92,7 +92,10 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
     /// Deferred resource observations are reoffered first (up to the resource
     /// batch limit) so a large deferred resource set is not starved behind
     /// ordinary deferred documents.
-    pub(super) async fn reoffer_outstanding(&self, out: &mut Vec<Observation>) -> StoreResult<()> {
+    pub(super) async fn reoffer_outstanding(
+        &mut self,
+        out: &mut Vec<Observation>,
+    ) -> StoreResult<()> {
         // Allow one over the inventory cap so over-limit resource sets still
         // reach the replica intact and keep their explicit limit diagnostic.
         const RESOURCE_MAX: usize = mdbn_replica::store::RESOURCE_INGEST_MAX_INVENTORY + 1;
@@ -101,6 +104,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
         let already_out: BTreeSet<u64> = out.iter().map(|v| v.token.0).collect();
         let mut bytes = 0usize;
         let mut resource_count = 0usize;
+        let mut budget_full = false;
         for (id, o) in &self.outstanding {
             if !o.resource_requested
                 || o.evidence.is_some()
@@ -118,15 +122,19 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
                     resource_count += 1;
                 }
                 Reoffer::Skip => {}
-                Reoffer::BudgetFull => return Ok(()),
+                Reoffer::BudgetFull => {
+                    budget_full = true;
+                    break;
+                }
             }
         }
         let mut ordinary_count = 0usize;
+        let mut capped = budget_full;
+        let mut remaining = 0usize;
         for (id, o) in self
             .outstanding
             .iter()
             .filter(|(_, o)| !o.resource_requested)
-            .take(4096)
         {
             if o.evidence.is_some()
                 || !o.deferred
@@ -135,8 +143,10 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
             {
                 continue;
             }
-            if ordinary_count == ORDINARY_MAX {
-                break;
+            if capped || ordinary_count == ORDINARY_MAX {
+                capped = true;
+                remaining += 1;
+                continue;
             }
             match self.reoffer_one(*id, o, &mut bytes, BYTES).await? {
                 Reoffer::Emit(obs) => {
@@ -144,9 +154,13 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
                     ordinary_count += 1;
                 }
                 Reoffer::Skip => {}
-                Reoffer::BudgetFull => break,
+                Reoffer::BudgetFull => {
+                    capped = true;
+                    remaining += 1;
+                }
             }
         }
+        self.deferred_ordinary_more = remaining;
         Ok(())
     }
 

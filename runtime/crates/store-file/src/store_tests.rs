@@ -389,6 +389,21 @@ fn large_resource_set_certifies_and_reoffers_ahead_of_ordinary_deferred_files() 
             .resource_observation_batch_complete(&reoffered_defs)
             .unwrap()
     );
+    let reoffered_ordinary = reoffered
+        .iter()
+        .filter(|o| !o.path.starts_with("_types/"))
+        .cloned()
+        .collect::<Vec<_>>();
+    assert_eq!(reoffered_ordinary.len(), 64);
+    assert_eq!(
+        store.deferred_ordinary_more(),
+        36,
+        "remaining un-reoffered deferred ordinary notes must be reported"
+    );
+    ack(&mut store, &reoffered);
+    let next = store.observe(None).unwrap();
+    assert_eq!(next.len(), 36);
+    assert_eq!(store.deferred_ordinary_more(), 0);
 }
 
 #[test]

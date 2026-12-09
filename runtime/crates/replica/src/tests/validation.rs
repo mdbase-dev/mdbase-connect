@@ -1035,3 +1035,65 @@ fn update_defined_type_saves_when_valid_and_reports_issue_locations_when_invalid
         "expected task type in details: {details:?}"
     );
 }
+
+#[test]
+fn validation_allows_types_up_to_resource_inventory_limit_and_refuses_above() {
+    let (svc, mut a) = configured("warn", false);
+    a.create(10, "tasks/base.md", "---\ntitle: Base\n---\nBody\n");
+    settle(&mut [&mut a]);
+
+    // 1,001 types (within RESOURCE_INGEST_MAX_INVENTORY = 1,024): single-note
+    // validation must succeed instead of hitting the 1,000-record cap.
+    let resources: Vec<(String, String)> = (0..1_000)
+        .map(|i| {
+            (
+                format!("_types/extra{i:04}.md"),
+                format!(
+                    "---\nkind: mdbase.type\nname: extra{i:04}\nschema:\n  dialect: json-schema-2020-12\n  value: {{type: object}}\n---\n"
+                ),
+            )
+        })
+        .collect();
+    a.r.store
+        .commit(Tx {
+            resources_put: resources,
+            ..Tx::default()
+        })
+        .unwrap();
+    let mut a = node(&svc, 1, a.r.into_store());
+    settle(&mut [&mut a]);
+    assert_eq!(a.r.catalog.types().len(), 1_001);
+    let rows =
+        a.r.validate(a.s, Validate::Targets(vec![target(10)]))
+            .expect("1,001 types within the 1,024 resource inventory must validate");
+    assert_eq!(rows.len(), 1);
+
+    // Above RESOURCE_INGEST_MAX_INVENTORY (1,025 types): still refused with validation_budget.
+    let extra: Vec<(String, String)> = (1_000..1_024)
+        .map(|i| {
+            (
+                format!("_types/extra{i:04}.md"),
+                format!(
+                    "---\nkind: mdbase.type\nname: extra{i:04}\nschema:\n  dialect: json-schema-2020-12\n  value: {{type: object}}\n---\n"
+                ),
+            )
+        })
+        .collect();
+    a.r.store
+        .commit(Tx {
+            resources_put: extra,
+            ..Tx::default()
+        })
+        .unwrap();
+    let mut a = node(&svc, 1, a.r.into_store());
+    settle(&mut [&mut a]);
+    assert_eq!(
+        a.r.catalog.types().len(),
+        crate::store::RESOURCE_INGEST_MAX_INVENTORY + 1
+    );
+    let err =
+        a.r.validate(a.s, Validate::Targets(vec![target(10)]))
+            .unwrap_err();
+    assert_eq!(err.code(), Some(ErrorCode::TooLarge));
+    assert_eq!(err.0.reason.as_deref(), Some("validation_budget"));
+}

@@ -544,9 +544,7 @@ impl<S: Store> Replica<S> {
             // Show the result without capturing: plan on a scratch layer.
             let mut scratch = self.layer.clone();
             let view = StoreView::new(&self.store, self.catalog.clone());
-            for e in &planned.effects {
-                scratch.apply_effect(&view, e);
-            }
+            scratch.apply_effects(&view, &planned.effects);
             let lv = LayerView {
                 base: &view,
                 layer: &scratch,
@@ -623,9 +621,7 @@ impl<S: Store> Replica<S> {
         self.wait_published(id, &effects_for_disk);
         {
             let view = StoreView::new(&self.store, self.catalog.clone());
-            for e in &planned.effects {
-                self.layer.apply_effect(&view, e);
-            }
+            self.layer.apply_effects(&view, &planned.effects);
             for a in &planned.aliases {
                 self.layer.apply_alias(&a.path, a.id);
             }
