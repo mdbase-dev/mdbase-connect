@@ -844,3 +844,161 @@ fn held_resave_persists_attachment_inventory() {
         "held resave must persist object inventory for resolution"
     );
 }
+
+#[test]
+fn binary_hold_keep_mine_publishes_latest_held_bytes_and_syncs_to_peer() {
+    use crate::api::{ClientApi, HoldResolution};
+    let svc = FakeLogService::new();
+    let (mut winner, mut origin, id) = make_binary_conflict(&svc, b"base", b"rival", b"lost");
+    let newer_mine = b"newer mine\0\xfe";
+    user(&mut origin, |d| d.user_write(PATH, newer_mine));
+    let receipt = origin
+        .r
+        .resolve_hold(origin.s, id, HoldResolution::KeepMine)
+        .unwrap();
+    assert_ne!(receipt.state, ReceiptState::Rejected);
+    sync(&mut origin);
+    sync(&mut winner);
+    assert!(origin.r.list_holds(origin.s).unwrap().is_empty());
+    assert_eq!(origin.r.store().att_disk().files[PATH], newer_mine);
+    assert_eq!(winner.r.store().att_disk().files[PATH], newer_mine);
+    assert!(origin.r.store().conflicts(Some(&id)).unwrap().is_empty());
+}
+
+#[test]
+fn binary_hold_keep_both_keeps_authority_and_creates_conflict_copy() {
+    use crate::api::{ClientApi, HoldResolution};
+    let svc = FakeLogService::new();
+    let (mut winner, mut origin, id) = make_binary_conflict(&svc, b"base", b"rival", b"lost");
+    let receipt = origin
+        .r
+        .resolve_hold(origin.s, id, HoldResolution::KeepBoth)
+        .unwrap();
+    assert_ne!(receipt.state, ReceiptState::Rejected);
+    sync(&mut origin);
+    sync(&mut winner);
+    assert!(origin.r.list_holds(origin.s).unwrap().is_empty());
+    assert_eq!(origin.r.store().att_disk().files[PATH], b"rival");
+    assert_eq!(winner.r.store().att_disk().files[PATH], b"rival");
+    let copy_path = origin
+        .r
+        .store()
+        .att_disk()
+        .files
+        .keys()
+        .find(|p| p.as_str() != PATH && p.contains("(conflict"))
+        .cloned()
+        .expect("conflict copy must be materialized on origin");
+    assert_eq!(origin.r.store().att_disk().files[&copy_path], b"lost");
+    assert_eq!(winner.r.store().att_disk().files[&copy_path], b"lost");
+    assert!(origin.r.store().conflicts(Some(&id)).unwrap().is_empty());
+}
+
+#[test]
+fn binary_hold_keep_mine_fails_closed_when_inventory_missing() {
+    use crate::api::{ClientApi, HoldResolution};
+    let svc = FakeLogService::new();
+    let (_winner, mut origin, id) = make_binary_conflict(&svc, b"base", b"rival", b"lost");
+    let held = origin.r.store().hold(&id).unwrap().unwrap();
+    let TextOrBlob::Attachment(mine) = &held.mine else {
+        panic!("expected attachment hold")
+    };
+    let inv_key = format!(
+        "replica.attachment_inventory.{}",
+        mine.reference.manifest_cipher_hash.to_hex()
+    );
+    origin
+        .r
+        .store
+        .commit(crate::store::Tx {
+            meta: vec![(inv_key, None)],
+            ..crate::store::Tx::default()
+        })
+        .unwrap();
+    let err = origin
+        .r
+        .resolve_hold(origin.s, id, HoldResolution::KeepMine)
+        .unwrap_err();
+    assert_eq!(err.problem().code, "unavailable");
+    assert!(origin.r.store().hold(&id).unwrap().is_some());
+}
+
+#[test]
+fn binary_hold_rejects_inline_use_and_use_upload() {
+    use crate::api::{ClientApi, HoldResolution};
+    use mdbn_wire::common::B16;
+    let svc = FakeLogService::new();
+    let (_winner, mut origin, id) = make_binary_conflict(&svc, b"base", b"rival", b"lost");
+    let err_use = origin
+        .r
+        .resolve_hold(origin.s, id, HoldResolution::Use("inline".into()))
+        .unwrap_err();
+    assert_eq!(err_use.problem().code, "invalid_request");
+    let err_upload = origin
+        .r
+        .resolve_hold(origin.s, id, HoldResolution::UseUpload(B16([9; 16])))
+        .unwrap_err();
+    assert_eq!(err_upload.problem().code, "invalid_request");
+    assert!(origin.r.store().hold(&id).unwrap().is_some());
+    assert_eq!(origin.r.store().att_disk().files[PATH], b"lost");
+}
+
+#[test]
+fn legacy_blob_hold_resolves_all_four_modes() {
+    use crate::api::{ClientApi, HoldResolution};
+    use mdbn_wire::common::B16;
+    let fixture = mdbn_wire::fixtures::all()
+        .into_iter()
+        .find(|f| f.format == "client" && f.name == "hold-file")
+        .unwrap();
+    let example = mdbn_wire::client::Hold::from_bytes(&fixture.bytes).unwrap();
+    let TextOrBlob::Blob(mine) = example.mine else {
+        panic!("legacy blob fixture")
+    };
+    let Some(TextOrBlob::Blob(kept)) = example.theirs else {
+        panic!("legacy kept fixture")
+    };
+    for (idx, how) in [
+        HoldResolution::TakeTheirs,
+        HoldResolution::Delete,
+        HoldResolution::KeepMine,
+        HoldResolution::KeepBoth,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let svc = FakeLogService::new();
+        let (mut n, _) = ingest_node(&svc, (idx + 10) as u8);
+        let id = B16([80 + idx as u8; 16]);
+        n.r.store
+            .commit(crate::store::Tx {
+                files_put: vec![crate::store::FileRow {
+                    id,
+                    path: PATH.into(),
+                    path_key: mdbn_core::paths::path_key(PATH),
+                    content: FileContent::Blob(kept.clone()),
+                    kind: mdbn_wire::unindexed_markdown::FileKindV1::Ordinary,
+                    local: FileLocal::Remote,
+                    media: mdbn_wire::intent::MediaClass::Other,
+                    modified_seq: 1,
+                    mtime: None,
+                    bucket: 0,
+                }],
+                holds_put: vec![mdbn_wire::client::Hold {
+                    id,
+                    path: PATH.into(),
+                    reason: HoldReason::Conflict,
+                    since: 1,
+                    base: Some(TextOrBlob::Blob(kept.clone())),
+                    mine: TextOrBlob::Blob(mine.clone()),
+                    theirs: Some(TextOrBlob::Blob(kept.clone())),
+                    saves: 1,
+                }],
+                ..crate::store::Tx::default()
+            })
+            .unwrap();
+        let receipt = n.r.resolve_hold(n.s, id, how.clone()).unwrap();
+        assert_ne!(receipt.state, ReceiptState::Rejected, "{how:?}");
+        assert!(n.r.list_holds(n.s).unwrap().is_empty(), "{how:?}");
+    }
+}
