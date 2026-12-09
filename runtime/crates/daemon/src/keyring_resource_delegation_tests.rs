@@ -62,6 +62,10 @@ enum Call {
         address: usize,
         tokens: Vec<ObservationId>,
     },
+    DeferResources {
+        address: usize,
+        tokens: Vec<ObservationId>,
+    },
     Refused {
         address: usize,
         tokens: Vec<ObservationId>,
@@ -252,6 +256,13 @@ impl Store for ResourceProbe {
     }
     fn defer_disk_observations(&mut self, tokens: &[ObservationId]) -> StoreResult<()> {
         self.trace.push(Call::Defer {
+            address: tokens.as_ptr() as usize,
+            tokens: tokens.to_vec(),
+        });
+        self.answer.result((), ())
+    }
+    fn defer_resource_observations(&mut self, tokens: &[ObservationId]) -> StoreResult<()> {
+        self.trace.push(Call::DeferResources {
             address: tokens.as_ptr() as usize,
             tokens: tokens.to_vec(),
         });
@@ -494,6 +505,12 @@ fn resource_defer_and_refused_keep_original_token_slice_mutation_and_errors() {
             let tokens = [ObservationId(777), ObservationId(401)];
             assert_answer(store.defer_disk_observations(&tokens), answer, (), ());
             trace.assert_one(&Call::Defer {
+                address: tokens.as_ptr() as usize,
+                tokens: tokens.to_vec(),
+            });
+            trace.clear();
+            assert_answer(store.defer_resource_observations(&tokens), answer, (), ());
+            trace.assert_one(&Call::DeferResources {
                 address: tokens.as_ptr() as usize,
                 tokens: tokens.to_vec(),
             });

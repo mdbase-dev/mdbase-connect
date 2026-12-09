@@ -16,6 +16,7 @@ pub(super) enum Found {
 
 enum Reoffer {
     Emit(Observation),
+    Gone,
     Skip,
     BudgetFull,
 }
@@ -105,6 +106,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
         let mut bytes = 0usize;
         let mut resource_count = 0usize;
         let mut budget_full = false;
+        let mut gone = Vec::new();
         for (id, o) in &self.outstanding {
             if !o.resource_requested
                 || o.evidence.is_some()
@@ -121,6 +123,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
                     out.push(obs);
                     resource_count += 1;
                 }
+                Reoffer::Gone => gone.push(*id),
                 Reoffer::Skip => {}
                 Reoffer::BudgetFull => {
                     budget_full = true;
@@ -153,12 +156,16 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
                     out.push(obs);
                     ordinary_count += 1;
                 }
+                Reoffer::Gone => gone.push(*id),
                 Reoffer::Skip => {}
                 Reoffer::BudgetFull => {
                     capped = true;
                     remaining += 1;
                 }
             }
+        }
+        for id in gone {
+            self.take_outstanding(id);
         }
         self.deferred_ordinary_more = remaining;
         Ok(())
@@ -183,6 +190,16 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
                 let path = Self::rel(&o.path)?;
                 let meta = match self.observe_io(|| self.p.stat(&path)).await? {
                     Ok(meta) if meta.kind == FileKind::File => meta,
+                    Err(e)
+                        if e.is_not_found()
+                            && o.evidence.is_none()
+                            && o.base.is_none()
+                            && o.moved_from.is_none()
+                            && !self.disk.contains_key(&o.path)
+                            && !self.seen.contains_key(&o.path) =>
+                    {
+                        return Ok(Reoffer::Gone);
+                    }
                     _ => return Ok(Reoffer::Skip),
                 };
                 if !o.resource_requested
@@ -328,6 +345,8 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
             self.forget_seen(changes, path);
             if known.is_none() && was_seen && !self.already_reported(path, None) {
                 self.emit(changes, out, path, None, None, None, None)?;
+            } else if known.is_none() && !was_seen {
+                self.retire_uncommitted_outstanding(path);
             }
             if let Some(k) = known
                 && !self.missing.contains_key(path)

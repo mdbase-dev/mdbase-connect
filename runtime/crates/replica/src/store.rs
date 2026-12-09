@@ -1318,6 +1318,12 @@ pub trait Store {
     fn defer_disk_observations(&mut self, _tokens: &[ObservationId]) -> StoreResult<()> {
         Ok(())
     }
+    /// Retain original delivery eligibility for declared resource observations
+    /// so they reoffer ahead of ordinary documents even when an over-limit set
+    /// defers before reading every file.
+    fn defer_resource_observations(&mut self, tokens: &[ObservationId]) -> StoreResult<()> {
+        self.defer_disk_observations(tokens)
+    }
     /// Keep a terminal native resource refusal bound to its original mutation
     /// and exact observation set; unchanged redelivery must not remint attempts.
     fn resource_observation_refused(

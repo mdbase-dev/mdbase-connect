@@ -297,6 +297,9 @@ impl<S: Store> Store for KeychainKeyring<S> {
     fn defer_disk_observations(&mut self, tokens: &[ObservationId]) -> StoreResult<()> {
         self.inner.defer_disk_observations(tokens)
     }
+    fn defer_resource_observations(&mut self, tokens: &[ObservationId]) -> StoreResult<()> {
+        self.inner.defer_resource_observations(tokens)
+    }
     fn resource_observation_refused(
         &mut self,
         tokens: &[ObservationId],
