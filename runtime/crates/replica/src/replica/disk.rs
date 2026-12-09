@@ -1846,6 +1846,94 @@ impl<S: Store> Replica<S> {
         )
     }
 
+    /// Queue an attachment-runtime hold resolution and delete the hold in the
+    /// SAME commit as its pending row and object refs.
+    #[allow(dead_code)]
+    pub(crate) fn queue_runtime_hold_resolution(
+        &mut self,
+        m: mdbn_wire::attachment_runtime_v1::Mutation,
+        session: SessionId,
+        hold: B16,
+        refs: Vec<mdbn_wire::common::Hash>,
+        extra_meta: Vec<crate::store::MetaPut>,
+    ) -> ApiResult<Receipt> {
+        use super::submit::store_err;
+        let id = m.id;
+        let planned = {
+            let cm = convert::runtime_mutation(&m, &convert::inline_only)
+                .map_err(|e| ErrorCode::InvalidRequest.err(e.to_string()))?;
+            let view = StoreView::new(&self.store, self.catalog.clone());
+            let lv = LayerView {
+                base: &view,
+                layer: &self.layer,
+            };
+            let r = self.planner.plan(
+                &cm,
+                &lv,
+                &PlanOptions {
+                    stage: Stage::Submit {
+                        level: mdbn_core::intent::Level::Off,
+                    },
+                },
+            );
+            if let Some(e) = view.error() {
+                return Err(store_err(e));
+            }
+            match super::check_paths(r) {
+                Ok(p) => p,
+                Err(rej) => {
+                    return Ok(rejected_receipt(
+                        id,
+                        super::submit::rejection_problem(&rej),
+                    ));
+                }
+            }
+        };
+        super::attachment_upload::entry_plain(m.clone(), &planned, None)?;
+        let mut touches = crate::plan::runtime_mutation_keys(&m);
+        for e in &planned.effects {
+            if let mdbn_core::plan::Effect::PutAttachmentFile { id, path, .. } = e {
+                touches.push(crate::plan::id_key(&convert::wuuid(id)));
+                touches.push(format!("p:{}", mdbn_core::paths::path_key(path)));
+            }
+        }
+        touches.sort();
+        touches.dedup();
+        let order = self.next_order;
+        self.next_order += 1;
+        let row = PendingRow {
+            order,
+            mutation: m,
+            effects: Vec::new(),
+            touches: touches.clone(),
+            grant: None,
+            uploads: Vec::new(),
+            refs,
+            submitted: self.store.has_files(),
+        };
+        super::attachment_upload::check_row_refs(&row)?;
+        let mutation = row.mutation.clone();
+        let submitted = row.submitted;
+        let mut meta = vec![(meta_keys::COUNTERS.into(), i64_meta(self.clock_floor))];
+        meta.extend(extra_meta);
+        let mut tx = Tx {
+            pending_put: vec![row],
+            holds_del: vec![hold],
+            meta,
+            ..Tx::default()
+        };
+        let refused = self
+            .release_refused(&mutation, submitted, &mut tx)
+            .map_err(store_err)?;
+        self.store.commit(tx).map_err(store_err)?;
+        self.refused_released(refused);
+        self.touch.add(order, &touches);
+        self.pending_keys.insert(order, touches);
+        self.submitted_by.insert(id, session);
+        self.status_dirty = true;
+        Ok(self.pending_receipt(&id))
+    }
+
     fn queue_resource_observations(
         &mut self,
         m: Mutation,
