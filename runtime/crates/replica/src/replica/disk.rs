@@ -2273,7 +2273,7 @@ impl<S: Store> Replica<S> {
         let mine = match &hold.mine {
             TextOrBlob::Text(s) => s.clone(),
             TextOrBlob::Blob(_) | TextOrBlob::Attachment(_) => {
-                return Err(ErrorCode::InvalidRequest.err("binary holds are resolved by upload"));
+                return self.resolve_binary_hold(session, hold, how);
             }
         };
         // Publish conditionally from the local side of the hold.
@@ -2412,6 +2412,132 @@ impl<S: Store> Replica<S> {
         self.materialize().map_err(store_err)?;
         self.pump();
         Ok(r)
+    }
+
+    fn resolve_binary_hold(
+        &mut self,
+        session: SessionId,
+        hold: Hold,
+        how: HoldResolution,
+    ) -> ApiResult<Receipt> {
+        use super::submit::store_err;
+        let id = hold.id;
+        let mine_hash = match &hold.mine {
+            TextOrBlob::Attachment(c) => c.whole_plain_hash,
+            TextOrBlob::Blob(b) => b.plain_hash,
+            TextOrBlob::Text(_) => {
+                return Err(ErrorCode::Internal.err("text hold routed to binary resolver"));
+            }
+        };
+        let dismiss: Vec<Op> = if self
+            .require(session, crate::policy::capability::EDIT)
+            .is_ok()
+        {
+            self.store
+                .conflicts(Some(&id))
+                .map_err(store_err)?
+                .into_iter()
+                .map(|c| {
+                    Op::ConflictDismiss(mdbn_wire::intent::ConflictDismiss {
+                        mutation: c.mutation,
+                        record: c.conflict.id,
+                    })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let shown_meta = vec![super::attachment_fetch::shown_meta(
+            &id,
+            Some((&hold.path, mine_hash)),
+        )];
+        match how {
+            HoldResolution::TakeTheirs if dismiss.is_empty() => {
+                self.store
+                    .commit(Tx {
+                        holds_del: vec![id],
+                        meta: shown_meta,
+                        ..Tx::default()
+                    })
+                    .map_err(store_err)?;
+                self.status_dirty = true;
+                self.push_holds();
+                self.reconcile_attachments().map_err(store_err)?;
+                Ok(Receipt {
+                    relocated_from: None,
+                    mutation: id,
+                    state: ReceiptState::Confirmed,
+                    seq: None,
+                    status: None,
+                    conflicts: None,
+                    records: None,
+                    problem: None,
+                    published: None,
+                })
+            }
+            HoldResolution::TakeTheirs => {
+                let m = self.capture(dismiss, Source::Api);
+                let r = self
+                    .queue_mutation_inner(
+                        m,
+                        Vec::new(),
+                        Some(session),
+                        false,
+                        Tx {
+                            holds_del: vec![id],
+                            meta: shown_meta,
+                            ..Tx::default()
+                        },
+                    )
+                    .map_err(store_err)?;
+                if r.state != ReceiptState::Rejected {
+                    self.status_dirty = true;
+                    self.push_holds();
+                    self.reconcile_attachments().map_err(store_err)?;
+                }
+                self.pump();
+                Ok(r)
+            }
+            HoldResolution::Delete => {
+                self.require(session, crate::policy::capability::DELETE)?;
+                let mut ops = vec![Op::FileDelete(mdbn_wire::intent::FileDelete {
+                    id,
+                    if_revision: None,
+                    base: None,
+                })];
+                ops.extend(dismiss);
+                let m = self.capture(ops, Source::Api);
+                let r = self
+                    .queue_mutation_inner(
+                        m,
+                        Vec::new(),
+                        Some(session),
+                        false,
+                        Tx {
+                            holds_del: vec![id],
+                            meta: shown_meta,
+                            ..Tx::default()
+                        },
+                    )
+                    .map_err(store_err)?;
+                if r.state != ReceiptState::Rejected {
+                    self.status_dirty = true;
+                    self.push_holds();
+                    self.reconcile_attachments().map_err(store_err)?;
+                }
+                self.pump();
+                Ok(r)
+            }
+            HoldResolution::KeepMine | HoldResolution::KeepBoth => {
+                Err(ErrorCode::InvalidRequest.err("binary holds are resolved by upload"))
+            }
+            HoldResolution::Use(_) => {
+                Err(ErrorCode::InvalidRequest.err("inline content resolves text holds"))
+            }
+            HoldResolution::UseUpload(_) => {
+                Err(ErrorCode::InvalidRequest.err("uploads resolve file holds"))
+            }
+        }
     }
 
     fn resolve_read_only_hold(
@@ -2570,15 +2696,26 @@ impl<S: Store> Replica<S> {
         };
         if !submitted {
             // Discarding submits nothing: releasing the hold is the decision.
+            let mut meta = Vec::new();
+            if let TextOrBlob::Attachment(c) = &hold.mine {
+                meta.push(super::attachment_fetch::shown_meta(
+                    &hold.id,
+                    Some((&hold.path, c.whole_plain_hash)),
+                ));
+            }
             self.store
                 .commit(Tx {
                     holds_del: vec![hold.id],
+                    meta,
                     ..Tx::default()
                 })
                 .map_err(store_err)?;
         }
         self.before.insert(key, shown);
         self.materialize().map_err(store_err)?;
+        if !submitted && matches!(&hold.mine, TextOrBlob::Attachment(_)) {
+            self.reconcile_attachments().map_err(store_err)?;
+        }
         self.status_dirty = true;
         self.push_holds();
         self.pump();
