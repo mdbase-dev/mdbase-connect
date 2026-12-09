@@ -1847,11 +1847,13 @@ impl<S: Store> Replica<S> {
     }
 
     /// Queue an attachment-runtime hold resolution and delete the hold in the
-    /// SAME commit as its pending row and object refs.
-    #[allow(dead_code)]
+    /// SAME commit as its pending row(s) and object refs. `FileAttach` must be
+    /// the sole op of its mutation (`check_row_refs`), so any conflict
+    /// dismissals are queued as a sibling pending row in the same transaction.
     pub(crate) fn queue_runtime_hold_resolution(
         &mut self,
         m: mdbn_wire::attachment_runtime_v1::Mutation,
+        dismiss: Vec<Op>,
         session: SessionId,
         hold: B16,
         refs: Vec<mdbn_wire::common::Hash>,
@@ -1914,10 +1916,62 @@ impl<S: Store> Replica<S> {
         super::attachment_upload::check_row_refs(&row)?;
         let mutation = row.mutation.clone();
         let submitted = row.submitted;
+        let mut pending_put = vec![row];
+        let mut dismiss_meta: Option<(u64, Vec<String>, mdbn_core::plan::Planned)> = None;
+        if !dismiss.is_empty() {
+            let dm = self.capture(dismiss, Source::Api);
+            let dcm = convert::mutation(&dm, &convert::inline_only)
+                .map_err(|e| ErrorCode::InvalidRequest.err(e.to_string()))?;
+            let dplanned = {
+                let view = StoreView::new(&self.store, self.catalog.clone());
+                let lv = LayerView {
+                    base: &view,
+                    layer: &self.layer,
+                };
+                let r = self.planner.plan(
+                    &dcm,
+                    &lv,
+                    &PlanOptions {
+                        stage: Stage::Submit {
+                            level: mdbn_core::intent::Level::Off,
+                        },
+                    },
+                );
+                if let Some(e) = view.error() {
+                    return Err(store_err(e));
+                }
+                super::check_paths(r)
+                    .map_err(|rej| crate::api::ApiError::from(super::submit::rejection_problem(&rej)))?
+            };
+            let deffects: Vec<mdbn_wire::entry::Effect> = dplanned
+                .effects
+                .iter()
+                .map(convert::weffect)
+                .collect::<Result<_, _>>()
+                .map_err(|e| ErrorCode::Internal.err(format!("convert effect: {e:?}")))?;
+            let mut dtouches = mutation_keys(&dm);
+            dtouches.extend(effect_keys(&deffects));
+            dtouches.extend(super::path_keys(&deffects));
+            dtouches.sort();
+            dtouches.dedup();
+            let dorder = self.next_order;
+            self.next_order += 1;
+            pending_put.push(PendingRow {
+                order: dorder,
+                mutation: dm.into(),
+                effects: deffects,
+                touches: dtouches.clone(),
+                grant: None,
+                uploads: Vec::new(),
+                refs: Vec::new(),
+                submitted: false,
+            });
+            dismiss_meta = Some((dorder, dtouches, dplanned));
+        }
         let mut meta = vec![(meta_keys::COUNTERS.into(), i64_meta(self.clock_floor))];
         meta.extend(extra_meta);
         let mut tx = Tx {
-            pending_put: vec![row],
+            pending_put,
             holds_del: vec![hold],
             meta,
             ..Tx::default()
@@ -1929,6 +1983,12 @@ impl<S: Store> Replica<S> {
         self.refused_released(refused);
         self.touch.add(order, &touches);
         self.pending_keys.insert(order, touches);
+        if let Some((dorder, dtouches, dplanned)) = dismiss_meta {
+            let view = StoreView::new(&self.store, self.catalog.clone());
+            self.layer.apply_effects(&view, &dplanned.effects);
+            self.touch.add(dorder, &dtouches);
+            self.pending_keys.insert(dorder, dtouches);
+        }
         self.submitted_by.insert(id, session);
         self.status_dirty = true;
         Ok(self.pending_receipt(&id))
@@ -2617,7 +2677,125 @@ impl<S: Store> Replica<S> {
                 Ok(r)
             }
             HoldResolution::KeepMine | HoldResolution::KeepBoth => {
-                Err(ErrorCode::InvalidRequest.err("binary holds are resolved by upload"))
+                let keep_both = matches!(how, HoldResolution::KeepBoth);
+                match hold.mine {
+                    TextOrBlob::Attachment(mine) => {
+                        let refs = self
+                            .attachment_inventory(&mine.reference.manifest_cipher_hash)
+                            .map_err(store_err)?
+                            .ok_or_else(|| {
+                                ErrorCode::Unavailable
+                                    .err("attachment inventory unavailable for hold resolution")
+                            })?;
+                        let (target_id, target_path) = if keep_both {
+                            let label = self.conflict_label.clone().unwrap_or_else(|| {
+                                self.cfg.device_id.to_hex()[..8].to_string()
+                            });
+                            (
+                                self.mint_v7(),
+                                conflict_path(&hold.path, &label, &super::utc_date(self.now())),
+                            )
+                        } else {
+                            (id, hold.path.clone())
+                        };
+                        let instant = self.capture_instant();
+                        let tz = self.host.zones.default_zone();
+                        let local_date = self
+                            .host
+                            .zones
+                            .local_date(instant, &tz)
+                            .ok_or_else(|| ErrorCode::Internal.err("no local date"))?;
+                        let mut seed = [0u8; 32];
+                        self.host.entropy.fill(&mut seed);
+                        let rt_ops = vec![mdbn_wire::attachment_runtime_v1::Op::FileAttach(
+                            mdbn_wire::attachment::FileAttach {
+                                id: target_id,
+                                path: target_path,
+                                content: mine.clone(),
+                                if_revision: None,
+                                base: None,
+                                mtime: Some(instant),
+                            },
+                        )];
+                        let m = mdbn_wire::attachment_runtime_v1::Mutation {
+                            id: self.mint_v7(),
+                            origin: self.cfg.replica_id,
+                            base_seq: self.head.seq,
+                            clock: mdbn_wire::intent::OpClock {
+                                instant,
+                                tz,
+                                local_date,
+                            },
+                            seed: mdbn_wire::common::B32(seed),
+                            source: Source::Api,
+                            ops: rt_ops,
+                            on_behalf: None,
+                            conflict_mode: None,
+                            validated_at: None,
+                            room: None,
+                        };
+                        let r = self.queue_runtime_hold_resolution(
+                            m,
+                            dismiss,
+                            session,
+                            id,
+                            refs,
+                            shown_meta,
+                        )?;
+                        if r.state != ReceiptState::Rejected {
+                            self.status_dirty = true;
+                            self.push_holds();
+                            self.reconcile_attachments().map_err(store_err)?;
+                        }
+                        self.pump();
+                        Ok(r)
+                    }
+                    TextOrBlob::Blob(blob) => {
+                        let (target_id, target_path) = if keep_both {
+                            let label = self.conflict_label.clone().unwrap_or_else(|| {
+                                self.cfg.device_id.to_hex()[..8].to_string()
+                            });
+                            (
+                                self.mint_v7(),
+                                conflict_path(&hold.path, &label, &super::utc_date(self.now())),
+                            )
+                        } else {
+                            (id, hold.path.clone())
+                        };
+                        let mut ops = vec![Op::FilePut(mdbn_wire::intent::FilePut {
+                            id: target_id,
+                            path: target_path,
+                            blob,
+                            if_revision: None,
+                            base: None,
+                        })];
+                        ops.extend(dismiss);
+                        let m = self.capture(ops, Source::Api);
+                        let r = self
+                            .queue_mutation_inner(
+                                m,
+                                Vec::new(),
+                                Some(session),
+                                false,
+                                Tx {
+                                    holds_del: vec![id],
+                                    meta: shown_meta,
+                                    ..Tx::default()
+                                },
+                            )
+                            .map_err(store_err)?;
+                        if r.state != ReceiptState::Rejected {
+                            self.status_dirty = true;
+                            self.push_holds();
+                            self.reconcile_attachments().map_err(store_err)?;
+                        }
+                        self.pump();
+                        Ok(r)
+                    }
+                    TextOrBlob::Text(_) => {
+                        Err(ErrorCode::Internal.err("text hold routed to binary resolver"))
+                    }
+                }
             }
             HoldResolution::Use(_) => {
                 Err(ErrorCode::InvalidRequest.err("inline content resolves text holds"))
