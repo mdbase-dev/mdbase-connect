@@ -256,7 +256,20 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
             .collect();
         let mut todo: BTreeMap<String, Source> = BTreeMap::new();
         match found {
-            Found::Gone => todo.extend(known.into_iter().map(|p| (p, Source::Known))),
+            Found::Gone => {
+                let beneath_outstanding: Vec<String> = self
+                    .outstanding_at
+                    .range(prefix.clone()..)
+                    .take_while(|(p, _)| p.starts_with(&prefix))
+                    .map(|(p, _)| p.clone())
+                    .collect();
+                todo.extend(
+                    known
+                        .into_iter()
+                        .chain(beneath_outstanding)
+                        .map(|p| (p, Source::Known)),
+                );
+            }
             Found::Folder if known.is_empty() => {
                 let Ok(rp) = RelPath::new(dir.to_string()) else {
                     return Ok(());
@@ -302,22 +315,27 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
             .iter()
             .map(|o| o.path.as_str())
             .collect::<BTreeSet<_>>();
-        let mut requested = 0usize;
+        let mut missing_checked = 0usize;
         for original in self.outstanding.values() {
-            if !original.resource_requested {
+            if !original.resource_requested || paths.contains(original.path.as_str()) {
                 continue;
             }
-            requested += 1;
-            if requested > mdbn_replica::store::RESOURCE_INGEST_MAX_INVENTORY {
+            missing_checked += 1;
+            if missing_checked > mdbn_replica::store::RESOURCE_INGEST_MAX_INVENTORY {
                 return Ok(false);
             }
-            if paths.contains(original.path.as_str()) {
-                continue;
-            }
             let path = Self::rel(&original.path)?;
-            match self.observe_io(|| self.p.stat(&path)).await? {
-                Err(e) if e.is_not_found() => continue,
-                _ => return Ok(false),
+            let live = match (
+                &original.known_after,
+                self.observe_io(|| self.p.stat(&path)).await?,
+            ) {
+                (Some(_), Err(e)) if e.is_not_found() => false,
+                (None, Err(e)) if e.is_not_found() => true,
+                (None, Ok(_)) => false,
+                _ => true,
+            };
+            if live {
+                return Ok(false);
             }
         }
         mdbn_replica::mirror_admission::ensure_open(&self.inner)?;

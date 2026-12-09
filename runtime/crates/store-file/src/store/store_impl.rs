@@ -120,6 +120,16 @@ impl<P: FilePlatform + 'static, M: Store, D: DiskDb> Store for FileStore<P, M, D
         }
         Ok(())
     }
+    fn defer_resource_observations(&mut self, tokens: &[ObservationId]) -> StoreResult<()> {
+        mdbn_replica::mirror_admission::ensure_open(&self.inner)?;
+        for token in tokens {
+            if let Some(original) = self.outstanding.get_mut(&token.0) {
+                original.deferred = true;
+                original.resource_requested = true;
+            }
+        }
+        Ok(())
+    }
     fn resource_observation_current(&mut self, o: &Observation) -> StoreResult<bool> {
         let timers = self.timers.clone();
         run_ready(&timers, self.resource_current_task(o)).ok_or_else(suspended)?

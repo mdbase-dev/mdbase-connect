@@ -281,6 +281,36 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
         Some(o)
     }
 
+    /// Retire unacknowledged observations for a file that was never committed
+    /// to `disk` and has since disappeared from the folder, without touching
+    /// persisted evidence rows or move observations.
+    pub(super) fn retire_uncommitted_outstanding(&mut self, path: &str) {
+        let Some(tokens) = self.outstanding_at.get(path) else {
+            return;
+        };
+        let gone: Vec<u64> = tokens
+            .iter()
+            .copied()
+            .filter(|token| {
+                self.outstanding.get(token).is_some_and(|o| {
+                    o.evidence.is_none()
+                        && o.base.is_none()
+                        && o.moved_from.is_none()
+                        && o.known_after.is_some()
+                })
+            })
+            .collect();
+        for token in gone {
+            self.take_outstanding(token);
+        }
+    }
+
+    /// Whether any outstanding observation is currently marked as a deferred
+    /// resource dependency.
+    pub fn has_requested_resources(&self) -> bool {
+        self.outstanding.values().any(|o| o.resource_requested)
+    }
+
     fn unindex_outstanding(&mut self, token: u64, path: &str) {
         if let Some(set) = self.outstanding_at.get_mut(path) {
             set.remove(&token);

@@ -126,6 +126,18 @@ impl<S: Store> Replica<S> {
             }));
         self.store
             .defer_disk_observations(&observations.iter().map(|o| o.token).collect::<Vec<_>>())?;
+        let current_resource_tokens: Vec<_> = observations
+            .iter()
+            .filter(|o| {
+                current.is_resource_path(&o.path)
+                    || o.moved_from
+                        .as_ref()
+                        .is_some_and(|p| current.is_resource_path(p))
+            })
+            .map(|o| o.token)
+            .collect();
+        self.store
+            .defer_resource_observations(&current_resource_tokens)?;
         let mut sources = BTreeMap::new();
         let mut after = None::<String>;
         // A short page is not EOF; insist on an empty page and strict progress.
@@ -217,6 +229,22 @@ impl<S: Store> Replica<S> {
             }
         }
         let configured = Catalog::load(sources.iter().map(|(p, d)| (p.as_str(), d.as_str())));
+        let configured_resource_tokens: Vec<_> = observations
+            .iter()
+            .filter(|o| {
+                configured.is_resource_path(&o.path)
+                    && !current.is_resource_path(&o.path)
+                    && !o
+                        .moved_from
+                        .as_ref()
+                        .is_some_and(|p| current.is_resource_path(p))
+            })
+            .map(|o| o.token)
+            .collect();
+        if !configured_resource_tokens.is_empty() {
+            self.store
+                .defer_resource_observations(&configured_resource_tokens)?;
+        }
         for o in &mut observations {
             if current.is_resource_path(&o.path)
                 || configured.is_resource_path(&o.path)

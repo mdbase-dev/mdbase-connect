@@ -759,6 +759,17 @@ impl<S: Store> Replica<S> {
             })
     }
 
+    /// Clear a resource-ingestion deferral incident once no deferred resource
+    /// observations remain live on disk (e.g. an uncommitted over-limit file
+    /// was removed).
+    pub fn clear_resource_ingest_deferred(&mut self) {
+        if self.has_resource_ingest_deferred() {
+            self.clear_incident(mdbn_wire::client::IncidentKind::Integrity);
+            self.resource_ingest_paths.clear();
+            self.flush_status();
+        }
+    }
+
     /// Retain this future while disk resource-source/currentness IO suspends.
     /// No partial catalog/capture is exposed; native ingest uses this SAME path.
     /// Publication uses its existing independent outcome/progress machinery.

@@ -407,6 +407,89 @@ fn large_resource_set_certifies_and_reoffers_ahead_of_ordinary_deferred_files() 
 }
 
 #[test]
+fn over_limit_resource_reduction_retires_deleted_tokens_and_certifies_survivors() {
+    for remove_head in [false, true] {
+        let world = World::new(ReplaceStrategy::Exchange, CaseSensitivity::Sensitive);
+        let mut store = world.open_with(Config {
+            move_window_ms: 0,
+            quiescence_ms: 0,
+            ..Config::default()
+        });
+        for n in 0..100 {
+            world
+                .p
+                .fs
+                .write_replace(&format!("A{n:03}.md"), b"note")
+                .unwrap();
+        }
+        world
+            .p
+            .fs
+            .write_replace("mdbase.yaml", b"spec_version: 0.3.0\n")
+            .unwrap();
+        for n in 0..1_100 {
+            world
+                .p
+                .fs
+                .write_replace(
+                    &format!("_types/t{n:04}.md"),
+                    format!("---\nkind: mdbase.type\nname: t{n:04}\n---\n").as_bytes(),
+                )
+                .unwrap();
+        }
+        let scan = store.observe(None).unwrap();
+        assert_eq!(scan.len(), 1_201);
+        let all_tokens: Vec<_> = scan.iter().map(|o| o.token).collect();
+        let resource_tokens: Vec<_> = scan
+            .iter()
+            .filter(|o| o.path == "mdbase.yaml" || o.path.starts_with("_types/"))
+            .map(|o| o.token)
+            .collect();
+        store.defer_disk_observations(&all_tokens).unwrap();
+        store.defer_resource_observations(&resource_tokens).unwrap();
+
+        let removed_range = if remove_head { 0..120 } else { 980..1_100 };
+        let mut events = Vec::new();
+        for n in removed_range {
+            let path = format!("_types/t{n:04}.md");
+            world.p.fs.unlink(&path);
+            events.push(FileEvent {
+                path: RelPath::new(path).unwrap(),
+                kind: FileEventKind::Removed,
+                id: None,
+                cookie: None,
+            });
+        }
+        store.on_events(&events);
+
+        let after = store.observe(None).unwrap();
+        let resources: Vec<_> = after
+            .iter()
+            .filter(|o| o.path == "mdbase.yaml" || o.path.starts_with("_types/"))
+            .cloned()
+            .collect();
+        assert_eq!(
+            resources.len(),
+            981,
+            "all 981 surviving resources must reoffer together (remove_head={remove_head})"
+        );
+        assert!(
+            store
+                .resource_observation_batch_complete(&resources)
+                .unwrap(),
+            "surviving resources must certify once deleted tokens are retired (remove_head={remove_head})"
+        );
+        let ordinary: Vec<_> = after
+            .iter()
+            .filter(|o| o.path.starts_with('A'))
+            .cloned()
+            .collect();
+        assert_eq!(ordinary.len(), 64);
+        assert_eq!(store.deferred_ordinary_more(), 36);
+    }
+}
+
+#[test]
 fn resource_restored_to_confirmed_bytes_revalidates_without_acknowledging_old_source() {
     let world = World::new(ReplaceStrategy::Exchange, CaseSensitivity::Sensitive);
     let mut store = world.open_with(Config {
@@ -655,6 +738,7 @@ fn mirror_gate_blocks_resource_read_and_currentness_before_filesystem_io() {
             && s.resource_observation_batch_complete(std::slice::from_ref(&observation))
                 .is_err()
             && s.defer_disk_observations(&[observation.token]).is_err()
+            && s.defer_resource_observations(&[observation.token]).is_err()
             && s.resource_observation_refused(&[observation.token], B16([1; 16]))
                 .is_err()
     });

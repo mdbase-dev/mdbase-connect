@@ -600,6 +600,10 @@ fn queue_observed(
             {
                 ingest.extend(ordinary);
             }
+            if rep.has_resource_ingest_deferred() && !rep.store().inner().has_requested_resources()
+            {
+                rep.clear_resource_ingest_deferred();
+            }
             true
         }
         Err(e) => {
@@ -611,6 +615,9 @@ fn queue_observed(
 
 fn observe_all_deferred(rep: &mut Replica<Store>) -> Result<(), mdbn_replica::StoreError> {
     rep.observe(None)?;
+    if rep.has_resource_ingest_deferred() && !rep.store().inner().has_requested_resources() {
+        rep.clear_resource_ingest_deferred();
+    }
     loop {
         let remaining = rep.store().inner().deferred_ordinary_more();
         if remaining == 0 || rep.has_resource_ingest_deferred() || !rep.ingest_ready() {
