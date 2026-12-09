@@ -1,11 +1,11 @@
 {
   "runtime": {
-    "sha256": "dc8314f691bb1ccbb6ffc46ab269df991f39b7d3ce98189090a7509f5807fc2f",
-    "bytes": 4566347,
-    "maxBytes": 4566347,
+    "sha256": "458c472b7cb5734fef022c5b95f3c7ab7a141f7b4a524d495eb71317e8f138bd",
+    "bytes": 4585895,
+    "maxBytes": 4585895,
     "source": {
       "repository": "mdbase-dev/mdbase-connect",
-      "commit": "8cf6ad04fa7cc073496a9a7637207d09acd56ade"
+      "commit": "1b158651df833adca61ef5a8549e5413520af643"
     }
   },
   "sqlite": {
