@@ -1850,6 +1850,7 @@ impl<S: Store> Replica<S> {
     /// SAME commit as its pending row(s) and object refs. `FileAttach` must be
     /// the sole op of its mutation (`check_row_refs`), so any conflict
     /// dismissals are queued as a sibling pending row in the same transaction.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn queue_runtime_hold_resolution(
         &mut self,
         m: mdbn_wire::attachment_runtime_v1::Mutation,
@@ -1857,6 +1858,7 @@ impl<S: Store> Replica<S> {
         session: SessionId,
         hold: B16,
         refs: Vec<mdbn_wire::common::Hash>,
+        extra_touches: Vec<String>,
         extra_meta: Vec<crate::store::MetaPut>,
     ) -> ApiResult<Receipt> {
         use super::submit::store_err;
@@ -1899,10 +1901,11 @@ impl<S: Store> Replica<S> {
                 touches.push(format!("p:{}", mdbn_core::paths::path_key(path)));
             }
         }
+        touches.extend(extra_touches);
         touches.sort();
         touches.dedup();
         let order = self.next_order;
-        self.next_order += 1;
+        let mut next_order = order + 1;
         let row = PendingRow {
             order,
             mutation: m,
@@ -1911,7 +1914,7 @@ impl<S: Store> Replica<S> {
             grant: None,
             uploads: Vec::new(),
             refs,
-            submitted: self.store.has_files(),
+            submitted: false,
         };
         super::attachment_upload::check_row_refs(&row)?;
         let mutation = row.mutation.clone();
@@ -1940,8 +1943,15 @@ impl<S: Store> Replica<S> {
                 if let Some(e) = view.error() {
                     return Err(store_err(e));
                 }
-                super::check_paths(r)
-                    .map_err(|rej| crate::api::ApiError::from(super::submit::rejection_problem(&rej)))?
+                match super::check_paths(r) {
+                    Ok(p) => p,
+                    Err(rej) => {
+                        return Ok(rejected_receipt(
+                            id,
+                            super::submit::rejection_problem(&rej),
+                        ));
+                    }
+                }
             };
             let deffects: Vec<mdbn_wire::entry::Effect> = dplanned
                 .effects
@@ -1954,8 +1964,8 @@ impl<S: Store> Replica<S> {
             dtouches.extend(super::path_keys(&deffects));
             dtouches.sort();
             dtouches.dedup();
-            let dorder = self.next_order;
-            self.next_order += 1;
+            let dorder = next_order;
+            next_order += 1;
             pending_put.push(PendingRow {
                 order: dorder,
                 mutation: dm.into(),
@@ -1979,7 +1989,13 @@ impl<S: Store> Replica<S> {
         let refused = self
             .release_refused(&mutation, submitted, &mut tx)
             .map_err(store_err)?;
-        self.store.commit(tx).map_err(store_err)?;
+        if let Err(error) = self.store.commit(tx) {
+            if !matches!(error, StoreError::CommitAborted(_)) {
+                self.committed_read_fault();
+            }
+            return Err(store_err(error));
+        }
+        self.next_order = next_order;
         self.refused_released(refused);
         self.touch.add(order, &touches);
         self.pending_keys.insert(order, touches);
@@ -2350,18 +2366,26 @@ impl<S: Store> Replica<S> {
                 // Apply deletes confirmed rows before the batch rebuilds the index.
                 continue;
             };
-            if row.submitted
-                || row.mutation.origin != self.cfg.replica_id
-                || row.mutation.source != Source::External
-            {
+            if row.submitted || row.mutation.origin != self.cfg.replica_id {
                 continue;
             }
+            let is_file_op = |op: &rt::Op| {
+                matches!(
+                    op,
+                    rt::Op::Legacy(Op::FilePut(_) | Op::FileDelete(_))
+                        | rt::Op::FileAttach(_)
+                        | rt::Op::OrdinaryAttachmentContinuation(_)
+                )
+            };
             if row.mutation.ops.iter().any(|op| match op {
                 rt::Op::Legacy(Op::FilePut(f)) => f.id == id || same_path(&f.path),
+                rt::Op::Legacy(Op::FileDelete(d)) => d.id == id,
                 rt::Op::FileAttach(f) => f.id == id || same_path(&f.path),
                 rt::Op::OrdinaryAttachmentContinuation(f) => f.id == id || same_path(&f.path),
                 _ => false,
-            }) {
+            }) || (row.mutation.ops.iter().any(is_file_op)
+                && row.touches.iter().any(|t| keys.contains(t)))
+            {
                 return Ok(true);
             }
         }
@@ -2570,13 +2594,6 @@ impl<S: Store> Replica<S> {
     ) -> ApiResult<Receipt> {
         use super::submit::store_err;
         let id = hold.id;
-        let mine_hash = match &hold.mine {
-            TextOrBlob::Attachment(c) => c.whole_plain_hash,
-            TextOrBlob::Blob(b) => b.plain_hash,
-            TextOrBlob::Text(_) => {
-                return Err(ErrorCode::Internal.err("text hold routed to binary resolver"));
-            }
-        };
         let dismiss: Vec<Op> = if self
             .require(session, crate::policy::capability::EDIT)
             .is_ok()
@@ -2595,10 +2612,23 @@ impl<S: Store> Replica<S> {
         } else {
             Vec::new()
         };
-        let shown_meta = vec![super::attachment_fetch::shown_meta(
-            &id,
-            Some((&hold.path, mine_hash)),
-        )];
+        let shown_meta = match &hold.mine {
+            TextOrBlob::Attachment(c) => {
+                let on_disk = self
+                    .store
+                    .disk_revision(&hold.path)
+                    .map_err(store_err)?
+                    .is_some();
+                vec![super::attachment_fetch::shown_meta(
+                    &id,
+                    on_disk.then_some((hold.path.as_str(), c.whole_plain_hash)),
+                )]
+            }
+            TextOrBlob::Blob(_) => Vec::new(),
+            TextOrBlob::Text(_) => {
+                return Err(ErrorCode::Internal.err("text hold routed to binary resolver"));
+            }
+        };
         match how {
             HoldResolution::TakeTheirs if dismiss.is_empty() => {
                 self.store
@@ -2671,13 +2701,18 @@ impl<S: Store> Replica<S> {
                 if r.state != ReceiptState::Rejected {
                     self.status_dirty = true;
                     self.push_holds();
-                    self.reconcile_attachments().map_err(store_err)?;
                 }
                 self.pump();
                 Ok(r)
             }
             HoldResolution::KeepMine | HoldResolution::KeepBoth => {
                 let keep_both = matches!(how, HoldResolution::KeepBoth);
+                let live_path = self
+                    .store
+                    .file(&id)
+                    .map_err(store_err)?
+                    .map(|f| f.path)
+                    .unwrap_or_else(|| hold.path.clone());
                 match hold.mine {
                     TextOrBlob::Attachment(mine) => {
                         let refs = self
@@ -2687,16 +2722,20 @@ impl<S: Store> Replica<S> {
                                 ErrorCode::Unavailable
                                     .err("attachment inventory unavailable for hold resolution")
                             })?;
-                        let (target_id, target_path) = if keep_both {
+                        let (target_id, target_path, extra_touches) = if keep_both {
                             let label = self.conflict_label.clone().unwrap_or_else(|| {
                                 self.cfg.device_id.to_hex()[..8].to_string()
                             });
                             (
                                 self.mint_v7(),
                                 conflict_path(&hold.path, &label, &super::utc_date(self.now())),
+                                vec![
+                                    crate::plan::id_key(&id),
+                                    format!("p:{}", mdbn_core::paths::path_key(&hold.path)),
+                                ],
                             )
                         } else {
-                            (id, hold.path.clone())
+                            (id, live_path, Vec::new())
                         };
                         let instant = self.capture_instant();
                         let tz = self.host.zones.default_zone();
@@ -2740,12 +2779,12 @@ impl<S: Store> Replica<S> {
                             session,
                             id,
                             refs,
+                            extra_touches,
                             shown_meta,
                         )?;
                         if r.state != ReceiptState::Rejected {
                             self.status_dirty = true;
                             self.push_holds();
-                            self.reconcile_attachments().map_err(store_err)?;
                         }
                         self.pump();
                         Ok(r)
@@ -2760,7 +2799,7 @@ impl<S: Store> Replica<S> {
                                 conflict_path(&hold.path, &label, &super::utc_date(self.now())),
                             )
                         } else {
-                            (id, hold.path.clone())
+                            (id, live_path)
                         };
                         let mut ops = vec![Op::FilePut(mdbn_wire::intent::FilePut {
                             id: target_id,
@@ -2787,7 +2826,6 @@ impl<S: Store> Replica<S> {
                         if r.state != ReceiptState::Rejected {
                             self.status_dirty = true;
                             self.push_holds();
-                            self.reconcile_attachments().map_err(store_err)?;
                         }
                         self.pump();
                         Ok(r)
@@ -2964,9 +3002,14 @@ impl<S: Store> Replica<S> {
             // Discarding submits nothing: releasing the hold is the decision.
             let mut meta = Vec::new();
             if let TextOrBlob::Attachment(c) = &hold.mine {
+                let on_disk = self
+                    .store
+                    .disk_revision(&hold.path)
+                    .map_err(store_err)?
+                    .is_some();
                 meta.push(super::attachment_fetch::shown_meta(
                     &hold.id,
-                    Some((&hold.path, c.whole_plain_hash)),
+                    on_disk.then_some((hold.path.as_str(), c.whole_plain_hash)),
                 ));
             }
             self.store

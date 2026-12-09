@@ -129,6 +129,7 @@ struct OwnResolution {
     own_submitted: bool,
     relocated_from: Option<u64>,
     local_web_owner: Option<Uuid>,
+    pending_touched_ids: Vec<Uuid>,
 }
 
 /// What the entry changes, for the caller's rebase keys and the after-commit work.
@@ -1940,6 +1941,29 @@ impl<S: Store> Replica<S> {
         } else {
             None
         };
+        let pending_touched_ids: Vec<Uuid> = if own {
+            pending
+                .as_ref()
+                .map(|r| {
+                    r.touches
+                        .iter()
+                        .filter_map(|k| k.strip_prefix("i:"))
+                        .filter_map(|hex| {
+                            if hex.len() != 32 {
+                                return None;
+                            }
+                            let mut out = [0u8; 16];
+                            for (i, slot) in out.iter_mut().enumerate() {
+                                *slot = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).ok()?;
+                            }
+                            Some(mdbn_wire::common::B16(out))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         if own {
             // Only an acknowledged matched result hands over this replica's
             // original pending row; a hosted rival is never resurrection input.
@@ -1971,6 +1995,7 @@ impl<S: Store> Replica<S> {
             own_submitted,
             relocated_from,
             local_web_owner,
+            pending_touched_ids,
         })
     }
 
@@ -2075,13 +2100,15 @@ impl<S: Store> Replica<S> {
             own_submitted: _,
             relocated_from,
             local_web_owner,
+            pending_touched_ids,
         } = resolution;
         let ChangeStage {
             legacy_effects,
-            attachment_files,
+            mut attachment_files,
             holds_changed,
             refused,
         } = changes;
+        attachment_files.extend(pending_touched_ids);
         for (key, shown) in before {
             self.before.entry(key).or_insert(shown);
         }
