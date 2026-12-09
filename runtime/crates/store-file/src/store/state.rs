@@ -58,6 +58,12 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
         self.rescan = true;
     }
 
+    /// Eligible deferred ordinary observations still waiting to be reoffered
+    /// after the previous pass hit its batch or byte cap.
+    pub fn deferred_ordinary_more(&self) -> usize {
+        self.deferred_ordinary_more
+    }
+
     /// When the store next has work (quiescence, re-checks, settling), in host ms.
     pub fn next_wakeup(&self) -> Option<u64> {
         let a = self.dirty.values().copied();

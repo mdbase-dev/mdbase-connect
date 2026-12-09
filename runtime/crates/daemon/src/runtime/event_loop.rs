@@ -44,6 +44,7 @@ pub(super) fn run(
     let mut acks: Vec<oneshot::Sender<()>> = Vec::new();
     let mut last_status = std::time::Instant::now();
     let mut adopting = rep.adopt_status() == Some(mdbn_replica::AdoptStatus::Pending);
+    let mut backlog_error = false;
     loop {
         if last_heartbeat.elapsed() >= HOST_HEARTBEAT {
             last_heartbeat = std::time::Instant::now();
@@ -74,7 +75,12 @@ pub(super) fn run(
         } else {
             wake
         };
-        let wake = if !ingest.is_empty() && rep.ingest_ready() {
+        let has_deferred_backlog = ingest.is_empty()
+            && rep.ingest_ready()
+            && !rep.has_resource_ingest_deferred()
+            && rep.store().inner().deferred_ordinary_more() > 0
+            && !backlog_error;
+        let wake = if (!ingest.is_empty() && rep.ingest_ready()) || has_deferred_backlog {
             Duration::ZERO
         } else {
             wake
@@ -268,7 +274,7 @@ pub(super) fn run(
                     rep.ingest(ingest.drain(..).collect());
                 }
                 rep.store_mut().request_rescan();
-                if let Err(e) = rep.observe(None) {
+                if let Err(e) = observe_all_deferred(&mut rep) {
                     tracing::warn!(error = ?e, "observe failed");
                 }
                 let _ = reply.send(if ingest.is_empty() {
@@ -357,6 +363,7 @@ pub(super) fn run(
                     tracing::debug!(events = events.len(), "watcher batch");
                     if !events.is_empty() {
                         rep.store_mut().on_events(&events);
+                        backlog_error = false;
                         // After this batch's own quiescence window.
                         observe_due = Some(std::time::Instant::now() + WATCH_SETTLE);
                     }
@@ -377,7 +384,7 @@ pub(super) fn run(
                 }
                 rep.store_mut().request_rescan();
                 let mut failure = None;
-                let frozen = match rep.observe(None) {
+                let frozen = match observe_all_deferred(&mut rep) {
                     Ok(_) => {
                         // observe() can return Ok after ingest records a terminal
                         // incident. An empty confirmed index is NOT a successful
@@ -482,9 +489,8 @@ pub(super) fn run(
             // Watcher-queued paths whose quiescence window has passed.
             observe_due = None;
             tracing::debug!("watcher observe");
-            match rep.observe_changes() {
-                Ok(changes) => ingest.extend(changes),
-                Err(e) => tracing::warn!(error = ?e, "observe failed"),
+            if queue_observed(&mut rep, &mut ingest) {
+                backlog_error = false;
             }
             log_retention_reclaims(&mut rep);
             // Paths still inside their quiescence window: observe again when due.
@@ -503,9 +509,8 @@ pub(super) fn run(
             // next periodic rescan.
             adopting = false;
             rep.store_mut().request_rescan();
-            match rep.observe_changes() {
-                Ok(changes) => ingest.extend(changes),
-                Err(e) => tracing::warn!(error = ?e, "observe failed"),
+            if queue_observed(&mut rep, &mut ingest) {
+                backlog_error = false;
             }
             last_observe = std::time::Instant::now();
         }
@@ -513,12 +518,27 @@ pub(super) fn run(
             // No watcher yet: `observe(None)` only walks the folder when a rescan is
             // requested; without one, external edits were never seen.
             rep.store_mut().request_rescan();
-            match rep.observe_changes() {
-                Ok(changes) => ingest.extend(changes),
-                Err(e) => tracing::warn!(error = ?e, "observe failed"),
+            if queue_observed(&mut rep, &mut ingest) {
+                backlog_error = false;
             }
             log_retention_reclaims(&mut rep);
             last_observe = std::time::Instant::now();
+        }
+        if ingest.is_empty()
+            && rep.ingest_ready()
+            && !rep.has_resource_ingest_deferred()
+            && rep.store().inner().deferred_ordinary_more() > 0
+            && !backlog_error
+        {
+            let before = rep.store().inner().deferred_ordinary_more();
+            if queue_observed(&mut rep, &mut ingest) {
+                if ingest.is_empty() && rep.store().inner().deferred_ordinary_more() >= before {
+                    backlog_error = true;
+                }
+            } else {
+                backlog_error = true;
+            }
+            log_retention_reclaims(&mut rep);
         }
         if !ingest.is_empty() && rep.ingest_ready() {
             let batch = ingest.drain(..ingest.len().min(64)).collect();
@@ -567,6 +587,41 @@ pub(super) fn run(
             changes.send_modify(|_| {});
         }
     }
+}
+
+fn queue_observed(
+    rep: &mut Replica<Store>,
+    ingest: &mut VecDeque<mdbn_replica::store::Observation>,
+) -> bool {
+    match rep.observe_changes() {
+        Ok(changes) => {
+            if !changes.is_empty()
+                && let Some(ordinary) = rep.ingest_resources(changes)
+            {
+                ingest.extend(ordinary);
+            }
+            true
+        }
+        Err(e) => {
+            tracing::warn!(error = ?e, "observe failed");
+            false
+        }
+    }
+}
+
+fn observe_all_deferred(rep: &mut Replica<Store>) -> Result<(), mdbn_replica::StoreError> {
+    rep.observe(None)?;
+    loop {
+        let remaining = rep.store().inner().deferred_ordinary_more();
+        if remaining == 0 || rep.has_resource_ingest_deferred() || !rep.ingest_ready() {
+            break;
+        }
+        rep.observe(None)?;
+        if rep.store().inner().deferred_ordinary_more() >= remaining {
+            break;
+        }
+    }
+    Ok(())
 }
 
 fn log_refused_file(path: &str, code: &str) {

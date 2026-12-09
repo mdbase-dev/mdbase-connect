@@ -229,6 +229,9 @@ pub struct FileStore<P: FilePlatform, M: Store, D: DiskDb> {
     refused_resource_sets: Vec<(Vec<u64>, Uuid)>,
     /// Outstanding observation tokens by path (`already_reported`).
     outstanding_at: BTreeMap<String, BTreeSet<u64>>,
+    /// Eligible deferred ordinary observations remaining after the last
+    /// `reoffer_outstanding` pass hit its batch or byte cap.
+    deferred_ordinary_more: usize,
     next_name: u64,
     next_obs: u64,
     dirty: BTreeMap<String, u64>,

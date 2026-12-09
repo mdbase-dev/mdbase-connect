@@ -88,7 +88,9 @@ pub(super) fn telemetry(
         .map(|h| crate::secrets::hex(&h.chain.0));
     let records = rep.store().telemetry_record_digest();
     let mut counters = sync_counters(&status, rep.caught_up(), head_digest, records);
-    counters.pending += queued_ingest as u64 + rep.pending_file_transfers();
+    counters.pending += queued_ingest as u64
+        + rep.store().inner().deferred_ordinary_more() as u64
+        + rep.pending_file_transfers();
     counters.unsupported_entries = rep.store().inner().stats.unsupported_entries;
     let mut notices = file_notices(rep);
     if let Some(cause) = crate::sync_failure::Failure::project(&status, &rep.adopt_status())

@@ -1493,11 +1493,11 @@ impl<S: Store> Replica<S> {
                     affected_ids.insert(id);
                 }
                 let view = StoreView::new(&self.store, catalog.clone());
-                for e in &effects {
-                    if let Ok(ce) = convert::effect(e, &convert::inline_only) {
-                        layer.apply_effect(&view, &ce);
-                    }
-                }
+                let converted: Vec<_> = effects
+                    .iter()
+                    .filter_map(|e| convert::effect(e, &convert::inline_only).ok())
+                    .collect();
+                layer.apply_effects(&view, &converted);
                 if let Some(e) = view.error() {
                     return Err(e);
                 }

@@ -708,6 +708,57 @@ impl<S: Store> Replica<S> {
         }
     }
 
+    /// Stage and ingest any resource observations from a complete observation
+    /// round atomically, returning the remaining ordinary observations (or
+    /// `None` if resource ingestion deferred). Hosts that slice ordinary
+    /// observations into smaller responsiveness batches must run each complete
+    /// `observe_changes()` round through this first so a multi-file resource
+    /// set is never split across chunks.
+    pub fn ingest_resources(&mut self, observations: Vec<Observation>) -> Option<Vec<Observation>> {
+        if !self.ingest_ready() {
+            let tokens: Vec<_> = observations.iter().map(|o| o.token).collect();
+            if let Err(e) = self.store.defer_disk_observations(&tokens) {
+                self.incident(
+                    mdbn_wire::client::IncidentKind::Integrity,
+                    Some(mdbn_wire::common::Value::Text(format!("store: {e}"))),
+                );
+            }
+            return None;
+        }
+        let original_len = observations.len();
+        match finish_native(self.prepare_ingest(observations)) {
+            Some(Some(rest)) => {
+                if rest.len() < original_len {
+                    self.finish_ingest();
+                }
+                Some(rest)
+            }
+            Some(None) => None,
+            None => {
+                self.incident(
+                    mdbn_wire::client::IncidentKind::Integrity,
+                    Some(mdbn_wire::common::Value::Text(
+                        "Store suspended: retain Replica::ingest_async for disk ingestion.".into(),
+                    )),
+                );
+                None
+            }
+        }
+    }
+
+    /// Whether the replica currently holds a resource-ingestion deferral incident.
+    pub fn has_resource_ingest_deferred(&self) -> bool {
+        self.incidents
+            .get(&mdbn_wire::client::IncidentKind::Integrity.value())
+            .is_some_and(|incident| {
+                matches!(
+                    &incident.details,
+                    Some(mdbn_wire::common::Value::Text(message))
+                        if resources::is_resource_ingest_deferred(message)
+                )
+            })
+    }
+
     /// Retain this future while disk resource-source/currentness IO suspends.
     /// No partial catalog/capture is exposed; native ingest uses this SAME path.
     /// Publication uses its existing independent outcome/progress machinery.
@@ -1954,9 +2005,7 @@ impl<S: Store> Replica<S> {
         self.refused_released(refused);
         {
             let view = StoreView::new(&self.store, self.catalog.clone());
-            for e in &planned.effects {
-                self.layer.apply_effect(&view, e);
-            }
+            self.layer.apply_effects(&view, &planned.effects);
             for a in &planned.aliases {
                 self.layer.apply_alias(&a.path, a.id);
             }
