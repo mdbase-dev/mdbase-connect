@@ -971,8 +971,8 @@ impl<S: Store> Replica<S> {
         // The install replaced confirmed state; the derived query index follows,
         // on a device once it has applied the tail it knows of, or sooner when
         // a query needs it (`flush_query_index`).
-        self.query_index_deferred = true;
-        if self.is_hosted() || self.head.seq >= self.head_known {
+        self.query_index_deferred = !self.is_hosted() || self.store.query_index_supported();
+        if !self.is_hosted() && self.head.seq >= self.head_known {
             self.flush_query_index();
         }
         let all: std::collections::BTreeSet<String> =

@@ -501,8 +501,8 @@ pub struct Replica<S: Store> {
     pub(crate) query_context: Option<Arc<crate::plan::QueryProjectionContext>>,
     /// After a snapshot install, a device leaves the query index unready and
     /// unprojected while it applies the tail it knows of, then builds it once
-    /// (`flush_query_index`), or sooner when a query needs it. In memory only:
-    /// a crash leaves the index unready, and the open path builds it.
+    /// (`flush_query_index`), or sooner when a query needs it. On a hosted
+    /// replica this schedules the next bounded backfill alarm after catch-up.
     pub(crate) query_index_deferred: bool,
     /// Declared fields left out of the maintained index because a record's value
     /// is longer than an index key. Queries naming one use the per-record path.
@@ -1090,10 +1090,10 @@ impl<S: Store> Replica<S> {
             .map_err(|e| OpenError::Corrupt(format!("{e:?}")))?;
         // Index entries derived under another catalog (a crash between a
         // catalog change and its reindex) are rederived.
-        if r.install.is_none()
+        let repair = r.install.is_none()
             && (r.store.meta(meta_keys::RECORD_META)?.as_ref() != Some(&stamp)
-                || (r.is_hosted() && derived_version < crate::store::DERIVED_DATA_VERSION))
-        {
+                || (r.is_hosted() && derived_version < crate::store::DERIVED_DATA_VERSION));
+        if repair {
             if let Some(hosted) = r.hosted.as_mut() {
                 hosted.reindex_stamp = Some(stamp);
                 r.hosted_reindex_step()?;
@@ -1102,13 +1102,15 @@ impl<S: Store> Replica<S> {
                     .map_err(OpenError::Store)?;
             }
         }
-        // A store opened without a complete query index (older store, crash after
-        // an invalidating write) is backfilled before serving. A budget refusal
-        // leaves it unready, as after an install: the backend alone certifies
-        // readiness, queries use the per-record path or decline visibly, and the
-        // incident reports it. Other store errors stop the open.
-        r.backfill_query_index_within_budget()
-            .map_err(|error| OpenError::StoreAt("query_index_backfill", error))?;
+        // Restore query coverage after an upgrade or an invalidating write.
+        // Hosted opens take one slice and leave the remainder to alarms.
+        // A device tries a complete backfill before serving.
+        if r.is_hosted() {
+            r.open_hosted_query_index(repair)?;
+        } else {
+            r.backfill_query_index_within_budget()
+                .map_err(|error| OpenError::StoreAt("query_index_backfill", error))?;
+        }
         // Whatever the view captured while rebuilding is replaced by what the disk holds.
         r.before.clear();
         r.load_regressed().map_err(OpenError::Store)?;

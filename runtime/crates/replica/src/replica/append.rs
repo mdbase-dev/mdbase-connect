@@ -1785,14 +1785,16 @@ impl<S: Store> Replica<S> {
         if let Some(hosted) = self.hosted.as_mut() {
             hosted.applied_since_tick = 0;
         }
-        if self.apply_fault.is_none()
-            && self.hosted_reindex_pending()
-            && self.hosted_reindex_step().is_err()
-        {
-            self.terminal_store_fault("hosted_record_reindex_failed");
-        }
-        if self.query_index_flush_due() {
-            self.flush_query_index();
+        if self.apply_fault.is_none() && self.hosted_reindex_pending() {
+            if self.hosted_reindex_step().is_err() {
+                self.terminal_store_fault("hosted_record_reindex_failed");
+            }
+        } else if self.query_index_flush_due() {
+            if self.is_hosted() {
+                self.hosted_query_index_step();
+            } else {
+                self.flush_query_index();
+            }
         }
         self.tick_timers();
     }

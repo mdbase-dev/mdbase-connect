@@ -1868,4 +1868,6 @@ pub mod meta_keys {
     pub const RECORD_META: &str = "replica.record_meta";
     /// Hosted repair progress within the current confirmed row set.
     pub const HOSTED_RECORD_META_CURSOR: &str = "replica.hosted_record_meta_cursor";
+    /// Query generation and last indexed record ID in the hosted backfill.
+    pub const HOSTED_QUERY_INDEX_CURSOR: &str = "replica.hosted_query_index_cursor";
 }

@@ -249,7 +249,7 @@ fn record_params(r: &RecordRow) -> StoreResult<[SqlValue; 4]> {
 
 /// Delete before put, with the last put for each ID supplying its lookup
 /// keys. Encode every input record before the batch reaches SQLite.
-fn record_stmts(tx: &Tx, out: &mut Vec<Stmt>, projections: bool) -> StoreResult<()> {
+fn record_stmts(tx: &Tx, out: &mut Vec<Stmt>, query: bool, raw: bool) -> StoreResult<()> {
     use crate::sql_fields::{delete_ids, insert_rows};
     let mut latest = std::collections::BTreeMap::new();
     delete_ids(&["st_rec"], &tx.records_del, out);
@@ -271,8 +271,10 @@ fn record_stmts(tx: &Tx, out: &mut Vec<Stmt>, projections: bool) -> StoreResult<
     let mut touched = tx.records_del.clone();
     touched.extend(latest.keys().copied());
     delete_ids(&["st_link", "st_uniq"], &touched, out);
-    if projections {
+    if query {
         crate::sql_fields::delete_rows(&touched, out);
+    }
+    if raw {
         crate::sql_bases::delete_rows(&touched, out);
     }
     insert_rows(
@@ -930,8 +932,8 @@ impl<I: IndexStorage> SqlStore<I> {
     }
 
     /// Statements putting and removing a transaction's confirmed-state rows.
-    fn confirmed_stmts(tx: &Tx, s: &mut Vec<Stmt>, projections: bool) -> StoreResult<()> {
-        record_stmts(tx, s, projections)?;
+    fn confirmed_stmts(tx: &Tx, s: &mut Vec<Stmt>, query: bool, raw: bool) -> StoreResult<()> {
+        record_stmts(tx, s, query, raw)?;
         for id in &tx.files_del {
             s.push(st("DELETE FROM st_file WHERE id = ?", vec![b(id)]));
         }
@@ -1808,7 +1810,7 @@ impl<I: IndexStorage> SqlStore<I> {
     pub(crate) fn commit_rows(
         &mut self,
         mut tx: Tx,
-        projections: bool,
+        raw_projection: bool,
     ) -> StoreResult<CommitReport> {
         // Preserve the gate shape before Stage::Put moves confirmed rows. Only
         // metadata is copied; payloads are never cloned. Reject invalid input
@@ -1846,7 +1848,7 @@ impl<I: IndexStorage> SqlStore<I> {
             Stage::Put => {
                 let rows = tx.take_confirmed_rows();
                 let mut staged = Vec::new();
-                Self::confirmed_stmts(&rows, &mut staged, false)?;
+                Self::confirmed_stmts(&rows, &mut staged, false, false)?;
                 s.extend(staged_stmts(staged)?);
             }
             Stage::Swap => {
@@ -1900,7 +1902,7 @@ impl<I: IndexStorage> SqlStore<I> {
                 vec![blob(head_c(&h)?)],
             ));
         }
-        Self::confirmed_stmts(&tx, &mut s, projections)?;
+        Self::confirmed_stmts(&tx, &mut s, true, raw_projection)?;
         if let Some(p) = tx.prune {
             s.push(st(
                 "DELETE FROM st_receipt WHERE seq < ? AND time < ?",
@@ -2093,20 +2095,10 @@ impl<I: IndexStorage> SqlStore<I> {
                 vec![blob(d.0.to_vec())],
             ));
         }
-        let mut derived = Vec::new();
-        if projections {
-            let fresh_page = self.projection_page_is_new(&tx)?;
-            derived = crate::sql_fields::maintenance(&self.index, &tx, fresh_page)?;
+        let fresh_page = self.projection_page_is_new(&tx)?;
+        let mut derived = crate::sql_fields::maintenance(&self.index, &tx, fresh_page)?;
+        if raw_projection {
             derived.extend(crate::sql_bases::maintenance(&self.index, &tx, fresh_page)?);
-        } else if !tx.records_put.is_empty()
-            || !tx.records_del.is_empty()
-            || !tx.resources_put.is_empty()
-            || !tx.resources_del.is_empty()
-            || tx.clear_confirmed
-            || tx.stage == Stage::Swap
-        {
-            derived.push(st("DELETE FROM st_qstate WHERE slot=0", vec![]));
-            derived.push(st("DELETE FROM st_qraw_state WHERE slot=0", vec![]));
         }
         // This is optional derived-maintenance admission, not a new native
         // authoritative-write cap. Pending-only transactions have no derived

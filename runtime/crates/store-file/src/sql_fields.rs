@@ -92,6 +92,12 @@ pub(crate) fn invalidate() -> Vec<Stmt> {
         "UPDATE st_qstate SET ready=0 WHERE slot=0",
         vec![],
     ));
+    out.push(Stmt::new(
+        "DELETE FROM st_meta WHERE k=?",
+        vec![SqlValue::Text(
+            mdbn_replica::store::meta_keys::HOSTED_QUERY_INDEX_CURSOR.into(),
+        )],
+    ));
     out
 }
 fn clear_bodies(out: &mut Vec<Stmt>) {
