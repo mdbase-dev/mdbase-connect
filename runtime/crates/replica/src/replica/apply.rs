@@ -2185,7 +2185,7 @@ impl<S: Store> Replica<S> {
         if self.is_hosted() {
             // A catalog change or an omitted projection can leave coverage
             // incomplete. Let the alarm inspect it after replay catches up.
-            self.query_index_deferred = self.query_context.is_some();
+            self.query_index_wakeup_at = self.query_context.as_ref().map(|_| self.now());
         } else if deferred_projection || catalog_changed {
             // A device whose rebuild met a value too long for an index key
             // narrows the index here.

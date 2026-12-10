@@ -1789,7 +1789,7 @@ impl<S: Store> Replica<S> {
             if self.hosted_reindex_step().is_err() {
                 self.terminal_store_fault("hosted_record_reindex_failed");
             }
-        } else if self.query_index_flush_due() {
+        } else if self.query_index_wakeup().is_some_and(|at| at <= self.now()) {
             if self.is_hosted() {
                 self.hosted_query_index_step();
             } else {
@@ -1913,7 +1913,7 @@ impl<S: Store> Replica<S> {
                     .then(|| self.now())
                     .or(stall_probe)
             }),
-            self.query_index_flush_due().then(|| self.now()),
+            self.query_index_wakeup(),
             grant,
             upload,
             fetch,
