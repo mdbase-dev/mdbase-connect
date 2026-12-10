@@ -240,8 +240,8 @@
     "yjs": "^13.6.0"
   },
   "devDependencies": {
-    "@babel/core": "^7.29.7",
-    "@babel/plugin-transform-react-jsx": "^7.29.7",
+    "@babel/core": "^8.1.5",
+    "@babel/plugin-transform-react-jsx": "^8.1.5",
     "@codemirror/commands": "^6.10.2",
     "@codemirror/lang-markdown": "^6.5.2",
     "@codemirror/language": "^6.12.4",
