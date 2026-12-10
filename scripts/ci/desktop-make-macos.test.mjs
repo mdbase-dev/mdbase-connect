@@ -35,6 +35,10 @@ test("an unsigned app packages again", () => {
   assert.deepEqual(make(["Error: Failed to codesign your application with code: 1", "ok"]), { status: 0, calls: 2 });
 });
 
+test("a lost DMG scratch volume packages again", () => {
+  assert.deepEqual(make(["hdiutil: detach failed - No such file or directory", "ok"]), { status: 0, calls: 2 });
+});
+
 test("stapling stops failing the job after three attempts", () => {
   assert.deepEqual(make([staple, staple, staple, "ok"]), { status: 1, calls: 3 });
 });
