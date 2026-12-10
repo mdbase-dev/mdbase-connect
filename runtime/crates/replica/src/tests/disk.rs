@@ -2914,13 +2914,13 @@ fn local_cold_scan_ingests_more_than_64_definition_files() {
 }
 
 #[test]
-fn resource_ingest_over_ops_limit_reports_explicit_limit_and_recovers() {
+fn resource_ingest_splits_valid_1024_set_across_batches_and_refuses_unsplittable_over_ops_limit() {
     use mdbn_wire::client::{IncidentKind, SyncMode};
     let svc = FakeLogService::new();
     let mut a = node_mode(&svc, 1, SyncMode::LocalOnly);
     a.r.planner = Box::new(crate::plan::CorePlanner);
-    let over = crate::store::RESOURCE_INGEST_MAX_OPS + 1;
-    for i in 0..over {
+    let max_inv = crate::store::RESOURCE_INGEST_MAX_INVENTORY;
+    for i in 0..max_inv {
         a.disk.borrow_mut().user_write(
             &format!("_types/t{i:04}.md"),
             Some(&format!(
@@ -2929,38 +2929,60 @@ fn resource_ingest_over_ops_limit_reports_explicit_limit_and_recovers() {
         );
     }
     a.r.observe(None).unwrap();
+    assert!(
+        !a.r.sync_status()
+            .incidents
+            .iter()
+            .any(|i| i.kind == IncidentKind::Integrity),
+        "1,024 valid definitions must bootstrap cleanly across <= MAX_OPS batches"
+    );
+    assert_eq!(a.r.store().resources().unwrap().len(), max_inv);
+    assert_eq!(
+        a.r.head().seq,
+        2,
+        "1,024 definitions must split cleanly into two <= 1,000-op mutations"
+    );
+
+    // 501 simultaneous coupled moves = 1,002 ops (> MAX_OPS = 1,000): must still
+    // defer explicitly with RESOURCE_INGEST_OPS_LIMIT and zero partial commit.
+    let moves = crate::store::RESOURCE_INGEST_MAX_OPS / 2 + 1;
+    {
+        let mut disk = a.disk.borrow_mut();
+        for i in 0..moves {
+            let from = format!("_types/t{i:04}.md");
+            let to = format!("_types/m{i:04}.md");
+            let body = disk.files.remove(&from).unwrap();
+            let base = disk.known.get(&from).copied();
+            disk.files.insert(to.clone(), body.clone());
+            disk.next += 1;
+            let token = ObservationId(disk.next);
+            disk.queued.push(Observation {
+                from_replaced_file: false,
+                token,
+                path: to,
+                base,
+                now: Some(Observed::Text(body)),
+                moved_from: Some(from),
+                provenance: Provenance::Normal,
+            });
+        }
+    }
+    a.r.observe(None).unwrap();
     let incident =
         a.r.sync_status()
             .incidents
             .into_iter()
             .find(|i| i.kind == IncidentKind::Integrity)
-            .expect("exceeding the ops limit must record an integrity incident");
+            .expect("unsplittable > 1,000-op coupled move set must record an integrity incident");
     assert_eq!(
         incident.details,
         Some(mdbn_wire::common::Value::Text(
             crate::RESOURCE_INGEST_OPS_LIMIT.into()
         ))
     );
-    assert!(a.r.store().resources().unwrap().is_empty());
-
-    // Remove the excess definition so the batch fits within the limit.
-    let excess = format!("_types/t{:04}.md", over - 1);
-    {
-        let mut disk = a.disk.borrow_mut();
-        disk.files.remove(&excess);
-        disk.queued.retain(|o| o.path != excess);
-    }
-    a.r.observe(None).unwrap();
     assert!(
-        !a.r.sync_status()
-            .incidents
-            .iter()
-            .any(|i| i.kind == IncidentKind::Integrity),
-        "limit incident must clear once the folder fits"
-    );
-    assert_eq!(
-        a.r.store().resources().unwrap().len(),
-        crate::store::RESOURCE_INGEST_MAX_OPS
+        a.r.store().resource("_types/m0000.md").unwrap().is_none(),
+        "unsplittable > 1,000-op move set must not partially commit"
     );
 }
 

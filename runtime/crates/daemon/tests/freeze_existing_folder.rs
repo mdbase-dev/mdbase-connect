@@ -361,14 +361,14 @@ async fn fresh_folder_with_more_than_64_definitions_loads_all_and_freezes() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn freeze_over_resource_ops_limit_reports_explicit_ops_limit() {
+async fn freeze_over_resource_inventory_limit_reports_explicit_inventory_limit() {
     let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("over-ops-defs-{}", std::process::id()));
+        .join(format!("over-inv-defs-{}", std::process::id()));
     std::fs::create_dir(&root).unwrap();
     let folder = root.join("source");
     std::fs::create_dir_all(folder.join("_types")).unwrap();
     std::fs::write(folder.join("mdbase.yaml"), "spec_version: 0.3.0\n").unwrap();
-    for i in 0..mdbn_replica::store::RESOURCE_INGEST_MAX_OPS {
+    for i in 0..mdbn_replica::store::RESOURCE_INGEST_MAX_INVENTORY {
         std::fs::write(
             folder.join(format!("_types/t{i:04}.md")),
             format!(
@@ -404,18 +404,18 @@ async fn freeze_over_resource_ops_limit_reports_explicit_ops_limit() {
     assert!(
         notices.iter().any(|n| {
             n.code == "resource_ingest_deferred"
-                && n.message == mdbn_replica::RESOURCE_INGEST_OPS_LIMIT
+                && n.message == mdbn_replica::RESOURCE_INGEST_INVENTORY_LIMIT
         }),
-        "live status notice must name the 1,000-op limit: {notices:?}"
+        "live status notice must name the 1,024-file inventory limit: {notices:?}"
     );
     let failure = tokio::time::timeout(std::time::Duration::from_secs(15), rt.freeze())
         .await
         .unwrap()
-        .expect_err("over-limit definition batch must refuse freeze")
+        .expect_err("over-limit definition inventory must refuse freeze")
         .expect("over-limit refusal must retain failure diagnostic");
     assert_eq!(
         failure.cause,
-        Some(mdbn_daemon::sync_failure::Cause::ResourceIngestOpsLimit)
+        Some(mdbn_daemon::sync_failure::Cause::ResourceIngestInventoryLimit)
     );
     assert_eq!(
         failure.stage,
@@ -427,16 +427,15 @@ async fn freeze_over_resource_ops_limit_reports_explicit_ops_limit() {
 static LARGE_CATALOG_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn recovered_over_limit_definitions_drain_all_deferred_notes_promptly_without_false_idle() {
+async fn fresh_registration_with_1024_definitions_and_notes_bootstraps_and_reaches_ready() {
     let _guard = LARGE_CATALOG_TEST.lock().await;
     let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("recover-deferred-notes-{}", std::process::id()));
+        .join(format!("fresh-1024-defs-{}", std::process::id()));
     std::fs::create_dir(&root).unwrap();
     let folder = root.join("source");
     std::fs::create_dir_all(folder.join("_types")).unwrap();
     std::fs::create_dir_all(folder.join("notes")).unwrap();
-    std::fs::write(folder.join("mdbase.yaml"), "spec_version: 0.3.0\n").unwrap();
-    for i in 0..1_005 {
+    for i in 0..mdbn_replica::store::RESOURCE_INGEST_MAX_INVENTORY {
         std::fs::write(
             folder.join(format!("_types/t{i:04}.md")),
             format!(
@@ -446,14 +445,18 @@ async fn recovered_over_limit_definitions_drain_all_deferred_notes_promptly_with
         .unwrap();
     }
     for i in 0..200 {
-        std::fs::write(folder.join(format!("notes/n{i:03}.md")), "body\n").unwrap();
+        std::fs::write(
+            folder.join(format!("notes/n{i:03}.md")),
+            format!("---\ntype: t{i:04}\ntitle: Note {i}\n---\nbody\n"),
+        )
+        .unwrap();
     }
     let rt = Runtime::open(
         RuntimeConfig {
             collection: [1; 16],
             replica_id: [2; 16],
             device_id: [3; 16],
-            root: folder.clone(),
+            root: folder,
             private_dir: root.join("state"),
             adopt: None,
             id_hints: vec![],
@@ -468,63 +471,32 @@ async fn recovered_over_limit_definitions_drain_all_deferred_notes_promptly_with
         Default::default(),
     )
     .unwrap();
-    let (counters, notices) =
-        tokio::time::timeout(std::time::Duration::from_secs(15), rt.telemetry())
-            .await
-            .unwrap()
-            .unwrap();
-    assert!(
-        notices.iter().any(|n| {
-            n.code == "resource_ingest_deferred"
-                && n.message == mdbn_replica::RESOURCE_INGEST_OPS_LIMIT
-        }),
-        "expected initial ops-limit deferral notice: {notices:?}"
-    );
-    assert_eq!(
-        counters.confirmed_record_digest.as_ref().map(|d| d.records),
-        Some(0)
-    );
-
-    // Trim types back under the 1,000-op cap (990 types + mdbase.yaml = 991).
-    for i in 990..1_005 {
-        std::fs::remove_file(folder.join(format!("_types/t{i:04}.md"))).unwrap();
-    }
-
-    // All 200 deferred notes must drain promptly via the event loop (well under
-    // the 60s periodic rescan interval), and telemetry must never report
-    // pending == 0 with no deferral notice while fewer than 200 notes are indexed.
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(90);
-    let mut cleared_at = None;
     loop {
         let (counters, notices) =
             tokio::time::timeout(std::time::Duration::from_secs(60), rt.telemetry())
                 .await
                 .unwrap()
                 .unwrap();
-        let deferred = notices.iter().any(|n| n.code == "resource_ingest_deferred");
+        assert!(
+            !notices.iter().any(|n| n.code == "resource_ingest_deferred"),
+            "1,024-definition folder must bootstrap without resource deferral: {notices:?}"
+        );
         let records = counters
             .confirmed_record_digest
             .as_ref()
             .map(|d| d.records)
             .unwrap_or(0);
-        if !deferred {
-            let started = *cleared_at.get_or_insert_with(tokio::time::Instant::now);
-            assert!(
-                started.elapsed() < std::time::Duration::from_secs(10),
-                "deferred notes trickled instead of draining promptly after recovery: records={records}, pending={}",
-                counters.pending
-            );
-        }
-        if !deferred && counters.pending == 0 {
+        if counters.pending == 0 {
             assert_eq!(
                 records, 200,
-                "telemetry reported pending == 0 before all deferred notes were indexed: {counters:?}"
+                "telemetry reported pending == 0 before all 200 notes indexed: {counters:?}"
             );
             break;
         }
         assert!(
             tokio::time::Instant::now() < deadline,
-            "deferred notes did not finish draining promptly: records={records}, pending={}, deferred={deferred}",
+            "1,024-definition folder did not finish indexing promptly: records={records}, pending={}",
             counters.pending
         );
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -533,8 +505,11 @@ async fn recovered_over_limit_definitions_drain_all_deferred_notes_promptly_with
     let frozen = tokio::time::timeout(std::time::Duration::from_secs(15), rt.freeze())
         .await
         .unwrap()
-        .expect("recovered folder must freeze cleanly");
-    assert_eq!(frozen.inventory.1.len(), 991);
+        .expect("1,024-definition folder must freeze cleanly");
+    assert_eq!(
+        frozen.inventory.1.len(),
+        mdbn_replica::store::RESOURCE_INGEST_MAX_INVENTORY
+    );
     assert_eq!(frozen.inventory.0.len(), 200);
     std::fs::remove_dir_all(root).unwrap();
 }

@@ -297,7 +297,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
         observations: &[Observation],
     ) -> StoreResult<bool> {
         mdbn_replica::mirror_admission::ensure_open(&self.inner)?;
-        if observations.len() > mdbn_replica::store::RESOURCE_INGEST_MAX_OPS
+        if observations.len() > mdbn_replica::store::RESOURCE_INGEST_MAX_INVENTORY
             || self.refused_resource_sets.len() >= 64
         {
             return Ok(false);
