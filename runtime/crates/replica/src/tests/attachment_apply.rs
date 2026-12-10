@@ -369,6 +369,62 @@ fn a_user_file_at_the_path_is_never_overwritten() {
         b.r.store().file(&FILE).unwrap().unwrap().local,
         FileLocal::Remote
     );
+    assert!(
+        !b.r.sync_status()
+            .incidents
+            .iter()
+            .any(|i| i.kind == IncidentKind::Integrity),
+        "path_occupied must stay per-file and not raise a collection-wide Integrity incident: {:?}",
+        b.r.sync_status().incidents
+    );
+}
+
+#[test]
+fn concurrent_local_write_during_materialization_does_not_raise_integrity_incident() {
+    let svc = FakeLogService::new();
+    let mut a = attach_node(&svc, 1);
+    let mut b = b_node(&svc);
+    let v1 = Rc::new(data(100));
+    upload(&mut a, PATH, &v1);
+    let batches = RefCell::default();
+    drive_b(&mut b, &batches, &|_| false);
+    assert_eq!(
+        b.r.store().att_disk().files.get(PATH).map(Vec::as_slice),
+        Some(v1.as_slice())
+    );
+
+    // Another local writer modifies the file in place before v2 materializes.
+    let local_edit = b"streaming local bytes".to_vec();
+    b.r.store()
+        .att_disk()
+        .files
+        .insert(PATH.into(), local_edit.clone());
+
+    let v2 = Rc::new(data(140));
+    upload(&mut a, PATH, &v2);
+    drive_b(&mut b, &batches, &|_| false);
+
+    assert_eq!(
+        b.r.store().att_disk().files.get(PATH).map(Vec::as_slice),
+        Some(local_edit.as_slice())
+    );
+    assert!(matches!(
+        b.r.attachment_fetch_status(&FILE),
+        Some(AttachmentFetchStatus::Failed(p))
+            if p.reason.as_deref() == Some("path_occupied") && p.message.contains("changed")
+    ));
+    assert_eq!(
+        b.r.store().file(&FILE).unwrap().unwrap().local,
+        FileLocal::Remote
+    );
+    assert!(
+        !b.r.sync_status()
+            .incidents
+            .iter()
+            .any(|i| i.kind == IncidentKind::Integrity),
+        "concurrent local write must not raise a collection-wide Integrity incident: {:?}",
+        b.r.sync_status().incidents
+    );
 }
 
 #[test]

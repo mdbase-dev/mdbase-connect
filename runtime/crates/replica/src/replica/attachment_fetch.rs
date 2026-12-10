@@ -953,6 +953,14 @@ impl<S: Store> Replica<S> {
                 problem.message
             ))),
         );
+        self.fail_fetch_local(file, key, problem);
+    }
+
+    /// A typed local failure for this content version: recorded in
+    /// [`Replica::attachment_fetch_status`] without raising a collection-wide
+    /// `Integrity` incident. Used for `path_occupied`, where local disk bytes
+    /// are preserved for ingest to reconcile rather than halting the collection.
+    fn fail_fetch_local(&mut self, file: Uuid, key: StageKey, problem: Problem) {
         let _ = file;
         self.attachment_fetches.failed.insert(key, problem);
         self.status_dirty = true;
@@ -1053,10 +1061,9 @@ impl<S: Store> Replica<S> {
                 // reconciles them; this version stays remote.
                 let r = Self::with_local(&row, FileLocal::Remote);
                 self.commit_shown(r, &f.file, None)?;
-                self.fail_fetch(
+                self.fail_fetch_local(
                     f.file,
                     f.key,
-                    &row.path,
                     ErrorCode::Conflict.problem_with_reason(
                         "path_occupied",
                         format!("not materialized: the path holds other bytes ({reason})"),
