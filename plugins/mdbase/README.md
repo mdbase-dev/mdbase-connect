@@ -13,7 +13,7 @@ of a collection.
 
 ## Use it
 
-1. Install the plugin and connect its mdbase connector.
+1. Add the plugin and connect its mdbase connector.
 2. Sign in to mdbase connect, choose one collection, and choose what Claude
    may do with it: read, create, edit, delete, or manage type definitions.
    Reading is required; the rest are optional.

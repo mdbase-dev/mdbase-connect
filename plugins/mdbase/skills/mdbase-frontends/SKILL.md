@@ -36,7 +36,7 @@ declare link fields under `collection.links`.
 | `format: date` | formatted date | date input, saved as `YYYY-MM-DD` |
 | `format: date-time` | formatted date and time | datetime input, saved with an offset |
 | `type: array` | chips | multi-select or tag input |
-| field in `collection.links` | link text that opens the target record | picker fed by a query on its `target_type`, saved as `[[path]]` |
+| field in `collection.links` | link text that opens the target record | picker fed by a query on its `target_type`, saved as a wikilink: the target's path in double square brackets |
 | record body | rendered markdown | markdown textarea |
 
 Fields in the schema's `required` list must be required in forms. Use `file.path` as the stable key
@@ -48,9 +48,9 @@ for each record; titles are not unique.
   has their own connection, with its own ID. At start-up call
   `list_connections` and select the collection by its name; if it is missing,
   show a "Connect collection" action that calls `add_connection` and opens the
-  returned link.
+  approval page it returns.
 - **Do filtering, sorting and grouping in the query**, with `where`,
-  `order_by`, `group_by` and `summaries`, rather than downloading everything
+  `order_by`, `group_by` and `summaries`, rather than fetching every record
   and filtering in the page. Use `select` to fetch only the fields shown.
   Page through large collections with cursor pagination.
 - **Edits must be revision-checked.** Query results do not carry revisions, so
