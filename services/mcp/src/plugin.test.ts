@@ -97,6 +97,14 @@ describe("mdbase Claude plugin", () => {
     }
     const readme = (await readFile(new URL("README.md", plugin), "utf8")).replace(/```[\s\S]*?```/g, "");
     expect(readme.split(/\s+/).filter(Boolean).length).toBeGreaterThanOrEqual(40);
+
+    // The directory's automated review refuses skills that mention downloads,
+    // web addresses or links other than plain [text](target), as it did for
+    // 0.1.3 on 9 December 2026.
+    for (const file of await skillFiles()) {
+      const text = await readFile(file, "utf8");
+      expect(text, file).not.toMatch(/download|https?:\/\/|\[\[|www\./i);
+    }
   });
 });
 

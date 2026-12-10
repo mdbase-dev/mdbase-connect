@@ -58,6 +58,14 @@ manifest has no `icon` field. An uploaded icon that no reviewer approves within
 about three days is deleted and shows **Expired**; upload
 `plugins/mdbase/assets/logo.png` again.
 
+The same review matches words in every file. Outside the top-level README and
+the manifests' link fields, the plugin must not mention downloads, install or
+shell commands, package managers, environment variables, settings files such
+as `.mcp.json`, web addresses, or links other than plain `[text](target)`
+(wikilink syntax counts). It refused 0.1.3 on 9 December 2026 for
+"downloading" and a `[[path]]` example in the skills. `plugin.test.ts` checks
+the skills for the patterns that have been refused so far.
+
 Submitting needs a paid Claude plan; on Team and Enterprise, an Owner. The
 plugin submission also needs a GitHub account connected to that Claude
 organization with push access to this repository.
