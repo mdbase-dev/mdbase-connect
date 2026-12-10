@@ -1,6 +1,6 @@
 ---
 name: mdbase-frontends
-description: Build a page, site, dashboard, form or small app on top of an mdbase collection, such as a task board, reading-list tracker or habit log. Use when the user wants an interface for viewing or editing their mdbase records rather than a one-off answer.
+description: Build a page, dashboard, form or small app on top of an mdbase collection, such as a task board, reading-list tracker or habit log. Use when the user wants an interface for viewing or editing their mdbase records rather than a one-off answer.
 ---
 
 # Building interfaces on mdbase collections
@@ -24,23 +24,24 @@ rules; this skill covers what is different when building an interface.
 
 ## Mapping types to UI
 
-Types validate frontmatter with JSON Schema (`schema.value.properties`) and
-declare link fields under `collection.links`.
+Each type validates frontmatter with a JSON Schema, whose `properties` list
+the fields, and names its link fields in the `links` list of its `collection`
+settings.
 
 | Schema | Display | Input |
 | --- | --- | --- |
 | `type: string` | text | text input; textarea for long text |
-| `enum: [...]` | badge | select with exactly the enum values |
+| `enum` list | badge | select with exactly the enum values |
 | `type: integer` or `number` | right-aligned number | number input honouring `minimum` and `maximum` |
 | `type: boolean` | check mark | checkbox |
 | `format: date` | formatted date | date input, saved as `YYYY-MM-DD` |
 | `format: date-time` | formatted date and time | datetime input, saved with an offset |
 | `type: array` | chips | multi-select or tag input |
-| field in `collection.links` | link text that opens the target record | picker fed by a query on its `target_type`, saved as a wikilink: the target's path in double square brackets |
+| link field | the target record's title, opening that record | picker fed by a query on its `target_type`, saved as a wikilink: the target's path in double square brackets |
 | record body | rendered markdown | markdown textarea |
 
-Fields in the schema's `required` list must be required in forms. Use `file.path` as the stable key
-for each record; titles are not unique.
+Fields in the schema's `required` list must be required in forms. Use each record's path as the stable
+key for it; titles are not unique.
 
 ## Run-time rules
 
