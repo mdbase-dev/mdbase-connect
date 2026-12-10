@@ -5,7 +5,8 @@ use crate::plan::QueryProjectionContext;
 use crate::store::{Head, Page, RecordRow, Store, StoreError, StoreResult, Tx, meta_keys};
 use crate::store_query::{MAX_TX_BODY_BYTES, QueryIndexTx, QueryIndexedRow};
 use mdbn_core::query::FieldRef;
-use mdbn_wire::common::{B16, Sem};
+use mdbn_wire::client::IncidentKind;
+use mdbn_wire::common::{B16, Sem, Value};
 use std::collections::BTreeMap;
 use std::ops::ControlFlow;
 use std::sync::Arc;
@@ -70,7 +71,8 @@ impl<S: Store> Replica<S> {
         tx: &mut Tx,
     ) -> StoreResult<Option<Arc<QueryProjectionContext>>> {
         let hosted = self.is_hosted();
-        if (hosted && !self.store.query_index_supported()) || (!hosted && self.query_index_deferred)
+        if (hosted && !self.store.query_index_supported())
+            || (!hosted && self.query_index_wakeup_at.is_some())
         {
             return Ok(None);
         }
@@ -163,6 +165,10 @@ impl<S: Store> Replica<S> {
 /// SqlStore transports them in byte-bounded groups, but this requested page is
 /// still retained in memory. Record admission and heap bounds remain separate.
 const BACKFILL_PAGE: u32 = 32;
+/// A store refusal can clear on the next wake. Keep it off the immediate
+/// backfill schedule so a persistent refusal does not run a tight alarm loop.
+const HOSTED_BACKFILL_RETRY_MS: i64 = 30_000;
+const HOSTED_BACKFILL_INCIDENT: &str = "store: hosted query index backfill: ";
 /// Records per page of a device's catalog rebuild, which always held this many.
 const REINDEX_PAGE: u32 = 128;
 /// Documents one transaction may rewrite or project. A hosted request carries at
@@ -246,7 +252,7 @@ impl<S: Store> Replica<S> {
         if self.is_hosted() || !self.query_index_flushable() {
             return;
         }
-        self.query_index_deferred = false;
+        self.query_index_wakeup_at = None;
         if let Err(e) = self.backfill_query_index() {
             self.query_context = None;
             self.incident(
@@ -260,16 +266,18 @@ impl<S: Store> Replica<S> {
 
     /// A caught-up hosted replica can backfill another slice. A device waits
     /// while the tail is being read, then builds the index on its next tick.
-    pub(super) fn query_index_flush_due(&self) -> bool {
+    pub(super) fn query_index_wakeup(&self) -> Option<i64> {
+        let at = self.query_index_wakeup_at?;
         if self.is_hosted() {
-            return self.query_index_deferred && self.hosted_serving();
+            return self.hosted_serving().then_some(at);
         }
-        self.query_index_flushable()
-            && (!self.reading || self.connection == mdbn_wire::client::Connection::Offline)
+        (self.query_index_flushable()
+            && (!self.reading || self.connection == mdbn_wire::client::Connection::Offline))
+            .then_some(at)
     }
 
     fn query_index_flushable(&self) -> bool {
-        self.query_index_deferred && self.install.is_none() && self.apply_fault.is_none()
+        self.query_index_wakeup_at.is_some() && self.install.is_none() && self.apply_fault.is_none()
     }
 
     pub(super) fn backfill_query_index_within_budget(&mut self) -> StoreResult<()> {
@@ -291,10 +299,10 @@ impl<S: Store> Replica<S> {
     pub(super) fn open_hosted_query_index(&mut self, repaired_metadata: bool) -> StoreResult<()> {
         if self.install.is_none() && self.store.query_index_supported() {
             self.query_context = capture(&self.store.resources()?, &[], true);
-            self.query_index_deferred = self.query_context.is_some();
+            self.query_index_wakeup_at = self.query_context.as_ref().map(|_| self.now());
             // Make progress even when each alarm opens a fresh engine. Give
             // the open only one derived-data slice, as on a warm alarm.
-            if self.query_index_deferred && !repaired_metadata {
+            if self.query_index_wakeup_at.is_some() && !repaired_metadata {
                 self.hosted_query_index_step();
             }
         }
@@ -304,15 +312,27 @@ impl<S: Store> Replica<S> {
     /// Hosted alarms project one bounded slice. Cursor and rows commit together
     /// so eviction resumes the pass, and SQL invalidation discards both.
     pub(super) fn hosted_query_index_step(&mut self) {
-        self.query_index_deferred = false;
+        self.query_index_wakeup_at = None;
         match self.hosted_query_index_page() {
-            Ok(more) => self.query_index_deferred = more,
-            Err(e) => self.incident(
-                mdbn_wire::client::IncidentKind::Integrity,
-                Some(mdbn_wire::common::Value::Text(format!(
-                    "store: hosted query index backfill: {e}"
-                ))),
-            ),
+            Ok(true) => self.query_index_wakeup_at = Some(self.now()),
+            Ok(false) => {
+                let failure = self.incidents.get(&IncidentKind::Integrity.value());
+                if matches!(failure.and_then(|i| i.details.as_ref()),
+                    Some(Value::Text(message)) if message.starts_with(HOSTED_BACKFILL_INCIDENT))
+                {
+                    self.clear_incident(IncidentKind::Integrity);
+                }
+            }
+            Err(e) => {
+                if matches!(e, StoreError::Io(_) | StoreError::CommitAborted(_)) {
+                    self.query_index_wakeup_at =
+                        Some(self.now().saturating_add(HOSTED_BACKFILL_RETRY_MS));
+                }
+                self.incident(
+                    IncidentKind::Integrity,
+                    Some(Value::Text(format!("{HOSTED_BACKFILL_INCIDENT}{e}"))),
+                );
+            }
         }
     }
 
@@ -359,7 +379,7 @@ impl<S: Store> Replica<S> {
                 match context.project_row(&row) {
                     Ok(projected) => rows.push(projected),
                     Err(e) => {
-                        return ControlFlow::Break(Err(StoreError::Io(format!(
+                        return ControlFlow::Break(Err(StoreError::Corrupt(format!(
                             "query projection: {e:?}"
                         ))));
                     }
@@ -403,7 +423,7 @@ impl<S: Store> Replica<S> {
                 .query_index_state()?
                 .is_some_and(|state| state.ready)
             {
-                return Err(StoreError::Io(
+                return Err(StoreError::Corrupt(
                     "hosted query index coverage is incomplete".into(),
                 ));
             }
@@ -427,7 +447,7 @@ impl<S: Store> Replica<S> {
     /// raw pages are never served for it.
     pub(crate) fn backfill_query_index(&mut self) -> StoreResult<()> {
         if self.install.is_some()
-            || self.query_index_deferred
+            || self.query_index_wakeup_at.is_some()
             || !self.store.query_index_supported()
         {
             return Ok(());
@@ -514,7 +534,7 @@ impl<S: Store> Replica<S> {
     pub(super) fn reindex(&mut self, rederive: Option<Reindex>) -> StoreResult<()> {
         self.with_deferred_durability(|r| {
             let context = if r.install.is_some()
-                || r.query_index_deferred
+                || r.query_index_wakeup_at.is_some()
                 || !r.store.query_index_supported()
             {
                 None

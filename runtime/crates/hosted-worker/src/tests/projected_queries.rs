@@ -110,15 +110,13 @@ fn select_and_link_helpers_answer_over_the_workers_log_cache() {
     run_cases(open_store(&svc, store, 2));
 }
 
-#[test]
-fn hosted_log_cache_backfills_typed_queries_beyond_the_scan_budget() {
-    use mdbn_replica::store::{Tx, meta_keys::HOSTED_QUERY_INDEX_CURSOR};
+fn hosted_typed_cache_without_index(svc: &FakeLogService) -> Rc<RefCell<Sqlite>> {
+    use mdbn_replica::store::Tx;
     use mdbn_wire::intent::ResourcePut;
 
-    let svc = world();
     let index = Rc::new(RefCell::new(Sqlite::new()));
     let cache = || LogCache::open(index.clone(), SqlStoreLimits::default()).unwrap();
-    let mut h = open_store(&svc, cache(), 2);
+    let mut h = open_store(svc, cache(), 2);
     h.pump(false);
     let (host, _) = h.e.hello(None, &hello());
     assert_ne!(host, 0);
@@ -174,6 +172,24 @@ fn hosted_log_cache_backfills_typed_queries_beyond_the_scan_budget() {
         .unwrap();
     }
     assert_eq!(seed.record_count().unwrap(), 1500);
+    // The old LogCache discarded query state on confirmed record writes.
+    index
+        .borrow()
+        .db
+        .execute_batch("DELETE FROM st_qstate")
+        .unwrap();
+    assert!(seed.query_index_state().unwrap().is_none());
+    index
+}
+
+#[test]
+fn hosted_log_cache_backfills_typed_queries_beyond_the_scan_budget() {
+    use mdbn_replica::store::meta_keys::HOSTED_QUERY_INDEX_CURSOR;
+
+    let svc = world();
+    let index = hosted_typed_cache_without_index(&svc);
+    let cache = || LogCache::open(index.clone(), SqlStoreLimits::default()).unwrap();
+    let seed = cache();
 
     let h = open_store(&svc, cache(), 3);
     let partial = seed.meta(HOSTED_QUERY_INDEX_CURSOR).unwrap();
@@ -186,6 +202,73 @@ fn hosted_log_cache_backfills_typed_queries_beyond_the_scan_budget() {
         h.pump(false);
         h.e.tick(h.clock.get() as i64, false);
     }
+    assert_bulk_query_uses_index(&mut h);
+    assert!(
+        partial.is_some() && resumed > partial,
+        "reopen resumed the pass"
+    );
+    assert!(seed.meta(HOSTED_QUERY_INDEX_CURSOR).unwrap().is_none());
+}
+
+#[test]
+fn hosted_legacy_cache_retries_a_failed_initial_index_slice() {
+    let svc = world();
+    let index = hosted_typed_cache_without_index(&svc);
+    let cache = || LogCache::open(index.clone(), SqlStoreLimits::default()).unwrap();
+    index
+        .borrow()
+        .db
+        .execute_batch(
+            "CREATE TRIGGER reject_query_backfill BEFORE INSERT ON st_qrecord
+         BEGIN SELECT RAISE(ABORT, 'temporary backfill refusal'); END;",
+        )
+        .unwrap();
+    let mut h = open_store(&svc, cache(), 3);
+    h.pump_pushless();
+    assert!(h.e.serving());
+    assert!(cache().query_index_state().unwrap().is_none());
+    let incidents = h.e.replica().sync_status().incidents;
+    assert!(incidents.iter().any(|incident| matches!(
+        &incident.details,
+        Some(mdbn_wire::common::Value::Text(message)) if message.contains("temporary backfill refusal")
+    )), "{incidents:?}");
+    index
+        .borrow()
+        .db
+        .execute_batch("DROP TRIGGER reject_query_backfill")
+        .unwrap();
+
+    let now = h.clock.get() as i64;
+    let retry_at =
+        h.e.next_wakeup(false)
+            .expect("backfill must retry without a write or reopen");
+    assert!((now + 1_000..=now + 60_000).contains(&retry_at));
+    h.e.tick(now, false);
+    assert!(
+        cache().query_index_state().unwrap().is_none(),
+        "the retry is delayed"
+    );
+    for _ in 0..100 {
+        if cache()
+            .query_index_state()
+            .unwrap()
+            .is_some_and(|state| state.ready)
+        {
+            break;
+        }
+        let at =
+            h.e.next_wakeup(false)
+                .expect("partial backfill must schedule another wake");
+        h.clock.set(at as u64);
+        h.e.tick(at, false);
+        h.pump_pushless();
+    }
+    assert!(cache().query_index_state().unwrap().unwrap().ready);
+    assert!(h.e.replica().sync_status().incidents.is_empty());
+    assert_bulk_query_uses_index(&mut h);
+}
+
+fn assert_bulk_query_uses_index<S: Store>(h: &mut Hosted<S>) {
     let (session, _) = h.e.hello(Some((GRANT, CLIENT_PK)), &hello());
     assert_ne!(session, 0);
     let query = Cbor::Map(vec![
@@ -214,11 +297,6 @@ fn hosted_log_cache_backfills_typed_queries_beyond_the_scan_budget() {
         ]
     );
     assert!(h.e.replica().query_stats().indexed > 0);
-    assert!(
-        partial.is_some() && resumed > partial,
-        "reopen resumed the pass"
-    );
-    assert!(seed.meta(HOSTED_QUERY_INDEX_CURSOR).unwrap().is_none());
 }
 
 #[test]
