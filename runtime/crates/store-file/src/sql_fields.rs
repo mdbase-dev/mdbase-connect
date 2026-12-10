@@ -77,7 +77,7 @@ fn corrupt() -> StoreError {
 fn blob(bytes: &[u8]) -> SqlValue {
     SqlValue::Blob(bytes.to_vec())
 }
-pub(crate) fn invalidate() -> Vec<Stmt> {
+pub(crate) fn invalidate(device_projections: bool) -> Vec<Stmt> {
     // Coverage alone cannot distinguish a retained OLD projection from a
     // changed authoritative row. Erase derived coverage on invalidation so a
     // later valid incremental write cannot silently reactivate stale fields.
@@ -87,7 +87,9 @@ pub(crate) fn invalidate() -> Vec<Stmt> {
         Stmt::new("DELETE FROM st_qmtime", vec![]),
         Stmt::new("DELETE FROM st_qtype", vec![]),
     ];
-    clear_bodies(&mut out);
+    if device_projections {
+        clear_bodies(&mut out);
+    }
     out.push(Stmt::new(
         "UPDATE st_qstate SET ready=0 WHERE slot=0",
         vec![],
@@ -178,9 +180,11 @@ pub fn state<I: IndexStorage>(index: &Rc<RefCell<I>>) -> StoreResult<Option<Quer
 /// has none.
 const TOUCHED_COVERAGE: &str = "UPDATE st_qstate SET ready=0 WHERE slot=0 AND (EXISTS(SELECT 1 FROM st_rec WHERE id=?) IS NOT EXISTS(SELECT 1 FROM st_qrecord WHERE id=?) OR EXISTS(SELECT 1 FROM st_rec WHERE id=?) IS NOT EXISTS(SELECT 1 FROM st_qmtime WHERE id=?) OR (SELECT count(*) FROM st_field WHERE id=?) IS NOT CASE WHEN EXISTS(SELECT 1 FROM st_rec WHERE id=?) THEN (SELECT count(*) FROM st_qspec) ELSE 0 END OR EXISTS(SELECT 1 FROM st_field f LEFT JOIN st_qspec s ON s.source=f.source AND s.field=f.field WHERE f.id=? AND s.field IS NULL) OR (SELECT count(*) FROM st_qrecord WHERE id=?) > 1)";
 
-pub(crate) fn delete_rows(ids: &[Uuid], stmts: &mut Vec<Stmt>) {
+pub(crate) fn delete_rows(ids: &[Uuid], stmts: &mut Vec<Stmt>, device_projections: bool) {
     delete_fields(ids, stmts);
-    delete_bodies(ids, stmts);
+    if device_projections {
+        delete_bodies(ids, stmts);
+    }
 }
 const MAX_BINDINGS: usize = crate::index_codec::CodecLimits::HOSTED.max_parameters;
 
@@ -292,7 +296,9 @@ pub(crate) fn maintenance<I: IndexStorage>(
     index: &Rc<RefCell<I>>,
     tx: &Tx,
     fresh_page: bool,
+    device_projections: bool,
 ) -> StoreResult<Vec<Stmt>> {
+    let invalidate = || invalidate(device_projections);
     let changed = tx.stage == mdbn_replica::store::Stage::Swap
         || tx.clear_confirmed
         || !tx.records_put.is_empty()
@@ -368,7 +374,8 @@ pub(crate) fn maintenance<I: IndexStorage>(
         }
         if let Some(body) = &r.body {
             body_bytes += body.len();
-            if body.len() > MAX_ROW_BODY_BYTES
+            if !device_projections
+                || body.len() > MAX_ROW_BODY_BYTES
                 || body_bytes > MAX_TX_BODY_BYTES
                 || body.contains('\0')
             {
@@ -424,7 +431,9 @@ pub(crate) fn maintenance<I: IndexStorage>(
         ] {
             out.push(Stmt::new(format!("DELETE FROM {table}"), vec![]));
         }
-        clear_bodies(&mut out);
+        if device_projections {
+            clear_bodies(&mut out);
+        }
         out.push(Stmt::new(
             "INSERT OR REPLACE INTO st_qstate(slot,generation,ready) VALUES(0,?,0)",
             vec![blob(&update.generation)],

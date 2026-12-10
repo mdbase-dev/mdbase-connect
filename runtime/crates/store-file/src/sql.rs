@@ -272,7 +272,7 @@ fn record_stmts(tx: &Tx, out: &mut Vec<Stmt>, query: bool, raw: bool) -> StoreRe
     touched.extend(latest.keys().copied());
     delete_ids(&["st_link", "st_uniq"], &touched, out);
     if query {
-        crate::sql_fields::delete_rows(&touched, out);
+        crate::sql_fields::delete_rows(&touched, out, raw);
     }
     if raw {
         crate::sql_bases::delete_rows(&touched, out);
@@ -2096,9 +2096,18 @@ impl<I: IndexStorage> SqlStore<I> {
             ));
         }
         let fresh_page = self.projection_page_is_new(&tx)?;
-        let mut derived = crate::sql_fields::maintenance(&self.index, &tx, fresh_page)?;
+        let mut derived =
+            crate::sql_fields::maintenance(&self.index, &tx, fresh_page, raw_projection)?;
         if raw_projection {
             derived.extend(crate::sql_bases::maintenance(&self.index, &tx, fresh_page)?);
+        } else if !tx.records_put.is_empty()
+            || !tx.records_del.is_empty()
+            || !tx.resources_put.is_empty()
+            || !tx.resources_del.is_empty()
+            || tx.clear_confirmed
+            || tx.stage == Stage::Swap
+        {
+            derived.push(st("DELETE FROM st_qraw_state WHERE slot=0", vec![]));
         }
         // This is optional derived-maintenance admission, not a new native
         // authoritative-write cap. Pending-only transactions have no derived
@@ -2110,7 +2119,7 @@ impl<I: IndexStorage> SqlStore<I> {
         {
             s.extend(derived);
         } else {
-            let mut invalidation = crate::sql_fields::invalidate();
+            let mut invalidation = crate::sql_fields::invalidate(raw_projection);
             invalidation.extend(crate::sql_bases::invalidate());
             if s.len()
                 .checked_add(invalidation.len())
