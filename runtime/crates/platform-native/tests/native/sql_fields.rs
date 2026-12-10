@@ -157,7 +157,7 @@ fn atom(v: CoreValue) -> QueryAtom {
 }
 
 #[test]
-fn hosted_cache_fences_old_projections_without_rewriting_them() {
+fn hosted_cache_fences_old_coverage_and_keeps_legacy_body_rows() {
     let (store, index, _, _, _) = open(
         "hosted-projection-retirement",
         vec![row(1, "priority: 1")],
@@ -178,24 +178,46 @@ fn hosted_cache_fences_old_projections_without_rewriting_them() {
     };
     assert_eq!(old_projection(), vec![SqlValue::Integer(1)]);
     let mut cache = open_cache();
+    let rows = vec![row(1, "priority: 2"), row(2, "priority: 3")];
     cache
         .commit(Tx {
-            records_put: vec![row(1, "priority: 2"), row(2, "priority: 3")],
+            records_put: rows.clone(),
             ..Tx::default()
         })
         .unwrap();
     drop(cache);
-    let cache = open_cache();
-    assert!(!cache.query_index_supported());
+    let mut cache = open_cache();
+    assert!(cache.query_index_supported());
     assert_eq!(cache.record_count().unwrap(), 2);
+    assert!(!cache.query_index_state().unwrap().unwrap().ready);
     assert_eq!(old_projection(), vec![SqlValue::Integer(1)]);
-    assert!(
-        SqlStore::open(index.clone())
-            .unwrap()
-            .query_index_state()
-            .unwrap()
-            .is_none()
-    );
+
+    let catalog = catalog();
+    let projected = rows
+        .iter()
+        .map(|row| {
+            let mut projection = project_record_query_index_row(&catalog, row, &[], 8192).unwrap();
+            projection.body = None;
+            projection
+        })
+        .collect();
+    cache
+        .commit(Tx {
+            query_index: Some(QueryIndexTx {
+                generation: [8; 32],
+                replace_specs: Some(vec![]),
+                rows: projected,
+                publish_at: Some(Head::GENESIS),
+                completes_backfill: true,
+            }),
+            ..Tx::default()
+        })
+        .unwrap();
+    let state = cache.query_index_state().unwrap().unwrap();
+    assert!(state.ready);
+    assert_eq!(state.generation, [8; 32]);
+    assert_eq!(old_projection(), vec![SqlValue::Integer(1)]);
+    assert!(cache.query_projection_state().unwrap().is_none());
 }
 fn request(store: &SqlStore<Trace>, refs: &[FieldRef]) -> QueryIndexRequest {
     let state = store.query_index_state().unwrap().unwrap();

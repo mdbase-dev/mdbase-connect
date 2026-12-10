@@ -815,7 +815,7 @@ impl<S: Store> Replica<S> {
 
 /// Indexed `file.mtime` ordering (and `file.mtime` exposure in queries).
 /// Granted only when this replica's store supports indexed query paging
-/// (`Store::query_index_supported`); hosted `LogCache` and `MemStore` do not.
+/// (`Store::query_index_supported`).
 const CONTRACT_QUERY_ORDER_MTIME_FEATURE: &str = "contract-query-order-mtime-v1";
 
 /// `submit` key 10 (`source = external`) for mirroring observed on-disk files

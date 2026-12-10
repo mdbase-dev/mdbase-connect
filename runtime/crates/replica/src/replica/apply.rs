@@ -2182,9 +2182,13 @@ impl<S: Store> Replica<S> {
             // Every pending row plans under the new catalog.
             changed.extend(self.pending_keys.values().flatten().cloned());
         }
-        // A device whose rebuild met a value too long for an index key narrows
-        // the index here.
-        if deferred_projection || (catalog_changed && !self.is_hosted()) {
+        if self.is_hosted() {
+            // A catalog change or an omitted projection can leave coverage
+            // incomplete. Let the alarm inspect it after replay catches up.
+            self.query_index_deferred = self.query_context.is_some();
+        } else if deferred_projection || catalog_changed {
+            // A device whose rebuild met a value too long for an index key
+            // narrows the index here.
             self.backfill_query_index_within_budget()
                 .map_err(committed)?;
         }

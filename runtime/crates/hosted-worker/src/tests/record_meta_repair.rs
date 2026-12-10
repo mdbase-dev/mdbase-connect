@@ -81,6 +81,21 @@ fn verify_only_and_idle_alarm_write_budget() {
     }
     assert_eq!(starts, [HostedRepairStart::CatalogChanged]);
     assert_eq!(visits, Some((6205, 0)));
+    assert_eq!((alarms, changes() - begin, peak), (4, 5, 2));
+    // The replica can serve during its separate query-index backfill. Measure
+    // the idle budget once that work finishes as well as metadata repair.
+    for _ in 0..200 {
+        if seed
+            .query_index_state()
+            .unwrap()
+            .is_some_and(|state| state.ready)
+        {
+            break;
+        }
+        host.e.tick(host.clock.get() as i64, false);
+        host.pump_pushless();
+    }
+    assert!(seed.query_index_state().unwrap().unwrap().ready);
     let before = changes();
     host.e.tick(host.clock.get() as i64, false);
     let tick = changes() - before;
@@ -88,11 +103,7 @@ fn verify_only_and_idle_alarm_write_budget() {
     assert!(host.e.bind_log(COL));
     host.pump_pushless();
     let idle = changes() - before;
-    eprintln!(
-        "verify: alarms={alarms} total={} peak={peak}; idle tick={tick} incl refresh/pump={idle}",
-        before - begin
-    );
-    assert_eq!((alarms, before - begin, peak, idle), (4, 5, 2, 0));
+    assert_eq!((tick, idle), (0, 0));
 
     let prior_head = host.e.applied_head();
     host.e.frame(session, &submit(2, "later.md"));
@@ -255,8 +266,19 @@ fn exercise_repair(evict: bool) {
             }
         } else {
             assert!(host.e.take_repair_boundary().is_none());
+            let visited = host.e.replica().stats.reindexed;
+            let indexed = host
+                .e
+                .replica()
+                .store()
+                .query_index_state()
+                .unwrap()
+                .is_some_and(|state| state.ready);
             host.e.tick(host.clock.get() as i64, false);
-            assert_eq!(index.borrow().db.total_changes(), before);
+            assert_eq!(host.e.replica().stats.reindexed, visited);
+            if indexed {
+                assert_eq!(index.borrow().db.total_changes(), before);
+            }
         }
         assert!(host.e.serving());
     }

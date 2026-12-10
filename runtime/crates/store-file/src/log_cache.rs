@@ -18,8 +18,9 @@ use std::rc::Rc;
 
 use mdbn_replica::store::{
     AliasRow, Candidate, CommitReport, ConflictRow, FileRow, Head, LocalReceipt, Page, PendingRow,
-    ReceiptRow, RecordRow, Store, StoreResult, TombstoneRow, TransferRow, Tx,
+    ReceiptRow, RecordRow, Store, StoreResult, TombstoneRow, TransferRow, Tx, meta_keys,
 };
+use mdbn_replica::store_query::{QueryIndexPage, QueryIndexRequest, QueryIndexState};
 use mdbn_wire::client::Hold;
 use mdbn_wire::common::{Hash, Uuid};
 use mdbn_wire::intent::FileInclusion;
@@ -144,6 +145,15 @@ impl<I: IndexStorage> Store for LogCache<I> {
     fn candidates(&self, q: &Candidate, p: Page) -> StoreResult<Vec<RecordRow>> {
         self.0.candidates(q, p)
     }
+    fn query_index_supported(&self) -> bool {
+        self.0.query_index_supported()
+    }
+    fn query_index_state(&self) -> StoreResult<Option<QueryIndexState>> {
+        self.0.query_index_state()
+    }
+    fn query_index_page(&self, request: &QueryIndexRequest) -> StoreResult<Option<QueryIndexPage>> {
+        self.0.query_index_page(request)
+    }
     // `select`, projections and CEL link reads take the bounded source path; the
     // trait defaults refuse it, so the hosted replica answered them `unavailable`.
     fn query_record_sizes_at(
@@ -215,8 +225,19 @@ impl<I: IndexStorage> Store for LogCache<I> {
     fn stages(&self) -> bool {
         self.0.stages()
     }
-    fn commit(&mut self, tx: Tx) -> StoreResult<CommitReport> {
-        self.0.commit_rows(tx, self.query_index_supported())
+    fn commit(&mut self, mut tx: Tx) -> StoreResult<CommitReport> {
+        let cursor = meta_keys::HOSTED_QUERY_INDEX_CURSOR;
+        if tx
+            .query_index
+            .as_ref()
+            .is_some_and(|update| update.replace_specs.is_some())
+            && !tx.meta.iter().any(|(key, _)| key == cursor)
+        {
+            tx.meta.push((cursor.into(), None));
+        }
+        // Keep the relational index used by hosted queries. The raw Bases
+        // projection is only maintained by device stores.
+        self.0.commit_rows(tx, false)
     }
 }
 
