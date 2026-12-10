@@ -75,7 +75,7 @@ impl<P: FilePlatform + 'static, M: Store, D: DiskDb> Store for FileStore<P, M, D
         mutation: Uuid,
     ) -> StoreResult<()> {
         mdbn_replica::mirror_admission::ensure_open(&self.inner)?;
-        if tokens.len() > mdbn_replica::store::RESOURCE_INGEST_MAX_OPS
+        if tokens.len() > mdbn_replica::store::RESOURCE_INGEST_MAX_INVENTORY
             || self.refused_resource_sets.len() >= 64
         {
             return Err(StoreError::Full);

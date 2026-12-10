@@ -134,8 +134,8 @@ fn malformed_dependency_is_retained_until_the_actual_file_is_repaired() {
 }
 
 #[test]
-fn oversized_operation_set_defers_without_partial_resource_ack() {
-    let limit = mdbn_replica::store::RESOURCE_INGEST_MAX_OPS;
+fn oversized_inventory_set_defers_without_partial_ack_and_bootstraps_at_1024() {
+    let limit = mdbn_replica::store::RESOURCE_INGEST_MAX_INVENTORY;
     let folder = Folder::new();
     folder.write("mdbase.yaml", "spec_version: '0.3.0'\n");
     for index in 0..limit {
@@ -166,14 +166,16 @@ fn oversized_operation_set_defers_without_partial_resource_ack() {
             .any(|incident| {
                 incident.details
                     == Some(mdbn_wire::common::Value::Text(
-                        mdbn_replica::RESOURCE_INGEST_OPS_LIMIT.into(),
+                        mdbn_replica::RESOURCE_INGEST_INVENTORY_LIMIT.into(),
                     ))
             }),
-        "over-limit resource set must report RESOURCE_INGEST_OPS_LIMIT"
+        "over-limit resource inventory must report RESOURCE_INGEST_INVENTORY_LIMIT"
     );
+    // Trimming 1 definition brings the folder to exactly 1,024 resources
+    // (mdbase.yaml + 1,023 types), which splits across <= 1,000-op batches.
     std::fs::remove_file(folder.0.join(format!("_types/type{:04}.md", limit - 1))).unwrap();
     local.rescan().unwrap();
-    assert!(local.settle(10_000).unwrap());
+    assert!(local.settle(30_000).unwrap());
     assert_eq!(
         local.replica().describe(session).unwrap().types.len(),
         limit - 1
