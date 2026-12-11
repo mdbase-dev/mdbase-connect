@@ -105,6 +105,10 @@ describe("mdbase Claude plugin", () => {
       const text = await readFile(file, "utf8");
       expect(text, file).not.toMatch(/download|https?:\/\/|\[\[|www\./i);
     }
+    // It refused 0.1.4 too; 0.1.5 went live after the interface skill stopped
+    // writing dotted names such as `file.path`, which read like web addresses.
+    const frontends = await readFile(new URL("skills/mdbase-frontends/SKILL.md", plugin), "utf8");
+    expect(frontends).not.toMatch(/\b[a-z_]+\.[a-z_]+\b/i);
   });
 });
 

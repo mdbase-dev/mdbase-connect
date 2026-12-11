@@ -65,8 +65,8 @@ as `.mcp.json`, web addresses, or links other than plain `[text](target)`
 (wikilink syntax counts). It refused 0.1.3 on 9 December 2026 for
 "downloading" and a `[[path]]` example in the skills, and 0.1.4 on
 10 December for text still in `mdbase-frontends`; 0.1.5 removed the dotted
-names (such as `file.path`) that read like web addresses. `plugin.test.ts` checks
-the skills for the patterns that have been refused so far.
+names (such as `file.path`) that read like web addresses. 0.1.5 went live on 10 December 2026. `plugin.test.ts`
+checks the skills for the patterns that have been refused so far.
 
 Submitting needs a paid Claude plan; on Team and Enterprise, an Owner. The
 plugin submission also needs a GitHub account connected to that Claude
