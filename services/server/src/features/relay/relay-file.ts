@@ -61,6 +61,11 @@ export class RelayFileBridge {
     validateLimits(limits);
   }
 
+  /** Privacy-safe counts for the heap gauge. */
+  stats(): { pending: number } {
+    return { pending: this.pending.size };
+  }
+
   async route(connectorId: string, request: RelayFileFrame): Promise<RelayFileFrame> {
     if (request.kind !== "upload_chunk" && request.kind !== "download_request") {
       throw new ConnectorOperationError(

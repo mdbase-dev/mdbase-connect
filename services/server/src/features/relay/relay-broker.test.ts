@@ -36,6 +36,38 @@ describe("NATS relay broker", () => {
     }
   });
 
+  it("logs disconnect, reconnect, stale and slow-consumer transitions without servers or subjects", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const subject = `mdbase.connect.relay.v1.deliver.${connectorId}.1`;
+    const connection = {
+      isClosed: vi.fn(() => false),
+      drain: vi.fn(async () => undefined),
+      status: async function* () {
+        yield { type: "disconnect", server: "nats.internal:4222" };
+        yield { type: "reconnecting" };
+        yield { type: "ping", pendingPings: 1 };
+        yield { type: "reconnect", server: "nats.internal:4222" };
+        yield { type: "staleConnection" };
+        yield { type: "slowConsumer", sub: { getSubject: () => subject }, pending: 70_000 };
+      }
+    } as unknown as NatsConnection;
+    const broker = new NatsRelayBroker(connection);
+    try {
+      await vi.waitFor(() => expect(warn).toHaveBeenCalledTimes(4));
+      expect(warn.mock.calls.map(([, fields]) => fields)).toEqual([
+        { metric: "relay_broker_status", status: "disconnect" },
+        { metric: "relay_broker_status", status: "reconnect" },
+        { metric: "relay_broker_status", status: "stale_connection" },
+        { metric: "relay_broker_status", status: "slow_consumer", pending_messages: 70_000 }
+      ]);
+      expect(warn.mock.calls.every(([message]) => message === "privacy-safe Connect metric")).toBe(true);
+      expect(JSON.stringify(warn.mock.calls)).not.toMatch(/nats\.internal|deliver/);
+    } finally {
+      warn.mockRestore();
+      await broker.close();
+    }
+  });
+
   it("does not classify disconnected transport as a missing owner", async () => {
     const connection = {
       isClosed: vi.fn(() => true),

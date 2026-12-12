@@ -220,7 +220,16 @@ export async function buildApp(options: BuildOptions) {
     (error) => app.log.error({ err: error }, "usage retention worker failed")
   );
   const heapUsage = new HeapUsageGauge(
-    (metric) => app.log.info(metric, "privacy-safe Connect metric")
+    (metric) => app.log.info(metric, "privacy-safe Connect metric"),
+    {
+      probes: () => ({
+        relay: relay.stats(),
+        relay_broker: relayBroker.stats(),
+        ...(noisePipes ? { noise_pipes: noisePipes.stats() } : {}),
+        ...(options.db.stats ? { database_pool: options.db.stats() } : {}),
+        websocket: { clients: app.websocketServer.clients.size }
+      })
+    }
   );
   const opsMetricsPush = options.opsMetricsPush?.enabled
     ? new OpsMetricsPushWorker({
