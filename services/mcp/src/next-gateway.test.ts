@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 import { keyPairFromSecret, mdbaseError, type KeyPair, type MdbaseClient } from "@mdbase-dev/sdk/thin-client";
 import type { GrantKeyRecord, GrantKeyStore } from "./grant-crypto.js";
 import { LEGACY, NextGateway, type NextConnection } from "./next-gateway.js";
-import { clientKeyAttachMessage, clientNoiseKeyMessage, type NoiseKeyStore } from "./next-keys.js";
+import { clientKeyAttachMessage, clientNoiseKeyMessage } from "@mdbase-dev/connect-protocol";
+import type { NoiseKeyStore } from "./next-keys.js";
 
 const connection: NextConnection = {
   id: "conn-1", upstream_url: "https://connect.example/v1/hosted/app", collection_id: "col-1",
@@ -589,7 +590,7 @@ describe("NextGateway", () => {
     const body = f.calls[1].body!, pk = Buffer.from(body.public_key, "base64url");
     expect(pk.equals(Buffer.from(f.noiseKey()!.publicKey))).toBe(true);
     expect(body.grant_id).toBe(grantId);
-    const ok = (message: Buffer, signature: string) => verify("sha256", message, { key: f.verifier, dsaEncoding: "ieee-p1363" }, Buffer.from(signature, "base64url"));
+    const ok = (message: Uint8Array, signature: string) => verify("sha256", message, { key: f.verifier, dsaEncoding: "ieee-p1363" }, Buffer.from(signature, "base64url"));
     expect(ok(clientNoiseKeyMessage(authorizationId, pk), body.attestation)).toBe(true);
     expect(ok(clientKeyAttachMessage(grantId, pk, body.expires_at, Buffer.from(body.nonce, "base64url")), body.signature)).toBe(true);
     expect(Date.parse(body.expires_at) - Date.now()).toBeLessThanOrEqual(5 * 60_000);
@@ -623,19 +624,5 @@ describe("NextGateway", () => {
   it("maps an expired access token to the refresh path", async () => {
     const f = await fixture([{ status: 401, body: {} }]);
     await expect(f.gateway.run(connection, "access", "query", {}, "req-1")).rejects.toMatchObject({ code: "authority_authentication_expired" });
-  });
-});
-
-describe("Noise key messages", () => {
-  it("are byte-identical to the control plane's (pinned in client-key-attach.postgres.test.ts)", () => {
-    const message = clientKeyAttachMessage("4c18af2e-b04a-4b77-b83e-493c3695962e", Buffer.alloc(32, 0x0c), "2026-10-12T00:00:00.000Z", Buffer.alloc(32, 0x0d));
-    expect(message.toString("hex")).toBe(
-      Buffer.from("mdbase-next client noise key attach v1\0").toString("hex")
-      + "00000010" + "4c18af2eb04a4b77b83e493c3695962e"
-      + "00000020" + "0c".repeat(32)
-      + "00000018" + Buffer.from("2026-10-12T00:00:00.000Z").toString("hex")
-      + "00000020" + "0d".repeat(32)
-    );
-    expect(clientNoiseKeyMessage(grantId, Buffer.alloc(32, 1)).subarray(0, 32).toString()).toBe("mdbase-next client noise key v1\0");
   });
 });

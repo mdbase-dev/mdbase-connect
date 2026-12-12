@@ -12,6 +12,7 @@
 // - a grant that already has a key is refused, which makes attach single-use and
 //   needs no nonce ledger. Anything else (rotation, lost key) goes through consent.
 import { createPublicKey, verify } from "node:crypto";
+import { clientKeyAttachMessage as protocolClientKeyAttachMessage } from "@mdbase-dev/connect-protocol";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { DatabasePool } from "../../database-types.js";
@@ -22,20 +23,15 @@ import { tokenHash } from "../../security.js";
 import { ClientNoiseKeyError, verifiedClientNoiseKey } from "./client-key.js";
 import { queueNextGrantPolicy } from "./grant-policy.js";
 
-const DOMAIN = Buffer.from("mdbase-next client noise key attach v1\0", "utf8");
 const ATTACH_MAX_LIFETIME_MS = 5 * 60_000;
 
-const field = (bytes: Uint8Array) => {
-  const length = Buffer.alloc(4);
-  length.writeUInt32BE(bytes.length);
-  return Buffer.concat([length, bytes]);
-};
-
-/** `DOMAIN ‖ field(grant_id) ‖ field(client_pk) ‖ field(expires_at) ‖ field(nonce)`. */
+/** The protocol's client key attach message; a malformed ID or key refuses the request. */
 export function clientKeyAttachMessage(grantId: string, publicKey: Uint8Array, expiresAt: string, nonce: Uint8Array): Buffer {
-  const id = grantId.replaceAll("-", "");
-  if (!/^[0-9a-f]{32}$/i.test(id)) throw new ClientNoiseKeyError("The grant ID is invalid.");
-  return Buffer.concat([DOMAIN, field(Buffer.from(id, "hex")), field(publicKey), field(Buffer.from(expiresAt, "utf8")), field(nonce)]);
+  try {
+    return Buffer.from(protocolClientKeyAttachMessage(grantId, publicKey, expiresAt, nonce));
+  } catch {
+    throw new ClientNoiseKeyError("The grant ID or Noise key is invalid.");
+  }
 }
 
 const bodySchema = z.object({
