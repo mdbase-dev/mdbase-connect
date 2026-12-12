@@ -594,6 +594,182 @@ fn rc6_semver_requirements_in_use_are_handled_cleanly() {
     assert_eq!(f.state.resource(TASK).as_deref(), Some(caret.as_str()));
 }
 
+const LEGACY_TASK: &str = "_types/tasknotes-task.md";
+
+fn renamed_rc6() -> String {
+    PLUGIN
+        .replace("name: task\n", "name: tasknotes-task\n")
+        .replace("target_type: task\n", "target_type: tasknotes-task\n")
+        .replace("folder: tasks\n", "folder: TaskNotes/Tasks\n")
+        .replacen(
+            "    properties:\n",
+            "    properties:\n      customer:\n        type: string\n        title: Customer\n",
+            1,
+        )
+}
+
+fn legacy_fixture(source: &str, version: &str) -> Fixture {
+    let mut f = Fixture::new();
+    let setup = declaration(CURRENT);
+    let contract_path = format!("_contracts/tasknotes.task/{version}.md");
+    let contract = setup.type_packs[0]
+        .pack
+        .resources
+        .iter()
+        .find(|resource| resource.target == contract_path)
+        .unwrap();
+    f.state.insert_resource(&contract_path, &contract.document);
+    f.state.insert_resource(LEGACY_TASK, source);
+    f
+}
+
+#[test]
+fn first_setup_upgrades_renamed_rc3_and_rc6_task_types_in_place() {
+    use mdbn_core::setup::envelope::{apply_collection_resources, assess_collection_resources};
+
+    for (version, source) in [
+        ("0.3.0-rc.3", include_str!("legacy-rc3.md")),
+        ("0.3.0-rc.6", renamed_rc6().as_str()),
+    ] {
+        let mut f = legacy_fixture(source, version);
+        let task_path = "TaskNotes/Tasks/Existing.md";
+        f.state.insert_record(
+            id(99),
+            task_path,
+            "---\ntags: [task]\ntitle: Existing\nstatus: open\ndateCreated: '2026-12-12T05:21:00Z'\ncustomer: Example\n---\n",
+        );
+        let task = f.state.record(&id(99)).unwrap();
+        let mut setup = declaration(CURRENT);
+        setup.resolve_installer_targets(&f.state).unwrap();
+        assert_eq!(
+            setup.type_packs[0]
+                .options
+                .target_overrides
+                .get(TASK)
+                .map(String::as_str),
+            Some(LEGACY_TASK),
+            "{version}: {:?}",
+            f.state.catalog().issues(),
+        );
+
+        let native = assess_collection_setup(&f, &setup, &clock()).unwrap();
+        let hosted = assess_collection_resources(&f.state, &setup, &Default::default()).unwrap();
+        assert!(
+            native.applicable && hosted.applicable,
+            "{version}: {native:?}"
+        );
+        let (_, hosted_ops) = apply_collection_resources(
+            &f.state,
+            &setup,
+            hosted.assessment_digest,
+            &Default::default(),
+        )
+        .unwrap();
+        assert!(
+            !hosted_ops
+                .iter()
+                .any(|op| matches!(op, Op::ResourcePut(r) if r.path == TASK))
+        );
+        assert!(hosted_ops.iter().any(|op| matches!(op, Op::ResourcePut(r)
+            if r.path == LEGACY_TASK && r.base_revision == Some(revision(source)))));
+
+        install(&mut f, setup);
+        assert!(f.state.resource(TASK).is_none(), "{version}");
+        assert_backup(&f, LEGACY_TASK, source);
+        assert_eq!(f.state.record(&id(99)).as_ref(), Some(&task));
+
+        let catalog = f.state.catalog();
+        let record = Document::parse_at(task_path, task.source.as_ref());
+        assert_eq!(
+            catalog.membership(task_path, record.frontmatter()).types,
+            ["tasknotes-task"]
+        );
+        let implementations = catalog.implementations();
+        let task_bindings = implementations
+            .iter()
+            .filter(|binding| binding.contract == "tasknotes.task")
+            .collect::<Vec<_>>();
+        assert_eq!(task_bindings.len(), 1, "{version}");
+        assert_eq!(task_bindings[0].type_name, "tasknotes-task");
+        assert_eq!(task_bindings[0].version.to_string(), "0.3.0-rc.7");
+
+        let original = Document::parse(source, RecordFormat::Markdown);
+        let upgraded = f.state.resource(LEGACY_TASK).unwrap();
+        let upgraded = Document::parse(upgraded.as_ref(), RecordFormat::Markdown);
+        for key in ["name", "match", "collection", "x-tasknotes-generator"] {
+            assert_eq!(
+                upgraded.frontmatter().get(key),
+                original.frontmatter().get(key)
+            );
+        }
+        let customer = |doc: &Document| {
+            doc.frontmatter()
+                .get("schema")
+                .unwrap()
+                .get("value")
+                .unwrap()
+                .get("properties")
+                .unwrap()
+                .get("customer")
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(customer(&upgraded), customer(&original));
+
+        let mut again = declaration(CURRENT);
+        again.resolve_installer_targets(&f.state).unwrap();
+        assert!(
+            !assess_collection_setup(&f, &again, &clock())
+                .unwrap()
+                .has_changes()
+        );
+    }
+}
+
+#[test]
+fn setup_blocks_when_renamed_task_types_cannot_be_upgraded_safely() {
+    let source = renamed_rc6();
+    let unmarked = source.replace("x-tasknotes-generator:", "x-user-owned:");
+    let invalid_schema = source.replace("dialect: json-schema-2020-12", "dialect: unsupported");
+    let second = source.replace("name: tasknotes-task\n", "name: second-task\n");
+    for (legacy, other) in [
+        (unmarked.as_str(), None),
+        (invalid_schema.as_str(), None),
+        (source.as_str(), Some(second.as_str())),
+    ] {
+        let mut f = legacy_fixture(legacy, "0.3.0-rc.6");
+        if let Some(second) = other {
+            f.state.insert_resource("_types/second-task.md", second);
+        }
+        let mut setup = declaration(CURRENT);
+        setup.resolve_installer_targets(&f.state).unwrap();
+        let review = assess_collection_setup(&f, &setup, &clock()).unwrap();
+        assert!(!review.applicable);
+        assert!(!review.has_changes());
+        let blocked = review.type_packs[0]
+            .resources
+            .iter()
+            .find(|r| r.kind == "type" && r.action == mdbn_core::packs::Action::Conflict)
+            .unwrap();
+        assert!(blocked.target == LEGACY_TASK || blocked.target == "_types/second-task.md");
+        assert!(!blocked.replaceable());
+        assert!(review.review_value().to_json().contains(&blocked.target));
+        assert!(f.state.resource(TASK).is_none());
+    }
+}
+
+#[test]
+fn setup_adopts_a_renamed_task_type_already_on_the_current_contract() {
+    let source = renamed_rc6().replace("version: 0.3.0-rc.6", "version: ^0.3.0-rc.6");
+    let mut f = legacy_fixture(&source, "0.3.0-rc.6");
+    install(&mut f, declaration(CURRENT));
+    assert_eq!(
+        f.state.resource(LEGACY_TASK).as_deref(),
+        Some(source.as_str())
+    );
+    assert!(f.state.resource(TASK).is_none());
+}
+
 #[test]
 fn custom_mdbase_folder_upgrade_places_new_rc7_contract_in_configured_folder() {
     let mut f = Fixture::new();
