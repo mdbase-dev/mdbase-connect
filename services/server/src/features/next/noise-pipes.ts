@@ -84,6 +84,17 @@ export class NoisePipes {
     this.sweeper.unref();
   }
 
+  /** Privacy-safe counts for the heap gauge. */
+  stats(): Record<string, number> {
+    let pipes = 0;
+    let maxBufferedBytes = 0;
+    for (const [socket, state] of this.sockets) {
+      pipes += state.pipes.size;
+      maxBufferedBytes = Math.max(maxBufferedBytes, socket.bufferedAmount);
+    }
+    return { sockets: this.sockets.size, pipes, max_socket_buffered_bytes: maxBufferedBytes };
+  }
+
   close(): void {
     clearInterval(this.sweeper);
     for (const socket of [...this.sockets.keys()]) void this.detach(socket, "relay_closing");
@@ -152,6 +163,13 @@ export class NoisePipes {
       return this.broker.publishPipe(toClient, closeFrame("connector_busy"));
     }
     const inbound = await this.broker.subscribePipe(pipeSubject(pipeId, "device"), (message) => this.fromClient(socket, pipeId, message));
+    // The socket may have detached (or been re-attached) while the subscription
+    // was in flight. A pipe added to a state no longer in `sockets` would keep its
+    // subscription for the process's life, out of reach of detach() and sweep().
+    if (this.sockets.get(socket) !== state || socket.readyState !== 1) {
+      await inbound.close();
+      return this.broker.publishPipe(toClient, closeFrame("connector_offline"));
+    }
     const at = this.now();
     state.pipes.set(pipeId, { grantId, socket, inbound, openedAt: at, lastActivity: at, handshaken: false });
     socket.send(JSON.stringify({ type: "pipe_open", pipe_id: pipeId, collection_id: collectionId, grant_id: grantId }));

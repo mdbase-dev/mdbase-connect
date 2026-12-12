@@ -28,6 +28,9 @@ export async function openDatabase(
     pool = {
       query: postgres.query.bind(postgres),
       end: () => postgres.end(),
+      stats: () => ({
+        total: postgres.totalCount, idle: postgres.idleCount, waiting: postgres.waitingCount
+      }),
       async connect() {
         const client = await postgres.connect();
         let failed = false;

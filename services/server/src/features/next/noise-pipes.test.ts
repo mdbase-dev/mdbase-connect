@@ -4,7 +4,7 @@ import type { FastifyInstance } from "fastify";
 import type { WebSocket } from "ws";
 import { expect, it, vi } from "vitest";
 import type { DatabasePool } from "../../database-types.js";
-import { LocalRelayBroker } from "../relay/relay-broker.js";
+import { LocalRelayBroker, pipeSubject } from "../relay/relay-broker.js";
 import type { EgressMeter } from "../usage/egress.js";
 import { NoisePipes, registerNoisePipeClientRoute } from "./noise-pipes.js";
 
@@ -118,6 +118,67 @@ it("keeps nothing for a daemon socket that closed while its bind was subscribing
     await pipes.attach(device as unknown as WebSocket, "connector", "1", "device");
     expect(subscribed).toHaveLength(2);
     expect(subscribed[1]!.close).toHaveBeenCalledTimes(1);
+  } finally {
+    pipes.close();
+    await broker.close();
+  }
+});
+
+it("closes a pipe's subscription when the daemon socket detaches while it is subscribing", async () => {
+  const pipeId = "00000000-0000-4000-8000-000000000001";
+  const db = { query: vi.fn(async () => ({ rows: [{ relay_generation: "1", noise_pk: Buffer.alloc(32, 1) }] })) } as unknown as DatabasePool;
+  const broker = new LocalRelayBroker();
+  const device = new Socket();
+  const inbound: Array<ReturnType<typeof vi.fn>> = [];
+  const subscribePipe = broker.subscribePipe.bind(broker);
+  broker.subscribePipe = async (subject, handle) => {
+    const binding = await subscribePipe(subject, handle);
+    if (subject !== pipeSubject(pipeId, "device")) return binding;
+    // The daemon drops its relay socket before the pipe's subscription resolves.
+    device.close();
+    const close = vi.fn(() => binding.close());
+    inbound.push(close);
+    return { close };
+  };
+  const pipes = new NoisePipes(db, broker);
+  const toClient: string[] = [];
+  await broker.subscribePipe(pipeSubject(pipeId, "client"), (data) => {
+    toClient.push(Buffer.from(data).toString("utf8"));
+  });
+  try {
+    await pipes.attach(device as unknown as WebSocket, "connector", "1", "device");
+    await broker.publishPipe(pipeSubject("open", "connector", "1"), Buffer.from(JSON.stringify({
+      pipe_id: pipeId, collection_id: "collection", grant_id: "grant",
+      device_id: "device", device_noise_pk: Buffer.alloc(32, 1).toString("hex")
+    })));
+    await vi.waitFor(() => expect(toClient).toEqual(["\u0002connector_offline"]));
+    expect(inbound).toHaveLength(1);
+    expect(inbound[0]).toHaveBeenCalledTimes(1);
+    expect(device.send).not.toHaveBeenCalled();
+    expect(pipes.stats()).toEqual({ sockets: 0, pipes: 0, max_socket_buffered_bytes: 0 });
+    // Only the client's own subscription is left on the broker.
+    expect(broker.stats()).toEqual({ bindings: 0, pipe_subjects: 1 });
+  } finally {
+    pipes.close();
+    await broker.close();
+  }
+});
+
+it("counts bound sockets, their pipes and the largest socket send backlog", async () => {
+  const db = { query: vi.fn(async () => ({ rows: [{ relay_generation: "1", noise_pk: Buffer.alloc(32, 1) }] })) } as unknown as DatabasePool;
+  const broker = new LocalRelayBroker();
+  const pipes = new NoisePipes(db, broker);
+  const first = Object.assign(new Socket(), { bufferedAmount: 512 });
+  const second = Object.assign(new Socket(), { bufferedAmount: 2048 });
+  try {
+    await pipes.attach(first as unknown as WebSocket, "connector", "1", "device");
+    await pipes.attach(second as unknown as WebSocket, "other", "1", "device");
+    await broker.publishPipe(pipeSubject("open", "connector", "1"), Buffer.from(JSON.stringify({
+      pipe_id: "00000000-0000-4000-8000-000000000002", collection_id: "collection", grant_id: "grant",
+      device_id: "device", device_noise_pk: Buffer.alloc(32, 1).toString("hex")
+    })));
+    await vi.waitFor(() => expect(first.send).toHaveBeenCalledTimes(1));
+    expect(pipes.stats()).toEqual({ sockets: 2, pipes: 1, max_socket_buffered_bytes: 2048 });
   } finally {
     pipes.close();
     await broker.close();

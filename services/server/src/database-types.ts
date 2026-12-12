@@ -13,4 +13,9 @@ export interface DatabaseConnection extends DatabaseQueryable {
 export interface DatabasePool extends DatabaseQueryable {
   end(): Promise<void>;
   connect(): Promise<DatabaseConnection>;
+  /**
+   * Client counts for the heap gauge. Only the PostgreSQL pool has clients;
+   * the in-memory database and test doubles leave it out.
+   */
+  stats?(): { total: number; idle: number; waiting: number };
 }

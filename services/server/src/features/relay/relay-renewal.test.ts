@@ -257,6 +257,17 @@ describe("exact-session policy renewal scheduler", () => {
     expect(relay.isConnected(connectorId)).toBe(false);
   });
 
+  it("counts sessions and the largest relay socket send backlog for the heap gauge", async () => {
+    const { relay, connectorId } = await fixture();
+    expect(relay.stats()).toEqual({
+      connectors: 0, pending: 0, file_pending: 0, detached_policy_pushes: 0, max_socket_buffered_bytes: 0
+    });
+    await attach(relay, connectorId, Object.assign(new PolicySocket(), { bufferedAmount: 3_000 }));
+    expect(relay.stats()).toEqual({
+      connectors: 1, pending: 0, file_pending: 0, detached_policy_pushes: 0, max_socket_buffered_bytes: 3_000
+    });
+  });
+
   it("reports whether an actual socket close follows session readiness", async () => {
     const info = vi.spyOn(console, "info").mockImplementation(() => undefined);
     const readyFixture = await fixture();

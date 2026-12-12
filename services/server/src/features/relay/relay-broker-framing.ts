@@ -182,6 +182,15 @@ export class NatsFramedTransport {
 
   constructor(private readonly connection: NatsConnection) {}
 
+  /** Privacy-safe counts for the heap gauge. */
+  stats(): Record<string, number> {
+    return {
+      incoming_requests: this.incoming.size,
+      incoming_buffered_bytes: this.incomingBufferedBytes,
+      response_buffered_bytes: this.responseBufferedBytes
+    };
+  }
+
   close(): void {
     for (const incoming of this.incoming.values()) clearTimeout(incoming.timer);
     this.incoming.clear();

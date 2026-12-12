@@ -99,6 +99,22 @@ export class RelayHub {
   }
 
   useNextDevices(devices: NextRelayDevices): void { this.nextDevices = devices; }
+
+  /** Privacy-safe counts for the heap gauge. */
+  stats(): Record<string, number> {
+    let maxBufferedBytes = 0;
+    for (const session of this.connectors.values()) {
+      maxBufferedBytes = Math.max(maxBufferedBytes, session.socket.bufferedAmount);
+    }
+    return {
+      connectors: this.connectors.size,
+      pending: this.pending.size,
+      file_pending: this.files.stats().pending,
+      detached_policy_pushes: this.detachedPolicyPushes.size,
+      max_socket_buffered_bytes: maxBufferedBytes
+    };
+  }
+
   beginHandshake(socket: WebSocket): Promise<RelayHello | null> {
     return receiveRelayHello(socket);
   }
