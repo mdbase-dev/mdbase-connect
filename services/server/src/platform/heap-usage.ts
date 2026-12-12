@@ -40,6 +40,8 @@ export interface HeapUsageMetric {
   heap_space_used_bytes?: Record<string, number>;
   /** Owner name to its privacy-safe counts; at or above 70% of the limit only. */
   counts?: HeapProbeCounts;
+  /** Reading the spaces or counts threw; the sample is logged without them. */
+  breakdown_failed?: true;
 }
 
 /** Counts only, grouped by the owner that reports them. */
@@ -121,10 +123,21 @@ export class HeapUsageGauge {
     const sample = this.sample();
     const high = sample.heapUsedBytes >= sample.heapLimitBytes * HIGH_USED_RATIO;
     if (high) {
-      this.log(heapUsageMetric(sample, { spaceUsedBytes: this.spaces(), counts: this.probes() }));
+      this.log(this.highMetric(sample));
     } else if (this.samples % QUIET_SAMPLES_PER_LOG === 0) {
       this.log(heapUsageMetric(sample));
     }
     this.samples += 1;
+  }
+
+  private highMetric(sample: HeapSample): HeapUsageMetric {
+    try {
+      return heapUsageMetric(sample, { spaceUsedBytes: this.spaces(), counts: this.probes() });
+    } catch {
+      // The breakdown reads live server state inside a timer: a throw here would
+      // exit the process this gauge is diagnosing. The error is not logged, as
+      // its message could carry what the metric line must not.
+      return { ...heapUsageMetric(sample), breakdown_failed: true };
+    }
   }
 }

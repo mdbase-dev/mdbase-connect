@@ -452,23 +452,18 @@ export class NatsRelayBroker implements RelayBroker {
 const LOGGED_BROKER_STATUS: Partial<Record<Status["type"], string>> = {
   disconnect: "disconnect",
   reconnect: "reconnect",
-  staleConnection: "stale_connection",
-  slowConsumer: "slow_consumer"
+  staleConnection: "stale_connection"
 };
 
 /**
- * Broker transitions, to line up with heap_usage samples. The server address
- * and a slow consumer's subject (which names a connector or pipe) are never
- * logged; a slow consumer reports only how many messages it has pending.
+ * Broker transitions, to line up with heap_usage samples. The server address is
+ * never logged. NATS reports slow consumers only for iterator subscriptions with
+ * a `slow` option, and every subscription here uses a callback, so there is none.
  */
 function logBrokerStatus(status: Status): void {
   const transition = LOGGED_BROKER_STATUS[status.type];
   if (!transition) return;
-  console.warn("privacy-safe Connect metric", {
-    metric: "relay_broker_status",
-    status: transition,
-    ...(status.type === "slowConsumer" ? { pending_messages: status.pending } : {})
-  });
+  console.warn("privacy-safe Connect metric", { metric: "relay_broker_status", status: transition });
 }
 
 class NatsRelayBinding implements RelayBrokerBinding {

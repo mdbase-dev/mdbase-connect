@@ -94,3 +94,23 @@ it("adds the heap-space breakdown and owner counts only to samples at or above 7
   expect(spaces).toHaveBeenCalledTimes(1);
   expect(probes).toHaveBeenCalledTimes(1);
 });
+
+it("logs a high sample without its breakdown when a probe throws, and keeps sampling", () => {
+  vi.useFakeTimers();
+  const heights = [182, 190];
+  let minute = 0;
+  const logged: HeapUsageMetric[] = [];
+  const gauge = new HeapUsageGauge((metric) => logged.push(metric), {
+    sample: () => sample(heights[minute++]!),
+    spaces: () => ({ old_space: 150 * MIB }),
+    probes: () => { throw new Error("socket for connector 0123 has no bufferedAmount"); }
+  });
+  expect(() => gauge.start()).not.toThrow();
+  expect(() => vi.advanceTimersByTime(60_000)).not.toThrow();
+  gauge.close();
+  expect(logged).toEqual([
+    { ...heapUsageMetric(sample(182)), breakdown_failed: true },
+    { ...heapUsageMetric(sample(190)), breakdown_failed: true }
+  ]);
+  expect(JSON.stringify(logged)).not.toContain("connector");
+});
