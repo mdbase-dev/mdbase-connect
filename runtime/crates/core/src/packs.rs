@@ -550,6 +550,8 @@ pub struct PlannedResource {
     pub in_use: bool,
     /// A reviewed upgrade retains the live type's membership and bindings.
     pub reviewed_merge: bool,
+    /// Setup cannot safely change the redirected seed and requires a manual edit.
+    pub requires_manual_resolution: bool,
 }
 
 impl PlannedResource {
@@ -568,7 +570,11 @@ impl PlannedResource {
     pub fn replaceable(&self) -> bool {
         match self.mode {
             Mode::Managed => self.action == Action::Conflict && !self.source.is_empty(),
-            Mode::Seed => self.unresolved_seed() && (!self.in_use || self.reviewed_merge),
+            Mode::Seed => {
+                self.unresolved_seed()
+                    && !self.requires_manual_resolution
+                    && (!self.in_use || self.reviewed_merge)
+            }
         }
     }
 
@@ -869,6 +875,7 @@ fn assess_pack(
     }
     let mut planned: Vec<PlannedResource> = Vec::new();
     let mut restores = Vec::new();
+    let types_folder = format!("{}/", state.catalog().settings().types_folder);
     for r in &pack.resources {
         let target = target_of(r);
         let live = live_doc(state, &target);
@@ -887,6 +894,7 @@ fn assess_pack(
             upgrade_baseline: None,
             in_use: false,
             reviewed_merge: false,
+            requires_manual_resolution: false,
         };
         let history = history::predecessor(&pack.id, r);
         let fits = |doc: &str, scope| {
@@ -900,29 +908,40 @@ fn assess_pack(
             }
             Mode::Seed => {
                 let preserved = opts.preserve_seed_targets.contains(&target);
-                let upgraded = !preserved
-                    && history.zip(live.as_deref()).is_some_and(|(h, doc)| {
-                        history::plan_seed_upgrade(h, r, doc, adopt, &fits, &mut p)
-                    });
-                if !upgraded {
-                    plan_seed(r, entry, live.as_deref(), preserved, adopt, &fits, &mut p);
-                    // A missing receipted seed is usually preserved. Offer the normal
-                    // create in setup if its format has no remaining implementation.
-                    if collection_setup
-                        && p.action == Action::Preserve
-                        && live.is_none()
-                        && !preserved
-                        && r.kind == "type"
-                        && !implements_as_desired(
-                            &desired_state,
-                            &target,
-                            &r.document,
-                            None,
-                            ImplementationScope::Collection,
-                        )
-                    {
-                        p.create_seed(r);
-                        restores.push(Value::string(target.clone()));
+                let redirected_task = collection_setup
+                    && !preserved
+                    && history::is_task_seed(&pack.id, r)
+                    && target
+                        .strip_prefix(&types_folder)
+                        .is_some_and(|path| path != "task.md");
+                if redirected_task && let Some(doc) = live.as_deref() {
+                    p.origin = entry.and_then(|e| e.origin_digest);
+                    history::plan_redirected_task_seed(state, r, doc, &fits, &mut p);
+                } else {
+                    let upgraded = !preserved
+                        && history.zip(live.as_deref()).is_some_and(|(h, doc)| {
+                            history::plan_seed_upgrade(h, r, doc, adopt, &fits, &mut p)
+                        });
+                    if !upgraded {
+                        plan_seed(r, entry, live.as_deref(), preserved, adopt, &fits, &mut p);
+                        // A missing receipted seed is usually preserved. Offer the normal
+                        // create in setup if its format has no remaining implementation.
+                        if collection_setup
+                            && p.action == Action::Preserve
+                            && live.is_none()
+                            && !preserved
+                            && r.kind == "type"
+                            && !implements_as_desired(
+                                &desired_state,
+                                &target,
+                                &r.document,
+                                None,
+                                ImplementationScope::Collection,
+                            )
+                        {
+                            p.create_seed(r);
+                            restores.push(Value::string(target.clone()));
+                        }
                     }
                 }
             }
@@ -971,6 +990,7 @@ fn assess_pack(
                 upgrade_baseline: None,
                 in_use: false,
                 reviewed_merge: false,
+                requires_manual_resolution: false,
             });
         }
     }
