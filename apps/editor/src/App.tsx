@@ -179,6 +179,8 @@ import type { FileAssetSnapshot } from "./file-asset-store";
 import { useLinkTargets } from "./collection-links";
 import type { NoteSurface } from "./use-note-surface";
 import { useSessionLifecycle } from "./use-session-lifecycle";
+import { recordUrl, validId } from "../../record-link";
+import { connectServerUrl } from "./connect-endpoint";
 import { takeRequestedNote } from "./requested-note";
 import {
   activeTab, adjacentTab, changeActiveHistory, closePane, closeTab, emptyWorkspace, focusedPane, focusPane, historyStep, loadWorkspace, nextPane, openBeside, openTab,
@@ -237,6 +239,7 @@ interface NoteNavigationOptions {
 }
 
 interface CollectionAppProps {
+  linkedNote?: { path: string; id: string };
   gateway: CollectionGateway;
   /** The shared collection switcher for the rail header (SDK mode). */
   collectionSwitcher?: EditorCollectionSwitcher;
@@ -244,7 +247,8 @@ interface CollectionAppProps {
 }
 /** The editor over a collection gateway: Connect by default, or the native
  * SDK gateway supplied by `SdkEditorRoot` once its scope is ready. */
-export function App({ gateway, collectionSwitcher, onFeedbackContext }: CollectionAppProps) {
+export function App({ gateway, collectionSwitcher, onFeedbackContext, linkedNote }: CollectionAppProps) {
+  const initialNote = useRef(linkedNote);
   useLingui();
   const noteMenu = useMenuTrigger();
   const selectionMenu = useMenuTrigger();
@@ -810,9 +814,11 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
       const restored = loadWorkspace(mutationScope.current.token().collectionId!);
       changeWorkspace(() => restored);
       // A record another app linked to comes first, then the active tab's note.
-      const remembered = takeRequestedNote(mutationScope.current.token().collectionId!) ?? tabNote(activeTab(restored));
+      const linked = initialNote.current;
+      const requested = takeRequestedNote(mutationScope.current.token().collectionId!);
+      const remembered = linked?.path ?? requested ?? tabNote(activeTab(restored));
       // Open that note alongside description; otherwise query the newest.
-      const rememberedNote = remembered ? openNote(remembered, {}, descriptionLoad) : Promise.resolve(false);
+      const rememberedNote = remembered ? openNote(remembered, { recordId: linked?.id }, descriptionLoad) : Promise.resolve(false);
       const [nextDescription, newestPath] = await Promise.all([
         descriptionLoad, remembered ? undefined : gateway.mostRecentNote().catch(() => undefined)
       ]);
@@ -822,7 +828,8 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
       setPhase("ready");
       let opened = await rememberedNote;
       if (!current() || navigation !== navigationGeneration.current) return;
-      if (!opened) {
+      initialNote.current = undefined;
+      if (!opened && !linked && !requested) {
         setNoteLoading(true);
         const initial = remembered ? await gateway.mostRecentNote().catch(() => undefined) : newestPath;
         if (!current() || navigation !== navigationGeneration.current) return;
@@ -1740,6 +1747,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
   }
 
   function copyFacet(value: string, label: string) {
+    if (!navigator.clipboard) { setNotice(t`Couldn’t copy ${label}.`); return; }
     void navigator.clipboard.writeText(value)
       .then(() => setNotice(t`Copied ${label}.`, "success"))
       .catch(() => setNotice(t`Couldn’t copy ${label}.`));
@@ -1952,11 +1960,31 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
     return paths.map(path => ({ path, id: visibleNoteIds.get(path) }));
   }
 
+  function recordActions(path: string, id?: string) {
+    // Only a connected SDK collection has an identity another app can use.
+    if (!collectionSwitcher || syncState === "unsynced" || !description || !id || !validId(id) || !validId(description.collectionId)) return;
+    const types = document?.id === id ? document.types : notesByPath(allNotes).get(path)?.types;
+    const manuscript = description.contracts.some(contract => contract.id === "dev.mdbase.writer.manuscript"
+      && ["1.0.0-beta.2", "1.0.0-beta.3"].includes(contract.version)
+      && contract.implementations.some(binding => types?.includes(binding.typeName)));
+    const link = { collection: description.collectionId, id, manuscript };
+    const origin = connectServerUrl();
+    return {
+      "copy-record-link": () => copyFacet(recordUrl(origin, link), t`record link`),
+      "open-with": () => { window.open(recordUrl(origin, link, true), "_blank", "noopener,noreferrer"); }
+    };
+  }
+
   function noteActions(path: string, renameLabel?: string, id = visibleNoteIds.get(path)): ActionMenuItem[] {
+    const actions = recordActions(path, id);
     return [
       menuCommand("rename", <Pencil aria-hidden="true" />, () => void renameNote(path, id), mutationsFrozen || !canRenameNotes, renameLabel),
       menuCommand("move", <Folder aria-hidden="true" />, () => setMoveNotes([{ path, id }]), mutationsFrozen || !canRenameNotes),
       menuCommand("duplicate", <Copy aria-hidden="true" />, () => void duplicateNote(path, id), mutationsFrozen || !canCreateNotes),
+      ...(actions ? [
+        { ...menuCommand("open-with", <Browsers aria-hidden="true" />, actions["open-with"]), separatorBefore: true },
+        menuCommand("copy-record-link", <Link2 aria-hidden="true" />, actions["copy-record-link"])
+      ] : []),
       menuCommand("copy-link", <Link2 aria-hidden="true" />, () => copyFacet(`[[${path.replace(/\.md$/i, "")}]]`, t`note link`)),
       menuCommand("copy-path", <Copy aria-hidden="true" />, () => copyFacet(path, t`note path`)),
       menuCommand(pinnedPaths.includes(path) ? "unpin" : "pin", <Pin aria-hidden="true" />, () => togglePin(path)),
@@ -2421,6 +2449,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
         move: canRenameNotes && !mutationsFrozen && !multipleSelected ? () => setMoveNotes([document]) : undefined,
         duplicate: canCreateNotes && !mutationsFrozen ? () => void duplicateNote(document.path, document.id) : undefined,
         delete: canDeleteNotes && !mutationsFrozen && !bulkBusy && !multipleSelected ? () => void requestDelete(document.path, document.id) : undefined,
+        ...recordActions(document.path, document.id),
         "copy-link": () => copyFacet(`[[${document.path.replace(/\.md$/i, "")}]]`, t`note link`),
         "copy-path": () => copyFacet(document.path, t`note path`),
         "attach-file": !attachFileAction.disabled ? attachFileAction.onSelect : undefined,
@@ -2438,7 +2467,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext }: Collecti
       id, label: t`New ${name}`, hint: detail, run: () => openNewNoteOfType(type)
     })) : [], noteViewCommands(chooseNoteSort, setNoteFilter, () => { setSearch(""); setNoteFilter(undefined); }, tagFacets, typeFacets, getSortFields()));
     const commandContext = multipleSelected ? t`Selected notes` : document && !openNew ? noteTitle(document, typeDescriptors) : undefined;
-    const noteCommandIds = new Set(["rename", "open-in-new-tab", "open-beside", "move", "duplicate", "delete", "copy-link", "copy-path", "attach-file", "pin", "unpin", "focus", "properties", "comments", "comment", "outline", "backlinks", "check-note", "move-selected", "delete-selected", "add-tag", "remove-tag", "set-property", "clear-selection"]);
+    const noteCommandIds = new Set(["rename", "open-in-new-tab", "open-beside", "move", "duplicate", "delete", "copy-link", "copy-record-link", "open-with", "copy-path", "attach-file", "pin", "unpin", "focus", "properties", "comments", "comment", "outline", "backlinks", "check-note", "move-selected", "delete-selected", "add-tag", "remove-tag", "set-property", "clear-selection"]);
     for (const entry of quickOpenCommands) if (noteCommandIds.has(entry.id)) entry.context = commandContext;
     if (liveUndo && !liveUndo.busy) quickOpenCommands.unshift({ ...command("undo", liveUndo.onAction, liveUndo.label), context: recoveryAction?.kind === "pin" ? recoveryAction.path : recoveryAction?.kind === "delete" ? noteTitle(recoveryAction.document, typeDescriptors) : recoveryMessage });
     return commands = quickOpenCommands;

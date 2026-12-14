@@ -1424,6 +1424,10 @@ msgstr "コードを渡した人とサーバーのアドレスを確認してく
 msgid "Check whether this change went through before trying again."
 msgstr "もう一度試す前に、変更が反映されたか確認してください。"
 
+#: src/SdkEditorRoot.tsx
+msgid "Check your connection and collection access. The record may have been deleted."
+msgstr "接続とコレクションへのアクセス権を確認してください。レコードは削除された可能性があります。"
+
 #: src/next-editor-records.ts
 msgid "Check your unconfirmed change before making another one. Nothing new was saved."
 msgstr "別の変更を加える前に、未確認の変更を確認してください。新たな保存は行われていません。"
@@ -1930,10 +1934,6 @@ msgctxt "settings view"
 msgid "Copy"
 msgstr "コピー"
 
-#: src/editor-commands.ts
-msgid "Copy link"
-msgstr "リンクをコピー"
-
 #: src/CollectionRail.tsx
 #: src/editor-commands.ts
 #: src/embed-actions.ts
@@ -1944,9 +1944,17 @@ msgstr "パスをコピー"
 msgid "Copy path for {name}"
 msgstr "{name}のパスをコピー"
 
+#: src/editor-commands.ts
+msgid "Copy record link"
+msgstr "レコードのリンクをコピー"
+
 #: src/App.tsx
 msgid "Copy text"
 msgstr "テキストをコピー"
+
+#: src/editor-commands.ts
+msgid "Copy wikilink"
+msgstr "ウィキリンクをコピー"
 
 #: direct/DirectEditor.tsx
 msgid "Copy your text before closing this tab. It will not be sent when you reconnect."
@@ -2055,6 +2063,10 @@ msgstr "「{path}」を開けませんでした。{0}"
 #: src/AttachmentUpload.tsx
 msgid "Couldn’t open the file picker."
 msgstr "ファイル選択画面を開けませんでした。"
+
+#: src/SdkEditorRoot.tsx
+msgid "Couldn’t open this record"
+msgstr "レコードを開けませんでした"
 
 #: src/EmbedPdfViewer.tsx
 #: src/FileViewer.tsx
@@ -4239,6 +4251,10 @@ msgstr "横に開く"
 msgid "Open Types"
 msgstr "型を開く"
 
+#: src/editor-commands.ts
+msgid "Open with…"
+msgstr "アプリを選んで開く…"
+
 #: src/TypeBrowser.tsx
 msgid "Open YAML"
 msgstr "YAML を開く"
@@ -4680,6 +4696,10 @@ msgstr "コレクションに再接続中…"
 #: src/record-source.ts
 msgid "Record frontmatter must be a YAML mapping."
 msgstr "レコードのフロントマターは YAML マッピングにしてください。"
+
+#: src/App.tsx
+msgid "record link"
+msgstr "レコードのリンク"
 
 #: src/PropertiesPanel.tsx
 msgid "Record source"
@@ -6447,6 +6467,7 @@ msgstr "真"
 #: src/EmbedPdfViewer.tsx
 #: src/FileViewer.tsx
 #: src/NoteHistoryPanel.tsx
+#: src/SdkEditorRoot.tsx
 #: src/TypeBrowser.tsx
 #: src/WorkspaceChrome.tsx
 msgid "Try again"

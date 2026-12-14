@@ -1424,6 +1424,10 @@ msgstr "Verifica l’indirizzo del server con chi ti ha dato il codice. Dopo l�
 msgid "Check whether this change went through before trying again."
 msgstr "Verifica se la modifica è stata applicata prima di riprovare."
 
+#: src/SdkEditorRoot.tsx
+msgid "Check your connection and collection access. The record may have been deleted."
+msgstr "Verifica la connessione e l’accesso alla raccolta. Il record potrebbe essere stato eliminato."
+
 #: src/next-editor-records.ts
 msgid "Check your unconfirmed change before making another one. Nothing new was saved."
 msgstr "Controlla la modifica non confermata prima di apportarne un'altra. Non è stato salvato nulla di nuovo."
@@ -1930,10 +1934,6 @@ msgctxt "settings view"
 msgid "Copy"
 msgstr "Copia"
 
-#: src/editor-commands.ts
-msgid "Copy link"
-msgstr "Copia collegamento"
-
 #: src/CollectionRail.tsx
 #: src/editor-commands.ts
 #: src/embed-actions.ts
@@ -1944,9 +1944,17 @@ msgstr "Copia percorso"
 msgid "Copy path for {name}"
 msgstr "Copia percorso per {name}"
 
+#: src/editor-commands.ts
+msgid "Copy record link"
+msgstr "Copia link al record"
+
 #: src/App.tsx
 msgid "Copy text"
 msgstr "Copia testo"
+
+#: src/editor-commands.ts
+msgid "Copy wikilink"
+msgstr "Copia collegamento wiki"
 
 #: direct/DirectEditor.tsx
 msgid "Copy your text before closing this tab. It will not be sent when you reconnect."
@@ -2055,6 +2063,10 @@ msgstr "Impossibile aprire \"{path}\". {0}"
 #: src/AttachmentUpload.tsx
 msgid "Couldn’t open the file picker."
 msgstr "Impossibile aprire la finestra di selezione dei file."
+
+#: src/SdkEditorRoot.tsx
+msgid "Couldn’t open this record"
+msgstr "Impossibile aprire il record"
 
 #: src/EmbedPdfViewer.tsx
 #: src/FileViewer.tsx
@@ -4239,6 +4251,10 @@ msgstr "Apri di lato"
 msgid "Open Types"
 msgstr "Apri Tipi"
 
+#: src/editor-commands.ts
+msgid "Open with…"
+msgstr "Apri con…"
+
 #: src/TypeBrowser.tsx
 msgid "Open YAML"
 msgstr "Apri YAML"
@@ -4680,6 +4696,10 @@ msgstr "Riconnessione alla raccolta…"
 #: src/record-source.ts
 msgid "Record frontmatter must be a YAML mapping."
 msgstr "Il frontmatter del record deve essere una mappatura YAML."
+
+#: src/App.tsx
+msgid "record link"
+msgstr "link al record"
 
 #: src/PropertiesPanel.tsx
 msgid "Record source"
@@ -6447,6 +6467,7 @@ msgstr "Vero"
 #: src/EmbedPdfViewer.tsx
 #: src/FileViewer.tsx
 #: src/NoteHistoryPanel.tsx
+#: src/SdkEditorRoot.tsx
 #: src/TypeBrowser.tsx
 #: src/WorkspaceChrome.tsx
 msgid "Try again"

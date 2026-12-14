@@ -1424,6 +1424,10 @@ msgstr "Сверьте адрес сервера с человеком, кото
 msgid "Check whether this change went through before trying again."
 msgstr "Перед повторной попыткой проверьте, применилось ли изменение."
 
+#: src/SdkEditorRoot.tsx
+msgid "Check your connection and collection access. The record may have been deleted."
+msgstr "Проверьте подключение и доступ к коллекции. Возможно, запись удалена."
+
 #: src/next-editor-records.ts
 msgid "Check your unconfirmed change before making another one. Nothing new was saved."
 msgstr "Проверьте неподтверждённое изменение, прежде чем вносить новое. Ничего нового не сохранено."
@@ -1930,10 +1934,6 @@ msgctxt "settings view"
 msgid "Copy"
 msgstr "Копировать"
 
-#: src/editor-commands.ts
-msgid "Copy link"
-msgstr "Копировать ссылку"
-
 #: src/CollectionRail.tsx
 #: src/editor-commands.ts
 #: src/embed-actions.ts
@@ -1944,9 +1944,17 @@ msgstr "Копировать путь"
 msgid "Copy path for {name}"
 msgstr "Скопировать путь для {name}"
 
+#: src/editor-commands.ts
+msgid "Copy record link"
+msgstr "Скопировать ссылку на запись"
+
 #: src/App.tsx
 msgid "Copy text"
 msgstr "Копировать текст"
+
+#: src/editor-commands.ts
+msgid "Copy wikilink"
+msgstr "Скопировать вики-ссылку"
 
 #: direct/DirectEditor.tsx
 msgid "Copy your text before closing this tab. It will not be sent when you reconnect."
@@ -2055,6 +2063,10 @@ msgstr "Не удалось открыть «{path}». {0}"
 #: src/AttachmentUpload.tsx
 msgid "Couldn’t open the file picker."
 msgstr "Не удалось открыть окно выбора файлов."
+
+#: src/SdkEditorRoot.tsx
+msgid "Couldn’t open this record"
+msgstr "Не удалось открыть запись"
 
 #: src/EmbedPdfViewer.tsx
 #: src/FileViewer.tsx
@@ -4239,6 +4251,10 @@ msgstr "Открыть сбоку"
 msgid "Open Types"
 msgstr "Открыть типы"
 
+#: src/editor-commands.ts
+msgid "Open with…"
+msgstr "Открыть с помощью…"
+
 #: src/TypeBrowser.tsx
 msgid "Open YAML"
 msgstr "Открыть YAML"
@@ -4680,6 +4696,10 @@ msgstr "Повторное подключение к коллекции…"
 #: src/record-source.ts
 msgid "Record frontmatter must be a YAML mapping."
 msgstr "Метаданные записи должны быть отображением YAML."
+
+#: src/App.tsx
+msgid "record link"
+msgstr "ссылку на запись"
 
 #: src/PropertiesPanel.tsx
 msgid "Record source"
@@ -6447,6 +6467,7 @@ msgstr "Истина"
 #: src/EmbedPdfViewer.tsx
 #: src/FileViewer.tsx
 #: src/NoteHistoryPanel.tsx
+#: src/SdkEditorRoot.tsx
 #: src/TypeBrowser.tsx
 #: src/WorkspaceChrome.tsx
 msgid "Try again"

@@ -1424,6 +1424,10 @@ msgstr "Vérifiez l’adresse du serveur avec la personne qui vous a donné le c
 msgid "Check whether this change went through before trying again."
 msgstr "Vérifiez si la modification a été appliquée avant de réessayer."
 
+#: src/SdkEditorRoot.tsx
+msgid "Check your connection and collection access. The record may have been deleted."
+msgstr "Vérifiez votre connexion et votre accès à la collection. La fiche a peut-être été supprimée."
+
 #: src/next-editor-records.ts
 msgid "Check your unconfirmed change before making another one. Nothing new was saved."
 msgstr "Vérifiez votre modification non confirmée avant d’en effectuer une autre. Rien de nouveau n’a été enregistré."
@@ -1930,10 +1934,6 @@ msgctxt "settings view"
 msgid "Copy"
 msgstr "Copier"
 
-#: src/editor-commands.ts
-msgid "Copy link"
-msgstr "Copier le lien"
-
 #: src/CollectionRail.tsx
 #: src/editor-commands.ts
 #: src/embed-actions.ts
@@ -1944,9 +1944,17 @@ msgstr "Copier le chemin"
 msgid "Copy path for {name}"
 msgstr "Copier le chemin de {name}"
 
+#: src/editor-commands.ts
+msgid "Copy record link"
+msgstr "Copier le lien vers la fiche"
+
 #: src/App.tsx
 msgid "Copy text"
 msgstr "Copier le texte"
+
+#: src/editor-commands.ts
+msgid "Copy wikilink"
+msgstr "Copier le lien wiki"
 
 #: direct/DirectEditor.tsx
 msgid "Copy your text before closing this tab. It will not be sent when you reconnect."
@@ -2055,6 +2063,10 @@ msgstr "Impossible d’ouvrir « {path} ». {0}"
 #: src/AttachmentUpload.tsx
 msgid "Couldn’t open the file picker."
 msgstr "Impossible d’ouvrir le sélecteur de fichiers."
+
+#: src/SdkEditorRoot.tsx
+msgid "Couldn’t open this record"
+msgstr "Impossible d’ouvrir cette fiche"
 
 #: src/EmbedPdfViewer.tsx
 #: src/FileViewer.tsx
@@ -4239,6 +4251,10 @@ msgstr "Ouvrir sur le côté"
 msgid "Open Types"
 msgstr "Ouvrir les types"
 
+#: src/editor-commands.ts
+msgid "Open with…"
+msgstr "Ouvrir avec…"
+
 #: src/TypeBrowser.tsx
 msgid "Open YAML"
 msgstr "Ouvrir le YAML"
@@ -4680,6 +4696,10 @@ msgstr "Reconnexion à la collection…"
 #: src/record-source.ts
 msgid "Record frontmatter must be a YAML mapping."
 msgstr "Les métadonnées YAML d’un document doivent être un mappage YAML."
+
+#: src/App.tsx
+msgid "record link"
+msgstr "lien vers la fiche"
 
 #: src/PropertiesPanel.tsx
 msgid "Record source"
@@ -6447,6 +6467,7 @@ msgstr "Vrai"
 #: src/EmbedPdfViewer.tsx
 #: src/FileViewer.tsx
 #: src/NoteHistoryPanel.tsx
+#: src/SdkEditorRoot.tsx
 #: src/TypeBrowser.tsx
 #: src/WorkspaceChrome.tsx
 msgid "Try again"

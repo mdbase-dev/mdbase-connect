@@ -1424,6 +1424,10 @@ msgstr "Prüfen Sie die Serveradresse zusammen mit der Person, die Ihnen den Cod
 msgid "Check whether this change went through before trying again."
 msgstr "Prüfen Sie vor einem erneuten Versuch, ob die Änderung übernommen wurde."
 
+#: src/SdkEditorRoot.tsx
+msgid "Check your connection and collection access. The record may have been deleted."
+msgstr "Prüfe deine Verbindung und den Zugriff auf die Sammlung. Der Datensatz wurde möglicherweise gelöscht."
+
 #: src/next-editor-records.ts
 msgid "Check your unconfirmed change before making another one. Nothing new was saved."
 msgstr "Prüfen Sie Ihre unbestätigte Änderung, bevor Sie eine weitere vornehmen. Es wurde nichts Neues gespeichert."
@@ -1930,10 +1934,6 @@ msgctxt "settings view"
 msgid "Copy"
 msgstr "Kopieren"
 
-#: src/editor-commands.ts
-msgid "Copy link"
-msgstr "Link kopieren"
-
 #: src/CollectionRail.tsx
 #: src/editor-commands.ts
 #: src/embed-actions.ts
@@ -1944,9 +1944,17 @@ msgstr "Pfad kopieren"
 msgid "Copy path for {name}"
 msgstr "Pfad für {name} kopieren"
 
+#: src/editor-commands.ts
+msgid "Copy record link"
+msgstr "Link zum Datensatz kopieren"
+
 #: src/App.tsx
 msgid "Copy text"
 msgstr "Text kopieren"
+
+#: src/editor-commands.ts
+msgid "Copy wikilink"
+msgstr "Wikilink kopieren"
 
 #: direct/DirectEditor.tsx
 msgid "Copy your text before closing this tab. It will not be sent when you reconnect."
@@ -2055,6 +2063,10 @@ msgstr "„{path}“ konnte nicht geöffnet werden. {0}"
 #: src/AttachmentUpload.tsx
 msgid "Couldn’t open the file picker."
 msgstr "Die Dateiauswahl konnte nicht geöffnet werden."
+
+#: src/SdkEditorRoot.tsx
+msgid "Couldn’t open this record"
+msgstr "Datensatz konnte nicht geöffnet werden"
 
 #: src/EmbedPdfViewer.tsx
 #: src/FileViewer.tsx
@@ -4239,6 +4251,10 @@ msgstr "Daneben öffnen"
 msgid "Open Types"
 msgstr "Typen öffnen"
 
+#: src/editor-commands.ts
+msgid "Open with…"
+msgstr "Öffnen mit…"
+
 #: src/TypeBrowser.tsx
 msgid "Open YAML"
 msgstr "YAML öffnen"
@@ -4680,6 +4696,10 @@ msgstr "Verbindung zur Sammlung wird wiederhergestellt…"
 #: src/record-source.ts
 msgid "Record frontmatter must be a YAML mapping."
 msgstr "Frontmatter des Datensatzes muss eine YAML-Zuordnung sein."
+
+#: src/App.tsx
+msgid "record link"
+msgstr "Link zum Datensatz"
 
 #: src/PropertiesPanel.tsx
 msgid "Record source"
@@ -6447,6 +6467,7 @@ msgstr "Wahr"
 #: src/EmbedPdfViewer.tsx
 #: src/FileViewer.tsx
 #: src/NoteHistoryPanel.tsx
+#: src/SdkEditorRoot.tsx
 #: src/TypeBrowser.tsx
 #: src/WorkspaceChrome.tsx
 msgid "Try again"
