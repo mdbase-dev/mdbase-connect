@@ -18,7 +18,7 @@
     "@lingui/react": "6.9.0",
     "@mdbase-dev/connect-protocol": "workspace:*",
     "@mdbase-dev/i18n": "workspace:*",
-    "@mdbase-dev/sdk": "file:../editor/vendor/sdk-638bd47a-production-0.9.58.tgz",
+    "@mdbase-dev/sdk": "file:../editor/vendor/sdk-398cf553-production-0.9.60.tgz",
     "@mdbase-dev/ui": "workspace:*",
     "@mdbase/connect-management": "workspace:*",
     "@mdbase/connect-ui": "workspace:*",
