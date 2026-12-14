@@ -381,6 +381,51 @@ fn resource_writes_end_the_batch_and_must_stay_valid() {
     );
 }
 
+#[test]
+fn mixed_resource_batch_uses_only_preceding_changes_and_keeps_guards() {
+    let state = base_state();
+    let remove = Op::ResourceDelete(mdbn_core::intent::ResourceDelete {
+        path: "_types/task.md".into(),
+        base_revision: Some(revision(TASK)),
+    });
+    let create = Op::Create(Create {
+        id: id(10),
+        path: Some("view.base".into()),
+        ..Create::default()
+    });
+    let config = Op::ResourcePut(ResourcePut {
+        path: "mdbase.yaml".into(),
+        doc: format!("{CONFIG}  record_extensions: [md, base]\n"),
+        base_revision: Some(revision(CONFIG)),
+        must_not_exist: false,
+    });
+    let mut m = mutation(vec![remove, create, config]);
+    let error = mdbn_core::plan(&m, &state, &head()).unwrap_err();
+    assert_eq!(error.op_index, Some(1));
+    assert_eq!(error.reason.as_deref(), Some("not_a_record_path"));
+
+    m.ops.swap(1, 2);
+    let planned = mdbn_core::plan(&m, &state, &head()).unwrap();
+    assert!(matches!(
+        planned.effects.as_slice(),
+        [
+            Effect::RemoveResource { .. },
+            Effect::PutResource { .. },
+            Effect::PutRecord { .. }
+        ]
+    ));
+
+    let Op::ResourcePut(put) = &mut m.ops[1] else {
+        unreachable!()
+    };
+    put.base_revision = Some(revision("stale"));
+    let error = mdbn_core::plan(&m, &state, &head()).unwrap_err();
+    assert_eq!(error.op_index, Some(1));
+    assert_eq!(error.reason.as_deref(), Some("revision"));
+    assert_eq!(state.resource("_types/task.md").as_deref(), Some(TASK));
+    assert!(state.record(&id(10)).is_none());
+}
+
 // ------------------------------------------------------------- properties
 
 /// splitmix64: a tiny deterministic generator for the property tests.

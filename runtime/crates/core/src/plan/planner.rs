@@ -209,24 +209,26 @@ pub(super) fn run(
         ends_batch: false,
         op: 0,
     };
-    let resource_batch = super::resources::stage_resource_batch(m, state);
+    let resource_batch = super::resources::stage_resource_batch(m, state, opts.stage)?;
     for (i, op) in m.ops.iter().enumerate() {
         ctx.op = u32::try_from(i).unwrap_or(u32::MAX);
         // Writes need a loadable catalog; observed external changes do not.
-        let catalog = ov.catalog();
         let needs_catalog = ctx.api()
             && !matches!(
                 op,
                 Op::ResourcePut(_) | Op::ResourceDelete(_) | Op::ConflictDismiss(_)
             );
-        if needs_catalog && !catalog.is_valid() && ctx.stage != Stage::Resurrect {
-            let mut r = Rejection::new(
-                RejectCode::CollectionInvalid,
-                None,
-                "the collection configuration does not load",
-            );
-            r.issues = catalog.issues().to_vec();
-            return Err(ctx.reject(r));
+        if needs_catalog && !ctx.resurrect() {
+            let catalog = ov.catalog();
+            if !catalog.is_valid() {
+                let mut r = Rejection::new(
+                    RejectCode::CollectionInvalid,
+                    None,
+                    "the collection configuration does not load",
+                );
+                r.issues = catalog.issues().to_vec();
+                return Err(ctx.reject(r));
+            }
         }
         let res = match op {
             Op::Create(c) => super::records::create(&mut ctx, &mut ov, c),
@@ -269,7 +271,16 @@ pub(super) fn run(
             }
         };
         match res {
-            Ok(()) => {}
+            Ok(()) => {
+                // Resurrection can skip earlier writes. Its actual final registry
+                // may therefore differ from the staged one.
+                if let Some(batch) = &resource_batch
+                    && i == batch.last_write
+                    && !ctx.resurrect()
+                {
+                    ov.use_staged_catalog(batch.after.clone());
+                }
+            }
             // Resurrection never rejects. Every S-class check has a
             // resolution above; anything left is a request-tier failure the
             // original submit already passed, so the op is skipped and
@@ -332,4 +343,91 @@ pub(super) fn run(
         link_rewrites: ctx.link_rewrites,
         broken_links: ctx.broken_links,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ids::Uuid;
+    use crate::intent::{Create, OpClock, ResourceDelete};
+    use crate::state::MemState;
+
+    fn removals(count: u8, mixed: bool) -> (MemState, Mutation) {
+        let mut state = MemState::new();
+        let mut ops = Vec::new();
+        for i in 1..=count {
+            let path = format!("_types/t{i}.md");
+            state.insert_resource(&path, &format!("---\nkind: mdbase.type\nname: t{i}\n---\n"));
+            ops.push(Op::ResourceDelete(ResourceDelete {
+                path,
+                base_revision: None,
+            }));
+            if mixed {
+                ops.push(Op::Create(Create {
+                    id: Uuid([i; 16]),
+                    path: Some(format!("note{i}.md")),
+                    ..Create::default()
+                }));
+            }
+        }
+        (
+            state,
+            Mutation {
+                id: Uuid([200; 16]),
+                origin: Uuid([201; 16]),
+                base_seq: 0,
+                clock: OpClock {
+                    instant_ms: 0,
+                    tz: "UTC".into(),
+                    local_date: "1970-01-01".into(),
+                },
+                seed: [0; 32],
+                source: Source::Api,
+                ops,
+                on_behalf: None,
+                conflict_mode: ConflictMode::Record,
+                validated_at: None,
+                room: None,
+            },
+        )
+    }
+
+    #[test]
+    fn resource_batch_compiles_only_the_staged_catalog() {
+        let (state, m) = removals(12, false);
+        let result = crate::plan(&m, &state, &PlanOptions { stage: Stage::Head });
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(state.resource_scans.get(), 1);
+    }
+
+    #[test]
+    fn mixed_batch_bounds_intermediate_catalogs_at_submit() {
+        let (state, m) = removals(9, true);
+        let opts = PlanOptions {
+            stage: Stage::Submit { level: Level::Warn },
+        };
+        let result = crate::plan(&m, &state, &opts);
+        assert!(
+            matches!(
+                result,
+                Err(Rejection {
+                    code: RejectCode::TooLarge,
+                    op_index: Some(16),
+                    ..
+                })
+            ),
+            "{result:?}"
+        );
+        assert_eq!(state.resource_scans.get(), 0);
+
+        // Verification of previously admitted entries must remain possible.
+        let replay = crate::plan(&m, &state, &PlanOptions { stage: Stage::Head });
+        assert!(replay.is_ok(), "{replay:?}");
+        assert_eq!(state.resource_scans.get(), 9);
+
+        let (state, m) = removals(8, true);
+        let result = crate::plan(&m, &state, &opts);
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(state.resource_scans.get(), 8);
+    }
 }
