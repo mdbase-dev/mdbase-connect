@@ -62,12 +62,21 @@ export class CollectionIndexController {
       return { cancelled: false, notes: this.state.notes };
     });
   }
-  hydrate(): Promise<void> {
-    if (this.hydration) return this.hydration;
+  hydrate(ids?: readonly string[]): Promise<void> {
     if (!this.observation) return Promise.resolve();
+    if (this.hydration) {
+      // A watch update can request titles while the previous read is still
+      // running. Only the latest inventory still needs its request.
+      const { notes } = this.state;
+      return this.hydration.then(() => {
+        if (this.state.notes === notes && !this.state.contentComplete && !this.state.contentError)
+          return this.hydrate(ids);
+      });
+    }
     this.publish({ ...this.state, contentIndexing: true, contentError: undefined });
-    const promise = this.observation.hydrate().then(outcome => {
-      if (!outcome.ok && !isCancelled(outcome.problem)) this.publish({ ...this.state, contentError: this.errorMessage(observationError(outcome.problem)) });
+    const observation = this.observation;
+    const promise = observation.hydrate(ids).then(outcome => {
+      if (this.observation === observation && !outcome.ok && !isCancelled(outcome.problem)) this.publish({ ...this.state, contentError: this.errorMessage(observationError(outcome.problem)) });
     }).finally(() => {
       if (this.hydration === promise) {
         this.hydration = undefined;

@@ -96,9 +96,36 @@ export class NativeNoteObservation implements NoteObservation {
 
   refresh(): Promise<ObservationOutcome> { return this.load(this.includeBody); }
 
-  hydrate(): Promise<ObservationOutcome> {
+  hydrate(ids?: readonly string[]): Promise<ObservationOutcome> {
     if (this.includeBody && this.snapshot.state === "ready") return Promise.resolve({ ok: true });
+    // readMany issues eight gets at a time. For dense selections use the
+    // existing paged scan when it takes fewer rounds (or exceeds the SDK cap).
+    if (ids && ids.length <= Math.min(1000, 8 * Math.ceil(this.confirmed.size / PAGE_SIZE))) {
+      return this.loadTitles(ids);
+    }
     return this.load(true);
+  }
+
+  private async loadTitles(ids: readonly string[]): Promise<ObservationOutcome> {
+    const signal = this.lifetime.signal;
+    try {
+      const records = await this.client.readMany(ids, { include: { body: true }, signal });
+      this.check(signal);
+      let changed = false;
+      for (const record of records) {
+        const note = this.confirmed.get(record.id);
+        // A watch update or reload may have overtaken this read. Only enrich
+        // the exact revision already in the inventory, never replace metadata.
+        if (!note || note.revision !== record.revision || note.body !== undefined) continue;
+        this.confirmed.set(record.id, { ...note, body: record.body });
+        changed = true;
+      }
+      if (changed) this.publish({}, "reload");
+      return { ok: true };
+    } catch (error) {
+      if (this.closed || signal.aborted || isMdbaseError(error, "cancelled")) return cancelled();
+      return { ok: false, problem: nativeProblem(error) };
+    }
   }
 
   optimistic(upserts: readonly Note[], removed: readonly string[] = []): { commit(): void; rollback(): void } {
