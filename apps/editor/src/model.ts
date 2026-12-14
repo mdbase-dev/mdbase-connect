@@ -334,7 +334,7 @@ export interface NoteObservation {
   subscribe(listener: (snapshot: NoteObservationSnapshot, delta: { readonly reason: "page" | "reload" | "changes" | "local" | "status" }) => void): () => void;
   subscribeChanges(listener: (change: EditorCollectionChange) => void): () => void;
   refresh(): Promise<ObservationOutcome>;
-  hydrate(): Promise<ObservationOutcome>;
+  hydrate(ids?: readonly string[]): Promise<ObservationOutcome>;
   /** Commit only after the write succeeds; a later reread retires a committed overlay. */
   optimistic(upserts: readonly QueryRecord<NoteFrontmatter>[], removed?: readonly string[]): { commit(): void; rollback(): void };
   close(): void;
