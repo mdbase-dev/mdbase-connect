@@ -30,6 +30,7 @@ async function loadNote(page: Page, text: string, marker: string) {
     const content = document.querySelector<HTMLElement & { cmTile?: { root: { view: import("@codemirror/view").EditorView } } }>(".cm-content[aria-label='Note body']")!;
     const view = content.cmTile!.root.view;
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } });
+    if (view.state.doc.toString() !== text) throw new Error("Editor did not load the typing fixture");
     const at = view.state.doc.lineAt(text.indexOf(marker)).to;
     view.dispatch({ selection: { anchor: at }, scrollIntoView: true });
     view.focus();
@@ -94,7 +95,8 @@ test("profiles typing latency in a large note", { tag: "@performance" }, async (
       });
       await navigateToEditor(page, 10);
       const body = page.getByRole("textbox", { name: "Note body", exact: true });
-      await expect(body).toBeVisible();
+      // The note can be visible while the session still rejects edits.
+      await expect(body).toBeEditable();
       await loadNote(page, text, marker);
       await page.waitForTimeout(1_000);
       await (await context.newCDPSession(page)).send("Emulation.setCPUThrottlingRate", { rate: cpu });
