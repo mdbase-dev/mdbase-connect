@@ -526,6 +526,11 @@ function registerIpc(): void {
       "--checked-code", sas
     ], 250_000)).finally(() => pendingDevices.invalidate());
   });
+  ipcMain.handle("connect:devices:ask-again", async (event, id: unknown) => {
+    trustedIpc(event);
+    const collection = collectionIdOf(id);
+    return bootGate.request(() => daemonCli().run(["device", "ask-again", collection], 30_000));
+  });
   ipcMain.handle("connect:devices:reject", async (event, input: unknown) => {
     trustedIpc(event);
     const value = asObject(input, "Invalid request.");

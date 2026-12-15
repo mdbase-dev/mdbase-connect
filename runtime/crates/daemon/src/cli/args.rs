@@ -367,6 +367,11 @@ pub(super) enum AccessCmd {
 
 #[derive(Debug, Subcommand)]
 pub(super) enum DeviceCmd {
+    /// Restart automatic approval requests on this waiting computer for 30 minutes.
+    AskAgain {
+        /// Collection ID, ID prefix or name.
+        collection: String,
+    },
     /// Other computers waiting to open a private collection here.
     Pending {
         /// Only this collection (ID, ID prefix or name).

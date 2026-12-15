@@ -43,6 +43,7 @@ pub async fn run_with(
         account: std::sync::Mutex::new(Account::default()),
         account_gate: Mutex::new(()),
         link_prompt: Mutex::new(()),
+        approval_wake: Default::default(),
         device_approvals: Default::default(),
         authority: crate::authority::Authority::default(),
         confirmer: std::sync::RwLock::new(Arc::from(confirmer)),

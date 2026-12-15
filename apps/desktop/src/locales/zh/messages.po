@@ -383,6 +383,10 @@ msgstr "你使用过的 mdbase Connect 应用会在迁移到此电脑的{movedWa
 msgid "Archive/Recordings"
 msgstr "归档/录音"
 
+#: src/renderer/collections-view.tsx
+msgid "Ask again"
+msgstr "重新请求"
+
 #: src/renderer/main.tsx
 msgid "Ask before new apps connect"
 msgstr "新应用连接前询问"
@@ -396,6 +400,10 @@ msgstr "请求于 {0}"
 msgctxt "File types that sync"
 msgid "Audio"
 msgstr "音频"
+
+#: src/renderer/collections-view.tsx
+msgid "Automatic requests stop after 30 minutes. Ask again when your other computer is ready."
+msgstr "自动请求将在 30 分钟后停止。另一台电脑准备好后，请重新请求。"
 
 #: src/renderer/main.tsx
 msgid "Available in installed builds"

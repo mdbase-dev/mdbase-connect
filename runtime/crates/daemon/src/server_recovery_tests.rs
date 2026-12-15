@@ -224,6 +224,7 @@ async fn a_storage_fence_reopens_at_once_without_a_sync_failure() {
         collection,
         [device, device],
         Arc::new(tokio::sync::Notify::new()),
+        tokio::sync::mpsc::unbounded_channel().0,
     ));
     open(&d, collection, pin, Origin::Created).await;
     let ready = || async {

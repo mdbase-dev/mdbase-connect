@@ -1199,6 +1199,7 @@ impl CollectionHost {
             last_sync_failure,
             other_devices_online: self.other_devices_online,
             approval_code: None,
+            approval_paused: false,
             notices,
         }
     }
@@ -1285,6 +1286,9 @@ impl Observation {
             status.state = status.state.observed(status.mode, Some(&counters));
             status.sync = Some(counters);
             status.approval_code = approval_code.ok().flatten();
+            status.approval_paused = status.approval_code.is_none()
+                && status.state == CollectionState::Opening
+                && runtime.approval_paused.load(Ordering::Relaxed);
         }
         status
     }
