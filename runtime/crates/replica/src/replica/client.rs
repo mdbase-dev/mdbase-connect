@@ -6,7 +6,7 @@ mod contract_records;
 mod describe;
 pub(crate) mod pending;
 mod per_record;
-mod projected_query;
+pub(super) mod projected_query;
 mod resolve_links;
 mod resources;
 mod type_packs;

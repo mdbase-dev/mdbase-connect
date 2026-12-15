@@ -55,6 +55,18 @@ fn retain_map(left: &mut u64, map: &mdbn_core::value::Map) -> ApiResult<()> {
     })
 }
 
+pub(in crate::replica) fn retain_match(
+    left: &mut u64,
+    evaluated: &mdbn_core::query::Evaluated,
+) -> ApiResult<()> {
+    retain_map(left, &evaluated.projections)?;
+    retain_map(left, &evaluated.values)?;
+    for key in evaluated.sort_keys.iter().flatten() {
+        retain_value(left, key)?;
+    }
+    retain_bytes(left, 256 + 128 * evaluated.sort_hints.len() as u64)
+}
+
 /// Borrowed, per-invocation reader. Infallible Core lookups latch the FIRST
 /// original failure; callers discard every evaluated value on failure.
 struct QueryState<'a> {
@@ -359,7 +371,7 @@ impl<S: Store> Replica<S> {
         };
         let mut rows = Vec::new();
         let mut diagnostics = Vec::new();
-        let mut retained_left = 1 << 20;
+        let mut retained_left = super::super::query_driver::MAX_BYTES;
         for id in state.ids(candidate)? {
             let Some((record, position)) = state.read(&id) else {
                 continue;
@@ -403,15 +415,7 @@ impl<S: Store> Replica<S> {
                 }
             }
             if evaluated.verdict == Verdict::Match {
-                retain_map(&mut retained_left, &evaluated.projections)?;
-                retain_map(&mut retained_left, &evaluated.values)?;
-                for key in evaluated.sort_keys.iter().flatten() {
-                    retain_value(&mut retained_left, key)?;
-                }
-                retain_bytes(
-                    &mut retained_left,
-                    256 + 128 * evaluated.sort_hints.len() as u64,
-                )?;
+                retain_match(&mut retained_left, &evaluated)?;
             }
             diagnostics.append(&mut evaluated.diagnostics);
             match &evaluated.verdict {

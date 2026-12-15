@@ -649,7 +649,9 @@ impl<S: Store> Replica<S> {
                 || self.layer.catalog().is_some()
                 || q.limit.is_none_or(|n| n == 0 || n > MAX_SELECTED)
                 || !q.projections.is_empty()
-                || !q.select.is_empty()
+                || q.select
+                    .iter()
+                    .any(|s| !matches!(s, mdbn_core::query::Selection::Field(_)))
                 || !q.group_by.is_empty()
                 || !q.summaries.is_empty())
         {
@@ -691,12 +693,27 @@ impl<S: Store> Replica<S> {
         let plan = mdbn_core::query::compile(&q, &self.catalog).map_err(|e| {
             ErrorCode::InvalidRequest.err_with_reason("invalid_query", format!("{e:?}"))
         })?;
+        let profile = mdbn_core::query::profile::lower(&plan, &self.catalog);
+        let record_local =
+            q.context_path.is_none() && !plan.requirements.links && !plan.requirements.context;
+        // Only page field selections when no skipped candidate can contribute
+        // diagnostics and no other record is needed to evaluate the page.
+        if !q.select.is_empty()
+            && (!record_local
+                || !self.layer.touched_ids().is_empty()
+                || !matches!(&profile, Ok(p) if p.diagnostics_exact))
+        {
+            return if saved.is_some() {
+                Err(stale())
+            } else {
+                self.run_query(session, query, include, now)
+            };
+        }
         // Pending edits merge into a keyset page only in path order, over a
         // `where` the index expresses. Anything else is answered whole.
         if saved.is_none()
             && !self.layer.touched_ids().is_empty()
-            && (!plan.order.is_empty()
-                || mdbn_core::query::profile::lower(&plan, &self.catalog).is_err())
+            && (!plan.order.is_empty() || profile.is_err())
         {
             return self.run_query(session, query, include, now);
         }
@@ -706,18 +723,16 @@ impl<S: Store> Replica<S> {
         let mut refusal = None;
         let residual_frontier = match saved.as_ref().map(|s| &s.payload) {
             Some(Payload::Residual { frontier, .. }) => Some(Some(frontier)),
-            None if mdbn_core::query::profile::lower(&plan, &self.catalog).is_err() => {
-                match self.run_query(session, query, include, now) {
-                    Err(e)
-                        if e.problem().reason.as_deref() == Some("query_budget_exceeded")
-                            && !plan.requirements.links =>
-                    {
-                        refusal = Some(e);
-                        Some(None)
-                    }
-                    answer => return answer,
+            None if profile.is_err() => match self.run_query(session, query, include, now) {
+                Err(e)
+                    if e.problem().reason.as_deref() == Some("query_budget_exceeded")
+                        && !plan.requirements.links =>
+                {
+                    refusal = Some(e);
+                    Some(None)
                 }
-            }
+                answer => return answer,
+            },
             _ => None,
         };
         self.trace_query("prepare_done");
@@ -739,7 +754,22 @@ impl<S: Store> Replica<S> {
                 super::query_driver::Window::BudgetBounded,
             ),
         };
-        let residual = residual_frontier.is_some();
+        let mut residual = residual_frontier.is_some();
+        // Core can express a predicate whose field the store does not hold.
+        // Try the type/order seek before spending any source budget on a scan.
+        // An absent order field declines that seek too, preserving the fallback.
+        let page = if matches!(page, Ok(Err(super::query_driver::Decline::Field)))
+            && saved.is_none()
+            && q.where_.is_some()
+            && record_local
+            && (self.fallback_budget().is_some() || !q.select.is_empty())
+            && let Some(page) = self.residual_query_page(&plan, &env, include, None)?
+        {
+            residual = true;
+            Ok(Ok(page))
+        } else {
+            page
+        };
         self.require(session, crate::policy::capability::READ)?;
         if self.cursor_stamp(session)? != stamp {
             return Err(stale());
@@ -761,6 +791,10 @@ impl<S: Store> Replica<S> {
             }
             Err(_) => return Err(stale()),
         };
+        if !q.select.is_empty() {
+            page.result.columns = Some(plan.columns().into_iter().map(|(name, _)| name).collect());
+            page.result.diagnostics = Some(Vec::new());
+        }
         self.trace_query("check_after");
         // A residual page may read only records that do not match; it still
         // advances.
