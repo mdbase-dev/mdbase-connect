@@ -137,6 +137,27 @@ it("owns one subscription across overlapping device binds and releases it on dis
   expect(pipes.stats().sockets).toBe(0);
 });
 
+it("refuses a second bind while the first is still subscribing", async () => {
+  const { bind, broker, device, devices, id, socket } = relayDevice();
+  let finish!: () => void;
+  const held = new Promise<void>((resolve) => { finish = resolve; });
+  const subscribe = vi.spyOn(broker, "subscribePipe").mockImplementationOnce(async () => {
+    await held;
+    return { close: async () => {} };
+  });
+  const first = bind();
+  await vi.waitFor(() => expect(subscribe).toHaveBeenCalledTimes(1));
+  expect(devices.boundDevice(socket)).toBeUndefined();
+  await bind();
+  finish();
+  await first;
+  expect(subscribe).toHaveBeenCalledTimes(1);
+  expect(device.send.mock.calls.map(([raw]) => JSON.parse(raw))).toEqual([
+    { type: "device_bind_failed", reason: "already_bound" },
+    { type: "device_bound", device_id: id, noise_pipes: true }
+  ]);
+});
+
 it("allows a verified retry after a bad signature and a failed subscription", async () => {
   const { bind, broker, device, devices, id, pipes, socket } = relayDevice();
   const subscribe = vi.spyOn(broker, "subscribePipe").mockRejectedValueOnce(new Error("offline"));
