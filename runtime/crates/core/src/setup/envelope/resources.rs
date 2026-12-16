@@ -129,6 +129,16 @@ pub(super) fn compact_pack_lock(operations: &mut Vec<Op>) {
         });
     }
 }
+/// Move every file removal up to the first one. Each frees the path of a later
+/// resource write, so removing them together keeps the writes in one group
+/// (`plan::MAX_RESOURCE_GROUPS`) however many files the setup replaces.
+pub(super) fn group_file_deletes(operations: &mut [Op]) {
+    let is_delete = |op: &Op| matches!(op, Op::FileDelete(_));
+    if let Some(first) = operations.iter().position(is_delete) {
+        // Stable: removals and the remaining operations each keep their order.
+        operations[first..].sort_by_key(|op| !is_delete(op));
+    }
+}
 /// Assess supplied resource DATA only; no file enumeration, promotion or
 /// caller-labelled trusted revision. Operations still require atomic head checks.
 /// `adopt` holds reviewed adoptions (see [`reviewed_resource_adoptions`]).

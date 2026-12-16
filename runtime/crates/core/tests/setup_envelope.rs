@@ -1,5 +1,5 @@
 //! Complete pure envelope staging, not authenticated provider publication.
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::result_large_err)]
 use mdbn_core::ids::{FileId, Hash, Uuid, revision};
 use mdbn_core::intent::{BlobRef, FileContent, Op, OpClock};
 use mdbn_core::plan::Effect;
@@ -209,7 +209,12 @@ fn requirement_inventory_short_pages_continue_and_repeated_pages_refuse() {
         "collection_setup_metadata_unavailable"
     );
 }
-fn apply_ops(f: &mut Fixture, ops: Vec<Op>, c: &OpClock) {
+fn plan_ops(
+    f: &Fixture,
+    ops: Vec<Op>,
+    c: &OpClock,
+    stage: mdbn_core::plan::Stage,
+) -> Result<mdbn_core::plan::Planned, mdbn_core::plan::Rejection> {
     let m = mdbn_core::intent::Mutation {
         id: id(90),
         origin: id(91),
@@ -223,14 +228,10 @@ fn apply_ops(f: &mut Fixture, ops: Vec<Op>, c: &OpClock) {
         validated_at: None,
         room: None,
     };
-    let p = mdbn_core::plan(
-        &m,
-        &f.state,
-        &mdbn_core::plan::PlanOptions {
-            stage: mdbn_core::plan::Stage::Head,
-        },
-    )
-    .unwrap();
+    mdbn_core::plan(&m, &f.state, &mdbn_core::plan::PlanOptions { stage })
+}
+fn apply_ops(f: &mut Fixture, ops: Vec<Op>, c: &OpClock) {
+    let p = plan_ops(f, ops, c, mdbn_core::plan::Stage::Head).unwrap();
     f.state.apply(&p);
     f.files.retain(|row| f.state.file(&row.id).is_some());
     f.revision = Hash::of(b"applied head");
@@ -381,6 +382,67 @@ fn schema_pack(application: &str) -> mdbn_core::setup::envelope::CollectionSetup
             installed_by: application.into(),
             ..Default::default()
         },
+    }
+}
+
+/// Replacing more files than the planner allows resource-write groups still
+/// makes one submittable mutation.
+#[test]
+fn setup_replacing_many_identical_files_stays_within_the_submit_limit() {
+    let count = mdbn_core::plan::MAX_RESOURCE_GROUPS + 4;
+    let schema = |n: usize| format!("{{\"$id\": \"s{n}\", \"type\": \"object\"}}\n");
+    let mut f = Fixture::new();
+    let mut manifest =
+        String::from("kind: mdbase.type-pack\nid: example.many\nversion: 1.0.0\nresources:\n");
+    for n in 0..count {
+        let path = format!("_schemas/s{n}.schema.json");
+        f.file(u8::try_from(n + 10).unwrap(), &path, &schema(n));
+        manifest.push_str(&format!(
+            "  - kind: schema\n    mode: managed\n    source: \"{n}\"\n    target: {path}\n    digest: {}\n",
+            revision(&schema(n))
+        ));
+    }
+    let mut s = setup();
+    s.type_packs
+        .push(mdbn_core::setup::envelope::CollectionSetupTypePack {
+            pack: mdbn_core::packs::load_pack(&manifest, &|source| {
+                source.parse().ok().map(|n: usize| schema(n))
+            })
+            .unwrap(),
+            options: mdbn_core::packs::AssessOptions {
+                installed_by: s.application_id.clone(),
+                ..Default::default()
+            },
+        });
+    let c = clock();
+    let a = assess_collection_setup(&f, &s, &c).unwrap();
+    assert!(a.applicable, "{a:?}");
+    let (_, ops) =
+        apply_collection_setup(&f, &s, &c, a.collection_revision, a.assessment_digest).unwrap();
+    assert_eq!(
+        ops.iter()
+            .filter(|op| matches!(op, Op::FileDelete(_)))
+            .count(),
+        count
+    );
+    plan_ops(
+        &f,
+        ops.clone(),
+        &c,
+        mdbn_core::plan::Stage::Submit {
+            level: mdbn_core::intent::Level::Error,
+        },
+    )
+    .unwrap();
+    apply_ops(&mut f, ops, &c);
+    for n in 0..count {
+        assert!(f.state.file(&id(u8::try_from(n + 10).unwrap())).is_none());
+        assert_eq!(
+            f.state
+                .resource(&format!("_schemas/s{n}.schema.json"))
+                .as_deref(),
+            Some(schema(n).as_str())
+        );
     }
 }
 

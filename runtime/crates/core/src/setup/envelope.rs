@@ -814,6 +814,7 @@ fn assess_setup(
         // Each pack assesses against its successive overlay, but the atomic
         // publication writes the shared lock once: final bytes, original CAS.
         resources::compact_pack_lock(&mut operations);
+        resources::group_file_deletes(&mut operations);
         validate_setup_operations(state, clock, &operations)?;
     }
     if view.collection_revision() != head {

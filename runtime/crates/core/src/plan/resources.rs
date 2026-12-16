@@ -48,10 +48,11 @@ impl ResourceBatch {
     }
 }
 
-// A group of resource writes needs at most one catalog. Ordinary operations
-// between groups must observe the intermediate catalog. Bound new submissions
-// without changing verification or resurrection of previously accepted entries.
-const MAX_RESOURCE_GROUPS: usize = 8;
+/// Maximum groups of resource writes per submitted mutation. A group needs at
+/// most one catalog; ordinary operations between groups observe the
+/// intermediate one. Verification and resurrection of previously accepted
+/// entries are not bounded by it.
+pub const MAX_RESOURCE_GROUPS: usize = 8;
 
 pub(super) fn stage_resource_batch(
     m: &Mutation,
