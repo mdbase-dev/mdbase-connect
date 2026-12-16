@@ -383,6 +383,10 @@ msgstr "Le app usate con mdbase Connect compaiono qui quando la sincronizzazione
 msgid "Archive/Recordings"
 msgstr "Archivio/Registrazioni"
 
+#: src/renderer/collections-view.tsx
+msgid "Ask again"
+msgstr "Chiedi di nuovo"
+
 #: src/renderer/main.tsx
 msgid "Ask before new apps connect"
 msgstr "Chiedi prima che nuove app si connettano"
@@ -396,6 +400,10 @@ msgstr "Richiesto {0}"
 msgctxt "File types that sync"
 msgid "Audio"
 msgstr "Audio"
+
+#: src/renderer/collections-view.tsx
+msgid "Automatic requests stop after 30 minutes. Ask again when your other computer is ready."
+msgstr "Le richieste automatiche si interrompono dopo 30 minuti. Riprova quando l’altro computer è pronto."
 
 #: src/renderer/main.tsx
 msgid "Available in installed builds"

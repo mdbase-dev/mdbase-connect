@@ -616,7 +616,7 @@ export class MdbaseEntry {
     const s=this.runtime?.getSnapshot();
     const account=s?.signIn?.state==="paired"?s.signIn.accountId:null;
     if(account&&!this.closed&&!this.hidden){
-      this.privates?.bind(account,s?.signIn?.nativeGrants ?? []);
+      this.privates?.bind(account,s?.signIn?.nativeGrants ?? [],s?.signIn?.installationId ?? null);
       this.privates?.ensure(account);
     }
     if(native)for(const listener of [...this.nativeListeners])try{listener();}catch{/* selection observes, never owns lifecycle */}

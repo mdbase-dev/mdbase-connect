@@ -26,6 +26,12 @@ pub enum DeviceApprovalOp {
     Disposition(SessionId, ApprovalIntent),
     /// Approver: the user denied it.
     Reject(SessionId, B16),
+    /// Check the durable renewal window, or explicitly restart a paused one.
+    Window(
+        SessionId,
+        Box<crate::approval_journal::RequesterJournal>,
+        bool,
+    ),
     /// Requester: whether this computer waits for a key, and the commitment it
     /// must log (if any); `true` renews an unanswered one. Once keyed, the
     /// approver whose grant keyed it, to keep as a trusted signer.
@@ -52,6 +58,17 @@ pub enum DeviceApprovalReply {
     Disposition(ApprovalDisposition),
     /// Done, nothing to return.
     Done,
+    /// Durable deadline and any commitment awaiting publication.
+    Window {
+        /// Absolute local expiry in milliseconds.
+        deadline: u64,
+        /// The saved commitment if the policy does not yet carry it.
+        to_log: Option<B32>,
+    },
+    /// The request schedule could not be read or persisted.
+    WindowUnavailable,
+    /// An explicit retry saved a fresh commitment and deadline.
+    Restarted,
     /// Requester state.
     Waiting {
         /// This computer is enrolled here without the collection key.
@@ -104,15 +121,41 @@ pub(crate) fn handle<S: ReplicaStore>(
             rep.reject_device(s, target).map_err(problem)?;
             DeviceApprovalReply::Done
         }
+        DeviceApprovalOp::Window(s, mut journal, restart) => {
+            if !rep.awaiting_device_approval(s) {
+                return keyed(rep, s, journal.as_mut());
+            }
+            let Ok(deadline) = journal.deadline() else {
+                return Ok(DeviceApprovalReply::WindowUnavailable);
+            };
+            let now = crate::fsutil::now_ms() as u64;
+            if restart && now < deadline {
+                return Ok(DeviceApprovalReply::Done);
+            }
+            let to_log = if !restart && now >= deadline {
+                rep.restore_device_approval(s, journal.as_mut())
+                    .map_err(problem)?;
+                None
+            } else {
+                rep.device_approval_commitment_to_log(s, journal.as_mut(), restart)
+                    .map_err(problem)?
+            };
+            if restart {
+                // Never replace a live exchange or extend an active window.
+                if to_log.is_none() {
+                    return Ok(DeviceApprovalReply::Done);
+                }
+                if journal.start_window(now).is_err() {
+                    return Ok(DeviceApprovalReply::WindowUnavailable);
+                }
+                DeviceApprovalReply::Restarted
+            } else {
+                DeviceApprovalReply::Window { deadline, to_log }
+            }
+        }
         DeviceApprovalOp::Waiting(s, mut journal, renew) => {
             if !rep.awaiting_device_approval(s) {
-                DeviceApprovalReply::Waiting {
-                    waiting: false,
-                    to_log: None,
-                    trusted: rep
-                        .requester_approval_signer(s, journal.as_mut())
-                        .map_err(problem)?,
-                }
+                return keyed(rep, s, journal.as_mut());
             } else {
                 DeviceApprovalReply::Waiting {
                     waiting: true,
@@ -130,5 +173,19 @@ pub(crate) fn handle<S: ReplicaStore>(
                     .envelope,
             ))
         }
+    })
+}
+
+fn keyed<S: ReplicaStore>(
+    rep: &mut Replica<S>,
+    session: SessionId,
+    journal: &mut dyn ApprovalSecretJournal,
+) -> Result<DeviceApprovalReply, Box<Problem>> {
+    Ok(DeviceApprovalReply::Waiting {
+        waiting: false,
+        to_log: None,
+        trusted: rep
+            .requester_approval_signer(session, journal)
+            .map_err(|e| Box::new(e.problem().clone()))?,
     })
 }

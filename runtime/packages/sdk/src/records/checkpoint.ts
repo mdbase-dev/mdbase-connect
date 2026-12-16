@@ -103,6 +103,13 @@ function stale() {
 /** The browser's shared draft store, for clients no app host scopes. */
 export const RECORD_DRAFTS_DATABASE = "mdbase.record-drafts.v1";
 const databases = new Map<string, Promise<IDBDatabase>>();
+/** Databases this page has opened, and how often each was erased since. */
+const known = new Set<string>();
+const erasures = new Map<string, number>();
+function erased(name: string): void {
+    known.delete(name);
+    erasures.set(name, (erasures.get(name) ?? 0) + 1);
+}
 function openDatabase(name: string): Promise<IDBDatabase> {
     const opened = databases.get(name);
     if (opened) return opened;
@@ -110,15 +117,25 @@ function openDatabase(name: string): Promise<IDBDatabase> {
     const opening = new Promise<IDBDatabase>((resolve, reject) => {
         const request = indexedDB.open(name, 1);
         request.onupgradeneeded = () => {
+            // Erased while this page had no connection to hear of it: leave it so.
+            if (known.has(name)) {
+                erased(name);
+                request.transaction!.abort();
+                return;
+            }
             const store = request.result.createObjectStore("drafts", { keyPath: ["key", "revision"] });
             store.createIndex("record", "key", { unique: true });
         };
         request.onsuccess = () => {
             const db = request.result;
-            // Erasure deletes the database: let it, and reopen it empty if this page writes again.
-            const invalidate = () => { forget(); db.close(); };
-            db.onversionchange = invalidate;
-            db.onclose = invalidate;
+            known.add(name);
+            db.onversionchange = event => {
+                // Erasure deletes the database: let it.
+                if (event.newVersion === null) erased(name);
+                forget();
+                db.close();
+            };
+            db.onclose = forget;
             resolve(db);
         };
         request.onerror = () => reject(request.error);
@@ -127,11 +144,23 @@ function openDatabase(name: string): Promise<IDBDatabase> {
     return opening;
 }
 
-/** Drafts kept in the IndexedDB database `name` on this device. */
+/** One client's drafts, in the IndexedDB database `name` on this device. Erasing
+ * the database ends this store: a later write is refused and does not create it
+ * again. A client opened afterwards takes a store of its own. */
 export function browserDraftDatabase(name: string): RecordCheckpointStore {
+    const opened = erasures.get(name) ?? 0;
+    const current = () => {
+        if ((erasures.get(name) ?? 0) !== opened) throw mdbaseError("unavailable", "This client's record drafts were removed from this device.");
+    };
+    return draftStore(async () => {
+        current();
+        return openDatabase(name).finally(current);
+    });
+}
+function draftStore(open: () => Promise<IDBDatabase>): RecordCheckpointStore {
     return {
         async read(key) {
-            const db = await openDatabase(name);
+            const db = await open();
             return new Promise((resolve, reject) => {
                 const request = db.transaction("drafts").objectStore("drafts").index("record").get(key);
                 request.onerror = () => reject(request.error);
@@ -142,7 +171,7 @@ export function browserDraftDatabase(name: string): RecordCheckpointStore {
             });
         },
         async replace(key, expected, next) {
-            const db = await openDatabase(name);
+            const db = await open();
             return new Promise<void>((resolve, reject) => {
                 const tx = db.transaction("drafts", "readwrite");
                 const store = tx.objectStore("drafts");
@@ -164,7 +193,8 @@ export function browserDraftDatabase(name: string): RecordCheckpointStore {
         },
     };
 }
-export const browserDraftStore: RecordCheckpointStore = browserDraftDatabase(RECORD_DRAFTS_DATABASE);
+/** Its clients belong to no installation, so they keep drafts after one is erased. */
+export const browserDraftStore: RecordCheckpointStore = draftStore(() => openDatabase(RECORD_DRAFTS_DATABASE));
 
 /** Serializes writes from one session. The storage CAS protects independent clients. */
 export class DraftCheckpoint {
@@ -178,6 +208,7 @@ export class DraftCheckpoint {
     private timer?: ReturnType<typeof setTimeout>;
     private background?: Promise<void>;
     private events?: AbortController;
+    private disposed = false;
     problem: Problem | null = null;
 
     constructor(
@@ -217,13 +248,20 @@ export class DraftCheckpoint {
         if (this.timer !== undefined) this.flushBackground();
         this.events?.abort();
     }
+    /** The client closed: store what was typed last, then schedule nothing more. */
+    dispose(): void {
+        if (this.disposed) return;
+        this.disposed = true;
+        if (this.timer !== undefined || this.background) void this.keepDraft().catch(() => {});
+        this.detach();
+    }
     edited(): void {
         this.version++;
-        if (this.timer === undefined && !this.background)
+        if (!this.disposed && this.timer === undefined && !this.background)
             this.timer = setTimeout(this.flushBackground, 250);
     }
     private flushBackground = (): void => {
-        if (this.background) return;
+        if (this.disposed || this.background) return;
         const version = this.version;
         this.background = this.keepDraft().catch(() => {}).finally(() => {
             this.background = undefined;

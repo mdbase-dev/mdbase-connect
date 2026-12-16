@@ -133,6 +133,8 @@ pub struct Daemon {
     account_gate: Mutex<()>,
     /// One link-approval prompt at a time.
     link_prompt: Mutex<()>,
+    /// Wake the requester loop after an explicit retry.
+    approval_wake: tokio::sync::Notify,
     /// Host sessions holding in-progress visual device checks.
     device_approvals: Mutex<std::collections::HashMap<String, device_approval::ApprovalSession>>,
     /// Dynamic projection for per-collection authority, published after durable state.
