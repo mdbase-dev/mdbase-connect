@@ -1424,6 +1424,10 @@ msgstr "请与提供配对码的人核对服务器地址。配对后，此编辑
 msgid "Check whether this change went through before trying again."
 msgstr "请先检查此更改是否已生效，再重试。"
 
+#: src/SdkEditorRoot.tsx
+msgid "Check your connection and collection access. The record may have been deleted."
+msgstr "请检查网络连接和集合访问权限。该记录可能已被删除。"
+
 #: src/next-editor-records.ts
 msgid "Check your unconfirmed change before making another one. Nothing new was saved."
 msgstr "请先检查你未确认的更改，再进行下一次更改。未保存任何新内容。"
@@ -1930,10 +1934,6 @@ msgctxt "settings view"
 msgid "Copy"
 msgstr "复制"
 
-#: src/editor-commands.ts
-msgid "Copy link"
-msgstr "复制链接"
-
 #: src/CollectionRail.tsx
 #: src/editor-commands.ts
 #: src/embed-actions.ts
@@ -1944,9 +1944,17 @@ msgstr "复制路径"
 msgid "Copy path for {name}"
 msgstr "复制 {name} 的路径"
 
+#: src/editor-commands.ts
+msgid "Copy record link"
+msgstr "复制记录链接"
+
 #: src/App.tsx
 msgid "Copy text"
 msgstr "复制文本"
+
+#: src/editor-commands.ts
+msgid "Copy wikilink"
+msgstr "复制维基链接"
 
 #: direct/DirectEditor.tsx
 msgid "Copy your text before closing this tab. It will not be sent when you reconnect."
@@ -2055,6 +2063,10 @@ msgstr "无法打开“{path}”。{0}"
 #: src/AttachmentUpload.tsx
 msgid "Couldn’t open the file picker."
 msgstr "无法打开文件选择器。"
+
+#: src/SdkEditorRoot.tsx
+msgid "Couldn’t open this record"
+msgstr "无法打开此记录"
 
 #: src/EmbedPdfViewer.tsx
 #: src/FileViewer.tsx
@@ -4239,6 +4251,10 @@ msgstr "在侧边打开"
 msgid "Open Types"
 msgstr "打开类型"
 
+#: src/editor-commands.ts
+msgid "Open with…"
+msgstr "打开方式…"
+
 #: src/TypeBrowser.tsx
 msgid "Open YAML"
 msgstr "打开 YAML"
@@ -4680,6 +4696,10 @@ msgstr "正在重新连接集合…"
 #: src/record-source.ts
 msgid "Record frontmatter must be a YAML mapping."
 msgstr "记录的前置元数据必须是 YAML 映射。"
+
+#: src/App.tsx
+msgid "record link"
+msgstr "记录链接"
 
 #: src/PropertiesPanel.tsx
 msgid "Record source"
@@ -6447,6 +6467,7 @@ msgstr "真"
 #: src/EmbedPdfViewer.tsx
 #: src/FileViewer.tsx
 #: src/NoteHistoryPanel.tsx
+#: src/SdkEditorRoot.tsx
 #: src/TypeBrowser.tsx
 #: src/WorkspaceChrome.tsx
 msgid "Try again"

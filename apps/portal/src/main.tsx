@@ -25,12 +25,15 @@ import "./styles.css";
 import "./authorization.css";
 
 import { ConnectApp } from "./ConnectApp";
+import { OpenRecord } from "./OpenRecord";
+import { restoreRecordLink } from "./record-handlers";
 import { clearOverviewPreview } from "./overview-cache";
 
 function Portal({ bootstrapSecrets }: { bootstrapSecrets: PortalBootstrapSecrets }) {
   useLocaleRevision();
   const pairingId = location.pathname.match(/^\/pair\/([0-9a-f-]+)$/i)?.[1];
   const authorizationId = location.pathname.match(/^\/authorize\/([0-9a-f-]+)$/i)?.[1];
+  if (location.pathname === "/open") return <OpenRecord />;
   if (location.pathname === "/login") return <Login />;
   if (location.pathname === "/signup") return <Signup
     invitationToken={bootstrapSecrets.invitationToken}
@@ -58,6 +61,7 @@ function LocalizedPortal({ bootstrapSecrets }: { bootstrapSecrets: PortalBootstr
 }
 
 const bootstrapSecrets = capturePortalBootstrapSecrets();
+if (location.pathname === "/open") restoreRecordLink();
 if (location.pathname === "/login" || location.pathname === "/signup") clearOverviewPreview();
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode><LocalizedPortal bootstrapSecrets={bootstrapSecrets} /></React.StrictMode>

@@ -469,6 +469,7 @@ msgstr "L’accès à cette collection est suspendu sur son ordinateur."
 msgid "Access you allow continues until you revoke it."
 msgstr "L’accès que vous autorisez se poursuit jusqu’à sa révocation."
 
+#: src/OpenRecord.tsx
 #: src/portal-ui.tsx
 msgid "Account"
 msgstr "Compte"
@@ -639,6 +640,10 @@ msgstr "Autoriser l’accès"
 msgid "Allow at least one permission to continue."
 msgstr "Accordez au moins une autorisation pour continuer."
 
+#: src/OpenRecord.tsx
+msgid "Allow browser storage or reopen the link after signing in."
+msgstr "Autorisez le stockage dans le navigateur ou rouvrez le lien après la connexion."
+
 #: src/authority-workflows.tsx
 msgid "Allow mdbase on this computer to use your account. This is needed after installing or updating the desktop app, even on a computer you used before. It will publish collection names and route app requests, but not local folder paths."
 msgstr "Autorisez mdbase sur cet ordinateur à utiliser votre compte. C’est nécessaire après l’installation ou la mise à jour de l’application de bureau, même sur un ordinateur déjà utilisé. Les noms des collections seront publiés et les demandes des applications acheminées, mais pas les chemins des dossiers locaux."
@@ -689,6 +694,10 @@ msgstr "Les accès déjà autorisés sont conservés. Révoquez-les séparément
 #: src/authorization-view.tsx
 msgid "Also works with {collectionName}"
 msgstr "Fonctionne aussi avec {collectionName}"
+
+#: src/OpenRecord.tsx
+msgid "Always ask"
+msgstr "Toujours demander"
 
 #: src/AccountManagement.tsx
 msgid "Always on"
@@ -751,6 +760,10 @@ msgstr "Approuver l’ordinateur"
 msgctxt "Collection connection"
 msgid "Approving…"
 msgstr "Approbation…"
+
+#: src/OpenRecord.tsx
+msgid "Apps"
+msgstr "Applications"
 
 #: src/ApplicationAccess.tsx
 #: src/ConnectApp.tsx
@@ -936,10 +949,22 @@ msgstr "Vérifier à nouveau"
 msgid "Check the app."
 msgstr "Vérifiez l’application."
 
+#: src/OpenRecord.tsx
+msgid "Check your account or ask the owner for access. This link doesn’t grant access."
+msgstr "Vérifiez votre compte ou demandez l’accès au propriétaire. Ce lien n’accorde aucun accès."
+
+#: src/OpenRecord.tsx
+msgid "Check your connection and try again."
+msgstr "Vérifiez votre connexion et réessayez."
+
 #: src/auth-view.tsx
 msgctxt "Account sign-in"
 msgid "Check your email"
 msgstr "Consultez votre messagerie"
+
+#: src/OpenRecord.tsx
+msgid "Checking access…"
+msgstr "Vérification de l’accès…"
 
 #: src/AccountManagement.tsx
 msgid "Checking active sessions…"
@@ -1101,6 +1126,10 @@ msgstr "Autorisations de la collection"
 msgid "Collection settings"
 msgstr "Paramètres de la collection"
 
+#: src/OpenRecord.tsx
+msgid "Collection unavailable"
+msgstr "Collection indisponible"
+
 #: src/AccountManagement.tsx
 #: src/ConnectApp.tsx
 #: src/HomePage.tsx
@@ -1166,6 +1195,10 @@ msgstr "Connecter une application"
 #: src/auth-view.tsx
 msgid "Connect apps to your Markdown files, on your computers or hosted by mdbase."
 msgstr "Connectez des apps à vos fichiers Markdown, sur vos ordinateurs ou hébergés par mdbase."
+
+#: src/OpenRecord.tsx
+msgid "Connect Editor to this collection, then try again."
+msgstr "Connectez Editor à cette collection, puis réessayez."
 
 #: src/ConnectApp.tsx
 msgid "Connect management closed"
@@ -1259,6 +1292,10 @@ msgstr "Les copies se synchronisent entre vos ordinateurs. L’accès des apps e
 msgctxt "Connect interface"
 msgid "Copy link"
 msgstr "Copier le lien"
+
+#: src/OpenRecord.tsx
+msgid "Couldn’t check access"
+msgstr "Impossible de vérifier l’accès"
 
 #: src/auth-view.tsx
 msgctxt "Account sign-in"
@@ -1433,6 +1470,10 @@ msgstr "Mot de passe actuel"
 msgctxt "Color theme"
 msgid "Dark"
 msgstr "Sombre"
+
+#: src/OpenRecord.tsx
+msgid "Default"
+msgstr "Par défaut"
 
 #: src/ConnectApp.tsx
 msgid "Delete"
@@ -1955,6 +1996,10 @@ msgstr "Détails de l’installation"
 msgid "Installation reference {0}"
 msgstr "Référence de l’installation {0}"
 
+#: src/OpenRecord.tsx
+msgid "Invalid record link"
+msgstr "Lien de fiche invalide"
+
 #: src/ConnectApp.tsx
 msgid "Invitation ready"
 msgstr "Invitation prête"
@@ -2338,6 +2383,10 @@ msgctxt "Connect interface"
 msgid "No computers match"
 msgstr "Aucun ordinateur ne correspond"
 
+#: src/OpenRecord.tsx
+msgid "No connected app can open this record"
+msgstr "Aucune application connectée ne peut ouvrir cette fiche"
+
 #: src/ConnectApp.tsx
 msgid "No member seats left"
 msgstr "Plus aucune place de membre"
@@ -2514,6 +2563,10 @@ msgstr "Ouvrez de nouveau le lien reçu par e-mail ou modifiez les préférences
 msgid "Open the mdbase Connect desktop app and choose Connect this computer."
 msgstr "Ouvrez l’application de bureau mdbase Connect et choisissez « Connecter cet ordinateur »."
 
+#: src/OpenRecord.tsx
+msgid "Open the original link again or ask for a new one."
+msgstr "Rouvrez le lien d’origine ou demandez-en un autre."
+
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Open this collection in"
@@ -2522,6 +2575,10 @@ msgstr "Ouvrir cette collection dans"
 #: src/auth-view.tsx
 msgid "Open this through Tailscale"
 msgstr "Ouvrir via Tailscale"
+
+#: src/OpenRecord.tsx
+msgid "Open with…"
+msgstr "Ouvrir avec…"
 
 #: src/auth-view.tsx
 msgid "Open your account"
@@ -2779,6 +2836,14 @@ msgstr "Inscription"
 #: src/ConnectApp.tsx
 msgid "Reload Connect"
 msgstr "Recharger Connect"
+
+#: src/OpenRecord.tsx
+msgid "Remember for manuscripts in this collection"
+msgstr "Mémoriser pour les manuscrits de cette collection"
+
+#: src/OpenRecord.tsx
+msgid "Remember for records in this collection"
+msgstr "Mémoriser pour les fiches de cette collection"
 
 #: src/authority-workflows.tsx
 msgid "Reminders are off. You can turn them on in the app by approving reminders again."
@@ -3234,6 +3299,10 @@ msgstr "Code de partage"
 msgid "Short approval code"
 msgstr "Code d’approbation court"
 
+#: src/OpenRecord.tsx
+msgid "Sign in"
+msgstr "Se connecter"
+
 #: src/auth-view.tsx
 msgctxt "Account sign-in"
 msgid "Sign in"
@@ -3251,6 +3320,10 @@ msgstr "Se connecter sur un ordinateur"
 msgctxt "Account sign-in"
 msgid "Sign in to continue"
 msgstr "Connectez-vous pour continuer"
+
+#: src/OpenRecord.tsx
+msgid "Sign in to open this record"
+msgstr "Connectez-vous pour ouvrir cette fiche"
 
 #: src/auth-view.tsx
 msgid "Sign in, review the request, and return to the app."
@@ -3665,6 +3738,10 @@ msgstr "Cela prend plus de temps que prévu. Gardez cette page ouverte ; l’op�
 msgid "This is your only sign-in method."
 msgstr "C’est votre seule méthode de connexion."
 
+#: src/OpenRecord.tsx
+msgid "This link doesn’t grant access."
+msgstr "Ce lien n’accorde aucun accès."
+
 #: src/AccountManagement.tsx
 msgid "This method is used by the current session."
 msgstr "Cette méthode est utilisée par la session actuelle."
@@ -3719,6 +3796,7 @@ msgstr "Essayez un autre nom d'ordinateur. Le filtrage ne révoque pas l'accès.
 #: src/ConnectPrimitives.tsx
 #: src/ExportCollectionDialog.tsx
 #: src/onboarding-view.tsx
+#: src/OpenRecord.tsx
 msgid "Try again"
 msgstr "Réessayer"
 

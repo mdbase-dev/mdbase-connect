@@ -4,6 +4,7 @@ import { useLingui } from "@lingui/react";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createMdbase, type Mdbase, type MdbaseApplicationDeclaration, type MdbaseClient } from "@mdbase-dev/sdk";
 import { CollectionGate, CollectionProblem, CollectionSwitcher, defaultCollectionCopy, type CollectionSection, type CollectionSectionItem, type CollectionSectionItemAction, type CollectionView } from "@mdbase-dev/ui/collections";
+import { parseRecordLink } from "../../portal/src/record-link";
 import { OpeningScreen } from "./LoadingScreens";
 import { FeedbackButton } from "@mdbase-dev/ui/feedback";
 import { describeError } from "@mdbase-dev/sdk/describe";
@@ -384,5 +385,35 @@ function NativeScopeView({ application, connection, declaration, switcher, rende
   const opening = <OpeningScreen />;
   if (!view || view.client !== client) return opening;
   if (renderNative) return renderNative(view.scope);
-  return <Suspense fallback={opening}><EditorApp gateway={view.scope.gateway} collectionSwitcher={switcher} onFeedbackContext={onFeedbackContext} /></Suspense>;
+  return <Suspense fallback={opening}><LinkedEditor scope={view.scope} switcher={switcher} onFeedbackContext={onFeedbackContext} /></Suspense>;
+}
+
+/** Resolve through this ready connection only. Use the ID again for the lease,
+ * even if another note takes this path between the lookup and the open. */
+function LinkedEditor({ scope, switcher, onFeedbackContext }: {
+  scope: EditorNativeScope; switcher: EditorCollectionSwitcher; onFeedbackContext: SdkEditorRootProps["onFeedbackContext"];
+}) {
+  const [hash] = useState(location.hash);
+  const requested = new URLSearchParams(hash.slice(1)).has("record");
+  const [note, setNote] = useState<{ path: string; id: string } | null>();
+  useEffect(() => {
+    if (!requested) return;
+    const link = parseRecordLink(hash);
+    const { connection } = scope;
+    if (!link || link.collection !== connection.id) { setNote(null); return; }
+    const controller = new AbortController();
+    connection.records.find(link.id, { signal: controller.signal }).then(record => {
+      if (controller.signal.aborted || !connection.isCurrent()) return;
+      if (record?.id !== link.id) { setNote(null); return; }
+      history.replaceState(history.state, "", location.pathname + location.search);
+      setNote({ path: record.path, id: record.id });
+    }, () => { if (!controller.signal.aborted) setNote(null); });
+    return () => controller.abort();
+  }, [hash, requested, scope]);
+  if (note === null) return <EditorEntryPage title={t`Couldn’t open this record`}>
+    <Trans>Check your connection and collection access. The record may have been deleted.</Trans>{" "}
+    <button className="mdbase-button" onClick={() => location.reload()}><Trans>Try again</Trans></button>
+  </EditorEntryPage>;
+  if (requested && !note) return <OpeningScreen />;
+  return <EditorApp gateway={scope.gateway} collectionSwitcher={switcher} onFeedbackContext={onFeedbackContext} linkedNote={note} />;
 }

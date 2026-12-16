@@ -6,6 +6,7 @@ on:
   pull_request:
     paths:
       - "apps/editor/**"
+      - "apps/portal/src/record-link.ts"
       - "packages/management/**"
       - "packages/protocol/**"
       - "packages/app-ui/**"

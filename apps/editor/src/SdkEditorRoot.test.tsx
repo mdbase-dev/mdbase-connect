@@ -2044,3 +2044,34 @@ it.each([false, true].flatMap(rooms => ["Enter", "blur"].map(how => ({ rooms, ho
   expect(screen.queryByText("Enter 10 or less.")).toBeNull();
   expect(screen.queryByText("Fix invalid fields to continue saving")).toBeNull();
 });
+
+it("opens the linked ID after a move, and copies it separately from the portable wikilink", async () => {
+  const { mdbase, replica, connection } = await readyFixture();
+  const record = replica.seed({ path: "Moved/Private title.md", body: "Linked note" });
+  replica.seed({ path: "Original.md", body: "Different, newer note" });
+  const fragment = `#record=${connection.id}/${record.id}`;
+  history.replaceState(null, "", `/?collection=${connection.id}${fragment}`);
+  onTestFinished(() => history.replaceState(null, "", "/"));
+  const user = userEvent.setup();
+  render(<StrictMode><SdkEditorRoot sdk={mdbase} /></StrictMode>);
+  expect(await screen.findByRole("textbox", { name: "Note body" })).toHaveValue("Linked note");
+  expect(location.hash).toBe("");
+  await user.click(screen.getByRole("button", { name: "More note actions" }));
+  await user.click(screen.getByRole("menuitem", { name: "Copy record link" }));
+  expect(await navigator.clipboard.readText()).toBe(`https://connect.mdbase.dev/open${fragment}`);
+  await user.click(screen.getByRole("button", { name: "More note actions" }));
+  await user.click(screen.getByRole("menuitem", { name: "Copy wikilink" }));
+  expect(await navigator.clipboard.readText()).toBe("[[Moved/Private title]]");
+});
+
+it.each(["missing", "another collection"])("never substitutes the newest note when a linked ID is in %s", async reason => {
+  const { mdbase, replica, connection, client } = await readyFixture();
+  const record = replica.seed({ path: "Newest.md", body: "Unrelated" });
+  const lookup = vi.spyOn(client, "find");
+  history.replaceState(null, "", `/#record=${reason === "missing" ? connection.id : crypto.randomUUID()}/${reason === "missing" ? crypto.randomUUID() : record.id}`);
+  onTestFinished(() => history.replaceState(null, "", "/"));
+  render(<SdkEditorRoot sdk={mdbase} />);
+  await screen.findByRole("heading", { name: "Couldn’t open this record" });
+  if (reason !== "missing") expect(lookup).not.toHaveBeenCalled();
+  expect(screen.queryByRole("textbox", { name: "Note body" })).toBeNull();
+});
