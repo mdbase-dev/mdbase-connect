@@ -40,9 +40,9 @@ const {createMdbase}=await import("../src/application/front-door.js");
 const origin="https://app.test",A="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",B="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const declaration={id:"org.example.app",name:"Example",origin,environment:"lab" as const,manifest:{manifest_version:1,id:"org.example.app",name:"Example",homepage:origin,
   redirect_uris:[`${origin}/callback`],requirements:{access:"full_collection",contracts:[],capabilities:{contract_version:2,required:["collection.read","records.create"]},files:{required:["list","read"],optional:["add"],scope:{kind:"collection"}}}}};
-const nativeGrant={account_id:"acct-1",collection_id:P,authorization_request_id:"n1",grant_id:"grant-1",client_noise_public_key:"test-only-original-noise"};
+const nativeGrant={account_id:"dddddddd-dddd-4ddd-8ddd-dddddddddddd",collection_id:P,authorization_request_id:"n1",grant_id:"grant-1",client_noise_public_key:"test-only-original-noise"};
 let storedKey=nativeGrant.client_noise_public_key;
-const signIn={nativeGrants:[nativeGrant],requestId:"r1",installationId:"i1",deviceId:"d1",appId:"p1",kind:"app-runtime",verificationUri:"https://cp.test/pair",state:"paired",accountId:"acct-1",
+const signIn={nativeGrants:[nativeGrant],requestId:"r1",installationId:"eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",deviceId:"d1",appId:"p1",kind:"app-runtime",verificationUri:"https://cp.test/pair",state:"paired",accountId:"dddddddd-dddd-4ddd-8ddd-dddddddddddd",
   collectionIds:[A,B],createCollections:false,requestedCreateCollections:false};
 const paired={status:"unselected",signIn,collections:[{collectionId:A,displayName:"A",role:"owner"},{collectionId:B,displayName:"B",role:"owner"}],selectedCollectionId:null,problem:null,timing:null};
 

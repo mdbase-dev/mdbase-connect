@@ -5,7 +5,7 @@ import { mdbaseError } from "../src/errors.js";
 import { MemoryReplica } from "../src/testing/index.js";
 import { RecordSessionImpl } from "../src/records/session.js";
 import { include } from "../src/records/witness.js";
-import { browserDraftDatabase, browserDraftStore } from "../src/records/checkpoint.js";
+import { browserDraftDatabase, browserDraftStore, DraftCheckpoint, RECORD_DRAFTS_DATABASE } from "../src/records/checkpoint.js";
 import { clientFrame } from "../src/wire.js";
 import type { Connector } from "../src/transport/port.js";
 import { memoryWriteLedgerStore, type MdbaseClient, type RecordCheckpointStore, type RecordSession } from "../src/index.js";
@@ -71,6 +71,94 @@ describe("device-local record draft", () => {
         const erased = await open(own);
         const e = await erased.records.open(f.record.id, { checkpoint: f.checkpoint });
         expect(e.session.getSnapshot()).toMatchObject({ body: "Original", checkpoint: { needsReview: false } });
+    });
+
+    const remove = (name: string) => new Promise<void>((resolve, reject) => {
+        const request = indexedDB.deleteDatabase(name);
+        request.onsuccess = () => resolve();
+        request.onerror = () => reject(request.error);
+    });
+    const exists = async (name: string) => (await indexedDB.databases()).some(d => d.name === name);
+
+    it("leaves an erased store erased when the client closes with typing still to store", async () => {
+        const f = fixture();
+        const name = `drafts-${crypto.randomUUID()}`;
+        const client = await connect({ connector: f.replica.connector(), app: { name: "reader", version: "test" }, reconnect: false,
+            ledger: f.ledger, drafts: browserDraftDatabase(name) });
+        clients.push(client);
+        const a = await client.records.open(f.record.id, { checkpoint: f.checkpoint });
+        a.session.setBody("Stored");
+        await a.session.keepDraft();
+        a.session.setBody("Stored, and typed on");
+        await remove(name);
+        client.close();
+        await expect(a.session.keepDraft()).rejects.toMatchObject({ code: "unavailable" });
+        expect(await exists(name)).toBe(false);
+    });
+
+    it("ends a store erased while the page had lost its connection", async () => {
+        const name = `drafts-${crypto.randomUUID()}`;
+        const open = vi.spyOn(indexedDB, "open");
+        const store = browserDraftDatabase(name);
+        await store.replace("a key", null, { revision: "first", value: "typed" });
+        const db = (open.mock.results[0]!.value as IDBOpenDBRequest).result;
+        db.close();
+        db.onclose!(new Event("close"));
+        // The browser may close a connection with the data intact.
+        expect(await store.read("a key")).toEqual({ revision: "first", value: "typed" });
+        const again = (open.mock.results[1]!.value as IDBOpenDBRequest).result;
+        again.close();
+        again.onclose!(new Event("close"));
+        await remove(name);
+        await expect(store.replace("a key", "first", { revision: "second", value: "typed late" })).rejects.toMatchObject({ code: "unavailable" });
+        expect(await exists(name)).toBe(false);
+        expect(await browserDraftDatabase(name).read("a key")).toBeNull();
+    });
+
+    it("keeps storing drafts of a client without an installation after the shared store was erased", async () => {
+        await browserDraftStore.read("a key");
+        await remove(RECORD_DRAFTS_DATABASE);
+        const key = crypto.randomUUID();
+        await browserDraftStore.replace(key, null, { revision: "first", value: "typed" });
+        expect(await browserDraftStore.read(key)).toEqual({ revision: "first", value: "typed" });
+    });
+
+    it("schedules nothing more once disposed, whatever settles later", async () => {
+        vi.useFakeTimers();
+        try {
+            let finish!: () => void;
+            const keepDraft = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
+            const checkpoint = new DraftCheckpoint(browserDraftStore, "a key", null, keepDraft, () => {});
+            checkpoint.edited();
+            await vi.advanceTimersByTimeAsync(250);
+            expect(keepDraft).toHaveBeenCalledTimes(1);
+            checkpoint.edited();
+            const settle = finish;
+            checkpoint.dispose();
+            // What was typed during the write under way is stored once, now.
+            expect(keepDraft).toHaveBeenCalledTimes(2);
+            settle();
+            checkpoint.edited();
+            await vi.advanceTimersByTimeAsync(1_000);
+            expect(keepDraft).toHaveBeenCalledTimes(2);
+            expect(vi.getTimerCount()).toBe(0);
+        } finally { vi.useRealTimers(); }
+    });
+
+    it("stores the last typing when the client closes while an earlier write is under way", async () => {
+        const f = fixture();
+        const client = await f.open();
+        const replace = vi.fn(browserDraftStore.replace);
+        const checkpoint = { ...f.checkpoint, store: { read: browserDraftStore.read, replace } };
+        const a = await client.records.open(f.record.id, { checkpoint });
+        a.session.setBody("First");
+        const first = a.session.keepDraft();
+        a.session.setBody("Last");
+        client.close();
+        await first;
+        await vi.waitFor(() => expect(replace).toHaveBeenCalledTimes(2));
+        const b = await (await f.open()).records.open(f.record.id, { checkpoint });
+        expect(b.session.getSnapshot()).toMatchObject({ body: "Last", checkpoint: { needsReview: true } });
     });
 
     it.each([false, true])("pauses on reload and retains the first edit's base (peer changed: %s)", async changed => {
