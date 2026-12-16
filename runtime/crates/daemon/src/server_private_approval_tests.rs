@@ -358,6 +358,25 @@ async fn private_join_with_history(renewed: bool, legacy: bool) {
             journal.start_window(0).unwrap();
         }
         open(&b, collection, pin, Origin::Joined).await;
+        // The runtime can reconnect before the independent requester loop runs.
+        // Keep that loop unscheduled while observing the first connected wait.
+        let first_connected = tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                let status = collection_status(&b).await;
+                if status["sync"]["connection"] == "online"
+                    && status["sync"]["last_error"] == "waiting_for_key"
+                {
+                    break status;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("the requester did not connect");
+        assert_eq!(first_connected["approval_loading"], true);
+        assert_ne!(first_connected["approval_paused"], true);
+        assert!(first_connected["approval_code"].is_null());
+        assert!(received.try_recv().is_err());
         if let Some(request) = saved {
             tokio::time::timeout(Duration::from_secs(15), async {
                 loop {
@@ -365,6 +384,7 @@ async fn private_join_with_history(renewed: bool, legacy: bool) {
                     let status = collection_status(&b).await;
                     if status["sync"]["last_error"] == "waiting_for_key" {
                         assert_ne!(status["approval_paused"], true);
+                        assert_ne!(status["approval_loading"], true);
                         assert!(
                             status["notices"]
                                 .as_array()
@@ -395,7 +415,9 @@ async fn private_join_with_history(renewed: bool, legacy: bool) {
         tokio::time::timeout(Duration::from_secs(15), async {
             loop {
                 b.requester_once().await;
-                if collection_status(&b).await["approval_paused"] == true {
+                let status = collection_status(&b).await;
+                if status["approval_paused"] == true {
+                    assert_ne!(status["approval_loading"], true);
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(100)).await;

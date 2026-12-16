@@ -595,6 +595,9 @@ pub struct CollectionStatus {
     /// Waiting for an explicit request after automatic renewal stopped.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub approval_paused: bool,
+    /// The requester has not yet read its saved approval window.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub approval_loading: bool,
     /// Notices.
     #[serde(default)]
     pub notices: Vec<Notice>,

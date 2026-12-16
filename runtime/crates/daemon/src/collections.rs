@@ -1200,6 +1200,7 @@ impl CollectionHost {
             other_devices_online: self.other_devices_online,
             approval_code: None,
             approval_paused: false,
+            approval_loading: false,
             notices,
         }
     }
@@ -1284,12 +1285,17 @@ impl Observation {
                 });
             }
             status.state = status.state.observed(status.mode, Some(&counters));
+            let waiting_for_key = counters.last_error.as_deref() == Some("waiting_for_key");
             status.sync = Some(counters);
             status.approval_code = approval_code.ok().flatten();
             if status.approval_code.is_none() && status.state == CollectionState::Opening {
                 use crate::control::{APPROVAL_REQUEST_MISSING, APPROVAL_REQUEST_MISSING_MESSAGE};
                 use crate::runtime::ApprovalWait;
                 match *runtime.approval_wait.lock().unwrap() {
+                    ApprovalWait::Loading => {
+                        status.approval_loading =
+                            status.mode == SyncMode::SyncedE2e && waiting_for_key;
+                    }
                     ApprovalWait::Active => {}
                     ApprovalWait::Paused => status.approval_paused = true,
                     ApprovalWait::RequestMissing => status.notices.push(Notice {

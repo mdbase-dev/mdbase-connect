@@ -57,6 +57,7 @@ interface DaemonCollection {
   other_devices_online?: number;
   /** Six-digit comparison code while this computer waits for Private collection approval. */
   approval_paused?: boolean;
+  approval_loading?: boolean;
   approval_code?: string | null;
   notices: Array<{ code: string; message: string; path?: string }>;
 }

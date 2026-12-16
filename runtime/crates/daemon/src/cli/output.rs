@@ -158,7 +158,13 @@ fn approval_status(c: &CollectionStatus) -> Option<String> {
         && c.state == crate::control::CollectionState::Opening
         && c.sync.as_ref()?.last_error.as_deref() == Some("waiting_for_key")
         && !c.notices.iter().any(|notice| notice.code == crate::control::APPROVAL_REQUEST_MISSING))
-    .then(|| "Waiting for a verification code. Keep both computers open and run mdbase status again shortly.".into())
+    .then(|| {
+        if c.approval_loading {
+            "Checking approval status…".into()
+        } else {
+            "Waiting for a verification code. Keep both computers open and run mdbase status again shortly.".into()
+        }
+    })
 }
 
 #[test]
@@ -179,6 +185,12 @@ fn joining_status_guides_comparison_across_code_renewal() {
         }
     }
     c.approval_code = None;
+    c.approval_loading = true;
+    assert_eq!(
+        approval_status(&c).as_deref(),
+        Some("Checking approval status…")
+    );
+    c.approval_loading = false;
     c.approval_paused = true;
     assert!(
         approval_status(&c)

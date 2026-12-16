@@ -223,7 +223,7 @@ const CollectionCard = memo(function CollectionCard({ collection, deviceNames, c
         collection.approval_paused ? <div className="approval-check">
           <span role="status"><Trans>Automatic requests stop after 30 minutes. Ask again when your other computer is ready.</Trans></span>
           <button type="button" className="mdbase-button" disabled={busy} onClick={() => void onAct(() => window.mdbaseConnect.askAgain(collection.id))}><Trans>Ask again</Trans></button>
-        </div> : <p role="status">{t(i18n)`Preparing comparison code…`}</p>
+        </div> : <p role="status">{collection.approval_loading ? t(i18n)`Checking approval status…` : t(i18n)`Preparing comparison code…`}</p>
       )}
       {collection.notices.filter((notice) => !(collection.state === "failed" && collection.reason === "adopt_failed" && notice.code === "adopt_failed") && !["file_held", "collection_deleted", "sync_revoked", "resource_ingest_deferred", "resource_ingest_paths_omitted"].includes(notice.code)).map((notice, index) => <small key={`${notice.code}:${notice.path ?? index}`} className="collection-notice">{notice.path && <><code>{notice.path}</code>{": "}</>}{notice.message}</small>)}
       {previousSyncNotices.length > 0 && <details className="mdbase-disclosure collection-history">

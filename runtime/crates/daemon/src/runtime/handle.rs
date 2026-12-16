@@ -5,6 +5,7 @@ use super::*;
 #[derive(Default)]
 pub(crate) enum ApprovalWait {
     #[default]
+    Loading,
     Active,
     Paused,
     RequestMissing,

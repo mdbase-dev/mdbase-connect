@@ -609,7 +609,10 @@ impl Daemon {
                     {
                         tracing::warn!(collection = %id, reason = ?e.reason, "approver not saved");
                     }
-                    *rt.approval_wait.lock().unwrap() = ApprovalWait::Active;
+                    let mut observed = rt.approval_wait.lock().unwrap();
+                    if !matches!(*observed, ApprovalWait::Loading) {
+                        *observed = ApprovalWait::Active;
+                    }
                     waiting.remove(&id);
                     continue;
                 }
