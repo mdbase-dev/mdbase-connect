@@ -1393,6 +1393,15 @@ test("a timed-out computer asks again only on keyboard activation", async () => 
     await page.clock.runFor(5_000);
     await card.getByText("Preparing comparison code…").waitFor();
     assert.equal(await ask.count(), 0);
+    await page.evaluate(() => {
+      window.fixture.collections[0].notices = [{
+        code: "approval_request_missing", message: "This computer no longer has the saved approval request."
+      }];
+    });
+    await page.clock.runFor(5_000);
+    await card.getByText("This computer no longer has the saved approval request.", { exact: true }).waitFor();
+    assert.equal(await ask.count(), 0);
+    assert.equal(await card.getByText("Preparing comparison code…").count(), 0);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });

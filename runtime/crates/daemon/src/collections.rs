@@ -1286,9 +1286,19 @@ impl Observation {
             status.state = status.state.observed(status.mode, Some(&counters));
             status.sync = Some(counters);
             status.approval_code = approval_code.ok().flatten();
-            status.approval_paused = status.approval_code.is_none()
-                && status.state == CollectionState::Opening
-                && runtime.approval_paused.load(Ordering::Relaxed);
+            if status.approval_code.is_none() && status.state == CollectionState::Opening {
+                use crate::control::{APPROVAL_REQUEST_MISSING, APPROVAL_REQUEST_MISSING_MESSAGE};
+                use crate::runtime::ApprovalWait;
+                match *runtime.approval_wait.lock().unwrap() {
+                    ApprovalWait::Active => {}
+                    ApprovalWait::Paused => status.approval_paused = true,
+                    ApprovalWait::RequestMissing => status.notices.push(Notice {
+                        path: None,
+                        code: APPROVAL_REQUEST_MISSING.into(),
+                        message: APPROVAL_REQUEST_MISSING_MESSAGE.into(),
+                    }),
+                }
+            }
         }
         status
     }

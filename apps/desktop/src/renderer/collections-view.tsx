@@ -219,7 +219,7 @@ const CollectionCard = memo(function CollectionCard({ collection, deviceNames, c
       {collection.approval_code ? <div className="approval-check" aria-live="polite">
         <span><Trans>Check this code matches on your other computer:</Trans></span>
         <strong className="approval-code">{groupedApprovalCode(collection.approval_code)}</strong>
-      </div> : collection.mode === "synced_e2e" && collection.state === "opening" && collection.sync?.last_error === "waiting_for_key" && (
+      </div> : collection.mode === "synced_e2e" && collection.state === "opening" && collection.sync?.last_error === "waiting_for_key" && !collection.notices.some((notice) => notice.code === "approval_request_missing") && (
         collection.approval_paused ? <div className="approval-check">
           <span role="status"><Trans>Automatic requests stop after 30 minutes. Ask again when your other computer is ready.</Trans></span>
           <button type="button" className="mdbase-button" disabled={busy} onClick={() => void onAct(() => window.mdbaseConnect.askAgain(collection.id))}><Trans>Ask again</Trans></button>
