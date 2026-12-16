@@ -917,11 +917,23 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext, linkedNote
     touchSession(session);
   }
 
-  function resolveConflict(keep: "mine" | "theirs") {
+  async function resolveConflict(keep: "mine" | "theirs") {
     const session = noteSessions.current.active;
-    if (!session?.remoteDocument || savedNoteReadOnly(session)) return;
-    try { session.resolve(keep); }
-    catch (error) { setNotice(gatewayError(error)); return; }
+    const seen = session?.remoteDocument;
+    if (!session || !seen || savedNoteReadOnly(session)) return;
+    try {
+      const text = session.markdown;
+      try { session.resolve(keep); }
+      catch (error) {
+        // An automatic save can still be checking the note. It sent nothing, so
+        // the choice waits for it, and stands only for the version it was made on.
+        if (!(isMdbaseError(error) && error.reason === "record_recovery_required") || session.snapshot.recovery) throw error;
+        await session.save();
+        if (noteSessions.current.active !== session || savedNoteReadOnly(session) || session.remoteDocument?.revision !== seen.revision ||
+          (keep === "theirs" && session.markdown !== text)) return;
+        session.resolve(keep);
+      }
+    } catch (error) { setNotice(gatewayError(error)); return; }
     if (keep === "theirs") {
       setNotice(t`Loaded the latest version.`, "success");
     } else {
@@ -2686,7 +2698,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext, linkedNote
               .then(() => setNotice(t`Copied the note’s text.`, "success"), () => setNotice(t`The note’s text could not be copied. Select it in the editor instead.`))}><Trans>Copy text</Trans></button>
           </section>}
           {focused && <NoteAttachmentInput controller={attachments} />}
-          {focused && !isNew && session && draft && activeRemoteDraft && activeRemoteDocument && <ConflictResolver disabled={readOnly} local={{ ...draft, frontmatter: session.snapshot.frontmatter }} remote={{ ...activeRemoteDraft, frontmatter: activeRemoteDocument.frontmatter }} onUseRemote={() => resolveConflict("theirs")} onKeepLocal={() => resolveConflict("mine")} />}
+          {focused && !isNew && session && draft && activeRemoteDraft && activeRemoteDocument && <ConflictResolver disabled={readOnly} local={{ ...draft, frontmatter: session.snapshot.frontmatter }} remote={{ ...activeRemoteDraft, frontmatter: activeRemoteDocument.frontmatter }} onUseRemote={() => void resolveConflict("theirs")} onKeepLocal={() => void resolveConflict("mine")} />}
           {focused && !isNew && renamePlan && renamePlan.session === noteSessions.current.active && <div className="rename-confirm" role="alert">
             <div><strong><Trans>Rename this note?</Trans></strong><span>{plural(renamePlan.affectedPaths.length, { one: "# note contains links that will change.", other: "# notes contain links that will change." })}{renamePlan.warnings.length > 0 ? plural(renamePlan.warnings.length, { one: ` # link needs attention and won’t be changed automatically.`, other: ` # links need attention and won’t be changed automatically.` }) : ""}</span></div>
             <button onClick={cancelRename}><Trans>Cancel</Trans></button>
