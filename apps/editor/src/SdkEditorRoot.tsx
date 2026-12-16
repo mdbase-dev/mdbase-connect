@@ -4,7 +4,7 @@ import { useLingui } from "@lingui/react";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createMdbase, type Mdbase, type MdbaseApplicationDeclaration, type MdbaseClient } from "@mdbase-dev/sdk";
 import { CollectionGate, CollectionProblem, CollectionSwitcher, defaultCollectionCopy, type CollectionSection, type CollectionSectionItem, type CollectionSectionItemAction, type CollectionView } from "@mdbase-dev/ui/collections";
-import { parseRecordLink } from "../../record-link";
+import { parseRecordLink } from "../../portal/src/record-link";
 import { OpeningScreen } from "./LoadingScreens";
 import { FeedbackButton } from "@mdbase-dev/ui/feedback";
 import { describeError } from "@mdbase-dev/sdk/describe";

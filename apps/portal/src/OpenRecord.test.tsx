@@ -4,7 +4,7 @@ import { fireEvent, render, screen } from "./test/render";
 import type { ManagementOverview } from "@mdbase/connect-management";
 import { OpenRecord } from "./OpenRecord";
 import { recordHandlers, recordSignIn, restoreRecordLink } from "./record-handlers";
-import { parseRecordLink, recordFragment, recordUrl } from "../../record-link";
+import { parseRecordLink, recordFragment, recordUrl } from "./record-link";
 
 const link = { collection: "01900123-4567-7000-8000-000000000001", id: "01900123-4567-7000-8000-000000000002", manuscript: true };
 const collection = { id: link.collection, display_name: "Drafts", sync: "private" };

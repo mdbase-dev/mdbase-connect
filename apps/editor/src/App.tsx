@@ -179,7 +179,7 @@ import type { FileAssetSnapshot } from "./file-asset-store";
 import { useLinkTargets } from "./collection-links";
 import type { NoteSurface } from "./use-note-surface";
 import { useSessionLifecycle } from "./use-session-lifecycle";
-import { recordUrl, validId } from "../../record-link";
+import { recordUrl, validId } from "../../portal/src/record-link";
 import { connectServerUrl } from "./connect-endpoint";
 import { takeRequestedNote } from "./requested-note";
 import {

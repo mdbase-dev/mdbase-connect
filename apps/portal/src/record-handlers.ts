@@ -1,6 +1,6 @@
 import type { ManagementOverview, NativeCollection } from "@mdbase/connect-management";
 import { collectionAppUrl, officialAppsAt } from "@mdbase/connect-ui/home";
-import { recordFragment, recordUrl, parseRecordLink, validId, type RecordLink } from "../../record-link";
+import { recordFragment, recordUrl, parseRecordLink, validId, type RecordLink } from "./record-link";
 import { managedOriginsFor, signInRedirectUrl } from "./portal-model";
 
 /** Account visibility and approval make an app a candidate. The app's own

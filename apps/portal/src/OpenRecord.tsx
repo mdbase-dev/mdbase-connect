@@ -4,7 +4,7 @@ import { CaretRightIcon } from "@phosphor-icons/react/CaretRight";
 import { ConnectManagementClient, ManagementApiError, type ManagementOverview } from "@mdbase/connect-management";
 import { MdbaseMark } from "@mdbase-dev/ui/brand";
 import { MinimalAuthPage } from "./auth-view";
-import { parseRecordLink, recordUrl, type RecordLink } from "../../record-link";
+import { parseRecordLink, recordUrl, type RecordLink } from "./record-link";
 import { recordHandlers, recordSignIn } from "./record-handlers";
 import "./open-record.css";
 
