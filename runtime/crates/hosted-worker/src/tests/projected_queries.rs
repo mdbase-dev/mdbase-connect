@@ -150,19 +150,19 @@ fn hosted_typed_cache_without_index(svc: &FakeLogService) -> Rc<RefCell<Sqlite>>
             .map(|(path, doc)| (path.as_str(), doc.as_str())),
     );
     assert!(!catalog.types().is_empty(), "{:?}", catalog.issues());
-    let doc = format!(
-        "---\ntitle: Note\n---\n{}\n",
-        "ordinary note text ".repeat(80)
-    );
+    let body = "ordinary note text ".repeat(80);
     for batch in 0..15 {
         seed.commit(Tx {
             records_put: (batch * 100..(batch + 1) * 100)
                 .map(|id| {
+                    let cohort = if id % 2 == 0 { "even" } else { "odd" };
+                    let doc = format!("---\ntitle: Note {id}\ncohort: {cohort}\n---\n{body}\n");
                     let mut row = mdbn_replica::conformance::record(
                         id + 1,
                         &format!("bulk/note-{id:04}.md"),
                         &doc,
                     );
+                    row.mtime = Some(1_700_000_000_000 + id as i64 * 1_000);
                     row.meta = mdbn_replica::plan::record_meta(&catalog, &row.path, &row.doc);
                     row
                 })
@@ -297,6 +297,81 @@ fn assert_bulk_query_uses_index<S: Store>(h: &mut Hosted<S>) {
         ]
     );
     assert!(h.e.replica().query_stats().indexed > 0);
+}
+
+#[test]
+fn hosted_large_type_pages_an_unindexed_field_filter() {
+    assert_hosted_large_type_pages(true);
+}
+
+#[test]
+fn hosted_large_type_pages_field_selections_in_mtime_order() {
+    assert_hosted_large_type_pages(false);
+}
+
+fn assert_hosted_large_type_pages(filter: bool) {
+    use mdbn_wire::common::Value;
+
+    let svc = world();
+    let index = hosted_typed_cache_without_index(&svc);
+    let cache = || LogCache::open(index.clone(), SqlStoreLimits::default()).unwrap();
+    let mut h = open_store(&svc, cache(), 3);
+    for _ in 0..100 {
+        h.pump(false);
+        h.e.tick(h.clock.get() as i64, false);
+    }
+    assert!(cache().query_index_state().unwrap().unwrap().ready);
+
+    let (session, _) = h.e.hello(Some((GRANT, CLIENT_PK)), &hello());
+    assert_ne!(session, 0);
+    let t = |s: &str| Cbor::Text(s.into());
+    let mut query = vec![
+        (t("types"), Cbor::Array(vec![t("bulk")])),
+        (t("limit"), Cbor::Uint(3)),
+    ];
+    if filter {
+        query.push((t("where"), t("cohort == 'even'")));
+    } else {
+        query.extend([
+            (
+                t("order_by"),
+                Cbor::Array(vec![Cbor::Map(vec![
+                    (t("field"), t("file.mtime")),
+                    (t("direction"), t("desc")),
+                ])]),
+            ),
+            (t("select"), Cbor::Array(vec![t("title"), t("file.mtime")])),
+        ]);
+    }
+
+    for page in 0..2 {
+        let id = 10 + page;
+        let params = Cbor::Map(vec![(Cbor::Uint(0), Cbor::Map(query.clone()))]);
+        h.e.frame(session, &request(id, "query", params));
+        let answer = query_reply(h.e.poll(), session, id);
+        assert!(answer.problem.is_none(), "{:?}", answer.problem);
+        let result = QueryResult::from_cbor(&answer.result.unwrap()).unwrap();
+        assert!(result.complete);
+        assert_eq!(result.has_more, Some(true));
+        assert_eq!(result.records.len(), 3);
+        for (offset, row) in result.records.iter().enumerate() {
+            let n = page * 3 + offset as u64;
+            let expected = if filter { n * 2 } else { 1499 - n };
+            assert_eq!(row.path, format!("bulk/note-{expected:04}.md"));
+            if !filter {
+                let values = &row.values.as_ref().unwrap().0;
+                assert!(
+                    values.contains(&("title".into(), Value::Text(format!("Note {expected}"))))
+                );
+                let mtime =
+                    mdbn_core::cel::time::Timestamp::from_millis(row.mtime.unwrap()).unwrap();
+                assert!(values.contains(&("mtime".into(), Value::Text(mtime.to_rfc3339()))));
+            }
+        }
+        if page == 0 {
+            query.push((t("cursor"), t(&result.cursor.unwrap())));
+        }
+    }
 }
 
 #[test]
