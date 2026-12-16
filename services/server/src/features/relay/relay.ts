@@ -286,7 +286,9 @@ export class RelayHub {
           entries?: unknown[];
         };
         if (this.nextDevices?.handlesMessage(message.type)) {
-          return void this.nextDevices.handleMessage(socket, connectorId, generation, message as Record<string, unknown>);
+          return void this.nextDevices.handleMessage(socket, connectorId, generation, message as Record<string, unknown>).catch(() => {
+            if (socket.readyState === 1) socket.close(1011, "Device relay unavailable");
+          });
         }
         if (message.type === "protocol_usage_report") {
           if (

@@ -112,7 +112,8 @@ export class NoisePipes {
     // A socket that closed while the bind was in flight has already emitted
     // `close`, so the listener below would never run and the entry (with the
     // socket and its subscription) would stay in `sockets` for the process's life.
-    if (socket.readyState === 3 /* CLOSED */) {
+    // A concurrent attach may also have installed its binding during subscribe.
+    if (socket.readyState !== 1 || this.sockets.has(socket)) {
       await open.close();
       return;
     }
