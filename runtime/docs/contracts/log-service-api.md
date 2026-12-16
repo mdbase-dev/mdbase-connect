@@ -526,7 +526,7 @@ stream-event = { 0: uuid, 1: bstr .size 16, 2: uuid, 3: &( joined: 0, left: 1 ) 
 | Streams joined per connection | 32 |
 | Active streams per collection | 4,096 |
 | Server buffer per receiving session | 256 KiB; beyond it, the oldest queued messages are dropped |
-| Membership events queued per session | 256 KiB; beyond it, the service may close the connection rather than drop one |
+| Membership events queued per session | 256 KiB (Durable Object: sent within one second); beyond it, the service closes the connection with 1013 rather than drop one |
 
 ## 9. Subscribe and push
 
