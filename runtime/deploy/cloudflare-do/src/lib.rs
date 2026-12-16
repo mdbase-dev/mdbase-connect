@@ -49,7 +49,7 @@ use mdbn_log_service::backend::{Verified, VerifiedCopy};
 use mdbn_log_service::decode::{Budget, Usage};
 use mdbn_log_service::direct::{DownloadSpan, RangeRejection};
 use mdbn_log_service::error::{Result as LsResult, ServiceError};
-use mdbn_log_service::hub::{Hub, Push};
+use mdbn_log_service::hub::{Hub, Push, PushClass};
 use mdbn_log_service::limits::TOKEN_RETENTION_MS;
 use mdbn_log_service::model::{
     AclEntry, CollectionMeta, CollectionState, CommitNotice, ObjectMeta, RetentionTier,
@@ -61,7 +61,9 @@ use mdbn_log_service::session::{self, HubHost, Session};
 use mdbn_log_service::{Config, Service};
 use mdbn_wire::common::{B16, B32, Uuid};
 use mdbn_wire::hash::{CHAIN_ZERO, chain_hash, sha256};
-use mdbn_wire::log_service::{LsFrame, LsRequest, LsResponse};
+use mdbn_wire::log_service::{
+    LsFrame, LsPush, LsRequest, LsResponse, StreamEvent, StreamEventKind,
+};
 use mdbn_wire::render::hex;
 use mdbn_wire::schema::Wire;
 use serde::{Deserialize, Serialize};
@@ -1242,6 +1244,10 @@ fn streams_from(s: &str) -> Vec<B16> {
 const CLOSE_EXPIRED: u16 = 4401;
 const CLOSE_FORBIDDEN: u16 = 4403;
 const CLOSE_GONE: u16 = 4410;
+/// The socket was due more membership events than it may be sent at once (Try
+/// Again Later), as on the native server. The client reconnects and joins its
+/// streams again.
+const CLOSE_OVERFLOW: u16 = 1013;
 
 fn principal_to(p: &Option<Principal>) -> Option<String> {
     p.map(|p| match p {
@@ -1348,19 +1354,26 @@ fn closed_code(payload: &mdbn_wire::cbor::Cbor) -> (u16, &'static str) {
 
 impl Host {
     /// Server-side close: leave the hub, forget the session, close the socket.
+    /// The session is elsewhere while the socket has a request in progress.
     fn close_socket(&self, id: u64, code: u16, why: &str) {
-        let s = self.sessions.borrow_mut().remove(&id);
-        if let Some((s, _)) = s {
-            let mut pushes = Vec::new();
-            for c in &s.collections {
-                pushes.extend(self.with_hub(c, |hub| hub.disconnect(s.id)));
-            }
-            self.deliver(pushes);
-        }
+        self.sessions.borrow_mut().remove(&id);
+        let pushes = self
+            .hub
+            .borrow_mut()
+            .as_mut()
+            .map(|hub| hub.disconnect(id))
+            .unwrap_or_default();
+        self.deliver(pushes);
         self.expiry.borrow_mut().remove(&id);
         self.budget.borrow_mut().forget(id);
         let ws = self.sockets.borrow_mut().remove(&id);
         if let Some(ws) = ws {
+            // It has left its streams. Its close event must not find them here
+            // and announce that again.
+            if let Ok(Some(mut att)) = ws.deserialize_attachment::<Attachment>() {
+                att.streams.clear();
+                let _ = ws.serialize_attachment(att);
+            }
             let _ = ws.close(Some(code), Some(why));
         }
     }
@@ -1414,6 +1427,11 @@ impl HubHost for Host {
                 let f = match (verdict, fallback) {
                     (push_budget::Verdict::Send, _) => f,
                     (push_budget::Verdict::Resync, Some(head)) => head,
+                    (push_budget::Verdict::Overflow, _) => {
+                        self.metrics.event("push", "other", "overflow", "ws", 0, 1);
+                        close.push((p.to, CLOSE_OVERFLOW, "overflow"));
+                        continue;
+                    }
                     _ => {
                         self.metrics.event("push", "other", "shed", "ws", 0, 1);
                         continue;
@@ -1679,8 +1697,53 @@ impl LogActor {
                 self.host.deliver(pushes);
             }
             self.host.expiry.borrow_mut().remove(&att.id);
+            self.host.budget.borrow_mut().forget(att.id);
             self.host.sockets.borrow_mut().remove(&att.id);
         }
+    }
+
+    /// `<device>/<n>`: deliver `n` stream events at once to each of the device's
+    /// sockets. Join limits keep a local test from causing that many in a window.
+    fn debug_stream_events(&self, rest: &str) -> Result<Response> {
+        let (Some(c), Some((device, n))) = (self.svc.backend.own(), rest.split_once('/')) else {
+            return Response::error("bad path", 400);
+        };
+        let (Some(device), Ok(n)) = (parse_uuid(device), n.parse::<usize>()) else {
+            return Response::error("bad path", 400);
+        };
+        self.host.restore(c);
+        let event = LsPush {
+            kind: "stream_event".into(),
+            payload: StreamEvent {
+                collection: c,
+                stream: B16([0; 16]),
+                device,
+                event: StreamEventKind::Joined,
+            }
+            .to_cbor(),
+        };
+        let pushes = self
+            .host
+            .sessions
+            .borrow()
+            .iter()
+            .filter(|(_, (s, _))| {
+                matches!(s.principal, Some(Principal::Device { id, .. }) if id == device)
+            })
+            .flat_map(|(&to, _)| {
+                std::iter::repeat_n(
+                    Push {
+                        to,
+                        push: event.clone(),
+                        class: PushClass::Membership,
+                        fallback: None,
+                    },
+                    n,
+                )
+            })
+            .collect();
+        self.host.deliver(pushes);
+        Response::ok("ok")
     }
 
     fn save_attachment(&self, ws: &WebSocket, s: &Session, sub: Option<u64>) {
@@ -2082,6 +2145,9 @@ impl LogActor {
                 .map_err(|e| Error::RustError(e.to_string()))?;
             return Response::ok("ok");
         }
+        if let Some(rest) = path.strip_prefix("/debug/stream_events/") {
+            return self.debug_stream_events(rest);
+        }
         Response::error("not found", 404)
     }
 
@@ -2449,17 +2515,20 @@ async fn fetch_authenticated(req: Request, env: Env, _ctx: Context) -> Result<Re
         let _forwarded = incoming.forwarded();
         return forward_placed(&env, &c, fwd, hint).await;
     }
-    if let Some(rest) = path.strip_prefix("/debug/lose_tail/") {
+    // Hooks of one collection's actor: `/debug/<hook>/<collection>/<arguments>`.
+    for hook in ["lose_tail", "stream_events"] {
+        let Some(rest) = path.strip_prefix(&format!("/debug/{hook}/")) else {
+            continue;
+        };
         if !debug_hooks(&env) {
             return Response::error("not found", 404);
         }
-        let mut parts = rest.split('/');
-        let Some(c) = parts.next().and_then(parse_uuid) else {
+        let (c, args) = rest.split_once('/').unwrap_or((rest, "1"));
+        let Some(c) = parse_uuid(c) else {
             return Response::error("bad collection", 400);
         };
-        let n = parts.next().unwrap_or("1");
         let fwd = Request::new(
-            &format!("https://do/debug/lose_tail/{n}?c={}", c.to_uuid_string()),
+            &format!("https://do/debug/{hook}/{args}?c={}", c.to_uuid_string()),
             Method::Post,
         )?;
         return forward(&env, &c, fwd).await;

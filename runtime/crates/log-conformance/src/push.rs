@@ -10,6 +10,8 @@
 use std::time::Duration;
 
 use mdbn_log_service::Code;
+use mdbn_log_service::hub::frame_bytes;
+use mdbn_log_service::limits::MEMBERSHIP_QUEUE_BYTES;
 use mdbn_wire::cbor::Cbor;
 use mdbn_wire::common::{B16, Bytes, Uuid};
 use mdbn_wire::log_service::{
@@ -27,6 +29,8 @@ use crate::suite::CaseResult;
 pub const CLOSE_EXPIRED: u16 = 4401;
 /// Access ended: never reconnect.
 pub const CLOSE_FORBIDDEN: u16 = 4403;
+/// Too many membership events at once: reconnect and join again.
+pub const CLOSE_OVERFLOW: u16 = 1013;
 
 macro_rules! ensure {
     ($c:expr, $($m:tt)+) => {
@@ -477,6 +481,104 @@ async fn push_streams_outlive_hibernation(t: &Target, origin: &str) -> Result<()
     Ok(())
 }
 
+/// Membership events are sent up to their budget per window. The event that does
+/// not fit closes the socket instead of being dropped, the streams' other
+/// members are told it left, and its client can join again.
+async fn push_membership_overflow(t: &Target, origin: &str) -> Result<(), String> {
+    let stream = B16([0x3f; 16]);
+    let (fx, a, b) = joined_pair(t, origin, stream).await?;
+    let event = StreamEvent {
+        collection: fx.c,
+        stream,
+        device: fx.a.id,
+        event: StreamEventKind::Joined,
+    };
+    let size = frame_bytes(&LsPush {
+        kind: "stream_event".into(),
+        payload: event.to_cbor(),
+    })
+    .len();
+    let fits = MEMBERSHIP_QUEUE_BYTES / size;
+    let events = |n: usize| {
+        let url = format!(
+            "{}/debug/stream_events/{}/{}/{n}",
+            t.http,
+            fx.c.to_hex(),
+            fx.a.id.to_hex()
+        );
+        async move {
+            let r = reqwest::Client::new().post(url).send().await;
+            let r = r.map_err(|e| e.to_string())?;
+            ensure!(r.status().is_success(), "stream_events: {}", r.status());
+            Ok(())
+        }
+    };
+    let window = Duration::from_millis(1_100);
+    // B's own `joined` counted against A's first window.
+    tokio::time::sleep(window).await;
+    events(fits).await?;
+    for i in 0..fits {
+        ensure!(
+            next_kind(&a, &["stream_event"], Duration::from_secs(10))
+                .await
+                .is_some(),
+            "event {i} of {fits} within the budget"
+        );
+    }
+    ensure!(
+        a.ping(Duration::from_secs(5)).await,
+        "the socket closed within the budget"
+    );
+    tokio::time::sleep(window).await;
+    events(fits + 1).await?;
+    let code = a.close_code(Duration::from_secs(10)).await;
+    ensure!(
+        code == Some(Some(CLOSE_OVERFLOW)),
+        "close over the budget: {code:?}"
+    );
+    // Ends the connection, so the service hears of the close it started.
+    drop(a);
+    let p = next_kind(&b, &["stream_event"], Duration::from_secs(10))
+        .await
+        .ok_or("no left event for the closed socket")?;
+    ensure!(
+        StreamEvent::from_cbor(&p.payload)
+            .is_ok_and(|e| e.device == fx.a.id && e.event == StreamEventKind::Left),
+        "left event"
+    );
+    let p = next_kind(&b, &["stream_event"], window).await;
+    ensure!(p.is_none(), "told twice that the socket left: {p:?}");
+    // Membership goes on as before, for the one that stayed and the one back.
+    let again = Client::connect_with(
+        &t.ws,
+        &fx.c,
+        Cred::Device(&fx.a),
+        &fx.cp,
+        &browser(t, origin),
+    )
+    .await
+    .map_err(e2s)?;
+    let at = StreamRef {
+        collection: fx.c,
+        stream,
+    }
+    .to_cbor();
+    let r = again.call("stream_join", at).await.map_err(e2s)?;
+    ensure!(
+        crate::client::field(&r, 0) == Some(&Cbor::Array(vec![fx.b.id.to_cbor()])),
+        "B is still joined: {r:?}"
+    );
+    let p = next_kind(&b, &["stream_event"], Duration::from_secs(10))
+        .await
+        .ok_or("no joined event after reconnecting")?;
+    ensure!(
+        StreamEvent::from_cbor(&p.payload)
+            .is_ok_and(|e| e.device == fx.a.id && e.event == StreamEventKind::Joined),
+        "joined event after reconnecting"
+    );
+    Ok(())
+}
+
 type PushFn = for<'a> fn(
     &'a Target,
     &'a str,
@@ -496,6 +598,7 @@ pub async fn run(t: &Target, origin: &str) -> Vec<CaseResult> {
         case!(push_browser_session),
         case!(push_browser_streams),
         case!(push_streams_outlive_hibernation),
+        case!(push_membership_overflow),
         case!(push_policy_revocation),
         case!(push_credential_revocation),
         case!(push_expired_session),

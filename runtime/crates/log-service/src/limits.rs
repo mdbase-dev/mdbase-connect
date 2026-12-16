@@ -68,7 +68,8 @@ pub const EPH_MAX_STREAMS_PER_CONN: usize = 32;
 pub const EPH_MAX_STREAMS: usize = 4096;
 /// Server buffer per receiving session.
 pub const EPH_BUFFER_BYTES: usize = 256 * 1024;
-/// Stream membership events queued for one connection before it is closed.
+/// Stream membership events queued for one connection before it is closed. A host
+/// that cannot see its queue counts what it sends in a second.
 pub const MEMBERSHIP_QUEUE_BYTES: usize = 256 * 1024;
 
 /// Default quotas (§11). The storage quota caps log bytes, everything but
