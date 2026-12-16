@@ -150,6 +150,7 @@ async function desktop({ legacy = false, signedIn = true, collections = [], acce
         return structuredClone(fixture.devices ?? []);
       },
       approveDevice: async (...args) => { calls.push(["approveDevice", ...args]); fixture.devices = []; return {}; },
+      askAgain: record("askAgain"),
       rejectDevice: record("rejectDevice"),
       signIn: async () => {
         calls.push(["signIn"]);
@@ -1369,6 +1370,29 @@ test("Allow waits for a revealed code while Deny remains available", async () =>
     await page.clock.runFor(5_000);
     await prompt.getByText("123 456", { exact: true }).waitFor();
     assert.equal(await prompt.getByRole("button", { name: "Allow", exact: true }).isDisabled(), false);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("a timed-out computer asks again only on keyboard activation", async () => {
+  const { page, calls, errors } = await desktop({
+    collections: [collection({ id: "c-private", mode: "synced_e2e", state: "opening", sync: { last_error: "waiting_for_key" }, approval_paused: true })]
+  });
+  try {
+    await nav(page, "Collections").click();
+    const card = page.locator(".collection-card");
+    const ask = card.getByRole("button", { name: "Ask again", exact: true });
+    await ask.waitFor({ timeout: 3000 });
+    assert.match(await card.getByRole("status").innerText(), /30 minutes/);
+    await page.clock.runFor(30_000);
+    assert.deepEqual(await calls("askAgain"), []);
+    await ask.focus();
+    await page.keyboard.press("Enter");
+    assert.deepEqual(await calls("askAgain"), [["c-private"]]);
+    await page.evaluate(() => { window.fixture.collections[0].approval_paused = false; });
+    await page.clock.runFor(5_000);
+    await card.getByText("Preparing comparison code…").waitFor();
+    assert.equal(await ask.count(), 0);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });

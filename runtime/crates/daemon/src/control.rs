@@ -265,6 +265,8 @@ impl Method {
     /// [`ApproveDevice`] → `{approved: [collection]}`: give that computer the
     /// collection key. Answers once it is keyed (or the exchange fails).
     pub const DEVICE_APPROVE: &'static str = "device.approve";
+    /// [`CollectionRef`] → `{}`: restart this computer's paused request.
+    pub const DEVICE_ASK_AGAIN: &'static str = "device.ask_again";
     /// [`ApproveDevice`] → `{}`: durably decline an unsent grant.
     pub const DEVICE_REJECT: &'static str = "device.reject";
     /// `{collection}` → `{configured, device?}`.
@@ -586,6 +588,9 @@ pub struct CollectionStatus {
     /// Code to compare visually on the approving computer; never typed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_code: Option<String>,
+    /// Waiting for an explicit request after automatic renewal stopped.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub approval_paused: bool,
     /// Notices.
     #[serde(default)]
     pub notices: Vec<Notice>,
@@ -880,6 +885,7 @@ pub const PRIVILEGED: &[&str] = &[
     Method::SETTINGS_SET,
     Method::DEVICE_PENDING,
     Method::DEVICE_APPROVE,
+    Method::DEVICE_ASK_AGAIN,
     Method::RECOVERY_CREATE,
     Method::RECOVERY_IMPORT,
     Method::PRIVATE_SETUP,

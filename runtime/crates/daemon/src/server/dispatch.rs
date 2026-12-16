@@ -174,6 +174,7 @@ impl Daemon {
             }
             Method::DEVICE_PENDING => self.device_pending(params(req)?).await,
             Method::DEVICE_APPROVE => self.device_approve(params(req)?).await,
+            Method::DEVICE_ASK_AGAIN => self.device_ask_again(params(req)?).await,
             Method::DEVICE_REJECT => self.device_reject(params(req)?).await,
             Method::RECOVERY_STATUS | Method::RECOVERY_CREATE | Method::RECOVERY_IMPORT => {
                 let p: CollectionRef = params(req)?;

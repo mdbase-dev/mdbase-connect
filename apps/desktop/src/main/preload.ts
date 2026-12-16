@@ -58,6 +58,7 @@ contextBridge.exposeInMainWorld("mdbaseConnect", {
   listPendingDevices: () => ipcRenderer.invoke("connect:devices:pending"),
   approveDevice: (collectionId: string, device: string, sas: string) =>
     ipcRenderer.invoke("connect:devices:approve", { collectionId, device, sas }),
+  askAgain: (collectionId: string) => ipcRenderer.invoke("connect:devices:ask-again", collectionId),
   rejectDevice: (collectionId: string, device: string) =>
     ipcRenderer.invoke("connect:devices:reject", { collectionId, device }),
   getSettings: () => ipcRenderer.invoke("connect:settings:get"),

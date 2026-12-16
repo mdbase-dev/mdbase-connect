@@ -148,6 +148,12 @@ fn approval_status(c: &CollectionStatus) -> Option<String> {
             display_code(code)
         ));
     }
+    if c.approval_paused {
+        return Some(format!(
+            "Automatic requests paused. Run mdbase device ask-again {} to ask again.",
+            c.id
+        ));
+    }
     (c.mode == SyncMode::SyncedE2e
         && c.state == crate::control::CollectionState::Opening
         && c.sync.as_ref()?.last_error.as_deref() == Some("waiting_for_key"))
@@ -172,6 +178,13 @@ fn joining_status_guides_comparison_across_code_renewal() {
         }
     }
     c.approval_code = None;
+    c.approval_paused = true;
+    assert!(
+        approval_status(&c)
+            .unwrap()
+            .contains("mdbase device ask-again c")
+    );
+    c.approval_paused = false;
     c.sync.as_mut().unwrap().last_error = None;
     assert_eq!(approval_status(&c), None);
 }

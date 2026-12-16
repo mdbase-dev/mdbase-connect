@@ -383,6 +383,10 @@ msgstr "이 컴퓨터로 이동한 {movedWaiting, plural, other {컬렉션}}에 
 msgid "Archive/Recordings"
 msgstr "보관/녹음"
 
+#: src/renderer/collections-view.tsx
+msgid "Ask again"
+msgstr "다시 요청"
+
 #: src/renderer/main.tsx
 msgid "Ask before new apps connect"
 msgstr "새 앱 연결 전에 확인"
@@ -396,6 +400,10 @@ msgstr "요청 시간: {0}"
 msgctxt "File types that sync"
 msgid "Audio"
 msgstr "오디오"
+
+#: src/renderer/collections-view.tsx
+msgid "Automatic requests stop after 30 minutes. Ask again when your other computer is ready."
+msgstr "30분 후에 자동 요청이 중지됩니다. 다른 컴퓨터가 준비되면 다시 요청하세요."
 
 #: src/renderer/main.tsx
 msgid "Available in installed builds"

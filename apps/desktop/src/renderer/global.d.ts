@@ -56,6 +56,7 @@ interface DaemonCollection {
   sync?: SyncCounters;
   other_devices_online?: number;
   /** Six-digit comparison code while this computer waits for Private collection approval. */
+  approval_paused?: boolean;
   approval_code?: string | null;
   notices: Array<{ code: string; message: string; path?: string }>;
 }
@@ -201,6 +202,7 @@ interface Window {
     revokeAccess(grant: string): Promise<AccessEntry>;
     listPendingDevices(): Promise<PendingDevice[]>;
     approveDevice(collectionId: string, device: string, sas: string): Promise<unknown>;
+    askAgain(collectionId: string): Promise<unknown>;
     rejectDevice(collectionId: string, device: string): Promise<unknown>;
     getSettings(): Promise<{ require_grant_approval: boolean }>;
     setRequireApproval(on: boolean): Promise<{ require_grant_approval: boolean }>;

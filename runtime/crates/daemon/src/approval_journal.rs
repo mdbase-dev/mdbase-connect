@@ -112,6 +112,7 @@ impl RequesterJournal {
             None => {
                 let requester = NewDevice::new(collection, me, entropy);
                 self.save(&requester.state())?;
+                self.start_window(crate::fsutil::now_ms() as u64)?;
                 requester
             }
         };
@@ -120,6 +121,36 @@ impl RequesterJournal {
         }
         Ok(requester.commitment())
     }
+    // Keep scheduling metadata separate from the opaque replica state. Its key
+    // has the same account incarnation, collection and device binding. Older
+    // journals have no provable start time and require an explicit Ask again.
+    pub(crate) fn deadline(&self) -> Result<u64, JournalError> {
+        let value = self
+            .store
+            .get(&format!("{}:deadline", self.name))
+            .map_err(|_| JournalError::Unavailable)?;
+        match value {
+            None => Ok(0),
+            Some(bytes) => Ok(u64::from_be_bytes(
+                bytes
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| JournalError::Invalid)?,
+            )),
+        }
+    }
+
+    pub(crate) fn start_window(&self, now: u64) -> Result<(), JournalError> {
+        let deadline = now.saturating_add(30 * 60_000);
+        self.store
+            .set(&format!("{}:deadline", self.name), &deadline.to_be_bytes())
+            .map_err(|_| JournalError::OutcomeUnknown)?;
+        if self.deadline()? != deadline {
+            return Err(JournalError::OutcomeUnknown);
+        }
+        Ok(())
+    }
+
     /// Persist the WHOLE secret controller state before returning any code/reveal.
     /// Successful readback is logical verification, not physical powercut evidence.
     /// On uncertainty emit nothing and dispose/reopen the owning controller.
@@ -265,6 +296,20 @@ mod tests {
         s.fail_after.store(true, Ordering::SeqCst);
         assert_eq!(join(&mut reopened), Ok(commit));
         assert!(journal(s, 8).load().unwrap().is_none());
+    }
+    #[test]
+    fn background_retries_and_reopen_cannot_restart_the_window() {
+        let store = Arc::new(FakeKeychain::default());
+        let mut j = journal(store.clone(), 7);
+        assert_eq!(j.deadline(), Ok(0));
+        let commitment = join(&mut j).unwrap();
+        j.start_window(100).unwrap();
+        for _ in 0..3 {
+            let mut reopened = journal(store.clone(), 7);
+            assert_eq!(join(&mut reopened), Ok(commitment));
+            assert_eq!(reopened.deadline(), Ok(1_800_100));
+        }
+        assert_eq!(journal(store, 8).deadline(), Ok(0));
     }
     #[test]
     fn join_never_replaces_corrupt_or_uncertain_state() {
