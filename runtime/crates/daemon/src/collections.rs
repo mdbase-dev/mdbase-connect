@@ -1288,16 +1288,23 @@ impl Observation {
             let waiting_for_key = counters.last_error.as_deref() == Some("waiting_for_key");
             status.sync = Some(counters);
             status.approval_code = approval_code.ok().flatten();
-            let window_observed = runtime.approval_window_observed.load(Ordering::Acquire);
-            status.approval_paused = status.approval_code.is_none()
-                && status.state == CollectionState::Opening
-                && runtime.approval_paused.load(Ordering::Relaxed);
-            status.approval_loading = status.mode == SyncMode::SyncedE2e
-                && status.state == CollectionState::Opening
-                && waiting_for_key
-                && status.approval_code.is_none()
-                && !status.approval_paused
-                && !window_observed;
+            if status.approval_code.is_none() && status.state == CollectionState::Opening {
+                use crate::control::{APPROVAL_REQUEST_MISSING, APPROVAL_REQUEST_MISSING_MESSAGE};
+                use crate::runtime::ApprovalWait;
+                match *runtime.approval_wait.lock().unwrap() {
+                    ApprovalWait::Loading => {
+                        status.approval_loading =
+                            status.mode == SyncMode::SyncedE2e && waiting_for_key;
+                    }
+                    ApprovalWait::Active => {}
+                    ApprovalWait::Paused => status.approval_paused = true,
+                    ApprovalWait::RequestMissing => status.notices.push(Notice {
+                        path: None,
+                        code: APPROVAL_REQUEST_MISSING.into(),
+                        message: APPROVAL_REQUEST_MISSING_MESSAGE.into(),
+                    }),
+                }
+            }
         }
         status
     }

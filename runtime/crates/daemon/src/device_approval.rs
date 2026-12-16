@@ -22,8 +22,13 @@ use serde_json::{Value, json};
 use super::{Daemon, HostSession, cloud_refusal, problem_error, to_value};
 use crate::approval_journal::RequesterJournal;
 use crate::cloud::CloudError;
-use crate::control::{ApproveDevice, ControlError, DevicePending, PendingDevice};
+use crate::control::{
+    APPROVAL_REQUEST_MISSING, APPROVAL_REQUEST_MISSING_MESSAGE, ApproveDevice, ControlError,
+    DevicePending, PendingDevice,
+};
 use crate::registry::SyncMode;
+use crate::runtime::ApprovalWait;
+
 use crate::runtime::{DeviceApprovalOp as Op, DeviceApprovalReply as Reply, Runtime};
 
 /// How often the approving computer reads its inbox for the reveal.
@@ -509,11 +514,14 @@ impl Daemon {
         .map_err(|_| ControlError::internal("requester journal"))?;
         match run(&rt, Op::Window(host.id, Box::new(journal), true)).await? {
             Reply::Restarted => {
-                rt.approval_paused
-                    .store(false, std::sync::atomic::Ordering::Relaxed);
+                *rt.approval_wait.lock().unwrap() = ApprovalWait::Active;
                 self.approval_wake.notify_one();
                 Ok(json!({}))
             }
+            Reply::RequestMissing => Err(ControlError::invalid(
+                APPROVAL_REQUEST_MISSING,
+                APPROVAL_REQUEST_MISSING_MESSAGE,
+            )),
             Reply::WindowUnavailable => Err(ControlError::unavailable(
                 "requester_state_uncertain",
                 "could not save the approval request",
@@ -601,8 +609,15 @@ impl Daemon {
                     {
                         tracing::warn!(collection = %id, reason = ?e.reason, "approver not saved");
                     }
-                    rt.approval_paused
-                        .store(false, std::sync::atomic::Ordering::Relaxed);
+                    let mut observed = rt.approval_wait.lock().unwrap();
+                    if !matches!(*observed, ApprovalWait::Loading) {
+                        *observed = ApprovalWait::Active;
+                    }
+                    waiting.remove(&id);
+                    continue;
+                }
+                Ok(Reply::RequestMissing) => {
+                    *rt.approval_wait.lock().unwrap() = ApprovalWait::RequestMissing;
                     waiting.remove(&id);
                     continue;
                 }
@@ -613,11 +628,11 @@ impl Daemon {
                 }
             };
             let now = now_ms();
-            rt.approval_paused
-                .store(now >= deadline, std::sync::atomic::Ordering::Relaxed);
-            // Publish the pause result before status can treat the window as loaded.
-            rt.approval_window_observed
-                .store(true, std::sync::atomic::Ordering::Release);
+            *rt.approval_wait.lock().unwrap() = if now >= deadline {
+                ApprovalWait::Paused
+            } else {
+                ApprovalWait::Active
+            };
             let w = waiting.entry(id.clone()).or_insert(Waiting {
                 deadline,
                 since: Instant::now(),

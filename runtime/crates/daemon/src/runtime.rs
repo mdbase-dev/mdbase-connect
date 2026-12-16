@@ -68,6 +68,7 @@ use types::*;
 pub(crate) use readouts::capture_counts;
 pub(crate) use types::AccountKeyGuard;
 
+pub(crate) use handle::ApprovalWait;
 pub use handle::{OpenFailed, Runtime};
 pub use open::{cached_eligibility, preopen_cache_check, synced_ready};
 pub use types::{

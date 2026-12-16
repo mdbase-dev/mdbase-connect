@@ -550,6 +550,10 @@ pub struct ConfirmedRecordDigest {
     pub confirmed_through: u64,
 }
 
+pub(crate) const APPROVAL_REQUEST_MISSING: &str = "approval_request_missing";
+pub(crate) const APPROVAL_REQUEST_MISSING_MESSAGE: &str =
+    "This computer no longer has the saved approval request.";
+
 /// One collection, as the CLI and desktop show it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CollectionStatus {

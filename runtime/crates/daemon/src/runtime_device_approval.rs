@@ -67,6 +67,8 @@ pub enum DeviceApprovalReply {
     },
     /// The request schedule could not be read or persisted.
     WindowUnavailable,
+    /// There is no stored requester state to resume.
+    RequestMissing,
     /// An explicit retry saved a fresh commitment and deadline.
     Restarted,
     /// Requester state.
@@ -124,6 +126,11 @@ pub(crate) fn handle<S: ReplicaStore>(
         DeviceApprovalOp::Window(s, mut journal, restart) => {
             if !rep.awaiting_device_approval(s) {
                 return keyed(rep, s, journal.as_mut());
+            }
+            match journal.load() {
+                Ok(Some(_)) => {}
+                Ok(None) => return Ok(DeviceApprovalReply::RequestMissing),
+                Err(_) => return Ok(DeviceApprovalReply::WindowUnavailable),
             }
             let Ok(deadline) = journal.deadline() else {
                 return Ok(DeviceApprovalReply::WindowUnavailable);

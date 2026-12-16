@@ -209,15 +209,20 @@ pub(super) async fn serve_connect(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn approved_private_joiner_restarts_with_offline_edit_and_remote_commits() {
-    private_join_with_history(false).await;
+    private_join_with_history(false, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn opening_private_host_trusts_approver_after_commitment_renewal() {
-    private_join_with_history(true).await;
+    private_join_with_history(true, false).await;
 }
 
-async fn private_join_with_history(renewed: bool) {
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn missing_request_is_not_paused_but_a_legacy_request_can_ask_again() {
+    private_join_with_history(true, true).await;
+}
+
+async fn private_join_with_history(renewed: bool, legacy: bool) {
     let cp = ControlPlane::new(CP_LABEL);
     let log_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let log = format!("http://{}", log_listener.local_addr().unwrap());
@@ -258,9 +263,15 @@ async fn private_join_with_history(renewed: bool) {
         b.authority.incarnation().unwrap().epoch,
     )
     .unwrap();
-    let commitment = journal
-        .join_commitment(collection, keys_b, &mut mdbn_local_host::OsEntropy)
-        .unwrap();
+    let saved = legacy.then(|| {
+        mdbn_replica::approval::NewDevice::new(collection, keys_b, &mut mdbn_local_host::OsEntropy)
+    });
+    let commitment = match &saved {
+        Some(request) => request.commitment(),
+        None => journal
+            .join_commitment(collection, keys_b, &mut mdbn_local_host::OsEntropy)
+            .unwrap(),
+    };
     let enrol = |keys: &EnrolledKeys, commitment| {
         PolicyOp::DeviceEnrol(DeviceEnrol {
             device: keys.device,
@@ -343,7 +354,9 @@ async fn private_join_with_history(renewed: bool) {
     let registration = if renewed {
         // Expire the initial window without waiting on a real timer. Even a
         // fresh background loop (an inbox gap) must leave the log alone.
-        journal.start_window(0).unwrap();
+        if !legacy {
+            journal.start_window(0).unwrap();
+        }
         open(&b, collection, pin, Origin::Joined).await;
         // The runtime can reconnect before the independent requester loop runs.
         // Keep that loop unscheduled while observing the first connected wait.
@@ -364,6 +377,41 @@ async fn private_join_with_history(renewed: bool) {
         assert_ne!(first_connected["approval_paused"], true);
         assert!(first_connected["approval_code"].is_null());
         assert!(received.try_recv().is_err());
+        if let Some(request) = saved {
+            tokio::time::timeout(Duration::from_secs(15), async {
+                loop {
+                    b.requester_once().await;
+                    let status = collection_status(&b).await;
+                    if status["sync"]["last_error"] == "waiting_for_key" {
+                        assert_ne!(status["approval_paused"], true);
+                        assert_ne!(status["approval_loading"], true);
+                        assert!(
+                            status["notices"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .any(|notice| notice["code"] == "approval_request_missing")
+                        );
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            })
+            .await
+            .expect("the host never waited for a key");
+            let params = json!({"collection": collection.to_uuid_string()});
+            assert_eq!(
+                control(&b, "device.ask_again", params)
+                    .await
+                    .unwrap_err()
+                    .reason
+                    .as_deref(),
+                Some("approval_request_missing")
+            );
+            assert!(received.try_recv().is_err());
+            journal.save(&request.state()).unwrap();
+            assert_eq!(journal.deadline(), Ok(0));
+        }
         tokio::time::timeout(Duration::from_secs(15), async {
             loop {
                 b.requester_once().await;
