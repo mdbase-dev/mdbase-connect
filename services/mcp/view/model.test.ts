@@ -141,6 +141,7 @@ describe("what the model's update changed", () => {
   it("is the fields it set and removed and whether it rewrote the text, by update_record's arguments", () => {
     expect(changesOf("update_record", { path: "a.md", patch: { owner: "Sam" }, unset: ["due"] })).toEqual({ set: ["owner"], removed: ["due"], body: false });
     expect(changesOf("update_record", { path: "a.md", document: "---\n---\n" })).toEqual({ set: [], removed: [], body: true });
+    expect(changesOf("mdbase_update_record", { body: "Revised" })).toMatchObject({ body: true });
     expect(changesOf("create_record", { body: "x", frontmatter: { owner: "Sam" } })).toBeUndefined();
     expect(changesOf("read_record", { path: "a.md" })).toBeUndefined();
     // A host that does not say which tool ran: update_record is the one taking patch, unset or document.

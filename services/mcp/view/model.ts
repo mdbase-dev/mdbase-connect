@@ -117,7 +117,7 @@ export function appendPage(shown: Records, page: Shown): Records | undefined {
  * unset or document.
  */
 export function changesOf(tool: string | undefined, args: Json): Changes | undefined {
-  const update = tool === undefined ? "patch" in args || "unset" in args || "document" in args : tool === "update_record";
+  const update = tool === undefined ? "patch" in args || "unset" in args || "document" in args : tool === "update_record" || tool === "mdbase_update_record";
   if (!update) return undefined;
   const changes = {
     set: isObject(args.patch) ? Object.keys(args.patch) : [],
