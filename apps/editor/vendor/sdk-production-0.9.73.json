@@ -1,20 +1,20 @@
 {
   "schema": "tnapp/production-sdk-original/1",
-  "artifact": "sdk-e3320fc9-production-0.9.70.tgz",
-  "version": "0.9.70",
-  "sourceCommit": "e3320fc927ab760892d586a20c0222227a388f0c",
+  "artifact": "sdk-8bca3e67-production-0.9.73.tgz",
+  "version": "0.9.73",
+  "sourceCommit": "8bca3e672b9c638158b217b2fa46051d00695027",
   "environment": "production",
-  "bytes": 4809483,
-  "sha256": "e4a718d512add023ec10014a5d237c30f4840852f5dac1a0a8cebec83b99886a",
-  "sri": "sha512-0bWGlpuY/HQnYID1dhtDobE4pugaotHH/0QW+aeqqht3iyBveYhRXRJysdVbhxdS5WFQQPSdEJozQQykIxw8UQ==",
+  "bytes": 4809486,
+  "sha256": "7e8843cb48e6ade600be55f65405b71a59fe7eb35fcebb5c928683d999204f8d",
+  "sri": "sha512-bP/ySDUwirt5TAng5av5XOIlVoRBmxtpS+VsJcBxHV6kiyJzhmDqUMTxQQBD4OhohTSTmBQ+dC5HLZ0gtCSDeQ==",
   "publication": {
     "repository": "mdbase-dev/mdbase-connect",
     "workflow": ".github/workflows/publish-npm.yml",
-    "ref": "refs/tags/v0.9.70",
-    "npm": "@mdbase-dev/sdk@0.9.70",
-    "integrity": "sha512-0bWGlpuY/HQnYID1dhtDobE4pugaotHH/0QW+aeqqht3iyBveYhRXRJysdVbhxdS5WFQQPSdEJozQQykIxw8UQ==",
-    "tarball": "https://registry.npmjs.org/@mdbase-dev/sdk/-/sdk-0.9.70.tgz",
-    "attestations": "https://registry.npmjs.org/-/npm/v1/attestations/@mdbase-dev%2fsdk@0.9.70"
+    "ref": "refs/tags/v0.9.73",
+    "npm": "@mdbase-dev/sdk@0.9.73",
+    "integrity": "sha512-bP/ySDUwirt5TAng5av5XOIlVoRBmxtpS+VsJcBxHV6kiyJzhmDqUMTxQQBD4OhohTSTmBQ+dC5HLZ0gtCSDeQ==",
+    "tarball": "https://registry.npmjs.org/@mdbase-dev/sdk/-/sdk-0.9.73.tgz",
+    "attestations": "https://registry.npmjs.org/-/npm/v1/attestations/@mdbase-dev%2fsdk@0.9.73"
   },
   "trust": {
     "package": "@mdbase-dev/sdk",
@@ -36,6 +36,6 @@
   },
   "packagedTrustModuleSha256": "cf9690968d68b3c1eed2356ccfa2c72198b2f8cf07b9b24b1bb7be499b05bffb",
   "bundledDependencies": [],
-  "artifactFacts": "sdk-e3320fc9-production-0.9.70.facts.json",
-  "artifactFactsSha256": "4636fee2289bbbdcd007669b896ddc19863fcd00f8d9dbd497763a617bb5a9c8"
+  "artifactFacts": "sdk-8bca3e67-production-0.9.73.facts.json",
+  "artifactFactsSha256": "d344b2c0de2e30afddf277465e5b8882a9ae37ca7aef86dbb455eee316946c28"
 }
