@@ -8,6 +8,10 @@ msgstr ""
 "Language: ja\n"
 
 #: view/RecordsTable.tsx
+msgid "{count, plural, one {# group} other {# groups}}"
+msgstr "{count, plural, other {# グループ}}"
+
+#: view/RecordsTable.tsx
 msgid "{count, plural, one {# record} other {# records}}"
 msgstr "{count, plural, other {# 件のレコード}}"
 

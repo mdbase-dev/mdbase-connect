@@ -4,9 +4,10 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { I18nProvider } from "@lingui/react";
 import { useState } from "react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Host } from "./host";
+import { appHost, type Host } from "./host";
 import type { Json, Records, Row, Shown } from "./model";
 import { NewRecord } from "./NewRecord";
+import { View } from "./View";
 import { RecordsTable } from "./RecordsTable";
 
 beforeAll(() => {
@@ -57,6 +58,72 @@ async function commit(field: HTMLInputElement, text: string) {
 }
 
 const savedRow = (path: string, revision: string, frontmatter: Json): Shown => ({ kind: "record", renamedFrom: undefined, record: { path, revision, types: ["task"], name: path, body: "", frontmatter } });
+
+function queryView(view: Host, shown: Shown, full = false) {
+  return <I18nProvider i18n={i18n}><View host={view} first={{ id: 0, connectionId: connection, args: {}, shown }} display={{ full, canFill: true }} /></I18nProvider>;
+}
+
+describe("inline query disclosure", () => {
+  it.each(["", "mdbase_"])("opens a record through the host with prefix '%s' and returns to expanded results", async (prefix) => {
+    const callServerTool = vi.fn(async ({ name }: { name: string }) => {
+      if (name === prefix + "describe_collection") return { structuredContent: describeResult };
+      if (name === prefix + "list_connections") return { structuredContent: { connections: [] } };
+      if (name === prefix + "read_record") return { structuredContent: { path: "tasks/a.md", revision: "r1", frontmatter: { title: "Opened task" } } };
+      throw new Error("This app cannot call that tool.");
+    });
+    const view = appHost({
+      getHostContext: () => ({ toolInfo: { tool: { name: prefix + "query_records" } } }),
+      callServerTool,
+    } as unknown as Parameters<typeof appHost>[0]);
+    render(queryView(view, { ...results, total: 8 }));
+    const summary = await screen.findByRole("button", { name: /Personal tasks.*2 of 8 records/ });
+    expect(summary.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("table")).toBeNull();
+    fireEvent.click(summary);
+    fireEvent.click(await screen.findByTitle("tasks/a.md"));
+    await screen.findByText("Opened task");
+    expect(callServerTool).toHaveBeenCalledWith({ name: prefix + "read_record", arguments: { connection_id: connection, path: "tasks/a.md" } });
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(screen.getByRole("table")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /2 of 8 records/ }));
+    expect(screen.queryByRole("table")).toBeNull();
+  });
+
+  it("shows grouped results in full screen and restores the inline disclosure", async () => {
+    const view = host(vi.fn());
+    const groups: Shown = { kind: "groups", groups: [{ values: {}, count: 2, summaries: {} }], columns: [] };
+    const { rerender } = render(queryView(view, groups));
+    await screen.findByRole("button", { name: /1 group/ });
+    expect(screen.queryByRole("table")).toBeNull();
+    rerender(queryView(view, groups, true));
+    expect(screen.getByRole("table")).toBeTruthy();
+    rerender(queryView(view, groups));
+    expect(screen.queryByRole("table")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /1 group/ }));
+    expect(screen.getByRole("table")).toBeTruthy();
+  });
+
+  it("keeps a failed edit visible when the user folds the table before the save completes", async () => {
+    let refuse!: (result: Shown) => void;
+    const save = new Promise<Shown>((resolve) => { refuse = resolve; });
+    render(queryView(host(() => save), results));
+    const summary = await screen.findByRole("button", { name: /Personal tasks.*2 records/ });
+    fireEvent.click(summary);
+    fireEvent.click((await screen.findAllByRole("switch", { name: "done" }))[0]!);
+    fireEvent.click(summary);
+    refuse({ kind: "error", code: "revision_conflict", message: "Record changed.", link: undefined });
+    expect((await screen.findByRole("alert")).textContent).toBe("Record changed.");
+    expect(screen.queryByRole("table")).toBeNull();
+    fireEvent.click(summary);
+    expect(screen.getAllByRole("switch", { name: "done" })[0]!.getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("keeps empty results visible", async () => {
+    render(queryView(host(vi.fn()), { ...results, rows: [] }));
+    await screen.findByText("No records match.");
+    expect(screen.queryByRole("button", { name: /0 records/ })).toBeNull();
+  });
+});
 
 describe("query results", () => {
   it("orders the query by a field column or the name, and says which way it is ordered", async () => {

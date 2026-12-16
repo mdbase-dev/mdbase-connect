@@ -15,7 +15,12 @@ export interface Host {
 }
 
 export function appHost(app: App): Host {
-  const call = (name: string, args: Json) => app.callServerTool({ name, arguments: args });
+  // Codex exposes the connector's tools as mdbase_query_records, mdbase_read_record, etc.
+  // Follow the initiating tool's namespace for every call through the same host.
+  const call = (tool: string, args: Json) => {
+    const name = app.getHostContext()?.toolInfo?.tool.name.startsWith("mdbase_") ? `mdbase_${tool}` : tool;
+    return app.callServerTool({ name, arguments: args });
+  };
   return {
     async show(tool, args) {
       try {
