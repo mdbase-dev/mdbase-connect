@@ -203,6 +203,20 @@ describe("SdkEditorRoot behind the shared collection gate", () => {
     await waitFor(() => expect(authorize).toHaveBeenCalledWith("selected", { presentation: "popup" }));
   });
 
+  it("resolves a generated filename without loading unrelated bodies", async () => {
+    let id = "";
+    const h = await readyFixture({}, replica => {
+      replica.seed({ path: "a.md", body: "First" });
+      id = replica.seed({ path: "e8726a7a-f87f-495e-93f5-a9d7aca214f1.md", body: "# Lantern notes" }).id;
+    });
+    const pages = vi.spyOn(h.client, "pages");
+    const read = vi.spyOn(h.client, "readMany");
+    render(<SdkEditorRoot sdk={h.mdbase} />);
+    await screen.findAllByText("Lantern notes", {}, { timeout: 10_000 });
+    expect(read).toHaveBeenCalledWith([id], expect.objectContaining({ include: { body: true } }));
+    expect(pages.mock.calls.some(([, options]) => options?.include?.body)).toBe(false);
+  });
+
   it("opens the editor with the shared switcher in the rail, and switching selects through the SDK", async () => {
     const h = await readyFixture({}, (replica) => replica.seed({ path: "notes/plan.md", frontmatter: { title: "Plan" }, body: "# Plan\n\nNative body\n" }),
       [{ id: ARCHIVE, name: "Archive", role: "editor" }]);
@@ -2005,6 +2019,30 @@ it.each([true, false])("refuses Accept if its note lease ends while checking the
     expect((await reader.get({ path: "one.md" }, { include: { body: true } })).body).toBe("# Title\n\nOne two three.");
     expect((await reader.get({ path: "comments/change.md" })).frontmatter.status).toBe("open");
   } finally { check.resolve(); reading.mockRestore(); view.unmount(); }
+});
+
+it.each([false, true].flatMap(rooms => ["Enter", "blur"].map(how => ({ rooms, how }))))("saves a valid correction to a stored out-of-range number on $how (rooms: $rooms) (#2725)", async ({ rooms, how }) => {
+  await noteProperties.preload();
+  const f = await readyFixture({ rooms }, replica => {
+    replica.seedType("book", { schema: { value: { type: "object", properties: { rating: { type: "integer", maximum: 10 } } } } });
+    replica.seed({ path: "one.md", body: "Original", frontmatter: { type: "book", rating: 12 }, types: ["book"] });
+  });
+  const gateway = new NativeEditorGateway(f.mdbase, f.connection);
+  onTestFinished(() => gateway.dispose());
+  render(<App gateway={gateway} />);
+  await screen.findByDisplayValue("Original");
+  fireEvent.click(screen.getByRole("button", { name: "Note properties" }));
+  const rating = await screen.findByRole("textbox", { name: "rating" });
+  expect(rating).toHaveValue("12");
+  expect(screen.getByText("Enter 10 or less.")).toBeVisible();
+  rating.focus();
+  change(rating, "8");
+  if (how === "Enter") fireEvent.keyDown(rating, { key: "Enter" });
+  else fireEvent.blur(rating);
+  await waitFor(() => expect(f.replica.allRecords[0].frontmatter.get("rating")).toBe(8));
+  expect(screen.getByRole("textbox", { name: "rating" })).toHaveValue("8");
+  expect(screen.queryByText("Enter 10 or less.")).toBeNull();
+  expect(screen.queryByText("Fix invalid fields to continue saving")).toBeNull();
 });
 
 it("opens the linked ID after a move, and copies it separately from the portable wikilink", async () => {

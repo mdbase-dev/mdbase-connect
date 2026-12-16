@@ -860,10 +860,12 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext, linkedNote
   const { retrySessionStart } = useSessionLifecycle({ gateway, acceptSnapshot, setNotice });
 
   useEffect(() => {
-    if (phase !== "ready" || !structureComplete || listLoading || contentComplete || contentIndexing || contentError) return;
-    if (!mentionsOpen && !allNotes.some(note => noteNeedsBodyTitle(note, typeDescriptors))) return;
-    void loadContentIndex();
-  }, [allNotes, mentionsOpen, contentComplete, contentError, contentIndexing, listLoading, loadContentIndex, phase, structureComplete, typeDescriptors]);
+    if (phase !== "ready" || !structureComplete || listLoading || contentComplete || contentError) return;
+    if (mentionsOpen) { void loadContentIndex(); return; }
+    const ids: string[] = [];
+    for (const note of allNotes) if (note.id && noteNeedsBodyTitle(note, typeDescriptors)) ids.push(note.id);
+    if (ids.length) void indexController.hydrate(ids);
+  }, [allNotes, mentionsOpen, contentComplete, contentError, indexController, listLoading, loadContentIndex, phase, structureComplete, typeDescriptors]);
 
   // The list's body matches and tag filters are the runtime's, asked again
   // whenever a record changes: record views carry no inline tags.
