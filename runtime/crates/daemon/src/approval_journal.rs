@@ -105,19 +105,25 @@ impl RequesterJournal {
         entropy: &mut dyn mdbn_replica::crypto::CsprngEntropy,
     ) -> Result<[u8; 32], JournalError> {
         use mdbn_replica::approval::NewDevice;
-        let requester = match self.load()? {
-            Some(state) => {
-                NewDevice::restore(collection, me, &state).map_err(|_| JournalError::Invalid)?
-            }
+        let (requester, created) = match self.load()? {
+            Some(state) => (
+                NewDevice::restore(collection, me, &state).map_err(|_| JournalError::Invalid)?,
+                false,
+            ),
             None => {
                 let requester = NewDevice::new(collection, me, entropy);
                 self.save(&requester.state())?;
-                self.start_window(crate::fsutil::now_ms() as u64)?;
-                requester
+                (requester, true)
             }
         };
         if requester.approver().is_some() {
             return Err(JournalError::Invalid);
+        }
+        // An explicit join can recover an expired enrolment attempt without
+        // replacing its commitment. Opening a runtime never calls this path.
+        let now = crate::fsutil::now_ms() as u64;
+        if created || self.deadline()? <= now {
+            self.start_window(now)?;
         }
         Ok(requester.commitment())
     }
@@ -298,7 +304,22 @@ mod tests {
         assert!(journal(s, 8).load().unwrap().is_none());
     }
     #[test]
-    fn background_retries_and_reopen_cannot_restart_the_window() {
+    fn explicit_join_retry_reopens_an_expired_window_with_the_same_commitment() {
+        let store = Arc::new(FakeKeychain::default());
+        let mut first = journal(store.clone(), 7);
+        let commitment = join(&mut first).unwrap();
+        let saved = first.load().unwrap().unwrap();
+        // The first attempt persisted state before enrolment failed.
+        first.start_window(0).unwrap();
+        let mut retried = journal(store, 7);
+        let now = crate::fsutil::now_ms() as u64;
+        assert_eq!(join(&mut retried), Ok(commitment));
+        assert!(retried.deadline().unwrap() > now);
+        assert_eq!(retried.load().unwrap().unwrap(), saved);
+    }
+
+    #[test]
+    fn reopening_the_journal_preserves_the_window() {
         let store = Arc::new(FakeKeychain::default());
         let mut j = journal(store.clone(), 7);
         assert_eq!(j.deadline(), Ok(0));
@@ -306,7 +327,14 @@ mod tests {
         j.start_window(100).unwrap();
         for _ in 0..3 {
             let mut reopened = journal(store.clone(), 7);
-            assert_eq!(join(&mut reopened), Ok(commitment));
+            let state = reopened.load().unwrap().unwrap();
+            let requester = mdbn_replica::approval::NewDevice::restore(
+                mdbn_wire::common::B16([1; 16]),
+                keys(),
+                &state,
+            )
+            .unwrap();
+            assert_eq!(requester.commitment(), commitment);
             assert_eq!(reopened.deadline(), Ok(1_800_100));
         }
         assert_eq!(journal(store, 8).deadline(), Ok(0));

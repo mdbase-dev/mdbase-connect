@@ -156,7 +156,8 @@ fn approval_status(c: &CollectionStatus) -> Option<String> {
     }
     (c.mode == SyncMode::SyncedE2e
         && c.state == crate::control::CollectionState::Opening
-        && c.sync.as_ref()?.last_error.as_deref() == Some("waiting_for_key"))
+        && c.sync.as_ref()?.last_error.as_deref() == Some("waiting_for_key")
+        && !c.notices.iter().any(|notice| notice.code == crate::control::APPROVAL_REQUEST_MISSING))
     .then(|| "Waiting for a verification code. Keep both computers open and run mdbase status again shortly.".into())
 }
 
