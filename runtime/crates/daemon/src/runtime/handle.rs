@@ -7,6 +7,7 @@ pub struct Runtime {
     tx: std_mpsc::Sender<Cmd>,
     pub(crate) approval_paused: std::sync::atomic::AtomicBool,
     grant_changes: watch::Receiver<()>,
+    pub(crate) approval_window_observed: std::sync::atomic::AtomicBool,
     thread: std::sync::Mutex<Option<std::thread::JoinHandle<()>>>,
     #[cfg(test)]
     capture_fixture_frozen: std::sync::Mutex<Option<Option<Frozen>>>,
@@ -115,6 +116,7 @@ impl Runtime {
                 tx,
                 approval_paused: Default::default(),
                 grant_changes,
+                approval_window_observed: Default::default(),
                 thread: std::sync::Mutex::new(Some(thread)),
                 #[cfg(test)]
                 capture_fixture_frozen: std::sync::Mutex::new(None),

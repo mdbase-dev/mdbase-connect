@@ -1200,6 +1200,7 @@ impl CollectionHost {
             other_devices_online: self.other_devices_online,
             approval_code: None,
             approval_paused: false,
+            approval_loading: false,
             notices,
         }
     }
@@ -1284,11 +1285,19 @@ impl Observation {
                 });
             }
             status.state = status.state.observed(status.mode, Some(&counters));
+            let waiting_for_key = counters.last_error.as_deref() == Some("waiting_for_key");
             status.sync = Some(counters);
             status.approval_code = approval_code.ok().flatten();
+            let window_observed = runtime.approval_window_observed.load(Ordering::Acquire);
             status.approval_paused = status.approval_code.is_none()
                 && status.state == CollectionState::Opening
                 && runtime.approval_paused.load(Ordering::Relaxed);
+            status.approval_loading = status.mode == SyncMode::SyncedE2e
+                && status.state == CollectionState::Opening
+                && waiting_for_key
+                && status.approval_code.is_none()
+                && !status.approval_paused
+                && !window_observed;
         }
         status
     }

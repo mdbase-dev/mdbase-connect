@@ -485,6 +485,10 @@ msgctxt "Local connection status"
 msgid "Checking"
 msgstr "Verifica in corso"
 
+#: src/renderer/collections-view.tsx
+msgid "Checking approval status…"
+msgstr "Verifica dello stato di approvazione…"
+
 #: src/renderer/daemon-view.mts
 msgctxt "Local connection status"
 msgid "Checking connection…"

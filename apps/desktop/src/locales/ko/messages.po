@@ -485,6 +485,10 @@ msgctxt "Local connection status"
 msgid "Checking"
 msgstr "확인 중"
 
+#: src/renderer/collections-view.tsx
+msgid "Checking approval status…"
+msgstr "승인 상태를 확인하는 중…"
+
 #: src/renderer/daemon-view.mts
 msgctxt "Local connection status"
 msgid "Checking connection…"

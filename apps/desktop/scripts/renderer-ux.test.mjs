@@ -1376,12 +1376,20 @@ test("Allow waits for a revealed code while Deny remains available", async () =>
 
 test("a timed-out computer asks again only on keyboard activation", async () => {
   const { page, calls, errors } = await desktop({
-    collections: [collection({ id: "c-private", mode: "synced_e2e", state: "opening", sync: { last_error: "waiting_for_key" }, approval_paused: true })]
+    collections: [collection({ id: "c-private", mode: "synced_e2e", state: "opening", sync: { last_error: "waiting_for_key" }, approval_loading: true })]
   });
   try {
     await nav(page, "Collections").click();
     const card = page.locator(".collection-card");
     const ask = card.getByRole("button", { name: "Ask again", exact: true });
+    await card.getByRole("status").getByText("Checking approval status…").waitFor();
+    assert.equal(await ask.count(), 0);
+    await page.evaluate(() => {
+      const collection = window.fixture.collections[0];
+      collection.approval_loading = false;
+      collection.approval_paused = true;
+    });
+    await page.clock.runFor(5_000);
     await ask.waitFor({ timeout: 3000 });
     assert.match(await card.getByRole("status").innerText(), /30 minutes/);
     await page.clock.runFor(30_000);

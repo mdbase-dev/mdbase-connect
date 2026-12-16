@@ -615,6 +615,9 @@ impl Daemon {
             let now = now_ms();
             rt.approval_paused
                 .store(now >= deadline, std::sync::atomic::Ordering::Relaxed);
+            // Publish the pause result before status can treat the window as loaded.
+            rt.approval_window_observed
+                .store(true, std::sync::atomic::Ordering::Release);
             let w = waiting.entry(id.clone()).or_insert(Waiting {
                 deadline,
                 since: Instant::now(),
