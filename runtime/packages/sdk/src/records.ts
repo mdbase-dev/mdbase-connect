@@ -312,6 +312,6 @@ export class RecordsApi implements Records {
     dispose(): void {
         this.closed = true;
         this.stopWatch();
-        for (const slot of this.slots.values()) slot.session.suspend();
+        for (const slot of this.slots.values()) slot.session.dispose();
     }
 }

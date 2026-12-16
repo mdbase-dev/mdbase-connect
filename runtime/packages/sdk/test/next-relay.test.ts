@@ -521,7 +521,7 @@ describe("bridge scope and session regressions", () => {
       grants: async () => grants, onChange: () => states.push(controller.state()),
     });
     let failure: unknown;
-    const opening = controller.openCollection(w.collection, { account: "original", installation: "original" }).catch(e => { failure = e; });
+    const opening = controller.openCollection(w.collection, { account: crypto.randomUUID(), installation: crypto.randomUUID() }).catch(e => { failure = e; });
     try {
       await vi.waitFor(() => expect(refused.length).toBe(1));
       expect(controller.state()).toMatchObject({ status: "opening", problem: null });

@@ -406,6 +406,15 @@ describe("shared first-party web sign-in", () => {
     await f.session.authorize(); expect(f.flow.start).toHaveBeenCalledOnce(); expect(f.navigatePortal).toHaveBeenCalledOnce();
     expect(f.session.snapshot().status).toBe("authorizing"); await f.session.close();
   });
+  it("signs out of the collections opened with a grant too", async () => {
+    const f = fixture("paired", "never"), granted = "88888888-8888-4888-8888-888888888888"; await f.session.start();
+    const view = f.flow.view;
+    f.flow.view = () => ({...view(), nativeGrants: [{collection_id: granted} as NonNullable<AppInstallationSignInView["nativeGrants"]>[number]]});
+    const erase = vi.spyOn(erasure, "eraseAppInstallationData").mockResolvedValueOnce({ledger: true, complete: true});
+    await f.session.signOut();
+    expect(erase.mock.calls[0]![0].collectionIds).toEqual([collectionId, granted]);
+    await f.session.close();
+  });
   it("erases the installation ledger when the server cannot confirm sign-out", async () => {
     const db = new IDBFactory();
     vi.stubGlobal("indexedDB", db);

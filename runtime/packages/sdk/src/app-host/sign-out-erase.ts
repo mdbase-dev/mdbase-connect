@@ -87,9 +87,15 @@ export async function eraseUnattestedDeviceCustody(scope: AppDeviceCustodyScope)
   } catch { return false; }
 }
 
-/** Record drafts of one collection of one installation (web-collection's client store). */
-export function appRecordDraftsDatabase(scope: Readonly<{account: string; installation: string; collection: string}>): string {
+type RecordDraftsScope = Readonly<{account: string; installation: string; collection: string}>;
+/** Record drafts of one collection of one installation: the client store of a
+ * cloud copy and of a Private collection's grant alike. */
+export function appRecordDraftsDatabase(scope: RecordDraftsScope): string {
   return `${draftsPrefix(scope.account, scope.installation)}${lower(scope.collection)}`;
+}
+/** Forget one collection's record drafts. False when the browser still holds them. */
+export async function eraseAppRecordDrafts(scope: RecordDraftsScope): Promise<boolean> {
+  return !globalThis.indexedDB || deleteDatabase(appRecordDraftsDatabase(scope));
 }
 const draftsPrefix = (account: string, installation: string) => `mdbase.app.record-drafts.v1.${lower(account)}.${lower(installation)}.`;
 

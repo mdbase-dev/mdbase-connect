@@ -449,6 +449,12 @@ export class RecordSessionImpl {
         this.schedule();
         this.seekRoom();
     }
+    /** The client closed. */
+    dispose(): void {
+        this.leaveRoom();
+        this.checkpoint?.dispose();
+        this.suspend();
+    }
     suspend(): void {
         this.active = false;
         this.leaveRoom();
