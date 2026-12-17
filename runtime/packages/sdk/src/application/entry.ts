@@ -50,6 +50,7 @@ import {applicationSessionHint,type ApplicationSessionHint,type ApplicationSessi
 import type {AppWebSignOutResult} from "../app-host/web-sign-in-session.js";
 import type {SyncStatus} from "../wire.js";
 import {ApplicationPrivateCollections,withPrivateCollections} from "./private-collections.js";
+import {pendingWrites,signOutPendingWritesError} from "./sign-out.js";
 import type {AppCollectionReadinessFenceDetail} from "../app-host/collection-readiness.js";
 
 export type MdbaseApplicationFacet="capabilities"|"contracts"|"configuration"|"files"|"people"|"notifications";
@@ -816,6 +817,10 @@ export class MdbaseEntry {
   private async signOut(options:MdbaseSignOutOptions={}):Promise<MdbaseSnapshot>{
     const runtime=await this.call(async runtime=>{await this.started(runtime,options);return runtime;});
     return runtime.queueRequest("control",options,async request=>{
+      // The Worker checks its own selection. A Private collection is open in
+      // this page instead, so its unconfirmed writes are checked here.
+      const open=this.privates?.state()?.collectionId,pending=options.discard!==true&&open?pendingWrites(this.privates!.connection(open)):0;
+      if(pending>0)throw signOutPendingWritesError(pending);
       this.signingOut=true;
       try{
         await runtime.signOut({...options,...request});
