@@ -652,6 +652,7 @@ Ephemeral room traffic never enters the log (`log-service-api.md` §8).
 | Decompressed payload of one item | 16 MiB | replicas (decompression-bomb guard; V7) |
 | Batch per append | 64 items and 4 MiB | writer, log service |
 | Operations per mutation | 1,000 | submit (`too_large`), V7 |
+| Groups of resource writes per mutation (`intent.md` §3.6) | 8 | submit (`too_large`); not applied to verification (§5) |
 | One literal or delta text definition | 64 KiB encoded; larger texts go to blobs | writer (recommended), V7 at 1 MiB |
 | Record document or file | unbounded by the log; bounded by quota | blob store |
 | Path | 1,024 bytes UTF-8 | submit (`invalid_request`), V7 |

@@ -461,6 +461,7 @@ pub fn plan(
 }
 
 pub use request::check_request;
+pub use resources::MAX_RESOURCE_GROUPS;
 
 /// Where a type file created from `source` goes in `state` (spec 05), for a
 /// `resource_put` with `must_not_exist` at the returned path. Refuses an

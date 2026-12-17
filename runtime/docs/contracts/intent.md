@@ -369,6 +369,10 @@ contract files (spec 04/05/05a). They are ordered (S class):
   subset, including in a mixed resource/record mutation. Every original CAS and
   create-only guard still applies. Ordinary operations keep their original order
   and current-step catalog checks; they do not borrow a later configuration.
+  At submit, at most eight groups of resource writes may appear in one
+  mutation (`too_large`). Ordinary operations separate groups. Conflict
+  dismissals do not. This admission limit does not apply to log verification
+  or resurrection of previously acknowledged writes.
 - **A resource write ends the writer's planning batch.** Later mutations plan under
   the new catalog (`log-entry.md` §3).
 - **Paths.** A `resource_put` whose path is not a resource path under the catalog in

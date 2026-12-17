@@ -157,6 +157,9 @@ pub struct MemState {
     /// Compiled from `resources` on first use after they change, so a run of
     /// resource writes compiles once instead of once per write.
     catalog: OnceLock<Arc<Catalog>>,
+    // Each lazy overlay compilation enumerates the base resources once.
+    #[cfg(test)]
+    pub(crate) resource_scans: std::cell::Cell<usize>,
 }
 
 impl Default for MemState {
@@ -177,6 +180,8 @@ impl MemState {
             resources: BTreeMap::new(),
             settings: FileInclusion::default(),
             catalog: OnceLock::from(Arc::new(Catalog::empty())),
+            #[cfg(test)]
+            resource_scans: std::cell::Cell::new(0),
         }
     }
 
@@ -371,6 +376,8 @@ impl StateView for MemState {
         self.resources.get(path).cloned()
     }
     fn resource_paths(&self) -> Vec<String> {
+        #[cfg(test)]
+        self.resource_scans.set(self.resource_scans.get() + 1);
         self.resources.keys().cloned().collect()
     }
     fn settings(&self) -> FileInclusion {
@@ -440,6 +447,13 @@ impl<'a> Overlay<'a> {
             resources: BTreeMap::new(),
             settings: None,
             catalog: None,
+        }
+    }
+
+    /// The caller has applied all resource operations used to compile this catalog.
+    pub(crate) fn use_staged_catalog(&mut self, catalog: Arc<Catalog>) {
+        if self.catalog.is_some() {
+            self.catalog = Some(OnceLock::from(catalog));
         }
     }
 

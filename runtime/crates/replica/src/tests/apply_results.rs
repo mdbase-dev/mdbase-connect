@@ -43,7 +43,9 @@ use mdbn_wire::{
         PutResource, PutSettings, RemoveFile, RemoveRecord, RemoveResource, Status, TextDef,
         TextDefForm, TextDelta, TextSource,
     },
-    intent::{ConflictDismiss, FileDelete, FileInclusion, MediaClass, Op, Source},
+    intent::{
+        ConflictDismiss, Create, FileDelete, FileInclusion, MediaClass, Op, ResourcePut, Source,
+    },
     snapshot::EntityKind,
     unindexed_markdown::{FileKindV1, RecordToUnindexedMarkdown, UnindexedMarkdownPayloadV1},
 };
@@ -1080,6 +1082,108 @@ fn verification_counts_each_entry_once() {
             (0, 0, 1),
             "{name}, another sem"
         );
+    }
+}
+
+/// `c` with `groups` resource writes added, a create after each, re-planned.
+fn with_resource_groups(n: &Node, mut c: Case, groups: u8) -> Case {
+    c.payload.mutation.ops.extend((0..groups).flat_map(|g| {
+        [
+            rt::Op::Legacy(Op::ResourcePut(ResourcePut {
+                path: format!("_types/t{g}.md"),
+                doc: Text::Inline(TYPE.replace("name: task", &format!("name: t{g}"))),
+                base_revision: None,
+                must_not_exist: None,
+            })),
+            rt::Op::Legacy(Op::Create(Create {
+                id: B16([100 + g; 16]),
+                path: Some(format!("group{g}.md")),
+                type_name: None,
+                frontmatter: None,
+                body: None,
+                document: Some(Text::Inline(format!("group {g}\n"))),
+            })),
+        ]
+    }));
+    c.payload = planned(n, c.payload);
+    c
+}
+
+/// An entry with more resource-write groups than submit admits is verified
+/// like any other: the submit limit does not apply to log entries. An ordinary
+/// entry is re-planned when verifying another replica's entry, and a native one
+/// always; an altered native one stalls.
+#[test]
+fn entries_over_the_resource_group_limit_are_verified() {
+    let limit = u8::try_from(mdbn_core::plan::MAX_RESOURCE_GROUPS).unwrap();
+    let (verified, mismatch) = ((1, 0, 0), (0, 1, 0));
+    let uncounted = (0, 0, 0);
+    let (ordinary, native) = (false, true);
+    // `(native, groups, another replica's, verification on, altered, counters)`.
+    let cases = [
+        (ordinary, limit, true, true, false, verified),
+        (ordinary, limit, true, true, true, mismatch),
+        (ordinary, limit + 1, true, true, false, verified),
+        (ordinary, limit + 1, true, true, true, mismatch),
+        (ordinary, limit + 1, true, false, true, uncounted),
+        (ordinary, limit + 1, false, true, true, uncounted),
+        (native, limit, false, false, false, verified),
+        (native, limit, false, false, true, mismatch),
+        (native, limit + 1, true, true, false, verified),
+        (native, limit + 1, false, false, false, verified),
+        (native, limit + 1, true, true, true, mismatch),
+        (native, limit + 1, false, false, true, mismatch),
+    ];
+    for (i, (is_native, groups, foreign, verify, altered, want)) in cases.into_iter().enumerate() {
+        let mut n = node();
+        let c = if is_native {
+            promotion_setup(&mut n)
+        } else {
+            legacy_setup(&mut n)
+        };
+        let mut c = with_resource_groups(&n, c, groups);
+        c.payload.mutation.origin = if foreign {
+            B16([2; 16])
+        } else {
+            n.r.cfg.replica_id
+        };
+        assert_ne!(n.r.cfg.replica_id, B16([2; 16]));
+        n.r.cfg.verify = verify;
+        if altered {
+            c.payload.status = Status::Merged;
+        }
+        let before = counters(&n.r);
+        let start = n.r.head;
+        let head = retain(&mut n.r);
+        let outcome = drive(&mut n.r, head, &c, &mut BTreeSet::new()).unwrap();
+        let after = counters(&n.r);
+        assert_eq!(
+            (after.0 - before.0, after.1 - before.1, after.2 - before.2),
+            want,
+            "case {i}"
+        );
+        assert_eq!(
+            n.r.incidents
+                .contains_key(&IncidentKind::VerificationMismatch.value()),
+            want == mismatch,
+            "case {i}"
+        );
+        if is_native && altered {
+            assert!(
+                matches!(outcome, Outcome::Stall(IncidentKind::UpgradeRequired, _)),
+                "case {i}: {outcome:?}"
+            );
+            assert_eq!(n.r.head, start, "case {i}");
+            continue;
+        }
+        assert!(matches!(outcome, Outcome::Applied), "case {i}: {outcome:?}");
+        assert_eq!(n.r.head, head, "case {i}");
+        let after = rows(&n.r);
+        assert_eq!(after.resources.len(), usize::from(groups), "case {i}");
+        for g in 0..groups {
+            let id = B16([100 + g; 16]);
+            assert!(after.records.iter().any(|r| r.id == id), "case {i}");
+        }
     }
 }
 
