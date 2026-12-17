@@ -16,7 +16,7 @@ import { capturePrevious, crawlConcurrency, rollback } from './rollback.mjs';
 import { assertArtifactMetadata, assertArtifactRun, assertArtifactDirectory } from './artifact.mjs';
 import { inventoryDirectory } from './native-publish-bytes.mjs';
 import { sourcePolicy, assertHostingSource, verifyHosting, verifyPublication, DEPLOYMENT_VERIFY_MS, ALIAS_SETTLE_MS } from './hosting.mjs';
-import { assertBuiltManifest, captureDeployment, createReceipt } from './publisher.mjs';
+import { assertBuiltManifest, CAPTURE_DELAYS, captureDeployment, createReceipt } from './publisher.mjs';
 const repoRoot=fileURLToPath(new URL('../../../../',import.meta.url));
 const hashes={EDITOR_TRUST_ASSET_SHA256:'7912e40838213e60b65848350d319a48019021317b112e3326429b250f0133d7'};
 const source='a'.repeat(40),tree='b'.repeat(40),origin='https://editor-staging.mdbase.dev';
@@ -457,7 +457,7 @@ it('binds immutable artifact metadata AND the exact workflow/run attempt/manual 
 it('uses page20 and resolves only the unique uploaded URL/full source/channel to a FULL UUID',async()=>{
  const entry={id:uuid,url:deployment.url,deployment_trigger:{metadata:{commit_hash:source,branch:'staging'}}};
  const options={output:'Success '+deployment.url,target:'staging',sha:source,accountId:'a'.repeat(32),apiToken:'fixture'};
- const capture=rows=>captureDeployment({...options,fetchImpl:async url=>{assert.match(url,/\/mdbase-editor\/deployments\?per_page=20$/);return Response.json({success:true,result:rows});}});
+ const capture=rows=>captureDeployment({...options,sleep:async()=>{},fetchImpl:async url=>{assert.match(url,/\/mdbase-editor\/deployments\?per_page=20$/);return Response.json({success:true,result:rows});}});
  assert.deepEqual(await capture([entry]),deployment);
  // Re-uploading identical source is not a source conflict: identify the new URL.
  const prior={...entry,id:'87654321-1234-4234-8234-123456789abc',url:'https://87654321.mdbase-editor.pages.dev'};
@@ -465,6 +465,25 @@ it('uses page20 and resolves only the unique uploaded URL/full source/channel to
  for(const bad of [{...entry,id:'12345678'},{...entry,url:'https://87654321.mdbase-editor.pages.dev'},
   {...entry,deployment_trigger:{metadata:{commit_hash:tree,branch:'staging'}}},{...entry,deployment_trigger:{metadata:{commit_hash:source,branch:'main'}}}])await assert.rejects(capture([bad]),/UUID/);
  await assert.rejects(capture([entry,entry]),/UUID/);
+});
+it('waits for a just-uploaded deployment to be listed, and stops after a fixed number of reads',async()=>{
+ const entry={id:uuid,url:deployment.url,deployment_trigger:{metadata:{commit_hash:source,branch:'staging'}}};
+ const listed=rows=>Response.json({success:true,result:rows});
+ const attempt=async answers=>{
+  const pauses=[];let reads=0;
+  const result=await captureDeployment({output:`Deployment complete! ${deployment.url}`,target:'staging',sha:source,accountId:'d'.repeat(32),apiToken:'fixture',
+   sleep:async ms=>{pauses.push(ms);},
+   fetchImpl:async()=>{const answer=answers[Math.min(reads++,answers.length-1)];return answer();}}).then(value=>value,error=>error.message);
+  return {result,reads,pauses};
+ };
+ assert.deepEqual(await attempt([()=>listed([]),()=>{throw Error('reset');},()=>new Response('',{status:503}),()=>listed([entry])]),
+  {result:deployment,reads:4,pauses:CAPTURE_DELAYS.slice(0,3)});
+ const never=await attempt([()=>listed([])]);
+ assert.match(never.result,/UUID\/source\/channel mismatch/);assert.equal(never.reads,CAPTURE_DELAYS.length+1);
+ for(const [answer,refusal] of [[()=>listed([entry,entry]),/mismatch/],[()=>listed([{...entry,id:'12345678'}]),/mismatch/],[()=>new Response('',{status:403}),/lookup failed/]]) {
+  const refused=await attempt([answer]);
+  assert.match(refused.result,refusal);assert.equal(refused.reads,1);
+ }
 });
 for(const target of ['staging','production']) it(`retains BOTH ${target} callbacks and refuses retargeted installations`,()=>{
  const {origin,connectOrigin,branch}=deploymentFor(target);

@@ -402,7 +402,8 @@ jobs:
           node "$cli" pages deploy artifact/publish --no-bundle --project-name mdbase-editor --branch "$branch" --commit-hash "$SOURCE_SHA" --commit-dirty=false > "$RUNNER_TEMP/editor-upload/wrangler-output.txt" 2>&1
       - name: Resolve actual full deployment UUID before served checks
         id: deployment
-        timeout-minutes: 1
+        # Longer than every bounded re-read of a lagging deployments list.
+        timeout-minutes: 4
         if: always() && (steps.upload.outcome == 'success' || steps.upload.outcome == 'failure' || steps.upload.outcome == 'cancelled')
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
