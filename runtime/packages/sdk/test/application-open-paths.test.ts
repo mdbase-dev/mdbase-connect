@@ -155,7 +155,7 @@ function workerFor(path: Path, minor: ApiMinor) {
       }
     }
   }
-  return {Worker, flow, stallConfirmations: () => replica.stallConfirmations()};
+  return {Worker, flow, stallConfirmations: (stalled?: boolean) => replica.stallConfirmations(stalled)};
 }
 
 beforeEach(() => {
@@ -230,14 +230,24 @@ describe.each(apiMinors)("application open paths (API 1.%i)", minor => {
       stallConfirmations();
       const draft = await connection.records.create({path: "pending.md"});
       expect(draft.state).toBe("pending");
-      if (path === "Private relay") {
-        // #2410: this page-held connection is absent from the Worker's pending-write check.
-        await expect(app.signOut()).resolves.toMatchObject({status: "signed_out"});
-        expect(connection.isCurrent()).toBe(false);
-      } else {
-        await expect(app.signOut()).rejects.toMatchObject({code: "conflict", reason: "sign_out_pending_writes"});
-        expect(connection.isCurrent()).toBe(true);
+      // Every path refuses while the write is unconfirmed, and keeps the
+      // connection and the write's receipt (#2410: the Private relay is open in the page).
+      await expect(app.signOut()).rejects.toMatchObject({code: "conflict", reason: "sign_out_pending_writes", details: 1});
+      expect(connection.isCurrent()).toBe(true);
+      expect(app.getSnapshot().status).not.toBe("signed_out");
+      expect(await connection.records.receipt(draft.mutationId!)).toMatchObject({state: "pending"});
+      // Then sign-out completes once the write is confirmed, or when the caller
+      // discards it. A follower's sign-out through the leader's Worker does not
+      // complete in this in-process fixture, so that path stops at the refusal.
+      if (leader) return;
+      const ending = minor === apiMinors[0] ? "discard" : "confirmed";
+      if (ending === "confirmed") {
+        stallConfirmations(false);
+        expect(await connection.records.awaitReceipt(draft.mutationId!, {timeoutMs: 10_000})).toMatchObject({state: "confirmed"});
+        await vi.waitFor(() => expect(connection.records.status.pending).toBe(0));
       }
+      await expect(app.signOut(ending === "discard" ? {discard: true} : {})).resolves.toMatchObject({status: "signed_out"});
+      expect(connection.isCurrent()).toBe(false);
     } finally { try { await app.close(); } finally { await leader?.close(); } }
   });
 });
