@@ -256,7 +256,7 @@
     "@lingui/react": "6.9.0",
     "@lingui/vite-plugin": "6.9.0",
     "@mdbase-dev/i18n": "workspace:*",
-    "@mdbase-dev/sdk": "file:../../apps/editor/vendor/sdk-7c8b8bc6-production-0.9.83.tgz",
+    "@mdbase-dev/sdk": "file:../../apps/editor/vendor/sdk-d0006a41-production-0.9.85.tgz",
     "@rolldown/plugin-babel": "^0.2.4",
     "@types/jsdom": "^30.0.0",
     "@types/node": "^24.0.0",
