@@ -78,6 +78,9 @@ export class ApplicationWorkerHost {
   private active:Queued|null=null;
   private pending:Promise<void>|null=null;
   private stopping:Promise<void>|null=null;
+  /** The follower's original sign-out reply and close ACK both use its tunnel.
+   * Hold the leader's terminal snapshot until that follower leaves the tunnel. */
+  private signOutFollower:HostClient|null=null;
   private readonly appliedForeground=new Map<string,string>();private sessionForeground:boolean|null=null;
   private collecting=false;private revalidationQueued=false;
   /** A signed-in start showed the kept collection list; Connect's is read once. */
@@ -104,10 +107,10 @@ export class ApplicationWorkerHost {
       // Signed out: no tab shows a collection any more.
       // A tab showing the unsynced collection keeps it: it needs no sign-in.
       if(this.session.getSnapshot().status==="signed_out")for(const client of this.clients.values())if(!this.showsUnsynced(client))this.leave(client);
-      for(const client of [...this.clients.values()])this.post(client,[APPLICATION_WORKER_PROTOCOL,client.binding,"nativeSnapshot",0,this.view(client)]);
+      for(const client of [...this.clients.values()])this.publishSnapshot(client);
       this.reconcile();
     });
-    this.post(this.primary,[APPLICATION_WORKER_PROTOCOL,binding,"nativeSnapshot",0,this.view(this.primary)]);
+    this.publishSnapshot(this.primary);
     // Read without opening the collection or creating its database.
     const name=this.unsyncedOptions?.databaseName;
     if(name){
@@ -120,7 +123,7 @@ export class ApplicationWorkerHost {
   private noteUnsyncedWork(found:Readonly<{since:number}>|null):void{
     if(this.stopping||this.unsyncedWork?.since===found?.since)return;
     this.unsyncedWork=found?Object.freeze({since:found.since}):null;
-    for(const client of [...this.clients.values()])this.post(client,[APPLICATION_WORKER_PROTOCOL,client.binding,"nativeSnapshot",0,this.view(client)]);
+    for(const client of [...this.clients.values()])this.publishSnapshot(client);
   }
   /** What one tab sees: the shared sign-in with its own collection. A tab that
    * did not start an approval in progress keeps showing its open collection. */
@@ -149,7 +152,7 @@ export class ApplicationWorkerHost {
       if(this.stopping||this.lifetime.signal.aborted){await connection.close().catch(()=>{});throw new ApplicationWorkerError("application_worker_fenced");}
       this.unsynced=connection;
       const opened=connection;
-      opened.subscribe(()=>{if(this.stopping)return;const found=opened.work;if(found&&this.unsyncedWork?.since!==found.since){this.noteUnsyncedWork(found);return;}for(const other of [...this.clients.values()])if(this.showsUnsynced(other))this.post(other,[APPLICATION_WORKER_PROTOCOL,other.binding,"nativeSnapshot",0,this.view(other)]);});
+      opened.subscribe(()=>{if(this.stopping)return;const found=opened.work;if(found&&this.unsyncedWork?.since!==found.since){this.noteUnsyncedWork(found);return;}for(const other of [...this.clients.values()])if(this.showsUnsynced(other))this.publishSnapshot(other);});
     }
     return connection;
   }
@@ -238,11 +241,17 @@ export class ApplicationWorkerHost {
   attach(port:MessagePort,binding:string):void {
     if(this.stopping||this.lifetime.signal.aborted||!applicationWorkerBinding(binding)||this.clients.has(binding)||this.clients.size>=APPLICATION_WORKER_MAX_CLIENTS){port.close();return;}
     const client=this.client(port,binding,false);
-    this.post(client,[APPLICATION_WORKER_PROTOCOL,binding,"nativeSnapshot",0,this.view(client)]);
+    this.publishSnapshot(client);
     this.reconcile();
   }
   /** The leader page saw a follower tab leave (or it closed its own client). */
-  detachClient(binding:string):void {const client=this.clients.get(binding);if(client&&!client.primary)this.detach(client);}
+  detachClient(binding:string):void {
+    const client=this.clients.get(binding);if(client&&!client.primary)this.detach(client);
+    if(this.signOutFollower?.binding!==binding)return;
+    this.signOutFollower=null;
+    if(!this.stopping&&!this.active)this.publishSnapshot(this.primary);
+    this.pump();
+  }
   private detach(client:HostClient):void {
     if(client.gone||client.primary)return;
     client.gone=true;this.clients.delete(client.binding);
@@ -275,7 +284,7 @@ export class ApplicationWorkerHost {
       if(!value)continue;
       client.generation=connection.generation;client.handoff=value;client.collection=client.selected;
       // An unsolicited handoff is adopted against this tab's latest selection.
-      this.post(client,[APPLICATION_WORKER_PROTOCOL,client.binding,"nativeSnapshot",0,this.view(client)]);
+      this.publishSnapshot(client);
       this.post(client,[APPLICATION_WORKER_PROTOCOL,client.binding,"handoff",0,value],[value.dataPort,value.controlPort,...(value.timerPort?[value.timerPort]:[])]);
     }
   }
@@ -303,6 +312,16 @@ export class ApplicationWorkerHost {
       if(client.source)shown.add(client.source.scope.collection);
     }
     return shown;
+  }
+  private publishSnapshot(client:HostClient):void {
+    const snapshot=this.view(client);
+    if(snapshot.signOutResult){
+      // The follower gets its own reply before any terminal notification can
+      // trigger page cleanup, including after the caller cancelled delivery.
+      if(this.active?.client?.primary===false&&this.active.request?.[3]==="signOut")return;
+      if(client.primary&&this.signOutFollower)return;
+    }
+    this.post(client,[APPLICATION_WORKER_PROTOCOL,client.binding,"nativeSnapshot",0,snapshot]);
   }
   private post(client:HostClient,value:ApplicationWorkerEvent,transfer:Transferable[]=[]):void {
     if(client.gone)return;
@@ -464,8 +483,14 @@ export class ApplicationWorkerHost {
     }catch{wipeUnlockSecret(event.data);this.refuse(client);return;}
     if(request[3]==="close"&&!client.primary){
       // A follower tab closing: only its ports go; the session stays for the others.
-      const closed=Object.freeze({...this.view(client),status:"closed" as const,selectedCollectionId:null,unlock:null});
-      try{this.post(client,[APPLICATION_WORKER_PROTOCOL,client.binding,"reply",request[2],{ok:true,snapshot:closed}]);}finally{this.detach(client);}
+      const close=()=>{
+        const closed=Object.freeze({...this.view(client),status:"closed" as const,selectedCollectionId:null,unlock:null});
+        try{this.post(client,[APPLICATION_WORKER_PROTOCOL,client.binding,"reply",request[2],{ok:true,snapshot:closed}]);}finally{this.detach(client);}
+      };
+      // An explicit close fences the sign-out caller, but its client still
+      // drains the original reply before leaving the tunnel.
+      if(this.signOutFollower===client&&this.pending)void this.pending.then(close).catch(()=>{/* stop owns a failed drain */});
+      else close();
       return;
     }
     if(request[3]==="close"){
@@ -488,12 +513,23 @@ export class ApplicationWorkerHost {
     this.queue.push({client,request});this.pump();
   }
   private pump():void {
-    if(this.active||this.stopping)return;
+    if(this.active||this.stopping||this.signOutFollower)return;
     const next=this.queue.shift();if(!next)return;
     this.active=next;
+    const followerSignOut=next.client?.primary===false&&next.request?.[3]==="signOut";
+    if(followerSignOut)this.signOutFollower=next.client;
     let pending:Promise<void>|null=null;
-    const finish=()=>{if(this.pending===pending){this.pending=null;this.active=null;this.reconcile();this.applyForeground();
-      if(next.client!==null)this.confirmListing(next.request[3]==="start"?"start":"request");this.pump();}};
+    const finish=()=>{
+      if(this.pending!==pending)return;
+      this.pending=null;this.active=null;
+      if(followerSignOut){
+        if(!this.session.getSnapshot().signOutResult)this.signOutFollower=null;
+        else if(!this.stopping)for(const client of [...this.clients.values()])this.publishSnapshot(client);
+      }
+      this.reconcile();this.applyForeground();
+      if(next.client!==null)this.confirmListing(next.request[3]==="start"?"start":"request");
+      this.pump();
+    };
     if(next.client===null){
       // Internal: a failed close stays quarantined in the session (its problem shows there).
       pending=Promise.resolve().then(next.job).catch(()=>{}).finally(finish);

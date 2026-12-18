@@ -11,6 +11,7 @@ import {AppWasmRuntime} from "../src/app-host/wasm-runtime.js";
 import * as Erasure from "../src/app-host/sign-out-erase.js";
 import * as Sql from "../src/app-storage/collection-sql.js";
 import * as Asset from "../src/application/asset-loader.js";
+import {ApplicationPrivateCollections} from "../src/application/private-collections.js";
 import {ApplicationWorkerHost} from "../src/application/worker-host.js";
 import type {ApplicationDeclarationSnapshot} from "../src/application/declaration.js";
 import type {PackagedApplicationNativeAssets} from "../src/application/native-assets.js";
@@ -84,8 +85,15 @@ function memoryRuntime(connector: Connector) {
   };
 }
 
-const paths = ["Private relay", "hosted", "Private device", "follower tab", "unsynced"] as const;
-type Path = typeof paths[number];
+const paths = [
+  {name: "Private relay", path: "Private relay", follower: false},
+  {name: "hosted", path: "hosted", follower: false},
+  {name: "Private device", path: "Private device", follower: false},
+  {name: "hosted follower tab", path: "hosted", follower: true},
+  {name: "Private relay follower tab", path: "Private relay", follower: true},
+  {name: "unsynced", path: "unsynced", follower: false},
+] as const;
+type Path = typeof paths[number]["path"];
 const cleanups: (() => void | Promise<void>)[] = [];
 function workerFor(path: Path, minor: ApiMinor) {
   const life = new AbortController(), isCurrent = () => !life.signal.aborted;
@@ -140,13 +148,20 @@ function workerFor(path: Path, minor: ApiMinor) {
       tick() {}, close: async () => true,
     } as unknown as AppWasmRuntime);
   }
+  const followerCloseRequested = vi.fn();
   class Worker {
     private host?: ApplicationWorkerHost;
     terminate() {}
     addEventListener() {}
     removeEventListener() {}
     postMessage(message: unknown[], ports: MessagePort[] = []) {
-      if (message[2] === "attach") this.host!.attach(ports[0]!, String(message[3]));
+      if (message[2] === "attach") {
+        const port = ports[0]!;
+        port.addEventListener("message", event => {
+          if (Array.isArray(event.data) && event.data[3] === "close") followerCloseRequested();
+        });
+        this.host!.attach(port, String(message[3]));
+      }
       else if (message[2] === "detach") this.host!.detachClient(String(message[3]));
       else {
         this.host = new ApplicationWorkerHost(ports[0]!, String(message[1]), message[2] as ApplicationDeclarationSnapshot,
@@ -155,7 +170,7 @@ function workerFor(path: Path, minor: ApiMinor) {
       }
     }
   }
-  return {Worker, flow, stallConfirmations: (stalled?: boolean) => replica.stallConfirmations(stalled)};
+  return {Worker, flow, followerCloseRequested, stallConfirmations: (stalled?: boolean) => replica.stallConfirmations(stalled)};
 }
 
 beforeEach(() => {
@@ -172,17 +187,21 @@ afterEach(async () => {
 });
 
 describe.each(apiMinors)("application open paths (API 1.%i)", minor => {
-  it.each(paths)("%s", async path => {
+  it.each(paths)("$name", async ({path, follower}) => {
     const mark = vi.spyOn(performance, "mark");
     const {Worker, flow, stallConfirmations} = workerFor(path, minor);
     vi.stubGlobal("Worker", Worker);
-    const leader = path === "follower tab" ? createMdbase(declaration, {session: {build: "matrix"}, privateCollections: false, urlSelection: false}) : null;
+    const terminated = vi.spyOn(Worker.prototype, "terminate");
+    const leader = follower ? createMdbase(declaration, {session: {build: "matrix"}, privateCollections: false, urlSelection: false}) : null;
     const app = createMdbase(declaration, {...(leader ? {session: {build: "matrix", host: false}} : {}), privateCollections: path === "Private relay", unsynced: path === "unsynced", urlSelection: false});
+    let finishGrantWipe: (() => void) | undefined;
     try {
       if (leader) {
         await leader.start();
-        await leader.select(collection);
-        await vi.waitFor(() => expect(leader.getSnapshot().phase.kind).toBe("ready"));
+        if (path === "hosted") {
+          await leader.select(collection);
+          await vi.waitFor(() => expect(leader.getSnapshot().phase.kind).toBe("ready"));
+        }
         mark.mockClear();
       }
       await app.start();
@@ -196,7 +215,7 @@ describe.each(apiMinors)("application open paths (API 1.%i)", minor => {
       expect(snapshot.readiness.assessment?.status).toBe("ready");
       // #2408: page-side setup currently publishes only the configuration facet.
       expect(snapshot.readiness.facets.files.assessment).toEqual(path === "Private relay" ? null : {status: "ready", problem: null});
-      if (leader) {
+      if (leader && path === "hosted") {
         const original = leader.connection(collection)!;
         expect(connection.generation).toBe(original.generation);
         expect(connection.records).not.toBe(original.records);
@@ -206,7 +225,7 @@ describe.each(apiMinors)("application open paths (API 1.%i)", minor => {
       const stages = marks.filter(name => name.startsWith(prefix)).map(name => name.slice(prefix.length));
       // A cold device joins and syncs its store before setup. Attaching to
       // a held replica, opening unsynced, and relay skip those device stages.
-      const coldDevice = path === "hosted" || path === "Private device";
+      const coldDevice = (path === "hosted" && !leader) || path === "Private device";
       expect(stages.filter((stage, i) => stage !== stages[i - 1])).toEqual(coldDevice ?
         ["joining", "opening_store", "connecting_log", "syncing", "checking_setup"] : ["checking_setup"]);
       if (path !== "unsynced") expect(marks).toContain("mdbase:open:ready");
@@ -222,7 +241,7 @@ describe.each(apiMinors)("application open paths (API 1.%i)", minor => {
       expect(access).toEqual(path === "unsynced" ? {status: "unavailable", reason: "until_connected"} :
         unknownRelayGrant ? {status: "unavailable", reason: "private_relay"} : {status: "granted", actions: approved});
       expect(flow.startFileAccess).toHaveBeenCalledTimes(path === "unsynced" || path === "Private relay" ? 0 : 1);
-      if (coldDevice || leader) expect(flow.startFileAccess).toHaveBeenCalledWith(
+      if (path === "hosted" || path === "Private device") expect(flow.startFileAccess).toHaveBeenCalledWith(
         expect.anything(), collection, ["replace"], "Update an image",
       );
       // The fixture's required add action was approved at installation.
@@ -235,19 +254,93 @@ describe.each(apiMinors)("application open paths (API 1.%i)", minor => {
       await expect(app.signOut()).rejects.toMatchObject({code: "conflict", reason: "sign_out_pending_writes", details: 1});
       expect(connection.isCurrent()).toBe(true);
       expect(app.getSnapshot().status).not.toBe("signed_out");
-      expect(await connection.records.receipt(draft.mutationId!)).toMatchObject({state: "pending"});
-      // Then sign-out completes once the write is confirmed, or when the caller
-      // discards it. A follower's sign-out through the leader's Worker does not
-      // complete in this in-process fixture, so that path stops at the refusal.
-      if (leader) return;
-      const ending = minor === apiMinors[0] ? "discard" : "confirmed";
+      expect(app.connection(connection.id)).toBe(connection);
+      expect(await connection.records.receipt(draft.mutationId!)).toMatchObject({state: "pending", mutation: draft.mutationId});
+      // Match the two-tab cases in #2762. Also keep the single-tab controls
+      // for both confirmed writes and explicit discard.
+      const ending = leader ? (path === "Private relay" ? "discard" : "confirmed") : minor === apiMinors[0] ? "discard" : "confirmed";
       if (ending === "confirmed") {
         stallConfirmations(false);
         expect(await connection.records.awaitReceipt(draft.mutationId!, {timeoutMs: 10_000})).toMatchObject({state: "confirmed"});
         await vi.waitFor(() => expect(connection.records.status.pending).toBe(0));
       }
-      await expect(app.signOut(ending === "discard" ? {discard: true} : {})).resolves.toMatchObject({status: "signed_out"});
+      const settled = vi.fn();
+      if (follower && path === "Private relay") {
+        const wipe = ApplicationPrivateCollections.prototype.forgetAll;
+        const wait = new Promise<void>(resolve => { finishGrantWipe = resolve; });
+        vi.spyOn(ApplicationPrivateCollections.prototype, "forgetAll").mockImplementation(async function (this: ApplicationPrivateCollections) {
+          await wait;
+          return wipe.call(this);
+        });
+      }
+      void app.signOut(ending === "discard" ? {discard: true} : {}).then(
+        snapshot => settled({snapshot}), error => settled({error}),
+      );
+      if (finishGrantWipe) {
+        // Local grant cleanup still owns the caller's result. It need not
+        // hold the already signed-out shared Worker open.
+        await vi.waitFor(() => expect(terminated).toHaveBeenCalledOnce());
+        expect(settled).not.toHaveBeenCalled();
+        finishGrantWipe();
+      }
+      await vi.waitFor(() => {
+        expect(app.getSnapshot().status).toBe("signed_out");
+        if (leader) expect(leader.getSnapshot().status).toBe("signed_out");
+      });
       expect(connection.isCurrent()).toBe(false);
-    } finally { try { await app.close(); } finally { await leader?.close(); } }
+      await vi.waitFor(() => expect(settled).toHaveBeenCalledWith({snapshot: expect.objectContaining({
+        status: "signed_out",
+        signOutResult: {
+          server: path === "unsynced" ? "not_paired" : "revoked", local: "erased", webPush: false,
+          ...(path === "Private relay" ? {grants: "erased"} : {}),
+        },
+      })}));
+      await vi.waitFor(() => expect(terminated).toHaveBeenCalledOnce());
+    } finally {
+      finishGrantWipe?.();
+      try { await app.close(); } finally { await leader?.close(); }
+    }
   });
+});
+
+it.each(["abort", "close"])("retires the shared session after follower %s during an accepted sign-out", async interruption => {
+  const {Worker, flow, followerCloseRequested} = workerFor("hosted", apiMinors[0]);
+  vi.stubGlobal("Worker", Worker);
+  const terminated = vi.spyOn(Worker.prototype, "terminate");
+  let finishRevocation!: (result: string) => void;
+  const revocation = new Promise<string>(resolve => { finishRevocation = resolve; });
+  flow.signOutInstallation = vi.fn(() => revocation);
+  const leader = createMdbase(declaration, {session: {build: "matrix"}, privateCollections: false, urlSelection: false});
+  const follower = createMdbase(declaration, {session: {build: "matrix", host: false}, privateCollections: false, urlSelection: false});
+  try {
+    await leader.start();
+    await follower.start();
+    const caller = new AbortController(), settled = vi.fn();
+    void follower.signOut({signal: caller.signal}).then(
+      snapshot => settled({snapshot}), error => settled({error}),
+    );
+    await vi.waitFor(() => expect(flow.signOutInstallation).toHaveBeenCalledOnce());
+    const closing = interruption === "close" ? follower.close() : null;
+    if (closing) await vi.waitFor(() => expect(followerCloseRequested).toHaveBeenCalledOnce());
+    else {
+      caller.abort();
+      await vi.waitFor(() => expect(settled).toHaveBeenCalledWith({error: expect.objectContaining({code: "cancelled"})}));
+    }
+    finishRevocation("revoked");
+    await vi.waitFor(() => {
+      expect(settled).toHaveBeenCalledWith({error: expect.objectContaining({
+        code: closing ? "application_worker_fenced" : "cancelled",
+      })});
+      if (!closing) expect(follower.getSnapshot()).toMatchObject({status: "signed_out", signOutResult: {server: "revoked"}});
+      expect(leader.getSnapshot()).toMatchObject({status: "signed_out", signOutResult: {server: "revoked"}});
+      expect(terminated).toHaveBeenCalledOnce();
+    });
+    if (closing) {
+      await closing;
+      expect(follower.getSnapshot().status).toBe("closed");
+    }
+  } finally {
+    finishRevocation("revoked");
+    try { await follower.close(); } finally { await leader.close(); }
+  }
 });
