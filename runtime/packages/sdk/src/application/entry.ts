@@ -846,6 +846,10 @@ export class MdbaseEntry {
     if(!leaderGone)this.tabs?.signedOut();
     this.clearPendingSave();
     ++this.incarnation;if(this.runtime===runtime)this.runtime=null;this.initialization=null;
+    const stop=()=>runtime.close().catch(()=>{/* the session was erased */});
+    // The leader is waiting for the caller's tunnel to detach. Browser storage
+    // cleanup still belongs to this page and can run alongside that detach.
+    const followerStop=!leaderGone&&this.tabs?.leader===false?stop():null;
     this.hint?.clear();this.forgotten?.clear();this.handledApproval=null;
     // SDK-10: this browser's Private grants belong to the signed-out account
     // too. The session is already gone, so a failed wipe never blocks
@@ -861,7 +865,7 @@ export class MdbaseEntry {
     // The leader's Worker is gone with its session: nothing to acknowledge.
     if(leaderGone){runtime.abandon();return;}
     // The session already closed everything; this is the Worker's terminal ACK.
-    await runtime.close().catch(()=>{/* a failed stop leaves no session: it was erased */});
+    await (followerStop??stop());
   }
   /** Another tab signed out of the one shared session: this tab is signed out too. */
   private observeSignOut(runtime:ApplicationRuntime):void{
