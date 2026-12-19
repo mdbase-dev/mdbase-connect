@@ -169,6 +169,185 @@ export function authorizationSigningMessage(
   ]);
 }
 
+const CLIENT_NOISE_KEY_DOMAIN = new TextEncoder().encode("mdbase-next client noise key v1\0");
+const CLIENT_KEY_ATTACH_DOMAIN = new TextEncoder().encode("mdbase-next client noise key attach v1\0");
+const P256_ORDER = BigInt("0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551");
+
+/**
+ * What an application's grant signing key signs to attest its Noise static key:
+ * `"mdbase-next client noise key v1\0" ‖ field(authorization_id) ‖ field(client_pk)`.
+ */
+export function clientNoiseKeyMessage(authorizationId: string, noisePublicKey: Uint8Array): Uint8Array {
+  if (noisePublicKey.byteLength !== 32) throw new Error("Client Noise public key is invalid.");
+  return concat([CLIENT_NOISE_KEY_DOMAIN, field(uuidBytes(authorizationId.toLowerCase())), field(noisePublicKey)]);
+}
+
+/**
+ * What the grant signing key signs to attach a Noise key to an existing grant
+ * (`POST /v1/next/grants/client-key`):
+ * `"mdbase-next client noise key attach v1\0" ‖ field(grant_id) ‖ field(client_pk) ‖ field(expires_at) ‖ field(nonce)`.
+ */
+export function clientKeyAttachMessage(
+  grantId: string,
+  noisePublicKey: Uint8Array,
+  expiresAt: string,
+  nonce: Uint8Array
+): Uint8Array {
+  if (noisePublicKey.byteLength !== 32) throw new Error("Client Noise public key is invalid.");
+  return concat([
+    CLIENT_KEY_ATTACH_DOMAIN,
+    field(uuidBytes(grantId.toLowerCase())),
+    field(noisePublicKey),
+    field(new TextEncoder().encode(expiresAt)),
+    field(nonce)
+  ]);
+}
+
+/** The low-S form of a 64-byte P-256 IEEE P1363 signature, which Connect requires for authorization proofs. */
+export function lowSP256Signature(signature: Uint8Array): Uint8Array {
+  if (signature.byteLength !== 64) throw new Error("P-256 signature is invalid.");
+  let s = 0n;
+  for (const byte of signature.subarray(32)) s = (s << 8n) | BigInt(byte);
+  if (s === 0n || s >= P256_ORDER) throw new Error("P-256 signature is invalid.");
+  const output = signature.slice();
+  if (s <= P256_ORDER / 2n) return output;
+  let low = P256_ORDER - s;
+  for (let index = 63; index >= 32; index--) {
+    output[index] = Number(low & 0xffn);
+    low >>= 8n;
+  }
+  return output;
+}
+
+/** A P-256 key that signs authorization messages. `sign` returns the raw 64-byte IEEE P1363 signature. */
+export interface ApplicationAuthorizationSigner {
+  readonly publicKey: string;
+  sign(message: Uint8Array): Promise<Uint8Array>;
+}
+
+export interface ApplicationAuthorizationRequestInput {
+  /** Connect's registered application ID and the manifest digest it returned. */
+  readonly applicationId: string;
+  readonly manifestDigest: string;
+  /** The manifest's own `id`. */
+  readonly declarationId: string;
+  readonly redirectUri: string;
+  readonly operations: readonly CollectionOperation[];
+  readonly files?: ApplicationFileRequest;
+  readonly contracts: ConnectContractRequirements;
+  readonly collectionId?: string;
+  readonly installation: ApplicationAuthorizationSigner;
+  readonly grantAgreementPublicKey: string;
+  readonly grantSigning: ApplicationAuthorizationSigner;
+  /** The X25519 Noise static key the grant will be bound to. */
+  readonly noisePublicKey: Uint8Array;
+  /** Supplied when the caller already holds the request's ID, state and PKCE challenge; otherwise generated. */
+  readonly pkce?: { readonly authorizationId: string; readonly state: string; readonly codeChallenge: string };
+  readonly authorizationNonce?: string;
+  readonly now?: Date;
+}
+
+export interface ApplicationAuthorizationRequest {
+  readonly authorizationId: string;
+  readonly state: string;
+  /** The PKCE verifier for the token exchange; absent when the caller supplied `pkce`. */
+  readonly codeVerifier?: string;
+  readonly binding: ApplicationAuthorizationBinding;
+  /** The form body of `POST /oauth/authorization_request`. */
+  readonly form: URLSearchParams;
+}
+
+const AUTHORIZATION_REQUEST_LIFETIME_MS = 10 * 60_000;
+
+/**
+ * Build and sign an authorization-code request: the v5 binding, its installation proof and the
+ * grant signing key's attestation of the Noise key, ready to post to `/oauth/authorization_request`.
+ */
+export async function createApplicationAuthorizationRequest(
+  input: ApplicationAuthorizationRequestInput & { readonly pkce?: undefined }
+): Promise<ApplicationAuthorizationRequest & { readonly codeVerifier: string }>;
+export async function createApplicationAuthorizationRequest(
+  input: ApplicationAuthorizationRequestInput
+): Promise<ApplicationAuthorizationRequest>;
+export async function createApplicationAuthorizationRequest(
+  input: ApplicationAuthorizationRequestInput
+): Promise<ApplicationAuthorizationRequest> {
+  let codeVerifier: string | undefined;
+  let pkce = input.pkce;
+  if (!pkce) {
+    codeVerifier = base64Url(randomBytes(32));
+    pkce = {
+      authorizationId: crypto.randomUUID(),
+      state: base64Url(randomBytes(24)),
+      codeChallenge: base64Url(new Uint8Array(await crypto.subtle.digest(
+        "SHA-256",
+        new TextEncoder().encode(codeVerifier) as BufferSource
+      )))
+    };
+  }
+  const issued = input.now ?? new Date();
+  const binding: ApplicationAuthorizationBinding = {
+    protocol_version: AUTHORIZATION_BINDING_PROTOCOL_VERSION,
+    authorization_id: pkce.authorizationId,
+    application_id: input.applicationId,
+    application_declaration_id: input.declarationId,
+    application_manifest_digest: input.manifestDigest,
+    application_installation_id: await applicationInstallationIdFromPublicKey(input.installation.publicKey),
+    installation_signing_public_key: input.installation.publicKey,
+    grant_agreement_public_key: input.grantAgreementPublicKey,
+    grant_signing_public_key: input.grantSigning.publicKey,
+    flow: "authorization_code",
+    authorization_nonce: input.authorizationNonce ?? base64Url(randomBytes(32)),
+    issued_at: issued.toISOString(),
+    expires_at: new Date(issued.getTime() + AUTHORIZATION_REQUEST_LIFETIME_MS).toISOString(),
+    redirect_uri: input.redirectUri,
+    state: pkce.state,
+    code_challenge: pkce.codeChallenge,
+    contracts: input.contracts,
+    requested_operations: [...input.operations],
+    ...(input.files ? { requested_files: input.files } : {}),
+    ...(input.collectionId ? { collection_id: input.collectionId } : {})
+  };
+  const proof: ApplicationAuthorizationProof = {
+    binding,
+    signature: base64Url(lowSP256Signature(await input.installation.sign(authorizationSigningMessage(binding))))
+  };
+  const clientNoiseKey = {
+    public_key: base64Url(input.noisePublicKey),
+    signature: base64Url(lowSP256Signature(await input.grantSigning.sign(
+      clientNoiseKeyMessage(pkce.authorizationId, input.noisePublicKey)
+    )))
+  };
+  const form = new URLSearchParams({
+    client_id: input.applicationId,
+    redirect_uri: input.redirectUri,
+    code_challenge: pkce.codeChallenge,
+    code_challenge_method: "S256",
+    state: pkce.state,
+    operations: input.operations.join(","),
+    ...(input.collectionId ? { collection_id: input.collectionId } : {}),
+    application_authorization: JSON.stringify(proof),
+    client_noise_key: JSON.stringify(clientNoiseKey)
+  });
+  return {
+    authorizationId: pkce.authorizationId,
+    state: pkce.state,
+    ...(codeVerifier ? { codeVerifier } : {}),
+    binding,
+    form
+  };
+}
+
+function randomBytes(length: number): Uint8Array {
+  return crypto.getRandomValues(new Uint8Array(length));
+}
+
+function base64Url(bytes: Uint8Array): string {
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/u, "");
+}
+
 function optionalU32(value: number | undefined): Uint8Array {
   return value === undefined
     ? new Uint8Array(1)

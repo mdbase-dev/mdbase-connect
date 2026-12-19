@@ -4,11 +4,10 @@
 // check the chain binding → grant signing key → client_pk, and the control plane
 // cannot substitute the key.
 import { createPublicKey, verify } from "node:crypto";
+import { clientNoiseKeyMessage as protocolClientNoiseKeyMessage } from "@mdbase-dev/connect-protocol";
 import { ApplicationAuthorizationError } from "../../application-authorization.js";
 import type { DatabaseQueryable } from "../../database-types.js";
 import { clientFingerprint, weakAgreementKey } from "./devices.js";
-
-const DOMAIN = Buffer.from("mdbase-next client noise key v1\0", "utf8");
 
 /** Refused like any invalid authorization proof: the request is not created. */
 export class ClientNoiseKeyError extends ApplicationAuthorizationError {}
@@ -18,17 +17,13 @@ export interface ClientNoiseKey {
   signature: Buffer;
 }
 
-const field = (bytes: Uint8Array) => {
-  const length = Buffer.alloc(4);
-  length.writeUInt32BE(bytes.length);
-  return Buffer.concat([length, bytes]);
-};
-
-/** `"mdbase-next client noise key v1\0" ‖ field(authorization_id) ‖ field(client_pk)`. */
+/** The protocol's client Noise key message; a malformed ID or key refuses the request. */
 export function clientNoiseKeyMessage(authorizationId: string, publicKey: Uint8Array): Buffer {
-  const id = authorizationId.replaceAll("-", "");
-  if (!/^[0-9a-f]{32}$/i.test(id)) throw new ClientNoiseKeyError("The authorization ID is invalid.");
-  return Buffer.concat([DOMAIN, field(Buffer.from(id, "hex")), field(publicKey)]);
+  try {
+    return Buffer.from(protocolClientNoiseKeyMessage(authorizationId, publicKey));
+  } catch {
+    throw new ClientNoiseKeyError("The authorization ID or Noise key is invalid.");
+  }
 }
 
 function base64url(value: unknown, size: number): Buffer | null {

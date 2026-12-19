@@ -9,13 +9,9 @@ import {
   applicationInstallationIdFromPublicKey,
   APPLICATION_AUTHORIZATION_PROTOCOL_VERSION,
   authorizationContractRequirements,
-  authorizationSigningMessage
+  authorizationSigningMessage,
+  lowSP256Signature
 } from "../dist/index.js";
-
-const P256_ORDER = BigInt(
-  "0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551"
-);
-const P256_HALF_ORDER = P256_ORDER / 2n;
 
 export async function createReleaseCanaryAuthorization(
   applicationId,
@@ -53,11 +49,11 @@ export async function createReleaseCanaryAuthorization(
     contracts: authorizationContractRequirements(["describe"], undefined, [], 1),
     requested_operations: ["describe"]
   };
-  const signature = canonicalSignature(sign(
+  const signature = Buffer.from(lowSP256Signature(sign(
     "sha256",
     authorizationSigningMessage(binding),
     { key: installationSigning.privateKey, dsaEncoding: "ieee-p1363" }
-  )).toString("base64url");
+  ))).toString("base64url");
   return {
     authorization_id: binding.authorization_id,
     form: {
@@ -84,16 +80,6 @@ function keyPair() {
       Buffer.from(jwk.y, "base64url")
     ]).toString("base64url")
   };
-}
-
-function canonicalSignature(signature) {
-  const s = BigInt(`0x${signature.subarray(32).toString("hex")}`);
-  if (s <= P256_HALF_ORDER) return signature;
-  const normalized = (P256_ORDER - s).toString(16).padStart(64, "0");
-  return Buffer.concat([
-    signature.subarray(0, 32),
-    Buffer.from(normalized, "hex")
-  ]);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
