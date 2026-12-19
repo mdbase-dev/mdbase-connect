@@ -1,20 +1,20 @@
 {
   "schema": "tnapp/production-sdk-original/1",
-  "artifact": "sdk-d0006a41-production-0.9.85.tgz",
-  "version": "0.9.85",
-  "sourceCommit": "d0006a4127d9fa264899b034c0d02fdc6541a341",
+  "artifact": "sdk-9d843ecf-production-0.9.87.tgz",
+  "version": "0.9.87",
+  "sourceCommit": "9d843ecf4562569be70261e959b88b4206bb5d49",
   "environment": "production",
-  "bytes": 4812632,
-  "sha256": "72f2031050b77da2788dd49797165493298aa4321b5a9a59d551fc189c31fa43",
-  "sri": "sha512-rlY03oNsjhu5e/CeZh175+/qGvcW8/5um/0nWQdn1IPQwJYGu9U6Izyj5BMFiBUYR2lTHDtyFi6p2tFvu4Fn2A==",
+  "bytes": 4812629,
+  "sha256": "417c2d6593caec31873cde3a3724e5dff6c02a8c5f2a56297e8d7b9ed6371c90",
+  "sri": "sha512-+CWKLuoFPCUp+Ruaj9nCFf12ZpKCWPTrjwixpM/KDjhY6wXSKOA9DTIsArsglq87my97PAtAhUlq7vjw6sHz5A==",
   "publication": {
     "repository": "mdbase-dev/mdbase-connect",
     "workflow": ".github/workflows/publish-npm.yml",
-    "ref": "refs/tags/v0.9.85",
-    "npm": "@mdbase-dev/sdk@0.9.85",
-    "integrity": "sha512-rlY03oNsjhu5e/CeZh175+/qGvcW8/5um/0nWQdn1IPQwJYGu9U6Izyj5BMFiBUYR2lTHDtyFi6p2tFvu4Fn2A==",
-    "tarball": "https://registry.npmjs.org/@mdbase-dev/sdk/-/sdk-0.9.85.tgz",
-    "attestations": "https://registry.npmjs.org/-/npm/v1/attestations/@mdbase-dev%2fsdk@0.9.85"
+    "ref": "refs/tags/v0.9.87",
+    "npm": "@mdbase-dev/sdk@0.9.87",
+    "integrity": "sha512-+CWKLuoFPCUp+Ruaj9nCFf12ZpKCWPTrjwixpM/KDjhY6wXSKOA9DTIsArsglq87my97PAtAhUlq7vjw6sHz5A==",
+    "tarball": "https://registry.npmjs.org/@mdbase-dev/sdk/-/sdk-0.9.87.tgz",
+    "attestations": "https://registry.npmjs.org/-/npm/v1/attestations/@mdbase-dev%2fsdk@0.9.87"
   },
   "trust": {
     "package": "@mdbase-dev/sdk",
@@ -36,6 +36,6 @@
   },
   "packagedTrustModuleSha256": "cf9690968d68b3c1eed2356ccfa2c72198b2f8cf07b9b24b1bb7be499b05bffb",
   "bundledDependencies": [],
-  "artifactFacts": "sdk-d0006a41-production-0.9.85.facts.json",
-  "artifactFactsSha256": "265d1ac497baa15af7b3a03adcaedabd156d4ff703f986610e063964c2a09008"
+  "artifactFacts": "sdk-9d843ecf-production-0.9.87.facts.json",
+  "artifactFactsSha256": "8ad12911a9a863b8a9604380668ef077fa9b05e4435dc5df5a2be6abe65eeecf"
 }
