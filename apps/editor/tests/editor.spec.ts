@@ -819,13 +819,26 @@ test("moves a tab to the other pane by dragging it and resizes the panes at the 
   await expect.poll(async () => Number(await page.getByRole("separator", { name: "Resize panes" }).getAttribute("aria-valuenow"))).toBeLessThan(before);
 });
 
-test("previews internal editor links on hover, but not sidebar rows", async ({ page }) => {
+test("previews sidebar notes without opening them and dismisses on selection", async ({ page }) => {
   await openLocalCollection(page, 12);
   const gardenRow = page.getByRole("option").filter({ hasText: "Garden notes 2" });
   await gardenRow.hover();
-  const preview = page.getByRole("tooltip");
-  await expect(preview).not.toBeVisible();
+  const preview = page.getByRole("region", { name: "Preview of Garden notes 2" });
+  await expect(preview).toContainText("This grew from The shape of useful tools.");
+  const row = (await gardenRow.boundingBox())!;
+  const card = (await preview.boundingBox())!;
+  expect(card.x).toBeGreaterThanOrEqual(row.x + row.width);
+  await page.mouse.move(card.x + 10, row.y + row.height / 2, { steps: 8 });
+  await expect(page.getByRole("textbox", { name: "Note title" })).toHaveValue("The shape of useful tools");
+  await expect(preview).toBeVisible();
+  await gardenRow.click();
+  await expect(preview).toBeHidden();
+  await expect(page.getByRole("textbox", { name: "Note title" })).toHaveValue("Garden notes 2");
+});
 
+test("previews internal editor links on hover", async ({ page }) => {
+  await openLocalCollection(page, 12);
+  const preview = page.getByRole("region", { name: /^Preview of / });
   const body = page.getByRole("textbox", { name: "Note body" });
   await replaceOpeningNoteBody(body, "[[Journal/garden-notes-2|Garden notes 2]]\n\nKeep writing.");
   const linkedLine = page.locator(".body-editor .cm-line").filter({ hasText: "Garden notes 2" });
@@ -836,6 +849,35 @@ test("previews internal editor links on hover, but not sidebar rows", async ({ p
   await expect(preview).toBeVisible({ timeout: 1_500 });
   await expect(preview).toHaveAccessibleName("Preview of Garden notes 2");
   await expect(preview).toContainText("Journal/garden-notes-2.md");
+  await expect(preview).toContainText("This grew from The shape of useful tools.");
+  await expect(preview.getByRole("heading")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(preview).toBeHidden();
+  await expect(body).toBeFocused();
+});
+
+test("keeps a linked section open across the gap and scrolls it independently", async ({ page }) => {
+  await openLocalCollection(page, 12);
+  const body = page.getByRole("textbox", { name: "Note body" });
+  await replaceOpeningNoteBody(body, "Introduction\n\n## Design\n\n- [x] **Done**\n\n" +
+    "A paragraph of detail.\n\n".repeat(40) + "Last detail.\n\n## Other\n\nUnrelated.");
+  await expect(page.getByRole("main", { name: "Note editor" })).toHaveAttribute("data-save-state", "saved");
+  await page.getByRole("option", { name: /Garden notes 2/ }).click();
+  await expect(body).toContainText("This grew from");
+  await body.fill("[[Notes/the-shape-of-useful-tools#Design|Details]]\n\nKeep writing.");
+  const line = page.locator(".body-editor .cm-line").filter({ hasText: "Details" });
+  const box = (await line.boundingBox())!;
+  await page.mouse.move(box.x + 30, box.y + box.height / 2);
+  const preview = page.getByRole("region", { name: "Preview of The shape of useful tools" });
+  await expect(preview.getByRole("heading", { name: "Design" })).toBeVisible();
+  await expect(preview).not.toContainText(/Introduction|Unrelated/);
+  await expect(preview.getByRole("checkbox")).toBeChecked();
+  const card = (await preview.boundingBox())!;
+  await page.mouse.move(card.x + 40, card.y + 30, { steps: 6 });
+  await page.mouse.wheel(0, 3000);
+  await expect(preview.getByText("Last detail.")).toBeInViewport();
+  await page.mouse.move(0, 0);
+  await expect(preview).toBeHidden();
 });
 
 test("moves dragged notes onto folders and All notes at the collection root", async ({ page }) => {

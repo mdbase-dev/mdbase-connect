@@ -5607,6 +5607,7 @@ msgid "That field could not be changed."
 msgstr "해당 필드를 변경하지 못했습니다."
 
 #: src/code-editor-note-embeds.ts
+#: src/NotePreview.tsx
 msgid "That heading or block does not exist in this note."
 msgstr "이 노트에 해당 제목이나 블록이 없습니다."
 

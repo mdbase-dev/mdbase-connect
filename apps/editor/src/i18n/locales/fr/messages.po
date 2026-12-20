@@ -5607,6 +5607,7 @@ msgid "That field could not be changed."
 msgstr "Ce champ n’a pas pu être modifié."
 
 #: src/code-editor-note-embeds.ts
+#: src/NotePreview.tsx
 msgid "That heading or block does not exist in this note."
 msgstr "Cet intertitre ou ce bloc n’existe pas dans cette note."
 
