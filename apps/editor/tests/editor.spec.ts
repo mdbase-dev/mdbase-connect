@@ -828,8 +828,14 @@ test("previews sidebar notes without opening them and dismisses on selection", a
   const row = (await gardenRow.boundingBox())!;
   const card = (await preview.boundingBox())!;
   expect(card.x).toBeGreaterThanOrEqual(row.x + row.width);
-  await page.mouse.move(card.x + 10, row.y + row.height / 2, { steps: 8 });
+  // A diagonal path into the body crosses the neighbouring row.
+  await page.mouse.move(card.x + 40, card.y + card.height - 30, { steps: 12 });
+  await page.waitForTimeout(450);
   await expect(page.getByRole("textbox", { name: "Note title" })).toHaveValue("The shape of useful tools");
+  await expect(preview).toBeVisible();
+  await page.getByRole("option", { selected: true }).hover();
+  await expect(page.getByRole("region", { name: "Preview of The shape of useful tools" })).toBeVisible();
+  await gardenRow.hover();
   await expect(preview).toBeVisible();
   await gardenRow.click();
   await expect(preview).toBeHidden();
@@ -851,6 +857,8 @@ test("previews internal editor links on hover", async ({ page }) => {
   await expect(preview).toContainText("Journal/garden-notes-2.md");
   await expect(preview).toContainText("This grew from The shape of useful tools.");
   await expect(preview.getByRole("heading")).toHaveCount(0);
+  const card = (await preview.boundingBox())!;
+  await page.mouse.move(card.x + 40, card.y + 30, { steps: 6 });
   await page.keyboard.press("Escape");
   await expect(preview).toBeHidden();
   await expect(body).toBeFocused();
@@ -873,7 +881,10 @@ test("keeps a linked section open across the gap and scrolls it independently", 
   await expect(preview).not.toContainText(/Introduction|Unrelated/);
   await expect(preview.getByRole("checkbox")).toBeChecked();
   const card = (await preview.boundingBox())!;
-  await page.mouse.move(card.x + 40, card.y + 30, { steps: 6 });
+  // A single movement can jump directly from CodeMirror to the preview.
+  await page.mouse.move(card.x + 40, card.y + 30);
+  await page.waitForTimeout(450);
+  await expect(preview).toBeVisible();
   await page.mouse.wheel(0, 3000);
   await expect(preview.getByText("Last detail.")).toBeInViewport();
   await page.mouse.move(0, 0);

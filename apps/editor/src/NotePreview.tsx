@@ -84,43 +84,43 @@ export function useNotePreview(
 ): NotePreviewController {
   const notesRef = useRef(notes);
   const cache = useRef(new Map<string, NoteDocument>());
-  const intent = useRef<PreviewIntent | undefined>(undefined);
-  const opening = useRef<number | undefined>(undefined);
-  const closing = useRef<number | undefined>(undefined);
+  const active = useRef<PreviewIntent | undefined>(undefined);
+  // Crossing another link or row schedules a replacement. Reaching the card
+  // cancels that replacement just like a pending close.
+  const timer = useRef<number | undefined>(undefined);
   const [preview, setPreview] = useState<NotePreviewState>();
 
   notesRef.current = notes;
 
-  const keepOpen = useCallback(() => window.clearTimeout(closing.current), []);
+  const keepOpen = useCallback(() => {
+    window.clearTimeout(timer.current);
+    timer.current = undefined;
+  }, []);
   const dismiss = useCallback((reason?: "leave") => {
     keepOpen();
     const close = () => {
-      window.clearTimeout(opening.current);
-      opening.current = undefined;
-      intent.current = undefined;
+      timer.current = undefined;
+      active.current = undefined;
       setPreview(undefined);
     };
     // Only an open card needs time to cross the gap from its link.
-    if (reason === "leave" && opening.current === undefined) closing.current = window.setTimeout(close, leaveDelay);
+    if (reason === "leave" && active.current) timer.current = window.setTimeout(close, leaveDelay);
     else close();
   }, [keepOpen]);
 
   const request = useCallback((path: string, anchor: NotePreviewAnchor, fragment?: string) => {
     if (window.matchMedia?.("(hover: none)").matches) return;
-    if (intent.current?.path === path && intent.current.fragment === fragment && intent.current.anchor.top === anchor.top) {
-      keepOpen();
-      return;
-    }
-    dismiss();
-    const next = { path, anchor, fragment };
-    intent.current = next;
-    opening.current = window.setTimeout(() => {
-      opening.current = undefined;
+    keepOpen();
+    if (active.current?.path === path && active.current.fragment === fragment && active.current.anchor.top === anchor.top) return;
+    timer.current = window.setTimeout(() => {
+      timer.current = undefined;
       const note = notesRef.current.find((candidate) => candidate.path === path);
       if (!note) return dismiss();
+      const next = { path, anchor, fragment };
+      active.current = next;
 
       const show = (record: NoteSummary | NoteDocument, content: NotePreviewState["content"]) => {
-        if (intent.current !== next) return;
+        if (active.current !== next) return;
         setPreview({
           ...next,
           title: noteTitle(record, types),
@@ -139,7 +139,7 @@ export function useNotePreview(
       if (body !== undefined) return show(note, section(body));
       show(note, { status: "loading" });
       void gateway.read(path).then((document) => {
-        if (intent.current !== next) return;
+        if (active.current !== next) return;
         cache.current.set(path, document);
         show(document, section(document.body ?? ""));
       }, () => show(note, { status: "unavailable" }));
@@ -147,17 +147,18 @@ export function useNotePreview(
   }, [dismiss, gateway, keepOpen, types]);
 
   useLayoutEffect(() => {
+    const hasPreview = () => active.current !== undefined || timer.current !== undefined;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!intent.current || event.isComposing) return;
+      if (!hasPreview() || event.isComposing) return;
       if (event.key !== "Escape" && event.target instanceof Element && event.target.closest("#" + previewId)) return;
-      if (event.key === "Escape" && opening.current === undefined) {
+      if (event.key === "Escape" && active.current) {
         event.preventDefault();
         event.stopPropagation();
       }
       dismiss();
     };
     const dismissOutside = (event: Event) => {
-      if (intent.current && !(event.target instanceof Element && event.target.closest("#" + previewId))) dismiss();
+      if (hasPreview() && !(event.target instanceof Element && event.target.closest("#" + previewId))) dismiss();
     };
     const onResize = () => dismiss();
     window.addEventListener("keydown", onKeyDown, true);
@@ -202,12 +203,15 @@ export function NotePreviewCard({ preview, keepOpen, dismiss }: NotePreviewContr
 
   return createPortal(
     <aside
+      key={JSON.stringify([preview.path, preview.fragment])}
       id={previewId}
       className="note-preview"
       role="region"
       aria-label={t`Preview of ${preview.title}`}
       style={previewPosition(preview.anchor)}
-      onMouseEnter={keepOpen}
+      // React synthesizes mouseenter from mouseout, before CodeMirror's native
+      // mouseleave schedules dismissal. Mouseover runs after both.
+      onMouseOver={keepOpen}
       onMouseLeave={() => dismiss("leave")}
     >
       <header>
