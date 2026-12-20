@@ -5,6 +5,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProp
 import { createPortal } from "react-dom";
 import type { CollectionTypeDescriptor } from "./connect-types";
 import type { CollectionGateway, NoteDocument, NoteSummary } from "./model";
+import { markdownFragment } from "./markdown-fragments";
 import { noteTitle } from "./note";
 import { ReadOnlyMarkdown } from "./read-only-markdown";
 
@@ -44,45 +45,36 @@ export function NotePeekBody({ path, source, title, gateway }: { path: string; s
     return () => observer.disconnect();
   }, [path, body, loading, unavailable]);
   return <div ref={pages} className="note-peek-pages">
-    {outgoing?.source !== undefined && <div key={`outgoing-${outgoing.path}`} className="note-peek-body is-outgoing" aria-hidden="true" inert><ReadOnlyMarkdown source={outgoing.source} byteLength={new TextEncoder().encode(outgoing.source).length} previewTitle={outgoing.title} /></div>}
-    <div ref={incoming} key={path} className="note-peek-body">{unavailable ? <p role="status"><Trans>Preview unavailable.</Trans></p> : body === undefined ? <p role="status"><Trans>Opening</Trans></p> : <ReadOnlyMarkdown source={body} byteLength={new TextEncoder().encode(body).length} previewTitle={title} />}</div>
+    {outgoing?.source !== undefined && <div key={`outgoing-${outgoing.path}`} className="note-peek-body is-outgoing" aria-hidden="true" inert><ReadOnlyMarkdown source={outgoing.source} previewTitle={outgoing.title} /></div>}
+    <div ref={incoming} key={path} className="note-peek-body">{unavailable ? <p role="status"><Trans>Preview unavailable.</Trans></p> : body === undefined ? <p role="status"><Trans>Opening</Trans></p> : <ReadOnlyMarkdown source={body} previewTitle={title} />}</div>
   </div>;
 }
 
-export interface NotePreviewAnchor {
-  left: number;
-  right: number;
-  top: number;
-  bottom: number;
-}
-
-export type NotePreviewSource = "editor";
-
-interface NotePreviewState {
-  path: string;
-  title: string;
-  body?: string;
-  types: string[];
-  frontmatter: Record<string, unknown>;
-  anchor: NotePreviewAnchor;
-  source: NotePreviewSource;
-  loading: boolean;
-  unavailable: boolean;
-}
+// A text link opens above or below the line. A sidebar row opens beside the list.
+export type NotePreviewAnchor = { top: number; bottom: number } & ({ left: number } | { right: number });
 
 interface PreviewIntent {
   path: string;
   anchor: NotePreviewAnchor;
-  source: NotePreviewSource;
+  fragment?: string;
+}
+
+interface NotePreviewState extends PreviewIntent {
+  title: string;
+  types: string[];
+  frontmatter: Record<string, unknown>;
+  content: { status: "loading" | "unavailable" | "missing" } | { status: "ready"; body: string };
 }
 
 export interface NotePreviewController {
   preview?: NotePreviewState;
-  request: (path: string, anchor: NotePreviewAnchor, source: NotePreviewSource) => void;
-  dismiss: () => void;
+  request: (path: string, anchor: NotePreviewAnchor, fragment?: string) => void;
+  dismiss: (reason?: "leave") => void;
+  keepOpen: () => void;
 }
 
 const previewDelay = 360;
+const leaveDelay = 180;
 const previewId = "note-preview-popover";
 
 export function useNotePreview(
@@ -93,126 +85,136 @@ export function useNotePreview(
   const notesRef = useRef(notes);
   const cache = useRef(new Map<string, NoteDocument>());
   const intent = useRef<PreviewIntent | undefined>(undefined);
-  const timer = useRef<number | undefined>(undefined);
-  const requestGeneration = useRef(0);
+  const opening = useRef<number | undefined>(undefined);
+  const closing = useRef<number | undefined>(undefined);
   const [preview, setPreview] = useState<NotePreviewState>();
 
   notesRef.current = notes;
 
-  const dismiss = useCallback(() => {
-    if (timer.current !== undefined) window.clearTimeout(timer.current);
-    timer.current = undefined;
-    intent.current = undefined;
-    requestGeneration.current += 1;
-    setPreview(undefined);
-  }, []);
+  const keepOpen = useCallback(() => window.clearTimeout(closing.current), []);
+  const dismiss = useCallback((reason?: "leave") => {
+    keepOpen();
+    const close = () => {
+      window.clearTimeout(opening.current);
+      opening.current = undefined;
+      intent.current = undefined;
+      setPreview(undefined);
+    };
+    // Only an open card needs time to cross the gap from its link.
+    if (reason === "leave" && opening.current === undefined) closing.current = window.setTimeout(close, leaveDelay);
+    else close();
+  }, [keepOpen]);
 
-  const open = useCallback((next: PreviewIntent) => {
-    const note = notesRef.current.find((candidate) => candidate.path === next.path);
-    if (!note || intent.current?.path !== next.path || intent.current.source !== next.source) return;
+  const request = useCallback((path: string, anchor: NotePreviewAnchor, fragment?: string) => {
+    if (window.matchMedia?.("(hover: none)").matches) return;
+    if (intent.current?.path === path && intent.current.fragment === fragment && intent.current.anchor.top === anchor.top) {
+      keepOpen();
+      return;
+    }
+    dismiss();
+    const next = { path, anchor, fragment };
+    intent.current = next;
+    opening.current = window.setTimeout(() => {
+      opening.current = undefined;
+      const note = notesRef.current.find((candidate) => candidate.path === path);
+      if (!note) return dismiss();
 
-    const cached = cache.current.get(next.path);
-    const cachedCurrent = cached && (
-      !("revision" in note)
-      || !note.revision
-      || cached.revision === note.revision
-    ) ? cached : undefined;
-    const indexedBody = typeof note.body === "string" ? note.body : undefined;
-    const body = indexedBody ?? cachedCurrent?.body;
-
-    setPreview({
-      path: note.path,
-      title: noteTitle(note, types),
-      body,
-      types: note.types,
-      frontmatter: note.effectiveFrontmatter,
-      anchor: next.anchor,
-      source: next.source,
-      loading: body === undefined,
-      unavailable: false
-    });
-    if (body !== undefined) return;
-
-    const generation = ++requestGeneration.current;
-    void gateway.read(note.path).then((document) => {
-      cache.current.set(note.path, document);
-      if (
-        generation !== requestGeneration.current
-        || intent.current?.path !== note.path
-        || intent.current.source !== next.source
-      ) return;
-      setPreview({
-        path: document.path,
-        title: noteTitle(document, types),
-        body: document.body ?? "",
-        types: document.types,
-        frontmatter: document.effectiveFrontmatter,
-        anchor: next.anchor,
-        source: next.source,
-        loading: false,
-        unavailable: false
-      });
-    }).catch(() => {
-      if (
-        generation !== requestGeneration.current
-        || intent.current?.path !== note.path
-        || intent.current.source !== next.source
-      ) return;
-      setPreview((current) => current ? { ...current, loading: false, unavailable: true } : current);
-    });
-  }, [gateway, types]);
-
-  const request = useCallback((
-    path: string,
-    anchor: NotePreviewAnchor,
-    source: NotePreviewSource
-  ) => {
-    if (typeof window.matchMedia === "function" && window.matchMedia("(hover: none)").matches) return;
-    if (intent.current?.path === path && intent.current.source === source) return;
-    if (timer.current !== undefined) window.clearTimeout(timer.current);
-    requestGeneration.current += 1;
-    intent.current = { path, anchor, source };
-    setPreview(undefined);
-    timer.current = window.setTimeout(() => {
-      timer.current = undefined;
-      open({ path, anchor, source });
+      const show = (record: NoteSummary | NoteDocument, content: NotePreviewState["content"]) => {
+        if (intent.current !== next) return;
+        setPreview({
+          ...next,
+          title: noteTitle(record, types),
+          content,
+          types: record.types,
+          frontmatter: record.effectiveFrontmatter
+        });
+      };
+      const section = (body: string): NotePreviewState["content"] => {
+        const text = markdownFragment(body, fragment);
+        return text === undefined ? { status: "missing" } : { status: "ready", body: text };
+      };
+      const cached = cache.current.get(path);
+      const body = note.body ?? (cached && (!("revision" in note) || !note.revision || cached.revision === note.revision)
+        ? cached.body : undefined);
+      if (body !== undefined) return show(note, section(body));
+      show(note, { status: "loading" });
+      void gateway.read(path).then((document) => {
+        if (intent.current !== next) return;
+        cache.current.set(path, document);
+        show(document, section(document.body ?? ""));
+      }, () => show(note, { status: "unavailable" }));
     }, previewDelay);
-  }, [open]);
+  }, [dismiss, gateway, keepOpen, types]);
 
-  useEffect(() => dismiss, [dismiss]);
+  useLayoutEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!intent.current || event.isComposing) return;
+      if (event.key !== "Escape" && event.target instanceof Element && event.target.closest("#" + previewId)) return;
+      if (event.key === "Escape" && opening.current === undefined) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      dismiss();
+    };
+    const dismissOutside = (event: Event) => {
+      if (intent.current && !(event.target instanceof Element && event.target.closest("#" + previewId))) dismiss();
+    };
+    const onResize = () => dismiss();
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("scroll", dismissOutside, true);
+    window.addEventListener("pointerdown", dismissOutside, true);
+    window.addEventListener("resize", onResize);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("scroll", dismissOutside, true);
+      window.removeEventListener("pointerdown", dismissOutside, true);
+      window.removeEventListener("resize", onResize);
+      dismiss();
+    };
+  }, [dismiss]);
   useEffect(() => {
     if (preview && !notes.some((note) => note.path === preview.path)) dismiss();
   }, [dismiss, notes, preview]);
 
-  return { preview, request, dismiss };
+  return { preview, request, dismiss, keepOpen };
 }
 
-export function NotePreviewCard({ preview }: { preview?: NotePreviewState }) {
+function PreviewContent({ content, title }: NotePreviewState) {
+  useLingui();
+  switch (content.status) {
+    case "loading":
+      return <div className="note-preview-loading" aria-label={t`Loading preview`} aria-busy="true"><Trans>Loading preview…</Trans></div>;
+    case "unavailable":
+      return <p className="note-preview-empty"><Trans>Preview unavailable.</Trans></p>;
+    case "missing":
+      return <p className="note-preview-empty"><Trans>That heading or block does not exist in this note.</Trans></p>;
+    case "ready":
+      return content.body.trim()
+        ? <ReadOnlyMarkdown source={content.body} previewTitle={title} />
+        : <p className="note-preview-empty"><Trans>No text preview.</Trans></p>;
+  }
+}
+
+export function NotePreviewCard({ preview, keepOpen, dismiss }: NotePreviewController) {
   useLingui();
   if (!preview) return null;
-  const excerpt = notePreviewExcerpt(preview.body ?? "", preview.title);
   const properties = previewProperties(preview.frontmatter);
-  const style = previewPosition(preview.anchor);
 
   return createPortal(
     <aside
       id={previewId}
-      className={`note-preview note-preview-${preview.source}`}
-      role="tooltip"
+      className="note-preview"
+      role="region"
       aria-label={t`Preview of ${preview.title}`}
-      style={style}
+      style={previewPosition(preview.anchor)}
+      onMouseEnter={keepOpen}
+      onMouseLeave={() => dismiss("leave")}
     >
       <header>
         <strong>{preview.title}</strong>
         <span>{preview.path}</span>
       </header>
-      {preview.loading
-        ? <div className="note-preview-loading" aria-label={t`Loading preview`} aria-busy="true"><Trans>Loading preview…</Trans></div>
-        : preview.unavailable
-          ? <p className="note-preview-empty"><Trans>Preview unavailable.</Trans></p>
-          : excerpt
-            ? <p className="note-preview-excerpt">{excerpt}</p>
-            : <p className="note-preview-empty"><Trans>No text preview.</Trans></p>}
+      <PreviewContent {...preview} />
       {(preview.types.length > 0 || properties.length > 0) && <footer>
         {preview.types.length > 0 && <div className="note-preview-types" aria-label={t`Note types`}>
           {preview.types.slice(0, 3).map((type) => <span key={type}>{type}</span>)}
@@ -227,29 +229,6 @@ export function NotePreviewCard({ preview }: { preview?: NotePreviewState }) {
   );
 }
 
-const previewTitleCollator = new Intl.Collator(undefined, { sensitivity: "base" });
-
-export function notePreviewExcerpt(body: string, title = "", limit = 280): string {
-  const withoutFences = body.replace(/```[\s\S]*?```|~~~[\s\S]*?~~~/g, " ");
-  const separator = /\n\s*\n/g;
-  let start = 0;
-  let excerpt = "";
-  while (start < withoutFences.length) {
-    const match = separator.exec(withoutFences);
-    const paragraph = cleanMarkdown(withoutFences.slice(start, match?.index));
-    if (paragraph && previewTitleCollator.compare(paragraph, title) !== 0) {
-      excerpt = paragraph;
-      break;
-    }
-    if (!match) break;
-    start = separator.lastIndex;
-  }
-  if (excerpt.length <= limit) return excerpt;
-  const clipped = excerpt.slice(0, limit + 1);
-  const wordBoundary = clipped.lastIndexOf(" ");
-  return `${clipped.slice(0, wordBoundary > limit * 0.7 ? wordBoundary : limit).trimEnd()}…`;
-}
-
 export function previewProperties(frontmatter: Record<string, unknown>): Array<[string, string]> {
   const hidden = new Set(["title", "name", "subject", "type", "types", "aliases", "alias", "tags"]);
   return Object.entries(frontmatter)
@@ -262,38 +241,32 @@ export function previewProperties(frontmatter: Record<string, unknown>): Array<[
     .slice(0, 3);
 }
 
-function cleanMarkdown(value: string): string {
-  return value
-    .replace(/!\[([^\]]*)\]\([^)]+\)/g, "$1")
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-    .replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, "$2")
-    .replace(/\[\[([^\]]+)\]\]/g, "$1")
-    .replace(/^\s{0,3}#{1,6}\s+/gm, "")
-    .replace(/^\s*(?:[-+*]|\d+[.)])\s+(?:\[[ xX]\]\s*)?/gm, "")
-    .replace(/^\s*>\s?/gm, "")
-    .replace(/[*_~`]+/g, "")
-    .replace(/<[^>]+>/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
 function compactValue(value: string): string {
   const compact = value.replace(/\s+/g, " ").trim();
   return compact.length > 72 ? `${compact.slice(0, 69).trimEnd()}…` : compact;
 }
 
 function previewPosition(anchor: NotePreviewAnchor): CSSProperties {
-  const gap = 12;
+  const gap = 8;
   const margin = 12;
-  const width = Math.min(336, window.innerWidth - margin * 2);
-  const estimatedHeight = 310;
-  const left = anchor.left;
-  let top = anchor.bottom + gap;
-  if (top + estimatedHeight > window.innerHeight - margin) top = anchor.top - estimatedHeight - gap;
-
+  const width = Math.min(440, window.innerWidth - margin * 2);
+  if ("right" in anchor && window.innerWidth - anchor.right - gap - margin >= 280) {
+    const alignBottom = anchor.top > window.innerHeight - anchor.bottom;
+    const inset = Math.max(margin, alignBottom ? window.innerHeight - anchor.bottom : anchor.top);
+    return {
+      left: anchor.right + gap,
+      ...(alignBottom ? { bottom: inset } : { top: inset }),
+      width: Math.min(width, window.innerWidth - anchor.right - gap - margin),
+      maxHeight: Math.min(480, window.innerHeight - inset - margin)
+    };
+  }
+  const below = window.innerHeight - anchor.bottom - gap;
+  const above = anchor.top - gap;
+  const openAbove = above > below;
   return {
-    left: Math.max(margin, Math.min(left, window.innerWidth - width - margin)),
-    top: Math.max(margin, Math.min(top, window.innerHeight - estimatedHeight - margin)),
+    left: Math.max(margin, Math.min("left" in anchor ? anchor.left - 24 : anchor.right - width, window.innerWidth - width - margin)),
+    ...(openAbove ? { bottom: window.innerHeight - above } : { top: anchor.bottom + gap }),
+    maxHeight: Math.min(480, Math.max(above, below) - margin),
     width
   };
 }

@@ -2879,6 +2879,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext, linkedNote
             ...noteActions(path)
           ]}
         onRename={(path) => void renameNote(path)}
+        hoverPreview={mobileLayout ? undefined : notePreviewController}
         onPeek={(path) => { if (peekPath) closePeek(); else setPeekPath(path); }}
         onClosePeek={closePeek}
         peekTitle={peekTitle}
@@ -3085,7 +3086,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext, linkedNote
     {confirmationDialog}
     {openFileAsset && <Suspense fallback={null}><FileViewer asset={openFileAsset} onClose={() => setOpenFileAsset(undefined)} /></Suspense>}
     <CollectionFileUploadInput controller={attachments} folder={uploadFolder} />
-    <NotePreviewCard preview={notePreviewController.preview} />
+    <NotePreviewCard {...notePreviewController} />
     <Toaster items={activeToasts} onDismiss={dismissToast} />
   </div>;
   return <div className="editor-workspace-frame">

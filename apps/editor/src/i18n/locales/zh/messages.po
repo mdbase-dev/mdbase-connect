@@ -5607,6 +5607,7 @@ msgid "That field could not be changed."
 msgstr "无法更改该字段。"
 
 #: src/code-editor-note-embeds.ts
+#: src/NotePreview.tsx
 msgid "That heading or block does not exist in this note."
 msgstr "此笔记中不存在该标题或块。"
 

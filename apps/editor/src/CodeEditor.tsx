@@ -55,7 +55,7 @@ import type { LinkTargets } from "./collection-links";
 import type { CreateLinkedRecord } from "./LinkPropertyEditor";
 import type { LinkSuggestion } from "./links";
 import type { ResolvedNoteEmbed } from "./note-embeds";
-import type { NotePreviewAnchor, NotePreviewSource } from "./NotePreview";
+import type { NotePreviewController } from "./NotePreview";
 import type { CollectionFile, NoteSummary } from "./model";
 import { typewriterScrolling } from "./code-editor-typewriter";
 import { htmlPaste } from "./html-paste";
@@ -96,8 +96,8 @@ interface CodeEditorProps {
   /** Opens a linked note, in a new tab when the click asked for one. */
   onOpenLink?: (path: string, options?: LinkOpening) => void;
   onCreateLink?: (target: string, label: string | undefined, format: "wikilink" | "markdown") => void;
-  onPreviewLink?: (path: string, anchor: NotePreviewAnchor, source: NotePreviewSource) => void;
-  onDismissLinkPreview?: () => void;
+  onPreviewLink?: NotePreviewController["request"];
+  onDismissLinkPreview?: NotePreviewController["dismiss"];
   embeddedFiles?: ParsedEmbeds<ResolvedFileReference>;
   embeddedNotes?: ParsedEmbeds<ResolvedNoteEmbed>;
   onOpenFile?: (asset: Extract<FileAssetSnapshot, { status: "ready" }>) => void;

@@ -11,6 +11,7 @@ import type { CollectionTypeDescriptor } from "./connect-types";
 import { CaretDownIcon as CaretDown, CheckCircleIcon, FilePlusIcon as FilePlus, PlusIcon as Plus, SidebarSimpleIcon as PanelLeft, UploadSimpleIcon as UploadSimple } from "./icons";
 import { ContextMenu, type ActionMenuItem } from "./ContextMenu";
 import { FOLDER_PATH_MIME } from "./folder-change";
+import type { NotePreviewController } from "./NotePreview";
 import { NoteSearchField } from "./NoteSearchField";
 import type { CollectionFile, NoteSummary } from "./model";
 import { folder, noteExcerpt, formatTimestamp, noteTitle, noteTypeIcon, typeDisplayName } from "./note";
@@ -29,7 +30,7 @@ const listNavigationKeys: Record<string, true> = { ArrowDown: true, ArrowUp: tru
 
 import { matchesCommandShortcut } from "./editor-commands";
 
-export function NoteList({ entries, selection, onSelection, selecting = false, onStartSelecting, selectionBar, pinnedPaths = [], noteCount, fileCount, types, selectedPath, selectedFilePath, pendingPath, pendingFilePath, statuses, arrivingPath, search, searchQuery, searchContexts, sort, getSortFields, scopeLabel, collectionName, loading, structureLoading, structureError, filesLoading, fileError, searchPending, searchError, contentError, total, leadingActions, trailingActions, onSearch, onSort, onClearScope, onRetryStructure, onRetrySearch, onRetryContent, onRetryFiles, onSelect, onSelectFile, onOpenInNewTab, filter, tags = [], filterTypes = [], onFilter, noteActions, onRename, onDelete, onPeek, peek, peekTitle, onClosePeek, onCreate, onCreateOfType, onUploadFiles, uploadLabel, onDropFiles, uploadingFiles = false, drafts = [], onOpenDraft, onCollections, compact = false, onCompact }: {
+export function NoteList({ entries, selection, onSelection, selecting = false, onStartSelecting, selectionBar, pinnedPaths = [], noteCount, fileCount, types, selectedPath, selectedFilePath, pendingPath, pendingFilePath, statuses, arrivingPath, search, searchQuery, searchContexts, sort, getSortFields, scopeLabel, collectionName, loading, structureLoading, structureError, filesLoading, fileError, searchPending, searchError, contentError, total, leadingActions, trailingActions, onSearch, onSort, onClearScope, onRetryStructure, onRetrySearch, onRetryContent, onRetryFiles, onSelect, onSelectFile, onOpenInNewTab, filter, tags = [], filterTypes = [], onFilter, noteActions, onRename, onDelete, hoverPreview, onPeek, peek, peekTitle, onClosePeek, onCreate, onCreateOfType, onUploadFiles, uploadLabel, onDropFiles, uploadingFiles = false, drafts = [], onOpenDraft, onCollections, compact = false, onCompact }: {
   entries: CollectionBrowserEntry[];
   selection?: NoteSelection;
   onSelection?: (selection: NoteSelection) => void;
@@ -85,6 +86,7 @@ export function NoteList({ entries, selection, onSelection, selecting = false, o
   noteActions?: (path: string) => ActionMenuItem[];
   onRename?: (path: string) => void;
   onDelete?: (path: string) => void;
+  hoverPreview?: Pick<NotePreviewController, "request" | "dismiss">;
   onPeek?: (path: string) => void;
   peek?: ReactNode;
   peekTitle?: string;
@@ -356,7 +358,14 @@ export function NoteList({ entries, selection, onSelection, selecting = false, o
         const match = context?.kind !== "title" && context?.text ? context : undefined;
         const excerpt = compact || match ? "" : noteExcerpt(note, types);
         const title = noteTitle(note, types);
-        return <ContextMenu key={note.path} className="note-row-context" showTrigger={false} label={t`${title} note actions`} getItems={() => rowActions(note.path)} style={{ transform: `translateY(${virtualRow.start}px)`, height: virtualRow.size }}><button id={`note-entry-${virtualRow.index}`} tabIndex={-1} role="option" aria-selected={selectedPaths.has(note.path)} aria-busy={status?.busy || undefined} aria-disabled={status?.disabled || undefined} aria-describedby={excerpt ? `note-excerpt-${virtualRow.index}` : undefined} className={`note-row${note.path === arrivingPath ? " note-row-arrival" : ""}${selectedPaths.has(note.path) ? " selected" : ""}${note.path === focusedPath ? " list-focused" : ""}${status ? ` ${status.tone}` : ""}`} draggable={!status?.disabled && !touch} onDragStart={(event) => { event.dataTransfer.setData(NOTE_PATHS_MIME, JSON.stringify(selectedPaths.has(note.path) ? currentSelection.paths : [note.path])); event.dataTransfer.effectAllowed = "move"; }} onClick={(event) => {
+        return <ContextMenu key={note.path} className="note-row-context" showTrigger={false} label={t`${title} note actions`} getItems={() => rowActions(note.path)} style={{ transform: `translateY(${virtualRow.start}px)`, height: virtualRow.size }}><button id={`note-entry-${virtualRow.index}`} tabIndex={-1} role="option" aria-selected={selectedPaths.has(note.path)} aria-busy={status?.busy || undefined} aria-disabled={status?.disabled || undefined} aria-describedby={excerpt ? `note-excerpt-${virtualRow.index}` : undefined} className={`note-row${note.path === arrivingPath ? " note-row-arrival" : ""}${selectedPaths.has(note.path) ? " selected" : ""}${note.path === focusedPath ? " list-focused" : ""}${status ? ` ${status.tone}` : ""}`}
+          onMouseEnter={(event) => {
+            if (!hoverPreview || peek || status?.disabled || event.buttons !== 0) return;
+            const { top, bottom, right } = event.currentTarget.getBoundingClientRect();
+            hoverPreview.request(note.path, { top, bottom, right });
+          }}
+          onMouseLeave={() => hoverPreview?.dismiss("leave")}
+          draggable={!status?.disabled && !touch} onDragStart={(event) => { event.dataTransfer.setData(NOTE_PATHS_MIME, JSON.stringify(selectedPaths.has(note.path) ? currentSelection.paths : [note.path])); event.dataTransfer.effectAllowed = "move"; }} onClick={(event) => {
             if (status?.disabled) return;
             if (selecting) onSelection?.(selectNote(currentSelection, note.path, selectablePaths(), "toggle"));
             else if ((event.metaKey || event.ctrlKey) && !event.shiftKey && onOpenInNewTab && currentSelection.paths.length <= 1) {
