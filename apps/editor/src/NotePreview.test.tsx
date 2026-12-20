@@ -46,7 +46,9 @@ describe("note previews", () => {
     act(() => result.current.request(note.path, anchor, "Life"));
     await waitFor(() => expect(result.current.preview?.content).toEqual({ status: "ready", body: "## Life\n\nBiography" }));
     card.rerender(<NotePreviewCard {...result.current} />);
-    expect(preview).not.toHaveTextContent("Engine");
+    const life = screen.getByRole("region", { name: "Preview of Ada" });
+    expect(life).toHaveTextContent("Biography");
+    expect(life).not.toHaveTextContent("Engine");
   });
 
   it("cancels a passing hover and ignores a late read after the link changes", async () => {
