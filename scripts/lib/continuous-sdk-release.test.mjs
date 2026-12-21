@@ -313,6 +313,9 @@ test("the production SDK repin between 6f79bdb3 and 9c564466 selects no publishe
 test("workspace build settings and UI pins outside the age exemption remain publication inputs", () => {
   const path = "pnpm-workspace.yaml";
   const before = "minimumReleaseAgeExclude:\n  - '@mdbase-dev/ui@0.2.100'\noverrides:\n  - '@mdbase-dev/ui@0.2.100'\n";
+  const protocol = before.replace("@mdbase-dev/ui", "@mdbase-dev/connect-protocol");
+  assert.equal(contentChanged(path, before, before.replace("0.2.100", "0.2.101")), false);
+  assert.equal(contentChanged(path, protocol, protocol.replace("0.2.100", "0.2.101")), true);
   for (const after of [before.replaceAll("0.2.100", "0.2.101"), before + "nodeLinker: hoisted\n", undefined]) {
     assert.equal(inputChanged(path, { directory: "packages/protocol" }, "workspace", "a", "b",
       fakeGit({ files: { ["a:" + path]: before, ["b:" + path]: after } })), true);

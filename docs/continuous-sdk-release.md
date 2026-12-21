@@ -2,6 +2,12 @@
 
 The six packages in the [npm release line](npm-release-line.md) share one version and source commit. A shipped input change to one member selects the full set. The planner reads verified registry baselines and protected reservations before allocating the next patch or pre-1.0 breaking minor. Desktop shares the stable tag namespace and ignores RCs when computing its next stable version.
 
+## Which repin changes can trigger publication?
+
+For an Editor SDK repin, check `apps/editor/package.json`, the SDK archive and receipts in `apps/editor/vendor/`, the consumer manifests and `pnpm-lock.yaml`. The planner compares the dependencies that each published package actually resolves. A lockfile change confined to the Editor leaves those inputs unchanged. Check `packages/app-ui/package.json` separately because its development dependency also uses the vendored SDK.
+
+In `pnpm-workspace.yaml`, check both exact pins under `minimumReleaseAgeExclude`. The [planner](../scripts/continuous-sdk-release.mjs) ignores a change confined to the exact `@mdbase-dev/ui` exemption. Changing the `@mdbase-dev/connect-protocol` exemption or an override counts as a workspace input change. Either that change or a change to the shared UI's SDK dependency can select all six packages.
+
 ## Qualification
 
 The main run of `publish-npm.yml` reads the retained staging artifact from Cloud Ops Server CD. The evidence identifies the exact product and image commits, release lock, accepted gates, Ops workflow and first run attempt. The reserved product commit also needs full Server CI and successful Runtime CI. Each tag run verifies the bound artifact again. The release automation app needs read access to Actions in `mdbase-dev/mdbase-cloud-ops` for that step.

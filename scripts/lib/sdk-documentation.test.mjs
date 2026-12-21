@@ -20,3 +20,11 @@ test("the current file upload guide uses the supported upload API", async () => 
   assert.match(text, /connection\.files\.upload\(/);
   assert.doesNotMatch(text, /uploadStream|maxAttempts|noAutoAbort/);
 });
+
+test("the npm release guide identifies the Editor repin inputs and both age exemptions", async () => {
+  const guide = await readFile(new URL("continuous-sdk-release.md", docs), "utf8");
+  for (const input of ["apps/editor/package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml",
+    "minimumReleaseAgeExclude", "@mdbase-dev/ui", "@mdbase-dev/connect-protocol", "packages/app-ui/package.json"]) {
+    assert.ok(guide.includes(input), `missing repin input: ${input}`);
+  }
+});
