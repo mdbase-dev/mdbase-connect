@@ -392,7 +392,6 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext, linkedNote
     noteSessions.current.clear();
   }, []);
   const mobileHistoryInitialized = useRef(false);
-  const ignoreNextMobileHistoryPush = useRef(false);
   const mobileLayout = viewportWidth <= 760;
   const typeDescriptors = description?.types ?? emptyTypeDescriptors;
   const tagFacets = useMemo(() => collectionTags(allNotes), [allNotes, i18n.locale]);
@@ -486,14 +485,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext, linkedNote
       mobileHistoryInitialized.current = false;
       return;
     }
-    const onPopState = (event: PopStateEvent) => {
-      if (!isMobileHistoryState(event.state) || finishPanelBefore(() => onPopState(event))) return;
-      ignoreNextMobileHistoryPush.current = true;
-      setSurface(event.state.surface);
-      setMobilePane(event.state.pane);
-      if (event.state.surface === "notes" && event.state.pane === "notes") focusNoteList();
-      closeSidePanels();
-    };
+    const onPopState = (event: PopStateEvent) => heardPopState.current(event);
     window.addEventListener("popstate", onPopState);
     if (!mobileHistoryInitialized.current) {
       const collectionState: MobileHistoryState = { mdbaseEditor: true, pane: "collections", surface: "notes" };
@@ -510,16 +502,22 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext, linkedNote
     }
     return () => window.removeEventListener("popstate", onPopState);
   }, [mobileLayout, phase]);
+  const { id: shownTab, history: { index: shownVisit } } = activeTab(workspace);
+  const noteShown = surface === "notes" && mobilePane === "editor" && !newNotes.open && !selectedCollectionFile && !noteLoading && !noteOpenFailure;
   useEffect(() => {
     if (phase !== "ready" || !mobileLayout || !mobileHistoryInitialized.current) return;
-    if (ignoreNextMobileHistoryPush.current) {
-      ignoreNextMobileHistoryPush.current = false;
-      return;
-    }
-    const current = history.state as Partial<MobileHistoryState> | null;
-    if (current?.mdbaseEditor && current.pane === mobilePane && current.surface === surface) return;
-    history.pushState({ mdbaseEditor: true, pane: mobilePane, surface } satisfies MobileHistoryState, "");
-  }, [mobileLayout, mobilePane, phase, surface]);
+    const current: MobileHistoryState | undefined = isMobileHistoryState(history.state) ? history.state : undefined;
+    const arrived = current?.pane !== mobilePane || current.surface !== surface;
+    const visit = noteShown && shownVisit >= 0 ? { tab: shownTab, index: shownVisit } : undefined;
+    const left = arrived ? undefined : current.visit;
+    if (!arrived && (!visit || left?.tab === visit.tab && left.index === visit.index)) return;
+    // A note followed from another one adds an entry, so Back returns to the note before it.
+    const followed = left !== undefined && visit !== undefined && left.tab === visit.tab && left.index < visit.index;
+    const depth = arrived ? 1 : (current.depth ?? 1) + (followed ? 1 : 0);
+    const next: MobileHistoryState = { mdbaseEditor: true, pane: mobilePane, surface, ...(mobilePane === "editor" && { depth }), ...(visit && { visit }) };
+    if (arrived || followed) history.pushState(next, "");
+    else history.replaceState(next, "");
+  }, [mobileLayout, mobilePane, noteShown, phase, shownTab, shownVisit, surface]);
 
   const loadIndex = useCallback(async () => {
     await indexController.reload();
@@ -997,6 +995,21 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext, linkedNote
     setSelectedCollectionFile(file);
     setMobilePane("editor");
     setNotice(undefined);
+  }
+
+  const heardPopState = useRef(mobileHistoryPopped);
+  useEffect(() => { heardPopState.current = mobileHistoryPopped; });
+  /** The browser's Back or Forward arrived at another of the phone's panes, or at another note in the editor. */
+  function mobileHistoryPopped(event: PopStateEvent) {
+    const state: unknown = event.state;
+    if (!isMobileHistoryState(state) || finishPanelBefore(() => mobileHistoryPopped(event))) return;
+    setSurface(state.surface);
+    setMobilePane(state.pane);
+    if (state.surface === "notes" && state.pane === "notes") focusNoteList();
+    closeSidePanels();
+    const tab = activeTab(latestWorkspace.current);
+    const path = state.visit?.tab === tab.id && state.visit.index !== tab.history.index ? tab.history.paths[state.visit.index] : undefined;
+    if (path !== undefined) navigateToNote(path, { historyIndex: state.visit!.index });
   }
 
   function navigateNoteHistory(direction: -1 | 1) {
@@ -2156,7 +2169,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext, linkedNote
     setEditorAutoFocus(false);
     setLayout((current) => ({ ...current, listCollapsed: false }));
     if (mobileLayout && isMobileHistoryState(history.state) && history.state.surface === "notes" && history.state.pane === "editor") {
-      history.back();
+      history.go(-(history.state.depth ?? 1));
       return;
     }
     setMobilePane("notes");
@@ -2634,14 +2647,15 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext, linkedNote
             {!mobileLayout && !isNew && !canEditNotes && <span className="connect-muted"><Trans>Read only</Trans></span>}
             {!mobileLayout && (focused ? noteSaveIndicator : session && <SaveIndicator identity={session.editorSessionKey} state={session.activity === "saving" ? "saving" : session.saveState}
               savedOnDevice={session.document.pendingSync === true} activity={session.activity} detail={session.activityDetail} />)}
-            {mobileLayout && shownConnection !== "connected" && <div className="mobile-connection">
+            {/* Once work is saved only in this browser, the line above the workspace says so. */}
+            {mobileLayout && shownConnection !== "connected" && shownConnection !== "unsynced" && <div className="mobile-connection">
               <ConnectionStatus state={shownConnection} issue={connectionIssue} onReconnect={retryConnection} />
             </div>}
             {!isNew && <button className={`icon-button${focused && inspector === "properties" ? " active" : ""}`} aria-label={t`Note properties`} aria-keyshortcuts="Enter Space" aria-pressed={focused && inspector === "properties"} onClick={() => showInspector("properties", true)}><Info aria-hidden="true" /></button>}
             {!mobileLayout && !isNew && noteComments.available && <button className={`icon-button comments-toggle${focused && inspector === "comments" ? " active" : ""}`} aria-label={t`Comments`} aria-keyshortcuts="Enter Space" aria-pressed={focused && inspector === "comments"} onClick={() => showInspector("comments", true)}><ChatText aria-hidden="true" />{focused && noteComments.openCount > 0 && <span className="comments-toggle-count">{noteComments.openCount}</span>}</button>}
             {!mobileLayout && !isNew && noteHistory && <button className={`icon-button${focused && inspector === "history" ? " active" : ""}`} aria-label={t`Version history`} aria-keyshortcuts="Enter Space" aria-pressed={focused && inspector === "history"} onClick={() => showInspector("history", true)}><ClockCounterClockwise aria-hidden="true" /></button>}
-            {!mobileLayout && !isNew && <button className="icon-button" aria-label={commandDefinitions["split-right"].label} title={commandDefinitions["split-right"].label} onClick={() => splitEditorPane("right", pane.id, shown.path)}><SplitHorizontal aria-hidden="true" /></button>}
-            {!mobileLayout && !isNew && <button className="icon-button" aria-label={commandDefinitions["split-down"].label} title={commandDefinitions["split-down"].label} onClick={() => splitEditorPane("down", pane.id, shown.path)}><SplitVertical aria-hidden="true" /></button>}
+            {!mobileLayout && !isNew && <button className="icon-button split-action" aria-label={commandDefinitions["split-right"].label} title={commandDefinitions["split-right"].label} onClick={() => splitEditorPane("right", pane.id, shown.path)}><SplitHorizontal aria-hidden="true" /></button>}
+            {!mobileLayout && !isNew && <button className="icon-button split-action" aria-label={commandDefinitions["split-down"].label} title={commandDefinitions["split-down"].label} onClick={() => splitEditorPane("down", pane.id, shown.path)}><SplitVertical aria-hidden="true" /></button>}
             {focused && focusMode && <button className="mdbase-button is-tertiary focus-exit" onClick={toggleFocus}><Trans>Exit focus mode</Trans></button>}
             {mobileLayout && canCreateNotes && <button className="icon-button" aria-label={t`New note`} aria-keyshortcuts="C Control+Shift+N Meta+Shift+N" disabled={mutationsFrozen} onClick={() => openNewNote()}><FilePlus2 aria-hidden="true" /></button>}
             <div className="note-actions">
@@ -2664,6 +2678,10 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext, linkedNote
               { ...menuCommand("outline", <ListBullets aria-hidden="true" />, () => setOutlineOpen(true)), separatorBefore: true },
               menuCommand("backlinks", <Link2 aria-hidden="true" />, () => { window.document.getElementById(ids.backlinks)?.focus(); }),
               menuCommand("focus", <ListBullets aria-hidden="true" />, toggleFocus, false, focusMode ? t`Exit focus mode` : undefined),
+              ...(mobileLayout ? [] : [
+                { ...menuCommand("split-right", <SplitHorizontal aria-hidden="true" />, () => splitEditorPane("right", pane.id, shown.path)), separatorBefore: true },
+                menuCommand("split-down", <SplitVertical aria-hidden="true" />, () => splitEditorPane("down", pane.id, shown.path))
+              ]),
               { ...attachFileAction, separatorBefore: true },
               { ...menuCommand("shortcuts", <Keyboard aria-hidden="true" />, () => setShortcutsOpen(true)), separatorBefore: true },
               menuCommand("check-note", <Check aria-hidden="true" />, () => void validateNote(), mutationsFrozen)

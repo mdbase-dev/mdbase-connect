@@ -11,7 +11,8 @@
 .shortcut-help dd { margin: 0; }
 .folder-change-dialog .confirm-dialog-copy { color: var(--muted); font-size: var(--font-size-ui); line-height: 1.55; }
 .folder-change-dialog footer, .dialog-actions { display: flex; justify-content: flex-end; gap: var(--space-2); margin-top: var(--space-6); }
-.mdbase-command-copy:has(.search-result-context) { display: grid; gap: 2px; }
+/* A title and where it was found take a line each, so a long title never hides the path. */
+.mdbase-command-results .mdbase-command-copy:has(.search-result-context) { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
 .mdbase-command-copy .search-result-context.path { font-family: var(--mono); }
 
 /* A capture shows everything it will save: the whole shared text, scrolling when it is long. */

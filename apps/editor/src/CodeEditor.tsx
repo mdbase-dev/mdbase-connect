@@ -127,7 +127,8 @@ interface CodeEditorProps {
 
 interface RememberedEditor {
   state: unknown;
-  scrollTop: number;
+  /** Held to a line of the text: pixels above it change as CodeMirror measures lines it had only estimated. */
+  scroll: StateEffect<unknown>;
   separator: "\n" | "\r\n";
 }
 
@@ -409,7 +410,7 @@ export function CodeEditor({
       ? EditorState.fromJSON(remembered.state, config, { history: historyField })
       : EditorState.create({ doc: value, extensions });
     const focusBeforeMount = parentRef.current.ownerDocument.activeElement;
-    const view = new EditorView({ parent: parentRef.current, state,
+    const view = new EditorView({ parent: parentRef.current, state, ...(remembered && { scrollTo: remembered.scroll }),
       dispatchTransactions(transactions, editor) {
         if (bound.current && editor.state.readOnly && transactions.some(tr => tr.docChanged && !tr.annotation(Transaction.remote))) return;
         if (bound.current?.text && !editor.state.doc.length && bound.current.startParagraph(editor, transactions)) return;
@@ -430,11 +431,17 @@ export function CodeEditor({
       view.scrollDOM.append(host);
       setFooterHost(host);
     }
+    // A phone hides the note behind its list, where it has no scroll position to read.
+    let shownScroll = view.scrollSnapshot();
+    const readScroll = () => {
+      if (view.scrollDOM.clientHeight) shownScroll = view.scrollSnapshot();
+      return shownScroll;
+    };
+    view.scrollDOM.addEventListener("scroll", readScroll, { passive: true });
     if (documentId) registerActiveEditor(documentId, view, () => panePositions(paneProjection.current, view.state.doc.length));
     if (anchors.length) showCommentAnchors(view, anchors, activeComment);
     requestAnimationFrame(() => {
       if (viewRef.current !== view) return;
-      if (remembered) view.scrollDOM.scrollTop = remembered.scrollTop;
       const ownerDocument = view.dom.ownerDocument;
       const activeElement = ownerDocument.activeElement;
       const HTMLElement = ownerDocument.defaultView?.HTMLElement;
@@ -448,7 +455,7 @@ export function CodeEditor({
           && !activeElement?.closest("[role='dialog'], [role='alertdialog'], [role='combobox']")) view.focus();
     });
     return () => {
-      if (documentId) rememberEditor(documentId, view, lineSeparator);
+      if (documentId) rememberEditor(documentId, view, readScroll(), lineSeparator);
       if (documentId) unregisterActiveEditor(documentId, view);
       onDismissLinkPreviewRef.current?.();
       view.destroy();
@@ -914,11 +921,11 @@ function yamlDiagnostics(source: string, offset: number, documentLength: number)
   });
 }
 
-function rememberEditor(documentId: string, view: EditorView, separator: "\n" | "\r\n") {
+function rememberEditor(documentId: string, view: EditorView, scroll: StateEffect<unknown>, separator: "\n" | "\r\n") {
   rememberedEditors.delete(documentId);
   rememberedEditors.set(documentId, {
     state: view.state.toJSON({ history: historyField }),
-    scrollTop: view.scrollDOM.scrollTop,
+    scroll,
     separator
   });
   while (rememberedEditors.size > rememberedEditorLimit) {

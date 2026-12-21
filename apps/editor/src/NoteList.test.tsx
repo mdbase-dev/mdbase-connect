@@ -61,16 +61,14 @@ describe("NoteList search presentation", () => {
     expect(archive).toHaveTextContent("No additional text");
     expect(archive.querySelector(".note-type-badge")).toHaveTextContent("Obsidian base");
     expect(archive.querySelector(".note-type-badge")).toHaveAttribute("title", "Type: obsidian_base");
-    // A body still loading renders a quiet fixed-height placeholder rather than claiming empty text.
+    // A body that hasn't been read claims neither to be empty nor to be on its way.
     expect(later).not.toHaveTextContent("No additional text");
-    expect(later.querySelector(".note-excerpt-placeholder")).toHaveAttribute("aria-hidden", "true");
-    expect(archive.querySelector(".note-excerpt-placeholder")).toBeNull();
+    expect(later.querySelector(".note-excerpt")).toBeNull();
 
-    // Once the body arrives, the placeholder becomes the real excerpt inside the same detail slot.
+    // Once the body arrives, its excerpt joins the folder.
     const loaded: NoteSummary = { ...unloaded, body: "# later\n\nOpening paragraph here." };
     view.rerender(<NoteList {...props} entries={[undated, loaded].map((note) => ({ kind: "note" as const, path: note.path, note }))} />);
     const loadedRow = screen.getAllByRole("option")[1];
-    expect(loadedRow.querySelector(".note-excerpt-placeholder")).toBeNull();
     expect(loadedRow.querySelector(".note-excerpt")).toHaveTextContent("Opening paragraph here.");
 
     fireEvent.click(screen.getByRole("button", { name: "View options" }));
