@@ -95,7 +95,11 @@ test("screenshot redaction flattens opaque pixels and sends only the resulting i
   const canvas = markup.getByLabel("Screenshot annotation canvas");
   await canvas.focus(); await canvas.press("Space"); await canvas.press("Shift+ArrowRight"); await canvas.press("Shift+ArrowDown"); await canvas.press("Space");
   await markup.getByRole("button", { name: "Apply changes" }).click();
-  await expect(markup).not.toBeVisible();
+  await expect(markup).not.toBeVisible().catch(async (cause: unknown) => {
+  const alerts = await markup.getByRole("alert").allTextContents();
+  const actions = await markup.locator(".mdbase-feedback-actions button").allTextContents();
+  throw new Error(`Apply changes left "Mark up screenshot" open. Alerts: ${JSON.stringify(alerts)}. Action buttons: ${JSON.stringify(actions)}.`, { cause });
+  });
   const image = dialog.getByRole("img", { name: "Screenshot attached to your feedback" });
   const pixel = await image.evaluate(async (element) => {
     const image = element as HTMLImageElement; await image.decode();
