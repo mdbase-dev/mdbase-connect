@@ -14,6 +14,16 @@ async function opened(body = "# One\n\nBody\n", frontmatter = {}) {
 }
 
 describe("note sessions", () => {
+  it("identifies missing required fields without exposing the field or the refusal text", async () => {
+    const { note, replica } = await opened();
+    replica.failNextWrite({ code: "invalid_record", recovery: "fix_request", message: "private", reason: "private",
+      issues: [{ severity: "error", code: "schema_required", message: "private", details: { location: "/private" } }] });
+    note.edit({ ...note.draft, body: "Draft" });
+    expect(await note.save()).toMatchObject({ ok: false });
+    expect(note.saveReason).toBe("schema_required");
+    note.release();
+  });
+
   it("saves a heading title and body to the replica", async () => {
     const { note, gateway } = await opened();
     note.edit({ ...note.draft, title: "Changed", body: "Draft" });

@@ -1108,6 +1108,8 @@ it("shows a refused room save with a way to keep the text when the note's own wr
   act(() => replica.reject(submitted[1], { code: "conflict", recovery: "refresh", message: "rejected at head", reason: "revision" }));
   const resolver = await a.controls.findByRole("button", { name: "Keep my edits" }, { timeout: 8000 });
   expect(a.container.querySelector(".save-indicator")).toHaveTextContent("Needs attention");
+  const pane = a.container.querySelector(".editor-pane");
+  expect(pane).toHaveAttribute("data-save-reason", "conflict_revision");
   expect(a.session.getSnapshot()).toMatchObject({ state: "conflict", dirty: true, problem: { code: "conflict" } });
   replica.stallConfirmations(false);
   fireEvent.click(resolver);

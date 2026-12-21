@@ -27,7 +27,7 @@ afterEach(() => {
     vi.restoreAllMocks();
 });
 
-async function fixture() {
+async function fixture(frontmatter: Record<string, string> = { status: "draft" }) {
     const rt = runtime = await WasmRuntime.instantiate(wasm);
     rt.open({
         collection: uuidv7(), replicaId: uuidv7(), deviceId: uuidv7(), mode: "local_only",
@@ -42,7 +42,7 @@ async function fixture() {
     };
     const a = await client();
     const b = await client();
-    const write = await a.create({ path: "notes/shared.md", frontmatter: { status: "draft" }, body: BODY });
+    const write = await a.create({ path: "notes/shared.md", frontmatter, body: BODY });
     await write.confirmed;
     const id = write.recordId;
     const open = async (c: MdbaseClient) => {
@@ -64,6 +64,58 @@ const saved = (lease: RecordLease, body: string) =>
     vi.waitFor(() => expect(lease.session.getSnapshot()).toMatchObject({ state: "saved", dirty: false, body }));
 
 describe("record rooms on the Wasm runtime", () => {
+    async function missingField(required = "dateCreated") {
+        const f = await fixture({ type: "task", status: "open", title: "Task" });
+        await (await f.a.resources.put("_types/task.md", [
+            "---", "kind: mdbase.type", "name: task", "schema:", "  dialect: json-schema-2020-12",
+            "  value:", "    type: object", `    required: [title, status, ${required}]`,
+            "lifecycle:", "  on_update:", "    set:", "      dateModified: {now: true}", "---", "",
+        ].join("\n"))).confirmed;
+        return f;
+    }
+
+    it("keeps the draft when there are other validation errors", async () => {
+        const f = await missingField("dateCreated, owner");
+        const a = await f.join(f.a);
+        text(a).insert(BODY.length, "Draft\n");
+        expect(await a.session.flush()).toMatchObject({ ok: false, problem: { code: "invalid_record" } });
+        expect((await f.stored()).body).toBe(BODY);
+        expect(a.session.getSnapshot()).toMatchObject({ dirty: true, body: BODY + "Draft\n" });
+    });
+
+    it("refuses the body retry if an external edit follows validation (#2639)", async () => {
+        const f = await missingField();
+        const a = await f.join(f.a);
+        const edit = "Newer disk text\n";
+        const update = f.a.update.bind(f.a);
+        vi.spyOn(f.a, "update").mockImplementationOnce(async (target, changes, options) => {
+            const current = await f.b.get(f.id, { include: { document: true } });
+            await (await f.b.replaceDocument(current, current.document! + edit,
+                { source: "external", ifRevision: current.revision })).confirmed;
+            return update(target, changes, options);
+        });
+        text(a).insert(BODY.length, "Draft\n");
+        expect(await a.session.flush()).toMatchObject({ ok: false, problem: { code: "conflict" } });
+        expect((await f.stored()).body).toBe(BODY + edit);
+        expect(a.session.getSnapshot()).toMatchObject({ dirty: true, body: BODY + "Draft\n" });
+    });
+
+    it("saves room text when a new type requires a field missing from the original note (#2639)", async () => {
+        const f = await missingField();
+        const a = await f.join(f.a);
+        text(a).insert(BODY.length, "Added\n");
+        expect(await a.session.flush()).toMatchObject({ ok: true });
+        await saved(a, BODY + "Added\n");
+        const after = await f.stored();
+        expect(after.body).toBe(BODY + "Added\n");
+        expect(after.frontmatter.dateCreated).toBeUndefined();
+        expect(after.frontmatter.dateModified).toBeDefined();
+        expect(f.a.ledger.getSnapshot().rejected).toHaveLength(0);
+        a.session.patchFrontmatter({ title: "Changed" });
+        expect(await a.session.flush()).toMatchObject({ ok: false, problem: { code: "invalid_record" } });
+        expect((await f.stored()).frontmatter.title).toBe("Task");
+    });
+
     it("opens the confirmed body for both sessions and refuses setBody", async () => {
         const f = await fixture();
         for (const lease of [await f.join(f.a), await f.join(f.b)]) {

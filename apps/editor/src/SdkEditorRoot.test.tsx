@@ -1240,11 +1240,14 @@ it("shows the session's refusal of a handed-over field and retries the retained 
   await waitFor(() => expect(session.getSnapshot().state).toBe("error"));
   const message = await screen.findByText("topic: Choose a declared value");
   expect(message.closest('[role="alert"]')).toBeVisible();
+  expect(message.closest(".editor-pane")).toHaveAttribute("data-save-reason", "invalid_record");
+  expect(message.closest('[role="alert"]')?.querySelector("code")).toHaveTextContent("invalid_record");
   expect(session.getSnapshot().frontmatter.topic).toBe("Retained edit");
   expect(replica.allRecords[0].frontmatter.get("topic")).toBe("Old");
   fireEvent.click(screen.getByRole("button", { name: "Retry save" }));
   await waitFor(() => expect(replica.allRecords[0].frontmatter.get("topic")).toBe("Retained edit"));
   expect(screen.queryByText("topic: Choose a declared value")).toBeNull();
+  expect(document.querySelector("[data-save-reason]")).toBeNull();
 });
 
 it("offers a held field and its peer value before writing the chosen value exactly once", async () => {
