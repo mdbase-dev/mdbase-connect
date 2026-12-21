@@ -75,14 +75,16 @@ describePg("usage report aggregates on PostgreSQL", () => {
     const collect = exposeGc();
     // The previous test seeded 6,000 rows of each kind; bring it to 10,000.
     await seedActivity(db, 6_001, 10_000);
-    const small = { current: await peakHeapDelta(db, usageReport, collect), rows: await peakHeapDelta(db, rowReferenceUsageReport, collect) };
+    const small = { current: await peakHeapDelta(db, usageReport, collect), rows: await heldHeapDelta(db, rowReferenceUsageReport, collect) };
     await seedActivity(db, 10_001, 100_000);
-    const large = { current: await peakHeapDelta(db, usageReport, collect), rows: await peakHeapDelta(db, rowReferenceUsageReport, collect) };
-    console.info("usage report peak heap delta (MiB), 10k -> 100k rows", {
-      aggregate: [small.current / MIB, large.current / MIB].map((value) => Math.round(value * 10) / 10),
-      row_by_row: [small.rows / MIB, large.rows / MIB].map((value) => Math.round(value * 10) / 10)
+    const large = { current: await peakHeapDelta(db, usageReport, collect), rows: await heldHeapDelta(db, rowReferenceUsageReport, collect) };
+    console.info("usage report heap delta (MiB), 10k -> 100k rows", {
+      aggregate_peak: [small.current / MIB, large.current / MIB].map((value) => Math.round(value * 10) / 10),
+      row_by_row_held: [small.rows / MIB, large.rows / MIB].map((value) => Math.round(value * 10) / 10)
     });
-    // The row-by-row report shows the measurement sees row growth at all.
+    // The row-by-row report shows the measurement sees row growth at all. A
+    // peak also counts whatever garbage is waiting to be collected, which moves
+    // by tens of MiB between runs, so this compares the rows it holds.
     expect(large.rows - small.rows).toBeGreaterThan(40 * MIB);
     expect(large.current - small.current).toBeLessThan(8 * MIB);
     expect(large.current).toBeLessThan(16 * MIB);
@@ -104,12 +106,36 @@ async function peakHeapDelta(db: DatabasePool, report: Report, collect: () => vo
   const sample = () => {
     peak = Math.max(peak, process.memoryUsage().heapUsed);
   };
-  const sampled = new Proxy(db, {
+  const timer = setInterval(sample, 1);
+  try {
+    await runReport(db, report, sample);
+    sample();
+  } finally {
+    clearInterval(timer);
+  }
+  return peak - base;
+}
+
+// The most memory the report still holds after any query resolves: the same
+// samples with garbage collected first, so never more than the peak.
+async function heldHeapDelta(db: DatabasePool, report: Report, collect: () => void): Promise<number> {
+  collect();
+  const base = process.memoryUsage().heapUsed;
+  let held = base;
+  await runReport(db, report, () => {
+    collect();
+    held = Math.max(held, process.memoryUsage().heapUsed);
+  });
+  return held - base;
+}
+
+async function runReport(db: DatabasePool, report: Report, afterQuery: () => void): Promise<void> {
+  const observed = new Proxy(db, {
     get(target, property) {
       if (property === "query") {
         return async (...args: Parameters<DatabasePool["query"]>) => {
           const result = await (target.query as (...values: unknown[]) => Promise<unknown>)(...args);
-          sample();
+          afterQuery();
           return result;
         };
       }
@@ -117,15 +143,7 @@ async function peakHeapDelta(db: DatabasePool, report: Report, collect: () => vo
       return typeof value === "function" ? value.bind(target) : value;
     }
   });
-  const timer = setInterval(sample, 1);
-  try {
-    const result = await report(["--days", "90"], { db: sampled }, invalid);
-    sample();
-    expect(result).toBeTruthy();
-  } finally {
-    clearInterval(timer);
-  }
-  return peak - base;
+  expect(await report(["--days", "90"], { db: observed }, invalid)).toBeTruthy();
 }
 
 // Deterministic pseudo-random integer in [0, n) for row i and a salt.
