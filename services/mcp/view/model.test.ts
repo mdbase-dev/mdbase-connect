@@ -121,12 +121,11 @@ describe("what a tool result shows", () => {
 describe("the next page of results", () => {
   it("adds its rows after the ones shown, keeps their columns, and takes its cursor", () => {
     const first = shownResult({ structuredContent: { results: [record], meta: { has_more: true, cursor: "c1" } } }) as Records;
-    const next = shownResult({ structuredContent: { results: [{ ...record, path: "tasks/c.md", frontmatter: { owner: "Sam" } }], meta: { has_more: false } } });
-    const merged = appendPage(first, next)!;
+    const next = shownResult({ structuredContent: { results: [{ ...record, path: "tasks/c.md", frontmatter: { owner: "Sam" } }], meta: { has_more: false } } }) as Records;
+    const merged = appendPage(first, next);
     expect(merged.rows.map((row) => row.path)).toEqual(["tasks/renew-passport.md", "tasks/c.md"]);
     expect(merged.columns.map((column) => column.key)).toEqual(["status", "owner"]);
     expect(merged.cursor).toBeUndefined();
-    expect(appendPage(first, { kind: "error", code: "cursor_expired", message: "", link: undefined })).toBeUndefined();
   });
 });
 

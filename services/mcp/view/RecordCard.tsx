@@ -18,7 +18,7 @@ const SUMMARY = 4;
  * against the revision the card last saw, so an edit made elsewhere in the meantime is refused
  * rather than overwritten. What the model's own update changed is pointed out until the next save.
  */
-export function RecordCard({ host, connectionId, record: shown, renamedFrom, changes: madeByModel, open: openAtFirst, full, onOpen, onSaved }: {
+export function RecordCard({ host, connectionId, record: shown, renamedFrom, changes: madeByModel, open: openAtFirst, full, onOpen, onSaved, onUnsaved }: {
   readonly host: Host;
   readonly connectionId: string;
   readonly record: RecordDocument;
@@ -33,6 +33,8 @@ export function RecordCard({ host, connectionId, record: shown, renamedFrom, cha
   readonly onOpen: (path: string) => void;
   /** A change made here was saved. */
   readonly onSaved?: ((record: RecordDocument) => void) | undefined;
+  /** Whether the body holds text typed here and not saved. */
+  readonly onUnsaved?: ((unsaved: boolean) => void) | undefined;
 }): JSX.Element {
   useLingui();
   const [record, setRecord] = useState(shown);
@@ -64,7 +66,8 @@ export function RecordCard({ host, connectionId, record: shown, renamedFrom, cha
     ...Object.keys(draft),
   ])].filter((name) => name !== "title" && !isEmptyValue(draft[name])).slice(0, SUMMARY)), [changes, declared, draft]);
   const editable = collection?.editable === true;
-  const folded = !(unfolded || full);
+  // The text being written stays in sight: folded away, Save would send words nobody can see.
+  const folded = !(unfolded || full || editing);
   // Unfolding shows more of the record, or room to write its body.
   const more = editable || record.body.trim() !== "" || Object.keys(draft).some((name) => name !== "title" && !summary.has(name) && !isEmptyValue(draft[name]));
 
@@ -130,10 +133,20 @@ export function RecordCard({ host, connectionId, record: shown, renamedFrom, cha
       () => setBodyShown((count) => count + 1));
   }
 
+  function draftBody(text: string): void {
+    bodyDraft.current = text;
+    onUnsaved?.(text !== latest.current.body);
+  }
+
+  function stopEditing(): void {
+    setEditing(false);
+    onUnsaved?.(false);
+  }
+
   async function saveBody(): Promise<void> {
-    if (bodyDraft.current === latest.current.body) return setEditing(false);
+    if (bodyDraft.current === latest.current.body) return stopEditing();
     // A refused edit stays open, so that nothing typed is lost.
-    if (await write({ body: bodyDraft.current }, (saved) => `In the mdbase view the user edited the body of ${saved.path}; its revision is now ${saved.revision}.`, () => undefined)) setEditing(false);
+    if (await write({ body: bodyDraft.current }, (saved) => `In the mdbase view the user edited the body of ${saved.path}; its revision is now ${saved.revision}.`, () => undefined)) stopEditing();
   }
 
   async function reload(): Promise<void> {
@@ -142,7 +155,7 @@ export function RecordCard({ host, connectionId, record: shown, renamedFrom, cha
     latest.current = result.record;
     setRecord(result.record);
     setDraft(result.record.frontmatter);
-    setEditing(false);
+    stopEditing();
     setBodyShown((count) => count + 1);
     setTone(null);
     setProblem(null);
@@ -182,20 +195,20 @@ export function RecordCard({ host, connectionId, record: shown, renamedFrom, cha
         label={t`Body of ${title}`}
         editing={editing}
         onTask={editable ? tick : undefined}
-        onDraft={(text) => { bodyDraft.current = text; }}
+        onDraft={draftBody}
       />}
       {editable && <div className="view-body-actions">
         {editing
           ? <>
             <button type="button" className="mdbase-button is-primary" onClick={() => void saveBody()}><span className="mdbase-button-label">{t({ message: "Save", context: "Saves the edited body of a record" })}</span></button>
-            <button type="button" className="mdbase-button is-tertiary" onClick={() => setEditing(false)}><span className="mdbase-button-label">{t({ message: "Cancel", context: "Stops editing a record's body without saving" })}</span></button>
+            <button type="button" className="mdbase-button is-tertiary" onClick={stopEditing}><span className="mdbase-button-label">{t({ message: "Cancel", context: "Stops editing a record's body without saving" })}</span></button>
           </>
           : <button type="button" className="mdbase-button is-tertiary" onClick={() => { bodyDraft.current = latest.current.body; setEditing(true); }}>
             <span className="mdbase-button-label">{record.body.trim() ? t({ message: "Edit text", context: "Edits a record's body" }) : t({ message: "Add text", context: "Starts writing the body of a record that has none" })}</span>
           </button>}
       </div>}
     </section>}
-    {!full && (more || !folded) && <button type="button" className="mdbase-button is-tertiary view-fold" aria-expanded={!folded} onClick={() => setUnfolded(folded)}>
+    {!full && !editing && (more || !folded) && <button type="button" className="mdbase-button is-tertiary view-fold" aria-expanded={!folded} onClick={() => setUnfolded(folded)}>
       <span className="mdbase-button-label">{folded ? t({ message: "Show more", context: "Unfolds a record card to all its properties and its body" }) : t({ message: "Show less", context: "Folds a record card back to its summary" })}</span>
     </button>}
   </article>;

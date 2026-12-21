@@ -24,7 +24,7 @@ msgctxt "Starts writing the body of a record that has none"
 msgid "Add text"
 msgstr "テキストを追加"
 
-#: view/View.tsx
+#: view/Problem.tsx
 msgctxt "Opens the approval page for a collection whose access lapsed"
 msgid "Approve again"
 msgstr "もう一度承認"
@@ -75,6 +75,14 @@ msgctxt "Makes the new record"
 msgid "Create"
 msgstr "作成"
 
+#: view/View.tsx
+msgid "Discard changes"
+msgstr "変更を破棄"
+
+#: view/View.tsx
+msgid "Discard unsaved text"
+msgstr "未保存のテキストを破棄"
+
 #: view/RecordCard.tsx
 msgctxt "Edits a record's body"
 msgid "Edit text"
@@ -123,10 +131,9 @@ msgctxt "Opens the record or collection in the mdbase Editor"
 msgid "Open in Editor"
 msgstr "Editor で開く"
 
-#. placeholder {0}: shown.title
 #: view/View.tsx
-msgid "Opening {0}"
-msgstr "{0} を開いています"
+msgid "Opening {title}"
+msgstr "{title} を開いています"
 
 #: view/RecordsTable.tsx
 msgctxt "Label of the query results table"
@@ -163,7 +170,7 @@ msgstr "さらに表示"
 msgid "The change could not be saved."
 msgstr "変更を保存できませんでした。"
 
-#: view/View.tsx
+#: view/Problem.tsx
 msgid "The collection could not answer."
 msgstr "コレクションが応答できませんでした。"
 

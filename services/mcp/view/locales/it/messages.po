@@ -24,7 +24,7 @@ msgctxt "Starts writing the body of a record that has none"
 msgid "Add text"
 msgstr "Aggiungi testo"
 
-#: view/View.tsx
+#: view/Problem.tsx
 msgctxt "Opens the approval page for a collection whose access lapsed"
 msgid "Approve again"
 msgstr "Approva di nuovo"
@@ -75,6 +75,14 @@ msgctxt "Makes the new record"
 msgid "Create"
 msgstr "Crea"
 
+#: view/View.tsx
+msgid "Discard changes"
+msgstr "Scarta le modifiche"
+
+#: view/View.tsx
+msgid "Discard unsaved text"
+msgstr "Scarta il testo non salvato"
+
 #: view/RecordCard.tsx
 msgctxt "Edits a record's body"
 msgid "Edit text"
@@ -123,10 +131,9 @@ msgctxt "Opens the record or collection in the mdbase Editor"
 msgid "Open in Editor"
 msgstr "Apri in Editor"
 
-#. placeholder {0}: shown.title
 #: view/View.tsx
-msgid "Opening {0}"
-msgstr "Apertura di {0}"
+msgid "Opening {title}"
+msgstr "Apertura di {title}"
 
 #: view/RecordsTable.tsx
 msgctxt "Label of the query results table"
@@ -163,7 +170,7 @@ msgstr "Mostra di più"
 msgid "The change could not be saved."
 msgstr "Impossibile salvare la modifica."
 
-#: view/View.tsx
+#: view/Problem.tsx
 msgid "The collection could not answer."
 msgstr "La raccolta non ha potuto rispondere."
 

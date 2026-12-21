@@ -6,7 +6,8 @@ import {
 import { useCallback, useMemo, useRef, useState, type JSX } from "react";
 import { schemasOf, useCollection, type Collection } from "./collection";
 import type { Host } from "./host";
-import { recordTitle, rowAfter, sortOf, typeOfResults, type Groups, type Json, type Records, type Row } from "./model";
+import { failureOf, recordTitle, rowAfter, sortOf, typeOfResults, type Failure, type Groups, type Json, type Records, type Row } from "./model";
+import { Problem } from "./Problem";
 
 export function resultCount(shown: Records | Groups): string {
   if (shown.kind === "groups") {
@@ -37,10 +38,10 @@ export function RecordsTable({ host, connectionId, args, shown, folded = false, 
   readonly shown: Records;
   readonly folded?: boolean;
   readonly onOpen: (row: Row) => void;
-  /** Loads the next page; resolves once it is shown or has failed. */
-  readonly onMore: () => Promise<void>;
-  /** Asks again ordered by a field; resolves once the results are shown or have failed. */
-  readonly onSort: (field: string) => Promise<void>;
+  /** Loads the next page; resolves once it is shown, or with why it could not be. */
+  readonly onMore: () => Promise<Failure | undefined>;
+  /** Asks again ordered by a field; resolves once the results are shown, or with why they could not be. */
+  readonly onSort: (field: string) => Promise<Failure | undefined>;
   /** A row changed here, optimistically or as saved. */
   readonly onRow: (row: Row) => void;
   readonly onCreate: (type: string) => void;
@@ -48,7 +49,9 @@ export function RecordsTable({ host, connectionId, args, shown, folded = false, 
   useLingui();
   const collection = useCollection(host, connectionId);
   const [loading, setLoading] = useState<"more" | "sort" | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<Failure | null>(null);
+  /** Why the next page did not come, said beside the button that asks again. */
+  const [moreProblem, setMoreProblem] = useState<Failure | null>(null);
   const { rows, columns } = shown;
   /** Each row as last shown or saved, for the revision the next change is made against. */
   const latest = useRef(new Map<string, Row>());
@@ -61,9 +64,18 @@ export function RecordsTable({ host, connectionId, args, shown, folded = false, 
   const sort = sortOf(args);
   const type = collection?.creatable ? typeOfResults(args, rows) : undefined;
 
-  function busy(kind: "more" | "sort", work: Promise<void>): void {
-    setLoading(kind);
-    void work.finally(() => setLoading(null));
+  async function sortBy(field: string): Promise<void> {
+    setLoading("sort");
+    setProblem(null);
+    setProblem(await onSort(field) ?? null);
+    setLoading(null);
+  }
+
+  async function loadMore(): Promise<void> {
+    setLoading("more");
+    setMoreProblem(null);
+    setMoreProblem(await onMore() ?? null);
+    setLoading(null);
   }
 
   /**
@@ -83,7 +95,8 @@ export function RecordsTable({ host, connectionId, args, shown, folded = false, 
       if (result.kind !== "record") {
         const current = latest.current.get(row.path)!;
         onRow({ ...current, cells: { ...current.cells, [key]: was } });
-        setProblem(result.kind === "error" && result.message ? result.message : t`The change could not be saved.`);
+        const failure = failureOf(result);
+        setProblem(failure.message ? failure : { ...failure, message: t`The change could not be saved.` });
         return;
       }
       const after = rowAfter(before, columns, result.record);
@@ -126,8 +139,8 @@ export function RecordsTable({ host, connectionId, args, shown, folded = false, 
   }, [folded, rows, columns, editable, declared, inUse, onOpen, save, yes, no]);
 
   // Keep pending edits alive across a collapse and surface any refusal even while folded.
-  const alert = problem && <div className="view-problem" role="alert"><span>{problem}</span></div>;
-  if (folded) return alert || null;
+  const alert = problem && <Problem host={host} failure={problem} />;
+  if (folded) return alert;
   return <section className="view-records" aria-label={t({ message: "Records", context: "Label of the query results table" })} aria-busy={loading === "sort"}>
     {alert}
     {rows.length === 0
@@ -136,7 +149,7 @@ export function RecordsTable({ host, connectionId, args, shown, folded = false, 
         <table className="view-table">
           <thead>
             <tr>
-              <SortHeader field={NAME_FIELD} sort={sort} disabled={loading !== null} onSort={(field) => busy("sort", onSort(field))}>
+              <SortHeader field={NAME_FIELD} sort={sort} disabled={loading !== null} onSort={(field) => void sortBy(field)}>
                 {t({ message: "Name", context: "Column of record names" })}
               </SortHeader>
               {columns.map((column) => <SortHeader
@@ -144,7 +157,7 @@ export function RecordsTable({ host, connectionId, args, shown, folded = false, 
                 field={column.field ? column.key : undefined}
                 sort={sort}
                 disabled={loading !== null}
-                onSort={(field) => busy("sort", onSort(field))}
+                onSort={(field) => void sortBy(field)}
               >
                 <span className="view-column">
                   <ColumnIcon info={inUse.get(column.key)} rows={rows} column={column.key} />
@@ -156,6 +169,7 @@ export function RecordsTable({ host, connectionId, args, shown, folded = false, 
           {body}
         </table>
       </div>}
+    {moreProblem && <Problem host={host} failure={moreProblem} />}
     <footer className="view-records-foot">
       <span className="view-muted">{resultCount(shown)}</span>
       <span className="view-records-actions">
@@ -167,7 +181,7 @@ export function RecordsTable({ host, connectionId, args, shown, folded = false, 
           className="mdbase-button"
           aria-busy={loading === "more"}
           disabled={loading !== null}
-          onClick={() => busy("more", onMore())}
+          onClick={() => void loadMore()}
         ><span className="mdbase-button-label">{t({ message: "Load more", context: "Loads the next page of query results" })}</span></button>}
       </span>
     </footer>
