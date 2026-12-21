@@ -1,6 +1,6 @@
 import type { EditorLease } from "./note-room";
 import { PropertyEdits, type FieldPatch } from "./property-edits";
-import { MdbaseError, type RecordSessionSnapshot, type PlainValue, type RecordSession } from "@mdbase-dev/sdk";
+import { isErrorCode, MdbaseError, type RecordSessionSnapshot, type PlainValue, type RecordSession } from "@mdbase-dev/sdk";
 import { t } from "@lingui/core/macro";
 import type { CollectionTypeDescriptor, JsonObject } from "./connect-types";
 import type { CollectionGateway, NoteDocument, TitleSource } from "./model";
@@ -74,6 +74,15 @@ export class NoteSession {
       ((dirty || !!recovery) && !(checkpoint?.stored && !checkpoint.problem));
   }
   get deletedElsewhere() { return this.snapshot.state === "deleted"; }
+
+  /** Only fixed codes reach the diagnostic, never server messages, field names or paths. */
+  get saveReason() {
+    const { state, problem } = this.snapshot;
+    if (state !== "error" && state !== "conflict") return;
+    if (problem?.code === "invalid_record" && problem.issues?.some(issue => issue.code === "schema_required")) return "schema_required";
+    if (problem?.code === "conflict" && problem.reason === "revision") return "conflict_revision";
+    return problem && isErrorCode(problem.code) ? problem.code : "unknown";
+  }
 
   get saveState(): SaveState {
     const { state } = this.snapshot;

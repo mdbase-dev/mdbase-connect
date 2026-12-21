@@ -41,7 +41,7 @@ type Captured = {
     body: string;
     patch: Map<string, CborValue | undefined>;
     /** Only the session that dispatched the update holds its exact inputs. */
-    operation?: { target: RecordView; changes: UpdateInput };
+    operation?: { target: RecordView; changes: UpdateInput; validation?: "warn" };
     /** The body went as a merge against `handed.base`, not against the record. */
     merged?: boolean;
     /** The write named no revision of the whole record: it was made in a
@@ -147,7 +147,7 @@ export class RecordSessionImpl {
     /** `body` is text a room handed back. It was typed against `base` here,
      * not against the record, and is saved as a merge with whatever the
      * record has become. */
-    private handed: { base: string; flight?: RoomFlight } | null = null;
+    private handed: { base: string; flight?: RoomFlight; missing?: { revision: string; checkpoints: (string | undefined)[] } } | null = null;
     constructor(
         private readonly client: MdbaseClient,
         record: RecordView,
@@ -620,9 +620,29 @@ export class RecordSessionImpl {
      * cannot hands its text back, and the session writes it itself. */
     private async flushRoom(signal: AbortSignal, budget: Budget): Promise<void> {
         const room = this.room!;
-        const saved = await within(room.flush().then(() => true, () => false), signal, budget);
+        const base = this.base;
+        const result = await within(room.flush().then(() => null, (error: unknown) => error), signal, budget);
         signal.throwIfAborted();
-        if (!saved && this.room === room) this.leaveRoom();
+        if (result === null || this.room !== room) return;
+        this.leaveRoom();
+
+        // A type installed after the note was written may require a field it
+        // never had. Only tolerate that same omission on the same revision,
+        // and only for the room's text. Never invent a value for the field.
+        const handed = this.handed;
+        if (!handed || handed.base !== base.body || this.patch.size || !confirmed(base) ||
+            !isMdbaseError(result, "invalid_record") || result.issues?.length !== 1) return;
+        const issue = result.issues[0]!;
+        const details = issue.details;
+        if (issue.code !== "schema_required" || !details || typeof details !== "object" || Array.isArray(details)
+            || typeof details.location !== "string" || typeof details.type !== "string") return;
+        // Closing a room can send one last checkpoint before it leaves.
+        const checkpoints = [result.mutationId, handed.flight?.mutation];
+        const [existing] = await this.client.validate({ refs: [base], signal }).catch(() => []);
+        const errors = existing?.issues.filter(i => i.severity === "error");
+        if (errors?.length === 1 && errors[0]!.code === issue.code &&
+            errors[0]!.location === details.location && errors[0]!.typeName === details.type)
+            handed.missing = { revision: base.revision, checkpoints };
     }
     /** A checkpoint was on its way when the room handed its text back. Wait
      * for it: whether it landed decides what the text is merged against. */
@@ -1161,7 +1181,10 @@ export class RecordSessionImpl {
                 // Unless the text was typed on top of a body write that is
                 // still pending: if the log refuses that one, a merge would
                 // take its text out of this one, so they fail together.
-                const whole = handed ? this.pendingEdits.has(null) : !this.room;
+                // An exception for an existing omission must also name the
+                // exact revision we validated, even for a body merge.
+                const missing = handed?.missing?.revision === this.base.revision && !this.patch.size && this.body !== handed.base;
+                const whole = handed ? missing || this.pendingEdits.has(null) : !this.room;
                 const body = this.body,
                     patch = new Map(this.patch),
                     mutationId = uuidv7();
@@ -1215,7 +1238,7 @@ export class RecordSessionImpl {
                     throw refused;
                 }
                 refused = null; // The draft is written again: this write answers for it.
-                captured.operation = { target: copy(this.base), changes };
+                captured.operation = { target: copy(this.base), changes, validation: missing ? "warn" : undefined };
                 await this.sendCaptured(captured, signal);
             }
         } catch (error) {
@@ -1253,11 +1276,11 @@ export class RecordSessionImpl {
         }
     }
     private async sendCaptured(capture: Captured, signal: AbortSignal): Promise<Receipt> {
-        const { target, changes } = capture.operation!;
+        const { target, changes, validation } = capture.operation!;
         const { mutationId } = capture.recovery;
         let write: Write;
         try {
-            write = await this.client.update(target, changes, { mutationId, include, conflictMode: "reject", signal });
+            write = await this.client.update(target, changes, { mutationId, include, validation, conflictMode: "reject", signal });
         } catch (error) {
             if (error instanceof WriteRefusal) this.captured = null;
             throw error;
@@ -1463,6 +1486,10 @@ export class RecordSessionImpl {
             !sent(key) && !matches(current, key, this.patch.get(key)) &&
             !matches(current, key, captured.patch.has(key) ? captured.patch.get(key) : this.shown(key)));
         const conflict = bodyChanged || fieldChanged;
+        if (!kept && captured.operation?.validation === "warn") {
+            for (const id of this.handed?.missing?.checkpoints ?? [])
+                if (id) void this.client.ledger.acknowledge(id).catch(() => {});
+        }
         this.pendingEdits = edits;
         // A new map: the measurement of what the session holds compares its inputs by identity.
         this.patch = new Map([...this.patch].filter(([key]) => !sent(key)));

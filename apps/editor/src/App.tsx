@@ -2606,6 +2606,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext, linkedNote
         onBack={() => returnToMobilePane("notes")}
         onRetry={() => void fileAssetStore.retry(file.file)}
       /></Suspense> : <section className="editor-pane" data-focused={focused || undefined}
+        data-save-reason={isNew ? undefined : session?.saveReason}
         data-save-state={isNew ? "saved" : focused ? saveState : session?.saveState ?? "saved"}>
         {loading && !shown ? <NoteSkeleton leadingActions={leadingActions} /> : shown ? <>
           <header className="editor-bar mdbase-settle-host">
@@ -2677,6 +2678,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext, linkedNote
           {!isNew && session?.saveState === "error" && session.error && !session.remoteDocument && <div className="notice save-error-notice" role="alert">
             <CircleAlert aria-hidden="true" />
             <span>{session.error}</span>
+            <code>{session.saveReason}</code>
           </div>}
           {focused && !isNew && session?.snapshot.checkpoint?.problem && <p role="alert">{recoveryUnavailable()}</p>}
           {focused && !isNew && session?.reviewingDraft && <section className="conflict-resolver draft-recovery" role="status" aria-label={t`Unsaved draft found`}>
